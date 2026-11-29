@@ -215,7 +215,7 @@ def test_target_calls_cpp_metadata_and_writer_once(
     with zipfile.ZipFile(output) as package:
         project = json.loads(package.read("Metadata/project_settings.config"))
         assert len(project["filament_settings_id"]) == active_count
-        assert len(project["different_settings_to_system"]) == 1
+        assert len(project["different_settings_to_system"]) == active_count + 2
         assert project["print_compatible_printers"] == [project["printer_settings_id"]]
         assert project["filament_colour"][:2] == ["#FF0000", "#00FF00"]
         assert project["filament_colour"][2] == "#FF00FF"

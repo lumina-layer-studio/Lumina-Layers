@@ -39,8 +39,17 @@ def _write_piece(path: Path, *, slicer: str, printer: str, density: int,
                  for name, color in zip(PALETTE, COLORS)]
     project = json.loads(compose_builtin_project_settings(
         build_builtin_project_settings_request({}, materials, target=target))['project_settings_json'])
-    project['nozzle_temperature'] = ['217', '226', '235']
-    project['filament_flow_ratio'] = ['0.97', '1.03', '1.01']
+    # Each Bambu/Orca material can own multiple native variants. Set distinct
+    # per-material values on those rows without corrupting the owner table.
+    owners = project.get('filament_self_index')
+    for key, values in (
+        ('nozzle_temperature', ['217', '226', '235']),
+        ('filament_flow_ratio', ['0.97', '1.03', '1.01']),
+    ):
+        project[key] = (
+            [values[int(owner) - 1] for owner in owners]
+            if owners else values
+        )
     project['vendor_opaque_process'] = {'custom': ['retain', 17]}
     project['vendor_opaque_array'] = ['a', 'b', 'c']
     project['precise_outer_wall'] = '1'

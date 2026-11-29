@@ -28,7 +28,7 @@ def test_auxiliary_materials_use_volume_intervals_without_stretching_coating() -
             "mesher": HighFidelityMesher(disable_material_dilation=True), "separate_backing": True,
             "enable_cloisonne": True, "backing_metadata": {"is_cloisonne": True},
             "free_color_set": {"#ff0000"}, "enable_coating": True,
-            "coating_height_mm": 0.16,
+            "coating_height_mm": 0.12,
             "resolved_coating_material": SimpleNamespace(name="Clear", rgb=(200, 200, 200)),
         })["scene"]
 
@@ -41,7 +41,7 @@ def test_auxiliary_materials_use_volume_intervals_without_stretching_coating() -
         np.testing.assert_allclose(mesh.bounds, expected.geometry[name].bounds)
     assert actual.geometry["Free_ff0000"].volume == pytest.approx(126)
     assert actual.geometry["Backing"].volume == pytest.approx(126)
-    assert actual.geometry["Coating"].volume == pytest.approx(4 * 0.16)
+    assert actual.geometry["Coating"].volume == pytest.approx(4 * 0.12)
     assert actual.geometry["Coating"].metadata["bambu_material_name"] == "Clear"
 
 

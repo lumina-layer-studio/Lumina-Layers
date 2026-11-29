@@ -61,12 +61,15 @@ from api.workers.converter_workers import worker_generate_large_format_svg_nativ
 @contextmanager
 def _capture_worker_warnings(caplog):
     target_logger = logging.getLogger("lumina.api.workers.converter_workers")
+    previous_propagate = target_logger.propagate
+    target_logger.propagate = False
     target_logger.addHandler(caplog.handler)
     caplog.set_level(logging.WARNING, logger="lumina.api.workers.converter_workers")
     try:
         yield
     finally:
         target_logger.removeHandler(caplog.handler)
+        target_logger.propagate = previous_propagate
 
 
 def _make_tile(label: str, *, slot_names=("Slot1",), preview_colors=None):
@@ -98,7 +101,11 @@ class _FakeVectorProcessor:
         self.color_mode = color_mode
 
     def analyze_svg(self, **_kwargs):
-        return SimpleNamespace(num_layers=5, slot_names=["Slot1"])
+        return SimpleNamespace(
+            num_layers=5,
+            slot_names=["Slot1"],
+            preview_colors={0: [255, 0, 0, 255]},
+        )
 
     def build_mesh(self, **_kwargs):
         fake_geom = SimpleNamespace(vertices=[(0, 0, 0)], faces=[(0, 0, 0)])

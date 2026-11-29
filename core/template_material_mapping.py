@@ -16,12 +16,15 @@ def prepare_template_for_export(
 ) -> dict[str, Any]:
     """Invalidate stale automatic Bambu routing caches on an export-only copy."""
     prepared = deepcopy(dict(template))
-    if target.slicer_id != "BambuStudio":
+    source_slicer = prepared.get("_lumina_template_source_slicer") or target.slicer_id
+    if source_slicer != "BambuStudio":
         return prepared
 
-    from utils.fatcat_metadata import read_project_material_slots
-
-    material_count = len(read_project_material_slots(prepared, target=target))
+    # These two fields are derived, one-value-per-material routing caches in
+    # Bambu. Clean them before FatCat validates every native array. Use only the
+    # explicit material identity axis; FatCat owns all variant/device layouts.
+    identities = prepared.get("filament_settings_id")
+    material_count = len(identities) if isinstance(identities, list) else 0
     if not material_count:
         return prepared
     mode = prepared.get("filament_map_mode")
@@ -30,9 +33,7 @@ def prepare_template_for_export(
     safe_mode = mode if isinstance(mode, str) and mode in known_modes else "unspecified"
     for field in ("filament_nozzle_map", "filament_volume_map"):
         values = prepared.get(field)
-        # FatCat supports native singleton broadcasts and equal per-slot groups.
-        # Leave those layouts and missing fields to its existing composition rules.
-        if not isinstance(values, list) or len(values) <= 1 or len(values) % material_count == 0:
+        if not isinstance(values, list) or len(values) == material_count:
             continue
         if safe_mode in automatic_modes:
             # Bambu rebuilds these derived maps after automatic grouping. They

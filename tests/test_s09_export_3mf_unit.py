@@ -42,6 +42,7 @@ def test_s09_passes_full_slot_names_to_exporter(
         face_orientation: str = "down",
         backing_infill_density_percent: int = 100,
         cover_source: object | None = None,
+        coating_height_mm: float = 0.0,
         device_profile_id: str | None = None,
         build_plate_id: str | None = None,
         preserve_template_filament_slots: bool | None = None,

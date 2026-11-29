@@ -13,7 +13,7 @@ Uses Hypothesis to verify:
 import os
 import tempfile
 
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from api.routers.system import CLEANABLE_EXTENSIONS, cleanup_output_dir
@@ -76,6 +76,7 @@ file_list = st.lists(
 
 # **Validates: Requirements 3.4**
 @given(files=file_list)
+@example(files=[("Ō.3mf", True), ("ō.3mf", True)])
 @settings(max_examples=100)
 def test_cleanup_output_dir_only_deletes_cleanable_extensions(
     files: list[tuple[str, bool]],
@@ -100,20 +101,27 @@ def test_cleanup_output_dir_only_deletes_cleanable_extensions(
             with open(path, "wb") as f:
                 f.write(b"x" * 64)
 
-        expected_cleanable = sum(1 for c in seen.values() if c)
-        expected_remaining = sum(1 for c in seen.values() if not c)
+        # Case-insensitive and normalization-insensitive filesystems can map
+        # distinct generated names to one file. Count the actual stored files.
+        with os.scandir(tmp_dir) as entries:
+            before = {entry.name: entry.stat().st_size for entry in entries}
+        expected_cleanable = {
+            name for name in before
+            if os.path.splitext(name)[1].lower() in CLEANABLE_EXTENSIONS
+        }
+        expected_remaining = set(before) - expected_cleanable
 
         deleted_count, freed_bytes = cleanup_output_dir(tmp_dir)
 
         # Property: deleted_count equals the number of cleanable files
-        assert deleted_count == expected_cleanable
+        assert deleted_count == len(expected_cleanable)
 
         # Property: freed_bytes is correct (each file was 64 bytes)
-        assert freed_bytes == expected_cleanable * 64
+        assert freed_bytes == sum(before[name] for name in expected_cleanable)
 
         # Property: remaining files are exactly the non-cleanable ones
         remaining = set(os.listdir(tmp_dir))
-        assert len(remaining) == expected_remaining
+        assert remaining == expected_remaining
 
         # Property: every remaining file has a non-cleanable extension
         for fname in remaining:

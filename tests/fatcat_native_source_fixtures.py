@@ -7,10 +7,8 @@ from pathlib import Path
 def complete_native_project(writer, material_types, colours=None, *, material_plate_uid=None):
     """Compose a full native slot set and give it the imported-3MF list shape.
 
-    The native source API emits one global difference-registration string.
-    Imported Bambu/Orca 3MFs use a global entry, one entry per filament slot,
-    and one trailing machine entry; that layout is grounded in the checked-in
-    native-saved 3MF fixtures.
+    FatCat emits separate process, material and machine registrations,
+    matching native-saved Bambu/Orca projects. Keep those declarations intact.
     """
 
     from utils.fatcat_metadata import (
@@ -43,11 +41,8 @@ def complete_native_project(writer, material_types, colours=None, *, material_pl
             f"native source returned {slot_count} slots for {len(material_types)} materials"
         )
     registrations = project["different_settings_to_system"]
-    if len(registrations) != 1:
-        raise AssertionError("built-in source must have one global difference entry")
-    project["different_settings_to_system"] = [
-        registrations[0], *([""] * slot_count), "",
-    ]
+    if len(registrations) != slot_count + 2:
+        raise AssertionError("native source must register process, each material and machine separately")
     return project
 
 

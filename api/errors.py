@@ -10,6 +10,7 @@ from core.errors import (
     CoreValidationError,
     MaterialArchiveUnavailableError,
     NativeMaterialSelectionError,
+    TemplateLayoutError,
     TemplateMaterialMappingError,
     TemplateSlotCapacityError,
 )
@@ -61,6 +62,11 @@ def to_http_exception(exc: Exception, context: str) -> HTTPException:
     """
     if isinstance(exc, HTTPException):
         return exc
+    if isinstance(exc, TemplateLayoutError):
+        return HTTPException(
+            status_code=422,
+            detail={"code": exc.error_type, "message": exc.detail, **exc.layout},
+        )
     if isinstance(exc, TemplateSlotCapacityError):
         return HTTPException(
             status_code=422,

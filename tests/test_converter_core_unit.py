@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
@@ -16,20 +17,22 @@ from core.converter import convert_image_to_3d, generate_final_model, generate_p
 @pytest.mark.parametrize("use_defaults", [False, True])
 @pytest.mark.parametrize("positional", [False, True])
 def test_entry_context_preserves_arguments_and_object_identity(
-    entry, use_defaults: bool, positional: bool,
+    entry, use_defaults: bool, positional: bool, tmp_path: Path,
 ) -> None:
-    """Context assembly forwards values without cloning arrays or nested metadata."""
+    """Forward public inputs while decoding masks and copying profile mappings."""
     signature = inspect.signature(entry)
     supplied = {
         name: object()
         for name, parameter in signature.parameters.items()
         if not use_defaults or parameter.default is inspect.Parameter.empty
     }
-    if not use_defaults:
+    backing_mask = np.array([[True, False], [False, True]])
+    if not use_defaults and entry is convert_image_to_3d:
+        mask_path = tmp_path / "backing.npy"
+        np.save(mask_path, backing_mask)
         supplied.update(
-            material_source="lut",
-            selected_materials=["white", "red"],
-            replacement_regions=[{"mask": np.ones((2, 2), dtype=bool)}],
+            backing_mask_path=str(mask_path),
+            native_filament_profiles={"White": "Bambu PLA Basic @BBL P1S"},
         )
     bound = signature.bind(**supplied)
     bound.apply_defaults()
@@ -46,9 +49,23 @@ def test_entry_context_preserves_arguments_and_object_identity(
             entry(**bound.arguments)
 
     received = run.call_args.kwargs if entry is convert_image_to_3d else run.call_args.args[0]
-    assert received.keys() == expected.keys()
+    if entry is convert_image_to_3d:
+        mask_path = expected.pop("backing_mask_path")
+        expected["backing_mask"] = backing_mask if mask_path is not None else None
+        profiles = expected["native_filament_profiles"]
+        expected["native_filament_profiles"] = dict(profiles or {})
+    assert set(received) == set(expected)
     for name, value in expected.items():
-        assert received[name] is value, name
+        if name == "backing_mask" and value is not None:
+            np.testing.assert_array_equal(received[name], value)
+        elif name == "native_filament_profiles":
+            assert received[name] == value
+        else:
+            assert received[name] is value, name
+    if entry is convert_image_to_3d and profiles is not None:
+        assert received["native_filament_profiles"] is not profiles
+        received["native_filament_profiles"]["White"] = "different preset"
+        assert profiles == {"White": "Bambu PLA Basic @BBL P1S"}
 
 
 def test_height_identity_path_preserves_legacy_positional_bindings() -> None:

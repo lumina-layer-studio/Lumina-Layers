@@ -58,7 +58,7 @@ def test_real_compact_writer_uses_each_native_material_and_no_legacy(tmp_path, m
         else:
             assert "flush_volumes_matrix" not in final
     if case != "orca-p1s-06-distinct2":
-        assert len(final["different_settings_to_system"]) == 1
+        assert len(final["different_settings_to_system"]) == len(final["filament_settings_id"]) + 2
 
 
 @pytest.mark.parametrize("active_count", [16, 32])
@@ -73,7 +73,7 @@ def test_compact_palette_size_does_not_confuse_source_group_width(tmp_path, monk
     with ZipFile(writer.output_path) as package:
         final = json.loads(package.read("Metadata/project_settings.config"))
     assert len(final["filament_settings_id"]) == active_count
-    assert len(final["different_settings_to_system"]) == 1
+    assert len(final["different_settings_to_system"]) == len(final["filament_settings_id"]) + 2
     # The approved A1 first-variant rule has one effective variant per slot.
     assert final["filament_self_index"] == [str(slot + 1) for slot in range(active_count)]
     if "flush_volumes_matrix" in source:

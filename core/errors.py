@@ -92,6 +92,29 @@ class TemplateMaterialMappingError(CoreValidationError):
         return type(self), (self.field, self.material_count, self.value_count, self.mapping_mode)
 
 
+class TemplateLayoutError(CoreValidationError):
+    """A source project's native settings cannot be projected without data loss."""
+
+    def __init__(self, layout: Mapping[str, Any]) -> None:
+        self.layout = {
+            key: layout[key] for key in (
+                "field", "domain", "source_slots", "target_slots", "actual_length",
+                "source_slicer", "source_version", "reason",
+            ) if key in layout
+        }
+        field = self.layout.get("field", "settings")
+        super().__init__(
+            f"自定义 3MF 模板的 {field} 无法对应到本次导出的耗材槽位。"
+            "请在原切片软件中检查耗材与喷头配置，重新保存并导入模板。 / "
+            f"The custom 3MF template field {field} cannot be mapped to the exported material slots. "
+            "Check the material and nozzle settings in the original slicer, then save and import the template again."
+        )
+        self.error_type = "template_layout_error"
+
+    def __reduce__(self) -> tuple[type[TemplateLayoutError], tuple[dict[str, Any]]]:
+        return type(self), (self.layout,)
+
+
 class NativeMaterialSelectionError(CoreValidationError):
     """Report a native preset or plate choice the user must resolve.
 

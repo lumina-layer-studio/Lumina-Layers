@@ -133,9 +133,9 @@ def _replace_project_difference_index(
                 payload = source_package.read(member.filename)
                 if member.filename == "Metadata/project_settings.config":
                     settings = json.loads(payload)
-                    settings["different_settings_to_system"] = [
-                        ";".join(keys)
-                    ]
+                    # Change the process override only; keep the native
+                    # material and machine registrations in their own slots.
+                    settings["different_settings_to_system"][0] = ";".join(keys)
                     payload = json.dumps(settings).encode("utf-8")
                 replacement_package.writestr(member, payload)
     os.replace(replacement_path, path)

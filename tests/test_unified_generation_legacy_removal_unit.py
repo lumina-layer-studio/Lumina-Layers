@@ -24,7 +24,7 @@ def test_shapely_runtime_contract_supports_constrained_cap_triangulation() -> No
         .read_text(encoding="utf-8")
         .splitlines()
         if line.strip()
-        and not line.lstrip().startswith(("#", "-r ", "--requirement "))
+        and not line.lstrip().startswith(("#", "-"))
     ]
     shapely_requirement = next(
         requirement

@@ -38,6 +38,6 @@ neroued-vectorizer>=0.1.1
 # Official PyPI release includes Production layout and Windows native paths.
 neroued-3mf==0.4.2
 # Public SDK: https://github.com/MOVIBALE/fatcat-metadata
-# Required SDK source: 31f21f14b945ca21528b4ece1313e6b01cdaa505.
+# Required SDK source: 925e0104d33978d7507d28200548ea2cecb06131.
 # Compatible native process/material selection and multi-tool heating defaults.
-fatcat-metadata==0.1.8
+fatcat-metadata==0.1.10

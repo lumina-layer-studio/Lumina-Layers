@@ -127,10 +127,6 @@ def _source_materials(
         params.get("coating_material"), slot_names=names,
         preview_colors=colours, material_types=types,
     ) if params.get("enable_coating") else None
-    if coating and coating.name not in names:
-        names = [*names, coating.name]
-        colours = {**colours, coating.name: [*coating.rgb, 255]}
-        types = {**types, coating.name: coating.material_type}
     records = []
     for index, name in enumerate(names):
         rgb = colours.get(name, colours.get(index, colours.get(str(index), (128, 128, 128))))
@@ -155,6 +151,12 @@ def _source_materials(
         if choice := choices.get(material["name"]):
             record["native_filament_profile_name"] = choice
         records.append(record)
+    if coating and coating.name not in {record["name"] for record in records}:
+        record = {"name": coating.name, "colour": "#{:02X}{:02X}{:02X}".format(*coating.rgb),
+                  "material_type": coating.material_type}
+        if choice := choices.get(coating.name):
+            record["native_filament_profile_name"] = choice
+        records.append(record)
     return records
 
 
@@ -166,7 +168,8 @@ def resolve_export_material_selection(
     在生成前预检原生材料选择，保留工艺参数；导入调校模板继续采用自身设置。
     """
     if params.get("custom_3mf_template_id"):
-        from core.custom_3mf_templates import load_template, require_template_slot_capacity
+        from core.custom_3mf_templates import build_template_project_request, load_template
+        from utils.fatcat_metadata import compose_project_settings
         from core.template_material_mapping import prepare_template_for_export
 
         template = load_template(str(params["custom_3mf_template_id"]))
@@ -175,9 +178,33 @@ def resolve_export_material_selection(
             build_plate_id=params.get("build_plate_id"),
         )
         template = prepare_template_for_export(template, target=target)
-        require_template_slot_capacity(
-            template, len(_source_materials(params, source_context)), target=target,
+        source = source_context if source_context is not None else params
+        materials = _source_materials(params, source_context)
+        request = build_template_project_request(
+            template, materials, target=target,
+            filament_slot_mode="compact" if source.get("material_source") == "material_archive" else "auto",
+            override_build_plate=params.get("build_plate_id") is not None,
         )
+        compose_project_settings(template, request)
+        if params.get("backing_output") == "separate_project":
+            # The backing is a compact one-material project. Checking it also
+            # requires FatCat to resolve every slot boundary, rather than merely
+            # preserving an ambiguous legacy array in an identity projection.
+            if source.get("material_source") == "material_archive":
+                from core.converter import _resolve_material_archive_backing_color_id
+
+                backing_index = _resolve_material_archive_backing_color_id(
+                    source.get("selected_materials"), params.get("material_backing_material_index"),
+                )
+            else:
+                backing_index = ColorSystem.get(str(params.get("color_mode") or "4-Color (RYBW)"))["map"].get("White", 0)
+            backing_material = materials[backing_index]
+            backing_request = build_template_project_request(
+                template, [backing_material], target=target, filament_slot_mode="compact",
+                source_slot_indices={backing_material["name"]: backing_index},
+                override_build_plate=params.get("build_plate_id") is not None,
+            )
+            compose_project_settings(template, backing_request)
         return {"ready": True, "materials": [], "issues": [], "build_plates": [],
                 "slicer_id": str(params.get("slicer") or ""), "machine_uid": "",
                 "nozzle_uid": "", "build_plate_uid": "",

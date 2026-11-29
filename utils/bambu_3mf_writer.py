@@ -1273,56 +1273,25 @@ class Slicer3MFWriter:
         if slot_policy == "preserve_native_capacity":
             slot_mode = "preserve"
         if self._custom_template is not None:
-            from core.custom_3mf_templates import require_template_slot_capacity
+            from core.custom_3mf_templates import build_template_project_request
 
-            aliases = process_setting_aliases(self.slicer)
-            source_slot_count = require_template_slot_capacity(
-                self._custom_template, len(material_palette), target=target,
-            )
-            geometry_fields = {
-                aliases.get(key, key) for key in (
-                    "layer_height", "initial_layer_print_height", "initial_layer_height",
-                    "line_width", "initial_layer_line_width", "wall_loops",
-                    "top_shell_layers", "bottom_shell_layers", "sparse_infill_density",
-                )
-            }
-            process = {
-                key: value for key, value in self.settings.items()
-                if aliases.get(key, key) in geometry_fields
-            }
             profile = self._registry_device_profile
-            request = {
-                "hardware_mode": "auto",
-                "slicer_id": target.slicer_id,
-                "application_version": target.application_version,
-                "material_mode": "preserve_template",
-                "source_materials": [
-                    {
-                        "name": name,
-                        "colour": f"#{red:02X}{green:02X}{blue:02X}",
-                        "material_type": self._material_types.get(name),
-                    }
-                    for name, (red, green, blue) in material_palette
-                ],
-                "source_slot_colours": source_slot_colours,
-                "process_settings": process,
-                "preserve_source_material_settings": True,
-                "filament_slot_mode": slot_mode,
-                "filament_source_slots": [
-                    index if index < source_slot_count else None
-                    for i, (name, _colour) in enumerate(material_palette)
-                    for index in [self._source_slot_indices.get(name, i)]
-                ],
-                "source_profile": {
+            return build_template_project_request(
+                self._custom_template,
+                [{"name": name, "colour": source_slot_colours[str(index)],
+                  "material_type": self._material_types.get(name)}
+                 for index, (name, _colour) in enumerate(material_palette)],
+                target=target, filament_slot_mode=slot_mode,
+                source_slot_indices=self._source_slot_indices,
+                process_settings=self.settings,
+                source_profile={
                     "registry": profile is not None,
                     "brand": getattr(profile, "brand", ""),
                     "display_name": getattr(profile, "display_name", ""),
                     "slicer_id": self.slicer,
                 },
-            }
-            if self.build_plate_id is not None or self._template_build_plate is not None:
-                request["build_plate_uid"] = target.build_plate_uid
-            return request
+                override_build_plate=self.build_plate_id is not None or self._template_build_plate is not None,
+            )
 
         from core.machine_process_overlay import build_lumina_process_settings
 
@@ -2232,13 +2201,13 @@ def export_scene_with_slicer_metadata(
         from functools import partial
         from core.export_plates import export_separate_backing_projects
 
-        source_palette = list(dict.fromkeys(project_slot_names or [
-            str(mesh.metadata.get("bambu_material_name") or name)
-            for name, mesh in scene.geometry.items()
+        source_palette = list(dict.fromkeys([
+            *(project_slot_names or []),
+            *(str(mesh.metadata.get("bambu_material_name") or name)
+              for name, mesh in scene.geometry.items()),
         ]))
-        source_indices = dict(source_slot_indices or {
-            name: index for index, name in enumerate(source_palette)
-        })
+        source_indices = {name: index for index, name in enumerate(source_palette)}
+        source_indices.update(source_slot_indices or {})
         named_colors = dict(preview_colors)
         for index, name in enumerate(source_palette):
             named_colors[name] = _resolve_preview_color_for_slot_name(

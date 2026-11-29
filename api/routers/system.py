@@ -25,6 +25,7 @@ from starlette.concurrency import run_in_threadpool
 
 import config
 from api.dependencies import get_file_registry, get_session_store
+from api.errors import to_http_exception
 from api.file_bridge import ensure_png_tempfile, upload_to_tempfile
 from api.file_registry import FileRegistry
 from api.local_origin_guard import require_local_app_origin
@@ -54,6 +55,7 @@ from core.machine_registry import (
     resolve_machine_registry_root,
 )
 from core.heightmap_loader import HeightmapLoader
+from core.errors import CoreValidationError
 
 router = APIRouter(prefix="/api/system", tags=["System"])
 log = get_logger(__name__)
@@ -103,6 +105,8 @@ async def import_custom_3mf_template(
             await file.read(), name.strip() or Path(file.filename or "Template").stem,
             **({"slicer_hint": slicer} if slicer else {}),
         )
+    except CoreValidationError as exc:
+        raise to_http_exception(exc, "Template import") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     log.info(
@@ -640,6 +644,11 @@ async def image_preview(
         ) from exc
     file_id: str | None = None
     try:
+        if Path(png_path).suffix.lower() != ".png":
+            # File serving derives its MIME type from this owned file's suffix.
+            normalized_path = Path(png_path).with_name(f"preview-{uuid.uuid4().hex}.png")
+            os.replace(png_path, normalized_path)
+            png_path = str(normalized_path)
         file_id = file_registry.register_path(
             str(uuid.uuid4()),
             png_path,

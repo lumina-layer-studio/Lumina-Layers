@@ -98,6 +98,8 @@ from core.material_cache import (
     ALLOWED_LAYER_HEIGHTS_MM as _CACHE_ALLOWED_LAYER_HEIGHTS,  # noqa: N811
     DEFAULT_GRID_RESOLUTION,
     build_material_solver_cache,
+    exhaustive_cache_build_policy,
+    validate_exhaustive_cache_build,
     cache_file_path,
     default_cache_directory,
     delete_cached_entry,
@@ -2467,6 +2469,7 @@ async def material_solver_cache_status(
             status="ok",
             message="No cache found for this combination",
             cached=False,
+            build_policy=exhaustive_cache_build_policy(len(dir_names), layer_count),
             palette_hash=palette_hash,
             layer_count=layer_count,
             layer_height_mm=layer_height_mm,
@@ -2485,6 +2488,7 @@ async def material_solver_cache_status(
         status="ok",
         message="Cache found",
         cached=True,
+        build_policy=exhaustive_cache_build_policy(len(dir_names), layer_count),
         palette_hash=palette_hash,
         layer_count=layer_count,
         layer_height_mm=layer_height_mm,
@@ -2504,66 +2508,56 @@ async def material_solver_cache_build(
     substrate: str = Form("white"),
     grid_resolution: int = Form(DEFAULT_GRID_RESOLUTION),
 ) -> MaterialSolverCacheBuildResponse:
-    """Build and persist a solver cache synchronously.
-    同步构建并持久化求解器缓存。
-
-    Build time is roughly ``M**N`` combinations times a few tens of FLOPs per
-    combo. For 10 materials × 10 layers this can take 30-180 seconds; callers
-    should treat the request as long-running and surface a progress indicator.
-    The build itself is executed on a worker thread to keep the event loop free.
-    """
+    """Build an admitted exhaustive cache; larger searches use candidate runtimes."""
     dir_names = _parse_material_directory_names(material_directory_names)
     _validate_cache_parameters(layer_count, layer_height_mm, substrate)
-    if layer_count > _SOLVER_MITM_MAX_LAYER_COUNT:
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                f"穷举求解缓存最多支持 {_SOLVER_MITM_MAX_LAYER_COUNT} 层；更深的叠层请构建"
-                "候选运行时（/material-solver-runtime/build），它使用逐层 DP。"
-                f" / The exhaustive solver cache supports at most "
-                f"{_SOLVER_MITM_MAX_LAYER_COUNT} layers; build the candidate runtime "
-                "(/material-solver-runtime/build) for deeper stacks."
-            ),
-        )
+    try:
+        validate_exhaustive_cache_build(len(dir_names), layer_count)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     _validate_grid_resolution(grid_resolution)
     materials = _load_palette_or_raise(dir_names)
-    def _run_build():
-        return build_material_solver_cache(
-            materials,
-            layer_count,
-            layer_height_mm,
-            substrate,
-            grid_resolution=grid_resolution,
-        )
+    def _run_build() -> tuple[dict, Path]:
+        with _RUNTIME_BUILD_GLOBAL_SEMAPHORE:
+            cache = build_material_solver_cache(
+                materials, layer_count, layer_height_mm, substrate,
+                grid_resolution=grid_resolution,
+            )
+            try:
+                path = save_material_solver_cache(cache)
+            except OSError as exc:
+                log.error("Material solver cache save failed", extra={
+                    "event": "material_solver_cache_build_failed",
+                    "stage": "save", "error_type": type(exc).__name__,
+                    "error_message": str(exc), "material_count": len(dir_names),
+                    "layer_count": layer_count, "grid_resolution": grid_resolution,
+                })
+                raise HTTPException(status_code=500, detail=MATERIAL_SOLVER_CACHE_BUILD_FAILED_DETAIL) from exc
+            # Return metadata only. Release all recipe arrays before admitting
+            # another build, including while NPZ compression owns the buffers.
+            metadata = dict(cache.metadata)
+            del cache
+            return metadata, path
+
+    log.info("Material solver cache build started", extra={
+        "event": "material_solver_cache_build_started", "material_count": len(dir_names),
+        "layer_count": layer_count, "total_combinations": len(dir_names) ** layer_count,
+        "grid_resolution": grid_resolution,
+    })
 
     try:
-        cache = await anyio.to_thread.run_sync(_run_build)
+        metadata, npz_path = await anyio.to_thread.run_sync(_run_build)
     except (ValueError, TypeError, OSError) as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
-    except RuntimeError as exc:
+        log.warning("Material solver cache build rejected", extra={
+            "event": "material_solver_cache_build_failed",
+            "error_type": type(exc).__name__, "error_message": str(exc),
+            "material_count": len(dir_names), "layer_count": layer_count,
+            "total_combinations": len(dir_names) ** layer_count,
+        })
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (RuntimeError, MemoryError) as exc:
         log.error(
             "Material solver cache build failed",
-            extra={
-                "event": "material_solver_cache_build_failed",
-                "error_type": type(exc).__name__,
-                "error_message": str(exc),
-                "material_count": len(dir_names),
-                "layer_count": layer_count,
-                "layer_height_mm": layer_height_mm,
-                "substrate": substrate,
-                "grid_resolution": grid_resolution,
-            },
-        )
-        raise HTTPException(
-            status_code=500,
-            detail=MATERIAL_SOLVER_CACHE_BUILD_FAILED_DETAIL,
-        ) from exc
-
-    try:
-        npz_path = await anyio.to_thread.run_sync(save_material_solver_cache, cache)
-    except OSError as exc:
-        log.error(
-            "Material solver cache save failed",
             extra={
                 "event": "material_solver_cache_build_failed",
                 "error_type": type(exc).__name__,
@@ -2585,7 +2579,7 @@ async def material_solver_cache_build(
     except OSError:
         file_size = 0
     entry = _cache_entry_from_metadata(
-        cache.metadata,
+        metadata,
         cache_file_size_bytes=file_size,
     )
     log.info(
@@ -2806,11 +2800,23 @@ async def material_solver_runtime_build(
                     True,
                 )
 
+    log.info("Material solver runtime build started", extra={
+        "event": "material_solver_runtime_build_started", "material_count": len(dir_names),
+        "layer_count": layer_count, "total_combinations": len(dir_names) ** layer_count,
+        "candidate_budget": candidate_budget,
+    })
+
     try:
         metadata_record, built = await anyio.to_thread.run_sync(_run_build_or_reuse)
     except (ValueError, TypeError, OSError) as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
-    except RuntimeError as exc:
+        log.warning("Material solver runtime build rejected", extra={
+            "event": "material_solver_runtime_build_failed",
+            "error_type": type(exc).__name__, "error_message": str(exc),
+            "material_count": len(dir_names), "layer_count": layer_count,
+            "total_combinations": len(dir_names) ** layer_count,
+        })
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (RuntimeError, MemoryError) as exc:
         log.error(
             "Material solver runtime build failed",
             extra={

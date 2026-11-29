@@ -10,6 +10,8 @@ SVG/vector GLB 预览导出模块。V2 是默认导出器；需要锁定旧路�
 
 from __future__ import annotations
 
+from core.task_cancellation import TaskCancelled, check_task_cancelled
+
 from dataclasses import dataclass, field
 from functools import lru_cache
 import gc
@@ -1247,6 +1249,7 @@ def export_vector_glb_preview_v1(
 
     glb_scene = trimesh.Scene()
     for part in parts:
+        check_task_cancelled()
         mesh = part.fallback_mesh
         if mesh is None:
             raise RuntimeError(f"V1 export requires fallback mesh for {part.source_name}")
@@ -1279,6 +1282,7 @@ def export_vector_glb_preview_v2_scene_reuse(
     t0 = time.perf_counter()
     glb_scene = trimesh.Scene()
     for part in parts:
+        check_task_cancelled()
         mesh = part.fallback_mesh
         if mesh is None:
             raise RuntimeError(f"V2 scene-reuse export requires mesh for {part.source_name}")
@@ -1288,6 +1292,7 @@ def export_vector_glb_preview_v2_scene_reuse(
             continue
         chunks = _scene_reuse_chunks_for_uint16_indices(mesh)
         for index, chunk in enumerate(chunks):
+            check_task_cancelled()
             export_name = (
                 part.export_name
                 if len(chunks) == 1
@@ -1629,6 +1634,7 @@ def build_vector_quick_preview_parts(
     ] = {}
     solid_bool = solid.astype(bool, copy=False)
     for item in source.clipped_shapes:
+        check_task_cancelled()
         geometry = item.get("geometry") if isinstance(item, dict) else None
         if not isinstance(geometry, (Polygon, MultiPolygon)):
             return None
@@ -2092,6 +2098,8 @@ def _mesh_from_extrusion_v2(
 
     try:
         rasterize, from_origin = _get_vector_v2_rasterizer_modules()
+    except TaskCancelled:
+        raise
     except MemoryError:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -2278,6 +2286,7 @@ def export_vector_glb_preview_v2(
     t0 = time.perf_counter()
     glb_scene = trimesh.Scene()
     for part in parts:
+        check_task_cancelled()
         if not part.extrusions:
             raise RuntimeError(f"V2 export requires footprints for {part.source_name}")
         batched_extrusions = _batch_part_extrusions_for_v2(part)
@@ -2299,6 +2308,7 @@ def export_vector_glb_preview_v2(
         if not chunks:
             raise RuntimeError(f"V2 export has no mesh chunks for {part.source_name}")
         for index, chunk in enumerate(chunks):
+            check_task_cancelled()
             export_name = (
                 part.export_name
                 if len(chunks) == 1
@@ -2342,6 +2352,7 @@ def export_vector_quick_preview_glb(
     t0 = time.perf_counter()
     glb_scene = trimesh.Scene()
     for part in parts:
+        check_task_cancelled()
         if part.extrusions:
             meshes = [
                 _mesh_from_analytic_extrusion(extrusion)
@@ -2367,6 +2378,7 @@ def export_vector_quick_preview_glb(
             )
             chunks = _scene_reuse_chunks_for_uint16_indices(combined)
         for index, chunk in enumerate(chunks):
+            check_task_cancelled()
             export_name = (
                 part.export_name
                 if len(chunks) == 1
@@ -2441,6 +2453,8 @@ def export_vector_glb_preview(
             fallback_parts,
             output_path=output_path,
         )
+    except TaskCancelled:
+        raise
     except MemoryError:
         raise
     except Exception as exc:

@@ -28,6 +28,7 @@ Covers / 覆盖范围:
 
 from __future__ import annotations
 
+from concurrent.futures import Future
 import json
 import logging
 import os
@@ -1296,8 +1297,9 @@ class TestGlbStatusLifecycle:
         submitted: list[tuple] = []
 
         class FakeExecutor:
-            def submit(self, *args: object) -> None:
+            def submit(self, *args: object) -> Future:
                 submitted.append(args)
+                return Future()
 
         monkeypatch.setattr(async_glb_module, "_GLB_EXECUTOR", FakeExecutor())
         job_token = async_glb_module.schedule_glb_build(
@@ -1404,8 +1406,9 @@ class TestGlbStatusLifecycle:
         submitted: list[tuple[object, ...]] = []
 
         class FakeExecutor:
-            def submit(self, *args: object) -> None:
+            def submit(self, *args: object) -> Future:
                 submitted.append(args)
+                return Future()
 
         monkeypatch.setattr(async_glb_module, "_GLB_EXECUTOR", FakeExecutor())
 

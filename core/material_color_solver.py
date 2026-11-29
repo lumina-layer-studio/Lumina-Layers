@@ -29,6 +29,7 @@ Public API
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -643,6 +644,25 @@ def _resolve_alpha_cutoff(
     return _LINEAR_RGB_NOISE_FLOOR * int(buffer_layers)
 
 
+# Includes prediction buffers and the difference/square/reduction temporaries.
+MITM_WORKSPACE_BYTES = 32 * 1024 * 1024
+
+
+def _mitm_target_blocks(
+    target_labs: np.ndarray, candidate_lab: np.ndarray,
+) -> Iterator[tuple[int, int, np.ndarray, np.ndarray]]:
+    rows = candidate_lab.shape[0]
+    available = max(80 * rows, MITM_WORKSPACE_BYTES - 160 * rows)
+    target_chunk = max(1, min(64, available // max(1, 80 * rows)))
+    for start in range(0, len(target_labs), target_chunk):
+        stop = min(start + target_chunk, len(target_labs))
+        distances = np.linalg.norm(
+            candidate_lab[None, :, :] - target_labs[start:stop, None, :], axis=2,
+        )
+        indices = np.argmin(distances, axis=1)
+        yield start, stop, indices, distances[np.arange(stop - start), indices]
+
+
 def solve_image_colors_optimal(
     unique_colors_srgb: np.ndarray,
     materials: list[MaterialParams],
@@ -711,28 +731,7 @@ def solve_image_colors_optimal(
             np.zeros((0,), dtype=np.float64),
         )
 
-    # ---- Memory feasibility guard ----
-    # The MITM inner loop allocates a ``delta_e`` array of shape
-    # ``(C, chunk, K_bot)`` float64.  For large palettes at high layer
-    # counts (e.g. M=8, N=10 → K_bot=32768) the array can exceed
-    # available RAM (≈ 2.75 GiB for C=256) and freeze the worker.
-    # Fail fast with a clear message so callers can fall back to the
-    # pre-built cache instead of silently hanging.
     M = len(materials)
-    _bot_d, _top_d = _pick_mitm_split(layer_count, M)
-    _k_bot_est = M ** _bot_d
-    _k_top_est = M ** _top_d
-    _chunk_est = min(_k_top_est, max(1, (32 * 1024 * 1024) // max(1, _k_bot_est * 24)))
-    _peak_est = C_count * _chunk_est * _k_bot_est * 8
-    _SOLVER_MEM_LIMIT = 1024 * 1024 * 1024  # 1 GiB
-    if _peak_est > _SOLVER_MEM_LIMIT:
-        raise MemoryError(
-            f"MITM solver would allocate ~{_peak_est // (1024**2)} MiB for "
-            f"delta_e (M={M}, N={layer_count}, C={C_count}, "
-            f"K_bot={_k_bot_est}, chunk={_chunk_est}). "
-            f"Use a pre-built MaterialSolverCache instead of the on-the-fly "
-            f"solver for this palette size."
-        )
 
     substrate_linear = (
         np.zeros(3, dtype=np.float64)
@@ -775,73 +774,38 @@ def solve_image_colors_optimal(
     best_pred_linear = np.zeros((C_count, 3), dtype=np.float64)
     best_recipes = np.zeros((C_count, layer_count), dtype=np.int32)
 
-    # -- Saturated tops pass: bottom is irrelevant within cutoff noise. --------
-    if sat_alpha.shape[0] > 0:
-        sat_final_linear = sat_alpha * canonical_bot_color + sat_beta   # (K_sat, 3)
-        sat_final_srgb = linear_to_srgb_uint8(sat_final_linear)
-        sat_final_lab = rgb_to_lab(sat_final_srgb)                      # (K_sat, 3)
-        # Per-target ΔE: (C, K_sat).
-        sat_delta_e = np.linalg.norm(
-            sat_final_lab[None, :, :] - target_labs[:, None, :], axis=2
-        )
-        sat_best_idx = np.argmin(sat_delta_e, axis=1)                   # (C,)
-        sat_best_de = sat_delta_e[np.arange(C_count), sat_best_idx]     # (C,)
-        update_mask = sat_best_de < best_de
-        best_de[update_mask] = sat_best_de[update_mask]
-        # Update predicted and recipe for improved targets.
-        for i in np.where(update_mask)[0]:
-            j = int(sat_best_idx[i])
-            best_pred_linear[i] = sat_final_linear[j]
-            if bottom_depth > 0:
-                best_recipes[i, :bottom_depth] = canonical_bot_recipe
-            best_recipes[i, bottom_depth:] = sat_recipes_top[j]
+    # Flatten the top-major / bottom-minor enumeration so even one large
+    # bottom table can be visited in bounded physical blocks. Target colors
+    # are reduced independently; strict < retains the original first-tie rule.
+    candidate_chunk = max(1, min(4096, MITM_WORKSPACE_BYTES // 256))
+    for start in range(0, len(sat_alpha), candidate_chunk):
+        stop = min(start + candidate_chunk, len(sat_alpha))
+        linear = sat_alpha[start:stop] * canonical_bot_color + sat_beta[start:stop]
+        lab = rgb_to_lab(linear_to_srgb_uint8(linear))
+        for first, last, indices, distances in _mitm_target_blocks(target_labs, lab):
+            improved = distances < best_de[first:last]
+            targets = np.flatnonzero(improved) + first
+            selected = indices[improved]
+            best_de[targets] = distances[improved]
+            best_pred_linear[targets] = linear[selected]
+            best_recipes[targets, :bottom_depth] = canonical_bot_recipe
+            best_recipes[targets, bottom_depth:] = sat_recipes_top[start + selected]
 
-    # -- Active tops pass: chunked full sweep over every bottom. ---------------
-    K_bot = bot_colors.shape[0]
-    K_act = act_alpha.shape[0]
-    if K_act > 0 and K_bot > 0:
-        # Chunk size balances memory vs. call overhead. Per-chunk memory is
-        # roughly chunk * K_bot * 24 bytes for the linear RGB block; 32 MiB target.
-        max_chunk_bytes = 32 * 1024 * 1024
-        chunk = max(1, min(K_act, max_chunk_bytes // max(1, K_bot * 24)))
-        for chunk_start in range(0, K_act, chunk):
-            chunk_end = min(chunk_start + chunk, K_act)
-            sub = chunk_end - chunk_start
-            chunk_alpha = act_alpha[chunk_start:chunk_end]               # (sub, 3)
-            chunk_beta = act_beta[chunk_start:chunk_end]                 # (sub, 3)
-            chunk_recipes = act_recipes_top[chunk_start:chunk_end]       # (sub, top_depth)
-            # final_linear: (sub, K_bot, 3) = α*bot + β broadcast.
-            final_linear = (
-                chunk_alpha[:, None, :] * bot_colors[None, :, :]
-                + chunk_beta[:, None, :]
-            )
-            flat_linear = final_linear.reshape(-1, 3)                    # (sub*K_bot, 3)
-            flat_srgb = linear_to_srgb_uint8(flat_linear)
-            flat_lab = rgb_to_lab(flat_srgb)                             # (sub*K_bot, 3)
-            final_lab = flat_lab.reshape(sub, K_bot, 3)
-            # ΔE to every target: (C, sub, K_bot).
-            delta_e = np.linalg.norm(
-                final_lab[None, :, :, :] - target_labs[:, None, None, :],
-                axis=3,
-            )
-            # Flatten (sub, K_bot) → L, pick argmin per target.
-            L = sub * K_bot
-            delta_flat = delta_e.reshape(C_count, L)
-            local_best_idx = np.argmin(delta_flat, axis=1)               # (C,)
-            local_best_de = delta_flat[np.arange(C_count), local_best_idx]
-            update_mask = local_best_de < best_de
-            if not np.any(update_mask):
-                continue
-            top_idx = local_best_idx // K_bot
-            bot_idx = local_best_idx % K_bot
-            best_de[update_mask] = local_best_de[update_mask]
-            for i in np.where(update_mask)[0]:
-                t_i = int(top_idx[i])
-                b_i = int(bot_idx[i])
-                best_pred_linear[i] = final_linear[t_i, b_i]
-                if bottom_depth > 0:
-                    best_recipes[i, :bottom_depth] = bot_recipes[b_i]
-                best_recipes[i, bottom_depth:] = chunk_recipes[t_i]
+    K_bot = len(bot_colors)
+    total = len(act_alpha) * K_bot
+    for start in range(0, total, candidate_chunk):
+        indices = np.arange(start, min(start + candidate_chunk, total), dtype=np.int64)
+        top_idx, bot_idx = indices // K_bot, indices % K_bot
+        linear = act_alpha[top_idx] * bot_colors[bot_idx] + act_beta[top_idx]
+        lab = rgb_to_lab(linear_to_srgb_uint8(linear))
+        for first, last, selected, distances in _mitm_target_blocks(target_labs, lab):
+            improved = distances < best_de[first:last]
+            targets = np.flatnonzero(improved) + first
+            winners = selected[improved]
+            best_de[targets] = distances[improved]
+            best_pred_linear[targets] = linear[winners]
+            best_recipes[targets, :bottom_depth] = bot_recipes[bot_idx[winners]]
+            best_recipes[targets, bottom_depth:] = act_recipes_top[top_idx[winners]]
 
     matched_rgb = linear_to_srgb_uint8(best_pred_linear)
     return matched_rgb, best_recipes, best_de
@@ -1404,34 +1368,9 @@ def ensure_not_worse_than_smaller_N(
     )
     target_labs = rgb_to_lab(unique_colors_srgb.astype(np.uint8)).astype(np.float64)
 
-    M = len(materials)
     # MITM is exact only up to MITM_MAX_LAYER_COUNT; deeper k would raise.
     k_stop = min(int(target_layer_count), MITM_MAX_LAYER_COUNT + 1)
     for k in range(int(min_layer_count), k_stop):
-        # Guard: estimate peak memory of the MITM delta_e broadcast.
-        # The solver's inner loop allocates ``delta_e`` of shape
-        # ``(C, chunk, K_bot)`` float64.  ``chunk`` is derived from a
-        # 32 MiB cap on the ``final_linear`` array:
-        #   chunk ≈ min(K_top, 32 MiB / (K_bot * 24))
-        # so the peak ``delta_e`` size is approximately
-        #   C × chunk × K_bot × 8 bytes.
-        # When this exceeds a safe threshold the solver will OOM the
-        # worker process.  Skip the offending ``k`` gracefully.
-        _top_d = (k + 1) // 2
-        _bot_d = k - _top_d
-        _k_bot = M ** _bot_d
-        _k_top = M ** _top_d
-        _chunk = min(_k_top, max(1, (32 * 1024 * 1024) // max(1, _k_bot * 24)))
-        _peak_bytes = C_count * _chunk * _k_bot * 8
-        _MEMORY_LIMIT = 1024 * 1024 * 1024  # 1 GiB
-        if _peak_bytes > _MEMORY_LIMIT:
-            _log.warning(
-                "ensure_not_worse: skipping k=%d (M=%d, K_bot=%d, C=%d) "
-                "— estimated delta_e row size %d MiB exceeds limit",
-                k, M, _k_bot, C_count,
-                _peak_bytes // (1024 * 1024),
-            )
-            continue
         # Strict MITM optimum at N=k on the same substrate; column 0 bottom.
         _matched_short, recipes_short, _delta_e_short = solve_image_colors_optimal(
             unique_colors_srgb.astype(np.uint8),

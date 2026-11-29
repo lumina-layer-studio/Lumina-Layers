@@ -17,6 +17,7 @@ import {
 import type {
   MaterialSolverCacheDetailsResponse,
   MaterialSolverCacheEntry,
+  MaterialSolverCacheStatusResponse,
   MaterialSolverRuntimeDetailsResponse,
   MaterialSolverRuntimeEntry,
 } from "../api/types";
@@ -41,9 +42,6 @@ interface MaterialSolverCacheStatusCardProps {
 }
 
 type Phase = "idle" | "checking" | "cached" | "missing" | "error";
-
-// The exhaustive API uses MITM_MAX_LAYER_COUNT; deeper stacks use smart caches.
-const EXHAUSTIVE_LAYER_LIMIT = 10;
 
 interface InternalState {
   phase: Phase;
@@ -85,7 +83,10 @@ export default function MaterialSolverCacheStatusCard({
 }: MaterialSolverCacheStatusCardProps) {
   const { t } = useI18n();
   const workspace = useWorkspaceMode();
-  const supportsExhaustiveBuild = layerCount <= EXHAUSTIVE_LAYER_LIMIT;
+  const [buildPolicy, setBuildPolicy] = useState<{
+    identity: string;
+    policy: MaterialSolverCacheStatusResponse["build_policy"];
+  } | null>(null);
   const [state, setState] = useState<InternalState>(INITIAL_STATE);
   const [isBuilding, setIsBuilding] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -143,6 +144,10 @@ export default function MaterialSolverCacheStatusCard({
   const runtimeGenerationRef = useRef(0);
   const cacheIdentity = JSON.stringify([cacheKey, effectiveGridResolution]);
   const runtimeIdentity = JSON.stringify([cacheKey, runtimeCandidateBudget]);
+  const currentPolicy = buildPolicy?.identity === cacheIdentity ? buildPolicy.policy : undefined;
+  // The backend owns admission; an old or pending response cannot enable a build.
+  const supportsExhaustiveBuild = currentPolicy?.supported === true;
+
 
   const runtimeBudgetOptions = useMemo(
     () =>
@@ -166,6 +171,7 @@ export default function MaterialSolverCacheStatusCard({
         gridResolution: effectiveGridResolution,
       });
       if (requestIdRef.current !== thisRequest) return;
+      setBuildPolicy({ identity: cacheIdentity, policy: response.build_policy });
       if (response.cached && response.entry) {
         setState({
           phase: "cached",
@@ -183,7 +189,7 @@ export default function MaterialSolverCacheStatusCard({
         errorMessage: tRuntime("basic_material_cache_status_error_detail"),
       });
     }
-  }, [materialDirectoryNames.length, cacheKey, effectiveGridResolution]);
+  }, [materialDirectoryNames.length, cacheKey, cacheIdentity, effectiveGridResolution]);
 
   useEffect(() => {
     refreshStatus();
@@ -537,9 +543,11 @@ export default function MaterialSolverCacheStatusCard({
         <CachedEntryDetails entry={state.entry} />
       ) : null}
 
-      {!supportsExhaustiveBuild ? (
+      {currentPolicy && !supportsExhaustiveBuild ? (
         <p className="text-[11px] text-slate-500 dark:text-slate-400">
-          {tRuntime("basic_material_cache_layer_limit_hint", { max: EXHAUSTIVE_LAYER_LIMIT })}
+          {layerCount > currentPolicy.max_layers
+            ? tRuntime("basic_material_cache_layer_limit_hint", { max: currentPolicy.max_layers })
+            : t("basic_material_cache_combination_limit_hint")}
         </p>
       ) : state.phase === "missing" && materialDirectoryNames.length > 0 ? (
         <p className="text-[11px] text-slate-500 dark:text-slate-400">

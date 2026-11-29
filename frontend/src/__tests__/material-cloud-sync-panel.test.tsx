@@ -396,6 +396,21 @@ describe("MaterialCloudSyncPanel", () => {
     expect(await screen.findByTestId("material-cloud-sync-success")).toHaveTextContent("已将「Silk PETG」添加到本地");
   });
 
+  it.each([
+    ["material_sync_busy", 409, "耗材库正在入库，请稍候重试。"],
+    ["material_registry_network", 502, "耗材下载连接失败，请检查网络后重试。"],
+    ["material_registry_timeout", 504, "耗材下载连接超时，请检查网络后重试。"],
+    ["material_registry_package_invalid", 422, "耗材包完整性校验失败，请重新下载。"],
+  ])("explains %s without blaming the package for a connection failure", async (code, status, message) => {
+    vi.mocked(installMaterialRegistryCatalogEntry).mockRejectedValueOnce({
+      response: { status, data: { detail: { code, message: "server detail" } } },
+    });
+    render(<MaterialCloudSyncPanel />);
+    expect(await screen.findByText("Silk PETG")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /下载到本地|download/i }));
+    expect(await screen.findByTestId("material-cloud-sync-error")).toHaveTextContent(message);
+  });
+
   it("shows readable install failures without raw status-code wording", async () => {
     vi.mocked(installMaterialRegistryCatalogEntry).mockRejectedValueOnce(
       new Error("Request failed with status code 500"),

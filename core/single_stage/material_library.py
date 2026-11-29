@@ -7,10 +7,11 @@ import shutil
 import tempfile
 import uuid
 import zipfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterator, Sequence
 
 from api.structured_logging import get_logger
 from core.filament_display import filament_display
@@ -736,58 +737,156 @@ def export_saved_stage_a_material_archives(
     )
 
 
-def import_saved_stage_a_material_archives(
-    *,
-    archive_path: str,
-    materials_dir: str | None = None,
-    selected_material_id: str | None = None,
+@dataclass(frozen=True)
+class PreparedMaterialArchive:
+    material_root: Path
+    staged_material_dirs: list[Path]
+    publication_dirs: list[Path]
+    package_by_directory: dict[str, dict[str, Any]]
+    selected_material_id: str
+
+    def install(
+        self, *, materials_dir: str | None = None,
+        selected_display: dict[str, Any] | None = None,
+        selected_channel: str | None = None,
+        preserve_internal_paths: bool = False,
+    ) -> MaterialArchiveImportResult:
+        from core.material_lut_synthesis import load_material_params, validate_stage_a_solver_parameters
+        target_root = Path(materials_dir or material_files.MATERIALS_DIR)
+        target_root.mkdir(parents=True, exist_ok=True)
+        material_root = self.material_root
+        staged_material_dirs = self.staged_material_dirs
+        package_by_directory = self.package_by_directory
+        selected_material_id = self.selected_material_id
+        imported_materials: list[dict[str, Any]] = []
+        created_material_dirs: list[Path] = []
+        installed_packages: list[tuple[dict[str, Any], Path]] = []
+        try:
+            for staged_material_dir, publication_dir in zip(staged_material_dirs, self.publication_dirs, strict=True):
+                relative_directory_name = material_files._relative_directory_name(
+                    material_root,
+                    staged_material_dir,
+                )
+                restore_to_library = (
+                    not preserve_internal_paths
+                    and material_files._is_internal_material_directory(relative_directory_name)
+                )
+                package = package_by_directory.get(relative_directory_name)
+                if package is not None:
+                    installed_dir = material_sync._installed_material_bundle_revision_path(
+                        target_root=target_root,
+                        package=package,
+                        include_revision_history=bool(selected_material_id),
+                    )
+                    if installed_dir is not None and (
+                        not restore_to_library or not material_files._is_internal_material_directory(
+                            material_files._relative_directory_name(target_root, installed_dir),
+                        )
+                    ):
+                        continue
+                material_archive_path = staged_material_dir / "material.json"
+                if not material_archive_path.is_file():
+                    raise FileNotFoundError(
+                        f"Saved material archive not found in ZIP: {relative_directory_name}"
+                    )
+                archive_payload = material_files._load_json_object(
+                    material_archive_path,
+                    "Saved material archive is not valid UTF-8 JSON",
+                )
+                stage_a_params_path = material_files._resolve_stage_a_params_path(
+                    staged_material_dir,
+                    archive_payload,
+                )
+                if not stage_a_params_path.is_file():
+                    raise FileNotFoundError(
+                        f"Saved Stage A parameters not found in ZIP: {relative_directory_name}"
+                    )
+                destination_name = relative_directory_name
+                if restore_to_library:
+                    # Validate with the conversion loader before publishing a restored entry.
+                    load_material_params(relative_directory_name, materials_dir=str(material_root))
+                    name = material_files._clean_optional_archive_text(archive_payload.get("material_name"))
+                    destination_name = material_files._sanitize_material_dirname(name or staged_material_dir.name)
+                    if material_files._is_internal_material_directory(destination_name):
+                        destination_name = "material"
+                else:
+                    stage_a_payload = material_files._load_json_object(
+                        stage_a_params_path,
+                        "Saved Stage A parameters are not valid UTF-8 JSON",
+                    )
+                    validate_stage_a_solver_parameters(
+                        stage_a_payload,
+                        material_label=relative_directory_name,
+                    )
+                destination_dir = material_files._import_target_material_dir(
+                    target_root,
+                    destination_name,
+                )
+                destination_dir.parent.mkdir(parents=True, exist_ok=True)
+                # Prepared on this same filesystem, so readers see either no
+                # directory or the complete validated material, never half a copy.
+                publication_dir.replace(destination_dir)
+                created_material_dirs.append(destination_dir)
+                if package is not None:
+                    if selected_material_id:
+                        if selected_display:
+                            package = {**package, "display": {**filament_display(package.get("display")), **filament_display(selected_display)}}
+                        if selected_channel:
+                            package = {**package, "channel": selected_channel}
+                    installed_packages.append((package, destination_dir))
+                imported_materials.append(
+                    _material_summary_from_saved_archive(
+                        target_root,
+                        destination_dir,
+                        archive_payload,
+                    )
+                )
+            material_sync._record_material_sync_entries(
+                target_root=target_root,
+                installed_packages=installed_packages,
+                source="catalog" if selected_material_id else "package",
+            )
+            material_files._invalidate_material_library_cache(target_root)
+        except Exception:
+            for created_dir in reversed(created_material_dirs):
+                parent_dir = created_dir.parent
+                shutil.rmtree(created_dir, ignore_errors=True)
+                material_files._prune_empty_parents(parent_dir, target_root)
+            raise
+
+        return MaterialArchiveImportResult(imported_materials=imported_materials)
+
+
+@contextmanager
+def prepare_material_archive(
+    archive_path: str, *, selected_material_id: str | None = None,
     selected_revision_id: str | None = None,
-    selected_display: dict[str, Any] | None = None,
-    selected_channel: str | None = None,
-    preserve_internal_paths: bool = False,
-) -> MaterialArchiveImportResult:
-    """Import one ZIP file containing one or more saved Stage A material archives.
-    导入一个包含一个或多个已保存 Stage A 耗材档案的 ZIP 文件。
-
-    Args:
-        archive_path: ZIP archive path to import. (要导入的 ZIP 归档路径)
-        materials_dir: Optional materials root override. (可选的 materials 根目录覆盖)
-        selected_material_id: Optional package material_id to import from a
-            bundle. (可选：从 bundle 中只导入指定 material_id)
-        selected_revision_id: Optional package revision_id to import from a
-            bundle. (可选：从 bundle 中只导入指定 revision_id)
-        selected_channel: Channel from the verified catalog entry, when available.
-        preserve_internal_paths: Keep old directory IDs when staging private
-            project resources. (项目私有资源暂存时保留旧目录 ID)
-
-    Returns:
-        MaterialArchiveImportResult: Imported material summaries. (导入后的耗材摘要)
-    """
-    from core.material_lut_synthesis import load_material_params, validate_stage_a_solver_parameters
-
+    materials_dir: str | None = None,
+) -> Iterator[PreparedMaterialArchive]:
+    """Extract and verify outside the library transaction; own staging lifetime."""
     selected_material_id = str(selected_material_id or "").strip()
     selected_revision_id = str(selected_revision_id or "").strip()
     if bool(selected_material_id) != bool(selected_revision_id):
-        raise ValueError(
-            "selected_material_id and selected_revision_id must be provided together"
-        )
+        raise ValueError("selected_material_id and selected_revision_id must be provided together")
     target_root = Path(materials_dir or material_files.MATERIALS_DIR)
-    target_root.mkdir(parents=True, exist_ok=True)
-    extract_root = Path(
-        tempfile.mkdtemp(prefix="material_archive_import_", dir=material_files.TEMP_DIR)
-    )
+    staging_root = target_root / "_sync" / "staging"
+    staging_root.mkdir(parents=True, exist_ok=True)
+    extract_root = Path(tempfile.mkdtemp(prefix="material_archive_import_", dir=staging_root))
     try:
-        extracted_root = material_package._safe_extract_material_zip(archive_path, extract_root)
+        # Archive-controlled names and publication staging occupy separate trees.
+        # A material named "_publish" must never become its own copy destination.
+        payload_root = extract_root / "payload"
+        extracted_root = material_package._safe_extract_material_zip(archive_path, payload_root)
         manifest_root = extracted_root
         if not (
             (manifest_root / material_package._MATERIAL_BUNDLE_MANIFEST_FILENAME).is_file()
             or (manifest_root / material_package._MATERIAL_EXPORT_MANIFEST_FILENAME).is_file()
         ):
             if (
-                (extract_root / material_package._MATERIAL_BUNDLE_MANIFEST_FILENAME).is_file()
-                or (extract_root / material_package._MATERIAL_EXPORT_MANIFEST_FILENAME).is_file()
+                (payload_root / material_package._MATERIAL_BUNDLE_MANIFEST_FILENAME).is_file()
+                or (payload_root / material_package._MATERIAL_EXPORT_MANIFEST_FILENAME).is_file()
             ):
-                manifest_root = extract_root
+                manifest_root = payload_root
         bundle_manifest = material_package._load_material_bundle_manifest(manifest_root)
         if selected_material_id and bundle_manifest is None:
             raise ValueError("A selected material revision requires a versioned material bundle manifest")
@@ -860,116 +959,47 @@ def import_saved_stage_a_material_archives(
             raise ValueError(
                 "Material archive ZIP does not contain any saved material directories"
             )
-
-        imported_materials: list[dict[str, Any]] = []
-        created_material_dirs: list[Path] = []
-        installed_packages: list[tuple[dict[str, Any], Path]] = []
-        try:
-            for staged_material_dir in staged_material_dirs:
-                relative_directory_name = material_files._relative_directory_name(
-                    material_root,
-                    staged_material_dir,
+        publication_dirs: list[Path] = []
+        for index, staged_dir in enumerate(staged_material_dirs):
+            publication_dir = extract_root / "_publish" / str(index)
+            relative = material_files._relative_directory_name(material_root, staged_dir)
+            package = package_by_directory.get(relative)
+            if package is not None:
+                material_package._copy_material_bundle_package_files(
+                    manifest_root=manifest_root, staged_material_dir=staged_dir,
+                    destination_dir=publication_dir, package=package,
                 )
-                restore_to_library = (
-                    not preserve_internal_paths
-                    and material_files._is_internal_material_directory(relative_directory_name)
-                )
-                package = package_by_directory.get(relative_directory_name)
-                if package is not None:
-                    installed_dir = material_sync._installed_material_bundle_revision_path(
-                        target_root=target_root,
-                        package=package,
-                        include_revision_history=bool(selected_material_id),
-                    )
-                    if installed_dir is not None and (
-                        not restore_to_library or not material_files._is_internal_material_directory(
-                            material_files._relative_directory_name(target_root, installed_dir),
-                        )
-                    ):
-                        continue
-                material_archive_path = staged_material_dir / "material.json"
-                if not material_archive_path.is_file():
-                    raise FileNotFoundError(
-                        f"Saved material archive not found in ZIP: {relative_directory_name}"
-                    )
-                archive_payload = material_files._load_json_object(
-                    material_archive_path,
-                    "Saved material archive is not valid UTF-8 JSON",
-                )
-                stage_a_params_path = material_files._resolve_stage_a_params_path(
-                    staged_material_dir,
-                    archive_payload,
-                )
-                if not stage_a_params_path.is_file():
-                    raise FileNotFoundError(
-                        f"Saved Stage A parameters not found in ZIP: {relative_directory_name}"
-                    )
-                destination_name = relative_directory_name
-                if restore_to_library:
-                    # Validate with the conversion loader before publishing a restored entry.
-                    load_material_params(relative_directory_name, materials_dir=str(material_root))
-                    name = material_files._clean_optional_archive_text(archive_payload.get("material_name"))
-                    destination_name = material_files._sanitize_material_dirname(name or staged_material_dir.name)
-                    if material_files._is_internal_material_directory(destination_name):
-                        destination_name = "material"
-                else:
-                    stage_a_payload = material_files._load_json_object(
-                        stage_a_params_path,
-                        "Saved Stage A parameters are not valid UTF-8 JSON",
-                    )
-                    validate_stage_a_solver_parameters(
-                        stage_a_payload,
-                        material_label=relative_directory_name,
-                    )
-                destination_dir = material_files._import_target_material_dir(
-                    target_root,
-                    destination_name,
-                )
-                try:
-                    if package is not None:
-                        material_package._copy_material_bundle_package_files(
-                            manifest_root=manifest_root,
-                            staged_material_dir=staged_material_dir,
-                            destination_dir=destination_dir,
-                            package=package,
-                        )
-                    else:
-                        shutil.copytree(staged_material_dir, destination_dir)
-                except Exception:
-                    if destination_dir.exists():
-                        shutil.rmtree(destination_dir, ignore_errors=True)
-                    raise
-                created_material_dirs.append(destination_dir)
-                if package is not None:
-                    if selected_material_id:
-                        if selected_display:
-                            package = {**package, "display": {**filament_display(package.get("display")), **filament_display(selected_display)}}
-                        if selected_channel:
-                            package = {**package, "channel": selected_channel}
-                    installed_packages.append((package, destination_dir))
-                imported_materials.append(
-                    _material_summary_from_saved_archive(
-                        target_root,
-                        destination_dir,
-                        archive_payload,
-                    )
-                )
-            material_sync._record_material_sync_entries(
-                target_root=target_root,
-                installed_packages=installed_packages,
-                source="catalog" if selected_material_id else "package",
-            )
-            material_files._invalidate_material_library_cache(target_root)
-        except Exception:
-            for created_dir in reversed(created_material_dirs):
-                parent_dir = created_dir.parent
-                shutil.rmtree(created_dir, ignore_errors=True)
-                material_files._prune_empty_parents(parent_dir, target_root)
-            raise
-
-        return MaterialArchiveImportResult(imported_materials=imported_materials)
+            else:
+                shutil.copytree(staged_dir, publication_dir)
+            publication_dirs.append(publication_dir)
+        yield PreparedMaterialArchive(material_root, staged_material_dirs, publication_dirs,
+                                      package_by_directory, selected_material_id)
     finally:
         shutil.rmtree(extract_root, ignore_errors=True)
+
+
+def import_saved_stage_a_material_archives(
+    *,
+    archive_path: str,
+    materials_dir: str | None = None,
+    selected_material_id: str | None = None,
+    selected_revision_id: str | None = None,
+    selected_display: dict[str, Any] | None = None,
+    selected_channel: str | None = None,
+    preserve_internal_paths: bool = False,
+) -> MaterialArchiveImportResult:
+    """Import a validated, staged archive into the local library."""
+    target_root = Path(materials_dir or material_files.MATERIALS_DIR)
+    target_root.mkdir(parents=True, exist_ok=True)
+    with prepare_material_archive(
+        archive_path, selected_material_id=selected_material_id,
+        selected_revision_id=selected_revision_id, materials_dir=str(target_root),
+    ) as prepared:
+        with material_sync._MaterialSyncRefreshFileLock(target_root):
+            return prepared.install(
+                materials_dir=materials_dir, selected_display=selected_display,
+                selected_channel=selected_channel, preserve_internal_paths=preserve_internal_paths,
+            )
 
 
 def list_saved_stage_a_material_archives(

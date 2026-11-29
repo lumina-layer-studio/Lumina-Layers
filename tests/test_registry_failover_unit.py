@@ -8,6 +8,7 @@ from api.services import lut_registry_sync as lut
 from core.registry_transport import fallback_base, fetch_catalog, map_package_url
 from core.single_stage import material_files, material_registry_client
 from core import registry_transport
+from core.errors import MaterialRegistryNetworkError
 
 
 PRIMARY = "https://primary.test/api/material-registry/v1"
@@ -60,7 +61,7 @@ def test_catalog_stops_after_one_same_origin_retry(monkeypatch):
         calls.append(request)
         raise httpx.ReadError("connection reset", request=request)
 
-    with pytest.raises(RuntimeError, match="catalog request failed"):
+    with pytest.raises(MaterialRegistryNetworkError):
         material_registry_client.list_material_registry_catalog(transport=httpx.MockTransport(handle), use_cache=False)
     assert len(calls) == 2
 
@@ -209,7 +210,7 @@ def test_catalog_does_not_retry_a_same_origin_rate_limit(monkeypatch, status, he
         calls.append(request)
         return httpx.Response(status, headers=headers)
 
-    with pytest.raises(RuntimeError, match="catalog request failed"):
+    with pytest.raises(MaterialRegistryNetworkError):
         material_registry_client.list_material_registry_catalog(transport=httpx.MockTransport(handle), use_cache=False)
     assert len(calls) == 1
 

@@ -1405,6 +1405,14 @@ export interface MaterialSolverCacheStatusResponse {
   layer_count: number;
   layer_height_mm: number;
   substrate: string;
+  build_policy?: {
+    supported: boolean;
+    max_layers: number;
+    max_combinations: number;
+    total_combinations: number;
+    estimated_peak_bytes: number;
+    max_build_bytes: number;
+  };
   entry?: MaterialSolverCacheEntry | null;
 }
 

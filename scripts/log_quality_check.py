@@ -588,8 +588,8 @@ def run_fast_mode(temp_log_path: Path, workflow: list[str]) -> dict[str, Any]:
                     ),
                 ),
                 patch(
-                    "api.routers.single_stage.load_material_solver_cache",
-                    side_effect=_mock_load_material_solver_cache,
+                    "api.routers.single_stage.load_material_solver_cache_with_fallback",
+                    side_effect=lambda *args, **kwargs: (_mock_load_material_solver_cache(), 64),
                 ),
                 patch(
                     "api.routers.single_stage.build_material_solver_cache",

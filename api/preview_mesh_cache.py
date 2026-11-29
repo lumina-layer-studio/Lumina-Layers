@@ -12,6 +12,8 @@ from collections.abc import Callable
 from contextlib import suppress
 from typing import BinaryIO
 
+from core.task_cancellation import TaskCancelled, check_task_cancelled
+
 
 def mesh_input_digest(*inputs: object) -> bytes:
     """Hash shape, dtype and contents, streaming contiguous NumPy buffers directly."""
@@ -53,7 +55,10 @@ class RecentPreviewMesh:
         build: Callable[[], str | None],
     ) -> str | None:
         with self._condition:
-            self._condition.wait_for(lambda: key not in self._building)
+            while key in self._building:
+                check_task_cancelled()
+                self._condition.wait(timeout=.05)
+            check_task_cancelled()
             if self._key == key and self._file is not None:
                 try:
                     self._file.seek(0)
@@ -69,6 +74,13 @@ class RecentPreviewMesh:
             self._building.add(key)
         try:
             path = build()
+            try:
+                check_task_cancelled()
+            except TaskCancelled:
+                if path:
+                    with suppress(OSError):
+                        os.remove(path)
+                raise
             if path:
                 self._remember(key, path, cache)
             return path

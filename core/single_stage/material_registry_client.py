@@ -6,19 +6,25 @@ metadata without a circular module import.
 
 from __future__ import annotations
 
+import copy
+from concurrent.futures import Future
+from contextlib import contextmanager, suppress
 import hashlib
 import json
+import math
 import os
+import socket
 import re
 import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterator, Sequence
 from urllib.parse import urljoin, urlsplit
 
 from api.structured_logging import get_logger
 from core.filament_display import catalog_thumbnail_metadata
+from core.errors import CoreError, MaterialRegistryNetworkError, MaterialRegistryTimeoutError, MaterialRegistryPackageError, MaterialSyncBusyError
 from core.public_resources import PUBLIC_REGISTRY_URL, material_registry_url, registry_read_token, is_static_catalog
 from core.registry_catalog_cache import CatalogAccessDenied, CatalogSnapshot, catalog_source_scope
 from core.registry_transport import (
@@ -33,7 +39,6 @@ from . import material_files, material_package, material_sync
 # Keep the existing log identity across the source split.
 _log = get_logger("core.single_stage.materials")
 
-_MATERIAL_PACKAGE_DOWNLOAD_CHUNK_BYTES = 1024 * 1024
 
 _MATERIAL_REGISTRY_REFRESH_PACKAGE_FAILURE_DETAIL = (
     "Material registry package could not be installed. "
@@ -297,6 +302,13 @@ def _request_material_registry_refresh_catalog(
 
 
 def _public_material_registry_refresh_failure_error(exc: BaseException) -> str:
+    import httpx
+    if isinstance(exc, MaterialSyncBusyError):
+        return str(exc)
+    if isinstance(exc, (httpx.TimeoutException, MaterialRegistryTimeoutError)):
+        return str(MaterialRegistryTimeoutError())
+    if isinstance(exc, (httpx.HTTPError, MaterialRegistryNetworkError)):
+        return str(MaterialRegistryNetworkError())
     message = str(exc).strip()
     for prefix, public_error in _MATERIAL_REGISTRY_REFRESH_PUBLIC_ERROR_PREFIXES.items():
         if message.startswith(prefix):
@@ -315,6 +327,14 @@ def _new_temp_material_registry_package_path() -> tuple[int, Path]:
     return fd, Path(temp_name)
 
 
+def _download_budget_seconds(name: str, default: float) -> float:
+    try:
+        value = float(os.environ.get(name, str(default)))
+    except ValueError:
+        return default
+    return value if math.isfinite(value) and value > 0 else default
+
+
 def _download_material_registry_package_to_tempfile(
     *,
     client: Any,
@@ -326,6 +346,8 @@ def _download_material_registry_package_to_tempfile(
     registry_url: str | None = None,
     channels: Sequence[str] | None = None,
 ) -> Path:
+    deadline = time.monotonic() + _download_budget_seconds("LUMINA_MATERIAL_REGISTRY_DOWNLOAD_TOTAL_S", 120.0)
+    attempt_seconds = _download_budget_seconds("LUMINA_MATERIAL_REGISTRY_DOWNLOAD_ATTEMPT_S", 60.0)
     primary = str(registry_url if registry_url is not None else material_registry_url()).rstrip("/")
     fallback = fallback_base(primary, "MATERIAL")
     try:
@@ -338,15 +360,62 @@ def _download_material_registry_package_to_tempfile(
         action=lambda base: _download_material_registry_package_once(
             client=client, package_url=package_url if base == primary else backup_package,
             headers=headers, expected_package_sha256=expected_package_sha256,
-            identity_label=identity_label, max_archive_bytes=max_archive_bytes),
+            identity_label=identity_label, max_archive_bytes=max_archive_bytes,
+            deadline=min(deadline, time.monotonic() + attempt_seconds)),
     )
+
+
+@contextmanager
+def _material_download_deadline(response: Any, deadline: float) -> Iterator[None]:
+    """Interrupt a blocked body read, not just the next progress callback.
+
+    HTTPX exposes the owned connection through its network_stream extension.
+    Each installer owns its client; aborting this stream cannot cancel another
+    material's download. Mock transports without a socket use progress checks.
+    """
+    import httpx
+    expired = threading.Event()
+    stream = response.extensions.get("network_stream")
+    def interrupt() -> None:
+        expired.set()
+        if stream is not None:
+            sock = stream.get_extra_info("socket")
+            if sock is not None:
+                with suppress(OSError):
+                    sock.shutdown(socket.SHUT_RDWR)
+            with suppress(OSError):
+                stream.close()
+    timer = threading.Timer(max(0.0, deadline - time.monotonic()), interrupt)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+        if expired.is_set() or time.monotonic() >= deadline:
+            raise httpx.ReadTimeout("Material package download deadline exceeded")
+    except (httpx.TransportError, OSError) as exc:
+        if expired.is_set():
+            raise httpx.ReadTimeout("Material package download deadline exceeded") from exc
+        raise
+    finally:
+        timer.cancel()
+        timer.join()
 
 
 def _download_material_registry_package_once(
     *, client: Any, package_url: str, headers: dict[str, str],
     expected_package_sha256: str, identity_label: str,
     max_archive_bytes: int | None = None,
+    deadline: float | None = None,
 ) -> Path:
+    import httpx
+    if deadline is None:
+        deadline = time.monotonic() + _download_budget_seconds("LUMINA_MATERIAL_REGISTRY_DOWNLOAD_ATTEMPT_S", 60.0)
+    def remaining() -> float:
+        value = deadline - time.monotonic()
+        if value <= 0:
+            raise httpx.ReadTimeout("Material package download deadline exceeded")
+        return value
+
     if max_archive_bytes is None:
         max_archive_bytes = material_package.material_package_max_archive_bytes()
     with client.stream(
@@ -354,7 +423,9 @@ def _download_material_registry_package_once(
         package_url,
         headers=headers,
         follow_redirects=False,
+        timeout=httpx.Timeout(min(remaining(), client.timeout.read or remaining())),
     ) as response:
+        remaining()
         _reject_material_registry_package_redirect(response)
         response.raise_for_status()
         content_length = str(response.headers.get("content-length") or "").strip()
@@ -372,27 +443,30 @@ def _download_material_registry_package_once(
         digest = hashlib.sha256()
         total_bytes = 0
         try:
-            with os.fdopen(fd, "wb") as handle:
-                for chunk in response.iter_bytes(
-                    chunk_size=_MATERIAL_PACKAGE_DOWNLOAD_CHUNK_BYTES
-                ):
-                    if not chunk:
-                        continue
-                    total_bytes += len(chunk)
-                    if total_bytes > max_archive_bytes:
-                        raise ValueError(
-                            "Material registry package exceeds maximum size: "
-                            f"{total_bytes} > {max_archive_bytes}"
-                        )
-                    digest.update(chunk)
-                    handle.write(chunk)
-            actual_package_sha256 = digest.hexdigest()
-            if actual_package_sha256 != expected_package_sha256:
-                raise ValueError(
-                    "Material registry package_sha256 mismatch: "
-                    f"{identity_label}"
-                )
-            return temp_package_path
+            with _material_download_deadline(response, deadline):
+                with os.fdopen(fd, "wb") as handle:
+                    # Do not aggregate into 1 MiB before checking time: a server
+                    # trickling bytes can otherwise bypass every deadline check.
+                    for chunk in response.iter_bytes():
+                        remaining()
+                        if not chunk:
+                            continue
+                        total_bytes += len(chunk)
+                        if total_bytes > max_archive_bytes:
+                            raise ValueError(
+                                "Material registry package exceeds maximum size: "
+                                f"{total_bytes} > {max_archive_bytes}"
+                            )
+                        digest.update(chunk)
+                        handle.write(chunk)
+                remaining()
+                actual_package_sha256 = digest.hexdigest()
+                if actual_package_sha256 != expected_package_sha256:
+                    raise ValueError(
+                        "Material registry package_sha256 mismatch: "
+                        f"{identity_label}"
+                    )
+                return temp_package_path
         except Exception:
             try:
                 temp_package_path.unlink()
@@ -731,7 +805,9 @@ def list_material_registry_catalog(
         except httpx.HTTPError as exc:
             if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {401, 403}:
                 raise CatalogAccessDenied(exc.response.status_code) from exc
-            raise RuntimeError("Material registry catalog request failed") from exc
+            if isinstance(exc, httpx.TimeoutException):
+                raise MaterialRegistryTimeoutError() from exc
+            raise MaterialRegistryNetworkError() from exc
         except ValueError as exc:
             raise ValueError("Material registry catalog response is invalid") from exc
 
@@ -822,7 +898,59 @@ def list_material_registry_catalog(
     )
 
 
+_INSTALL_FLIGHTS_LOCK = threading.Lock()
+_INSTALL_FLIGHTS: dict[tuple[str, str, str], tuple[str, Future]] = {}
+
+
 def install_material_registry_package(
+    *,
+    package_url: str,
+    package_sha256: str,
+    material_id: str,
+    revision_id: str,
+    registry_url: str | None = None,
+    token: str | None = None,
+    materials_dir: str | None = None,
+    timeout_s: float | None = None,
+    transport: Any = None,
+    display: dict[str, Any] | None = None,
+    channel: str | None = None,
+) -> dict[str, Any]:
+    """Join identical in-flight installs without holding the library lock."""
+    key = (os.path.normcase(str(Path(materials_dir or material_files.MATERIALS_DIR).resolve())),
+           str(material_id).strip(), str(revision_id).strip())
+    digest = _sha256_hex_from_catalog(package_sha256)
+    with _INSTALL_FLIGHTS_LOCK:
+        existing = _INSTALL_FLIGHTS.get(key)
+        if existing is not None:
+            previous_digest, future = existing
+            if previous_digest != digest:
+                raise MaterialRegistryPackageError()
+            leader = False
+        else:
+            future = Future()
+            _INSTALL_FLIGHTS[key] = (digest, future)
+            leader = True
+    if not leader:
+        return copy.deepcopy(future.result())
+    try:
+        result = _install_material_registry_package(
+            package_url=package_url, package_sha256=package_sha256,
+            material_id=material_id, revision_id=revision_id, registry_url=registry_url,
+            token=token, materials_dir=materials_dir, timeout_s=timeout_s,
+            transport=transport, display=display, channel=channel,
+        )
+        future.set_result(result)
+        return copy.deepcopy(result)
+    except BaseException as exc:
+        future.set_exception(exc)
+        raise
+    finally:
+        with _INSTALL_FLIGHTS_LOCK:
+            _INSTALL_FLIGHTS.pop(key, None)
+
+
+def _install_material_registry_package(
     *,
     package_url: str,
     package_sha256: str,
@@ -877,33 +1005,35 @@ def install_material_registry_package(
     if transport is not None:
         client_kwargs["transport"] = transport
 
-    with material_sync._MaterialSyncRefreshFileLock(target_root):
-        with httpx.Client(**client_kwargs) as client:
-            try:
-                temp_package_path = _download_material_registry_package_to_tempfile(
-                    client=client,
-                    package_url=resolved_package_url,
-                    headers=headers,
-                    expected_package_sha256=expected_package_sha256,
-                    identity_label=f"{material_id}/{revision_id}",
-                    registry_url=normalized_registry_url,
-                )
-            except httpx.HTTPError as exc:
-                raise RuntimeError("Material registry package request failed") from exc
+    with httpx.Client(**client_kwargs) as client:
         try:
-            import_result = material_library.import_saved_stage_a_material_archives(
-                archive_path=str(temp_package_path),
-                materials_dir=str(target_root),
-                selected_material_id=material_id,
-                selected_revision_id=revision_id,
-                selected_display=display,
-                selected_channel=channel,
+            temp_package_path = _download_material_registry_package_to_tempfile(
+                client=client, package_url=resolved_package_url, headers=headers,
+                expected_package_sha256=expected_package_sha256,
+                identity_label=f"{material_id}/{revision_id}", registry_url=normalized_registry_url,
             )
-        finally:
-            try:
-                temp_package_path.unlink()
-            except OSError:
-                pass
+        except httpx.TimeoutException as exc:
+            raise MaterialRegistryTimeoutError() from exc
+        except httpx.HTTPError as exc:
+            raise MaterialRegistryNetworkError() from exc
+        except ValueError as exc:
+            raise MaterialRegistryPackageError(str(exc)) from exc
+    try:
+        # ZIP traversal, CRC and manifest/content hashes are checked before the
+        # short publication transaction. The prepared directory owns its cleanup.
+        with material_library.prepare_material_archive(
+            str(temp_package_path), selected_material_id=material_id,
+            selected_revision_id=revision_id, materials_dir=str(target_root),
+        ) as prepared:
+            with material_sync._MaterialSyncRefreshFileLock(target_root):
+                import_result = prepared.install(
+                    materials_dir=str(target_root), selected_display=display,
+                    selected_channel=channel,
+                )
+    except (ValueError, TypeError, FileNotFoundError) as exc:
+        raise MaterialRegistryPackageError() from exc
+    finally:
+        temp_package_path.unlink(missing_ok=True)
 
     return {
         "registry_url": normalized_registry_url,
@@ -912,6 +1042,28 @@ def install_material_registry_package(
         "installed_count": len(import_result.imported_materials),
         "installed_materials": import_result.imported_materials,
     }
+
+
+def _material_index_entry(index: dict[str, Any], section: str, material_id: str) -> Any:
+    entries = index.get(section)
+    return entries.get(material_id) if isinstance(entries, dict) else None
+
+
+def _material_install_state(target_root: Path, material_id: str) -> tuple[Any, Any, str | None]:
+    index = material_sync._load_material_sync_index(target_root)
+    entry = _material_index_entry(index, "installed", material_id)
+    override = _material_index_entry(index, "local_overrides", material_id)
+    content_hash = None
+    if isinstance(entry, dict):
+        relative = str(entry.get("local_directory") or "")
+        directory = (target_root / relative).resolve()
+        if relative and directory.is_relative_to(target_root.resolve()):
+            try:
+                payload = material_files._load_json_object(directory / "material.json", "Invalid material archive")
+                content_hash = material_package._local_material_content_hash(directory, payload)
+            except (OSError, ValueError):
+                pass
+    return entry, override, content_hash
 
 
 def refresh_material_sync_from_registry(
@@ -949,10 +1101,10 @@ def refresh_material_sync_from_registry(
             timeout_s = 30.0
     target_root = Path(materials_dir or material_files.MATERIALS_DIR)
     target_root.mkdir(parents=True, exist_ok=True)
+    headers = {"User-Agent": "LuminaStudioMaterialSync/1"}
+    if auth_token:
+        headers["Authorization"] = f"Bearer {auth_token}"
     with material_sync._MaterialSyncRefreshFileLock(target_root):
-        headers = {"User-Agent": "LuminaStudioMaterialSync/1"}
-        if auth_token:
-            headers["Authorization"] = f"Bearer {auth_token}"
         pre_request_state_hash = material_sync._material_sync_local_state_descriptor(target_root)
         sync_index = material_sync._load_material_sync_index(target_root)
         stored_validator = material_sync._material_sync_catalog_validator(
@@ -966,27 +1118,28 @@ def refresh_material_sync_from_registry(
             and stored_validator["local_state_hash"] == pre_request_state_hash
             else None
         )
-        client_kwargs: dict[str, Any] = {
-            "timeout": float(timeout_s),
-            "follow_redirects": True,
-        }
-        if transport is not None:
-            client_kwargs["transport"] = transport
+    client_kwargs: dict[str, Any] = {
+        "timeout": float(timeout_s),
+        "follow_redirects": True,
+    }
+    if transport is not None:
+        client_kwargs["transport"] = transport
 
-        with httpx.Client(**client_kwargs) as client:
-            try:
-                catalog_response = _request_material_registry_refresh_catalog(
-                    client=client,
-                    registry_url=normalized_registry_url,
-                    channels=normalized_channels,
-                    headers=headers,
-                    etag=conditional_etag,
-                )
-                if int(catalog_response.status_code) == 304:
-                    if conditional_etag is None or stored_validator is None:
-                        raise ValueError(
-                            "Material registry returned 304 without a usable validator"
-                        )
+    with httpx.Client(**client_kwargs) as client:
+        try:
+            catalog_response = _request_material_registry_refresh_catalog(
+                client=client,
+                registry_url=normalized_registry_url,
+                channels=normalized_channels,
+                headers=headers,
+                etag=conditional_etag,
+            )
+            if int(catalog_response.status_code) == 304:
+                if conditional_etag is None or stored_validator is None:
+                    raise ValueError(
+                        "Material registry returned 304 without a usable validator"
+                    )
+                with material_sync._MaterialSyncRefreshFileLock(target_root):
                     post_response_state_hash = material_sync._material_sync_local_state_descriptor(
                         target_root
                     )
@@ -1036,69 +1189,80 @@ def refresh_material_sync_from_registry(
                             "catalog_not_modified": True,
                         }
 
-                    catalog_response = _request_material_registry_refresh_catalog(
-                        client=client,
-                        registry_url=normalized_registry_url,
-                        channels=normalized_channels,
-                        headers=headers,
-                        etag=None,
-                    )
-                    if int(catalog_response.status_code) == 304:
-                        raise ValueError(
-                            "Material registry returned 304 to an unconditional request"
-                        )
-
-                catalog_payload = catalog_response.json()
-                catalog_entries = _material_registry_catalog_entries(catalog_payload)
-                catalog_etag = material_sync._normalize_material_registry_etag(
-                    catalog_response.headers.get("etag")
+                catalog_response = _request_material_registry_refresh_catalog(
+                    client=client,
+                    registry_url=normalized_registry_url,
+                    channels=normalized_channels,
+                    headers=headers,
+                    etag=None,
                 )
-            except httpx.HTTPError as exc:
-                raise RuntimeError("Material registry catalog request failed") from exc
-            except ValueError as exc:
-                raise ValueError("Material registry catalog response is invalid") from exc
-
-            revisions_by_material: dict[str, set[str]] = {}
-            for entry in catalog_entries:
-                material_id = str(entry.get("material_id") or "").strip()
-                revision_id = str(entry.get("revision_id") or "").strip()
-                if material_id and revision_id:
-                    revisions_by_material.setdefault(material_id, set()).add(revision_id)
-            ambiguous_material_ids = {
-                material_id
-                for material_id, revision_ids in revisions_by_material.items()
-                if len(revision_ids) > 1
-            }
-            material_ids_by_signature: dict[tuple[str, str], set[str]] = {}
-            for entry in catalog_entries:
-                material_id = str(entry.get("material_id") or "").strip()
-                revision_id = str(entry.get("revision_id") or "").strip()
-                signature = material_sync._material_sync_signature(entry)
-                if material_id and revision_id and signature is not None:
-                    material_ids_by_signature.setdefault(signature, set()).add(
-                        material_id
+                if int(catalog_response.status_code) == 304:
+                    raise ValueError(
+                        "Material registry returned 304 to an unconditional request"
                     )
-            ambiguous_catalog_signatures = {
-                signature
-                for signature, material_ids in material_ids_by_signature.items()
-                if len(material_ids) > 1
-            }
-            local_paths_by_signature = material_sync._local_material_paths_by_sync_signature(target_root)
-            installed_index = sync_index.get("installed")
-            unlinked_material_ids = {
-                material_id for material_id, row in installed_index.items()
-                if isinstance(row, dict) and material_sync.catalog_material_source(row) is None
-            } if isinstance(installed_index, dict) else set()
 
-            installed_materials: list[dict[str, Any]] = []
-            existing_catalog_matches: list[tuple[dict[str, Any], Path]] = []
-            failures: list[dict[str, str]] = []
-            skipped_count = 0
-            for entry in catalog_entries:
-                material_id = str(entry.get("material_id") or "").strip()
-                revision_id = str(entry.get("revision_id") or "").strip()
-                package_url = str(entry.get("package_url") or "").strip()
-                try:
+            catalog_payload = catalog_response.json()
+            catalog_entries = _material_registry_catalog_entries(catalog_payload)
+            catalog_etag = material_sync._normalize_material_registry_etag(
+                catalog_response.headers.get("etag")
+            )
+        except httpx.TimeoutException as exc:
+            raise MaterialRegistryTimeoutError() from exc
+        except httpx.HTTPError as exc:
+            raise MaterialRegistryNetworkError() from exc
+        except ValueError as exc:
+            raise ValueError("Material registry catalog response is invalid") from exc
+
+        revisions_by_material: dict[str, set[str]] = {}
+        for entry in catalog_entries:
+            material_id = str(entry.get("material_id") or "").strip()
+            revision_id = str(entry.get("revision_id") or "").strip()
+            if material_id and revision_id:
+                revisions_by_material.setdefault(material_id, set()).add(revision_id)
+        ambiguous_material_ids = {
+            material_id
+            for material_id, revision_ids in revisions_by_material.items()
+            if len(revision_ids) > 1
+        }
+        material_ids_by_signature: dict[tuple[str, str], set[str]] = {}
+        for entry in catalog_entries:
+            material_id = str(entry.get("material_id") or "").strip()
+            revision_id = str(entry.get("revision_id") or "").strip()
+            signature = material_sync._material_sync_signature(entry)
+            if material_id and revision_id and signature is not None:
+                material_ids_by_signature.setdefault(signature, set()).add(
+                    material_id
+                )
+        ambiguous_catalog_signatures = {
+            signature
+            for signature, material_ids in material_ids_by_signature.items()
+            if len(material_ids) > 1
+        }
+        local_paths_by_signature = material_sync._local_material_paths_by_sync_signature(target_root)
+        installed_index = sync_index.get("installed")
+        unlinked_material_ids = {
+            material_id for material_id, row in installed_index.items()
+            if isinstance(row, dict) and material_sync.catalog_material_source(row) is None
+        } if isinstance(installed_index, dict) else set()
+
+        installed_materials: list[dict[str, Any]] = []
+        existing_catalog_matches: list[tuple[dict[str, Any], Path]] = []
+        failures: list[dict[str, str]] = []
+        skipped_count = 0
+        for entry in catalog_entries:
+            material_id = str(entry.get("material_id") or "").strip()
+            revision_id = str(entry.get("revision_id") or "").strip()
+            package_url = str(entry.get("package_url") or "").strip()
+            try:
+                with material_sync._MaterialSyncRefreshFileLock(target_root):
+                    current_index = material_sync._load_material_sync_index(target_root)
+                    if _material_index_entry(current_index, "installed", material_id) != _material_index_entry(sync_index, "installed", material_id):
+                        skipped_count += 1
+                        continue
+                    before_download = _material_install_state(target_root, material_id)
+                    # Reuse the discovery snapshot. Adoption revalidates the
+                    # selected directory's content and the latest index below;
+                    # rescanning the whole library here would make lock time O(N²).
                     content_hash = str(entry.get("content_hash") or "").strip()
                     if not material_id or not revision_id or not content_hash:
                         raise ValueError(
@@ -1144,59 +1308,63 @@ def refresh_material_sync_from_registry(
                         skipped_count += 1
                         continue
 
-                    resolved_package_url = _material_registry_package_url(
-                        normalized_registry_url,
-                        package_url,
-                    )
-                    expected_package_sha256 = _sha256_hex_from_catalog(
-                        entry.get("package_sha256")
-                    )
-                    temp_package_path = _download_material_registry_package_to_tempfile(
-                        client=client,
-                        package_url=resolved_package_url,
-                        headers=headers,
-                        expected_package_sha256=expected_package_sha256,
-                        identity_label=f"{material_id}/{revision_id}",
-                        registry_url=normalized_registry_url,
-                        channels=normalized_channels,
-                    )
-                    try:
-                        import_result = material_library.import_saved_stage_a_material_archives(
-                            archive_path=str(temp_package_path),
-                            materials_dir=str(target_root),
-                            selected_material_id=material_id,
-                            selected_revision_id=revision_id,
-                            selected_display=entry.get("display"),
-                            selected_channel=entry.get("channel"),
-                        )
-                    finally:
-                        try:
-                            temp_package_path.unlink()
-                        except OSError:
-                            pass
-                    installed_materials.extend(import_result.imported_materials)
-                except (httpx.HTTPError, OSError, RuntimeError, TypeError, ValueError) as exc:
-                    public_error = _public_material_registry_refresh_failure_error(exc)
-                    _log.warning(
-                        "Material registry package refresh failed",
-                        extra={
-                            "event": "material_sync_package_refresh_failed",
-                            "material_id": material_id,
-                            "revision_id": revision_id,
-                            "package_url": package_url,
-                            "error_type": type(exc).__name__,
-                            "error_message": str(exc),
-                        },
-                    )
-                    failures.append(
-                        {
-                            "material_id": material_id,
-                            "revision_id": revision_id,
-                            "package_url": package_url,
-                            "error": public_error,
-                        }
-                    )
+                resolved_package_url = _material_registry_package_url(
+                    normalized_registry_url,
+                    package_url,
+                )
+                expected_package_sha256 = _sha256_hex_from_catalog(
+                    entry.get("package_sha256")
+                )
+                temp_package_path = _download_material_registry_package_to_tempfile(
+                    client=client,
+                    package_url=resolved_package_url,
+                    headers=headers,
+                    expected_package_sha256=expected_package_sha256,
+                    identity_label=f"{material_id}/{revision_id}",
+                    registry_url=normalized_registry_url,
+                    channels=normalized_channels,
+                )
+                try:
+                    with material_library.prepare_material_archive(
+                        str(temp_package_path), selected_material_id=material_id,
+                        selected_revision_id=revision_id, materials_dir=str(target_root),
+                    ) as prepared:
+                        with material_sync._MaterialSyncRefreshFileLock(target_root):
+                            if _material_install_state(target_root, material_id) != before_download:
+                                skipped_count += 1
+                                continue
+                            import_result = prepared.install(
+                                materials_dir=str(target_root), selected_display=entry.get("display"),
+                                selected_channel=entry.get("channel"),
+                            )
+                finally:
+                    temp_package_path.unlink(missing_ok=True)
+                installed_materials.extend(import_result.imported_materials)
+            except MaterialSyncBusyError:
+                raise
+            except (httpx.HTTPError, OSError, RuntimeError, TypeError, ValueError, CoreError) as exc:
+                public_error = _public_material_registry_refresh_failure_error(exc)
+                _log.warning(
+                    "Material registry package refresh failed",
+                    extra={
+                        "event": "material_sync_package_refresh_failed",
+                        "material_id": material_id,
+                        "revision_id": revision_id,
+                        "package_url": package_url,
+                        "error_type": type(exc).__name__,
+                        "error_message": str(exc),
+                    },
+                )
+                failures.append(
+                    {
+                        "material_id": material_id,
+                        "revision_id": revision_id,
+                        "package_url": package_url,
+                        "error": public_error,
+                    }
+                )
 
+    with material_sync._MaterialSyncRefreshFileLock(target_root):
         material_sync._link_existing_catalog_revisions(target_root=target_root, matches=existing_catalog_matches)
         checked_count = len(catalog_entries)
         installed_count = len(installed_materials)
@@ -1241,14 +1409,14 @@ def refresh_material_sync_from_registry(
             failed_count=failed_count,
             catalog_validator=catalog_validator,
         )
-        return {
-            "registry_url": normalized_registry_url,
-            "channels": normalized_channels,
-            "checked_count": checked_count,
-            "installed_count": installed_count,
-            "skipped_count": skipped_count,
-            "failed_count": failed_count,
-            "installed_materials": installed_materials,
-            "failures": failures,
-            "catalog_not_modified": False,
-        }
+    return {
+        "registry_url": normalized_registry_url,
+        "channels": normalized_channels,
+        "checked_count": checked_count,
+        "installed_count": installed_count,
+        "skipped_count": skipped_count,
+        "failed_count": failed_count,
+        "installed_materials": installed_materials,
+        "failures": failures,
+        "catalog_not_modified": False,
+    }

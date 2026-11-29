@@ -3156,7 +3156,7 @@ def test_refresh_material_sync_from_registry_preserves_index_when_catalog_unavai
         assert request.url.path == "/v1/materials/catalog"
         return httpx.Response(503, json={"detail": "temporarily unavailable"})
 
-    with pytest.raises(RuntimeError, match="catalog request failed"):
+    with pytest.raises(RuntimeError, match="check your network"):
         refresh_material_sync_from_registry(
             registry_url="https://registry.test/v1",
             materials_dir=str(materials_root),
@@ -3731,29 +3731,20 @@ def test_rollback_material_sync_revision_rejects_missing_local_files(
         raise AssertionError("rollback should reject missing material files")
 
 
-def test_refresh_material_sync_from_registry_uses_cross_process_lock(
-    tmp_path: Path,
-) -> None:
+def test_refresh_material_sync_from_registry_waits_for_a_real_owner(tmp_path, monkeypatch) -> None:
+    from core.single_stage.material_sync import _MaterialSyncRefreshFileLock
+    from core.errors import MaterialSyncBusyError
+    monkeypatch.setenv("LUMINA_MATERIAL_SYNC_LOCK_TIMEOUT_S", "0.05")
     materials_root = tmp_path / "materials"
-    sync_dir = materials_root / "_sync"
-    sync_dir.mkdir(parents=True)
-    (sync_dir / "refresh.lock").write_text("active", encoding="utf-8")
-    request_count = 0
-
-    def _handler(request: httpx.Request) -> httpx.Response:
-        nonlocal request_count
-        request_count += 1
+    requests = []
+    def handler(request):
+        requests.append(request.url.path)
         return httpx.Response(500)
-
-    try:
-        refresh_material_sync_from_registry(
-            registry_url="https://registry.test/v1",
-            materials_dir=str(materials_root),
-            transport=httpx.MockTransport(_handler),
-        )
-    except RuntimeError as exc:
-        assert "already running" in str(exc)
-    else:
-        raise AssertionError("refresh should reject an active file lock")
-
-    assert request_count == 0
+    with ThreadPoolExecutor(1) as executor:
+        with _MaterialSyncRefreshFileLock(materials_root):
+            future = executor.submit(refresh_material_sync_from_registry,
+                registry_url="https://registry.test/v1", materials_dir=str(materials_root),
+                transport=httpx.MockTransport(handler))
+            with pytest.raises(MaterialSyncBusyError):
+                future.result(timeout=2)
+    assert requests == []

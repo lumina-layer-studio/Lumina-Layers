@@ -45,6 +45,11 @@ vi.mock("../api/materialCache", () => ({
   ],
 }));
 
+const BUILD_POLICY = {
+  supported: true, max_layers: 10, max_combinations: 16_777_216,
+  total_combinations: 32, estimated_peak_bytes: 134_217_728, max_build_bytes: 4_294_967_296,
+};
+
 function buildCacheEntry(
   overrides: Partial<MaterialSolverCacheEntry> = {},
 ): MaterialSolverCacheEntry {
@@ -171,10 +176,28 @@ describe("MaterialSolverCacheStatusCard", () => {
     );
   });
 
+  it.each([10, 16])("routes %i materials at 10 layers to the candidate runtime", async (count) => {
+    vi.mocked(fetchMaterialSolverCacheStatus).mockResolvedValue({
+      status: "ok", message: "", cached: false, palette_hash: "large",
+      layer_count: 10, layer_height_mm: .08, substrate: "white", entry: null,
+      build_policy: { ...BUILD_POLICY, supported: false, total_combinations: count ** 10 },
+    });
+    vi.mocked(buildMaterialSolverRuntime).mockResolvedValue({
+      status: "ok", message: "", entry: buildRuntimeEntry({ layer_count: 10 }),
+    });
+    render(<MaterialSolverCacheStatusCard materialDirectoryNames={Array.from({ length: count }, (_, i) => `mat-${i}`)} layerCount={10} layerHeightMm={.08} />);
+    await waitFor(() => expect(screen.getByText(/组合数超出穷举缓存预算/)).toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "立即构建缓存" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "构建智能缓存" }));
+    await waitFor(() => expect(buildMaterialSolverRuntime).toHaveBeenCalled());
+    expect(buildMaterialSolverCache).not.toHaveBeenCalled();
+  });
+
   it.each([{ cached: false, layers: 11 }, { cached: true, layers: 30 }])(
     "disables exhaustive build at $layers layers while keeping smart build available",
     async ({ cached, layers }) => {
       vi.mocked(fetchMaterialSolverCacheStatus).mockImplementation(async (key) => ({
+      build_policy: { ...BUILD_POLICY, supported: key.layerCount <= 10 },
         status: "ok", message: "", cached, palette_hash: "x",
         layer_count: key.layerCount, layer_height_mm: key.layerHeightMm, substrate: "white",
         entry: cached ? buildCacheEntry({ layer_count: key.layerCount }) : null,
@@ -200,6 +223,7 @@ describe("MaterialSolverCacheStatusCard", () => {
 
   it.each(["exhaustive", "smart"] as const)("ignores an old %s build after changing the layer count", async (kind) => {
     vi.mocked(fetchMaterialSolverCacheStatus).mockImplementation(async (key) => ({
+      build_policy: { ...BUILD_POLICY, supported: key.layerCount <= 10 },
       status: "ok", message: "", cached: false, palette_hash: "x",
       layer_count: key.layerCount, layer_height_mm: key.layerHeightMm, substrate: "white", entry: null,
     }));
@@ -226,6 +250,7 @@ describe("MaterialSolverCacheStatusCard", () => {
 
   it.each(["exhaustive", "smart"] as const)("ignores an old %s deletion after changing the layer count", async (kind) => {
     vi.mocked(fetchMaterialSolverCacheStatus).mockImplementation(async (key) => ({
+      build_policy: { ...BUILD_POLICY, supported: key.layerCount <= 10 },
       status: "ok", message: "", cached: true, palette_hash: "x",
       layer_count: key.layerCount, layer_height_mm: key.layerHeightMm, substrate: "white",
       entry: buildCacheEntry({ layer_count: key.layerCount }),
@@ -257,6 +282,7 @@ describe("MaterialSolverCacheStatusCard", () => {
 
   it.each(["exhaustive", "smart"] as const)("keeps the new %s build busy when an old build fails", async (kind) => {
     vi.mocked(fetchMaterialSolverCacheStatus).mockResolvedValue({
+      build_policy: BUILD_POLICY,
       status: "ok", message: "", cached: false, palette_hash: "x", layer_count: 5,
       layer_height_mm: 0.08, substrate: "white", entry: null,
     });
@@ -287,6 +313,7 @@ describe("MaterialSolverCacheStatusCard", () => {
 
   it.each(["exhaustive", "smart"] as const)("does not revive %s charts from a previous combination", async (kind) => {
     vi.mocked(fetchMaterialSolverCacheStatus).mockResolvedValue({
+      build_policy: BUILD_POLICY,
       status: "ok", message: "", cached: true, palette_hash: "x", layer_count: 5,
       layer_height_mm: 0.08, substrate: "white", entry: buildCacheEntry(),
     });
@@ -315,6 +342,7 @@ describe("MaterialSolverCacheStatusCard", () => {
 
   it.each(["exhaustive", "smart"] as const)("fetches fresh %s charts instead of reusing a late old payload", async (kind) => {
     vi.mocked(fetchMaterialSolverCacheStatus).mockResolvedValue({
+      build_policy: BUILD_POLICY,
       status: "ok", message: "", cached: true, palette_hash: "x", layer_count: 5,
       layer_height_mm: 0.08, substrate: "white", entry: buildCacheEntry(),
     });
@@ -364,6 +392,7 @@ describe("MaterialSolverCacheStatusCard", () => {
 
   it("queries and shows ready state when a cache is found", async () => {
     vi.mocked(fetchMaterialSolverCacheStatus).mockResolvedValue({
+      build_policy: BUILD_POLICY,
       status: "ok",
       message: "Cache found",
       cached: true,
@@ -415,6 +444,7 @@ describe("MaterialSolverCacheStatusCard", () => {
 
   it("shows missing state with fallback hint and build button", async () => {
     vi.mocked(fetchMaterialSolverCacheStatus).mockResolvedValue({
+      build_policy: BUILD_POLICY,
       status: "ok",
       message: "No cache found",
       cached: false,
@@ -449,6 +479,7 @@ describe("MaterialSolverCacheStatusCard", () => {
 
   it("invokes the build API and transitions to ready state on success", async () => {
     vi.mocked(fetchMaterialSolverCacheStatus).mockResolvedValue({
+      build_policy: BUILD_POLICY,
       status: "ok",
       message: "No cache found",
       cached: false,
@@ -502,6 +533,7 @@ describe("MaterialSolverCacheStatusCard", () => {
 
   it("forwards selected runtime candidate budget to status build and delete calls", async () => {
     vi.mocked(fetchMaterialSolverCacheStatus).mockResolvedValue({
+      build_policy: BUILD_POLICY,
       status: "ok",
       message: "No cache found",
       cached: false,
@@ -600,6 +632,7 @@ describe("MaterialSolverCacheStatusCard", () => {
 
   it("loads recipe coverage charts for a cached smart recipe cache", async () => {
     vi.mocked(fetchMaterialSolverCacheStatus).mockResolvedValue({
+      build_policy: BUILD_POLICY,
       status: "ok",
       message: "No cache found",
       cached: false,
@@ -659,6 +692,7 @@ describe("MaterialSolverCacheStatusCard", () => {
 
   it("deletes a cached entry after confirmation", async () => {
     vi.mocked(fetchMaterialSolverCacheStatus).mockResolvedValue({
+      build_policy: BUILD_POLICY,
       status: "ok",
       message: "Cache found",
       cached: true,
@@ -732,6 +766,7 @@ describe("MaterialSolverCacheStatusCard", () => {
 
   it("renders safe copy when cache build fails", async () => {
     vi.mocked(fetchMaterialSolverCacheStatus).mockResolvedValue({
+      build_policy: BUILD_POLICY,
       status: "ok",
       message: "No cache found",
       cached: false,
@@ -770,6 +805,7 @@ describe("MaterialSolverCacheStatusCard", () => {
 
   it("renders safe copy when cache delete fails", async () => {
     vi.mocked(fetchMaterialSolverCacheStatus).mockResolvedValue({
+      build_policy: BUILD_POLICY,
       status: "ok",
       message: "Cache found",
       cached: true,
@@ -810,6 +846,7 @@ describe("MaterialSolverCacheStatusCard", () => {
 
   it("renders safe copy when cache charts fail to load", async () => {
     vi.mocked(fetchMaterialSolverCacheStatus).mockResolvedValue({
+      build_policy: BUILD_POLICY,
       status: "ok",
       message: "Cache found",
       cached: true,
@@ -848,6 +885,7 @@ describe("MaterialSolverCacheStatusCard", () => {
 
   it("renders safe copy when the runtime status request fails", async () => {
     vi.mocked(fetchMaterialSolverCacheStatus).mockResolvedValue({
+      build_policy: BUILD_POLICY,
       status: "ok",
       message: "No cache found",
       cached: false,
@@ -882,6 +920,7 @@ describe("MaterialSolverCacheStatusCard", () => {
 
   it("renders safe copy when runtime build fails", async () => {
     vi.mocked(fetchMaterialSolverCacheStatus).mockResolvedValue({
+      build_policy: BUILD_POLICY,
       status: "ok",
       message: "No cache found",
       cached: false,
@@ -934,6 +973,7 @@ describe("MaterialSolverCacheStatusCard", () => {
 
   it("renders safe copy when runtime delete fails", async () => {
     vi.mocked(fetchMaterialSolverCacheStatus).mockResolvedValue({
+      build_policy: BUILD_POLICY,
       status: "ok",
       message: "No cache found",
       cached: false,
@@ -988,6 +1028,7 @@ describe("MaterialSolverCacheStatusCard", () => {
 
   it("renders safe copy when runtime charts fail to load", async () => {
     vi.mocked(fetchMaterialSolverCacheStatus).mockResolvedValue({
+      build_policy: BUILD_POLICY,
       status: "ok",
       message: "No cache found",
       cached: false,
@@ -1046,6 +1087,7 @@ describe("MaterialSolverCacheStatusCard", () => {
     });
 
     vi.mocked(fetchMaterialSolverCacheStatus).mockResolvedValue({
+      build_policy: BUILD_POLICY,
       status: "ok",
       message: "No cache found",
       cached: false,

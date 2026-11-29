@@ -115,6 +115,8 @@ jobs:
           tests/test_material_cache_unit.py
           tests/test_material_solver_optimal_unit.py
           tests/test_material_sync_concurrency_unit.py
+          tests/test_material_seed_unit.py
+          tests/test_resource_initialization_unit.py
           tests/test_material_sync_api_unit.py
           tests/test_material_sync_history_unit.py
           tests/test_material_sync_scheduler_unit.py
@@ -190,6 +192,8 @@ jobs:
           tests/test_material_cache_unit.py
           tests/test_material_solver_optimal_unit.py
           tests/test_material_sync_concurrency_unit.py
+          tests/test_material_seed_unit.py
+          tests/test_resource_initialization_unit.py
           tests/test_material_sync_api_unit.py
           tests/test_material_sync_history_unit.py
           tests/test_material_sync_scheduler_unit.py

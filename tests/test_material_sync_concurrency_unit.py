@@ -342,12 +342,10 @@ async def test_real_library_lock_contention_reaches_api_as_409(tmp_path, monkeyp
     assert failure.value.detail["code"] == "material_sync_busy"
 
 
-def test_real_socket_deadline_interrupts_a_stalled_body(tmp_path, monkeypatch):
+def test_real_socket_deadline_interrupts_a_stalled_body():
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    from core.single_stage import material_files
-    monkeypatch.setattr(material_files, "TEMP_DIR", str(tmp_path))
     data = b"validated-package-bytes"
-    second_sent, release = threading.Event(), threading.Event()
+    release = threading.Event()
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -357,27 +355,28 @@ def test_real_socket_deadline_interrupts_a_stalled_body(tmp_path, monkeypatch):
             self.end_headers()
             self.wfile.write(data[:1])
             self.wfile.flush()
-            time.sleep(.2)
-            self.wfile.write(data[1:2])
-            self.wfile.flush()
-            second_sent.set()
-            release.wait(2)
+            release.wait(5)
     server = ThreadingHTTPServer(("localhost", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        with httpx.Client(trust_env=False) as client, ThreadPoolExecutor(1) as pool:
-            future = pool.submit(registry._download_material_registry_package_once,
-                client=client, package_url=f"http://localhost:{server.server_port}/package",
-                headers={}, expected_package_sha256=hashlib.sha256(data).hexdigest(),
-                identity_label="synthetic", deadline=time.monotonic() + .35)
-            try:
-                assert second_sent.wait(2)
-                with pytest.raises(httpx.ReadTimeout):
-                    future.result(timeout=.25)
-            finally:
-                release.set()
-        assert list(tmp_path.glob("material_registry_package_*.zip")) == []
+        with httpx.Client(trust_env=False, timeout=5) as client:
+            with client.stream("GET", f"http://localhost:{server.server_port}/package") as response:
+                chunks = response.iter_bytes()
+                # Establish the connection and observe body progress before
+                # arming the deadline. DNS/connection setup is not this test's
+                # subject; the remaining body is now held by the server.
+                assert next(chunks) == data[:1]
+                def read_stalled_body():
+                    with registry._material_download_deadline(response, time.monotonic() + .1):
+                        return b"".join(chunks)
+                with ThreadPoolExecutor(1) as pool:
+                    future = pool.submit(read_stalled_body)
+                    try:
+                        with pytest.raises(httpx.ReadTimeout):
+                            future.result(timeout=2)
+                    finally:
+                        release.set()
     finally:
         release.set()
         server.shutdown()

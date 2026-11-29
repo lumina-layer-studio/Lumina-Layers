@@ -226,6 +226,89 @@ def test_refresh_download_does_not_block_or_overwrite_newer_manual_install(tmp_p
     assert material_sync._load_material_sync_index(root)["installed"]["same"]["revision_id"] == "rev2"
 
 
+@pytest.mark.parametrize("pause_phase", ["catalog", "package"])
+@pytest.mark.parametrize("same_directory", [True, False], ids=["same-directory", "new-directory"])
+def test_refresh_preserves_local_metadata_edits_during_network_wait(
+    tmp_path, monkeypatch, pause_phase, same_directory,
+):
+    from core.single_stage import material_library
+
+    monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_URL", "")
+    root = tmp_path / "materials"
+    packages = {}
+    for revision, directory in (
+        ("rev1", "Brand/edited"),
+        ("rev2", "Brand/edited" if same_directory else "Brand/replacement"),
+    ):
+        path = tmp_path / f"{revision}.zip"
+        content_hash = _write_v2_material_package(
+            path, material_id="edited", revision_id=revision, local_directory=directory,
+        )
+        data = path.read_bytes()
+        packages[revision] = (data, hashlib.sha256(data).hexdigest(), content_hash)
+
+    started, release = threading.Event(), threading.Event()
+    replacement_requests = []
+
+    def handler(request):
+        if "catalog" in request.url.path:
+            if pause_phase == "catalog":
+                started.set()
+                assert release.wait(5), "test catalog response was not released"
+            return httpx.Response(200, json={"schema_version": "1.0", "materials": [{
+                "material_id": "edited", "revision_id": "rev2", "content_hash": packages["rev2"][2],
+                "package_url": "/v1/rev2", "package_sha256": packages["rev2"][1], "channel": "official",
+            }]})
+        revision = request.url.path.rsplit("/", 1)[-1]
+        data = packages[revision][0]
+        if revision == "rev2":
+            replacement_requests.append(request.url.path)
+            if pause_phase == "package":
+                return httpx.Response(200, stream=PausedStream(data, started, release))
+        return httpx.Response(200, content=data)
+
+    transport = httpx.MockTransport(handler)
+    registry.install_material_registry_package(
+        registry_url="https://registry.test/v1", package_url="/v1/rev1",
+        package_sha256=packages["rev1"][1], material_id="edited", revision_id="rev1",
+        materials_dir=str(root), transport=transport,
+    )
+    initial_entry = material_sync._load_material_sync_index(root)["installed"]["edited"]
+    material_dir = root / initial_entry["local_directory"]
+    archive_path = material_dir / "material.json"
+    stage_a_path = material_dir / "stage_A_parameters.json"
+    original_bytes = (archive_path.read_bytes(), stage_a_path.read_bytes())
+
+    with ThreadPoolExecutor(1) as pool:
+        refresh = pool.submit(
+            registry.refresh_material_sync_from_registry,
+            registry_url="https://registry.test/v1", materials_dir=str(root), transport=transport,
+        )
+        try:
+            assert started.wait(5), "refresh did not reach the selected network wait"
+            # Exercise the actual product editor while the HTTP response is
+            # paused; it changes both files without updating the installed index.
+            with material_sync._MaterialSyncRefreshFileLock(root, timeout_s=1):
+                material_library.update_saved_stage_a_material_archive_metadata(
+                    directory_name=initial_entry["local_directory"], material_name="Locally edited PLA",
+                    brand="Local brand", estimated_rgb=[12, 34, 56], materials_dir=str(root),
+                )
+            edited_bytes = (archive_path.read_bytes(), stage_a_path.read_bytes())
+            assert all(before != after for before, after in zip(original_bytes, edited_bytes))
+            assert material_sync._load_material_sync_index(root)["installed"]["edited"] == initial_entry
+        finally:
+            release.set()
+        result = refresh.result(timeout=5)
+
+    assert result["installed_count"] == 0
+    assert result["skipped_count"] == 1
+    assert result["failed_count"] == 0
+    assert material_sync._load_material_sync_index(root)["installed"]["edited"] == initial_entry
+    assert (archive_path.read_bytes(), stage_a_path.read_bytes()) == edited_bytes
+    assert list(root.rglob("material.json")) == [archive_path]
+    assert len(replacement_requests) == (1 if pause_phase == "package" else 0)
+
+
 def test_trickling_download_hits_attempt_deadline_then_restarts_on_backup(tmp_path, monkeypatch, download_clock):
     monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_URL", "")
     monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_FALLBACK_URL", "https://backup.test/v1")

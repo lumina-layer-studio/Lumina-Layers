@@ -1049,8 +1049,11 @@ def _material_index_entry(index: dict[str, Any], section: str, material_id: str)
     return entries.get(material_id) if isinstance(entries, dict) else None
 
 
-def _material_install_state(target_root: Path, material_id: str) -> tuple[Any, Any, str | None]:
-    index = material_sync._load_material_sync_index(target_root)
+def _material_install_state(
+    target_root: Path, material_id: str, *, index: dict[str, Any] | None = None,
+) -> tuple[Any, Any, str | None]:
+    if index is None:
+        index = material_sync._load_material_sync_index(target_root)
     entry = _material_index_entry(index, "installed", material_id)
     override = _material_index_entry(index, "local_overrides", material_id)
     content_hash = None
@@ -1107,6 +1110,17 @@ def refresh_material_sync_from_registry(
     with material_sync._MaterialSyncRefreshFileLock(target_root):
         pre_request_state_hash = material_sync._material_sync_local_state_descriptor(target_root)
         sync_index = material_sync._load_material_sync_index(target_root)
+        tracked_material_ids: set[str] = set()
+        for section in ("installed", "local_overrides"):
+            entries = sync_index.get(section)
+            if isinstance(entries, dict):
+                tracked_material_ids.update(entries)
+        # Preserve one baseline across every network wait, including a 304
+        # retry. Local metadata edits do not necessarily change the index.
+        pre_request_install_states = {
+            material_id: _material_install_state(target_root, material_id, index=sync_index)
+            for material_id in tracked_material_ids
+        }
         stored_validator = material_sync._material_sync_catalog_validator(
             index=sync_index,
             registry_url=normalized_registry_url,
@@ -1253,13 +1267,12 @@ def refresh_material_sync_from_registry(
             material_id = str(entry.get("material_id") or "").strip()
             revision_id = str(entry.get("revision_id") or "").strip()
             package_url = str(entry.get("package_url") or "").strip()
+            initial_state = pre_request_install_states.get(material_id, (None, None, None))
             try:
                 with material_sync._MaterialSyncRefreshFileLock(target_root):
-                    current_index = material_sync._load_material_sync_index(target_root)
-                    if _material_index_entry(current_index, "installed", material_id) != _material_index_entry(sync_index, "installed", material_id):
+                    if _material_install_state(target_root, material_id) != initial_state:
                         skipped_count += 1
                         continue
-                    before_download = _material_install_state(target_root, material_id)
                     # Reuse the discovery snapshot. Adoption revalidates the
                     # selected directory's content and the latest index below;
                     # rescanning the whole library here would make lock time O(N²).
@@ -1330,7 +1343,7 @@ def refresh_material_sync_from_registry(
                         selected_revision_id=revision_id, materials_dir=str(target_root),
                     ) as prepared:
                         with material_sync._MaterialSyncRefreshFileLock(target_root):
-                            if _material_install_state(target_root, material_id) != before_download:
+                            if _material_install_state(target_root, material_id) != initial_state:
                                 skipped_count += 1
                                 continue
                             import_result = prepared.install(

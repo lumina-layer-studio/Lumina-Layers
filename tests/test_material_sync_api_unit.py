@@ -2808,7 +2808,7 @@ def test_refresh_material_sync_from_registry_repairs_local_content_drift(
     ).is_file()
 
 
-def test_refresh_material_sync_from_registry_retries_once_when_304_races_with_drift(
+def test_refresh_material_sync_from_registry_preserves_local_edit_when_304_races_with_drift(
     tmp_path: Path,
 ) -> None:
     materials_root = tmp_path / "materials"
@@ -2863,6 +2863,8 @@ def test_refresh_material_sync_from_registry_retries_once_when_304_races_with_dr
         materials_dir=str(materials_root),
         transport=transport,
     )
+    material_path = materials_root / "BrandA" / "pla-basic" / "material.json"
+    edited_bytes = material_path.read_bytes() + b"\n"
     raced = refresh_material_sync_from_registry(
         registry_url="https://registry.test/v1",
         materials_dir=str(materials_root),
@@ -2870,11 +2872,13 @@ def test_refresh_material_sync_from_registry_retries_once_when_304_races_with_dr
     )
 
     assert catalog_headers == [None, catalog_etag, None]
-    assert package_requests == 2
+    assert package_requests == 1
     assert raced["catalog_not_modified"] is False
-    assert raced["installed_count"] == 1
+    assert raced["installed_count"] == 0
+    assert raced["skipped_count"] == 1
     assert raced["failed_count"] == 0
-    assert len(list(materials_root.rglob("material.json"))) == 2
+    assert list(materials_root.rglob("material.json")) == [material_path]
+    assert material_path.read_bytes() == edited_bytes
 
 
 def test_refresh_material_sync_from_registry_rejects_cross_origin_package_url(

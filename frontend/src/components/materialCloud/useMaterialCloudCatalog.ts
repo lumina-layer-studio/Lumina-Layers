@@ -14,6 +14,7 @@ import type {
   MaterialSyncStatusResponse,
 } from "../../api/types";
 import { useI18n } from "../../i18n/context";
+import { tRuntime } from "../../i18n/runtime";
 import { useCommunityStore } from "../../stores/communityStore";
 import { buildResourceSearch, filterResources, resourceFacets, hasResourceFilters, EMPTY_RESOURCE_FILTERS, type ResourceFilters } from "../../utils/resourceSearch";
 import { clampPage, resolvePageCount } from "../ui/paginationModel";
@@ -98,6 +99,14 @@ const resolveErrorMessage = (err: unknown, fallback: string): string =>
   apiErrorToVisibleMessage(err, readApiErrorDetail(err) ?? fallback);
 
 const resolveInstallErrorMessage = (err: unknown, fallback: string): string => {
+  const detail = (err as { response?: { data?: { detail?: unknown } } } | null)?.response?.data?.detail;
+  const code = detail && typeof detail === "object" && "code" in detail ? detail.code : null;
+  switch (code) {
+    case "material_sync_busy": return tRuntime("mat_sync_busy_error");
+    case "material_registry_network": return tRuntime("mat_sync_network_error");
+    case "material_registry_timeout": return tRuntime("mat_sync_timeout_error");
+    case "material_registry_package_invalid": return tRuntime("mat_sync_package_error");
+  }
   if (
     readApiErrorStatus(err) === 422
     && readApiErrorDetail(err) === MATERIAL_REGISTRY_STALE_INSTALL_DETAIL

@@ -27,6 +27,28 @@ class CoreValidationError(CoreError):
         super().__init__(detail=detail, error_type="core_validation_error")
 
 
+class MaterialSyncBusyError(CoreError, RuntimeError):
+    def __init__(self, detail: str = "耗材库正在入库，请稍候重试。 / The material library is busy; please retry shortly."):
+        super().__init__(detail, "material_sync_busy")
+
+
+class MaterialRegistryNetworkError(CoreError, RuntimeError):
+    def __init__(self, detail: str = "耗材下载连接失败，请检查网络后重试。 / Material download failed; check your network and retry."):
+        super().__init__(detail, "material_registry_network")
+
+
+class MaterialRegistryTimeoutError(MaterialRegistryNetworkError):
+    def __init__(self, detail: str = "耗材下载连接超时，请检查网络后重试。 / Material download timed out; check your network and retry."):
+        super().__init__(detail)
+        self.error_type = "material_registry_timeout"
+
+
+class MaterialRegistryPackageError(CoreValidationError, ValueError):
+    def __init__(self, detail: str = "耗材包完整性校验失败，请重新下载。 / Material package validation failed; download it again."):
+        super().__init__(detail)
+        self.error_type = "material_registry_package_invalid"
+
+
 class CoatingLayerHeightError(CoreValidationError):
     """The selected nozzle cannot divide the requested film into printable layers."""
 

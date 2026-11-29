@@ -9,6 +9,10 @@ from core.errors import (
     CoreProcessingError,
     CoreValidationError,
     MaterialArchiveUnavailableError,
+    MaterialSyncBusyError,
+    MaterialRegistryNetworkError,
+    MaterialRegistryTimeoutError,
+    MaterialRegistryPackageError,
     NativeMaterialSelectionError,
     TemplateLayoutError,
     TemplateMaterialMappingError,
@@ -143,6 +147,11 @@ def to_http_exception(exc: Exception, context: str) -> HTTPException:
             status_code=WORKSHOP_BACKEND_STATUS_BY_CODE.get(exc.code, 422),
             detail={"code": exc.code, "message": str(exc)},
         )
+    if isinstance(exc, (MaterialSyncBusyError, MaterialRegistryNetworkError, MaterialRegistryPackageError)):
+        status = (409 if isinstance(exc, MaterialSyncBusyError) else
+                  504 if isinstance(exc, MaterialRegistryTimeoutError) else
+                  502 if isinstance(exc, MaterialRegistryNetworkError) else 422)
+        return HTTPException(status_code=status, detail={"code": exc.error_type, "message": exc.detail})
     if isinstance(exc, MaterialArchiveUnavailableError):
         return HTTPException(status_code=422, detail={"code": exc.error_type, "message": exc.detail})
     if isinstance(exc, CoreValidationError):

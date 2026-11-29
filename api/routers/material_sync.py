@@ -10,6 +10,8 @@ from typing import NoReturn
 
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 
+from api.errors import to_http_exception
+from core.errors import CoreError
 from api.file_bridge import UploadTooLargeError, upload_to_tempfile
 from api.schemas.single_stage import (
     MaterialRegistryInstallRequest,
@@ -70,7 +72,7 @@ def _raise_material_sync_error(
     event: str,
     exc: Exception,
     status_code: int,
-    detail: str,
+    detail: object,
     **fields: object,
 ) -> NoReturn:
     log.warning(
@@ -220,6 +222,12 @@ async def material_sync_catalog(
             list_material_registry_catalog, query=q, limit=limit, offset=offset,
             **({"use_cache": False} if refresh else {}),
         )
+    except CoreError as exc:
+        mapped = to_http_exception(exc, "Material sync")
+        _raise_material_sync_error(
+            event="material_sync_catalog_failed", exc=exc,
+            status_code=mapped.status_code, detail=mapped.detail,
+        )
     except ValueError as exc:
         _raise_material_sync_error(
             event="material_sync_catalog_failed",
@@ -304,7 +312,11 @@ async def material_sync_install(
             suffix=".zip",
             max_bytes=material_package_max_archive_bytes(),
         )
-        result = import_saved_stage_a_material_archives(archive_path=archive_path)
+        result = await asyncio.to_thread(import_saved_stage_a_material_archives, archive_path=archive_path)
+    except CoreError as exc:
+        mapped = to_http_exception(exc, "Material sync")
+        _raise_material_sync_error(event="material_sync_install_failed", exc=exc,
+                                   status_code=mapped.status_code, detail=mapped.detail)
     except FileNotFoundError as exc:
         _raise_material_sync_error(
             event="material_sync_install_failed",
@@ -368,6 +380,12 @@ async def material_sync_install_from_registry(
     """
     try:
         catalog_entry = await asyncio.to_thread(_find_catalog_install_entry, payload)
+    except CoreError as exc:
+        mapped = to_http_exception(exc, "Material sync")
+        _raise_material_sync_error(
+            event="material_sync_install_from_registry_failed", exc=exc,
+            status_code=mapped.status_code, detail=mapped.detail,
+        )
     except ValueError as exc:
         _raise_material_sync_error(
             event="material_sync_install_from_registry_failed",
@@ -417,6 +435,12 @@ async def material_sync_install_from_registry(
             revision_id=payload.revision_id,
             display=catalog_entry.get("display"),
             channel=catalog_entry.get("channel"),
+        )
+    except CoreError as exc:
+        mapped = to_http_exception(exc, "Material sync")
+        _raise_material_sync_error(
+            event="material_sync_install_from_registry_failed", exc=exc,
+            status_code=mapped.status_code, detail=mapped.detail,
         )
     except (ValueError, TypeError) as exc:
         _raise_material_sync_error(
@@ -491,6 +515,12 @@ async def material_sync_refresh(
     """
     try:
         result = await asyncio.to_thread(refresh_material_sync_from_registry)
+    except CoreError as exc:
+        mapped = to_http_exception(exc, "Material sync")
+        _raise_material_sync_error(
+            event="material_sync_refresh_failed", exc=exc,
+            status_code=mapped.status_code, detail=mapped.detail,
+        )
     except ValueError as exc:
         _raise_material_sync_error(
             event="material_sync_refresh_failed",
@@ -560,10 +590,15 @@ async def material_sync_rollback(
     将一个已同步耗材回滚到历史 revision。
     """
     try:
-        result = rollback_material_sync_revision(
+        result = await asyncio.to_thread(
+            rollback_material_sync_revision,
             material_id=payload.material_id,
             revision_id=payload.revision_id,
         )
+    except CoreError as exc:
+        mapped = to_http_exception(exc, "Material sync")
+        _raise_material_sync_error(event="material_sync_rollback_failed", exc=exc,
+                                   status_code=mapped.status_code, detail=mapped.detail)
     except FileNotFoundError as exc:
         _raise_material_sync_error(
             event="material_sync_rollback_failed",

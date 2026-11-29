@@ -11,6 +11,7 @@ S11 — GLB 3D 预览导出。
 - generate_empty_bed_glb: 空热床 GLB
 """
 
+from core.task_cancellation import check_task_cancelled
 from api.structured_logging import get_logger
 from functools import lru_cache
 import os
@@ -1229,6 +1230,7 @@ def _add_material_matrix_color_meshes(
 
     added = 0
     for layer_idx in range(1, layer_count):
+        check_task_cancelled()
         layer = material_matrix[:, :, layer_idx]
         valid_ids = np.unique(layer[np.logical_and(mask_solid, layer >= 0)])
         z_offset_mm = float(layer_count - layer_idx - 1) * layer_height_mm
@@ -1236,6 +1238,7 @@ def _add_material_matrix_color_meshes(
         material_segments: list[dict[str, int | str]] = []
         vertex_cursor = 0
         for raw_material_id in valid_ids:
+            check_task_cancelled()
             material_id = int(raw_material_id)
             color_match = np.logical_and(mask_solid, layer == material_id)
             if not np.any(color_match):
@@ -1465,6 +1468,7 @@ def generate_segmented_glb(
         ``cache`` 本身属于单个会话，因此该写入不会跨会话，但调用方
         不能把入参当作只读。
     """
+    check_task_cancelled()
     if cache is None:
         return None
 
@@ -1515,6 +1519,7 @@ def generate_segmented_glb(
         _glb_t0 = time.perf_counter()
 
         # 1. Downsample large images
+        check_task_cancelled()
         _t = time.perf_counter()
         height, width = matched_rgb.shape[:2]
         total_pixels = width * height
@@ -1555,6 +1560,7 @@ def generate_segmented_glb(
         _t_downsample = time.perf_counter() - _t
 
         # 2. Extract unique colors and pixel counts (solid pixels only)
+        check_task_cancelled()
         _t = time.perf_counter()
         flat_mask = mask_solid.reshape(-1)
         solid_idx = np.flatnonzero(flat_mask)
@@ -1584,6 +1590,7 @@ def generate_segmented_glb(
         _t_unique = time.perf_counter() - _t
 
         # 3. Merge low-frequency colors if exceeding max_meshes
+        check_task_cancelled()
         _t = time.perf_counter()
         if n_unique > max_meshes:
             _log.debug(
@@ -1629,6 +1636,7 @@ def generate_segmented_glb(
         # 4. Build colour geometry + extract 2D contours (single pass).
         # Material archives concatenate the colour parts into one appearance
         # node after this loop, so unique colours do not multiply draw calls.
+        check_task_cancelled()
         _t = time.perf_counter()
         scene = trimesh.Scene()
         contours_data: dict[str, list[list[list[float]]]] = {}
@@ -1662,6 +1670,7 @@ def generate_segmented_glb(
         requested_kernel = _resolve_kernel_choice()
         use_material_color = requested_kernel in {"rasterio_manifold3d", "auto"}
         for code_idx, code in enumerate(unique_codes):
+            check_task_cancelled()
             r = int((code >> 16) & 0xFF)
             g = int((code >> 8) & 0xFF)
             b = int(code & 0xFF)
@@ -1688,6 +1697,7 @@ def generate_segmented_glb(
                 )
                 identity_codes_for_color = height_identity_codes_flat[idxs]
                 for raw_height_code in np.unique(identity_codes_for_color):
+                    check_task_cancelled()
                     height_code = int(raw_height_code)
                     height_idxs = idxs[
                         identity_codes_for_color == raw_height_code
@@ -1789,6 +1799,7 @@ def generate_segmented_glb(
             return None
 
         # 4.5 Build backing plate mesh (contour extrusion)
+        check_task_cancelled()
         _t = time.perf_counter()
         backing_source_mask = backing_mask if backing_mask is not None else mask_solid
         backing_mesh = _build_backing_plate_mesh(
@@ -1806,6 +1817,7 @@ def generate_segmented_glb(
         if outline_mesh is not None:
             scene.add_geometry(outline_mesh, node_name="Outline", geom_name="Outline")
 
+        check_task_cancelled()
         _t = time.perf_counter()
         canvas_bounds_mesh = _build_preview_canvas_bounds_mesh(
             width=width,
@@ -1824,11 +1836,13 @@ def generate_segmented_glb(
         _log.debug(f"Extracted contours for {len(contours_data)} colors")
 
         # 6. Export GLB
+        check_task_cancelled()
         _t = time.perf_counter()
         glb_path = output_path
         export_kwargs = {}
         if _resolve_kernel_choice() in {"rasterio_manifold3d", "auto"}:
             export_kwargs["buffer_postprocessor"] = _sort_triangle_index_buffers_for_gzip
+        check_task_cancelled()
         scene.export(glb_path, file_type="glb", **export_kwargs)
         _t_export = time.perf_counter() - _t
 

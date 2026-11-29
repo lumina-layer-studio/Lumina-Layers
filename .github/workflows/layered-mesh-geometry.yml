@@ -55,6 +55,15 @@ jobs:
           python = pathlib.Path('.venv') / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
           subprocess.run([str(python), 'scripts/verify_source_install.py',
                           '--report-dir', 'source-install-report'], check=True)
+      - name: Verify material cache and cloud install UI
+        if: runner.os == 'Linux'
+        run: |
+          python scripts/run_vitest.py run \
+            src/__tests__/material-solver-cache-status-card.test.tsx \
+            src/__tests__/material-cloud-sync-panel.test.tsx \
+            src/__tests__/material-sync-api.test.ts \
+            src/__tests__/material-cache-api.test.ts
+          pnpm --dir frontend exec tsc --noEmit -p tsconfig.app.json
       - name: Exercise OpenMP isolation in the macOS source environment
         if: runner.os == 'macOS'
         run: |
@@ -98,6 +107,22 @@ jobs:
           python -m pytest
           tests/test_task_parallelism_runtime_unit.py
           tests/test_converter_parallelism_recovery_integration.py -q
+
+      - name: Verify bounded material memory and crash-safe synchronization
+        run: >-
+          python -m pytest
+          tests/test_material_memory_bounds_unit.py
+          tests/test_material_cache_unit.py
+          tests/test_material_solver_optimal_unit.py
+          tests/test_material_sync_concurrency_unit.py
+          tests/test_material_sync_api_unit.py
+          tests/test_material_sync_history_unit.py
+          tests/test_material_sync_scheduler_unit.py
+          tests/test_registry_failover_unit.py
+          tests/test_registry_catalog_errors_unit.py
+          tests/test_async_glb_unit.py
+          tests/test_glb_cancellation_unit.py
+          tests/test_preview_mesh_cache_unit.py -q
 
       - name: Exercise layered geometry and 3MF writer contracts
         run: >-
@@ -157,6 +182,22 @@ jobs:
           python -m pytest
           tests/test_task_parallelism_runtime_unit.py
           tests/test_converter_parallelism_recovery_integration.py -q
+
+      - name: Verify bounded material memory and crash-safe synchronization
+        run: >-
+          python -m pytest
+          tests/test_material_memory_bounds_unit.py
+          tests/test_material_cache_unit.py
+          tests/test_material_solver_optimal_unit.py
+          tests/test_material_sync_concurrency_unit.py
+          tests/test_material_sync_api_unit.py
+          tests/test_material_sync_history_unit.py
+          tests/test_material_sync_scheduler_unit.py
+          tests/test_registry_failover_unit.py
+          tests/test_registry_catalog_errors_unit.py
+          tests/test_async_glb_unit.py
+          tests/test_glb_cancellation_unit.py
+          tests/test_preview_mesh_cache_unit.py -q
 
       - name: Exercise production geometry and writer contracts
         run: >-

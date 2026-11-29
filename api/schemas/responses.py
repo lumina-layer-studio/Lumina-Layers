@@ -581,6 +581,15 @@ class MaterialSolverCacheEntryResponse(BaseModel):
     cache_file_size_bytes: int = 0
 
 
+class MaterialSolverCacheBuildPolicy(BaseModel):
+    supported: bool
+    max_layers: int
+    max_combinations: int
+    total_combinations: int
+    estimated_peak_bytes: int
+    max_build_bytes: int
+
+
 class MaterialSolverCacheStatusResponse(BaseModel):
     """Status check for a specific ``(palette, N, t, substrate)`` combination.
     针对指定 ``(调色板, 层数, 层厚, 基底)`` 组合的缓存状态。
@@ -597,6 +606,7 @@ class MaterialSolverCacheStatusResponse(BaseModel):
     layer_count: int
     layer_height_mm: float
     substrate: str
+    build_policy: MaterialSolverCacheBuildPolicy
     entry: MaterialSolverCacheEntryResponse | None = None
 
 

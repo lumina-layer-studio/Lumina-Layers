@@ -90,6 +90,37 @@ EXACT_MODE_MAX_COMBINATIONS: int = 100_000
 """Hard cap on total combinations allowed in exact mode.
 精确模式组合数上限，作为最终安全阀。"""
 
+# These limits apply only to optional exhaustive disk caches, never to the
+# bounded candidate runtime or the number of materials a user can select.
+EXHAUSTIVE_CACHE_MAX_COMBINATIONS = 16_777_216
+EXHAUSTIVE_CACHE_BUILD_MAX_BYTES = 4 * 1024**3
+
+
+def exhaustive_cache_build_policy(material_count: int, layer_count: int) -> dict[str, int | bool]:
+    combinations = material_count ** layer_count
+    # Input runs, merged columns, sort indices and the fixed prediction workspace.
+    estimated_bytes = combinations * (3 * (53 + layer_count) + 64) + 128 * 1024**2
+    return {
+        "supported": (MIN_LAYER_COUNT <= layer_count <= MAX_LAYER_COUNT
+                      and material_count > 0
+                      and combinations <= EXHAUSTIVE_CACHE_MAX_COMBINATIONS
+                      and estimated_bytes <= EXHAUSTIVE_CACHE_BUILD_MAX_BYTES),
+        "max_layers": MAX_LAYER_COUNT,
+        "max_combinations": EXHAUSTIVE_CACHE_MAX_COMBINATIONS,
+        "total_combinations": combinations,
+        "estimated_peak_bytes": estimated_bytes,
+        "max_build_bytes": EXHAUSTIVE_CACHE_BUILD_MAX_BYTES,
+    }
+
+
+def validate_exhaustive_cache_build(material_count: int, layer_count: int) -> None:
+    if not exhaustive_cache_build_policy(material_count, layer_count)["supported"]:
+        raise ValueError(
+            "此组合超出穷举缓存的组合数或内存预算；请构建候选运行时，正常配色不受影响。"
+            " / This combination exceeds the exhaustive cache budget; build the "
+            "candidate runtime (/material-solver-runtime/build) instead."
+        )
+
 DEFAULT_GRID_RESOLUTION: int = 64
 """Lab grid cells per axis. Total cell count is ``grid_resolution ** 3``.
 
@@ -120,9 +151,9 @@ Each tier doubles the per-axis cell count. Since
 :func:`build_material_solver_cache` uses sparse per-bucket storage,
 build memory does *not* scale with ``grid_resolution ** 3``; it scales
 with the number of physically reachable recipes
-(``materials ** layers``), bounded above by ``valid_cell_count``. So
-the high tiers are limited by lookup-time and cache-file size rather
-than RAM:
+(``materials ** layers``). Admission checks both the recipe count and a
+conservative byte budget; columnar compaction keeps that bound independent
+of the number of empty grid cells:
 
 ================  ============  ===============================
 grid_resolution   total buckets  notes / 备注
@@ -1691,6 +1722,84 @@ def _groupby_argmin(
     return unique_buckets, row_indices
 
 
+@dataclass
+class _CacheRun:
+    """Sorted, unique columns. Earlier runs win exact-distance ties."""
+
+    keys: np.ndarray
+    delta: np.ndarray
+    recipes: np.ndarray
+    srgb: np.ndarray
+    lab: np.ndarray
+
+    @property
+    def nbytes(self) -> int:
+        return sum(column.nbytes for column in self.columns())
+
+    def columns(self) -> tuple[np.ndarray, ...]:
+        return self.keys, self.delta, self.recipes, self.srgb, self.lab
+
+
+def _merge_cache_runs(left: _CacheRun, right: _CacheRun) -> _CacheRun:
+    # lexsort is stable: left (older) precedes right for equal key AND delta.
+    keys = np.concatenate((left.keys, right.keys))
+    delta = np.concatenate((left.delta, right.delta))
+    unique, rows = _groupby_argmin(keys, delta)
+    return _CacheRun(
+        unique, delta[rows],
+        *(np.concatenate((a, b))[rows] for a, b in
+          zip(left.columns()[2:], right.columns()[2:])),
+    )
+
+
+class _CacheRuns:
+    """Binary compaction keeps merging work logarithmic, without Python rows."""
+
+    def __init__(self) -> None:
+        self.levels: list[_CacheRun | None] = []
+
+    def add(self, run: _CacheRun) -> None:
+        level = 0
+        while level < len(self.levels) and self.levels[level] is not None:
+            previous = self.levels[level]
+            assert previous is not None
+            self._check_merge(previous, run)
+            run = _merge_cache_runs(previous, run)
+            self.levels[level] = None
+            level += 1
+        if level == len(self.levels):
+            self.levels.append(run)
+        else:
+            self.levels[level] = run
+
+    def _check_merge(self, left: _CacheRun, right: _CacheRun) -> None:
+        resident = sum(run.nbytes for run in self.levels if run is not None)
+        working = 2 * (left.nbytes + right.nbytes) + 64 * (left.keys.size + right.keys.size)
+        if resident + working > EXHAUSTIVE_CACHE_BUILD_MAX_BYTES:
+            raise ValueError("穷举缓存内存预算不足，请构建候选运行时。 / "
+                             "Exhaustive cache memory budget exceeded; use the candidate runtime.")
+
+    @property
+    def row_count(self) -> int:
+        return sum(run.keys.size for run in self.levels if run is not None)
+
+    def finish(self) -> _CacheRun:
+        result = None
+        # Larger levels contain earlier chunks, so merge in chronological order.
+        for level in reversed(range(len(self.levels))):
+            run = self.levels[level]
+            if run is None:
+                continue
+            self.levels[level] = None
+            if result is None:
+                result = run
+            else:
+                self._check_merge(result, run)
+                result = _merge_cache_runs(result, run)
+        assert result is not None
+        return result
+
+
 def _compute_uniform_recipes(
     materials: list[MaterialParams],
     layer_count: int,
@@ -1974,6 +2083,8 @@ def build_material_solver_cache(
             f"grid_resolution must be in [8, 2048], got {grid_resolution}"
         )
 
+    validate_exhaustive_cache_build(len(materials), layer_count)
+
     start_time = time.time()
 
     # Re-order materials to canonical order for storage.
@@ -2021,26 +2132,10 @@ def build_material_solver_cache(
     K_top = top_alpha.shape[0]
     total_combinations = int(K_top) * int(K_bot)
 
-    # Sparse per-bucket state.
-    # ``best`` maps (flat_bucket_idx, srgb_key) -> (delta, recipe_int8, srgb_u8, lab_f64, center_f64).
-    # Only buckets that have actually been reached by some recipe consume
-    # memory, so the build cost scales with ``min(total_combinations,
-    # valid_cell_count)`` instead of ``grid_resolution ** 3``. This is what
-    # makes 1024 / 2048 tiers physically feasible: at 8 mats × 5 layers the
-    # dict holds at most 32 768 entries (~2.5 MB) regardless of the grid
-    # tier, while the dense equivalent at 2048 would have demanded ~560 GB.
-    # 稀疏每桶状态：``best`` 仅为真正命中的桶分配空间，因此构建期内存
-    # 取决于 ``min(总配方数, 有效桶数)`` 而非 ``grid_resolution ** 3``，
-    # 这是 1024/2048 档真正可用的关键。
     total_buckets = grid_resolution ** 3
-    best: dict[
-        tuple[int, int],
-        tuple[float, np.ndarray, np.ndarray, np.ndarray, np.ndarray],
-    ] = {}
-
-    # Chunk tops so each temporary matrix stays at the existing local block size.
-    # 顶/底分桶分块，单块 (sub × K_bot × 24B) 受既有局部块大小限制。
-    per_row_bytes = K_bot * 24
+    runs = _CacheRuns()
+    # Account for prediction, Lab conversion, bucketing and sorting, not just RGB.
+    per_row_bytes = K_bot * 256
     chunk_size = max(1, min(K_top, _CHUNK_TARGET_BYTES // max(per_row_bytes, 1)))
     num_chunks = (K_top + chunk_size - 1) // chunk_size
 
@@ -2062,7 +2157,7 @@ def build_material_solver_cache(
 
         bucket_idx, bucket_center = _lab_to_bucket_index(flat_lab, grid_resolution)
         visible_bucket_idx = (
-            bucket_idx.astype(np.uint64) << np.uint64(24)
+            (bucket_idx.astype(np.int64) + 2**31).astype(np.uint64) << np.uint64(24)
         ) | _pack_srgb(flat_srgb)
         delta_to_center = np.linalg.norm(flat_lab - bucket_center, axis=1)
 
@@ -2076,7 +2171,6 @@ def build_material_solver_cache(
         chunk_best_deltas = delta_to_center[row_indices]
         chunk_best_srgb = flat_srgb[row_indices]
         chunk_best_lab = flat_lab[row_indices]
-        chunk_best_centers = bucket_center[row_indices]
 
         # Rebuild recipes for these rows. Each row index is a flat index into
         # (sub, K_bot): top_i = row // K_bot, bot_i = row % K_bot.
@@ -2096,48 +2190,8 @@ def build_material_solver_cache(
         if top_depth > 0:
             chunk_recipes[:, bottom_depth:] = chunk_top_recipes
 
-        # Vectorised lookup of previous-best deltas; missing buckets default
-        # to +inf so the first hit always wins.
-        # 向量化拉出旧最优 delta；未命中桶默认 +inf，保证首发必胜。
-        unique_bucket_idx = bucket_idx[row_indices]
-        unique_srgb_key = _pack_srgb(chunk_best_srgb)
-        unique_keys = [
-            (int(b), int(s))
-            for b, s in zip(unique_bucket_idx, unique_srgb_key)
-        ]
-        prev_deltas = np.fromiter(
-            (best[key][0] if key in best else np.inf for key in unique_keys),
-            dtype=np.float64,
-            count=len(unique_keys),
-        )
-        improved = chunk_best_deltas < prev_deltas
-        if not np.any(improved):
-            if progress_callback is not None:
-                fraction = (chunk_idx + 1) / max(num_chunks, 1)
-                progress_callback(
-                    fraction,
-                    {
-                        "chunk_index": chunk_idx + 1,
-                        "total_chunks": num_chunks,
-                        "valid_bucket_count": len(best),
-                        "elapsed_seconds": time.time() - start_time,
-                    },
-                )
-            continue
-
-        # Write back the improved entries. The per-row arrays are tiny
-        # (3-9 ints / floats per entry), so the Python-level loop here is
-        # negligible vs the chunk-wide vectorised numpy work above.
-        # 回写改进项；每条记录非常小，Python 循环开销可忽略。
-        for i in np.flatnonzero(improved):
-            key = unique_keys[i]
-            best[key] = (
-                float(chunk_best_deltas[i]),
-                chunk_recipes[i].copy(),
-                chunk_best_srgb[i].copy(),
-                chunk_best_lab[i].copy(),
-                chunk_best_centers[i].copy(),
-            )
+        runs.add(_CacheRun(unique_visible_buckets, chunk_best_deltas,
+                           chunk_recipes, chunk_best_srgb, chunk_best_lab))
 
         if progress_callback is not None:
             fraction = (chunk_idx + 1) / max(num_chunks, 1)
@@ -2146,40 +2200,32 @@ def build_material_solver_cache(
                 {
                     "chunk_index": chunk_idx + 1,
                     "total_chunks": num_chunks,
-                    "valid_bucket_count": len(best),
+                    "valid_bucket_count": runs.row_count,
+                    "valid_bucket_count_is_upper_bound": True,
                     "elapsed_seconds": time.time() - start_time,
                 },
             )
 
-    # Materialize sparse output in canonical (ascending bucket_idx) order so
-    # downstream lookups can rely on a stable layout. The dense build path
-    # used to extract via ``np.isfinite(best_delta)``, which preserved the
-    # natural array order (== ascending bucket_idx); ``sorted(best)`` here
-    # reproduces that same order so existing on-disk caches and any caller
-    # that depends on row order keep working unchanged.
-    # 按桶号升序输出，与原密集路径的 np.isfinite 抽取序列一致，保证旧缓存
-    # 与依赖行序的下游代码无需改动。
-    sorted_keys = sorted(best.keys())
-    valid_count = len(sorted_keys)
-    if valid_count > 0:
-        lab_centers = np.empty((valid_count, 3), dtype=np.float32)
-        recipes = np.empty((valid_count, layer_count), dtype=np.int8)
-        achieved_srgb = np.empty((valid_count, 3), dtype=np.uint8)
-        achieved_lab = np.empty((valid_count, 3), dtype=np.float32)
-        center_delta_e = np.empty(valid_count, dtype=np.float32)
-        for row_idx, key in enumerate(sorted_keys):
-            delta_e, recipe, srgb, lab, center = best[key]
-            center_delta_e[row_idx] = float(delta_e)
-            recipes[row_idx] = recipe
-            achieved_srgb[row_idx] = srgb
-            achieved_lab[row_idx] = lab
-            lab_centers[row_idx] = center
-    else:
-        lab_centers = np.zeros((0, 3), dtype=np.float32)
-        recipes = np.zeros((0, layer_count), dtype=np.int8)
-        achieved_srgb = np.zeros((0, 3), dtype=np.uint8)
-        achieved_lab = np.zeros((0, 3), dtype=np.float32)
-        center_delta_e = np.zeros(0, dtype=np.float32)
+    best = runs.finish()
+    valid_count = best.keys.size
+    recipes = best.recipes
+    achieved_srgb = best.srgb
+    achieved_lab = best.lab.astype(np.float32)
+    center_delta_e = best.delta.astype(np.float32)
+    # Recompute centers in bounded blocks from retained continuous Lab. This
+    # preserves even legacy signed bucket-index ordering at grid=2048.
+    lab_centers = np.empty((valid_count, 3), dtype=np.float32)
+    for start in range(0, valid_count, 65536):
+        stop = min(start + 65536, valid_count)
+        _, centers = _lab_to_bucket_index(best.lab[start:stop], grid_resolution)
+        lab_centers[start:stop] = centers
+    del best
+
+    if progress_callback is not None:
+        progress_callback(1.0, {
+            "chunk_index": num_chunks, "total_chunks": num_chunks,
+            "valid_bucket_count": valid_count, "elapsed_seconds": time.time() - start_time,
+        })
 
     build_time = time.time() - start_time
 

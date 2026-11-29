@@ -32,9 +32,10 @@ from __future__ import annotations
 import atexit
 import math
 import os
+import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Optional, TypedDict
 
 from api.file_registry import FileRegistry
@@ -50,6 +51,7 @@ from api.structured_logging import get_logger
 from config import OUTPUT_DIR, PrinterConfig
 from core.converter import generate_segmented_glb
 from core.errors import CoreError
+from core.task_cancellation import TaskCancelled, check_task_cancelled, task_cancellation_scope
 from core.naming import generate_segmented_glb_filename
 from core.pipeline.s11_glb_preview import extract_color_contours, _resolve_kernel_choice
 from core.pipeline.vector_glb_preview import (
@@ -250,9 +252,11 @@ def _try_build_analytic_vector_glb(
     )
 
     def build() -> str | None:
+        check_task_cancelled()
         parts = build_vector_quick_preview_parts(source=source, **render_inputs)
         if not parts:
             return None
+        check_task_cancelled()
         path = export_vector_quick_preview_glb(parts, output_path=output_path)
         if path:
             cache["color_contours"] = extract_color_contours(
@@ -303,6 +307,7 @@ def _build_preview_glb(
         if analytic_path:
             return analytic_path, "vector_analytic"
 
+    check_task_cancelled()
     height_identity = cache.get("height_identity_rgb")
     if height_identity is None:
         height_identity = cache.get("original_matched_rgb")
@@ -347,6 +352,37 @@ class GlbStatus(TypedDict, total=False):
     glb_url: Optional[str]
     job_token: Optional[str]
     error: Optional[str]  # Public-safe error detail for client polling.
+
+
+_GLB_JOBS_LOCK = threading.RLock()
+_GLB_JOBS: dict[tuple[int, str], Future] = {}
+
+
+def _submit_glb_job(
+    session_id: str,
+    job_token: str,
+    store: SessionStore,
+    registry: FileRegistry,
+    scheduled_perf_counter: float,
+) -> None:
+    key = (id(store), session_id)
+    with _GLB_JOBS_LOCK:
+        current = store.get(session_id)
+        current_cache = current.get("preview_cache") if current else None
+        if not current_cache or _cache_value(current_cache, "glb_job_token") != job_token:
+            return
+        previous = _GLB_JOBS.get(key)
+        if previous is not None:
+            previous.cancel()
+        future = _GLB_EXECUTOR.submit(
+            _run_glb_build_job, session_id, job_token, store, registry, scheduled_perf_counter,
+        )
+        _GLB_JOBS[key] = future
+        def finished(done: Future) -> None:
+            with _GLB_JOBS_LOCK:
+                if _GLB_JOBS.get(key) is done:
+                    _GLB_JOBS.pop(key, None)
+        future.add_done_callback(finished)
 
 
 def schedule_glb_build(
@@ -433,14 +469,7 @@ def schedule_glb_build(
     scheduled_perf_counter = time.perf_counter()
     submit_succeeded = True
     try:
-        _GLB_EXECUTOR.submit(
-            _run_glb_build_job,
-            session_id,
-            job_token,
-            store,
-            registry,
-            scheduled_perf_counter,
-        )
+        _submit_glb_job(session_id, job_token, store, registry, scheduled_perf_counter)
     except Exception as exc:
         submit_succeeded = False
         # The 2D content transaction is already committed at this point. A
@@ -523,6 +552,7 @@ def _run_glb_build_job(
         if scheduled_perf_counter is not None
         else 0.0
     )
+    target_path: str | None = None
     glb_path: str | None = None
     registered_glb_id: str | None = None
     registered_glb_adopted = False
@@ -571,13 +601,21 @@ def _run_glb_build_job(
             OUTPUT_DIR,
             generate_segmented_glb_filename(session_id),
         )
-        build_cache = _hydrate_cache_for_glb_worker(latest_cache)
-        glb_path, selected_renderer = _build_preview_glb(
-            session_id=session_id,
-            store=store,
-            cache=build_cache,
-            output_path=target_path,
-        )
+        def is_current() -> bool:
+            current = store.get(session_id)
+            owned = current.get("preview_cache") if current else None
+            return bool(owned is not None
+                        and _cache_value(owned, "glb_job_token") == job_token
+                        and _cache_publication_guard(owned)
+                        == (publication_revision_path, expected_publication_revision))
+
+        with task_cancellation_scope(is_current):
+            build_cache = _hydrate_cache_for_glb_worker(latest_cache)
+            check_task_cancelled()
+            glb_path, selected_renderer = _build_preview_glb(
+                session_id=session_id, store=store, cache=build_cache, output_path=target_path,
+            )
+            check_task_cancelled()
 
         # Re-check the token post-build: another replace might have landed
         # while the heavy Shapely/trimesh work was running. Honour the
@@ -724,6 +762,10 @@ def _run_glb_build_job(
                 "glb_url_set": cache_updates.get("glb_url") is not None,
             },
         )
+    except TaskCancelled:
+        log.debug("Superseded GLB build stopped", extra={
+            "event": "converter_glb_cancelled", "session_id": session_id, "job_token": job_token,
+        })
     except _GLB_BUILD_ERRORS as exc:
         # Record the error so the status endpoint can surface it and the
         # frontend can stop polling. Do NOT re-raise — this is a detached
@@ -769,9 +811,9 @@ def _run_glb_build_job(
     finally:
         if registered_glb_id is not None and not registered_glb_adopted:
             registry.cleanup_file(registered_glb_id)
-        elif glb_path is not None and not registered_glb_adopted:
+        elif (glb_path is not None or target_path is not None) and not registered_glb_adopted:
             _cleanup_unregistered_glb(
-                glb_path,
+                glb_path or target_path,
                 session_id=session_id,
                 job_token=job_token,
                 reason="preview_not_published",

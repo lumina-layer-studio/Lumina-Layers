@@ -5864,6 +5864,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "未构建缓存时，参数调整不会自动预览；仍可手动预览，但会使用临时候选求解器，耗时较长，结果可能与持久缓存不同。",
     en: "When no cache is available, parameter changes will not auto-preview. You can still preview manually with the temporary candidate solver; it may take longer and differ from a persisted-cache result.",
   },
+  basic_material_cache_combination_limit_hint: {
+    zh: "组合数超出穷举缓存预算。请使用下方的智能缓存（候选运行时），无需减少耗材或层数。",
+    en: "This combination exceeds the exhaustive cache budget. Use the smart cache (candidate runtime) below, keeping all your materials and layers.",
+  },
   basic_material_cache_layer_limit_hint: {
     zh: "穷举缓存最多支持 {max} 层。更多层数请使用下方的智能缓存。",
     en: "Exhaustive caches support up to {max} layers. For deeper stacks, use the smart cache below.",
@@ -11153,6 +11157,22 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   mat_sync_install_success: {
     zh: "耗材已下载并安装到本地。",
     en: "Material downloaded and installed locally.",
+  },
+  mat_sync_busy_error: {
+    zh: "耗材库正在入库，请稍候重试。",
+    en: "The material library is busy; please retry shortly.",
+  },
+  mat_sync_network_error: {
+    zh: "耗材下载连接失败，请检查网络后重试。",
+    en: "Material download failed; check your network and retry.",
+  },
+  mat_sync_timeout_error: {
+    zh: "耗材下载连接超时，请检查网络后重试。",
+    en: "Material download timed out; check your network and retry.",
+  },
+  mat_sync_package_error: {
+    zh: "耗材包完整性校验失败，请重新下载。",
+    en: "Material package validation failed; download it again.",
   },
   mat_sync_install_failed: {
     zh: "耗材下载失败",

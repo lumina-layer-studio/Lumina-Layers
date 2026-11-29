@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import "./communityTestMocks";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
@@ -396,6 +396,21 @@ describe("MaterialCloudSyncPanel", () => {
     expect(await screen.findByTestId("material-cloud-sync-success")).toHaveTextContent("已将「Silk PETG」添加到本地");
   });
 
+  it.each([
+    ["material_sync_busy", 409, "耗材库正在入库，请稍候重试。"],
+    ["material_registry_network", 502, "耗材下载连接失败，请检查网络后重试。"],
+    ["material_registry_timeout", 504, "耗材下载连接超时，请检查网络后重试。"],
+    ["material_registry_package_invalid", 422, "耗材包完整性校验失败，请重新下载。"],
+  ])("explains %s without blaming the package for a connection failure", async (code, status, message) => {
+    vi.mocked(installMaterialRegistryCatalogEntry).mockRejectedValueOnce({
+      response: { status, data: { detail: { code, message: "server detail" } } },
+    });
+    render(<MaterialCloudSyncPanel />);
+    expect(await screen.findByText("Silk PETG")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /下载到本地|download/i }));
+    expect(await screen.findByTestId("material-cloud-sync-error")).toHaveTextContent(message);
+  });
+
   it("shows readable install failures without raw status-code wording", async () => {
     vi.mocked(installMaterialRegistryCatalogEntry).mockRejectedValueOnce(
       new Error("Request failed with status code 500"),
@@ -512,42 +527,51 @@ describe("MaterialCloudSyncPanel", () => {
       unobserve() {}
       disconnect() {}
     } as unknown as typeof ResizeObserver;
-    try {
-      render(<MaterialCloudSyncPanel />);
-      await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(25));
-      fireEvent.click(screen.getByRole("button", { name: /下一页|next page/i }));
-      expect(await screen.findByText("Item 25 PLA")).toBeInTheDocument();
-      expect(screen.getByText("Item 49 PLA")).toBeInTheDocument();
-      expect(fetchMaterialRegistryCatalog).toHaveBeenLastCalledWith({ limit: 25, offset: 25 }, expect.any(AbortSignal));
-      fireEvent.click(screen.getByRole("button", { name: /Item 49 PLA/ }));
-      columns = 4;
-      act(() => { observers.forEach((callback) => callback()); });
-      await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(24));
-      expect(within(screen.getByRole("complementary")).getByRole("heading", { name: "Item 49 PLA" })).toBeInTheDocument();
-      expect(fetchMaterialRegistryCatalog).toHaveBeenLastCalledWith({ limit: 24, offset: 48 }, expect.any(AbortSignal));
-      let finishNavigation!: (response: CatalogResponse) => void;
-      vi.mocked(fetchMaterialRegistryCatalog).mockImplementationOnce(() => new Promise((resolve) => { finishNavigation = resolve; }));
-      fireEvent.click(screen.getByRole("button", { name: /下一页|next page/i }));
-      // Closing details expands the grid before the next server page arrives.
-      columns = 5;
-      act(() => { observers.forEach((callback) => callback()); });
-      await act(async () => finishNavigation(await serveCatalog(manyEntries(82))({ limit: 24, offset: 72 })));
-      await waitFor(() => expect(fetchMaterialRegistryCatalog).toHaveBeenLastCalledWith({ limit: 25, offset: 50 }, expect.any(AbortSignal)));
-      expect(screen.getByText("Item 72 PLA")).toBeInTheDocument();
-      expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
-      fireEvent.click(screen.getByRole("button", { name: /下一页|next page/i }));
-      await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(7));
-      expect(screen.getByText("Item 81 PLA")).toBeInTheDocument();
-      fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Item 00" } });
-      columns = 7;
-      act(() => { observers.forEach((callback) => callback()); });
-      expect(await screen.findByText("Item 00 PLA")).toBeInTheDocument();
-      await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(1));
-      expect(fetchMaterialRegistryCatalog).toHaveBeenCalledWith({ limit: 28, offset: 0, q: "Item 00" }, expect.any(AbortSignal));
-    } finally {
+    // Runs even when the test times out; an async finally can otherwise leave
+    // the five-column layout installed while the next test has already begun.
+    onTestFinished(() => {
       styleSpy.mockRestore();
       globalThis.ResizeObserver = OriginalObserver;
-    }
+    });
+    const nextPage = () => within(screen.getByRole("navigation", { name: /分页|pagination/i }))
+      .getByRole("button", { name: /下一页|next page/i });
+
+    render(<MaterialCloudSyncPanel />);
+    // Wait for the page's last item rather than repeatedly computing the
+    // accessibility tree of every card while the response is still pending.
+    expect(await screen.findByText("Item 24 PLA")).toBeInTheDocument();
+    expect(screen.getAllByRole("article")).toHaveLength(25);
+    fireEvent.click(nextPage());
+    expect(await screen.findByText("Item 25 PLA")).toBeInTheDocument();
+    const inspected = screen.getByText("Item 49 PLA").closest("article")!;
+    expect(inspected).toBeInTheDocument();
+    expect(fetchMaterialRegistryCatalog).toHaveBeenLastCalledWith({ limit: 25, offset: 25 }, expect.any(AbortSignal));
+    fireEvent.click(within(inspected).getByRole("button", { name: /Item 49 PLA/ }));
+    columns = 4;
+    act(() => { observers.forEach((callback) => callback()); });
+    expect(await screen.findByText("Item 71 PLA")).toBeInTheDocument();
+    expect(screen.getAllByRole("article")).toHaveLength(24);
+    expect(within(screen.getByRole("complementary")).getByRole("heading", { name: "Item 49 PLA" })).toBeInTheDocument();
+    expect(fetchMaterialRegistryCatalog).toHaveBeenLastCalledWith({ limit: 24, offset: 48 }, expect.any(AbortSignal));
+    let finishNavigation!: (response: CatalogResponse) => void;
+    vi.mocked(fetchMaterialRegistryCatalog).mockImplementationOnce(() => new Promise((resolve) => { finishNavigation = resolve; }));
+    fireEvent.click(nextPage());
+    // Closing details expands the grid before the next server page arrives.
+    columns = 5;
+    act(() => { observers.forEach((callback) => callback()); });
+    await act(async () => finishNavigation(await serveCatalog(manyEntries(82))({ limit: 24, offset: 72 })));
+    await waitFor(() => expect(fetchMaterialRegistryCatalog).toHaveBeenLastCalledWith({ limit: 25, offset: 50 }, expect.any(AbortSignal)));
+    expect(screen.getByText("Item 72 PLA")).toBeInTheDocument();
+    expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+    fireEvent.click(nextPage());
+    expect(await screen.findByText("Item 81 PLA")).toBeInTheDocument();
+    expect(screen.getAllByRole("article")).toHaveLength(7);
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Item 00" } });
+    columns = 7;
+    act(() => { observers.forEach((callback) => callback()); });
+    expect(await screen.findByText("Item 00 PLA")).toBeInTheDocument();
+    expect(screen.getAllByRole("article")).toHaveLength(1);
+    expect(fetchMaterialRegistryCatalog).toHaveBeenCalledWith({ limit: 28, offset: 0, q: "Item 00" }, expect.any(AbortSignal));
   });
 
   it("clamps page navigation to the last page when the catalog shrinks", async () => {

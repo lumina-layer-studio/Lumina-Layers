@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   drawRotatedImageToCanvas,
+  getSvgImageRotation,
   rotateImageFile,
   resolveRotatedImageSize,
   restoreSvgImageRotation,
@@ -107,12 +108,76 @@ describe("image rotation helpers", () => {
     expect(output.documentElement.getAttribute("viewBox")).toBe("0 0 80 120");
   });
 
-  it("converts absolute SVG lengths to pixels only when no viewBox supplies the viewport", async () => {
+  it("converts absolute SVG lengths to pixels when viewBox is absent", async () => {
     const source = new File(['<svg xmlns="http://www.w3.org/2000/svg" width="2in" height="72pt"><path d="M0 0H192V96Z"/></svg>'], "units.svg", { type: "image/svg+xml" });
     const output = new DOMParser().parseFromString(await (await rotateImageFile(source, "", 90)).text(), "image/svg+xml").documentElement;
     expect(output.getAttribute("viewBox")).toBe("0 0 96 192");
     expect(output.getAttribute("width")).toBe("96");
     expect(output.getAttribute("height")).toBe("192");
+  });
+
+  describe.each(["xMidYMid meet", "none", "xMinYMax slice"])("physical viewport with %s", (aspect) => {
+    it.each([90, 180, 270] as const)("preserves the declared viewport and inner mapping at %i degrees", async (angle) => {
+      const source = new File([`<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="10mm" viewBox="0 0 100 100" preserveAspectRatio="${aspect}"><rect width="100" height="100"/></svg>`], "physical.svg", { type: "image/svg+xml" });
+      const rotated = await rotateImageFile(source, "", angle);
+      const root = new DOMParser().parseFromString(await rotated.text(), "image/svg+xml").documentElement;
+      const width = (angle === 180 ? 20 : 10) * 96 / 25.4;
+      const height = (angle === 180 ? 10 : 20) * 96 / 25.4;
+      expect(Number(root.getAttribute("width"))).toBeCloseTo(width, 12);
+      expect(Number(root.getAttribute("height"))).toBeCloseTo(height, 12);
+      expect(getSvgImageRotation(rotated)!.width / getSvgImageRotation(rotated)!.height).toBeCloseTo(angle === 180 ? 2 : 0.5, 12);
+      const inner = root.querySelector("svg")!;
+      expect(Number(inner.getAttribute("width"))).toBeCloseTo(20 * 96 / 25.4, 12);
+      expect(Number(inner.getAttribute("height"))).toBeCloseTo(10 * 96 / 25.4, 12);
+      expect(inner.getAttribute("viewBox")).toBe("0 0 100 100");
+      expect(inner.getAttribute("preserveAspectRatio")).toBe(aspect);
+      let fullTurn = rotated;
+      for (let remaining = angle; remaining < 360; remaining += 90) fullTurn = await rotateImageFile(fullTurn, "", 90);
+      expect(fullTurn).toBe(source);
+      expect(new Uint8Array(await fullTurn.arrayBuffer())).toEqual(new Uint8Array(await source.arrayBuffer()));
+    });
+  });
+
+  it.each([
+    ["96", "48", 96, 48], ["96px", "48px", 96, 48],
+    ["1in", "0.5in", 96, 48], ["2.54cm", "1.27cm", 96, 48],
+    ["25.4mm", "12.7mm", 96, 48], ["72pt", "36pt", 96, 48],
+    ["6pc", "3pc", 96, 48], ["101.6q", "50.8q", 96, 48],
+    [" 2.0e1MM ", "1cm", 20 * 96 / 25.4, 96 / 2.54],
+  ])("resolves absolute viewport %s × %s without substituting viewBox", async (width, height, expectedWidth, expectedHeight) => {
+    const source = new File([`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 100 100"><rect width="100" height="100"/></svg>`], "units.svg", { type: "image/svg+xml" });
+    const rotated = getSvgImageRotation(await rotateImageFile(source, "", 90))!;
+    expect(rotated.width).toBeCloseTo(expectedHeight, 12);
+    expect(rotated.height).toBeCloseTo(expectedWidth, 12);
+  });
+
+  it.each([
+    ['width="20mm"', 20 * 96 / 25.4, 10 * 96 / 25.4],
+    ['width="20mm" height="100%"', 20 * 96 / 25.4, 10 * 96 / 25.4],
+    ['width="20mm" height="50%"', 20 * 96 / 25.4, 10 * 96 / 25.4],
+    ['height="10mm"', 20 * 96 / 25.4, 10 * 96 / 25.4],
+    ['width="100%" height="10mm"', 20 * 96 / 25.4, 10 * 96 / 25.4],
+    ['width="auto" height="10mm"', 20 * 96 / 25.4, 10 * 96 / 25.4],
+  ])("keeps the absolute side and infers the other from viewBox: %s", async (attrs, width, height) => {
+    const source = new File([`<svg xmlns="http://www.w3.org/2000/svg" ${attrs} viewBox="0 0 100 50"><rect width="100" height="50"/></svg>`], "partial.svg", { type: "image/svg+xml" });
+    const size = getSvgImageRotation(await rotateImageFile(source, "", 90))!;
+    expect(size.width).toBeCloseTo(height, 12);
+    expect(size.height).toBeCloseTo(width, 12);
+  });
+
+  it.each([
+    ['width="20mm"', 150, 20 * 96 / 25.4],
+    ['height="10mm"', 10 * 96 / 25.4, 300],
+  ])("uses the standalone image default for an unspecified side without viewBox: %s", async (attrs, width, height) => {
+    const source = new File([`<svg xmlns="http://www.w3.org/2000/svg" ${attrs}><rect width="20" height="10"/></svg>`], "partial.svg", { type: "image/svg+xml" });
+    const size = getSvgImageRotation(await rotateImageFile(source, "", 90))!;
+    expect(size.width).toBeCloseTo(width, 12);
+    expect(size.height).toBeCloseTo(height, 12);
+  });
+
+  it("rejects a non-finite inferred viewport instead of serializing an invalid rotation", async () => {
+    const source = new File(['<svg xmlns="http://www.w3.org/2000/svg" width="1e308" viewBox="0 0 1 1e308"><rect width="1" height="1"/></svg>'], "overflow.svg", { type: "image/svg+xml" });
+    await expect(rotateImageFile(source, "", 90)).rejects.toThrow(/viewport/i);
   });
 
   it.each([

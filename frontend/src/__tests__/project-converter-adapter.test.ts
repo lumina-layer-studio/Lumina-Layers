@@ -23,7 +23,7 @@ import { externalSpoolPaletteKey } from "../stores/converter/nativeMaterialSelec
 import { buildGenerateParams } from "../stores/converter/requests";
 import { buildConversionSourceParams } from "../stores/converter/sources";
 import { DEFAULT_SETTINGS, useSettingsStore } from "../stores/settingsStore";
-import { rotateImageFile } from "../utils/imageRotation";
+import { getSvgImageRotation, rotateImageFile } from "../utils/imageRotation";
 
 const selection: SelectionDocumentResponse = {
   selection_revision: 2, content_revision: 1, editor_content_revision: 3,
@@ -62,6 +62,26 @@ beforeEach(() => {
 });
 
 describe("Layers converter project adapter", () => {
+  describe.each(["xMidYMid meet", "none", "xMinYMax slice"])("physical SVG archive with %s", (aspect) => {
+    it.each([90, 180, 270] as const)("retains physical viewport and lossless source at %i degrees", async (angle) => {
+      const original = new File([`<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="10mm" viewBox="0 0 100 100" preserveAspectRatio="${aspect}"><rect width="100" height="100"/></svg>`], "physical.svg", { type: "image/svg+xml" });
+      const rotated = await rotateImageFile(original, "", angle);
+      const ratio = angle === 180 ? 2 : 0.5;
+      useConverterStore.setState({ imageFile: rotated, aspectRatio: ratio, target_width_mm: 60, target_height_mm: 60 / ratio, sessionId: null, selectionDocument: null, regionReplacementCount: 0 });
+      const project = await snapshot();
+      useConverterStore.setState({ ...DEFAULT_STATE });
+      await registry.restore(project, { projectId: "physical", revisionId: "r", runtimeEpoch: 1 });
+      expect(useConverterStore.getState()).toMatchObject({ aspectRatio: ratio, target_width_mm: 60, target_height_mm: 60 / ratio });
+      let restored = useConverterStore.getState().imageFile!;
+      const size = getSvgImageRotation(restored)!;
+      expect(size.width).toBeCloseTo((angle === 180 ? 20 : 10) * 96 / 25.4, 12);
+      expect(size.height).toBeCloseTo((angle === 180 ? 10 : 20) * 96 / 25.4, 12);
+      expect(new Uint8Array(await restored.arrayBuffer())).toEqual(new Uint8Array(await rotated.arrayBuffer()));
+      for (let remaining = angle; remaining < 360; remaining += 90) restored = await rotateImageFile(restored, "", 90);
+      expect(new Uint8Array(await restored.arrayBuffer())).toEqual(new Uint8Array(await original.arrayBuffer()));
+    });
+  });
+
   it("restores the unrotated SVG source so opposite rotations remain lossless across project save", async () => {
     const original = new File(['<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 120 80"><path d="M0 0H20V20Z"/></svg>'], "original.svg", { type: "image/svg+xml" });
     const rotated = await rotateImageFile(original, "", 90);

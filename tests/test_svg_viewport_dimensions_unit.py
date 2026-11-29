@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -165,3 +166,45 @@ def test_public_svg_geometry_preserves_size_across_native_and_mask_fallback(
     bounds = np.asarray(unary_union([item["poly"] for item in shapes]).bounds) * scale
 
     np.testing.assert_allclose(bounds, [0, 0, 60, 60], atol=0.001)
+
+
+# Captured from rotateImageFile in Chromium: a 20mm x 10mm viewport with
+# square viewBox, across all quarter turns and meet/none/slice mappings.
+_PHYSICAL_ROTATIONS = json.loads(
+    (Path(__file__).parent / "fixtures/svg_rotation_physical_viewports.json").read_text(encoding="utf-8")
+)
+
+
+@pytest.mark.parametrize(
+    "case", _PHYSICAL_ROTATIONS,
+    ids=[f"{case['angle']}-{case['aspect']}" for case in _PHYSICAL_ROTATIONS],
+)
+def test_browser_rotated_physical_viewport_agrees_across_vector_and_raster_parsers(
+    tmp_path: Path, case: dict[str, str | int],
+) -> None:
+    from core.pipeline.processing_ops.svg_rasterizer import (
+        _svg_canvas_height_width_ratio, rasterize_svg,
+    )
+
+    source = tmp_path / "browser-rotation.svg"
+    source.write_text(str(case["svg"]), encoding="utf-8")
+    height_width_ratio = 0.5 if case["angle"] == 180 else 2.0
+    assert _svg_canvas_height_width_ratio(str(source)) == height_width_ratio
+    processor = VectorProcessor.__new__(VectorProcessor)
+    processor._init_runtime_defaults()
+    parsed = [
+        processor._parse_svg(str(source), 60.0),
+        parse_svg_geometry(source, target_width_mm=60.0),
+    ]
+    for _shapes, scale, bbox in parsed:
+        width_mm = (bbox[2] - bbox[0]) * scale
+        height_mm = (bbox[3] - bbox[1]) * scale
+        # Native clipping snaps polygon coordinates to its precision grid;
+        # verify physical dimensions independently of the viewport metadata.
+        assert width_mm == pytest.approx(60.0, abs=0.00001, rel=0)
+        assert height_mm == pytest.approx(60.0 * height_width_ratio, abs=0.00001, rel=0)
+    image = rasterize_svg(
+        str(source), target_width_mm=60.0, pixels_per_mm=2,
+        crop_to_content=False, _min_quality_px=120, _cache_result=False,
+    )
+    assert image.shape == (int(120 * height_width_ratio), 120, 4)

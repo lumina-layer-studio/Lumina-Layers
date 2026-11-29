@@ -112,8 +112,8 @@ function svgRotationTransform(
 
 function parseSvgViewBox(
   viewBox: string | null,
-  fallbackWidth = 100,
-  fallbackHeight = 100,
+  fallbackWidth: number,
+  fallbackHeight: number,
 ): { minX: number; minY: number; width: number; height: number } {
   const fallback = { minX: 0, minY: 0, width: fallbackWidth, height: fallbackHeight };
   if (!viewBox) {
@@ -136,16 +136,6 @@ function parseSvgViewBox(
 function getSvgAttribute(root: Element, name: string): string | null {
   const value = root.getAttribute(name);
   return value && value.trim().length > 0 ? value.trim() : null;
-}
-
-function parsePositiveSvgLength(value: string | null): number | null {
-  // Percentages and physical units are not intrinsic pixel dimensions. When a
-  // viewBox exists it supplies the fallback rather than treating "10mm" as 10px.
-  if (!value || !/^[+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?(?:px)?$/i.test(value.trim())) {
-    return null;
-  }
-  const parsed = Number.parseFloat(value);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
 function absoluteSvgLengthInPixels(value: string | null): number | null {
@@ -178,15 +168,22 @@ async function renderSvgRotation(file: File, degrees: ImageRotationDegrees): Pro
   }
 
   const sourceViewBox = getSvgAttribute(root, "viewBox");
-  const fallbackWidth = absoluteSvgLengthInPixels(getSvgAttribute(root, "width")) ?? 100;
-  const fallbackHeight = absoluteSvgLengthInPixels(getSvgAttribute(root, "height")) ?? 100;
-  const parsedViewBox = parseSvgViewBox(sourceViewBox, fallbackWidth, fallbackHeight);
+  const pixelWidth = absoluteSvgLengthInPixels(getSvgAttribute(root, "width"));
+  const pixelHeight = absoluteSvgLengthInPixels(getSvgAttribute(root, "height"));
+  // Absolute lengths define the external viewport, independent of the viewBox.
+  // One unspecified/relative side uses the intrinsic ratio when available;
+  // without a viewBox, the standalone image default supplies that side.
+  const parsedViewBox = parseSvgViewBox(sourceViewBox, pixelWidth ?? 300, pixelHeight ?? 150);
   const originalViewBox = sourceViewBox ?? `${parsedViewBox.minX} ${parsedViewBox.minY} ${parsedViewBox.width} ${parsedViewBox.height}`;
-  const pixelWidth = parsePositiveSvgLength(getSvgAttribute(root, "width"));
-  const pixelHeight = parsePositiveSvgLength(getSvgAttribute(root, "height"));
-  const pixels = pixelWidth !== null && pixelHeight !== null
-    ? { width: pixelWidth, height: pixelHeight }
-    : { width: parsedViewBox.width, height: parsedViewBox.height };
+  const pixels = {
+    width: pixelWidth ?? (sourceViewBox && pixelHeight !== null
+      ? pixelHeight * (parsedViewBox.width / parsedViewBox.height) : parsedViewBox.width),
+    height: pixelHeight ?? (sourceViewBox && pixelWidth !== null
+      ? pixelWidth * (parsedViewBox.height / parsedViewBox.width) : parsedViewBox.height),
+  };
+  if (![pixels.width, pixels.height].every(value => Number.isFinite(value) && value > 0)) {
+    throw new Error("Invalid SVG viewport for rotation");
+  }
   const rotatedPixels = resolveRotatedImageSize(pixels.width, pixels.height, degrees);
   const aspectRatio = getSvgAttribute(root, "preserveAspectRatio") ?? "xMidYMid meet";
   const originalAttributes = serializeSvgAttributes(root);

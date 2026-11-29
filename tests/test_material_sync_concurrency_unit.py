@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -33,6 +34,52 @@ def _package(tmp_path, name):
         revision_id="rev1", local_directory=f"Brand/{name}")
     data = path.read_bytes()
     return data, hashlib.sha256(data).hexdigest(), content_hash
+
+
+@pytest.fixture
+def download_clock(monkeypatch):
+    """Advance transport deadlines without timing the runner's filesystem.
+
+    The real-socket test below separately exercises the actual timer thread and
+    blocked-read interruption. This clock controls both time and timer firing.
+    """
+    class Clock:
+        now = 0.0
+
+        def __init__(self):
+            self.timers = []
+
+        def monotonic(self):
+            return self.now
+
+        def advance(self, seconds):
+            self.now += seconds
+            for timer in tuple(self.timers):
+                if timer.deadline <= self.now:
+                    timer.cancel()
+                    timer.callback()
+
+    clock = Clock()
+
+    class Timer:
+        def __init__(self, seconds, callback):
+            self.deadline = clock.now + seconds
+            self.callback = callback
+
+        def start(self):
+            clock.timers.append(self)
+
+        def cancel(self):
+            if self in clock.timers:
+                clock.timers.remove(self)
+
+        def join(self):
+            assert self not in clock.timers
+
+    monkeypatch.setattr(registry, "time", clock)
+    monkeypatch.setattr(registry, "threading", SimpleNamespace(Timer=Timer, Event=threading.Event))
+    yield clock
+    assert not clock.timers
 
 
 def test_slow_download_does_not_hold_the_library_commit_lock(tmp_path, monkeypatch):
@@ -179,17 +226,17 @@ def test_refresh_download_does_not_block_or_overwrite_newer_manual_install(tmp_p
     assert material_sync._load_material_sync_index(root)["installed"]["same"]["revision_id"] == "rev2"
 
 
-def test_trickling_download_hits_attempt_deadline_then_restarts_on_backup(tmp_path, monkeypatch):
+def test_trickling_download_hits_attempt_deadline_then_restarts_on_backup(tmp_path, monkeypatch, download_clock):
     monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_URL", "")
     monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_FALLBACK_URL", "https://backup.test/v1")
-    monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_DOWNLOAD_ATTEMPT_S", ".03")
-    monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_DOWNLOAD_TOTAL_S", ".3")
+    monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_DOWNLOAD_ATTEMPT_S", "3")
+    monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_DOWNLOAD_TOTAL_S", "10")
     data, digest, _ = _package(tmp_path, "deadline")
     calls = []
     class Trickle(httpx.SyncByteStream):
         def __iter__(self):
             for start in range(0, len(data), 100):
-                time.sleep(.02)
+                download_clock.advance(2)
                 yield data[start:start + 100]
     def handler(request):
         calls.append((request.url.host, request.headers.get("authorization")))
@@ -201,6 +248,7 @@ def test_trickling_download_hits_attempt_deadline_then_restarts_on_backup(tmp_pa
     )
     assert calls == [("registry.test", None), ("backup.test", None)]
     assert result["installed_count"] == 1
+    assert download_clock.monotonic() == 4
 
 
 def test_authenticated_timeout_never_sends_credentials_to_backup(tmp_path, monkeypatch):
@@ -220,30 +268,30 @@ def test_authenticated_timeout_never_sends_credentials_to_backup(tmp_path, monke
     assert calls == [("registry.test", "Bearer synthetic-test-token")]
 
 
-def test_total_deadline_bounds_both_sources_and_cleans_partial_files(tmp_path, monkeypatch):
+def test_total_deadline_bounds_both_sources_and_cleans_partial_files(tmp_path, monkeypatch, download_clock):
     from core.errors import MaterialRegistryTimeoutError
     from core.single_stage import material_files
     monkeypatch.setattr(material_files, "TEMP_DIR", str(tmp_path))
     monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_FALLBACK_URL", "https://backup.test/v1")
-    monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_DOWNLOAD_ATTEMPT_S", ".04")
-    monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_DOWNLOAD_TOTAL_S", ".09")
+    monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_DOWNLOAD_ATTEMPT_S", "3")
+    monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_DOWNLOAD_TOTAL_S", "5")
     calls = []
     class Trickle(httpx.SyncByteStream):
         def __iter__(self):
             for _ in range(20):
-                time.sleep(.02)
+                download_clock.advance(1)
                 yield b"x"
     def handler(request):
         calls.append(request.url.host)
         return httpx.Response(200, stream=Trickle())
-    started = time.monotonic()
     with pytest.raises(MaterialRegistryTimeoutError):
         registry.install_material_registry_package(
             registry_url="https://registry.test/v1", package_url="/v1/packages/one.zip",
             package_sha256="a" * 64, material_id="deadline", revision_id="rev1",
             materials_dir=str(tmp_path / "materials"), transport=httpx.MockTransport(handler),
         )
-    assert time.monotonic() - started < .5
+    # The fallback has only two seconds left, not a fresh three-second budget.
+    assert download_clock.monotonic() == 5
     assert calls == ["registry.test", "backup.test"]
     assert not list(tmp_path.glob("material_registry_package_*.zip"))
 

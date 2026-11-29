@@ -22,31 +22,18 @@ def test_entry_context_preserves_arguments_and_object_identity(
     """Forward public inputs while decoding masks and copying profile mappings."""
     signature = inspect.signature(entry)
     supplied = {
-        "image_path": str(tmp_path / "image.png"),
-        "lut_path": str(tmp_path / "colours.npy"),
-        "target_width_mm": 80.0,
-        "color_mode": "4-Color (RYBW)",
+        name: object()
+        for name, parameter in signature.parameters.items()
+        if not use_defaults or parameter.default is inspect.Parameter.empty
     }
-    if entry is convert_image_to_3d:
-        supplied.update(spacer_thick=1.2, structure_mode="Single-sided",
-                        add_loop=False, loop_width=6.0, loop_length=8.0,
-                        loop_hole=2.5, loop_pos=None)
     backing_mask = np.array([[True, False], [False, True]])
-    if not use_defaults:
+    if not use_defaults and entry is convert_image_to_3d:
+        mask_path = tmp_path / "backing.npy"
+        np.save(mask_path, backing_mask)
         supplied.update(
-            modeling_mode=ModelingMode.HIGH_FIDELITY,
-            material_source="lut",
-            selected_materials=["white", "red"],
-            replacement_regions=[{"mask": np.ones((2, 2), dtype=bool)}],
+            backing_mask_path=str(mask_path),
+            native_filament_profiles={"White": "Bambu PLA Basic @BBL P1S"},
         )
-        if entry is convert_image_to_3d:
-            mask_path = tmp_path / "backing.npy"
-            np.save(mask_path, backing_mask)
-            supplied.update(
-                backing_mask_path=str(mask_path),
-                native_filament_profiles={"White": "Bambu PLA Basic @BBL P1S"},
-                recipe_overrides=[{"recipe": [0, 1, 0]}],
-            )
     bound = signature.bind(**supplied)
     bound.apply_defaults()
     expected = dict(bound.arguments)
@@ -64,17 +51,21 @@ def test_entry_context_preserves_arguments_and_object_identity(
     received = run.call_args.kwargs if entry is convert_image_to_3d else run.call_args.args[0]
     if entry is convert_image_to_3d:
         mask_path = expected.pop("backing_mask_path")
-        profiles = expected.pop("native_filament_profiles")
-        if mask_path is None:
-            assert received["backing_mask"] is None
-        else:
-            np.testing.assert_array_equal(received["backing_mask"], backing_mask)
-        assert received["native_filament_profiles"] == (profiles or {})
-        if profiles is not None:
-            received["native_filament_profiles"]["White"] = "different preset"
-            assert profiles == {"White": "Bambu PLA Basic @BBL P1S"}
+        expected["backing_mask"] = backing_mask if mask_path is not None else None
+        profiles = expected["native_filament_profiles"]
+        expected["native_filament_profiles"] = dict(profiles or {})
+    assert set(received) == set(expected)
     for name, value in expected.items():
-        assert received[name] is value, name
+        if name == "backing_mask" and value is not None:
+            np.testing.assert_array_equal(received[name], value)
+        elif name == "native_filament_profiles":
+            assert received[name] == value
+        else:
+            assert received[name] is value, name
+    if entry is convert_image_to_3d and profiles is not None:
+        assert received["native_filament_profiles"] is not profiles
+        received["native_filament_profiles"]["White"] = "different preset"
+        assert profiles == {"White": "Bambu PLA Basic @BBL P1S"}
 
 
 def test_height_identity_path_preserves_legacy_positional_bindings() -> None:

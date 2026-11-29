@@ -12,6 +12,7 @@ import { useProjectSessionStore as session } from "../stores/projectSessionStore
 import { startProjectTracking } from "../project/controller";
 import { createProjectSnapshot } from "../project/identity";
 import { rememberDerivedImageSource } from "../utils/sourceFileOrigins";
+import { getSvgImageRotation, rotateImageFile } from "../utils/imageRotation";
 
 let stopTracking: (() => void) | undefined;
 const selection = (revision: number) => ({ selection_revision: revision, content_revision: revision, editor_content_revision: revision, selected_pixel_count: 0, selected_component_count: 0, selected_color_hexes: [], region_ids: [], components: [], contours: [], can_undo: revision > 0, can_redo: false });
@@ -28,7 +29,50 @@ beforeEach(() => {
   history.reset();
   session.getState().reset();
 });
-afterEach(() => { stopTracking?.(); stopTracking = undefined; vi.restoreAllMocks(); });
+afterEach(() => { stopTracking?.(); stopTracking = undefined; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it("restores the exact SVG ratio when undo precedes the original image decode", async () => {
+  const pendingLoads: Array<{ onload: (() => void) | null }> = [];
+  vi.stubGlobal("Image", class {
+    naturalWidth = 80;
+    naturalHeight = 120;
+    onload: (() => void) | null = null;
+    set src(_value: string) { pendingLoads.push(this); }
+  });
+  const source = new File(['<svg xmlns="http://www.w3.org/2000/svg" width="120.5" height="80.25"><path d="M0 0H10V10Z"/></svg>'], "source.svg", { type: "image/svg+xml" });
+  const rotated = await rotateImageFile(source, "", 90);
+  converter.getState().setImageFile(rotated);
+  converter.getState().setImageFile(new File(["replacement"], "replacement.png"));
+  await history.undo();
+  expect(converter.getState().imageFile).toBe(rotated);
+  pendingLoads.at(-1)!.onload!();
+  expect(converter.getState().aspectRatio).toBe(80.25 / 120.5);
+  // An older decode must not overwrite the restored document either.
+  pendingLoads[1].onload!();
+  expect(converter.getState().aspectRatio).toBe(80.25 / 120.5);
+});
+
+it("composes SVG rotations correctly after undo and redo without nesting wrappers", async () => {
+  const source = new File(['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80"><path d="M0 0H120V80Z"/></svg>'], "source.svg", { type: "image/svg+xml" });
+  converter.setState({ imageFile: source, imagePreviewUrl: "blob:source" });
+  history.reset();
+  await converter.getState().rotateImageForExport(90);
+  const firstTurn = converter.getState().imageFile;
+  await converter.getState().rotateImageForExport(90);
+  await history.undo();
+  expect(converter.getState().imageFile).toBe(firstTurn);
+  await history.redo();
+  expect(getSvgImageRotation(converter.getState().imageFile)?.degrees).toBe(180);
+  await history.undo();
+  await converter.getState().rotateImageForExport(270);
+  expect(converter.getState().imageFile).toBe(source);
+  expect(history.store.getState().canRedo).toBe(false);
+  await history.undo();
+  await converter.getState().rotateImageForExport(180);
+  const result = converter.getState().imageFile!;
+  expect(getSvgImageRotation(result)).toMatchObject({ source, degrees: 270 });
+  expect(new DOMParser().parseFromString(await result.text(), "image/svg+xml").querySelectorAll("svg")).toHaveLength(2);
+});
 
 it("undoes and redoes document parameters without adding preview work to history", async () => {
   converter.getState().setTargetWidthMm(150);
@@ -119,6 +163,33 @@ it("bounds retained image history including the original behind a crop", () => {
   converter.getState().setImageFile(file("second.png", 60));
   expect(history.store.getState().canUndo).toBe(false);
   expect(converter.getState().imageFile?.name).toBe("second.png");
+});
+
+it("counts the unrotated SVG source in the history budget when it was derived from another upload", async () => {
+  const source = new File(['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80"><path d="M0 0H120V80Z"/></svg>'], "vectorized.svg", { type: "image/svg+xml" });
+  Object.defineProperty(source, "size", { value: 200 * 1024 * 1024 });
+  rememberDerivedImageSource(source, new File(["original"], "upload.png"));
+  const rotated = await rotateImageFile(source, "", 90);
+  converter.getState().setImageFile(rotated);
+  expect(history.store.getState().canUndo).toBe(true);
+  const replacement = new File(["replacement"], "replacement.png");
+  Object.defineProperty(replacement, "size", { value: 60 * 1024 * 1024 });
+  converter.getState().setImageFile(replacement);
+  expect(history.store.getState().canUndo).toBe(false);
+  expect(converter.getState().imageFile).toBe(replacement);
+});
+
+it("includes batch rotation sources when limiting the undo journal", async () => {
+  const source = new File(['<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"/>'], "source.svg", { type: "image/svg+xml" });
+  Object.defineProperty(source, "size", { value: 200 * 1024 * 1024 });
+  const rotated = await rotateImageFile(source, "", 90);
+  converter.setState({ imageFile: null, batchMode: true, batchFiles: [rotated] });
+  history.reset();
+  const next = new File(["next"], "next.png", { type: "image/png" });
+  Object.defineProperty(next, "size", { value: 60 * 1024 * 1024 });
+  converter.getState().addBatchFiles([next]);
+  expect(converter.getState().batchFiles).toEqual([rotated, next]);
+  expect(history.store.getState().canUndo).toBe(false);
 });
 
 it("keeps document undo separate from mutable daily device defaults", async () => {

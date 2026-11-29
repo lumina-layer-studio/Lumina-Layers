@@ -3,15 +3,25 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import httpx
 import pytest
-from fastapi import FastAPI, File, UploadFile
+from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.responses import JSONResponse
 
 from api.async_jobs import AsyncJobMiddleware
 
 ASYNC = {"X-Lumina-Async": "1"}
+
+
+def _logged_worker_failure() -> None:
+    from api.structured_logging import get_logger
+
+    get_logger(__name__).error("Injected worker failure", extra={
+        "event": "async_worker_test_failure", "error_type": "RuntimeError",
+    })
+    raise RuntimeError("injected worker failure")
 
 
 def _app() -> FastAPI:
@@ -149,10 +159,11 @@ async def test_multipart_upload_body_reaches_the_handler():
 @pytest.mark.anyio
 async def test_cancel_and_unknown_jobs():
     async with _client(_app()) as client:
-        first = await client.post("/api/slow", json={}, headers=ASYNC)
+        first = await client.post("/api/slow", json={}, headers={**ASYNC, "X-Request-ID": "cancelled-task"})
         job_id = first.json()["job_id"]
-        cancelled = await client.delete(f"/api/jobs/{job_id}")
+        cancelled = await client.delete(f"/api/jobs/{job_id}", headers={"X-Request-ID": "cancel-request"})
         assert cancelled.status_code == 200
+        assert cancelled.headers["x-request-id"] == "cancelled-task"
         assert (await client.get(f"/api/jobs/{job_id}")).status_code == 404
         assert (await client.get("/api/jobs/does-not-exist")).status_code == 404
 
@@ -164,3 +175,103 @@ def test_real_app_registers_the_middleware():
     names = [m.cls.__name__ for m in app.user_middleware]
     # Inside CORS so 202/job responses still get CORS headers.
     assert names.index("CORSMiddleware") < names.index("AsyncJobMiddleware")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("method,status", [("PATCH", 201), ("POST", 422), ("DELETE", 500)])
+async def test_real_app_poll_replays_origin_request_id_and_execution_context(
+    monkeypatch, method, status,
+):
+    from api.app import create_app
+    from api.structured_logging import get_request_id
+
+    monkeypatch.setenv("LUMINA_ASYNC_INLINE_SECONDS", "0.001")
+    monkeypatch.setenv("LUMINA_ASYNC_POLL_SECONDS", "0.001")
+    app = create_app()
+    release = asyncio.Event()
+    observed = []
+
+    @app.api_route("/api/correlation-probe", methods=[method])
+    async def probe(request: Request):
+        await release.wait()
+        observed.append((request.state.request_id, get_request_id()))
+        if status == 500:
+            raise RuntimeError("delayed test failure")
+        return JSONResponse({"result": "finished"}, status_code=status)
+
+    async with _client(app) as client:
+        try:
+            first = await client.request(method, "/api/correlation-probe", headers=ASYNC)
+            assert first.status_code == 202
+            origin = first.headers["x-request-id"]
+            job = first.json()["job_id"]
+            pending = await client.get(f"/api/jobs/{job}", headers={"X-Request-ID": "poll-request"})
+            release.set()
+            final = await _poll(client, job)
+            again = await client.get(f"/api/jobs/{job}", headers={"X-Request-ID": "another-poll"})
+            assert observed == [(origin, origin)]
+            assert pending.headers["x-request-id"] == origin
+            assert final.status_code == status
+            assert final.headers["x-request-id"] == origin
+            assert again.headers["x-request-id"] == origin
+            assert again.content == final.content
+            missing = await client.get("/api/jobs/missing", headers={"X-Request-ID": "missing-poll"})
+            assert missing.headers["x-request-id"] == "missing-poll"
+        finally:
+            release.set()
+
+
+@pytest.mark.anyio
+async def test_async_response_request_id_is_available_to_cross_origin_clients():
+    from api.app import create_app
+
+    app = create_app()
+
+    @app.put("/api/correlation-probe")
+    async def probe():
+        return {"done": True}
+
+    async with _client(app) as client:
+        response = await client.put("/api/correlation-probe", headers={
+            **ASYNC, "Origin": "https://example.test", "X-Request-ID": "submitted-request",
+        })
+    assert response.status_code == 200
+    assert response.headers["x-request-id"] == "submitted-request"
+    exposed = {name.strip().lower() for name in response.headers.get("access-control-expose-headers", "").split(",")}
+    assert {"x-request-id", "x-lumina-job"} <= exposed
+
+
+@pytest.mark.anyio
+async def test_async_500_id_matches_real_spawn_worker_log(tmp_path, monkeypatch):
+    from api.app import create_app
+    from api.worker_pool import WorkerPoolManager
+
+    log_path = tmp_path / "worker.jsonl"
+    monkeypatch.setenv("LUMINA_LOG_PATH", str(log_path))
+    monkeypatch.setenv("LUMINA_LOG_INIT_BY_PARENT", "1")
+    monkeypatch.setenv("LUMINA_ASYNC_INLINE_SECONDS", "0.001")
+    monkeypatch.setenv("LUMINA_ASYNC_POLL_SECONDS", "0.2")
+    pool = WorkerPoolManager(max_workers=1)
+    pool.start()
+    app = create_app()
+    release = asyncio.Event()
+
+    @app.post("/api/worker-correlation-probe")
+    async def probe():
+        await release.wait()
+        return await pool.submit(_logged_worker_failure)
+
+    try:
+        async with _client(app) as client:
+            first = await client.post("/api/worker-correlation-probe", headers=ASYNC)
+            assert first.status_code == 202
+            release.set()
+            final = await _poll(client, first.json()["job_id"])
+            assert final.status_code == 500
+            records = [json.loads(line) for line in log_path.read_text().splitlines()]
+            failure = [row for row in records if row.get("event") == "async_worker_test_failure"]
+            assert len(failure) == 1
+            assert failure[0]["request_id"] == final.headers["x-request-id"] == first.headers["x-request-id"]
+    finally:
+        release.set()
+        pool.shutdown(wait=True)

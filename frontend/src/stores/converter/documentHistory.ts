@@ -5,6 +5,7 @@ import { captureEditorRuntime, captureSourceRuntime, editorMutationPending, type
 import { currentDocumentGesture } from "./documentGestures";
 import type { DocumentCommandOptions } from "./documentCommands";
 import { resolveSourceFile } from "../../utils/sourceFileOrigins";
+import { getSvgImageRotation } from "../../utils/imageRotation";
 import type { ConverterActions, ConverterDocumentState, ConverterState } from "./types";
 
 type Store = ConverterState & ConverterActions;
@@ -59,7 +60,10 @@ export function installConverterDocumentHistory(store: StoreApi<Store>, restore:
   const overBudget = () => {
     const snapshots = nodes();
     const sessions = new Set(snapshots.map(item => item.editor.value.sessionId).filter(Boolean));
-    const files = new Set(snapshots.flatMap(({ document: doc, editor }) => [doc.imageFile, resolveSourceFile(doc.imageFile), doc.heightmapFile, doc.modelSurfaceFile, doc.projectLutFile, doc.projectMaterialArchiveFile, editor.value.pendingEditorProject, ...doc.batchFiles]));
+    const files = new Set(snapshots.flatMap(({ document: doc, editor }) => [
+      ...[doc.imageFile, ...doc.batchFiles].flatMap(file => [file, resolveSourceFile(file), getSvgImageRotation(file)?.source]),
+      doc.heightmapFile, doc.modelSurfaceFile, doc.projectLutFile, doc.projectMaterialArchiveFile, editor.value.pendingEditorProject,
+    ]));
     return sessions.size > 4 || [...files].reduce((size, file) => size + (file?.size ?? 0), 0) > 256 * 1024 * 1024;
   };
   const available = (entry: Entry | undefined, direction: "undo" | "redo") => Boolean(entry && (entry.kind === "document"

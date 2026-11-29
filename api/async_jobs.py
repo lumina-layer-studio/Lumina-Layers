@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from api.structured_logging import get_logger
+from api.structured_logging import get_logger, reset_request_id, set_request_id
 
 log = get_logger(__name__)
 
@@ -55,6 +55,7 @@ def _env_seconds(name: str, default: float) -> float:
 @dataclass
 class _Job:
     job_id: str
+    origin_request_id: str
     started_at: float = field(default_factory=time.monotonic)
     last_seen: float = field(default_factory=time.monotonic)
     finished_at: float | None = None
@@ -115,7 +116,13 @@ class AsyncJobMiddleware:
                 break
 
         self._purge()
-        job = _Job(job_id=uuid.uuid4().hex)
+        origin_request_id = scope.get("state", {}).get("request_id") or next(
+            (value.decode("latin-1") for name, value in scope.get("headers", [])
+             if name.lower() == b"x-request-id" and value),
+            uuid.uuid4().hex,
+        )
+        job = _Job(job_id=uuid.uuid4().hex, origin_request_id=origin_request_id)
+        _set_response_origin(scope, job)
         job.task = asyncio.create_task(self._run(job, scope, bytes(body)))
         self._jobs[job.job_id] = job
         if await _wait(job.done, self.inline_wait):
@@ -129,6 +136,7 @@ class AsyncJobMiddleware:
         # Drop server extensions such as zero-copy file sending; the response
         # must arrive as ordinary body messages so it can be stored.
         inner_scope["extensions"] = {}
+        inner_scope["state"] = {**scope.get("state", {}), "request_id": job.origin_request_id}
         body_sent = False
 
         async def inner_receive() -> Message:
@@ -146,6 +154,7 @@ class AsyncJobMiddleware:
             elif message["type"] == "http.response.body":
                 job.body.append(bytes(message.get("body", b"")))
 
+        request_token = set_request_id(job.origin_request_id)
         try:
             await self.app(inner_scope, inner_receive, inner_send)
         except asyncio.CancelledError:
@@ -159,6 +168,7 @@ class AsyncJobMiddleware:
                 extra={
                     "event": "api_async_job_failed",
                     "job_id": job.job_id,
+                    "origin_request_id": job.origin_request_id,
                     "path": scope.get("path"),
                     "method": scope.get("method"),
                     "error_type": type(exc).__name__,
@@ -168,6 +178,7 @@ class AsyncJobMiddleware:
             job.headers = [(b"content-type", b"application/json")]
             job.body = [b'{"detail":"Internal server error"}']
         finally:
+            reset_request_id(request_token)
             job.finished_at = time.monotonic()
             job.done.set()
 
@@ -180,12 +191,16 @@ class AsyncJobMiddleware:
             return
         job.last_seen = time.monotonic()
         if method == "DELETE":
+            _set_response_origin(scope, job)
             self._cancel(job)
-            await _send_json(send, 200, {"status": "cancelled"})
+            await _send_json(send, 200, {"status": "cancelled"}, extra_headers=[
+                (b"x-request-id", job.origin_request_id.encode("latin-1")),
+            ])
             return
         if method not in ("GET", "HEAD"):
             await _send_json(send, 405, {"detail": "Method Not Allowed"})
             return
+        _set_response_origin(scope, job)
         if await _wait(job.done, self.poll_wait):
             await _replay(job, send)
             return
@@ -214,6 +229,12 @@ def _wants_async(scope: Scope) -> bool:
     return False
 
 
+def _set_response_origin(scope: Scope, job: _Job) -> None:
+    # This is trusted server metadata, not the ID of the polling HTTP request.
+    # The outer request-context middleware uses it when publishing the result.
+    scope.setdefault("state", {})["origin_request_id"] = job.origin_request_id
+
+
 async def _wait(event: asyncio.Event, timeout: float) -> bool:
     if event.is_set():
         return True
@@ -226,8 +247,9 @@ async def _wait(event: asyncio.Event, timeout: float) -> bool:
 
 async def _replay(job: _Job, send: Send) -> None:
     body = b"".join(job.body)
-    headers = [(k, v) for k, v in job.headers if k.lower() != b"content-length"]
+    headers = [(k, v) for k, v in job.headers if k.lower() not in (b"content-length", b"x-request-id")]
     headers.append((b"content-length", str(len(body)).encode()))
+    headers.append((b"x-request-id", job.origin_request_id.encode("latin-1")))
     await send({"type": "http.response.start", "status": job.status, "headers": headers})
     await send({"type": "http.response.body", "body": body, "more_body": False})
 
@@ -239,9 +261,13 @@ async def _send_pending(send: Send, job: _Job) -> None:
         {
             "status": "running",
             "job_id": job.job_id,
+            "origin_request_id": job.origin_request_id,
             "elapsed_seconds": round(time.monotonic() - job.started_at, 1),
         },
-        extra_headers=[(JOB_ID_HEADER.lower().encode(), job.job_id.encode())],
+        extra_headers=[
+            (JOB_ID_HEADER.lower().encode(), job.job_id.encode()),
+            (b"x-request-id", job.origin_request_id.encode("latin-1")),
+        ],
     )
 
 

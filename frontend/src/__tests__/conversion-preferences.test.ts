@@ -8,6 +8,7 @@ import {
   normalizeConversionPreferences,
 } from "../stores/conversionPreferences";
 import { bindConversionPreferences } from "../hooks/useConversionPreferences";
+import { rotateImageFile } from "../utils/imageRotation";
 
 describe("conversion preferences", () => {
   beforeEach(() => {
@@ -224,7 +225,7 @@ describe("conversion preferences", () => {
 
       const rotated = useConverterStore.getState();
       expect(rotated.imageFile).not.toBe(source);
-      expect(await rotated.imageFile!.text()).toContain(`rotate(${degrees})`);
+      expect(await rotated.imageFile!.text()).toContain('transform="matrix(');
       expect(rotated).toMatchObject({ target_width_mm: swapsAxes ? 58.125 : 93,
         target_height_mm: swapsAxes ? 93 : 58.125,
         structure_mode: StructureMode.SINGLE_SIDED, base_spacer_thick: 3, spacer_thick: 3,
@@ -244,6 +245,25 @@ describe("conversion preferences", () => {
         structure_mode: StructureMode.DOUBLE_SIDED, base_spacer_thick: 1.2, conversionParameterContext: "defaults" });
       expect(useSettingsStore.getState().conversionPreferences.selectedPresetId).toBe(remembered.selectedPresetId);
     } finally { stop(); }
+  });
+
+  it("uses exact rotated SVG dimensions when browser intrinsic dimensions are rounded", async () => {
+    const pendingLoads: Array<{ onload: (() => void) | null }> = [];
+    vi.stubGlobal("Image", class {
+      naturalWidth = 80;
+      naturalHeight = 120;
+      onload: (() => void) | null = null;
+      set src(_value: string) { pendingLoads.push(this); }
+    });
+    const source = new File(['<svg xmlns="http://www.w3.org/2000/svg" width="120.5" height="80.25" viewBox="0 0 120.5 80.25"><path d="M0 0H10V10Z"/></svg>'], "fractional.svg", { type: "image/svg+xml" });
+    const rotated = await rotateImageFile(source, "", 90);
+    useConverterStore.getState().setImageFile(rotated);
+    pendingLoads.shift()!.onload!();
+    expect(useConverterStore.getState().aspectRatio).toBe(80.25 / 120.5);
+    useConverterStore.getState().setTargetWidthMm(80.25);
+    // The dimension control rounds to whole millimeters; the rounded browser
+    // ratio would instead incorrectly select 120 mm here.
+    expect(useConverterStore.getState().target_height_mm).toBe(121);
   });
 
   it.each([

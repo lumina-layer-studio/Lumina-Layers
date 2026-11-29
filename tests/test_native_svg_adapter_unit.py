@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import shapely
+from shapely.affinity import affine_transform, scale
 
 from core.errors import (
     CoreProcessingError,
@@ -61,9 +62,58 @@ def test_published_runtime_analyzes_clipped_curved_stroke_natively(tmp_path) -> 
     )
 
     assert isinstance(outcome, NativeSvgGeometry), outcome
-    assert outcome.native_version == "0.3.4"
+    assert outcome.native_version == "0.3.5"
     assert len(outcome.clipped_shapes) == 1
     assert outcome.clipped_shapes[0]["geometry"].area > 0.0
+
+
+@pytest.mark.parametrize("transform, width, height, matrix", [
+    ("", 20, 10, [1, 0, 0, 1, 0, 0]),
+    ("translate(10 0) rotate(90)", 10, 20, [0, -1, 1, 0, 10, 0]),
+    ("translate(20 10) rotate(180)", 20, 10, [-1, 0, 0, -1, 20, 10]),
+    ("translate(0 20) rotate(270)", 10, 20, [0, 1, -1, 0, 0, 20]),
+])
+def test_published_runtime_keeps_description_subtrees_and_rotations_native(
+    tmp_path, transform: str, width: int, height: int, matrix: list[int],
+) -> None:
+    source = tmp_path / "described-rotation.svg"
+    source_bytes = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:custom="urn:authoring-data" '
+        f'width="{width}" height="{height}" viewBox="0 0 {width} {height}">'
+        '<metadata><custom:record><rect width="999" height="999" fill="lime"/>'
+        '</custom:record></metadata>'
+        '<title>Quarter-turn artwork</title>'
+        '<desc><custom:description>Non-rendering authoring data</custom:description></desc>'
+        f'<g transform="{transform}"><svg width="20" height="10" viewBox="0 0 20 10">'
+        '<path fill="#123456" fill-rule="evenodd" '
+        'd="M0 0H20V10H0Z M2 2H6V6H2Z"/>'
+        '<rect x="12" y="2" width="6" height="6" fill="#dc143c"/>'
+        '</svg></g></svg>'
+    ).encode("utf-8")
+    source.write_bytes(source_bytes)
+
+    outcome = analyze_native_svg(str(source), float(width), 0.02)
+
+    assert isinstance(outcome, NativeSvgGeometry), outcome
+    assert outcome.native_version == "0.3.5"
+    assert source.read_bytes() == source_bytes
+    assert len(outcome.shape_data) == len(outcome.clipped_shapes) == 2
+    background = shapely.box(0, 0, 20, 10).difference(shapely.box(2, 2, 6, 6))
+    foreground = shapely.box(12, 2, 18, 8)
+    expected = {
+        (18, 52, 86): background.difference(foreground),
+        (220, 20, 60): foreground,
+    }
+    actual = {
+        tuple(item["color"]): scale(
+            item["geometry"], xfact=outcome.scale_factor,
+            yfact=outcome.scale_factor, origin=(0, 0),
+        ) for item in outcome.clipped_shapes
+    }
+    assert actual.keys() == expected.keys()
+    for color, geometry in expected.items():
+        assert actual[color].symmetric_difference(affine_transform(geometry, matrix)).area < 1e-8
+    assert [item["color"] for item in outcome.shape_data] == [(18, 52, 86), (220, 20, 60)]
 
 
 @pytest.mark.parametrize("coordinates", [

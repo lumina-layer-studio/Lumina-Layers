@@ -167,6 +167,30 @@ class DynamicMaterialSolveConfig:
 
 
 @dataclass(frozen=True)
+class DynamicMaterialSolveSignature:
+    """Immutable identity of an exact search universe in caller material order.
+
+    RGB rows are separate keys within this signature so an edited image can
+    reuse unchanged targets. Tolerance is explicit even though the stored
+    frontiers precede tolerance selection. No session or image area is included.
+    """
+
+    material_fingerprints: tuple[str, ...]
+    backing_material_index: int
+    substrate: str
+    layer_height_mm: float
+    min_layer_count: int
+    max_layer_count: int
+    candidate_budget: int
+    delta_e00_tolerance: float
+    algorithm_version: str
+    catalog_algorithm_version: str
+    candidate_source_version: str
+    catalog_fingerprint: str
+    search_engine_policy: str
+
+
+@dataclass(frozen=True)
 class DynamicMaterialLayerOption:
     """Describe the exact match available at one effective-layer cap.
 
@@ -383,11 +407,14 @@ class ExactDynamicSearchResult:
             raise ValueError("fixed_max_delta_e00 must have shape (T,)")
         if self.engine not in {"numba", "numpy"}:
             raise ValueError("engine must be 'numba' or 'numpy'")
-        for array in (indices, values, fixed):
-            array.setflags(write=False)
-        object.__setattr__(self, "cumulative_best_candidate_indices", indices)
-        object.__setattr__(self, "cumulative_best_delta_e00", values)
-        object.__setattr__(self, "fixed_max_delta_e00", fixed)
+        for name, array in (
+            ("cumulative_best_candidate_indices", indices),
+            ("cumulative_best_delta_e00", values),
+            ("fixed_max_delta_e00", fixed),
+        ):
+            # An immutable bytes owner also prevents setflags(write=True).
+            frozen = np.frombuffer(array.tobytes(), dtype=array.dtype).reshape(array.shape)
+            object.__setattr__(self, name, frozen)
 
     @property
     def best_candidate_indices(self) -> np.ndarray:
@@ -1524,9 +1551,9 @@ def solve_dynamic_material_colors(
         config: Validated dynamic solve range and tolerance. 已验证的动态求解范围
             与容差。
         runtime_loader: Optional custom candidate runtime loader called once per
-            allowed layer count. Supplying one bypasses persistent catalog
-            caching. 可选自定义候选运行时加载器；每个允许层数调用一次，传入时
-            绕过持久目录缓存。
+            allowed layer count. Supplying one bypasses persistent catalog and
+            exact-match caching. 可选自定义候选运行时加载器；每个允许层数调用
+            一次，传入时绕过持久目录与精确匹配缓存。
         material_candidate_budget: Explicit production candidate budget pinned
             identically for every allowed layer. 生产路径在所有层数统一固定使用的
             显式候选预算。
@@ -1621,12 +1648,28 @@ def solve_dynamic_material_colors(
         candidate_count_before_dedup = (
             cached_catalog.candidate_count_before_dedup
         )
-    search = search_dynamic_catalog_exact(
-        targets,
-        catalog,
-        config.min_layer_count,
-        config.max_layer_count,
-    )
+    if runtime_loader is not None:
+        search = search_dynamic_catalog_exact(
+            targets, catalog, config.min_layer_count, config.max_layer_count,
+        )
+    else:
+        from core.material_dynamic_match_cache import load_or_search_dynamic_matches
+
+        search = load_or_search_dynamic_matches(
+            targets=targets,
+            catalog=catalog,
+            materials=materials,
+            backing_material_index=backing_index,
+            layer_height_mm=normalized_height,
+            substrate=normalized_substrate,
+            config=config,
+            candidate_budget=candidate_budget,
+            searcher=lambda missing: search_dynamic_catalog_exact(
+                missing, catalog, config.min_layer_count, config.max_layer_count,
+            ),
+            search_engine_policy="numba-then-numpy" if _NUMBA_AVAILABLE else "numpy",
+            cache_root=catalog_cache_root,
+        )
     matches = _build_dynamic_color_matches(
         targets,
         catalog,

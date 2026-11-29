@@ -23,6 +23,7 @@ import { externalSpoolPaletteKey } from "../stores/converter/nativeMaterialSelec
 import { buildGenerateParams } from "../stores/converter/requests";
 import { buildConversionSourceParams } from "../stores/converter/sources";
 import { DEFAULT_SETTINGS, useSettingsStore } from "../stores/settingsStore";
+import { getSvgImageRotation, rotateImageFile } from "../utils/imageRotation";
 
 const selection: SelectionDocumentResponse = {
   selection_revision: 2, content_revision: 1, editor_content_revision: 3,
@@ -61,6 +62,82 @@ beforeEach(() => {
 });
 
 describe("Layers converter project adapter", () => {
+  describe.each(["xMidYMid meet", "none", "xMinYMax slice"])("physical SVG archive with %s", (aspect) => {
+    it.each([90, 180, 270] as const)("retains physical viewport and lossless source at %i degrees", async (angle) => {
+      const original = new File([`<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="10mm" viewBox="0 0 100 100" preserveAspectRatio="${aspect}"><rect width="100" height="100"/></svg>`], "physical.svg", { type: "image/svg+xml" });
+      const rotated = await rotateImageFile(original, "", angle);
+      const ratio = angle === 180 ? 2 : 0.5;
+      useConverterStore.setState({ imageFile: rotated, aspectRatio: ratio, target_width_mm: 60, target_height_mm: 60 / ratio, sessionId: null, selectionDocument: null, regionReplacementCount: 0 });
+      const project = await snapshot();
+      useConverterStore.setState({ ...DEFAULT_STATE });
+      await registry.restore(project, { projectId: "physical", revisionId: "r", runtimeEpoch: 1 });
+      expect(useConverterStore.getState()).toMatchObject({ aspectRatio: ratio, target_width_mm: 60, target_height_mm: 60 / ratio });
+      let restored = useConverterStore.getState().imageFile!;
+      const size = getSvgImageRotation(restored)!;
+      expect(size.width).toBeCloseTo((angle === 180 ? 20 : 10) * 96 / 25.4, 12);
+      expect(size.height).toBeCloseTo((angle === 180 ? 10 : 20) * 96 / 25.4, 12);
+      expect(new Uint8Array(await restored.arrayBuffer())).toEqual(new Uint8Array(await rotated.arrayBuffer()));
+      for (let remaining = angle; remaining < 360; remaining += 90) restored = await rotateImageFile(restored, "", 90);
+      expect(new Uint8Array(await restored.arrayBuffer())).toEqual(new Uint8Array(await original.arrayBuffer()));
+    });
+  });
+
+  it("restores the unrotated SVG source so opposite rotations remain lossless across project save", async () => {
+    const original = new File(['<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 120 80"><path d="M0 0H20V20Z"/></svg>'], "original.svg", { type: "image/svg+xml" });
+    const rotated = await rotateImageFile(original, "", 90);
+    useConverterStore.setState({ imageFile: rotated, sessionId: null, selectionDocument: null, regionReplacementCount: 0 });
+    const project = await snapshot();
+    expect(project.documents["converter.main"].payload.imageRotations).toEqual({ "converter.image": { version: 1, degrees: 90, source: "converter.original" } });
+
+    useConverterStore.setState({ ...DEFAULT_STATE });
+    await registry.restore(project, { projectId: "rotation", revisionId: "r", runtimeEpoch: 1 });
+    const restored = useConverterStore.getState().imageFile!;
+    const zero = await rotateImageFile(restored, "", 270);
+    expect(new Uint8Array(await zero.arrayBuffer())).toEqual(new Uint8Array(await original.arrayBuffer()));
+    const twice = await rotateImageFile(restored, "", 90);
+    expect(new DOMParser().parseFromString(await twice.text(), "image/svg+xml").querySelectorAll("svg")).toHaveLength(2);
+  });
+
+  it("rejects inconsistent project rotation provenance before replacing the current document", async () => {
+    const original = new File(['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80"><path d="M0 0H20V20Z"/></svg>'], "original.svg", { type: "image/svg+xml" });
+    useConverterStore.setState({ imageFile: await rotateImageFile(original, "", 90), sessionId: null, selectionDocument: null, regionReplacementCount: 0 });
+    const project = await snapshot();
+    project.documents["converter.main"].payload.imageRotations = { "converter.image": { version: 1, degrees: 180, source: "converter.original" } };
+    const previous = useConverterStore.getState().imageFile;
+    await expect(registry.restore(project, { projectId: "invalid", revisionId: "r", runtimeEpoch: 1 })).rejects.toThrow(/rotation source/i);
+    expect(useConverterStore.getState().imageFile).toBe(previous);
+    expect(convertPreview).not.toHaveBeenCalled();
+  });
+
+  it("keeps each rotated batch image tied to its source through archive restore and return to single-image mode", async () => {
+    const source = new File(['<svg xmlns="http://www.w3.org/2000/svg" width="120.5" height="80.25"><path d="M0 0H20V20Z"/></svg>'], "source.svg", { type: "image/svg+xml" });
+    const extra = new File(['<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><rect width="40" height="30"/></svg>'], "extra.svg", { type: "image/svg+xml" });
+    useConverterStore.setState({ imageFile: await rotateImageFile(source, "", 90), sessionId: null, selectionDocument: null, regionReplacementCount: 0 });
+    useConverterStore.getState().handleFilesSelect([extra]);
+    expect(useConverterStore.getState()).toMatchObject({ batchMode: true, imageFile: null });
+    const project = await parseProject(await serializeProject(await snapshot()));
+    await registry.restore(project, { projectId: "batch", revisionId: "r", runtimeEpoch: 1 });
+    useConverterStore.getState().removeBatchFile(1);
+    const restored = useConverterStore.getState().imageFile!;
+    const original = await rotateImageFile(restored, "", 270);
+    expect(new Uint8Array(await original.arrayBuffer())).toEqual(new Uint8Array(await source.arrayBuffer()));
+    const twice = await rotateImageFile(restored, "", 90);
+    expect(new DOMParser().parseFromString(await twice.text(), "image/svg+xml").querySelectorAll("svg")).toHaveLength(2);
+  });
+
+  it("stores a shared batch rotation source once and restores its File identity", async () => {
+    const source = new File(['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80"><path d="M0 0H20V20Z"/></svg>'], "shared.svg", { type: "image/svg+xml" });
+    const first = await rotateImageFile(source, "", 90);
+    const second = await rotateImageFile(source, "", 180);
+    useConverterStore.setState({ imageFile: null, batchMode: true, batchFiles: [first, second], sessionId: null, selectionDocument: null, regionReplacementCount: 0 });
+    const project = await snapshot();
+    const rotations = project.documents["converter.main"].payload.imageRotations as Record<string, { source: string }>;
+    expect(rotations["converter.batch-0"].source).toBe(rotations["converter.batch-1"].source);
+    await registry.restore(project, { projectId: "batch-shared", revisionId: "r", runtimeEpoch: 1 });
+    const [a, b] = useConverterStore.getState().batchFiles;
+    expect(await rotateImageFile(a, "", 270)).toBe(await rotateImageFile(b, "", 180));
+  });
+
   it("retains the active X2D spool on a different default printer without exporting other palettes", async () => {
     const deviceProfileId = "BambuStudio:bbl:bambu-lab-x2d:0.4";
     const palette = externalSpoolPaletteKey(useConverterStore.getState());

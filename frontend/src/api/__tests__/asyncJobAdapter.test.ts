@@ -65,6 +65,20 @@ describe("async job adapter", () => {
     expect(calls[0].async).toBeUndefined();
   });
 
+  it.each(["post", "put", "patch", "delete"])("preserves the task error ID for explicitly asynchronous %s requests", async (method) => {
+    const { client, calls } = clientWith([
+      res(202, { status: "running", job_id: "task" }, { "x-request-id": "origin-task" }),
+      res(202, { status: "running", job_id: "task" }, { "x-request-id": "intermediate-poll" }),
+      res(500, { detail: "failed" }, { "x-request-id": "origin-task" }),
+    ]);
+    const error = await client.request({ method, url: "/extractor/custom", headers: { "X-Lumina-Async": "1" } }).catch(e => e);
+    expect(axios.isAxiosError(error)).toBe(true);
+    expect(error.response.headers.get("x-request-id")).toBe("origin-task");
+    expect(error.config.url).toBe("/extractor/custom");
+    expect(calls.map(c => c.method)).toEqual([method, "get", "get"]);
+    expect(calls.slice(1).every(c => c.async === undefined)).toBe(true);
+  });
+
   it.each([
     ["post", "/settings"],
     ["put", "/materials/one"],

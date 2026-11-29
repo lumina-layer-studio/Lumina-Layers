@@ -1,0 +1,47 @@
+[
+  {
+    "angle": 90,
+    "aspect": "xMidYMid meet",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"37.795275590551185\" height=\"75.59055118110237\" viewBox=\"0 0 37.795275590551185 75.59055118110237\">\n  <g transform=\"matrix(0 1 -1 0 37.795275590551185 0)\">\n    <svg xmlns=\"http://www.w3.org/2000/svg\" x=\"0\" y=\"0\" width=\"75.59055118110237\" height=\"37.795275590551185\" viewBox=\"0 0 100 100\" preserveAspectRatio=\"xMidYMid meet\">\n      <rect xmlns=\"http://www.w3.org/2000/svg\" x=\"0\" y=\"0\" width=\"100\" height=\"100\" fill=\"#f30\"/>\n    </svg>\n  </g>\n</svg>\n"
+  },
+  {
+    "angle": 180,
+    "aspect": "xMidYMid meet",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"75.59055118110237\" height=\"37.795275590551185\" viewBox=\"0 0 75.59055118110237 37.795275590551185\">\n  <g transform=\"matrix(-1 0 0 -1 75.59055118110237 37.795275590551185)\">\n    <svg xmlns=\"http://www.w3.org/2000/svg\" x=\"0\" y=\"0\" width=\"75.59055118110237\" height=\"37.795275590551185\" viewBox=\"0 0 100 100\" preserveAspectRatio=\"xMidYMid meet\">\n      <rect xmlns=\"http://www.w3.org/2000/svg\" x=\"0\" y=\"0\" width=\"100\" height=\"100\" fill=\"#f30\"/>\n    </svg>\n  </g>\n</svg>\n"
+  },
+  {
+    "angle": 270,
+    "aspect": "xMidYMid meet",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"37.795275590551185\" height=\"75.59055118110237\" viewBox=\"0 0 37.795275590551185 75.59055118110237\">\n  <g transform=\"matrix(0 -1 1 0 0 75.59055118110237)\">\n    <svg xmlns=\"http://www.w3.org/2000/svg\" x=\"0\" y=\"0\" width=\"75.59055118110237\" height=\"37.795275590551185\" viewBox=\"0 0 100 100\" preserveAspectRatio=\"xMidYMid meet\">\n      <rect xmlns=\"http://www.w3.org/2000/svg\" x=\"0\" y=\"0\" width=\"100\" height=\"100\" fill=\"#f30\"/>\n    </svg>\n  </g>\n</svg>\n"
+  },
+  {
+    "angle": 90,
+    "aspect": "none",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"37.795275590551185\" height=\"75.59055118110237\" viewBox=\"0 0 37.795275590551185 75.59055118110237\">\n  <g transform=\"matrix(0 1 -1 0 37.795275590551185 0)\">\n    <svg xmlns=\"http://www.w3.org/2000/svg\" x=\"0\" y=\"0\" width=\"75.59055118110237\" height=\"37.795275590551185\" viewBox=\"0 0 100 100\" preserveAspectRatio=\"none\">\n      <rect xmlns=\"http://www.w3.org/2000/svg\" x=\"0\" y=\"0\" width=\"100\" height=\"100\" fill=\"#f30\"/>\n    </svg>\n  </g>\n</svg>\n"
+  },
+  {
+    "angle": 180,
+    "aspect": "none",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"75.59055118110237\" height=\"37.795275590551185\" viewBox=\"0 0 75.59055118110237 37.795275590551185\">\n  <g transform=\"matrix(-1 0 0 -1 75.59055118110237 37.795275590551185)\">\n    <svg xmlns=\"http://www.w3.org/2000/svg\" x=\"0\" y=\"0\" width=\"75.59055118110237\" height=\"37.795275590551185\" viewBox=\"0 0 100 100\" preserveAspectRatio=\"none\">\n      <rect xmlns=\"http://www.w3.org/2000/svg\" x=\"0\" y=\"0\" width=\"100\" height=\"100\" fill=\"#f30\"/>\n    </svg>\n  </g>\n</svg>\n"
+  },
+  {
+    "angle": 270,
+    "aspect": "none",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"37.795275590551185\" height=\"75.59055118110237\" viewBox=\"0 0 37.795275590551185 75.59055118110237\">\n  <g transform=\"matrix(0 -1 1 0 0 75.59055118110237)\">\n    <svg xmlns=\"http://www.w3.org/2000/svg\" x=\"0\" y=\"0\" width=\"75.59055118110237\" height=\"37.795275590551185\" viewBox=\"0 0 100 100\" preserveAspectRatio=\"none\">\n      <rect xmlns=\"http://www.w3.org/2000/svg\" x=\"0\" y=\"0\" width=\"100\" height=\"100\" fill=\"#f30\"/>\n    </svg>\n  </g>\n</svg>\n"
+  },
+  {
+    "angle": 90,
+    "aspect": "xMinYMax slice",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"37.795275590551185\" height=\"75.59055118110237\" viewBox=\"0 0 37.795275590551185 75.59055118110237\">\n  <g transform=\"matrix(0 1 -1 0 37.795275590551185 0)\">\n    <svg xmlns=\"http://www.w3.org/2000/svg\" x=\"0\" y=\"0\" width=\"75.59055118110237\" height=\"37.795275590551185\" viewBox=\"0 0 100 100\" preserveAspectRatio=\"xMinYMax slice\">\n      <rect xmlns=\"http://www.w3.org/2000/svg\" x=\"0\" y=\"0\" width=\"100\" height=\"100\" fill=\"#f30\"/>\n    </svg>\n  </g>\n</svg>\n"
+  },
+  {
+    "angle": 180,
+    "aspect": "xMinYMax slice",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"75.59055118110237\" height=\"37.795275590551185\" viewBox=\"0 0 75.59055118110237 37.795275590551185\">\n  <g transform=\"matrix(-1 0 0 -1 75.59055118110237 37.795275590551185)\">\n    <svg xmlns=\"http://www.w3.org/2000/svg\" x=\"0\" y=\"0\" width=\"75.59055118110237\" height=\"37.795275590551185\" viewBox=\"0 0 100 100\" preserveAspectRatio=\"xMinYMax slice\">\n      <rect xmlns=\"http://www.w3.org/2000/svg\" x=\"0\" y=\"0\" width=\"100\" height=\"100\" fill=\"#f30\"/>\n    </svg>\n  </g>\n</svg>\n"
+  },
+  {
+    "angle": 270,
+    "aspect": "xMinYMax slice",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"37.795275590551185\" height=\"75.59055118110237\" viewBox=\"0 0 37.795275590551185 75.59055118110237\">\n  <g transform=\"matrix(0 -1 1 0 0 75.59055118110237)\">\n    <svg xmlns=\"http://www.w3.org/2000/svg\" x=\"0\" y=\"0\" width=\"75.59055118110237\" height=\"37.795275590551185\" viewBox=\"0 0 100 100\" preserveAspectRatio=\"xMinYMax slice\">\n      <rect xmlns=\"http://www.w3.org/2000/svg\" x=\"0\" y=\"0\" width=\"100\" height=\"100\" fill=\"#f30\"/>\n    </svg>\n  </g>\n</svg>\n"
+  }
+]

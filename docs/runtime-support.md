@@ -15,7 +15,7 @@
   retired `VITE_ALLOW_ALL_HOSTS` variable no longer bypasses the host allowlist.
 - PostgreSQL backends and migrations remain opt-in. Provision a database
   independently and follow the [server backend guide](server-mode-scaffold.md).
-- Native SVG uses the independent AGPL-3.0-only `lumina-svg-core` 0.3.4 PyPI release.
+- Native SVG uses the independent AGPL-3.0-only `lumina-svg-core` 0.3.5 PyPI release.
   Studio CI installs and verifies the published wheels on Windows, both Mac
   architectures and Linux. Linux x86-64 wheels use manylinux_2_28 / glibc 2.28+;
   Python 3.12/3.13 Mac wheels require macOS 12+, and Python 3.14 requires 14+.
@@ -53,7 +53,7 @@ previously installed services, scheduled tasks or user data.
 Linux 资源限额检测、可选 PostgreSQL 后端及本地 GEOS 构建均继续保留。
 桌面窗口启动本机 Python 和 Vite。原生 3MF 元数据来自 FatCat，
 依赖准备方式见桌面源码指南。
-SVG 使用独立项目发布到 PyPI 的 AGPLv3 运行时 `lumina-svg-core` 0.3.4，CI 安装并核验
+SVG 使用独立项目发布到 PyPI 的 AGPLv3 运行时 `lumina-svg-core` 0.3.5，CI 安装并核验
 发布包。Linux x86-64 要求 glibc 2.28+；Mac 的 Python 3.12/3.13 包要求 macOS 12+，
 3.14 要求 macOS 14+。Studio 普通安装要求兼容 wheel，不支持的平台会停止安装。
 SDK 维护者可以另用 C++17 工具链构建 SVG 发行源码包；这不代表 Studio 支持该平台。

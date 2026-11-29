@@ -157,7 +157,7 @@ def test_surface_svg_preserves_clipped_curve_across_encodings(
         assert isinstance(native_outcomes[0], native_svg_adapter.NativeSvgGeometry)
     else:
         assert native_outcomes[0] == native_svg_adapter.NativeSvgFallback(
-            reason_code="unsupported_xml_encoding", native_version="0.3.4",
+            reason_code="unsupported_xml_encoding", native_version="0.3.5",
         )
     processor = VectorProcessor.__new__(VectorProcessor)
     processor._init_runtime_defaults()

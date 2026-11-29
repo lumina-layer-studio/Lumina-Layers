@@ -141,7 +141,7 @@ def test_device_plate_material_binding_or_incomplete_native_profile_error(tmp_pa
     assert final["print_compatible_printers"] == [source["printer_settings_id"]]
     for key in ("printer_model", "nozzle_diameter", "printable_area", "printable_height"):
         assert final[key] == source[key], key
-    assert len(final["different_settings_to_system"]) == 1
+    assert len(final["different_settings_to_system"]) == len(names) + 2
     for key in ("layer_height", "initial_layer_print_height", "enable_prime_tower"):
         assert result["effective_settings"][key] == final[key]
     assert final["filament_type"] == ["PETG" if name.startswith("PETG") else "PLA" for name in names]

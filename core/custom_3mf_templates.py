@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 from uuid import UUID, uuid4
 import zipfile
 
@@ -90,6 +90,12 @@ def import_template(payload: bytes, name: str, *, slicer_hint: str | None = None
         "nozzle_diameter": result["nozzle_diameter"], "filament_count": result["filament_count"],
         "source_slicer": result["source_slicer"], "source_version": result["source_version"],
     }
+    from core.template_material_mapping import prepare_template_for_export
+    from utils.fatcat_metadata import read_project_material_slots, select_user_template_metadata_target
+
+    target = select_user_template_metadata_target(slicer=metadata["slicer"], build_plate_id=None)
+    prepared = prepare_template_for_export(_settings_with_source(settings, metadata), target=target)
+    read_project_material_slots(prepared, target=target)
     root = _root()
     root.mkdir(parents=True, exist_ok=True)
     temporary_path: Path | None = None
@@ -119,7 +125,15 @@ def list_templates() -> list[dict[str, Any]]:
 def load_template(template_id: str) -> dict[str, Any]:
     """Load saved settings with source slicer identity. / 加载配置及来源切片软件标识。"""
     document = json.loads(_path(template_id).read_text(encoding="utf-8"))
-    return {**document["settings"], "_lumina_template_slicer": document["metadata"]["slicer"]}
+    return _settings_with_source(document["settings"], document["metadata"])
+
+
+def _settings_with_source(settings: Mapping[str, Any], metadata: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        **settings, "_lumina_template_slicer": metadata["slicer"],
+        **{f"_lumina_template_{key}": value for key in ("source_slicer", "source_version")
+           if isinstance(value := metadata.get(key), str) and value},
+    }
 
 
 def require_template_slot_capacity(
@@ -133,6 +147,63 @@ def require_template_slot_capacity(
     if required_slots > available_slots:
         raise TemplateSlotCapacityError(required_slots, available_slots)
     return available_slots
+
+
+def build_template_project_request(
+    template: Mapping[str, Any], materials: Sequence[Mapping[str, Any]], *,
+    target: MetadataTarget, filament_slot_mode: str = "auto",
+    source_slot_indices: Mapping[str, int] | None = None,
+    process_settings: Mapping[str, Any] | None = None,
+    source_profile: Mapping[str, Any] | None = None,
+    override_build_plate: bool = False,
+) -> dict[str, Any]:
+    """Use one final material projection for early validation and 3MF export.
+
+    The complete palette includes auxiliary materials before any plate split.
+    FatCat owns the native per-slot, variant and device-array transformations.
+    """
+    from utils.fatcat_metadata import native_project_source_catalog, process_setting_aliases, project_source_hints
+
+    count = require_template_slot_capacity(template, len(materials), target=target)
+    if (target.slicer_id == "PrusaSlicer" and
+            native_project_source_catalog(target.slicer_id).get("filament_slot_policy") == "preserve_native_capacity"):
+        filament_slot_mode = "preserve"
+    aliases = process_setting_aliases(target.slicer_id)
+    geometry_fields = {aliases.get(key, key) for key in (
+        "layer_height", "initial_layer_print_height", "initial_layer_height",
+        "line_width", "initial_layer_line_width", "wall_loops",
+        "top_shell_layers", "bottom_shell_layers", "sparse_infill_density",
+    )}
+    indices = source_slot_indices or {}
+    source_slots = [indices.get(str(material["name"]), index) for index, material in enumerate(materials)]
+    if any(not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < count for index in source_slots):
+        from core.errors import TemplateLayoutError
+
+        raise TemplateLayoutError({
+            "field": "filament_source_slots", "domain": "material",
+            "source_slots": count, "target_slots": len(materials), "actual_length": len(source_slots),
+            **project_source_hints(template), "reason": "source slot index is outside the template material axis",
+        })
+    request = {
+        "hardware_mode": "auto", "slicer_id": target.slicer_id,
+        "application_version": target.application_version,
+        **project_source_hints(template),
+        "material_mode": "preserve_template",
+        "source_materials": [{key: material.get(key) for key in ("name", "colour", "material_type")}
+                             for material in materials],
+        "source_slot_colours": {str(index): material["colour"] for index, material in enumerate(materials)},
+        "process_settings": {key: value for key, value in (process_settings or {}).items()
+                             if aliases.get(key, key) in geometry_fields},
+        "preserve_source_material_settings": True,
+        "filament_slot_mode": filament_slot_mode,
+        "filament_source_slots": source_slots,
+        "source_profile": dict(source_profile or {
+            "registry": False, "brand": "", "display_name": "", "slicer_id": target.slicer_id,
+        }),
+    }
+    if override_build_plate:
+        request["build_plate_uid"] = target.build_plate_uid
+    return request
 
 
 def delete_template(template_id: str) -> None:

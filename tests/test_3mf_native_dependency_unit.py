@@ -58,7 +58,7 @@ def test_fatcat_build_contract_uses_public_root_and_writer_source() -> None:
     )
 
     assert FATCAT_REPOSITORY == "https://github.com/MOVIBALE/fatcat-metadata"
-    assert FATCAT_VERSION == "0.1.8"
+    assert FATCAT_VERSION == "0.1.10"
     assert len(FATCAT_SOURCE_COMMIT) == 40
     assert len(FATCAT_WRITER_SOURCE_COMMIT) == 40
     assert FATCAT_WRITER_VERSION == "0.4.2"
@@ -119,5 +119,6 @@ def test_installed_fatcat_includes_its_adapter_interfaces_and_native_data() -> N
     from scripts.fatcat_packaging_contract import validate_fatcat_packaging_contract
 
     validate_fatcat_packaging_contract(fatcat_metadata, neroued_3mf)
+    assert fatcat_metadata.__source_revision__ == FATCAT_SOURCE_COMMIT
     assert callable(fatcat_metadata_neroued.apply_root_model_metadata)
     assert callable(fatcat_metadata_neroued.apply_metadata_components)

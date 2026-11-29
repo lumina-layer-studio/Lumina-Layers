@@ -8,12 +8,26 @@ from zipfile import ZipFile
 
 import pytest
 import trimesh
+import numpy as np
 
 from core import custom_3mf_templates
 import utils.bambu_3mf_writer as writer_module
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "fatcat"
 SOURCE = FIXTURES / "bambu-p1s-02-user-tuned-native-template.3mf"
+
+
+@pytest.fixture(autouse=True)
+def public_four_colour_lut(tmp_path, monkeypatch):
+    """These routing tests use a real local LUT, not a user's catalog install."""
+    from utils.lut_manager import LUTManager
+
+    path = tmp_path / "four-colour.npy"
+    np.save(path, np.zeros((1296, 3), dtype=np.uint8))
+    original = LUTManager.get_lut_path
+    monkeypatch.setattr(LUTManager, "get_lut_path", classmethod(
+        lambda cls, name: str(path) if name == "bambulab - bambulab_pla_basic_rybw" else original(name)
+    ))
 
 
 def test_material_preflight_rejects_palette_larger_than_imported_template(tmp_path, monkeypatch):
@@ -101,7 +115,7 @@ def test_material_preflight_counts_actual_preview_slots_instead_of_ui_color_mode
         store.clear_all()
 
 
-def test_material_facts_keep_cached_order_before_coating_and_virtual_materials():
+def test_material_facts_keep_cached_order_before_virtual_materials_and_coating():
     from core.export_material_selection import _source_materials
     from utils.lut_manager import LUTManager
 
@@ -122,10 +136,10 @@ def test_material_facts_keep_cached_order_before_coating_and_virtual_materials()
     )
 
     assert [material["name"] for material in materials] == [
-        "Blue", "White", "Red", "Yellow", "Coating", "Silver",
+        "Blue", "White", "Red", "Yellow", "Silver", "Coating",
     ]
     assert [material["colour"] for material in materials] == [
-        "#0A141E", "#F0F1F2", "#D2141E", "#E6DC14", "#C8C8C8", "#8899AA",
+        "#0A141E", "#F0F1F2", "#D2141E", "#E6DC14", "#8899AA", "#C8C8C8",
     ]
 
 
@@ -191,7 +205,7 @@ def test_cached_lut_material_types_and_coating_follow_final_slot_names():
     )
 
     assert [(material["name"], material.get("material_type")) for material in materials] == [
-        ("Blue", "PETG"), ("White", "PETG"), ("Coating", "PETG"), ("Silver", None),
+        ("Blue", "PETG"), ("White", "PETG"), ("Silver", None), ("Coating", "PETG"),
     ]
 
 

@@ -1171,6 +1171,7 @@ class MergedSlicer3MFWriter:
                 (str(index), assembly.project_settings, item.slots)
                 for index, (assembly, item) in enumerate(zip(assemblies, items))
             ],
+            source_metadata={str(index): assembly.source_metadata for index, assembly in enumerate(assemblies)},
         )
         if source_materials:
             project_request.update({

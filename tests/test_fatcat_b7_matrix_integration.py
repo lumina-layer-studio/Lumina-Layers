@@ -148,7 +148,7 @@ def test_native_source_compacts_four_materials_and_selected_plate(tmp_path: Path
             ]
         else:
             assert "flush_volumes_matrix" not in final
-        assert len(final["different_settings_to_system"]) == 1
+        assert len(final["different_settings_to_system"]) == 6
         for key in ("printer_settings_id", "nozzle_diameter", "printable_area", "printable_height"):
             assert key in final, key
         assert final["curr_bed_type"] == plate_value

@@ -647,6 +647,7 @@ def build_merged_project_settings_request(
     *,
     target: MetadataTarget,
     sources: Sequence[tuple[str, Mapping[str, object], Sequence[object]]],
+    source_metadata: Mapping[str, Mapping[str, object]] | None = None,
 ) -> dict[str, Any]:
     """Pass source projects and slot identities for C++ batch composition.
 
@@ -659,6 +660,11 @@ def build_merged_project_settings_request(
     for source_index, (source_id, project, slots) in enumerate(sources):
         source: dict[str, Any] = {
             "source_id": source_id,
+            **project_source_hints(project),
+            **{
+                key: value for key in ("source_slicer", "source_version")
+                if (value := (source_metadata or {}).get(source_id, {}).get(key))
+            },
             "slots": [
                 {
                     "source_slot_id": int(getattr(slot, "slot_id")),
@@ -676,7 +682,7 @@ def build_merged_project_settings_request(
             ],
         }
         if source_index:
-            source["project_settings"] = dict(project)
+            source["project_settings"] = strip_template_metadata(project)
         merge_sources.append(source)
     request = {
         "slicer_id": target.slicer_id,
@@ -944,6 +950,8 @@ def import_template_metadata(
             selection_json,
             explicit_slicer_hint,
         )
+    except sdk.ProjectValidationError as exc:
+        raise _project_validation_error(exc.detail) from exc
     except RuntimeError as exc:
         raise ValueError(str(exc)) from exc
     return _parse_native_json(raw)
@@ -959,6 +967,41 @@ def metadata_resource_specs(slicer_id: str) -> dict[str, dict[str, Any]]:
     return {resource["role"]: resource for resource in resources}
 
 
+def project_source_hints(project: Mapping[str, object]) -> dict[str, str]:
+    """Keep the saving application's identity separate from the export target."""
+    return {
+        key: value for key in ("source_slicer", "source_version")
+        if isinstance(value := project.get(f"_lumina_template_{key}"), str) and value
+    }
+
+
+def strip_template_metadata(project: Mapping[str, object]) -> dict[str, Any]:
+    """Remove Lumina-only storage metadata before handing settings to the SDK."""
+    return {key: value for key, value in project.items() if not key.startswith("_lumina_template_")}
+
+
+def _source_request(project: Mapping[str, object], request: Mapping[str, Any]) -> dict[str, Any]:
+    result = {**project_source_hints(project), **request}
+    if "merge_sources" in request:
+        sources = []
+        for source in request["merge_sources"]:
+            source_project = source.get("project_settings", project)
+            prepared = {**project_source_hints(source_project), **source}
+            if "project_settings" in source:
+                prepared["project_settings"] = strip_template_metadata(source_project)
+            sources.append(prepared)
+        result["merge_sources"] = sources
+    return result
+
+
+def _project_validation_error(detail: Mapping[str, Any]) -> Exception:
+    from core.errors import NativeMaterialSelectionError, TemplateLayoutError
+
+    if detail.get("kind") == "template_layout_error":
+        return TemplateLayoutError(detail)
+    return NativeMaterialSelectionError(detail)
+
+
 def read_project_layout(
     project: Mapping[str, object], *, slicer_id: str,
 ) -> ProjectLayout:
@@ -966,9 +1009,14 @@ def read_project_layout(
 
     通过 Fat Cat 读取数值化布局事实，布局计算仍由调用方完成。
     """
-    raw = _load_fatcat().read_project_layout(
-        json.dumps(dict(project), ensure_ascii=False), _template_selection_json(slicer_id),
-    )
+    sdk = _load_fatcat()
+    request = _source_request(project, json.loads(_template_selection_json(slicer_id)))
+    try:
+        raw = sdk.read_project_layout(
+            json.dumps(strip_template_metadata(project), ensure_ascii=False), json.dumps(request),
+        )
+    except sdk.ProjectValidationError as exc:
+        raise _project_validation_error(exc.detail) from exc
     return cast(ProjectLayout, _parse_native_json(raw))
 
 
@@ -987,9 +1035,14 @@ def read_project_material_slots(
 
     由 FatCat 读取模板材料槽容量，不在调用方猜测原生数组结构。
     """
-    return json.loads(_load_fatcat().extract_source_material_slots(
-        json.dumps(dict(project), ensure_ascii=False), "<config/>", _target_selection_json(target),
-    ))
+    sdk = _load_fatcat()
+    request = _source_request(project, json.loads(_target_selection_json(target)))
+    try:
+        return json.loads(sdk.extract_source_material_slots(
+            json.dumps(strip_template_metadata(project), ensure_ascii=False), "<config/>", json.dumps(request),
+        ))
+    except sdk.ProjectValidationError as exc:
+        raise _project_validation_error(exc.detail) from exc
 
 
 def read_model_object_metadata(model_xml: str) -> list[dict[str, Any]]:
@@ -1029,6 +1082,8 @@ def validate_template_hardware(
             json.dumps(dict(template), ensure_ascii=False),
             json.dumps(dict(expected), ensure_ascii=False), source_slicer, selected_slicer,
         )
+    except sdk.ProjectValidationError as exc:
+        raise _project_validation_error(exc.detail) from exc
     except RuntimeError as exc:
         raise ValueError(str(exc)) from exc
 
@@ -1044,14 +1099,21 @@ def decode_source_metadata(
 
     由 C++ 解释源元数据文本。
     """
+    source = detect_template_source(source_model_xml, slice_info_xml)
     if target is None:
-        source = detect_template_source(source_model_xml, slice_info_xml)
         slicer_id = source["source_slicer"] or "BambuStudio"
         target = SourceMaterialTarget(slicer_id, _metadata_target_identity(slicer_id)["application_version"])
-    return _parse_native_json(_load_fatcat().read_source_metadata(
-        project_json, model_settings_xml, _target_selection_json(target),
-        source_model_xml, slice_info_xml, placement_json,
-    ))
+    project = json.loads(project_json)
+    request = _source_request(project, json.loads(_target_selection_json(target)))
+    request.update({key: source[key] for key in ("source_slicer", "source_version") if source.get(key)})
+    sdk = _load_fatcat()
+    try:
+        return _parse_native_json(sdk.read_source_metadata(
+            json.dumps(strip_template_metadata(project), ensure_ascii=False), model_settings_xml, json.dumps(request),
+            source_model_xml, slice_info_xml, placement_json,
+        ))
+    except sdk.ProjectValidationError as exc:
+        raise _project_validation_error(exc.detail) from exc
 
 
 def read_source_metadata(
@@ -1126,17 +1188,15 @@ def compose_project_settings(
 
     fatcat = _load_fatcat()
     project_json = json.dumps(
-        dict(base_project), ensure_ascii=False, separators=(",", ":")
+        strip_template_metadata(base_project), ensure_ascii=False, separators=(",", ":")
     )
     request_json = json.dumps(
-        dict(request), ensure_ascii=False, separators=(",", ":")
+        _source_request(base_project, request), ensure_ascii=False, separators=(",", ":")
     )
     try:
         raw = fatcat.compose_project_settings(project_json, request_json)
     except fatcat.ProjectValidationError as exc:
-        from core.errors import NativeMaterialSelectionError
-
-        raise NativeMaterialSelectionError(exc.detail) from exc
+        raise _project_validation_error(exc.detail) from exc
     return cast(ProjectComposition, _parse_native_json(raw))
 
 
@@ -1150,14 +1210,12 @@ def compose_builtin_project_settings(
 
     fatcat = _load_fatcat()
     request_json = json.dumps(
-        dict(request), ensure_ascii=False, separators=(",", ":")
+        _source_request({}, request), ensure_ascii=False, separators=(",", ":")
     )
     try:
         raw = fatcat.compose_project_settings(request_json)
     except fatcat.ProjectValidationError as exc:
-        from core.errors import NativeMaterialSelectionError
-
-        raise NativeMaterialSelectionError(exc.detail) from exc
+        raise _project_validation_error(exc.detail) from exc
     return cast(ProjectComposition, _parse_native_json(raw))
 
 

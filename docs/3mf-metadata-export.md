@@ -64,7 +64,7 @@ validation stays at the existing SDK, source parser and writer boundaries.
 - **neroued-3mf** owns the one final 3MF package write.
 
 FatCat is distributed as `fatcat-metadata`, imported as `fatcat_metadata`.
-Lumina uses `fatcat-metadata==0.1.8` for H3C and the slicer profiles listed below.
+Lumina uses `fatcat-metadata==0.1.10` for H3C and the slicer profiles listed below.
 Built-in process and filament selection respects native printer compatibility;
 an incompatible inherited default falls back to a compatible native preset.
 Lumina's layer, wall and infill overrides preserve the native multi-tool heating,
@@ -79,14 +79,14 @@ It preserves Windows long paths and exact machine queries, and supports explicit
 Lumina resolves only the selected machine's native dependencies during export.
 Maintainer builds use the public
 [`MOVIBALE/fatcat-metadata`](https://github.com/MOVIBALE/fatcat-metadata) root
-project at source revision `31f21f14b945ca21528b4ece1313e6b01cdaa505` and pins
+project at source revision `925e0104d33978d7507d28200548ea2cecb06131` and pins
 the writer contract in
 `scripts/fatcat_packaging_contract.py`; build and installation steps are in
 [the desktop setup guide](desktop-electron.md).
 
 FatCat 发行包名为 `fatcat-metadata`，导入名为 `fatcat_metadata`。
 导入模板末尾缺失的冲刷参数对会在槽位投影前补齐，已有参数和自定义冲刷矩阵保留。
-本体使用 `fatcat-metadata==0.1.8`，支持 H3C 及下列切片配置，保留 Windows 长路径支持，并用
+本体使用 `fatcat-metadata==0.1.10`，支持 H3C 及下列切片配置，保留 Windows 长路径支持，并用
 `native_project_source` 只解析所选机型依赖。通过 `requirements.txt`
 安装 PyPI 正式 wheel。X2D 支持按耗材名称指定外置料盘。
 内置工艺与耗材都按原生打印机兼容规则筛选；机器继承到不兼容的默认工艺时，
@@ -97,9 +97,27 @@ Lumina 按 SDK 提供的原生几何规则规划 Flash 肋条塔；肋条塔无�
 矩形塔，不缩放模型。
 维护者从公开仓库
 [`MOVIBALE/fatcat-metadata`](https://github.com/MOVIBALE/fatcat-metadata) 的根项目构建，
-源码提交固定为 `31f21f14b945ca21528b4ece1313e6b01cdaa505`，并在
+源码提交固定为 `925e0104d33978d7507d28200548ea2cecb06131`，并在
 `scripts/fatcat_packaging_contract.py` 维护 writer 合同；构建与安装步骤见
 [桌面环境指南](desktop-electron.md)。
+
+Custom template imports retain the saving slicer's identity and version separately
+from the selected export target. FatCat owns material, nozzle-variant and device
+array boundaries, including mixed-width presets and each physical nozzle's flush
+matrix. Lumina uses one final material projection for preflight and writing,
+including Coating and compacted backing projects. Invalid layouts are rejected
+with a structured `template_layout_error` HTTP 422 during import or before geometry
+generation. Existing templates without producer metadata remain readable through
+the SDK's source detection. Only stale automatic Bambu nozzle-routing caches are
+discarded on an export copy; invalid manual assignments require correction in the
+source slicer. Saved template settings are not rewritten.
+
+自定义模板保留原切片软件及其版本，与导出目标分开传入 SDK。FatCat 负责耗材、
+喷头变体、设备参数数组的分组，以及各物理喷头的冲刷矩阵。生成预检与写包共用
+同一份最终槽位计划，包含 Coating 和独立底板的裁剪。无法无损映射的配置会在导入
+或建模前返回结构化 `template_layout_error`（HTTP 422）。旧模板缺少来源信息时，
+仍由 SDK 自动识别。仅失效的 Bambu 自动喷头映射在导出副本中清除；非法手动映射
+需在原切片软件中修正，不会改写磁盘上保存的模板。
 
 The writer uses the official PyPI release `neroued-3mf==0.4.2`.
 Generic Production APIs and Windows Unicode/long-path output are included

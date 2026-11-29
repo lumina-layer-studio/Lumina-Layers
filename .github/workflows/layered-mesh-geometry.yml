@@ -112,6 +112,8 @@ jobs:
           tests/test_wipe_tower_placement_unit.py
           tests/test_flash_multitool_process_integration.py
           tests/test_template_material_mapping_integration.py
+          tests/test_template_layout_adoption_integration.py
+          tests/test_template_slot_exports_integration.py
           tests/test_material_library_validation_unit.py
           tests/test_svg_viewport_dimensions_unit.py
           tests/test_3mf_native_dependency_unit.py
@@ -170,6 +172,8 @@ jobs:
           tests/test_wipe_tower_placement_unit.py
           tests/test_flash_multitool_process_integration.py
           tests/test_template_material_mapping_integration.py
+          tests/test_template_layout_adoption_integration.py
+          tests/test_template_slot_exports_integration.py
           tests/test_material_library_validation_unit.py
           tests/test_svg_viewport_dimensions_unit.py
           tests/test_3mf_native_dependency_unit.py

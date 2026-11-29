@@ -14,6 +14,18 @@ _STRUCTURAL_KEYS = {
     "is_custom_defined",
 }
 
+# Orca 2.4.2 does not declare these inherited Bambu profile fields as options or
+# filament fields. Its PrintConfigDef::handle_legacy clears unknown keys:
+# https://github.com/OrcaSlicer/OrcaSlicer/blob/8500fcdccaa10b5099ac20d252af3a7c560046f1/src/libslic3r/PrintConfig.cpp#L8281
+# Keep checking the opaque source value, rather than inventing a per-material
+# axis from the spelling of its key. Real Orca material/variant fields below
+# still require every selected preset's exact values.
+_ORCA_OPAQUE_PROFILE_KEYS = {
+    "filament_pre_cooling_temperature",
+    "filament_ramming_travel_time",
+    "filament_ramming_volumetric_speed",
+}
+
 
 def _resolved_profile(data_root: Path, index: dict, relative_path: str) -> dict:
     ancestry: set[str] = set()
@@ -190,12 +202,15 @@ def assert_native_materials(
                 f"native source {names[slot]!r} omits {key} without a schema default"
             )
             values.append(value)
-        if field_roles.get(key, key.startswith("filament_")):
+        opaque_source_field = slicer_id == "OrcaSlicer" and key in _ORCA_OPAQUE_PROFILE_KEYS
+        if field_roles.get(key, key.startswith("filament_") and not opaque_source_field):
             expected = [item for value in values
                         for item in (value if isinstance(value, list) else [value])]
         else:
-            # Non-material schema fields retain one global value. Native
-            # presets must agree on it, including any source-backed default.
+            # Non-material schema fields and equal opaque source values stay
+            # unexpanded, including any source-backed default. This assertion
+            # also catches deletion or accidental slot expansion of an opaque
+            # field; it does not bypass native material synthesis failures.
             assert all(value == values[0] for value in values), key
             expected = values[0]
         assert project[key] == expected, key

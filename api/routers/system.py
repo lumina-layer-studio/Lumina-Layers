@@ -644,6 +644,11 @@ async def image_preview(
         ) from exc
     file_id: str | None = None
     try:
+        if Path(png_path).suffix.lower() != ".png":
+            # File serving derives its MIME type from this owned file's suffix.
+            normalized_path = Path(png_path).with_name(f"preview-{uuid.uuid4().hex}.png")
+            os.replace(png_path, normalized_path)
+            png_path = str(normalized_path)
         file_id = file_registry.register_path(
             str(uuid.uuid4()),
             png_path,

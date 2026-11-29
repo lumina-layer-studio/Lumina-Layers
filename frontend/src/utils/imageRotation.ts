@@ -1,4 +1,22 @@
+import { rememberDerivedImageSource } from "./sourceFileOrigins";
+
 export type ImageRotationDegrees = 90 | 180 | 270;
+export const SVG_ROTATION_MODEL_VERSION = 1;
+
+export interface SvgImageRotation {
+  readonly source: File;
+  readonly degrees: 0 | ImageRotationDegrees;
+  readonly width: number;
+  readonly height: number;
+}
+
+// File bytes are immutable. History owns the files; this association does not
+// keep abandoned documents alive or infer provenance from untrusted SVG markup.
+const svgRotations = new WeakMap<File, SvgImageRotation>();
+
+export function getSvgImageRotation(file: File | null): SvgImageRotation | null {
+  return file ? svgRotations.get(file) ?? null : null;
+}
 
 const SVG_MIME_TYPE = "image/svg+xml";
 
@@ -84,12 +102,12 @@ function svgRotationTransform(
 ): string {
   const normalized = normalizeImageRotationDegrees(degrees);
   if (normalized === 90) {
-    return `translate(${height} 0) rotate(90)`;
+    return `matrix(0 1 -1 0 ${height} 0)`;
   }
   if (normalized === 180) {
-    return `translate(${width} ${height}) rotate(180)`;
+    return `matrix(-1 0 0 -1 ${width} ${height})`;
   }
-  return `translate(0 ${width}) rotate(270)`;
+  return `matrix(0 -1 1 0 0 ${width})`;
 }
 
 function parseSvgViewBox(
@@ -104,7 +122,7 @@ function parseSvgViewBox(
   const parts = viewBox
     .trim()
     .split(/[\s,]+/)
-    .map((part) => Number.parseFloat(part));
+    .map(Number);
   if (parts.length !== 4 || parts.some((part) => !Number.isFinite(part))) {
     return fallback;
   }
@@ -121,11 +139,21 @@ function getSvgAttribute(root: Element, name: string): string | null {
 }
 
 function parsePositiveSvgLength(value: string | null): number | null {
-  if (!value) {
+  // Percentages and physical units are not intrinsic pixel dimensions. When a
+  // viewBox exists it supplies the fallback rather than treating "10mm" as 10px.
+  if (!value || !/^[+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?(?:px)?$/i.test(value.trim())) {
     return null;
   }
   const parsed = Number.parseFloat(value);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+function absoluteSvgLengthInPixels(value: string | null): number | null {
+  const match = value?.match(/^([+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(px|in|cm|mm|q|pt|pc)?$/i);
+  if (!match) return null;
+  const units: Record<string, number> = { px: 1, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, pt: 96 / 72, pc: 16 };
+  const pixels = Number(match[1]) * units[(match[2] ?? "px").toLowerCase()];
+  return Number.isFinite(pixels) && pixels > 0 ? pixels : null;
 }
 
 function serializeSvgAttributes(root: Element): string {
@@ -140,35 +168,101 @@ function serializeSvgAttributes(root: Element): string {
   return attrs.join(" ");
 }
 
-async function rotateSvgFile(file: File, degrees: ImageRotationDegrees): Promise<File> {
+async function renderSvgRotation(file: File, degrees: ImageRotationDegrees): Promise<{ file: File; rotation: SvgImageRotation }> {
   const source = await file.text();
   const document = new DOMParser().parseFromString(source, SVG_MIME_TYPE);
   const parseError = document.querySelector("parsererror");
   const root = document.documentElement;
-  if (parseError || root.tagName.toLowerCase() !== "svg") {
+  if (parseError || root.localName !== "svg" || (root.namespaceURI !== null && root.namespaceURI !== "http://www.w3.org/2000/svg")) {
     throw new Error("Invalid SVG for rotation");
   }
 
   const sourceViewBox = getSvgAttribute(root, "viewBox");
-  const fallbackWidth = parsePositiveSvgLength(getSvgAttribute(root, "width")) ?? 100;
-  const fallbackHeight = parsePositiveSvgLength(getSvgAttribute(root, "height")) ?? 100;
+  const fallbackWidth = absoluteSvgLengthInPixels(getSvgAttribute(root, "width")) ?? 100;
+  const fallbackHeight = absoluteSvgLengthInPixels(getSvgAttribute(root, "height")) ?? 100;
   const parsedViewBox = parseSvgViewBox(sourceViewBox, fallbackWidth, fallbackHeight);
   const originalViewBox = sourceViewBox ?? `${parsedViewBox.minX} ${parsedViewBox.minY} ${parsedViewBox.width} ${parsedViewBox.height}`;
-  const rotatedSize = resolveRotatedImageSize(parsedViewBox.width, parsedViewBox.height, degrees);
+  const pixelWidth = parsePositiveSvgLength(getSvgAttribute(root, "width"));
+  const pixelHeight = parsePositiveSvgLength(getSvgAttribute(root, "height"));
+  const pixels = pixelWidth !== null && pixelHeight !== null
+    ? { width: pixelWidth, height: pixelHeight }
+    : { width: parsedViewBox.width, height: parsedViewBox.height };
+  const rotatedPixels = resolveRotatedImageSize(pixels.width, pixels.height, degrees);
+  const aspectRatio = getSvgAttribute(root, "preserveAspectRatio") ?? "xMidYMid meet";
   const originalAttributes = serializeSvgAttributes(root);
-  const rotatedSource = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${rotatedSize.width} ${rotatedSize.height}">
-  <g transform="${escapeXmlAttribute(svgRotationTransform(degrees, parsedViewBox.width, parsedViewBox.height))}">
-    <svg ${originalAttributes} x="0" y="0" width="${parsedViewBox.width}" height="${parsedViewBox.height}" viewBox="${escapeXmlAttribute(originalViewBox)}" preserveAspectRatio="none">
+  // Rotate the complete viewport, not just its viewBox. Keeping the original
+  // viewBox mapping inside avoids adding a clip through its letterbox margins.
+  const rotatedSource = `<svg xmlns="http://www.w3.org/2000/svg" width="${rotatedPixels.width}" height="${rotatedPixels.height}" viewBox="0 0 ${rotatedPixels.width} ${rotatedPixels.height}">
+  <g transform="${escapeXmlAttribute(svgRotationTransform(degrees, pixels.width, pixels.height))}">
+    <svg ${originalAttributes} x="0" y="0" width="${pixels.width}" height="${pixels.height}" viewBox="${escapeXmlAttribute(originalViewBox)}" preserveAspectRatio="${escapeXmlAttribute(aspectRatio)}">
       ${root.innerHTML}
     </svg>
   </g>
 </svg>
 `;
   const baseName = file.name.replace(/\.svg$/i, "") || "image";
-  return new File([rotatedSource], `${baseName}_rotated_${degrees}.svg`, {
-    type: SVG_MIME_TYPE,
-    lastModified: Date.now(),
-  });
+  return {
+    file: new File([rotatedSource], `${baseName}_rotated_${degrees}.svg`, { type: SVG_MIME_TYPE }),
+    rotation: Object.freeze({ source: file, degrees, ...rotatedPixels }),
+  };
+}
+
+function equivalentXml(actual: string, expected: string): boolean {
+  const parser = new DOMParser();
+  const a = parser.parseFromString(actual, SVG_MIME_TYPE);
+  const b = parser.parseFromString(expected, SVG_MIME_TYPE);
+  if (a.querySelector("parsererror") || b.querySelector("parsererror")) return false;
+  const attributes = (element: Element) => Array.from(element.attributes, attr =>
+    [attr.namespaceURI ?? "", attr.localName, attr.value],
+  ).filter(([namespace]) => namespace !== "http://www.w3.org/2000/xmlns/")
+    .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
+  const same = (left: Node, right: Node): boolean => {
+    if (left.nodeType !== right.nodeType || left.nodeValue !== right.nodeValue) return false;
+    if (left instanceof Element && right instanceof Element
+      && (left.namespaceURI !== right.namespaceURI || left.localName !== right.localName
+        || JSON.stringify(attributes(left)) !== JSON.stringify(attributes(right)))) return false;
+    return left.childNodes.length === right.childNodes.length
+      && Array.from(left.childNodes).every((child, index) => same(child, right.childNodes[index]));
+  };
+  return same(a.documentElement, b.documentElement);
+}
+
+async function rotateSvgFile(file: File, degrees: ImageRotationDegrees): Promise<File> {
+  const previous = svgRotations.get(file);
+  const source = previous?.source ?? file;
+  const net = ((previous?.degrees ?? 0) + normalizeImageRotationDegrees(degrees)) % 360 as SvgImageRotation["degrees"];
+  if (net === 0) return source;
+  const rendered = await renderSvgRotation(source, net);
+  svgRotations.set(rendered.file, rendered.rotation);
+  if (!svgRotations.has(source)) {
+    const size = resolveRotatedImageSize(rendered.rotation.width, rendered.rotation.height, net);
+    svgRotations.set(source, Object.freeze({ source, degrees: 0, ...size }));
+  }
+  rememberDerivedImageSource(rendered.file, file);
+  return rendered.file;
+}
+
+/** Restore explicit project provenance only when it reproduces the saved image. */
+export async function restoreSvgImageRotation(
+  file: File, source: File, degrees: ImageRotationDegrees,
+): Promise<void> {
+  if (!isSvgImageFile(file) || !isSvgImageFile(source) || ![90, 180, 270].includes(degrees)) {
+    throw new Error("Invalid SVG rotation source");
+  }
+  const rendered = await renderSvgRotation(source, degrees);
+  const [saved, expected] = await Promise.all([file.arrayBuffer(), rendered.file.arrayBuffer()]);
+  const actualBytes = new Uint8Array(saved);
+  const expectedBytes = new Uint8Array(expected);
+  if (actualBytes.length !== expectedBytes.length || actualBytes.some((value, index) => value !== expectedBytes[index])) {
+    // Attribute order and empty-element syntax differ between XML serializers.
+    // Compare the expanded XML tree, retaining all text and drawing order.
+    if (!equivalentXml(await file.text(), await rendered.file.text())) {
+      throw new Error("SVG rotation source does not match the saved image");
+    }
+  }
+  svgRotations.set(file, rendered.rotation);
+  const size = resolveRotatedImageSize(rendered.rotation.width, rendered.rotation.height, degrees);
+  svgRotations.set(source, Object.freeze({ source, degrees: 0, ...size }));
 }
 
 async function rotateRasterImageFile(

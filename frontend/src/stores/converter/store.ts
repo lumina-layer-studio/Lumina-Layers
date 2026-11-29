@@ -106,6 +106,7 @@ import {
   layoutFridgeMagnetsByCenters,
 } from "../../utils/fridgeMagnetLayout";
 import {
+  getSvgImageRotation,
   isSvgImageFile,
   resolveRotatedImageSize,
   rotateImageFile,
@@ -320,6 +321,11 @@ function rawPreviewFailureMessage(error: unknown): string {
   return tRuntime("converter_raw_preview_failed", { error: detail });
 }
 
+function decodedImageAspectRatio(file: File, width: number, height: number): number {
+  const rotation = getSvgImageRotation(file);
+  return rotation ? rotation.width / rotation.height : width / height;
+}
+
 async function recoverBrowserImagePreview(file: File, failedUrl: string): Promise<void> {
   const isCurrent = (url: string | null) => {
     const state = useConverterStore.getState();
@@ -331,7 +337,7 @@ async function recoverBrowserImagePreview(file: File, failedUrl: string): Promis
     if (!isCurrent(failedUrl)) return;
     useConverterStore.setState({
       imagePreviewUrl: preview_url,
-      ...buildImageAspectRatioState(useConverterStore.getState(), width / height),
+      ...buildImageAspectRatioState(useConverterStore.getState(), decodedImageAspectRatio(file, width, height)),
       error: null,
     });
   } catch (error) {
@@ -2550,7 +2556,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         ) {
           return;
         }
-        const ratio = img.naturalWidth / img.naturalHeight;
+        const ratio = decodedImageAspectRatio(file, img.naturalWidth, img.naturalHeight);
         set(buildImageAspectRatioState(_get(), ratio));
       };
       img.onerror = () => { void recoverBrowserImagePreview(file, previewUrl); };
@@ -2643,7 +2649,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         ) {
           return;
         }
-        set(buildImageAspectRatioState(_get(), img.naturalWidth / img.naturalHeight));
+        set(buildImageAspectRatioState(_get(), decodedImageAspectRatio(file, img.naturalWidth, img.naturalHeight)));
       };
       img.src = previewUrl;
 
@@ -7525,7 +7531,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
             ) {
               return;
             }
-            set(buildImageAspectRatioState(_get(), img.naturalWidth / img.naturalHeight));
+            set(buildImageAspectRatioState(_get(), decodedImageAspectRatio(lastFile, img.naturalWidth, img.naturalHeight)));
           };
           img.onerror = () => { void recoverBrowserImagePreview(lastFile, previewUrl); };
           img.src = previewUrl;
@@ -7760,7 +7766,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
           ) {
             return;
           }
-          set(buildImageAspectRatioState(_get(), img.naturalWidth / img.naturalHeight));
+          set(buildImageAspectRatioState(_get(), decodedImageAspectRatio(singleFile, img.naturalWidth, img.naturalHeight)));
         };
         img.onerror = () => { void recoverBrowserImagePreview(singleFile, previewUrl); };
         img.src = previewUrl;
@@ -8236,7 +8242,7 @@ export const converterDocumentHistory = installConverterDocumentHistory(useConve
   if (file && (sources.aspectRatio === null || previewUrl?.startsWith("blob:"))) {
     const publishDimensions = (width: number, height: number, url?: string) => {
       const latest = useConverterStore.getState();
-      if (latest.imageFile === file && latest.imagePreviewUrl === previewUrl) useConverterStore.setState({ ...buildImageAspectRatioState(latest, width / height), ...(url ? { imagePreviewUrl: url } : {}) });
+      if (latest.imageFile === file && latest.imagePreviewUrl === previewUrl) useConverterStore.setState({ ...buildImageAspectRatioState(latest, decodedImageAspectRatio(file, width, height)), ...(url ? { imagePreviewUrl: url } : {}) });
     };
     if (isRawFileConverter(file) && !previewUrl) {
       void uploadImagePreview(file).then(result => publishDimensions(result.width, result.height, result.preview_url)).catch(error => {

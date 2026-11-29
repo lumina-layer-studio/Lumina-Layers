@@ -561,6 +561,7 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-Request-ID", "X-Lumina-Job"],
     )
 
     @app.middleware("http")
@@ -599,7 +600,7 @@ def create_app() -> FastAPI:
             )
 
         if isinstance(response, Response):
-            response.headers["X-Request-ID"] = request_id
+            response.headers["X-Request-ID"] = getattr(request.state, "origin_request_id", request_id)
         reset_request_id(request_token)
         reset_session_id(session_token)
         return response

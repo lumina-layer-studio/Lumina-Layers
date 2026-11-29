@@ -40,8 +40,10 @@ function sleep(ms: number, signal?: AbortSignal | null): Promise<void> {
 
 function wantsAsync(config: InternalAxiosRequestConfig): boolean {
   const method = (config.method ?? "get").toLowerCase();
-  if (method !== "post" || !ASYNC_PATHS.has(config.url ?? "")) return false;
-  return config.responseType !== "stream";
+  if (config.responseType === "stream" || !["post", "put", "patch", "delete"].includes(method)) return false;
+  const optIn = config.headers.get(ASYNC_REQUEST_HEADER);
+  return optIn === "1" || optIn === "true"
+    || (method === "post" && ASYNC_PATHS.has(config.url ?? ""));
 }
 
 function jobIdFrom(response: AxiosResponse): string | null {

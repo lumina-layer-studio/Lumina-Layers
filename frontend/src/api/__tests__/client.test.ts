@@ -13,6 +13,7 @@ vi.mock("../../utils/clientLog", () => ({
 import { postClientLog } from "../../utils/clientLog";
 import { useActionHistoryStore } from "../../stores/actionHistoryStore";
 import { useSettingsStore } from "../../stores/settingsStore";
+import { createAsyncJobAdapter } from "../asyncJobAdapter";
 import apiClient, {
   apiErrorToVisibleMessage,
   assertResourceDownloadAvailable,
@@ -26,6 +27,27 @@ const jsonHeaders = {
 };
 
 describe("apiClient", () => {
+  it("puts the background task ID in the visible error, ticket prompt and diagnostic log", async () => {
+    useErrorTicketPromptStore.getState()._resetForTests();
+    let poll = 0;
+    apiClient.defaults.adapter = createAsyncJobAdapter(async config => ({
+      config, statusText: "", request: {},
+      ...(poll++ === 0
+        ? { status: 202, data: { job_id: "background-job" }, headers: { "x-request-id": "origin-task" } }
+        : { status: 500, data: { detail: "Internal server error" }, headers: { "x-request-id": "origin-task" } }),
+    }));
+    const error = await apiClient.post("/extractor/async-probe", {}, { headers: { "X-Lumina-Async": "1" } }).catch(e => e);
+    expect(poll).toBe(2);
+    expect(apiErrorToVisibleMessage(error)).toContain("origin-task");
+    expect(useErrorTicketPromptStore.getState().pending).toMatchObject({
+      path: "/extractor/async-probe", requestId: "origin-task", statusCode: 500,
+    });
+    expect(postClientLog).toHaveBeenCalledWith("api: request failed", expect.objectContaining({
+      details: expect.objectContaining({ request_id: "origin-task", status_code: 500 }),
+    }));
+    useErrorTicketPromptStore.getState()._resetForTests();
+  });
+
   it("keeps best-effort old-session cleanup failures out of the foreground ticket prompt", async () => {
     useErrorTicketPromptStore.getState()._resetForTests();
     const adapter = vi.fn(async (config) => {

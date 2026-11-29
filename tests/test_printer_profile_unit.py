@@ -19,6 +19,7 @@ from config import (
     normalize_slicer_software_id,
 )
 from utils.bambu_3mf_writer import load_export_project_settings
+from core.machine_process_overlay import LUMINA_PROJECT_PRESET_NAME
 
 # ── Required fields every PrinterProfile must have ──
 
@@ -227,7 +228,7 @@ class TestLoadExportProjectSettings:
         assert template["printer_settings_id"] == f"{model} {nozzle_size} nozzle"
         assert template["printer_variant"] == nozzle_size
         assert template["nozzle_diameter"] == [nozzle_size]
-        assert template["version"] == "02.07.02.60"
+        assert template["version"] == "02.07.02.73"
         assert template["layer_height"] == ("0.1" if nozzle_size == "0.2" else "0.2")
         assert template["line_width"] == ("0.22" if nozzle_size == "0.2" else "0.42")
 
@@ -238,8 +239,8 @@ class TestLoadExportProjectSettings:
 
     def test_h2d_0_2_template_uses_official_0_2_process_preset_ids(self) -> None:
         template = load_export_project_settings("bambu-h2d", nozzle_size="0.2")
-        assert template["print_settings_id"] == "0.10mm Standard @BBL H2D 0.2 nozzle"
-        assert template["default_print_profile"] == template["print_settings_id"]
+        assert template["print_settings_id"] == LUMINA_PROJECT_PRESET_NAME
+        assert template["default_print_profile"] == "0.10mm Standard @BBL H2D 0.2 nozzle"
         assert template["top_surface_line_width"] == "0.22"
         assert template["support_line_width"] == "0.22"
 
@@ -257,7 +258,7 @@ class TestLoadExportProjectSettings:
     ) -> None:
         template = load_export_project_settings(printer_id, nozzle_size="0.2")
 
-        assert template["print_settings_id"] == process_id
+        assert template["print_settings_id"] == LUMINA_PROJECT_PRESET_NAME
         assert template["default_print_profile"] == process_id
         assert template["print_compatible_printers"] == [template["printer_settings_id"]]
 

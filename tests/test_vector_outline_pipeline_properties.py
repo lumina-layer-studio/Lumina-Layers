@@ -47,6 +47,9 @@ if _ROOT not in sys.path:
 _FIXTURE_SVG = os.path.join(
     _ROOT, "tests", "fixtures", "svg_vector", "simple_rect.svg"
 )
+# At these physical dimensions the writer uses a 1/8192 mm binary grid.
+# Nearest-grid projection can move an ideal boundary by at most half a cell.
+_OUTLINE_GRID_MM = 1 / 8192
 
 
 # ---------------------------------------------------------------------------
@@ -221,10 +224,13 @@ def _build_material_archive_outline_bridge_fixture() -> tuple[MagicMock, trimesh
 def _assert_material_archive_outline_mirrored(outline_mesh: trimesh.Trimesh) -> None:
     """Assert Outline uses the body's translation-free axis flips."""
     assert outline_mesh is not None
-    assert float(outline_mesh.bounds[0, 0]) == pytest.approx(-75.15)
-    assert float(outline_mesh.bounds[1, 0]) == pytest.approx(-4.85)
-    assert float(outline_mesh.bounds[0, 1]) == pytest.approx(-65.15)
-    assert float(outline_mesh.bounds[1, 1]) == pytest.approx(-9.85)
+    assert outline_mesh.metadata["vector_layer_geometry"]["grid_mm"] == _OUTLINE_GRID_MM
+    np.testing.assert_allclose(
+        outline_mesh.bounds[:, :2],
+        [[-75.15, -65.15], [-4.85, -9.85]],
+        atol=_OUTLINE_GRID_MM / 2,
+        rtol=0,
+    )
 
 
 def _outline_xy_footprint(mesh: trimesh.Trimesh) -> object:
@@ -576,7 +582,8 @@ def test_vector_outline_miter_spikes_stay_within_requested_width() -> None:
     min_x, min_y, max_x, max_y = resolve_structure_plan(analysis).body.bounds
     mesh_min_x, mesh_min_y = outline_mesh.bounds[0, :2]
     mesh_max_x, mesh_max_y = outline_mesh.bounds[1, :2]
-    eps = 1e-6
+    assert outline_mesh.metadata["vector_layer_geometry"]["grid_mm"] == _OUTLINE_GRID_MM
+    eps = _OUTLINE_GRID_MM / 2
 
     assert float(mesh_min_x) >= min_x - outline_width - eps
     assert float(mesh_min_y) >= min_y - outline_width - eps
@@ -630,10 +637,7 @@ def test_vector_outline_matches_single_sided_export_transform() -> None:
     assert outline_mesh is not None
     # Body and Outline only flip signs in vertex space.  The 3MF build item
     # applies the common bed-placement translation after serialization.
-    assert float(outline_mesh.bounds[0, 0]) == pytest.approx(-75.15)
-    assert float(outline_mesh.bounds[1, 0]) == pytest.approx(-4.85)
-    assert float(outline_mesh.bounds[0, 1]) == pytest.approx(-65.15)
-    assert float(outline_mesh.bounds[1, 1]) == pytest.approx(-9.85)
+    _assert_material_archive_outline_mirrored(outline_mesh)
 
 
 def test_vector_outline_material_archive_uses_processor_export_color_mode() -> None:
@@ -677,10 +681,7 @@ def test_vector_outline_material_archive_uses_processor_export_color_mode() -> N
     )
 
     assert outline_mesh is not None
-    assert float(outline_mesh.bounds[0, 0]) == pytest.approx(-75.15)
-    assert float(outline_mesh.bounds[1, 0]) == pytest.approx(-4.85)
-    assert float(outline_mesh.bounds[0, 1]) == pytest.approx(-65.15)
-    assert float(outline_mesh.bounds[1, 1]) == pytest.approx(-9.85)
+    _assert_material_archive_outline_mirrored(outline_mesh)
 
 
 def test_vector_coating_covers_outline_expanded_footprint() -> None:

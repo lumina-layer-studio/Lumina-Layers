@@ -140,9 +140,9 @@ def test_two_svg_batch_exports_keep_coating(tmp_path, monkeypatch, mode, enabled
                 mesh_object = model_objects[part.get("id")]
                 z_values = [float(vertex.get("z")) for vertex in
                             mesh_object.findall(".//{*}vertex")]
-                # Coating uses the existing single-image layer quantization.
-                expected_height = max(1, round(0.12 / config.PrinterConfig.LAYER_HEIGHT)) * config.PrinterConfig.LAYER_HEIGHT
-                assert max(z_values) - min(z_values) == pytest.approx(expected_height)
+                # The requested physical coating thickness is independent of
+                # the optical layer height, including after batch merging.
+                assert max(z_values) - min(z_values) == pytest.approx(0.12, abs=1e-6)
 
 
 def _prepare_two_material_sources(tmp_path, monkeypatch, mode, kinds):

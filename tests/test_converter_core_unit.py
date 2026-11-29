@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
@@ -16,21 +17,36 @@ from core.converter import convert_image_to_3d, generate_final_model, generate_p
 @pytest.mark.parametrize("use_defaults", [False, True])
 @pytest.mark.parametrize("positional", [False, True])
 def test_entry_context_preserves_arguments_and_object_identity(
-    entry, use_defaults: bool, positional: bool,
+    entry, use_defaults: bool, positional: bool, tmp_path: Path,
 ) -> None:
-    """Context assembly forwards values without cloning arrays or nested metadata."""
+    """Forward public inputs while decoding masks and copying profile mappings."""
     signature = inspect.signature(entry)
     supplied = {
-        name: object()
-        for name, parameter in signature.parameters.items()
-        if not use_defaults or parameter.default is inspect.Parameter.empty
+        "image_path": str(tmp_path / "image.png"),
+        "lut_path": str(tmp_path / "colours.npy"),
+        "target_width_mm": 80.0,
+        "color_mode": "4-Color (RYBW)",
     }
+    if entry is convert_image_to_3d:
+        supplied.update(spacer_thick=1.2, structure_mode="Single-sided",
+                        add_loop=False, loop_width=6.0, loop_length=8.0,
+                        loop_hole=2.5, loop_pos=None)
+    backing_mask = np.array([[True, False], [False, True]])
     if not use_defaults:
         supplied.update(
+            modeling_mode=ModelingMode.HIGH_FIDELITY,
             material_source="lut",
             selected_materials=["white", "red"],
             replacement_regions=[{"mask": np.ones((2, 2), dtype=bool)}],
         )
+        if entry is convert_image_to_3d:
+            mask_path = tmp_path / "backing.npy"
+            np.save(mask_path, backing_mask)
+            supplied.update(
+                backing_mask_path=str(mask_path),
+                native_filament_profiles={"White": "Bambu PLA Basic @BBL P1S"},
+                recipe_overrides=[{"recipe": [0, 1, 0]}],
+            )
     bound = signature.bind(**supplied)
     bound.apply_defaults()
     expected = dict(bound.arguments)
@@ -46,7 +62,17 @@ def test_entry_context_preserves_arguments_and_object_identity(
             entry(**bound.arguments)
 
     received = run.call_args.kwargs if entry is convert_image_to_3d else run.call_args.args[0]
-    assert received.keys() == expected.keys()
+    if entry is convert_image_to_3d:
+        mask_path = expected.pop("backing_mask_path")
+        profiles = expected.pop("native_filament_profiles")
+        if mask_path is None:
+            assert received["backing_mask"] is None
+        else:
+            np.testing.assert_array_equal(received["backing_mask"], backing_mask)
+        assert received["native_filament_profiles"] == (profiles or {})
+        if profiles is not None:
+            received["native_filament_profiles"]["White"] = "different preset"
+            assert profiles == {"White": "Bambu PLA Basic @BBL P1S"}
     for name, value in expected.items():
         assert received[name] is value, name
 

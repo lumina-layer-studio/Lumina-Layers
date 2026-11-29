@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import base64
 import io
 import logging
 from pathlib import Path
 from unittest.mock import patch
+import zlib
 
 import numpy as np
 import pytest
@@ -34,6 +36,14 @@ _REPLACE_CACHE_CONFLICT_DETAIL = (
     "Preview cache changed while replacement tools were running. "
     "Re-run preview and try again."
 )
+
+
+def _assert_original_white_scope(scope: dict[str, object]) -> None:
+    """The seeded 4×4 image owns the top eight pixels before replacement."""
+    assert set(scope) == {"shape", "bits"}
+    assert scope["shape"] == [4, 4]
+    assert isinstance(scope["bits"], str)
+    assert zlib.decompress(base64.b64decode(scope["bits"], validate=True)) == b"\xff\x00"
 
 
 @pytest.fixture(autouse=True)
@@ -905,10 +915,13 @@ class TestReplaceColorCanary:
         assert receipt_response.status_code == 200, receipt_response.text
         receipt_body = receipt_response.json()
         assert receipt_body["status"] == "committed"
+        scope = receipt_body["result"]["replacement_regions"][0]["source_scope"]
+        _assert_original_white_scope(scope)
         assert receipt_body["result"]["replacement_regions"][0] == {
             "quantized_hex": "#ffffff",
             "matched_hex": "#ffffff",
             "replacement_hex": "#0000ff",
+            "source_scope": scope,
         }
 
         canary_records = [
@@ -1021,10 +1034,13 @@ class TestReplaceColorCanary:
             np.asarray(published_cache["material_matrix"]),
             old_matrix,
         )
+        scope = session_data["replacement_regions"][0]["source_scope"]
+        _assert_original_white_scope(scope)
         assert session_data["replacement_regions"] == [
             {
                 "selected_color": "#ffffff",
                 "replacement_color": "#0000ff",
+                "source_scope": scope,
             }
         ]
         assert session_data["editor_content_revision"] > 1
@@ -1108,10 +1124,13 @@ class TestReplaceColorCanary:
         assert is_preview_cache_artifact_ref(cache_ref)
         hydrated = hydrate_preview_cache(cache_ref, fields={"matched_rgb"})
         np.testing.assert_array_equal(hydrated["matched_rgb"][0, 0], [0, 0, 255])
+        scope = session_data["replacement_regions"][0]["source_scope"]
+        _assert_original_white_scope(scope)
         assert session_data["replacement_regions"] == [
             {
                 "selected_color": "#ffffff",
                 "replacement_color": "#0000ff",
+                "source_scope": scope,
             }
         ]
         assert session_data["editor_content_revision"] > 1

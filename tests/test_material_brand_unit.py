@@ -253,12 +253,13 @@ def test_list_ignores_nested_material_json_inside_another_material(tmp_path: Pat
         "material_summary": {"estimated_rgb": [1, 2, 3]},
     }
     (outer / "material.json").write_text(json.dumps(minimal_archive), encoding="utf-8")
-    (outer / "stage_A_parameters.json").write_text("{}", encoding="utf-8")
+    params, _, _, _ = _minimal_payloads()
+    (outer / "stage_A_parameters.json").write_text(json.dumps(params), encoding="utf-8")
     (inner / "material.json").write_text(
         json.dumps({**minimal_archive, "material_name": "Inner"}),
         encoding="utf-8",
     )
-    (inner / "stage_A_parameters.json").write_text("{}", encoding="utf-8")
+    (inner / "stage_A_parameters.json").write_text(json.dumps(params), encoding="utf-8")
 
     items = list_saved_stage_a_material_archives(materials_dir=str(materials_root))
     dir_names = {item["directory_name"] for item in items}

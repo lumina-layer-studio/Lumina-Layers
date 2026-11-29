@@ -133,7 +133,9 @@ def test_calibration_board_registry_quarter_nozzle_keeps_ac_project_profiles(
         )
 
     assert settings["printer_settings_id"] == "Anycubic Kobra X 0.25 nozzle"
-    assert settings["print_settings_id"] == "0.10mm Standard @Anycubic Kobra X 0.25 nozzle"
+    from core.machine_process_overlay import LUMINA_PROJECT_PRESET_NAME
+
+    assert settings["print_settings_id"] == LUMINA_PROJECT_PRESET_NAME
     assert settings["default_print_profile"] == "0.10mm Standard @Anycubic Kobra X 0.25 nozzle"
     assert settings["filament_settings_id"] == [
         "Anycubic PLA @Anycubic Kobra X 0.25 nozzle",

@@ -8360,8 +8360,8 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     en: "SVG Preview",
   },
   "vec.compare_slider": {
-    zh: "拖动对比原图与矢量化结果",
-    en: "Drag to compare the original with the vectorized result",
+    zh: "对比预览中的原图占比",
+    en: "Original image percentage",
   },
   "vec.shapes": {
     zh: "形状数",

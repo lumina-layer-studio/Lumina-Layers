@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 import numpy as np
 import trimesh
-from shapely import get_precision
+from shapely import contains_xy, get_precision
 from shapely.geometry import GeometryCollection, LineString, MultiPolygon, Point, Polygon, box
 from shapely.ops import unary_union
 
@@ -608,10 +608,78 @@ def test_analytic_parts_skip_only_unsampled_slivers(
         assert parts is None and reasons == ["component_mask_mismatch"]
 
 
-def test_unextrudable_component_preserves_other_color_geometry() -> None:
+@pytest.mark.parametrize("painted_column", [None, 20, 23], ids=["cleaned", "aligned", "shifted"])
+def test_analytic_preview_accounts_for_a_separate_painted_stroke(painted_column: int | None) -> None:
+    body = box(0, 0, 8, 20)
+    stroke = box(20.1, 2.1, 20.4, 18.1)
+    source = vector_glb_preview.VectorQuickPreviewSourceV1(
+        provenance="d" * 64, clipped_shapes=({"geometry": body}, {"geometry": stroke}),
+        silhouette=body.union(stroke), image_vectorizer_bounds=None,
+        scale_factor=1.0, bbox=(0, 0, 30, 20),
+    )
+    red, blue = (220, 35, 40), (40, 65, 220)
+    rgb = np.full((20, 30, 3), red, dtype=np.uint8)
+    mask = np.zeros(rgb.shape[:2], dtype=bool)
+    mask[:, :9] = True
+    if painted_column is not None:
+        mask[2:19, painted_column] = True
+        rgb[2:19, painted_column] = blue
+
+    reasons = []
+    parts = vector_glb_preview.build_vector_quick_preview_parts(
+        source=source, matched_rgb=rgb, height_identity_rgb=np.full_like(rgb, 128),
+        mask_solid=mask, backing_rgba=(255, 255, 255, 255), backing_thickness_mm=1.2,
+        on_fallback=reasons.append,
+    )
+    if painted_column == 23:
+        assert parts is None
+        assert reasons == ["component_mask_mismatch"]
+        return
+    assert reasons == []
+    areas = {
+        part.rgba[:3]: sum(e.footprint.area for e in part.extrusions)
+        for part in parts if part.role == "color"
+    }
+    expected = {red: 160.0, blue: 4.8} if painted_column == 20 else {red: 160.0}
+    assert areas == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("clear_interior_pixel", [False, True], ids=["solid", "edited-hole"])
+def test_analytic_preview_requires_geometry_for_each_emitted_color_region(
+    monkeypatch: pytest.MonkeyPatch, clear_interior_pixel: bool,
+) -> None:
+    shape = box(0, 0, 20, 10)
+    source = vector_glb_preview.VectorQuickPreviewSourceV1(
+        provenance="d" * 64, clipped_shapes=({"geometry": shape},), silhouette=shape,
+        image_vectorizer_bounds=None, scale_factor=1.0, bbox=(0, 0, 20, 10),
+    )
+    rgb = np.full((20, 40, 3), (255, 0, 0), dtype=np.uint8)
+    rgb[:, 20:] = (0, 0, 255)
+    mask = np.ones(rgb.shape[:2], dtype=bool)
+    if clear_interior_pixel:
+        mask[8, 8] = False
+    scale = vector_glb_preview._scaled_geometry_mm
+
+    def lose_blue_region(region, factor):
+        return None if region.centroid.x > 10 else scale(region, factor)
+
+    monkeypatch.setattr(vector_glb_preview, "_scaled_geometry_mm", lose_blue_region)
+    reasons = []
+    parts = vector_glb_preview.build_vector_quick_preview_parts(
+        source=source, matched_rgb=rgb, height_identity_rgb=np.full_like(rgb, 128),
+        mask_solid=mask, backing_rgba=(255, 255, 255, 255), backing_thickness_mm=1.2,
+        on_fallback=reasons.append,
+    )
+    assert parts is None
+    assert reasons == ["incomplete_coverage"]
+
+
+@pytest.mark.parametrize("row", [4, 3, 1], ids=["touching", "grid-line-roundoff", "shifted"])
+def test_unextrudable_component_explains_only_pixels_touching_its_source(row: int) -> None:
     # Clipping can leave an almost-collinear polygon. Its edge may paint an
     # entire row in the raster although it has no measurable display area.
-    sliver = Polygon([(0.1, 1e-17), (0.8, 2e-17), (0.4, 2e-17)])
+    grid_line = np.nextafter(0.4, np.inf)
+    sliver = Polygon([(0.1, grid_line), (0.8, grid_line), (0.4, np.nextafter(grid_line, np.inf))])
     visible = box(1.0, 0.0, 2.0, 1.0)
     source = vector_glb_preview.VectorQuickPreviewSourceV1(
         provenance="d" * 64,
@@ -621,11 +689,21 @@ def test_unextrudable_component_preserves_other_color_geometry() -> None:
     )
     pixels = np.full((10, 20, 3), (20, 30, 40), dtype=np.uint8)
     pixels[:, :10] = (50, 60, 70)
+    mask = np.zeros(pixels.shape[:2], dtype=bool)
+    mask[:, 10:] = True
+    mask[row, 1:8] = True
+    reasons = []
     parts = vector_glb_preview.build_vector_quick_preview_parts(
         source=source, matched_rgb=pixels, height_identity_rgb=pixels,
-        mask_solid=np.ones(pixels.shape[:2], dtype=bool),
+        mask_solid=mask,
         backing_rgba=(255, 255, 255, 255), backing_thickness_mm=1.6,
+        on_fallback=reasons.append,
     )
+    if row == 1:
+        assert parts is None
+        assert reasons == ["component_mask_mismatch"]
+        return
+    assert reasons == []
     assert parts is not None
     colors = [part for part in parts if part.role == "color"]
     assert [(part.rgba[:3], part.height_key) for part in colors] == [((20, 30, 40), "141e28")]
@@ -647,9 +725,12 @@ def test_classified_stroke_collapsing_to_a_line_preserves_other_painted_parts(mo
 
     monkeypatch.setattr(vector_glb_preview, "_scaled_geometry_mm", repaired_geometry)
     rgb = np.full((10, 30, 3), (20, 30, 40), dtype=np.uint8)
+    mask = np.zeros(rgb.shape[:2], dtype=bool)
+    mask[:, :10] = True
+    mask[:, 20] = True
     parts = vector_glb_preview.build_vector_quick_preview_parts(
         source=source, matched_rgb=rgb, height_identity_rgb=rgb,
-        mask_solid=np.ones((10, 30), dtype=bool),
+        mask_solid=mask,
         backing_rgba=(255, 255, 255, 255), backing_thickness_mm=1.6,
     )
     assert parts is not None
@@ -713,12 +794,13 @@ def test_analytic_parts_preserve_curves_and_holes_within_display_tolerance(
         bbox=(0.0, 0.0, 6.0, 6.0),
     )
     matched_rgb = np.full((width_px, width_px, 3), (20, 30, 40), dtype=np.uint8)
+    centers = (np.arange(width_px) + 0.5) * 6.0 / width_px
 
     parts = vector_glb_preview.build_vector_quick_preview_parts(
         source=source,
         matched_rgb=matched_rgb,
         height_identity_rgb=matched_rgb.copy(),
-        mask_solid=np.ones((width_px, width_px), dtype=bool),
+        mask_solid=contains_xy(detailed, centers[None, :], centers[:, None]),
         backing_rgba=(255, 255, 255, 255),
         backing_thickness_mm=1.6,
     )

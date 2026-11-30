@@ -181,7 +181,7 @@ class CoreProcessingError(CoreError):
 
 
 class PreviewCacheStorageError(CoreError):
-    """The temporary volume could not accommodate a preview array."""
+    """The temporary volume could not accommodate a preview cache artifact."""
 
     code = "preview_cache_insufficient_storage"
     message = (
@@ -190,13 +190,17 @@ class PreviewCacheStorageError(CoreError):
         "Free up space on the drive that stores temporary files and try again."
     )
 
-    def __init__(self, field: str, requested_bytes: int, free_bytes: int | None) -> None:
+    def __init__(
+        self, field: str, requested_bytes: int | None, free_bytes: int | None,
+    ) -> None:
         self.field = field
         self.requested_bytes = requested_bytes
         self.free_bytes = free_bytes
         super().__init__(self.message, self.code)
 
-    def __reduce__(self) -> tuple[type[PreviewCacheStorageError], tuple[str, int, int | None]]:
+    def __reduce__(
+        self,
+    ) -> tuple[type[PreviewCacheStorageError], tuple[str, int | None, int | None]]:
         return type(self), (self.field, self.requested_bytes, self.free_bytes)
 
 

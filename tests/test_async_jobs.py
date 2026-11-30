@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import errno
-from functools import partial
 import io
 import json
+import os
+import pickle
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -29,21 +31,38 @@ def _logged_worker_failure() -> None:
     raise RuntimeError("injected worker failure")
 
 
-def _preview_worker_with_cache_write_failure(image_path: str, *args, short_write: bool) -> dict:
-    """Inject a disk-full or NumPy short-write fault while the worker saves its mask."""
+def _preview_worker_with_cache_write_failure(
+    image_path: str, *args, field: str, failure: OSError,
+) -> dict:
+    """Fail the selected write in the spawned worker after leaving partial data."""
     import numpy as np
     from api.workers.converter_workers import worker_generate_preview
 
     real_save = np.save
+    real_dump = pickle.dump
 
     def save(handle, array, **kwargs):
-        if array.dtype == np.bool_ and hasattr(handle, "write"):
-            if short_write:
-                raise OSError(f"{array.size} requested and 0 written")
-            raise OSError(errno.ENOSPC, "No space left on device")
+        if field == "mask_solid" and array.dtype == np.bool_ and hasattr(handle, "write"):
+            handle.write(b"partial")
+            raise failure
+        if field == "gradient_region_id_map" and isinstance(handle, (str, os.PathLike)):
+            path = Path(handle)
+            if path.name.startswith("gradient_region_id_map_"):
+                path.write_bytes(b"partial")
+                raise failure
         return real_save(handle, array, **kwargs)
 
-    with patch("config.TEMP_DIR", str(Path(image_path).parent)), patch("numpy.save", save):
+    def dump(payload, handle, *args, **kwargs):
+        if field == "cache_metadata" and str(handle.name).endswith(".pkl"):
+            handle.write(b"partial")
+            raise failure
+        return real_dump(payload, handle, *args, **kwargs)
+
+    with (
+        patch("config.TEMP_DIR", str(Path(image_path).parent)),
+        patch("numpy.save", save),
+        patch("pickle.dump", dump),
+    ):
         return worker_generate_preview(image_path, *args)
 
 
@@ -301,11 +320,25 @@ async def test_async_500_id_matches_real_spawn_worker_log(tmp_path, monkeypatch)
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(("short_write", "expected_code"), [
-    (False, "preview_cache_insufficient_storage"), (True, "preview_cache_short_write"),
-])
+@pytest.mark.parametrize(
+    ("field", "failure", "expected_code"),
+    [
+        ("mask_solid", OSError(errno.ENOSPC, "Disk full"), "preview_cache_insufficient_storage"),
+        ("mask_solid", OSError("16 requested and 0 written"), "preview_cache_short_write"),
+        (
+            "gradient_region_id_map",
+            OSError(errno.ENOSPC, "Disk full"),
+            "preview_cache_insufficient_storage",
+        ),
+        ("cache_metadata", OSError(errno.ENOSPC, "Disk full"), "preview_cache_insufficient_storage"),
+        ("gradient_region_id_map", PermissionError(errno.EACCES, "Permission denied"), None),
+        ("cache_metadata", OSError("16 requested and 0 written"), None),
+    ],
+    ids=["mask-full", "mask-short", "region-full", "metadata-full", "region-denied", "metadata-io"],
+)
 async def test_preview_storage_error_survives_worker_transport_and_async_poll(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, short_write: bool, expected_code: str,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str,
+    failure: OSError, expected_code: str | None,
 ) -> None:
     from PIL import Image
     from api.app import create_app
@@ -322,10 +355,13 @@ async def test_preview_storage_error_survives_worker_transport_and_async_poll(
     monkeypatch.setattr("config.TEMP_DIR", str(cache_dir))
     monkeypatch.setattr(
         "api.routers.converter.preview.worker_generate_preview",
-        partial(_preview_worker_with_cache_write_failure, short_write=short_write),
+        partial(_preview_worker_with_cache_write_failure, field=field, failure=failure),
     )
     lut = Path("tests/fixtures/lut_regression/Bambulab&PLA&RYBW&红-黄-蓝-白.npy").resolve()
-    monkeypatch.setattr("api.routers.converter.preview.LUTManager.resolve_source_selection", lambda *a, **kw: (str(lut), "RYBW"))
+    monkeypatch.setattr(
+        "api.routers.converter.preview.LUTManager.resolve_source_selection",
+        lambda *a, **kw: (str(lut), "RYBW"),
+    )
     image = io.BytesIO()
     Image.new("RGB", (8, 8), "red").save(image, "PNG")
 
@@ -335,7 +371,9 @@ async def test_preview_storage_error_survives_worker_transport_and_async_poll(
     pool.start()
     try:
         async with _client(app) as client:
-            first = await client.post("/api/convert/preview", headers=ASYNC,
+            first = await client.post(
+                "/api/convert/preview",
+                headers=ASYNC,
                 files={"image": ("input.png", image.getvalue(), "image/png")},
                 data={"lut_name": "RYBW", "color_mode": "4-Color (RYBW)", "target_width_mm": "8"},
             )
@@ -344,16 +382,25 @@ async def test_preview_storage_error_survives_worker_transport_and_async_poll(
     finally:
         pool.shutdown(wait=True)
 
-    assert final.status_code == 507, final.text
-    detail = final.json()["detail"]
-    assert detail["code"] == expected_code
-    assert "空间" in detail["message"] and "space" in detail["message"]
+    assert final.status_code == (507 if expected_code else 500), final.text
     assert str(tmp_path) not in final.text
-    records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
-    record, = (row for row in records if row.get("event") == "preview_cache_artifact_write_failed")
-    assert record["request_id"] == first.headers["x-request-id"] == final.headers["x-request-id"]
-    assert record["field"] == "mask_solid"
-    assert record["errno"] == ("unreported" if short_write else errno.ENOSPC)
-    assert record["requested_bytes"] > 0 and record["free_bytes"] >= 0
-    assert record["artifact_dir"] == str(cache_dir)
     assert list(cache_dir.iterdir()) == []
+    records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    (record,) = (row for row in records if row.get("event") == "preview_cache_artifact_write_failed")
+    assert record["request_id"] == first.headers["x-request-id"] == final.headers["x-request-id"]
+    assert record["field"] == field
+    assert record["errno"] == (failure.errno if failure.errno is not None else "unreported")
+    assert record["free_bytes"] >= 0
+    assert record["artifact_dir"] == str(cache_dir)
+    requested_bytes = None if field == "cache_metadata" else record["requested_bytes"]
+    if requested_bytes is None:
+        assert record["requested_bytes"] == "unknown"
+    else:
+        assert requested_bytes > 0
+    if expected_code:
+        detail = final.json()["detail"]
+        assert detail["code"] == expected_code
+        assert "空间" in detail["message"] and "space" in detail["message"]
+        assert detail["field"] == field
+        assert detail["requested_bytes"] == requested_bytes
+        assert detail["free_bytes"] == record["free_bytes"]

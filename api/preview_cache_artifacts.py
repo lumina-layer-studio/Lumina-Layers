@@ -792,14 +792,14 @@ def _free_bytes_at(directory: Path) -> int | None:
 
 
 def _storage_error_type(
-    error: OSError, array: np.ndarray, free_bytes: int | None,
+    error: OSError, array: np.ndarray | None, free_bytes: int | None,
 ) -> type[PreviewCacheStorageError] | None:
     if error.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
         return PreviewCacheStorageError
     winerror = getattr(error, "winerror", None)
     if winerror in (39, 112):  # ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL
         return PreviewCacheStorageError
-    if error.errno is not None or winerror is not None:
+    if error.errno is not None or winerror is not None or array is None:
         return None
     # NumPy tofile can lose errno and report only requested/written element counts.
     short_write = re.fullmatch(r"(\d+) requested and (\d+) written", str(error))
@@ -814,6 +814,40 @@ def _storage_error_type(
     return PreviewCacheShortWriteError
 
 
+@contextmanager
+def preview_cache_write(
+    field_name: str,
+    directory: str | os.PathLike[str],
+    *,
+    array: np.ndarray | None = None,
+) -> Iterator[None]:
+    """Classify cache write failures while partial files still occupy the volume."""
+    try:
+        yield
+    except OSError as exc:
+        free_bytes = _free_bytes_at(Path(directory))
+        # The total encoded size of a streamed pickle is unknown on failure.
+        requested_bytes = array.nbytes if array is not None else None
+        log.error(
+            "Could not write preview cache artifact",
+            extra={
+                "event": "preview_cache_artifact_write_failed",
+                "field": field_name,
+                "requested_bytes": requested_bytes if requested_bytes is not None else "unknown",
+                "artifact_dir": str(directory),
+                "free_bytes": free_bytes if free_bytes is not None else "unknown",
+                "errno": exc.errno if exc.errno is not None else "unreported",
+                "winerror": getattr(exc, "winerror", None),
+                "error_type": type(exc).__name__,
+                "error_message": str(exc),
+            },
+        )
+        storage_error = _storage_error_type(exc, array, free_bytes)
+        if storage_error is not None:
+            raise storage_error(field_name, requested_bytes, free_bytes) from exc
+        raise
+
+
 def _write_new_array_field(
     field_name: str,
     array: np.ndarray,
@@ -822,7 +856,7 @@ def _write_new_array_field(
     revision: int = 1,
 ) -> tuple[str, dict[str, Any]]:
     with ExitStack() as rollback:
-        try:
+        with preview_cache_write(field_name, artifact_dir, array=array):
             artifact_dir.mkdir(parents=True, exist_ok=True)
             fd, tmp_path = tempfile.mkstemp(
                 prefix=f"preview_cache_{_safe_field_name(field_name)}_",
@@ -836,24 +870,6 @@ def _write_new_array_field(
             os.replace(tmp_path, final_path)
             rollback.callback(_delete_if_exists, final_path)
             field_ref = _build_field_ref(final_path, array, revision=revision)
-        except OSError as exc:
-            # Measure before rollback returns partial files' blocks to the volume.
-            free_bytes = _free_bytes_at(artifact_dir)
-            log.error("Could not write preview cache array", extra={
-                "event": "preview_cache_artifact_write_failed",
-                "field": field_name,
-                "requested_bytes": array.nbytes,
-                "artifact_dir": str(artifact_dir),
-                "free_bytes": free_bytes if free_bytes is not None else "unknown",
-                "errno": exc.errno if exc.errno is not None else "unreported",
-                "winerror": getattr(exc, "winerror", None),
-                "error_type": type(exc).__name__,
-                "error_message": str(exc),
-            })
-            storage_error = _storage_error_type(exc, array, free_bytes)
-            if storage_error is not None:
-                raise storage_error(field_name, array.nbytes, free_bytes) from exc
-            raise
         rollback.pop_all()
     return final_path, field_ref
 

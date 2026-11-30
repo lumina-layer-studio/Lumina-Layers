@@ -1,9 +1,10 @@
 import { act, renderHook } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { rebuildRendererMock, convertPreview } = vi.hoisted(() => ({
+const { rebuildRendererMock, convertPreview, getGlbStatus } = vi.hoisted(() => ({
   rebuildRendererMock: vi.fn(),
   convertPreview: vi.fn(),
+  getGlbStatus: vi.fn(),
 }));
 
 vi.mock("../api/converter", async () => {
@@ -13,6 +14,7 @@ vi.mock("../api/converter", async () => {
   return {
     ...actual,
     convertPreview,
+    getGlbStatus,
     rebuildVectorPreviewRenderer: rebuildRendererMock,
   };
 });
@@ -28,6 +30,7 @@ import { useVectorPreviewRenderer } from "../hooks/useVectorPreviewRenderer";
 import { converterDocumentHistory, DEFAULT_STATE, useConverterStore } from "../stores/converter";
 import { DEFAULT_SETTINGS, useSettingsStore } from "../stores/settingsStore";
 const realSubmitPreview = useConverterStore.getState().submitPreview;
+const realPollAsyncGlb = useConverterStore.getState()._pollAsyncGlb;
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -71,6 +74,7 @@ async function flushEffects(): Promise<void> {
 describe("useVectorPreviewRenderer", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    getGlbStatus.mockReset();
     rebuildRendererMock.mockResolvedValue({
       session_id: "vector-session",
       status: "pending",
@@ -82,16 +86,37 @@ describe("useVectorPreviewRenderer", () => {
     useSettingsStore.setState({ ...DEFAULT_SETTINGS });
   });
 
-  it.each([true, false])("applies the final preference when the first preview started with smooth=%s", async (initial) => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    { initial: true, lostAck: false },
+    { initial: false, lostAck: false },
+    { initial: false, lostAck: true },
+  ])("observes the first GLB after changing smooth=$initial in flight (lost acknowledgement: $lostAck)", async ({ initial, lostAck }) => {
+    vi.useFakeTimers();
     const firstPreview = deferred<object>();
     convertPreview.mockReturnValueOnce(firstPreview.promise);
-    rebuildRendererMock.mockResolvedValueOnce({ session_id: "fresh-session", status: "pending" });
-    const poll = vi.fn();
+    const renderer = initial ? "segmented" : "vector_analytic";
+    if (lostAck) {
+      rebuildRendererMock.mockRejectedValueOnce(new Error("503 after accepting the rebuild"));
+    } else {
+      rebuildRendererMock.mockResolvedValueOnce({ session_id: "fresh-session", status: "pending", job_token: "first-rebuild" });
+      getGlbStatus.mockResolvedValueOnce({
+        session_id: "fresh-session", status: "ready", job_token: "before-toggle",
+        glb_url: "/api/files/obsolete.glb", renderer,
+      });
+    }
+    getGlbStatus.mockResolvedValueOnce({
+      session_id: "fresh-session", status: "ready", job_token: "first-rebuild",
+      glb_url: "/api/files/rebuilt.glb", renderer,
+    });
     useConverterStore.setState({
       ...DEFAULT_STATE,
       imageFile: new File(["<svg/>"], "ring.svg", { type: "image/svg+xml" }),
       modeling_mode: ModelingMode.VECTOR, source_version: "legacy", lut_name: "fixture",
-      submitPreview: realSubmitPreview, _pollAsyncGlb: poll,
+      submitPreview: realSubmitPreview, _pollAsyncGlb: realPollAsyncGlb,
       hydrateSelectionDocument: vi.fn(), fetchGradientGroups: vi.fn(),
     });
     useSettingsStore.setState({ enableSmoothVectorPreview: initial });
@@ -105,7 +130,10 @@ describe("useVectorPreviewRenderer", () => {
     });
     await act(async () => { await preview; });
     expect(rebuildRendererMock).toHaveBeenCalledExactlyOnceWith("fresh-session", !initial);
-    expect(poll).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(useConverterStore.getState().previewGlbRender).toEqual({
+      url: "/api/files/rebuilt.glb", renderer, fallbackReason: null,
+    });
   });
 
   it("switches renderer in place without rebuilding the preview session", async () => {
@@ -178,6 +206,74 @@ describe("useVectorPreviewRenderer", () => {
       true,
     );
     expect(pollAsyncGlb).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the displayed GLB when the previous job answers during the next rebuild", async () => {
+    vi.useFakeTimers();
+    const oldStatus = deferred<object>();
+    const newAck = deferred<object>();
+    getGlbStatus.mockReturnValueOnce(oldStatus.promise);
+    rebuildRendererMock.mockReturnValueOnce(newAck.promise);
+    seedEligibleSession();
+    useConverterStore.setState({ _pollAsyncGlb: realPollAsyncGlb });
+    useConverterStore.getState()._pollAsyncGlb();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(getGlbStatus).toHaveBeenCalledWith("vector-session");
+
+    const rebuild = useConverterStore.getState().rebuildVectorPreviewRenderer(true);
+    await Promise.resolve();
+    oldStatus.resolve({
+      session_id: "vector-session", status: "ready", job_token: "old",
+      renderer: "segmented", glb_url: "/api/files/late.glb",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const displayedBeforeAck = useConverterStore.getState().previewGlbUrl;
+    getGlbStatus.mockResolvedValueOnce({
+      session_id: "vector-session", status: "ready", job_token: "new",
+      renderer: "vector_analytic", glb_url: "/api/files/new.glb",
+    });
+    newAck.resolve({ session_id: "vector-session", status: "pending", job_token: "new" });
+    await rebuild;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(displayedBeforeAck).toBe("/api/files/current.glb");
+    expect(useConverterStore.getState().previewGlbUrl).toBe("/api/files/new.glb");
+  });
+
+  it("keeps following a concurrent edit when the rebuild acknowledgement arrives later", async () => {
+    vi.useFakeTimers();
+    const ack = deferred<object>();
+    rebuildRendererMock.mockReturnValueOnce(ack.promise);
+    seedEligibleSession();
+    useConverterStore.setState({ _pollAsyncGlb: realPollAsyncGlb });
+    const rebuild = useConverterStore.getState().rebuildVectorPreviewRenderer(true);
+    await Promise.resolve();
+
+    // An edit scheduled its own job on the server while the renderer reply was in transit.
+    useConverterStore.getState()._pollAsyncGlb();
+    ack.resolve({ session_id: "vector-session", status: "pending", job_token: "renderer" });
+    await rebuild;
+    getGlbStatus.mockResolvedValueOnce({
+      session_id: "vector-session", status: "ready", job_token: "edit",
+      renderer: "vector_analytic", glb_url: "/api/files/edited.glb",
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(useConverterStore.getState().previewGlbUrl).toBe("/api/files/edited.glb");
+  });
+
+  it("lets the current preview finish if a stale preference change is discarded", async () => {
+    vi.useFakeTimers();
+    seedEligibleSession();
+    useConverterStore.setState({ _pollAsyncGlb: realPollAsyncGlb });
+    useSettingsStore.setState({ enableSmoothVectorPreview: true });
+    getGlbStatus.mockResolvedValueOnce({
+      session_id: "vector-session", status: "ready", job_token: "current",
+      renderer: "vector_analytic", glb_url: "/api/files/ready.glb",
+    });
+    useConverterStore.getState()._pollAsyncGlb();
+    await useConverterStore.getState().rebuildVectorPreviewRenderer(false);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(rebuildRendererMock).not.toHaveBeenCalled();
+    expect(useConverterStore.getState().previewGlbUrl).toBe("/api/files/ready.glb");
   });
 
   it.each([

@@ -24,7 +24,7 @@ from typing import Literal
 
 import numpy as np
 import trimesh
-from shapely import get_num_coordinates
+from shapely import STRtree, box as shapely_box, get_num_coordinates
 from shapely.affinity import scale as shapely_scale
 from shapely.affinity import translate as shapely_translate
 from shapely.errors import ShapelyError
@@ -1553,6 +1553,36 @@ def _is_preview_sliver(
     )
 
 
+def _remaining_pixels_touch_source(
+    remaining: np.ndarray, source_polygons: list[Polygon], coord_scale: float,
+) -> bool:
+    """Check cache pixels missed by the integer contours against their actual SVG cells."""
+    rows = np.flatnonzero(remaining.any(axis=1))
+    if not rows.size:
+        return True
+    # The preview cache samples at subpixel precision. Its boundary pixels can
+    # miss the integer contours used for classification, including at hole edges.
+    # Check just those cells, without extending the silhouette into empty space.
+    tree = STRtree(source_polygons)
+    for row in rows:
+        check_task_cancelled()
+        cols = np.flatnonzero(remaining[row])
+        # Polygonization translates ROI-local coordinates. The same grid line
+        # computed in canvas coordinates can differ by one floating-point ULP.
+        cells = shapely_box(
+            np.nextafter(cols / coord_scale, -np.inf), np.nextafter(row / coord_scale, -np.inf),
+            np.nextafter((cols + 1) / coord_scale, np.inf), np.nextafter((row + 1) / coord_scale, np.inf),
+        )
+        # One nearest polygon per cell bounds the result size even when many
+        # source records share an edge. Only an actual intersection counts.
+        _, distances = tree.query_nearest(
+            cells, all_matches=False, return_distance=True, max_distance=1.0 / coord_scale,
+        )
+        if distances.size != cols.size or distances.any():
+            return False
+    return True
+
+
 def _simplify_quick_preview_polygons(
     polygons: tuple[Polygon, ...],
     tolerance_mm: float,
@@ -1639,6 +1669,8 @@ def build_vector_quick_preview_parts(
         list[Polygon],
     ] = {}
     solid_bool = solid.astype(bool, copy=False)
+    remaining_solid = solid_bool.copy()
+    source_support: list[Polygon] = []
     min_source_area = _ANALYTIC_MIN_AREA_MM2 / source.scale_factor / source.scale_factor
     for item in source.clipped_shapes:
         check_task_cancelled()
@@ -1649,6 +1681,7 @@ def build_vector_quick_preview_parts(
             # Nearly collinear clipping remnants can still paint a raster pixel.
             # Apply the same physical area threshold as analytic extrusion.
             if component.area <= min_source_area:
+                source_support.append(component)
                 continue
             rasterized = _rasterize_geometry_roi_mask(
                 component,
@@ -1726,7 +1759,6 @@ def build_vector_quick_preview_parts(
                 )
                 if propagated_display_codes is None:
                     return _quick_preview_fallback(on_fallback, "classification_failed")
-            component_grouped = False
             classified_source_components: list[Polygon] = []
             for raw_display_code in unique_display_codes:
                 display_code = int(raw_display_code)
@@ -1744,8 +1776,7 @@ def build_vector_quick_preview_parts(
                     if source_components is None:
                         return _quick_preview_fallback(on_fallback, "classification_failed")
                     if not source_components:
-                        continue
-                    classified_source_components.extend(source_components)
+                        return _quick_preview_fallback(on_fallback, "incomplete_coverage")
                 scaled_components: list[Polygon] = []
                 for source_component in source_components:
                     scaled = _screen_geometry_to_preview_world_y(
@@ -1755,12 +1786,20 @@ def build_vector_quick_preview_parts(
                         ),
                         canvas_height_mm,
                     )
-                    scaled_components.extend(
-                        _simplify_quick_preview_polygons(
-                            _polygon_components(scaled),
-                            simplify_tolerance_mm,
-                        )
+                    emitted = _simplify_quick_preview_polygons(
+                        _polygon_components(scaled), simplify_tolerance_mm,
                     )
+                    if not emitted:
+                        # A repaired narrow stroke can genuinely collapse to a
+                        # line. Only its own intersecting pixels are explained.
+                        if scaled is not None and preserve_entire_component and _is_preview_sliver(
+                            component, coord_scale, component_mask, component_interior_mask,
+                        ):
+                            source_support.append(component)
+                            continue
+                        return _quick_preview_fallback(on_fallback, "incomplete_coverage")
+                    scaled_components.extend(emitted)
+                    classified_source_components.append(source_component)
                 if not scaled_components:
                     continue
                 display_rgb = _preview_rgb_from_code(display_code)
@@ -1768,13 +1807,10 @@ def build_vector_quick_preview_parts(
                 grouped.setdefault((display_rgb, height_rgb), []).extend(
                     scaled_components
                 )
-                component_grouped = True
                 if len(grouped) > int(max_color_groups):
                     return _quick_preview_fallback(on_fallback, "color_group_limit")
-            if not component_grouped:
-                if _is_preview_sliver(component, coord_scale, component_mask, component_interior_mask):
-                    continue
-                return _quick_preview_fallback(on_fallback, "classification_failed")
+            if not classified_source_components:
+                continue
             if not has_interior_solid_hole and not preserve_entire_component:
                 try:
                     classified_coverage = _valid_geometry(
@@ -1790,9 +1826,13 @@ def build_vector_quick_preview_parts(
                 coverage_tolerance = max(1e-12, float(component.area) * 1e-9)
                 if missing_area > coverage_tolerance:
                     return _quick_preview_fallback(on_fallback, "incomplete_coverage")
+            remaining_solid[y_slice, x_slice][component_mask] = False
+            source_support.extend(classified_source_components)
 
     if not grouped:
         return _quick_preview_fallback(on_fallback, "no_color_geometry")
+    if not _remaining_pixels_touch_source(remaining_solid, source_support, coord_scale):
+        return _quick_preview_fallback(on_fallback, "component_mask_mismatch")
 
     try:
         color_shell_height = float(PrinterConfig.LAYER_HEIGHT)

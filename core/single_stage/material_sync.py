@@ -28,8 +28,19 @@ _MATERIAL_SYNC_INDEX_SCHEMA_VERSION = "1.0"
 _MATERIAL_SYNC_REFRESH_LOCK_FILENAME = "refresh.lock"
 
 _MATERIAL_SYNC_LOCK_WAIT_SECONDS = 15.0
-_MATERIAL_SYNC_MUTEX_GUARD = threading.Lock()
-_MATERIAL_SYNC_MUTEXES: weakref.WeakValueDictionary[str, Any] = weakref.WeakValueDictionary()
+
+
+class _MaterialSyncLockState:
+    """One thread owner and one kernel descriptor per canonical library path."""
+
+    def __init__(self) -> None:
+        self.rlock = threading.RLock()
+        self.depth = 0
+        self.fd: int | None = None
+
+
+_MATERIAL_SYNC_LOCK_GUARD = threading.Lock()
+_MATERIAL_SYNC_LOCK_STATES: weakref.WeakValueDictionary[str, _MaterialSyncLockState] = weakref.WeakValueDictionary()
 
 _MATERIAL_SYNC_STATUS_CACHE_TTL_S = 5 * 60
 
@@ -898,49 +909,64 @@ def _link_existing_catalog_revisions(
 
 
 class _MaterialSyncRefreshFileLock:
-    """Bounded commit lock. Kernel ownership dies with the process, not mtime.
+    """Bounded, thread-reentrant transaction lock with kernel-owned lifetime.
 
     The inode is permanent: unlinking a locked file would let another process
-    lock a different inode and enter the same transaction concurrently.
+    lock a different inode and enter the same transaction concurrently. Nested
+    contexts share the outer descriptor until the last matching exit.
     """
 
     def __init__(self, target_root: Path, *, timeout_s: float | None = None) -> None:
         self._lock_path = target_root.resolve() / "_sync" / _MATERIAL_SYNC_REFRESH_LOCK_FILENAME
-        self._fd: int | None = None
-        self._held = False
+        self._entries = 0
+        self._owner_thread_id: int | None = None
         if timeout_s is None:
             try:
                 timeout_s = float(os.environ.get("LUMINA_MATERIAL_SYNC_LOCK_TIMEOUT_S", "15"))
             except ValueError:
                 timeout_s = _MATERIAL_SYNC_LOCK_WAIT_SECONDS
         self._timeout_s = max(0.0, timeout_s) if math.isfinite(timeout_s) else _MATERIAL_SYNC_LOCK_WAIT_SECONDS
-        with _MATERIAL_SYNC_MUTEX_GUARD:
+        with _MATERIAL_SYNC_LOCK_GUARD:
             key = os.path.normcase(str(self._lock_path))
-            mutex = _MATERIAL_SYNC_MUTEXES.get(key)
-            if mutex is None:
-                mutex = threading.Lock()
-                _MATERIAL_SYNC_MUTEXES[key] = mutex
-            self._mutex = mutex
+            state = _MATERIAL_SYNC_LOCK_STATES.get(key)
+            if state is None:
+                state = _MaterialSyncLockState()
+                _MATERIAL_SYNC_LOCK_STATES[key] = state
+            self._state = state
 
     def __enter__(self) -> "_MaterialSyncRefreshFileLock":
         deadline = time.monotonic() + self._timeout_s
-        if not self._mutex.acquire(timeout=self._timeout_s):
+        state = self._state
+        if not state.rlock.acquire(timeout=self._timeout_s):
             raise MaterialSyncBusyError()
         try:
-            self._lock_path.parent.mkdir(parents=True, exist_ok=True)
-            self._fd = os.open(str(self._lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+            if state.depth == 0:
+                state.fd = self._acquire_file_lock(deadline)
+            state.depth += 1
+            self._entries += 1
+            self._owner_thread_id = threading.get_ident()
+            return self
+        except BaseException:
+            state.rlock.release()
+            raise
+
+    def _acquire_file_lock(self, deadline: float) -> int:
+        self._lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(self._lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+        held = False
+        try:
             # Windows byte locks may extend past EOF. Acquire first, then write:
             # pre-filling an empty file races another process's first lock.
             while True:
                 try:
                     if os.name == "nt":
                         import msvcrt
-                        os.lseek(self._fd, 0, os.SEEK_SET)
-                        msvcrt.locking(self._fd, msvcrt.LK_NBLCK, 1)
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
                     else:
                         import fcntl
-                        fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    self._held = True
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    held = True
                     break
                 except OSError as exc:
                     if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
@@ -950,28 +976,43 @@ class _MaterialSyncRefreshFileLock:
                         raise MaterialSyncBusyError() from exc
                     time.sleep(min(.025, remaining))
             payload = json.dumps({"pid": os.getpid(), "created_at": material_files._now_iso()}).encode("utf-8")
-            os.lseek(self._fd, 0, os.SEEK_SET)
-            os.write(self._fd, payload)
-            os.ftruncate(self._fd, len(payload))
-            return self
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, payload)
+            os.ftruncate(fd, len(payload))
+            return fd
         except BaseException:
-            self.__exit__(None, None, None)
+            self._close_file_lock(fd, held=held)
             raise
 
-    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
+    @staticmethod
+    def _close_file_lock(fd: int, *, held: bool) -> None:
         try:
-            if self._fd is not None:
-                try:
-                    if self._held and os.name == "nt":
-                        import msvcrt
-                        os.lseek(self._fd, 0, os.SEEK_SET)
-                        msvcrt.locking(self._fd, msvcrt.LK_UNLCK, 1)
-                finally:
-                    os.close(self._fd)
-                    self._fd = None
-                    self._held = False
+            if held and os.name == "nt":
+                import msvcrt
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
         finally:
-            self._mutex.release()
+            # Closing releases flock on POSIX and also releases a Windows lock
+            # if the explicit unlock failed. Never unlink the permanent inode.
+            os.close(fd)
+
+    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
+        if self._entries == 0:
+            return
+        if self._owner_thread_id != threading.get_ident():
+            raise RuntimeError("A material transaction must be released by its owning thread")
+        state = self._state
+        self._entries -= 1
+        state.depth -= 1
+        try:
+            if state.depth == 0:
+                fd, state.fd = state.fd, None
+                if fd is not None:
+                    self._close_file_lock(fd, held=True)
+        finally:
+            if self._entries == 0:
+                self._owner_thread_id = None
+            state.rlock.release()
 
 
 def rollback_material_sync_revision(

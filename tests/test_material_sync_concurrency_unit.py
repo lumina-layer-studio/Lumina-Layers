@@ -530,3 +530,158 @@ def test_waiter_queues_and_times_out_as_busy(tmp_path, monkeypatch):
             with pytest.raises(MaterialSyncBusyError):
                 pool.submit(acquire).result(timeout=2)
         assert pool.submit(acquire).result(timeout=2)
+
+
+def _probe_material_lock_in_process(root: Path) -> str:
+    code = """
+import sys
+from pathlib import Path
+from core.errors import MaterialSyncBusyError
+from core.single_stage.material_sync import _MaterialSyncRefreshFileLock
+try:
+    with _MaterialSyncRefreshFileLock(Path(sys.argv[1]), timeout_s=0):
+        print('acquired')
+except MaterialSyncBusyError:
+    print('busy')
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(root)], capture_output=True, text=True,
+        check=True, timeout=15,
+    )
+    return result.stdout.strip()
+
+
+def _probe_material_lock_in_thread(root: Path) -> str:
+    from core.errors import MaterialSyncBusyError
+    try:
+        with material_sync._MaterialSyncRefreshFileLock(root, timeout_s=0):
+            return "acquired"
+    except MaterialSyncBusyError:
+        return "busy"
+
+
+def test_nested_material_lock_retains_thread_and_process_ownership(tmp_path):
+    outer = material_sync._MaterialSyncRefreshFileLock(tmp_path, timeout_s=0)
+    inner = material_sync._MaterialSyncRefreshFileLock(tmp_path / "alias" / "..", timeout_s=0)
+    leaf = material_sync._MaterialSyncRefreshFileLock(tmp_path, timeout_s=0)
+    with ThreadPoolExecutor(1) as pool:
+        with outer:
+            with inner:
+                with pytest.raises(ValueError, match="nested transaction"):
+                    with leaf:
+                        assert pool.submit(_probe_material_lock_in_thread, tmp_path).result(timeout=5) == "busy"
+                        assert _probe_material_lock_in_process(tmp_path) == "busy"
+                        raise ValueError("nested transaction")
+            # Repeated cleanup of an exited inner context must not close the
+            # outer owner's descriptor or decrement its remaining depth.
+            leaf.__exit__(None, None, None)
+            inner.__exit__(None, None, None)
+            assert pool.submit(_probe_material_lock_in_thread, tmp_path).result(timeout=5) == "busy"
+            assert _probe_material_lock_in_process(tmp_path) == "busy"
+        assert pool.submit(_probe_material_lock_in_thread, tmp_path).result(timeout=5) == "acquired"
+        assert _probe_material_lock_in_process(tmp_path) == "acquired"
+
+
+def test_material_lock_same_instance_reentry_and_repeated_exit(tmp_path):
+    lock = material_sync._MaterialSyncRefreshFileLock(tmp_path, timeout_s=0)
+    lock.__exit__(None, None, None)
+    with ThreadPoolExecutor(1) as pool:
+        with lock:
+            with lock:
+                assert pool.submit(_probe_material_lock_in_thread, tmp_path).result(timeout=5) == "busy"
+            assert pool.submit(_probe_material_lock_in_thread, tmp_path).result(timeout=5) == "busy"
+        lock.__exit__(None, None, None)
+        lock.__exit__(None, None, None)
+        with lock:
+            assert pool.submit(_probe_material_lock_in_thread, tmp_path).result(timeout=5) == "busy"
+        assert pool.submit(_probe_material_lock_in_thread, tmp_path).result(timeout=5) == "acquired"
+
+
+def test_material_lock_other_thread_cannot_enter_or_release_owned_instance(tmp_path):
+    from core.errors import MaterialSyncBusyError
+    lock = material_sync._MaterialSyncRefreshFileLock(tmp_path, timeout_s=0)
+    with ThreadPoolExecutor(1) as pool:
+        with lock:
+            with pytest.raises(MaterialSyncBusyError):
+                pool.submit(lock.__enter__).result(timeout=5)
+            with pytest.raises(RuntimeError, match="owning thread"):
+                pool.submit(lock.__exit__, None, None, None).result(timeout=5)
+            with material_sync._MaterialSyncRefreshFileLock(tmp_path, timeout_s=0):
+                assert pool.submit(_probe_material_lock_in_thread, tmp_path).result(timeout=5) == "busy"
+        assert pool.submit(_probe_material_lock_in_thread, tmp_path).result(timeout=5) == "acquired"
+
+
+@pytest.mark.parametrize("operation", ["open", "write"])
+def test_material_lock_failed_acquisition_rolls_back_shared_ownership(tmp_path, monkeypatch, operation):
+    lock = material_sync._MaterialSyncRefreshFileLock(tmp_path, timeout_s=0)
+
+    def fail(*args, **kwargs):
+        raise OSError("injected lock initialization failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(material_sync.os, operation, fail)
+        with pytest.raises(OSError, match="injected lock initialization failure"):
+            lock.__enter__()
+    lock.__exit__(None, None, None)
+    with ThreadPoolExecutor(1) as pool:
+        assert pool.submit(_probe_material_lock_in_thread, tmp_path).result(timeout=5) == "acquired"
+    assert _probe_material_lock_in_process(tmp_path) == "acquired"
+    with lock, material_sync._MaterialSyncRefreshFileLock(tmp_path, timeout_s=0):
+        pass
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["single-bundle", "collection"])
+@pytest.mark.parametrize("operation", ["bulk", "selected-revision"])
+def test_material_seed_import_reenters_library_transaction(tmp_path, monkeypatch, nested, operation):
+    import io
+    import zipfile
+    from api import material_seed
+    from tests.test_material_seed_unit import _write_seed_archive
+
+    seed = tmp_path / "seed.zip"
+    _write_seed_archive(seed)
+    identities = {"mat_seed"}
+    selected_id = "mat_seed"
+    if nested:
+        collection = tmp_path / "collection.zip"
+        packages = []
+        with zipfile.ZipFile(collection, "w") as outer:
+            for name in ("one", "two"):
+                buffer = io.BytesIO()
+                with zipfile.ZipFile(seed) as source, zipfile.ZipFile(buffer, "w") as target:
+                    manifest = json.loads(source.read("lumina_material_bundle.json"))
+                    package = manifest["packages"][0]
+                    package["material_id"] = f"mat_{name}"
+                    for path in source.namelist():
+                        target.writestr(path, json.dumps(manifest) if path == "lumina_material_bundle.json" else source.read(path))
+                payload = buffer.getvalue()
+                path = f"packages/{name}.zip"
+                outer.writestr(path, payload)
+                packages.append({**package, "path": path, "package_bytes": len(payload),
+                                 "package_sha256": hashlib.sha256(payload).hexdigest()})
+            outer.writestr("lumina_material_seed.json", json.dumps({
+                "kind": "lumina_material_seed", "schema_version": "1.0",
+                "dataset_version": "nested.1", "packages": packages,
+            }))
+        seed = collection
+        identities, selected_id = {"mat_one", "mat_two"}, "mat_two"
+    monkeypatch.setenv("LUMINA_MATERIALS_SEED_PATH", str(seed))
+    monkeypatch.delenv("LUMINA_MATERIALS_SEED_SHA256", raising=False)
+    monkeypatch.setenv("LUMINA_MATERIAL_SYNC_LOCK_TIMEOUT_S", "0")
+    root = tmp_path / "materials"
+    if operation == "bulk":
+        # Public bootstrap holds seed_lock and calls the real _install_material_seed.
+        result = material_seed.install_material_seed_if_needed(materials_dir=str(root))
+        expected_ids = identities
+    else:
+        result = material_seed.install_material_seed_revision(selected_id, "rev_seed", materials_dir=str(root))
+        expected_ids = {selected_id}
+    assert result["installed_count"] == len(expected_ids)
+    installed = material_sync._load_material_sync_index(root)["installed"]
+    assert set(installed) == expected_ids
+    for entry in installed.values():
+        assert entry["revision_id"] == "rev_seed"
+        directory = root / entry["local_directory"]
+        assert json.loads((directory / "material.json").read_text())["material_name"] == "Seed PLA"
+        assert (directory / "stage_A_parameters.json").is_file()
+    assert _probe_material_lock_in_thread(root) == "acquired"

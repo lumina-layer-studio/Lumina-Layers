@@ -44,6 +44,38 @@ test('project dialog uses the native JSON extension', async () => {
   } }));
   assert.deepEqual(actualExtensions, ['json']);
 });
+test('saves the entire generated SVG after a delayed native dialog', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lumina-save-svg-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const target = path.join(dir, 'output.svg');
+  const bytes = Buffer.alloc(13_390_286, ' ');
+  bytes.write('<?xml version="1.0" encoding="UTF-8"?>\r\n<svg data-lumina-origin="image-vectorizer" xmlns="http://www.w3.org/2000/svg">');
+  const lastShape = Buffer.from('<path d="M1 1L2 3Z"/>\r\n</svg>\r\n');
+  lastShape.copy(bytes, bytes.length - lastShape.length);
+  const payload = { purpose: 'svg', filename: 'vectorized.svg', bytes };
+  let finishDialog;
+  const save = saveGeneratedFile(setup({ payload, defaultDirectory: dir, showSaveDialog: (_window, options) => {
+    assert.equal(options.defaultPath, path.join(dir, 'vectorized.svg'));
+    assert.deepEqual(options.filters[0].extensions, ['svg']);
+    return new Promise(resolve => { finishDialog = resolve; });
+  } }));
+  assert.equal(typeof finishDialog, 'function', 'the generated SVG must reach the native dialog');
+  assert.deepEqual(await fs.readdir(dir), []);
+  finishDialog({ canceled: false, filePath: target });
+  assert.deepEqual(await save, { status: 'saved' });
+  assert.ok((await fs.readFile(target)).equals(bytes), 'every byte, including the final shape and CRLF, must survive');
+  assert.deepEqual(await fs.readdir(dir), ['output.svg']);
+});
+test('SVG saving rejects mislabeled content and respects cancellation or a changed extension', async () => {
+  const payload = { purpose: 'svg', filename: 'vectorized.svg', bytes: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>') };
+  assert.deepEqual(await saveGeneratedFile(setup({ payload })), { status: 'canceled' });
+  for (const content of ['<html><svg></svg></html>', '<svg-script/>', '<?xml version="1.0"?><html/>', '<svg><path/>']) {
+    assert.deepEqual(await saveGeneratedFile(setup({ payload: { ...payload, bytes: Buffer.from(content) },
+      showSaveDialog: () => assert.fail('invalid content must not reach the dialog') })), { status: 'error', code: 'invalid' });
+  }
+  assert.deepEqual(await saveGeneratedFile(setup({ payload, showSaveDialog: async () => ({ filePath: 'output.html' }) })),
+    { status: 'error', code: 'invalid' });
+});
 test('failed exclusive create never deletes a file it does not own', async () => {
   let deletes = 0;
   const result = await saveGeneratedFile(setup({

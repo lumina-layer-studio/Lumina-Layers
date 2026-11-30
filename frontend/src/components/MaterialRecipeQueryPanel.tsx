@@ -13,6 +13,7 @@ import {
   buildApiResourceUrl,
   downloadResourceBlob,
 } from "../api/client";
+import { downloadBlob } from "../utils/downloadBlob";
 import type {
   MaterialRecipeLayer,
   MaterialRecipePreviewResponse,
@@ -287,23 +288,12 @@ export default function MaterialRecipeQueryPanel() {
     if (!swatchDownloadUrl || isDownloadingSwatch) return;
     setIsDownloadingSwatch(true);
     setError(null);
-    let objectUrl: string | null = null;
     try {
       const blob = await downloadResourceBlob(buildApiResourceUrl(swatchDownloadUrl));
-      objectUrl = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = objectUrl;
-      anchor.download = "material-recipe-swatch.3mf";
-      anchor.style.display = "none";
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
+      downloadBlob(blob, "material-recipe-swatch.3mf");
     } catch (err) {
       setError(resolveMaterialRecipeError(err, t("material_recipe_download_swatch_failed")));
     } finally {
-      if (objectUrl) {
-        URL.revokeObjectURL(objectUrl);
-      }
       setIsDownloadingSwatch(false);
     }
   }, [isDownloadingSwatch, swatchDownloadUrl, t]);

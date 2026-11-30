@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { useShallow } from "zustand/react/shallow";
 import { useI18n } from "../i18n/context";
@@ -22,6 +22,7 @@ import ZoomViewport from "./ui/ZoomViewport";
 import { cx, resolvePanelSurfaceClass, resolveSectionCardClass } from "./ui/panelPrimitives";
 import HelpDot from "./ui/HelpDot";
 import { WIKI_DOCS } from "../utils/wikiDocs";
+import { saveGeneratedFile } from "../utils/saveGeneratedFile";
 
 const ACCEPT_FORMATS = "image/png,image/jpeg,image/webp,image/bmp";
 
@@ -81,6 +82,16 @@ export default function VectorizerPanel() {
   const svgUrl = result?.svg_url ?? null;
   const [isDownloading, setIsDownloading] = useState(false);
   const [resultActionError, setResultActionError] = useState<string | null>(null);
+  const pendingSvg = useRef<{ url: string; blob: Promise<Blob> } | null>(null);
+
+  const fetchSvg = useCallback((url: string) => {
+    if (pendingSvg.current?.url === url) return pendingSvg.current.blob;
+    const request = { url, blob: downloadResourceBlob(buildFileUrl(url)) };
+    pendingSvg.current = request;
+    return request.blob.finally(() => {
+      if (pendingSvg.current === request) pendingSvg.current = null;
+    });
+  }, []);
 
   useEffect(() => {
     setResultActionError(null);
@@ -90,26 +101,20 @@ export default function VectorizerPanel() {
     if (!svgUrl) return;
     setIsDownloading(true);
     setResultActionError(null);
-    let objectUrl: string | null = null;
     try {
-      const blob = await downloadResourceBlob(buildFileUrl(svgUrl));
-      objectUrl = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = objectUrl;
-      a.download = "vectorized.svg";
-      a.style.display = "none";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      const blob = await fetchSvg(svgUrl);
+      await saveGeneratedFile(blob, "vectorized.svg", "svg");
     } catch (err) {
-      setResultActionError(toVisibleErrorMessage(err, t("vec.resource_action_failed")));
+      const message = err instanceof Error ? err.message : "";
+      setResultActionError(
+        message === "file_save_failed" || message === "file_save_too_large"
+          ? t(message)
+          : toVisibleErrorMessage(err, t("vec.resource_action_failed")),
+      );
     } finally {
-      if (objectUrl) {
-        URL.revokeObjectURL(objectUrl);
-      }
       setIsDownloading(false);
     }
-  }, [svgUrl, t]);
+  }, [svgUrl, fetchSvg, t]);
 
   const [isSending, setIsSending] = useState(false);
   const handleSendToConverter = useCallback(async () => {
@@ -117,7 +122,7 @@ export default function VectorizerPanel() {
     setIsSending(true);
     setResultActionError(null);
     try {
-      const blob = await downloadResourceBlob(buildFileUrl(svgUrl));
+      const blob = await fetchSvg(svgUrl);
       const file = new File([blob], "vectorized.svg", { type: "image/svg+xml" });
       const converterStore = useConverterStore.getState();
       converterStore.loadVectorizedSvgIntoConverter(file);
@@ -127,7 +132,7 @@ export default function VectorizerPanel() {
     } finally {
       setIsSending(false);
     }
-  }, [svgUrl, t]);
+  }, [svgUrl, fetchSvg, t]);
 
   const isDetailEnabled = params.detail_level >= 0;
 

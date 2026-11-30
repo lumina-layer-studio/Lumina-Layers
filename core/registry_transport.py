@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import ssl
 from time import sleep
 from pathlib import Path
 from typing import Any, Callable, Sequence, TypeVar
@@ -98,12 +99,22 @@ def map_package_url(url: str, source: str, target: str) -> str:
 
 
 def _retryable(exc: BaseException) -> bool:
-    if isinstance(exc, httpx.HTTPStatusError):
-        return exc.response.status_code in {408, 429} or 500 <= exc.response.status_code <= 599
-    if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout,
-                        httpx.ReadError, httpx.RemoteProtocolError)):
-        return True
-    return exc.__cause__ is not None and _retryable(exc.__cause__)
+    # HTTPX also wraps permanent TLS failures in ConnectError. Prefer the
+    # underlying TLS reason to the generic transport exception.
+    interrupted = False
+    cause: BaseException | None = exc
+    while cause is not None:
+        if isinstance(cause, httpx.HTTPStatusError):
+            return cause.response.status_code in {408, 429} or 500 <= cause.response.status_code <= 599
+        if isinstance(cause, ssl.SSLError):
+            return (isinstance(cause, (ssl.SSLEOFError, ssl.SSLZeroReturnError))
+                    or getattr(cause, "reason", None) == "UNEXPECTED_EOF_WHILE_READING")
+        if isinstance(cause, (TimeoutError, ConnectionResetError,
+                              httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout,
+                              httpx.ReadError, httpx.RemoteProtocolError)):
+            interrupted = True
+        cause = cause.__cause__
+    return interrupted
 
 
 def _public_client(client: Any, headers: dict[str, str], channels: Sequence[str]) -> bool:
@@ -136,14 +147,24 @@ def read_with_fallback(*, client: Any, primary: str, fallback: str | None,
     Returns:
         Successful read result. / 成功读取的结果。
     """
+    def read(base: str) -> _Result:
+        # Some socket/TLS transports expose these directly, including while
+        # iterating a response body. Keep callers on the HTTPX error contract.
+        try:
+            return action(base)
+        except TimeoutError as exc:
+            raise httpx.ReadTimeout(str(exc)) from exc
+        except (ssl.SSLError, ConnectionResetError) as exc:
+            raise httpx.ReadError(str(exc)) from exc
+
     allowed = bool(fallback) and _public_client(client, headers, channels)
     try:
-        return action(primary)
+        return read(primary)
     except Exception as exc:
         if not _retryable(exc):
             raise
         if allowed and _public_client(client, headers, channels):
-            return action(fallback)
+            return read(fallback)
         if not retry_primary:
             raise
         # A rate limit or explicit Retry-After belongs to the caller's next
@@ -153,13 +174,15 @@ def read_with_fallback(*, client: Any, primary: str, fallback: str | None,
         ):
             raise
         sleep(0.25)
-        return action(primary)
+        return read(primary)
 
 
 def fetch_catalog(*, client: Any, primary: str, family: str, suffix: str,
                   channels: Sequence[str], headers: dict[str, str], params: Any,
                   etag: str | None = None, cache_dir: Path | None = None,
                   force_refresh: bool = False,
+                  snapshot_group: str | None = None,
+                  cacheable_response: Callable[[httpx.Response, CatalogSnapshot], bool] | None = None,
                   offline_fallback: Callable[[], httpx.Response | None] | None = None) -> Any:
     """Read a catalog with stable primary package URLs. / 读取目录并保留稳定的主库包地址。
 
@@ -172,6 +195,9 @@ def fetch_catalog(*, client: Any, primary: str, family: str, suffix: str,
         headers: Request headers. / 请求头。
         params: Query parameters. / 查询参数。
         etag: Primary cache validator. / 主库缓存校验值。
+        snapshot_group: Optional group for lookup across pages of the same public catalog.
+        cacheable_response: Decide whether a live response may replace the last good snapshot.
+        offline_fallback: Project compatible snapshots when an exact query cannot be served.
 
     Returns:
         HTTP response with normalized fallback package URLs. / 包地址规范化后的响应。
@@ -183,7 +209,7 @@ def fetch_catalog(*, client: Any, primary: str, family: str, suffix: str,
         return fetch_static_catalog(client=client, primary=primary, family=family,
                                     channels=channels, params=params, cache_dir=cache_dir,
                                     refresh=force_refresh)
-    snapshot = CatalogSnapshot(cache_dir, primary, suffix, params) if (
+    snapshot = CatalogSnapshot(cache_dir, primary, suffix, params, group=snapshot_group) if (
         cache_dir is not None and etag is None and _public_client(client, headers, channels)
     ) else None
     effective_etag = etag if etag is not None else snapshot.etag if snapshot else None
@@ -225,13 +251,15 @@ def fetch_catalog(*, client: Any, primary: str, family: str, suffix: str,
                                      fallback=fallback_base(primary, family), headers=headers,
                                      channels=channels, action=request, retry_primary=True)
     except httpx.HTTPError as exc:
-        cached = snapshot.response(offline=True) if snapshot and _retryable(exc) else None
-        if cached is None and snapshot and _retryable(exc) and offline_fallback is not None:
+        if not (snapshot and _retryable(exc) and _public_client(client, headers, channels)):
+            raise
+        cached = snapshot.response(offline=True)
+        if cached is None and offline_fallback is not None:
             cached = offline_fallback()
         if cached is not None:
             return cached
         raise
-    if snapshot:
+    if snapshot and _public_client(client, headers, channels):
         if response.status_code == 304:
             cached = snapshot.response(offline=False)
             if cached is not None:
@@ -241,6 +269,8 @@ def fetch_catalog(*, client: Any, primary: str, family: str, suffix: str,
                 return snapshot.response(offline=False) or cached
             return response
         if response.status_code == 200:
+            if cacheable_response is not None and not cacheable_response(response, snapshot):
+                return response
             snapshot.store(response)
             return snapshot.response(offline=False) or response
     return response

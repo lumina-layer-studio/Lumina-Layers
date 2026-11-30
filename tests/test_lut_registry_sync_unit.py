@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import os
+import ssl
 import time
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -24,6 +25,7 @@ from fastapi.testclient import TestClient
 from api.app import create_app
 from api.routers import lut as lut_router
 from api.services import lut_registry_sync as sync
+from core.lut_board_preview import lut_board_preview
 from utils.lut_manager import LUTManager
 
 
@@ -245,6 +247,314 @@ def _isolated_lut_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     finally:
         monkeypatch.setattr(LUTManager, "LUT_PRESET_DIR", original)
         LUTManager.invalidate_preset_cache()
+
+
+@pytest.fixture
+def desktop_registry(monkeypatch):
+    base = "https://registry.example/api/material-registry/v1"
+    monkeypatch.setenv("LUMINA_LUT_REGISTRY_URL", base)
+    monkeypatch.setenv("LUMINA_LUT_REGISTRY_FALLBACK_URL", "")
+    monkeypatch.setenv("LUMINA_LUT_REGISTRY_CHANNELS", "official,community")
+    monkeypatch.delenv("LUMINA_LUT_REGISTRY_TOKEN", raising=False)
+    monkeypatch.delenv("LUMINA_MATERIAL_REGISTRY_TOKEN", raising=False)
+
+    def connect(handler):
+        transport = httpx.MockTransport(handler)
+        monkeypatch.setattr(sync, "_make_http_client", lambda: httpx.Client(transport=transport))
+
+    return connect
+
+
+def _expire_lut_catalog_snapshots():
+    directory = LUTManager.cloud_lut_sync_dir() / "catalogs"
+    snapshots = list(directory.glob("*.json"))
+    assert snapshots
+    for path in snapshots:
+        payload = json.loads(path.read_text("utf-8"))
+        payload["fetched_at"] = "2000-01-01T00:00:00+00:00"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+@pytest.mark.parametrize("damage", [None, "sha256", "length"])
+def test_desktop_install_reuses_browsed_revision_and_verifies_package(
+    desktop_registry, _isolated_lut_dir, damage,
+):
+    package = _bundle_bytes()
+    entry = _entry(package)
+    calls = []
+
+    def handle(request):
+        calls.append(request.url)
+        if request.url.path.endswith("/catalog"):
+            if len(calls) != 1:
+                raise ssl.SSLEOFError(8, "EOF occurred in violation of protocol")
+            assert request.url.params["limit"] == "100"
+            return httpx.Response(200, json={"items": [entry], "offset": 100, "total": 101})
+        assert request.url.path.endswith("/luts/packages/test.zip")
+        content = package if damage is None else b"x" * (len(package) - int(damage == "length"))
+        return httpx.Response(200, content=content)
+
+    desktop_registry(handle)
+    sync.fetch_remote_catalog(limit=100, offset=100)
+
+    def install():
+        return sync.install_lut_package(lut_id=entry["lut_id"], revision_id=entry["revision_id"])
+
+    if damage is None:
+        record = install()
+        assert (_isolated_lut_dir / record["installed_path"]).read_bytes() == _DEFAULT_LUT_BYTES
+        assert sync.read_installed_index()["luts"]["official/test-lut@rev-1"]["package_sha256"] == _sha256(package)
+    else:
+        with pytest.raises(sync.LutRegistryPackageError, match="sha256|Content-Length"):
+            install()
+        assert not list(LUTManager.cloud_lut_dir().rglob("*.json"))
+        assert not sync.read_installed_index()["luts"]
+    assert len(calls) == 2
+
+
+def test_expired_desktop_page_resolves_exact_install_only_after_network_failure(desktop_registry):
+    package = _bundle_bytes()
+    entry = _entry(package)
+    calls = []
+
+    def handle(request):
+        calls.append(request.url)
+        if request.url.path.endswith("/catalog"):
+            if len(calls) > 1:
+                raise ssl.SSLEOFError(8, "EOF occurred in violation of protocol")
+            return httpx.Response(200, json={"luts": [entry], "total_count": 101, "offset": 100})
+        return httpx.Response(200, content=package)
+
+    desktop_registry(handle)
+    sync.fetch_remote_catalog(limit=100, offset=100)
+    _expire_lut_catalog_snapshots()
+    record = sync.install_lut_package(lut_id=entry["lut_id"], revision_id=entry["revision_id"])
+    assert record["content_hash"] == entry["content_hash"]
+    assert [url.params.get("limit") for url in calls] == ["100", "200", "200", None]
+
+
+def test_desktop_previews_project_requested_boards_and_retry_missing_art(desktop_registry):
+    board = lut_board_preview(np.array([[14, 31, 201]], dtype=np.uint8), None, {})
+    def row(lut_id, display):
+        return {"lut_id": lut_id, "revision_id": "r1", "content_hash": _sha256(lut_id.encode()), "display": display}
+    listed = [row(f"unrelated-{i}", board) for i in range(26)]
+    listed += [row("embedded", board), row("separate", {"lut_board_available": True})]
+    requests = []
+    online = False
+    def handle(request):
+        ids = request.url.params.get_list("preview_id")
+        requests.append(ids)
+        if not ids:
+            return httpx.Response(200, json={"luts": listed, "total_count": len(listed), "offset": 0})
+        if not online:
+            raise httpx.ReadError("Connection reset by peer", request=request)
+        return httpx.Response(200, json={"previews": [row("separate", board)]})
+
+    desktop_registry(handle)
+    listing = sync.fetch_remote_catalog(limit=100)
+    previews = sync.fetch_remote_catalog(preview_ids=["embedded"], limit=1)
+    assert previews == {"source_scope": listing["source_scope"], "previews": [row("embedded", board)]}
+    assert requests == [[]]
+    # An availability flag cannot synthesize the missing artwork or prevent a later retry.
+    partial = sync.fetch_remote_catalog(preview_ids=["embedded", "separate"], limit=2)
+    assert partial["previews"] == [row("embedded", board)]
+    assert requests[-1] == ["embedded", "separate"]
+    online = True
+    assert sync.fetch_remote_catalog(preview_ids=["separate"], limit=1)["previews"] == [row("separate", board)]
+    count = len(requests)
+    online = False
+    combined = sync.fetch_remote_catalog(preview_ids=["embedded", "separate"], limit=2)["previews"]
+    assert {item["lut_id"]: item["display"] for item in combined} == {"embedded": board, "separate": board}
+    assert len(requests) == count
+
+
+def test_cached_preview_batch_drops_replaced_revision_after_explicit_refresh(desktop_registry):
+    board = lut_board_preview(np.array([[5, 53, 71]], dtype=np.uint8), None, {})
+    row = {"lut_id": "paper", "revision_id": "r1", "content_hash": "h1"}
+    online = True
+    calls = []
+
+    def handle(request):
+        calls.append(request)
+        if not online:
+            raise httpx.ReadError("connection reset", request=request)
+        if request.url.params.get("preview_id"):
+            return httpx.Response(200, json={"previews": [{**row, "display": board}]})
+        return httpx.Response(200, json={"luts": [{**row, "display": {"lut_board_available": True}}], "total_count": 1})
+
+    desktop_registry(handle)
+    sync.fetch_remote_catalog(limit=100)
+    assert sync.fetch_remote_catalog(preview_ids=["paper"], limit=1)["previews"][0]["revision_id"] == "r1"
+    row.update(revision_id="r2", content_hash="h2")
+    assert sync.fetch_remote_catalog(limit=100, refresh=True)["items"][0]["content_hash"] == "h2"
+    online = False
+    assert sync.fetch_remote_catalog(preview_ids=["paper"], limit=1)["previews"] == []
+    online = True
+    assert sync.fetch_remote_catalog(preview_ids=["paper"], limit=1)["previews"][0]["revision_id"] == "r2"
+    assert [r.url.params.get("preview_id") for r in calls] == [None, "paper", None, "paper", "paper", "paper"]
+
+
+def test_incomplete_preview_refresh_preserves_verified_art_for_later_offline_read(desktop_registry):
+    board = lut_board_preview(np.array([[5, 53, 71]], dtype=np.uint8), None, {})
+    items = [{"lut_id": key, "revision_id": "r1", "content_hash": key, "display": board} for key in ("A", "B")]
+    published = items
+
+    def handle(request):
+        if published is None:
+            raise httpx.ReadError("connection reset", request=request)
+        return httpx.Response(200, json={"previews": published})
+
+    desktop_registry(handle)
+    def previews(*, refresh=False):
+        return sync.fetch_remote_catalog(preview_ids=["A", "B"], limit=2, refresh=refresh)["previews"]
+    assert previews() == items
+    published = items[:1]
+    assert previews(refresh=True) == items[:1]
+    _expire_lut_catalog_snapshots()
+    published = None
+    assert previews() == items
+
+
+@pytest.mark.parametrize("bad_response", ["malformed", "oversize"])
+def test_explicit_refresh_does_not_disguise_bad_response_as_previous_success(
+    desktop_registry, monkeypatch, bad_response,
+):
+    monkeypatch.setattr("core.registry_catalog_cache._MAX_BYTES", 1024)
+    phase = "online"
+    def handle(request):
+        if phase == "offline":
+            raise httpx.ReadError("connection reset", request=request)
+        if phase == "refresh" and bad_response == "malformed":
+            return httpx.Response(200, content=b'{"broken"')
+        body = {"items": [{"lut_id": phase}], "total": 1}
+        if phase == "refresh":
+            body["extra"] = "x" * 1024
+        return httpx.Response(200, json=body)
+
+    desktop_registry(handle)
+    assert sync.fetch_remote_catalog(limit=100)["items"][0]["lut_id"] == "online"
+    phase = "refresh"
+    if bad_response == "malformed":
+        with pytest.raises(sync.LutRegistryRemoteError, match="not valid JSON"):
+            sync.fetch_remote_catalog(limit=100, refresh=True)
+    else:
+        assert sync.fetch_remote_catalog(limit=100, refresh=True)["items"][0]["lut_id"] == "refresh"
+    phase = "offline"
+    saved = sync.fetch_remote_catalog(limit=100)
+    assert saved["cached"] and saved["items"][0]["lut_id"] == "online"
+
+
+def test_stale_install_page_not_reused_after_server_sets_session_cookie(desktop_registry):
+    package = _bundle_bytes()
+    entry = _entry(package)
+    calls = []
+    def handle(request):
+        calls.append(request)
+        assert request.url.path.endswith("/catalog")
+        if len(calls) == 1:
+            return httpx.Response(200, json={"items": [entry], "offset": 100, "total": 101})
+        if len(calls) == 2:
+            return httpx.Response(503, headers={"Set-Cookie": "session=scoped; Path=/"})
+        assert request.headers.get("cookie")
+        raise httpx.ReadError("connection reset", request=request)
+
+    desktop_registry(handle)
+    sync.fetch_remote_catalog(limit=100, offset=100)
+    _expire_lut_catalog_snapshots()
+    with pytest.raises(sync.LutRegistryRemoteError, match="connection reset"):
+        sync.install_lut_package(lut_id=entry["lut_id"], revision_id=entry["revision_id"])
+    assert not sync.read_installed_index()["luts"]
+    assert len(calls) == 3
+
+
+def test_new_complete_listing_removes_old_revision_from_offline_install(desktop_registry):
+    package = _bundle_bytes()
+    entry = _entry(package)
+    published = [entry]
+    def handle(request):
+        assert request.url.path.endswith("/catalog"), "Removed revision must never trigger a package download"
+        if published is None:
+            raise httpx.ReadError("connection reset", request=request)
+        return httpx.Response(200, json={"luts": published, "total_count": len(published), "offset": 0})
+
+    desktop_registry(handle)
+    assert sync.fetch_remote_catalog()["total"] == 1
+    published = []
+    assert sync.fetch_remote_catalog(limit=100, refresh=True)["total"] == 0
+    published = None
+    with pytest.raises(sync.LutRegistryPackageError, match="entry was not found"):
+        sync.install_lut_package(lut_id=entry["lut_id"], revision_id=entry["revision_id"])
+    assert not sync.read_installed_index()["luts"]
+
+
+@pytest.mark.parametrize("scope", ["source", "public-channel", "credential", "injected-client"])
+def test_desktop_catalog_lookup_isolated_from_other_request_scopes(desktop_registry, monkeypatch, scope):
+    package = _bundle_bytes()
+    entry = _entry(package, display=lut_board_preview(np.array([[4, 5, 6]], dtype=np.uint8), None, {}))
+    calls = []
+
+    def handle(request):
+        calls.append(request)
+        assert request.url.path.endswith("/catalog")
+        if len(calls) > 1:
+            return httpx.Response(403)
+        return httpx.Response(200, json={"items": [entry], "total": 1})
+
+    desktop_registry(handle)
+    sync.fetch_remote_catalog(limit=100)
+    options = {}
+    if scope == "source":
+        monkeypatch.setenv("LUMINA_LUT_REGISTRY_URL", "https://another-source.test/v1")
+    elif scope == "public-channel":
+        options["channels"] = ["community"]
+    elif scope == "credential":
+        monkeypatch.setenv("LUMINA_LUT_REGISTRY_TOKEN", "different-scope")
+    with httpx.Client(transport=httpx.MockTransport(handle)) as external_client:
+        if scope == "injected-client":
+            options["client"] = external_client
+        with pytest.raises(sync.LutRegistryRemoteError, match="403"):
+            sync.fetch_remote_catalog(preview_ids=[entry["lut_id"]], **options)
+        with pytest.raises(sync.LutRegistryRemoteError, match="403"):
+            sync.install_lut_package(lut_id=entry["lut_id"], revision_id=entry["revision_id"], **options)
+    assert not sync.read_installed_index()["luts"]
+    assert len(calls) == 3
+
+
+def test_static_desktop_install_and_preview_share_cached_index_and_validated_sidecar(
+    desktop_registry, monkeypatch, _isolated_lut_dir,
+):
+    base = "https://mirror.test/public/v1"
+    monkeypatch.setenv("LUMINA_PUBLIC_CATALOG_URL", base)
+    monkeypatch.setenv("LUMINA_LUT_REGISTRY_URL", base)
+    package = _bundle_bytes()
+    entry = _entry(package, package_url="luts/packages/test.zip")
+    board = lut_board_preview(np.array([[17, 28, 61]], dtype=np.uint8), None, {})
+    artwork = {key: entry[key] for key in ("lut_id", "revision_id", "content_hash")}
+    artwork.update(schema_version=1, display=board)
+    raw = json.dumps(artwork, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    entry["preview_sha256"] = _sha256(raw)
+    paths = []
+    def handle(request):
+        paths.append(request.url.path.removeprefix("/public/v1"))
+        if paths[-1] == "/luts/catalog.json":
+            if len(paths) > 1:
+                raise ssl.SSLEOFError(8, "EOF occurred in violation of protocol")
+            return httpx.Response(200, json={"schema_version": 1, "items": [entry]})
+        if paths[-1] == "/luts/packages/test.zip":
+            return httpx.Response(200, content=package)
+        assert paths[-1] == f"/luts/previews/{entry['preview_sha256']}.json"
+        return httpx.Response(200, content=raw)
+
+    desktop_registry(handle)
+    sync.fetch_remote_catalog(limit=100)
+    assert sync.fetch_remote_catalog(preview_ids=[entry["lut_id"]])["previews"][0]["display"] == board
+    record = sync.install_lut_package(lut_id=entry["lut_id"], revision_id=entry["revision_id"])
+    assert (_isolated_lut_dir / record["installed_path"]).read_bytes() == _DEFAULT_LUT_BYTES
+    assert paths == ["/luts/catalog.json", f"/luts/previews/{entry['preview_sha256']}.json", "/luts/packages/test.zip"]
+    _expire_lut_catalog_snapshots()
+    assert sync.fetch_remote_catalog(preview_ids=[entry["lut_id"]])["previews"][0]["display"] == board
+    assert all(path == "/luts/catalog.json" for path in paths[3:])
+    assert len(paths) > 3
 
 
 def test_lut_scan_skips_sync_index(_isolated_lut_dir: Path) -> None:

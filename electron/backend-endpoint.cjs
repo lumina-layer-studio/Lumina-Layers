@@ -8,6 +8,16 @@ const { randomBytes } = require("node:crypto");
 const PORT_STATE_VERSION = 1;
 const LOCAL_JSON_LIMIT = 16 * 1024;
 
+/** PAC and system defaults already bypass loopback. An explicit Chromium
+ * proxy server can subtract that exception with <-loopback>; restore only
+ * the loopback hosts after any caller-supplied bypass rules.
+ */
+function bypassDesktopLoopback(commandLine) {
+  if (!commandLine?.getSwitchValue?.("proxy-server")) return;
+  const bypass = commandLine.getSwitchValue("proxy-bypass-list");
+  commandLine.appendSwitch("proxy-bypass-list", [bypass, "127.0.0.1", "localhost", "[::1]"].filter(Boolean).join(";"));
+}
+
 function validatePort(value) {
   return Number.isInteger(value) && value >= 1024 && value <= 65535;
 }
@@ -194,6 +204,7 @@ function validateHealthResponse(response, instanceId, done) {
 
 module.exports = {
   assertPortsAvailable,
+  bypassDesktopLoopback,
   selectBackendEndpoint,
   commitBackendEndpoint,
   validateHealthResponse,

@@ -32,6 +32,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.on("application-menu-command", forward);
     return () => ipcRenderer.removeListener("application-menu-command", forward);
   },
+  supportsGeneratedSvgSave: true,
   saveGeneratedFile: (payload) => ipcRenderer.invoke("save-generated-file", payload),
   setGeneratedFileDirectory: (directory) =>
     ipcRenderer.invoke("set-generated-file-directory", directory),

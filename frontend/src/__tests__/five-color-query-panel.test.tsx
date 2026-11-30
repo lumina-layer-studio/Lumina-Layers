@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import FiveColorQueryPanel from "../components/FiveColorQueryPanel";
 import apiClient, { downloadResourceBlob } from "../api/client";
 import { useFiveColorStore } from "../stores/fiveColorStore";
@@ -519,30 +519,6 @@ describe("FiveColorQueryPanel target color match", () => {
   });
 
   it("downloads the five-color swatch through a blob URL", async () => {
-    const clickSpy = vi.fn();
-    const removeSpy = vi.fn();
-    const anchor = document.createElement("a");
-    anchor.click = clickSpy;
-    anchor.remove = removeSpy;
-    const createElementSpy = vi
-      .spyOn(document, "createElement")
-      .mockImplementation((tagName: string, options?: ElementCreationOptions) => {
-        if (tagName.toLowerCase() === "a") {
-          return anchor;
-        }
-        return Document.prototype.createElement.call(document, tagName, options);
-      });
-    const appendSpy = vi.spyOn(document.body, "appendChild");
-    const originalCreateObjectURL = URL.createObjectURL;
-    const originalRevokeObjectURL = URL.revokeObjectURL;
-    Object.defineProperty(URL, "createObjectURL", {
-      configurable: true,
-      value: vi.fn(() => "blob:five-color-swatch"),
-    });
-    Object.defineProperty(URL, "revokeObjectURL", {
-      configurable: true,
-      value: vi.fn(),
-    });
     useFiveColorStore.setState({
       collectedRecipes: [
         {
@@ -560,27 +536,29 @@ describe("FiveColorQueryPanel target color match", () => {
 
     render(<FiveColorQueryPanel />);
 
-    fireEvent.click(screen.getByRole("button", { name: /下载色卡|Download swatch/ }));
-
-    await waitFor(() => {
-      expect(clickSpy).toHaveBeenCalledOnce();
+    vi.useFakeTimers();
+    const revoke = vi.fn();
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL = () => "blob:five-color-swatch";
+      static revokeObjectURL = revoke;
     });
-    expect(downloadResourceBlob).toHaveBeenCalledWith("/api/files/five-color-swatch");
-    expect(anchor.href).toBe("blob:five-color-swatch");
-    expect(anchor.download).toBe("five-color-swatch.3mf");
-    expect(appendSpy).toHaveBeenCalledWith(anchor);
-    expect(removeSpy).toHaveBeenCalledOnce();
-    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:five-color-swatch");
-
-    createElementSpy.mockRestore();
-    appendSpy.mockRestore();
-    Object.defineProperty(URL, "createObjectURL", {
-      configurable: true,
-      value: originalCreateObjectURL,
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      expect(this.href).toBe("blob:five-color-swatch");
+      expect(this.download).toBe("five-color-swatch.3mf");
+      expect(this.isConnected).toBe(true);
     });
-    Object.defineProperty(URL, "revokeObjectURL", {
-      configurable: true,
-      value: originalRevokeObjectURL,
-    });
+    try {
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: /下载色卡|Download swatch/ })); });
+      expect(downloadResourceBlob).toHaveBeenCalledWith("/api/files/five-color-swatch");
+      expect(click).toHaveBeenCalledOnce();
+      expect(document.querySelector("a[download]")).toBeNull();
+      expect(revoke).not.toHaveBeenCalled();
+      vi.runOnlyPendingTimers();
+      expect(revoke).toHaveBeenCalledWith("blob:five-color-swatch");
+    } finally {
+      vi.useRealTimers();
+      click.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 });

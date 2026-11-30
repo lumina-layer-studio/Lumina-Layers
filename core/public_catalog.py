@@ -26,8 +26,8 @@ def read_document(
     client: httpx.Client, base: str, suffix: str, cache_dir: Path | None,
     *, refresh: bool = False, immutable: bool = False, expected_sha256: str | None = None,
 ) -> httpx.Response:
-    """One bounded, anonymous conditional request; reuse a complete cached file."""
-    from core.registry_transport import _public_client, _retryable, _valid_base
+    """Read an anonymous, validated document with a cache or one same-source retry."""
+    from core.registry_transport import _public_client, _retryable, _valid_base, read_with_fallback
 
     if not _valid_base(base) or not _public_client(client, {}, ["official"]):
         raise ValueError("Public snapshots require an anonymous HTTP(S) connection")
@@ -48,10 +48,17 @@ def read_document(
         except (ValueError, KeyError, TypeError):
             pass
     headers = {"If-None-Match": snapshot.etag} if snapshot and snapshot.etag else {}
-    try:
-        with client.stream("GET", base + suffix, headers=headers, follow_redirects=False) as response:
+
+    def request(source: str) -> httpx.Response:
+        # A failed first response can set cookies on the shared client. Check
+        # anonymity again before a retry of this public document.
+        if not _public_client(client, {}, ["official"]):
+            raise ValueError("Public snapshots require an anonymous HTTP(S) connection")
+        with client.stream("GET", source + suffix, headers=headers, follow_redirects=False) as response:
             if response.status_code == 304 and cached is not None:
                 # Renew the local validation time while preserving the source validator.
+                if not _public_client(client, {}, ["official"]):
+                    return cached
                 if snapshot.etag:
                     cached.headers["ETag"] = snapshot.etag
                 snapshot.store(cached)
@@ -68,12 +75,18 @@ def read_document(
                                     headers={"ETag": response.headers["etag"]} if "etag" in response.headers else {})
         body = result.json()
         _validate_document(body, suffix, expected_sha256)
-        if snapshot:
+        if snapshot and _public_client(client, {}, ["official"]):
             snapshot.store(result)
             return snapshot.response(offline=False) or result
         return result
+
+    try:
+        return read_with_fallback(
+            client=client, primary=base, fallback=None, headers=headers, channels=["official"],
+            action=request, retry_primary=cached is None,
+        )
     except httpx.HTTPError as exc:
-        if snapshot and _retryable(exc):
+        if snapshot and _retryable(exc) and _public_client(client, {}, ["official"]):
             offline = snapshot.response(offline=True)
             if offline is not None:
                 return offline

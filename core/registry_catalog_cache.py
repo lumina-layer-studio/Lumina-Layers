@@ -7,7 +7,7 @@ import hmac
 import json
 import secrets
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -32,18 +32,36 @@ class CatalogAccessDenied(RuntimeError):
 
 
 class CatalogSnapshot:
-    def __init__(self, directory: Path, source: str, suffix: str, params: Any) -> None:
+    def __init__(
+        self, directory: Path, source: str, suffix: str, params: Any, *, group: str | None = None,
+    ) -> None:
         self.url = source + suffix
+        self.params = params
         key = json.dumps([self.url, params], sort_keys=True, ensure_ascii=False)
-        self.path = directory / (hashlib.sha256(key.encode("utf-8")).hexdigest() + ".json")
-        self.payload: dict[str, Any] | None = None
+        filename = hashlib.sha256(key.encode("utf-8")).hexdigest() + ".json"
+        self.group_prefix = ""
+        if group is not None:
+            group_key = json.dumps([self.url, group]).encode("utf-8")
+            self.group_prefix = hashlib.sha256(group_key).hexdigest() + "-"
+        self.path = directory / (self.group_prefix + filename)
+        self._loaded_path = self.path
+        self.payload = self._load(self._loaded_path)
+        # Exact-query snapshots written by earlier clients remain usable.
+        if self.payload is None and self.group_prefix:
+            self._loaded_path = directory / filename
+            self.payload = self._load(self._loaded_path)
+            if self.payload is not None:
+                self.payload["params"] = params
+
+    def _load(self, path: Path) -> dict[str, Any] | None:
         try:
-            if self.path.stat().st_size <= _MAX_BYTES:
-                cached = json.loads(self.path.read_text(encoding="utf-8"))
+            if path.stat().st_size <= _MAX_BYTES:
+                cached = json.loads(path.read_text(encoding="utf-8"))
                 if isinstance(cached, dict) and cached.get("url") == self.url and isinstance(cached.get("body"), (dict, list)):
-                    self.payload = cached
+                    return cached
         except (OSError, ValueError):
             pass
+        return None
 
     @property
     def etag(self) -> str | None:
@@ -58,23 +76,59 @@ class CatalogSnapshot:
             "x-lumina-catalog-fetched-at": str(self.payload.get("fetched_at", "")),
         })
 
+    def related_payloads(self, *, max_age_seconds: float | None = None) -> Iterator[dict[str, Any]]:
+        """Read one query group newest first and stop reading files when the caller finds its rows."""
+        paths = set(self.path.parent.glob(self.group_prefix + "*.json")) if self.group_prefix else set()
+        if self.payload is not None:
+            paths.add(self._loaded_path)
+        newest = []
+        for path in paths:
+            try:
+                newest.append((path.stat().st_mtime_ns, path))
+            except OSError:
+                continue
+        for _, path in sorted(newest, reverse=True)[:_MAX_ENTRIES]:
+            # A concurrent refresh may have replaced the file since construction.
+            payload = self._load(path)
+            if payload is None:
+                continue
+            if path == self._loaded_path:
+                payload.setdefault("params", self.params)
+            if max_age_seconds is not None:
+                try:
+                    age = datetime.now(timezone.utc) - datetime.fromisoformat(payload["fetched_at"])
+                    if not 0 <= age.total_seconds() < max_age_seconds:
+                        continue
+                except (KeyError, TypeError, ValueError):
+                    continue
+            yield payload
+
     def store(self, response: httpx.Response) -> None:
-        if response.status_code != 200 or len(response.content) > _MAX_BYTES:
+        if response.status_code != 200:
+            return
+        # A malformed live response must reach the caller. Keep the last good
+        # disk file available for a later, genuinely interrupted request.
+        self.payload = None
+        if len(response.content) > _MAX_BYTES:
             return
         try:
             body = response.json()
             if not isinstance(body, (dict, list)):
                 return
-            self.payload = {"url": self.url, "etag": response.headers.get("etag"), "body": body,
-                            "fetched_at": datetime.now(timezone.utc).isoformat()}
-            serialized = json.dumps(self.payload, ensure_ascii=False)
+            payload = {"url": self.url, "etag": response.headers.get("etag"), "body": body,
+                       "fetched_at": datetime.now(timezone.utc).isoformat()}
+            if self.group_prefix:
+                payload["params"] = self.params
+            serialized = json.dumps(payload, ensure_ascii=False)
             if len(serialized.encode("utf-8")) > _MAX_BYTES:
                 return
+            self.payload = payload
             self.path.parent.mkdir(parents=True, exist_ok=True)
             temporary = self.path.with_suffix(f".{uuid.uuid4().hex}.tmp")
             try:
                 temporary.write_text(serialized, encoding="utf-8")
                 temporary.replace(self.path)
+                self._loaded_path = self.path
             finally:
                 temporary.unlink(missing_ok=True)
             snapshots = sorted(self.path.parent.glob("*.json"), key=lambda path: path.stat().st_mtime, reverse=True)

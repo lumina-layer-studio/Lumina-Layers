@@ -696,30 +696,6 @@ describe("MaterialRecipeQueryPanel", () => {
   });
 
   it("downloads the material recipe swatch through a blob URL", async () => {
-    const clickSpy = vi.fn();
-    const removeSpy = vi.fn();
-    const anchor = document.createElement("a");
-    anchor.click = clickSpy;
-    anchor.remove = removeSpy;
-    const createElementSpy = vi
-      .spyOn(document, "createElement")
-      .mockImplementation((tagName: string, options?: ElementCreationOptions) => {
-        if (tagName.toLowerCase() === "a") {
-          return anchor;
-        }
-        return Document.prototype.createElement.call(document, tagName, options);
-      });
-    const appendSpy = vi.spyOn(document.body, "appendChild");
-    const originalCreateObjectURL = URL.createObjectURL;
-    const originalRevokeObjectURL = URL.revokeObjectURL;
-    Object.defineProperty(URL, "createObjectURL", {
-      configurable: true,
-      value: vi.fn(() => "blob:material-swatch"),
-    });
-    Object.defineProperty(URL, "revokeObjectURL", {
-      configurable: true,
-      value: vi.fn(),
-    });
     vi.mocked(listGradientCardMaterials).mockResolvedValue(buildLibraryResponse(2));
     vi.mocked(previewMaterialRecipe).mockResolvedValue({
       status: "ok",
@@ -750,28 +726,30 @@ describe("MaterialRecipeQueryPanel", () => {
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /下载 3MF|Download 3MF/ })).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByRole("button", { name: /下载 3MF|Download 3MF/ }));
-
-    await waitFor(() => {
-      expect(clickSpy).toHaveBeenCalledOnce();
+    vi.useFakeTimers();
+    const revoke = vi.fn();
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL = () => "blob:material-swatch";
+      static revokeObjectURL = revoke;
     });
-    expect(downloadResourceBlob).toHaveBeenCalledWith("/api/files/material-swatch");
-    expect(anchor.href).toBe("blob:material-swatch");
-    expect(anchor.download).toBe("material-recipe-swatch.3mf");
-    expect(appendSpy).toHaveBeenCalledWith(anchor);
-    expect(removeSpy).toHaveBeenCalledOnce();
-    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:material-swatch");
-
-    createElementSpy.mockRestore();
-    appendSpy.mockRestore();
-    Object.defineProperty(URL, "createObjectURL", {
-      configurable: true,
-      value: originalCreateObjectURL,
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      expect(this.href).toBe("blob:material-swatch");
+      expect(this.download).toBe("material-recipe-swatch.3mf");
+      expect(this.isConnected).toBe(true);
     });
-    Object.defineProperty(URL, "revokeObjectURL", {
-      configurable: true,
-      value: originalRevokeObjectURL,
-    });
+    try {
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: /下载 3MF|Download 3MF/ })); });
+      expect(downloadResourceBlob).toHaveBeenCalledWith("/api/files/material-swatch");
+      expect(click).toHaveBeenCalledOnce();
+      expect(document.querySelector("a[download]")).toBeNull();
+      expect(revoke).not.toHaveBeenCalled();
+      vi.runOnlyPendingTimers();
+      expect(revoke).toHaveBeenCalledWith("blob:material-swatch");
+    } finally {
+      vi.useRealTimers();
+      click.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("disables reverse button when fewer than two layers are present", async () => {

@@ -80,6 +80,16 @@ export default defineConfig({
       "/api": {
         target: resolveApiProxyTarget(process.env),
         changeOrigin: true,
+        configure(proxy) {
+          proxy.on("proxyRes", (upstream, request, downstream) => {
+            if (request.method !== "GET" || !request.url?.startsWith("/api/files/")) return;
+            // A partial upstream body never emits "end". Close the browser
+            // socket as well so fetch can discard the partial file and retry.
+            upstream.once("close", () => {
+              if (!upstream.complete) downstream.destroy();
+            });
+          });
+        },
       },
     },
   },

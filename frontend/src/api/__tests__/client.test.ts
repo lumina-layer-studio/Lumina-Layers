@@ -702,8 +702,97 @@ describe("apiClient", () => {
       await expect(downloadResourceBlob("/api/files/missing")).rejects.toThrow(
         "The requested resource was not found or has expired.",
       );
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1);
     } finally {
       globalThis.fetch = originalFetch;
+    }
+  });
+
+  it.each(["connection", "body"])("recovers the complete SVG after an interrupted %s on GET", async (failure) => {
+    const url = "/api/files/vectorized.svg?download=1";
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0h1"/></svg>';
+    const options: RequestInit = Object.freeze({
+      method: "get",
+      credentials: "include",
+      headers: Object.freeze({ Accept: "image/svg+xml", Authorization: "Bearer test-only" }),
+      signal: new AbortController().signal,
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      if (failure === "connection") {
+        fetchSpy.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+      } else {
+        const interrupted = new ReadableStream<Uint8Array>({
+          start(controller) { controller.enqueue(new TextEncoder().encode(svg.slice(0, 24))); },
+          pull(controller) { controller.error(new TypeError("terminated")); },
+        });
+        fetchSpy.mockResolvedValueOnce(new Response(interrupted, { headers: { "Content-Type": "image/svg+xml" } }));
+      }
+      fetchSpy.mockResolvedValueOnce(new Response(svg, { headers: { "Content-Type": "image/svg+xml" } }));
+      const blob = await downloadResourceBlob(url, options);
+      expect(await blob.text()).toBe(svg);
+      expect(blob.type).toBe("image/svg+xml");
+      expect(fetchSpy.mock.calls).toEqual([[url, options], [url, options]]);
+      expect(postClientLog).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("propagates a cancellation during body transfer without another GET or a failure report", async () => {
+    const controller = new AbortController();
+    const reason = new DOMException("Preview closed", "AbortError");
+    const body = new ReadableStream<Uint8Array>({
+      start(stream) { stream.enqueue(Uint8Array.of(60, 115)); },
+      pull(stream) { controller.abort(reason); stream.error(reason); },
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(body));
+    try {
+      await expect(downloadResourceBlob("/api/files/svg", { signal: controller.signal })).rejects.toBe(reason);
+      expect(fetchSpy).toHaveBeenCalledOnce();
+      expect(postClientLog).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("does not replay a mutation supplied through the request options", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Failed to fetch"));
+    try {
+      await expect(downloadResourceBlob("/api/example", { method: "POST", body: "example" })).rejects.toThrow();
+      expect(fetchSpy).toHaveBeenCalledOnce();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("rejects invalid request options without repeating the fetch", async () => {
+    const nativeFetch = globalThis.fetch;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(nativeFetch);
+    try {
+      await expect(downloadResourceBlob("http://localhost/api/files/svg", {
+        headers: { "invalid header name": "x" },
+      })).rejects.toThrow();
+      expect(fetchSpy).toHaveBeenCalledOnce();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("preserves an HTTP service error and request id without retrying it", async () => {
+    const response = Response.json({ detail: "Service temporarily offline" }, {
+      status: 503,
+      headers: { "x-request-id": "resource-offline" },
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(response);
+    try {
+      await expect(downloadResourceBlob("/api/files/art")).rejects.toMatchObject({
+        message: "Service temporarily offline",
+        response: { status: 503, headers: response.headers },
+      });
+      expect(fetchSpy).toHaveBeenCalledOnce();
+    } finally {
+      fetchSpy.mockRestore();
     }
   });
 
@@ -781,7 +870,7 @@ describe("apiClient", () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = vi
       .fn()
-      .mockRejectedValueOnce(new TypeError("Failed to fetch")) as unknown as typeof fetch;
+      .mockRejectedValue(new TypeError("Failed to fetch")) as unknown as typeof fetch;
 
     try {
       let caught: unknown;
@@ -829,6 +918,8 @@ describe("apiClient", () => {
         }),
       );
       expect(useActionHistoryStore.getState().history).toHaveLength(0);
+      expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+      expect(postClientLog).toHaveBeenCalledOnce();
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -836,7 +927,7 @@ describe("apiClient", () => {
 
   it("turns interrupted resource body reads into readable errors", async () => {
     const originalFetch = globalThis.fetch;
-    globalThis.fetch = vi.fn().mockResolvedValueOnce({
+    globalThis.fetch = vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
       headers: { get: () => "application/octet-stream" },

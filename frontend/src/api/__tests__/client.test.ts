@@ -222,6 +222,30 @@ describe("apiClient", () => {
         "The image could not be read. Check that the file is not damaged, then re-export it as PNG, JPEG, or WebP and upload it again.",
     },
     {
+      code: "preview_cache_insufficient_storage",
+      status: 507,
+      language: "en" as const,
+      expected: "There is not enough disk space for the preview cache. Free up space on the drive that stores temporary files and try again.",
+    },
+    {
+      code: "preview_cache_insufficient_storage",
+      status: 507,
+      language: "zh" as const,
+      expected: "预览缓存所在磁盘空间不足。请在该磁盘释放空间后重试。",
+    },
+    {
+      code: "preview_cache_short_write",
+      status: 507,
+      language: "zh" as const,
+      expected: "预览缓存未能写完。请检查临时目录所在磁盘的可用空间、配额及目录的写入权限，然后重试。",
+    },
+    {
+      code: "preview_cache_short_write",
+      status: 507,
+      language: "en" as const,
+      expected: "The preview cache could not be written in full. Check free space, disk quota, and write access to the temporary directory, then try again.",
+    },
+    {
       code: "source_image_unreadable",
       status: 422,
       language: "zh" as const,

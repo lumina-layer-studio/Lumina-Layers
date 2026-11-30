@@ -418,6 +418,28 @@ class TestFiveColorBaseColorsCanary:
 
 
 class TestVectorizeImageCanary:
+    @pytest.mark.parametrize(("filename", "content_type"), [
+        ("drawing.SVG", "application/octet-stream"),
+        ("drawing.png", "image/svg+xml; charset=utf-8"),
+    ])
+    def test_svg_input_returns_converter_guidance_before_worker(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        filename: str, content_type: str,
+    ) -> None:
+        monkeypatch.setattr(config, "TEMP_DIR", str(tmp_path))
+        pool = SimpleNamespace(submit=AsyncMock(side_effect=RuntimeError("unexpected worker")))
+        app = create_app()
+        app.dependency_overrides[get_worker_pool] = lambda: pool
+        response = TestClient(app).post(
+            "/api/vectorize", files={"image": (filename, b"<svg/>", content_type)},
+        )
+        assert response.status_code == 422, response.text
+        detail = response.json()["detail"]
+        assert detail["code"] == "vectorizer_svg_input"
+        assert "Converter" in detail["message"] and "图像转换" in detail["message"]
+        pool.submit.assert_not_awaited()
+        assert list(tmp_path.iterdir()) == []
+
     def test_success_emits_sessionless_vectorize_image_done(
         self,
         tmp_path: Path,

@@ -777,6 +777,14 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "所选 3MF 模板的喷头分配不完整。请在 Bambu Studio 中为每种耗材指定喷头，或选择自动耗材分组，然后保存并重新导入模板。",
     en: "The selected 3MF template has incomplete nozzle assignments. In Bambu Studio, assign every material to a nozzle or choose automatic material grouping, then save and import the template again.",
   },
+  api_error_preview_cache_insufficient_storage: {
+    zh: "预览缓存所在磁盘空间不足。请在该磁盘释放空间后重试。",
+    en: "There is not enough disk space for the preview cache. Free up space on the drive that stores temporary files and try again.",
+  },
+  api_error_preview_cache_short_write: {
+    zh: "预览缓存未能写完。请检查临时目录所在磁盘的可用空间、配额及目录的写入权限，然后重试。",
+    en: "The preview cache could not be written in full. Check free space, disk quota, and write access to the temporary directory, then try again.",
+  },
   api_error_source_image_unreadable: {
     zh: "无法读取这张图片。请确认文件未损坏，并重新导出为 PNG、JPEG 或 WebP 后再上传。",
     en: "The image could not be read. Check that the file is not damaged, then re-export it as PNG, JPEG, or WebP and upload it again.",
@@ -4066,6 +4074,14 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   viewer_retry_scene: {
     zh: "重试 3D 预览",
     en: "Retry 3D preview",
+  },
+  viewer_vector_fallback_complexity: {
+    zh: "这张 SVG 超出了平滑预览的复杂度上限，当前显示像素分区预览。",
+    en: "This SVG exceeds the smooth preview limit. Showing a pixel-based preview.",
+  },
+  viewer_vector_fallback_geometry: {
+    zh: "这张图的轮廓暂时无法生成平滑预览，当前显示像素分区预览。",
+    en: "A smooth preview is unavailable for these outlines. Showing a pixel-based preview.",
   },
   viewer_lighting_fallback: {
     zh: "环境光照加载失败，已使用基础光照。",
@@ -8166,6 +8182,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   "vec.upload_hint": {
     zh: "拖放或点击上传图片进行矢量化",
     en: "Drag & drop or click to upload an image for vectorization",
+  },
+  "vec.svg_input_hint": {
+    zh: "SVG 已经是矢量图，请在「图像转换」中直接上传。",
+    en: "SVG is already a vector format. Upload this file directly in Converter.",
   },
   "vec.basic_params": {
     zh: "基础参数",

@@ -36,7 +36,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
-from typing import Optional, TypedDict
+from typing import Literal, NamedTuple, NoReturn, TypedDict
 
 from api.file_registry import FileRegistry
 from api.preview_mesh_cache import RecentPreviewMesh, mesh_input_digest
@@ -47,6 +47,7 @@ from api.preview_cache_artifacts import (
     merge_preview_cache_metadata,
 )
 from api.session_store import SessionStore
+from api.schemas.converter import PreviewGlbRenderer
 from api.structured_logging import get_logger
 from config import OUTPUT_DIR, PrinterConfig
 from core.converter import generate_segmented_glb
@@ -78,6 +79,27 @@ _GLB_SCHEDULE_CAS_ATTEMPTS = 8
 
 class _GlbPreviewCacheUnavailableError(RuntimeError):
     """Public-safe GLB failure raised when preview-cache artifacts are stale."""
+
+
+class _AnalyticPreviewUnavailable(Exception):
+    """A bounded, public reason the analytic renderer declined this input."""
+
+
+def _decline_analytic_preview(reason: str) -> NoReturn:
+    raise _AnalyticPreviewUnavailable(reason)
+
+
+class _GlbBuildResult(NamedTuple):
+    path: str | None
+    renderer: PreviewGlbRenderer
+    fallback_reason: str | None = None
+
+
+def _requested_renderer(cache: dict) -> PreviewGlbRenderer:
+    mode = cache.get("modeling_mode")
+    if getattr(mode, "value", mode) == "vector" and cache.get("enable_smooth_vector_preview", True):
+        return "vector_analytic"
+    return "segmented"
 
 
 def _cache_state(cache: dict) -> dict:
@@ -224,12 +246,13 @@ def _try_build_analytic_vector_glb(
     artifact_path = cache.get("vector_parse_clip_cache_path")
     provenance = cache.get("vector_parse_clip_cache_provenance")
     if not _session_owns_temp_path(store, session_id, artifact_path):
-        return None
+        _decline_analytic_preview("source_unavailable")
     if not isinstance(provenance, str):
-        return None
+        _decline_analytic_preview("source_unavailable")
     source = load_vector_quick_preview_source(
         artifact_path,
         expected_provenance=provenance,
+        on_fallback=_decline_analytic_preview,
     )
     if source is None:
         return None
@@ -241,6 +264,7 @@ def _try_build_analytic_vector_glb(
         mask_solid=cache.get("mask_solid"),
         backing_rgba=_vector_backing_rgba(cache),
         backing_thickness_mm=cache.get("spacer_thick", 1.6),
+        max_color_groups=max(128, int(cache.get("glb_max_meshes") or 0)),
     )
     key = mesh_input_digest(
         "vector_analytic",
@@ -253,7 +277,9 @@ def _try_build_analytic_vector_glb(
 
     def build() -> str | None:
         check_task_cancelled()
-        parts = build_vector_quick_preview_parts(source=source, **render_inputs)
+        parts = build_vector_quick_preview_parts(
+            source=source, on_fallback=_decline_analytic_preview, **render_inputs,
+        )
         if not parts:
             return None
         check_task_cancelled()
@@ -274,18 +300,13 @@ def _build_preview_glb(
     store: SessionStore,
     cache: dict,
     output_path: str,
-) -> tuple[str | None, str]:
+) -> _GlbBuildResult:
     """Build the selected browser GLB, with safe analytic fallback."""
 
     cache.pop("_segmented_glb_timings", None)
     cache["_glb_reused"] = False
-    modeling_mode = cache.get("modeling_mode")
-    modeling_mode_value = getattr(modeling_mode, "value", modeling_mode)
-    use_analytic = (
-        modeling_mode_value == "vector"
-        and bool(cache.get("enable_smooth_vector_preview", True))
-    )
-    if use_analytic:
+    fallback_reason = None
+    if _requested_renderer(cache) == "vector_analytic":
         try:
             analytic_path = _try_build_analytic_vector_glb(
                 session_id=session_id,
@@ -293,6 +314,11 @@ def _build_preview_glb(
                 cache=cache,
                 output_path=output_path,
             )
+            if analytic_path:
+                return _GlbBuildResult(analytic_path, "vector_analytic")
+            fallback_reason = "empty_geometry"
+        except _AnalyticPreviewUnavailable as exc:
+            fallback_reason = str(exc)
         except _GLB_BUILD_ERRORS as exc:
             log.debug(
                 "Analytic Vector GLB unavailable; using segmented fallback",
@@ -303,9 +329,7 @@ def _build_preview_glb(
                     "error_message": str(exc),
                 },
             )
-            analytic_path = None
-        if analytic_path:
-            return analytic_path, "vector_analytic"
+            fallback_reason = "analytic_build_failed"
 
     check_task_cancelled()
     height_identity = cache.get("height_identity_rgb")
@@ -330,7 +354,7 @@ def _build_preview_glb(
     path = _RECENT_MESH.render(
         key, cache, output_path, lambda: generate_segmented_glb(cache, output_path=output_path),
     )
-    return path, "segmented"
+    return _GlbBuildResult(path, "segmented", fallback_reason)
 
 
 # Module-level executor shared by every session. ``max_workers=2`` keeps the
@@ -345,13 +369,16 @@ _GLB_EXECUTOR: ThreadPoolExecutor = ThreadPoolExecutor(
 )
 
 
-class GlbStatus(TypedDict, total=False):
+class GlbStatus(TypedDict):
     """Lightweight snapshot of the async GLB build state for a session."""
 
-    status: str  # "pending" | "ready" | "error" | "idle"
-    glb_url: Optional[str]
-    job_token: Optional[str]
-    error: Optional[str]  # Public-safe error detail for client polling.
+    status: Literal["pending", "ready", "error", "idle"]
+    glb_url: str | None
+    job_token: str | None
+    error: str | None
+    requested_renderer: PreviewGlbRenderer | None
+    renderer: PreviewGlbRenderer | None
+    fallback_reason: str | None
 
 
 _GLB_JOBS_LOCK = threading.RLock()
@@ -438,6 +465,8 @@ def schedule_glb_build(
                 # 清空旧结果让状态查询立即返回 pending。
                 "glb_url": None,
                 "glb_error": None,
+                "glb_renderer": None,
+                "glb_fallback_reason": None,
                 "glb_started_at": time.time(),
             },
         )
@@ -612,9 +641,10 @@ def _run_glb_build_job(
         with task_cancellation_scope(is_current):
             build_cache = _hydrate_cache_for_glb_worker(latest_cache)
             check_task_cancelled()
-            glb_path, selected_renderer = _build_preview_glb(
+            result = _build_preview_glb(
                 session_id=session_id, store=store, cache=build_cache, output_path=target_path,
             )
+            glb_path = result.path
             check_task_cancelled()
 
         # Re-check the token post-build: another replace might have landed
@@ -680,7 +710,8 @@ def _run_glb_build_job(
             latest_cache = registered_cache
             cache_updates["glb_url"] = f"/api/files/{registered_glb_id}"
             cache_updates["glb_error"] = None
-            cache_updates["glb_renderer"] = selected_renderer
+            cache_updates["glb_renderer"] = result.renderer
+            cache_updates["glb_fallback_reason"] = result.fallback_reason
             # color_contours is populated as a side effect of
             # generate_segmented_glb; re-expose it here so follow-up calls
             # can pick up contour highlights without another round-trip.
@@ -757,7 +788,8 @@ def _run_glb_build_job(
                 "queue_wait_ms": round(queue_wait_ms, 3),
                 "execution_ms": round(execution_ms, 3),
                 "segmented_glb_timings": segmented_glb_timings,
-                "renderer": selected_renderer,
+                "renderer": cache_updates.get("glb_renderer"),
+                "fallback_reason": result.fallback_reason,
                 "mesh_reused": build_cache.get("_glb_reused", False),
                 "glb_url_set": cache_updates.get("glb_url") is not None,
             },
@@ -835,9 +867,19 @@ def get_glb_status(cache: dict) -> GlbStatus:
     url = state.get("glb_url")
     err = state.get("glb_error")
     if isinstance(url, str) and url:
-        return {"status": "ready", "glb_url": url, "job_token": token, "error": None}
-    if isinstance(err, str) and err:
-        return {"status": "error", "glb_url": None, "job_token": token, "error": err}
-    if isinstance(token, str) and token:
-        return {"status": "pending", "glb_url": None, "job_token": token, "error": None}
-    return {"status": "idle", "glb_url": None, "job_token": None, "error": None}
+        status = "ready"
+    elif isinstance(err, str) and err:
+        status = "error"
+    elif isinstance(token, str) and token:
+        status = "pending"
+    else:
+        status = "idle"
+    return {
+        "status": status,
+        "glb_url": url if status == "ready" else None,
+        "job_token": token or None,
+        "error": err if status == "error" else None,
+        "requested_renderer": _requested_renderer(state) if status != "idle" else None,
+        "renderer": state.get("glb_renderer") if status == "ready" else None,
+        "fallback_reason": state.get("glb_fallback_reason") if status == "ready" else None,
+    }

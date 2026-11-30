@@ -1,16 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ModelingMode } from "../api/types";
 import type { EditorCommitStatusResponse, PreviewResponse, SelectionDocumentResponse } from "../api/types";
 
 vi.mock("../api/converter", async () => ({
   ...await vi.importActual<typeof import("../api/converter")>("../api/converter"),
   convertPreview: vi.fn(), exportEditorProject: vi.fn(), restoreEditorProject: vi.fn(), getEditorSelection: vi.fn(),
-  uploadModelSurface: vi.fn(), selectModelSurface: vi.fn(),
+  uploadModelSurface: vi.fn(), selectModelSurface: vi.fn(), rebuildVectorPreviewRenderer: vi.fn(),
   replaceColorsBatch: vi.fn(), mutateEditorSelection: vi.fn(),
 }));
 vi.mock("../api/session", () => ({ closeSession: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../project/resources", () => ({ captureConverterResources: vi.fn(), captureProjectTemplate: vi.fn().mockResolvedValue(null), restoreProjectTemplate: vi.fn() }));
 
-import { convertPreview, exportEditorProject, getEditorSelection, restoreEditorProject, selectModelSurface, uploadModelSurface, replaceColorsBatch, mutateEditorSelection } from "../api/converter";
+import { convertPreview, exportEditorProject, getEditorSelection, rebuildVectorPreviewRenderer, restoreEditorProject, selectModelSurface, uploadModelSurface, replaceColorsBatch, mutateEditorSelection } from "../api/converter";
 import { closeSession } from "../api/session";
 import { createConverterProjectAdapter } from "../project/adapters/converterAdapter";
 import { ProjectAdapterRegistry } from "../project/adapters/registry";
@@ -62,6 +63,26 @@ beforeEach(() => {
 });
 
 describe("Layers converter project adapter", () => {
+  it("applies the latest renderer preference to the preview committed by a project open", async () => {
+    useConverterStore.setState({
+      imageFile: new File(['<svg xmlns="http://www.w3.org/2000/svg" width="6" height="4"/>'], "art.svg", { type: "image/svg+xml" }),
+      modeling_mode: ModelingMode.VECTOR,
+    });
+    useSettingsStore.setState({ enableSmoothVectorPreview: true });
+    const project = await snapshot();
+    vi.mocked(convertPreview).mockImplementationOnce(async (_image, params) => {
+      expect(params.enable_smooth_vector_preview).toBe(true);
+      useSettingsStore.setState({ enableSmoothVectorPreview: false });
+      return preview;
+    });
+    vi.mocked(rebuildVectorPreviewRenderer).mockResolvedValueOnce({
+      session_id: "fresh", job_token: "updated", status: "pending",
+      glb_url: null, requested_renderer: "segmented", renderer: null, fallback_reason: null, error: null,
+    });
+    await registry.restore(project, { projectId: "renderer", revisionId: "r", runtimeEpoch: 1 });
+    await vi.waitFor(() => expect(rebuildVectorPreviewRenderer).toHaveBeenCalledWith("fresh", false));
+  });
+
   describe.each(["xMidYMid meet", "none", "xMinYMax slice"])("physical SVG archive with %s", (aspect) => {
     it.each([90, 180, 270] as const)("retains physical viewport and lossless source at %i degrees", async (angle) => {
       const original = new File([`<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="10mm" viewBox="0 0 100 100" preserveAspectRatio="${aspect}"><rect width="100" height="100"/></svg>`], "physical.svg", { type: "image/svg+xml" });

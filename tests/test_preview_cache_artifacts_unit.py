@@ -1,9 +1,14 @@
+import errno
+import logging
 from pathlib import Path
+import shutil
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from api import preview_cache_artifacts
+from api.errors import to_http_exception
 from api.preview_cache_artifacts import (
     ARTIFACT_SCHEMA,
     PREVIEW_CACHE_REVISION_KEY,
@@ -20,6 +25,7 @@ from api.preview_cache_artifacts import (
     save_preview_cache_fields,
 )
 from api.session_store import SessionStore
+from core.errors import CoreError
 
 
 def _make_cache() -> dict:
@@ -316,6 +322,123 @@ def test_externalize_preview_cache_cleans_artifact_when_ref_build_fails(
         raise AssertionError("Expected artifact ref failure")
 
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(("failure", "free_bytes", "expected_code"), [
+    (OSError(errno.ENOSPC, "No space left on device"), 4096, "preview_cache_insufficient_storage"),
+    (OSError("16 requested and 0 written"), 8, "preview_cache_insufficient_storage"),
+    (OSError("16 requested and 3 written"), 8, "preview_cache_insufficient_storage"),
+    (OSError("16 requested and 0 written"), 4096, "preview_cache_short_write"),
+    (OSError("16 requested and 15 written"), 8, "preview_cache_short_write"),
+    (OSError("16 requested and 3 written"), None, "preview_cache_short_write"),
+    (OSError("16 requested and 0 written"), None, "preview_cache_short_write"),
+    (OSError(errno.EACCES, "Permission denied"), 0, None),
+    (OSError(errno.EIO, "I/O error"), 0, None),
+    (OSError("storage backend disconnected"), None, None),
+])
+def test_array_write_failure_distinguishes_disk_full_short_write_and_other_io(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    failure: OSError, free_bytes: int | None, expected_code: str | None,
+) -> None:
+    rgba = np.zeros((2, 2, 4), dtype=np.uint8)
+    real_save = np.save
+
+    def save(handle, array, **kwargs):
+        if array is rgba:
+            handle.write(b"partial")
+            raise failure
+        return real_save(handle, array, **kwargs)
+
+    def disk_usage(directory):
+        assert Path(directory) == tmp_path
+        if free_bytes is None:
+            raise OSError(errno.EACCES, "Cannot query capacity")
+        return SimpleNamespace(free=free_bytes)
+
+    monkeypatch.setattr(np, "save", save)
+    monkeypatch.setattr(shutil, "disk_usage", disk_usage)
+    logger = logging.getLogger("lumina.api.preview_cache_artifacts")
+    monkeypatch.setattr(logger, "propagate", False)
+    logger.addHandler(caplog.handler)
+    try:
+        with pytest.raises((CoreError, OSError)) as caught:
+            preview_cache_artifacts.externalize_preview_cache_to_artifacts(
+                {"mask_solid": np.ones((2, 2), dtype=bool), "preview_rgba": rgba},
+                root_dir=tmp_path,
+            )
+    finally:
+        logger.removeHandler(caplog.handler)
+    response = to_http_exception(caught.value, "preview")
+    if expected_code:
+        assert response.status_code == 507
+        assert response.detail["code"] == expected_code
+        assert "空间" in response.detail["message"] and "space" in response.detail["message"]
+        assert response.detail["free_bytes"] == free_bytes
+        if expected_code == "preview_cache_short_write":
+            assert "配额" in response.detail["message"] and "quota" in response.detail["message"]
+    else:
+        assert response.status_code == 500
+        assert caught.value is failure
+    record, = (r for r in caplog.records if getattr(r, "event", "") == "preview_cache_artifact_write_failed")
+    assert record.field == "preview_rgba" and record.requested_bytes == rgba.nbytes
+    assert record.errno == (failure.errno if failure.errno is not None else "unreported")
+    assert record.free_bytes == (free_bytes if free_bytes is not None else "unknown")
+    assert record.artifact_dir == str(tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_disk_full_before_tempfile_creation_reports_the_target_volume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = tmp_path / "cache"
+    real_mkdir = Path.mkdir
+
+    def mkdir(path: Path, *args, **kwargs) -> None:
+        if path == target:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    with pytest.raises((CoreError, OSError)) as caught:
+        preview_cache_artifacts.externalize_preview_cache_to_artifacts(
+            {"mask_solid": np.ones(3, dtype=bool)}, root_dir=target,
+        )
+    response = to_http_exception(caught.value, "preview")
+    assert response.status_code == 507
+    assert response.detail["field"] == "mask_solid"
+    assert response.detail["requested_bytes"] == 3
+    assert isinstance(response.detail["free_bytes"], int)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_failed_dirty_field_write_preserves_session_and_reclaims_staged_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = SessionStore()
+    sid = store.create()
+    original = externalize_preview_cache(sid, store, _make_cache(), root_dir=tmp_path)
+    store.put(sid, "preview_cache", original)
+    prior_files = set(tmp_path.iterdir())
+    prior_registrations = store.get_temp_file_paths(sid)
+    real_replace = preview_cache_artifacts.os.replace
+
+    def replace(src, dst):
+        if "mask_solid" in Path(dst).name:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(preview_cache_artifacts.os, "replace", replace)
+    with pytest.raises((CoreError, OSError)) as caught:
+        save_preview_cache_fields(sid, store, original, {
+            "matched_rgb": np.full((2, 2, 3), 77, dtype=np.uint8),
+            "mask_solid": np.zeros((2, 2), dtype=bool),
+        })
+    assert to_http_exception(caught.value, "preview").status_code == 507
+    assert set(tmp_path.iterdir()) == prior_files
+    assert store.get_temp_file_paths(sid) == prior_registrations
+    restored = hydrate_preview_cache(store.get(sid)["preview_cache"])
+    np.testing.assert_array_equal(restored["matched_rgb"], _make_cache()["matched_rgb"])
+    np.testing.assert_array_equal(restored["mask_solid"], _make_cache()["mask_solid"])
 
 
 def test_save_preview_cache_fields_updates_only_dirty_field(

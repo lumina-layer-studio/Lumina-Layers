@@ -384,7 +384,7 @@ def test_rollback_invalidates_session_before_cleaning_glb_registry(
         finally:
             build_finished.set()
 
-    def paused_mesh_build(*, output_path: str, **kwargs: Any) -> tuple[str, str]:
+    def paused_mesh_build(*, output_path: str, **kwargs: Any) -> async_glb._GlbBuildResult:
         import trimesh
 
         build_started.set()
@@ -392,7 +392,7 @@ def test_rollback_invalidates_session_before_cleaning_glb_registry(
             raise RuntimeError("Test did not release GLB build")
         trimesh.creation.box().export(output_path)
         built_paths.append(Path(output_path))
-        return output_path, "segmented"
+        return async_glb._GlbBuildResult(output_path, "segmented")
 
     monkeypatch.setattr(async_glb, "_run_glb_build_job", measured_job)
     monkeypatch.setattr(async_glb, "_build_preview_glb", paused_mesh_build)

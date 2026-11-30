@@ -3,7 +3,7 @@ import type { NativeBrandGroup } from "../../api/types";
 
 /** Backend-owned editor projection. Shared by history nodes referring to the same live session. */
 export const EDITOR_RUNTIME_KEYS = [
-  "sessionId", "nativeMaterialSelection", "previewImageUrl", "originalPreviewUrl", "previewBaseImageUrl", "previewGlbUrl",
+  "sessionId", "nativeMaterialSelection", "previewImageUrl", "originalPreviewUrl", "previewBaseImageUrl", "previewGlbUrl", "previewGlbRender",
   "palette", "colorContours", "materialDynamicRecipes", "materialLayerBenefitCurve", "materialLayerBenefitScope", "materialLayerBenefitPixelCount",
   "colorRemapMap", "remapHistory", "remapRedoHistory", "historyCanUndo", "historyCanRedo",
   "replacement_regions", "recipe_overrides", "customRecipeHistory", "free_color_set", "regionReplacementCount", "pendingEditorProject",

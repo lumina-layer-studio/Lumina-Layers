@@ -87,6 +87,7 @@ export interface BugReportContextPayload {
   enable_smooth_vector_preview?: boolean;
   /** Lightweight renderer selected for the active native SVG session. */
   vector_preview_renderer?: "vector_analytic" | "segmented" | null;
+  vector_preview_fallback_reason?: string | null;
   recent_client_logs: ReadonlyArray<ClientLogEntry>;
   /**
    * Recent user actions with workflow snapshots; populated by the

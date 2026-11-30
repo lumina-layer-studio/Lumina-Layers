@@ -14,6 +14,7 @@ from core.errors import (
     MaterialRegistryTimeoutError,
     MaterialRegistryPackageError,
     NativeMaterialSelectionError,
+    PreviewCacheStorageError,
     TemplateLayoutError,
     TemplateMaterialMappingError,
     TemplateSlotCapacityError,
@@ -66,6 +67,14 @@ def to_http_exception(exc: Exception, context: str) -> HTTPException:
     """
     if isinstance(exc, HTTPException):
         return exc
+    if isinstance(exc, PreviewCacheStorageError):
+        return HTTPException(status_code=507, detail={
+            "code": exc.error_type,
+            "message": exc.detail,
+            "field": exc.field,
+            "requested_bytes": exc.requested_bytes,
+            "free_bytes": exc.free_bytes,
+        })
     if isinstance(exc, TemplateLayoutError):
         return HTTPException(
             status_code=422,

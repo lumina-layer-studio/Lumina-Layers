@@ -1,4 +1,5 @@
 import {
+  type GlbStatusResponse,
   GLB_STATUS_TIMEOUT_MS,
   fetchLayerImages as apiFetchLayerImages,
   getGlbStatus as apiGetGlbStatus,
@@ -150,7 +151,7 @@ function _startGlbStatusPolling(
   sessionId: string,
   applyGlbResult: (
     url: string,
-    colorContours?: Record<string, number[][][]> | null,
+    status: GlbStatusResponse,
   ) => void,
   getCurrentSessionId: () => string | null,
 ): void {
@@ -181,7 +182,7 @@ function _startGlbStatusPolling(
       if (status.status === "ready" && status.glb_url) {
         const normalized = normalizeResourceUrl(status.glb_url);
         if (normalized) {
-          applyGlbResult(normalized, status.color_contours ?? null);
+          applyGlbResult(normalized, status);
         }
         return;
       }
@@ -232,6 +233,16 @@ export function cancelDerivedPreviewWork(): void {
   _vectorRendererRequestSequence += 1;
 }
 
+/** Once a fresh session is visible, honor renderer changes made while its preview was in flight. */
+export function startPublishedPreviewGlb(state: ConverterState & ConverterActions, submittedSmooth: boolean): void {
+  const latestSmooth = useSettingsStore.getState().enableSmoothVectorPreview;
+  if (latestSmooth !== submittedSmooth && resolveVectorPreviewRenderer(state, latestSmooth)) {
+    void state.rebuildVectorPreviewRenderer(latestSmooth);
+  } else if (!state.previewGlbUrl) {
+    state._pollAsyncGlb();
+  }
+}
+
 export function createDerivedPreviewActions(
   set: (partial: Partial<ConverterState>) => void,
   _get: () => ConverterState & ConverterActions,
@@ -244,11 +255,14 @@ export function createDerivedPreviewActions(
       if (!sid) return;
       _startGlbStatusPolling(
         sid,
-        (url, colorContours) =>
+        (url, status) =>
           set({
             previewGlbUrl: url,
+            previewGlbRender: status.renderer
+              ? { url, renderer: status.renderer, fallbackReason: status.fallback_reason ?? null }
+              : null,
             modelUrl: null,
-            ...(colorContours ? { colorContours } : {}),
+            ...(status.color_contours ? { colorContours: status.color_contours } : {}),
           }),
         () => _get().sessionId,
       );

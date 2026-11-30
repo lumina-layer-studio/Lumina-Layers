@@ -15,6 +15,7 @@ import {
   type ProjectConverterSettings,
 } from "../../stores/converter/project";
 import { previewResultState } from "../../stores/converter/previewResult";
+import { startPublishedPreviewGlb } from "../../stores/converter/previewArtifacts";
 import { externalSpoolPaletteKey } from "../../stores/converter/nativeMaterialSelection";
 import { editorMutationPending } from "../../stores/converter/editorRuntime";
 import { buildPreviewParams } from "../../stores/converter/requests";
@@ -44,7 +45,12 @@ export interface ConverterPayload {
   imageRotations?: Record<string, { version: typeof SVG_ROTATION_MODEL_VERSION; source: string; degrees: ImageRotationDegrees }>;
 }
 
-type PreparedConverter = PreparedProjectRestore & { state: ConverterState; freshSessionId: string | null; templateSessionId: string | null };
+type PreparedConverter = PreparedProjectRestore & {
+  state: ConverterState;
+  freshSessionId: string | null;
+  templateSessionId: string | null;
+  submittedSmooth: boolean | null;
+};
 
 function json<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -221,6 +227,7 @@ async function prepareRestore(snapshot: ProjectSnapshot, context: ProjectRestore
   }
   let freshSessionId: string | null = null;
   let templateSessionId: string | null = null;
+  let submittedSmooth: boolean | null = null;
   try {
     const template = projectFile(snapshot, files.template ?? null);
     if (template) {
@@ -248,7 +255,9 @@ async function prepareRestore(snapshot: ProjectSnapshot, context: ProjectRestore
     if (image && payload.editor.hadPreview) {
       const source = buildConversionSourceParams(state);
       if (!source) throw new Error("Project color source is incomplete");
-      const preview = await convertPreview(image, buildPreviewParams(state, resolveConverterSettings(state, useSettingsStore.getState()), source, state.replacement_regions), undefined, { lut, materials, editor: editorFile });
+      const params = buildPreviewParams(state, useSettingsStore.getState(), source, state.replacement_regions);
+      submittedSmooth = params.enable_smooth_vector_preview;
+      const preview = await convertPreview(image, params, undefined, { lut, materials, editor: editorFile });
       freshSessionId = preview.session_id;
       assertRestoreIsCurrent(context);
       state = { ...state, ...previewResultState(state, preview) };
@@ -270,7 +279,7 @@ async function prepareRestore(snapshot: ProjectSnapshot, context: ProjectRestore
       }
     }
     assertRestoreIsCurrent(context);
-    return { snapshot, document, state, freshSessionId, templateSessionId, rollbackState: previous };
+    return { snapshot, document, state, freshSessionId, templateSessionId, submittedSmooth, rollbackState: previous };
   } catch (error) {
     if (freshSessionId) await closeSession(freshSessionId);
     if (templateSessionId) await closeSession(templateSessionId);
@@ -327,7 +336,10 @@ export function createConverterProjectAdapter(): ProjectAdapter {
       // Start derived work only after every workspace has committed. A failed
       // multi-workspace restore must never publish its temporary 3D result.
       const current = useConverterStore.getState();
-      if (current.sessionId && !current.previewGlbUrl) current._pollAsyncGlb();
+      const { freshSessionId, submittedSmooth } = prepared as PreparedConverter;
+      if (current.sessionId === freshSessionId && submittedSmooth !== null) {
+        startPublishedPreviewGlb(current, submittedSmooth);
+      }
     },
   };
 }

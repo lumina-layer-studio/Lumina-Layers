@@ -139,6 +139,7 @@ import {
 } from "./legacyLutSelection";
 import {
   buildPuzzlePreviewParams,buildPuzzlePreviewSourceKey,cancelDerivedPreviewWork,createDerivedPreviewActions,DEFAULT_LAYER_IMAGES_STATE,DEFAULT_PUZZLE_PREVIEW_STATE,
+  startPublishedPreviewGlb,
 } from "./previewArtifacts";
 import {
   canCommitPreviewResponse,
@@ -2068,6 +2069,7 @@ export const DEFAULT_STATE: ConverterState = {
   heightmapThumbnailUrl: null,
   heightmapUploadSessionId: null,
   previewGlbUrl: null,
+  previewGlbRender: null,
   previewPerformanceTiming: null,
   generatePerformanceTiming: null,
   lutMatchMode: null,
@@ -7209,6 +7211,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
           gradientSelection: null,
           ...restoredEditorState,
         });
+        startPublishedPreviewGlb(_get(), previewParams.enable_smooth_vector_preview);
         await _get().hydrateSelectionDocument();
         if (!editorResult && portableProjectColors.free_color_set.size > 0) {
           const freeColorRestoreSessionId = response.session_id;
@@ -7256,9 +7259,6 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
             return;
           }
           heightmapReuploadFailed = Boolean(latestState.error);
-        }
-        if (!glbUrl) {
-          _get()._pollAsyncGlb();
         }
         // Automatic colour edits belong to this preview request. Reading the
         // groups elsewhere must never repaint an already confirmed preview.

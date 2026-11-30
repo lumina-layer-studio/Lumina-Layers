@@ -541,6 +541,7 @@ def worker_generate_preview(
     from PIL import Image
 
     from core.preview_sizing import preview_dimensions
+    from core.errors import PreviewCacheStorageError
     from config import ModelingMode
     from api.structured_logging import get_logger
     from core.converter import generate_preview_cached
@@ -829,7 +830,7 @@ def worker_generate_preview(
                 pickle.dump(cache_pickle_payload, f)
             result["cache_data_path"] = cache_path
         _t_pkl = _time.perf_counter() - _t
-    except (OSError, RuntimeError, ValueError, TypeError, pickle.PickleError):
+    except (PreviewCacheStorageError, OSError, RuntimeError, ValueError, TypeError, pickle.PickleError):
         _cleanup_worker_temp_paths(*created_temp_paths)
         raise
 

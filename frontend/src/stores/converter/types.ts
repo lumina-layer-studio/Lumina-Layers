@@ -1,4 +1,5 @@
 import type { PresetNameError, SavePresetResult, PresetOptions } from "../conversionPreferences";
+import type { PreviewGlbRender } from "../../utils/vectorPreviewRenderer";
 import type { ApiRequestOptions } from "../../api/client";
 import type {
   AutoHeightMode,
@@ -356,6 +357,7 @@ export interface ConverterRuntimeState {
 
   // 3D 预览
   previewGlbUrl: string | null;
+  previewGlbRender: PreviewGlbRender | null;
   previewPerformanceTiming: PerformanceTiming | null;
   generatePerformanceTiming: PerformanceTiming | null;
   lutMatchMode: string | null;

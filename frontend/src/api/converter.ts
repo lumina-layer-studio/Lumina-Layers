@@ -44,6 +44,7 @@ import type {
   ModelSurfaceSelectResponse,
   ModelSurfaceUploadResponse,
   VectorPreviewRendererResponse,
+  GlbRendererOutcome,
 } from "./types";
 import type { PreviewSpacePoint } from "../utils/previewSpace";
 
@@ -738,7 +739,7 @@ export async function regionRequantize(
  * 后端异步 GLB 构建状态快照：因为 replace 端点不再同步等 GLB，前端通过
  * 这个端点轮询拿 ``glb_url``，``status`` 切到 ready 后更新 previewGlbUrl。
  */
-export interface GlbStatusResponse {
+export interface GlbStatusResponse extends GlbRendererOutcome {
   session_id: string;
   status: "idle" | "pending" | "ready" | "error";
   glb_url: string | null;

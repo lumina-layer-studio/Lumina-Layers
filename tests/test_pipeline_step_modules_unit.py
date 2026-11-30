@@ -1405,6 +1405,12 @@ class TestS06VoxelBuilding:
             "center_y_mm": center_y_mm,
         }
 
+    @staticmethod
+    def _physical_voxel_layers(result: dict) -> np.ndarray:
+        matrix = result["full_matrix"]
+        edges = result["voxel_z_edges"]
+        return matrix if edges is None else np.repeat(matrix, np.diff(edges), axis=0)
+
     def test_valid_input_produces_voxel_matrix(self):
         """有效输入应产生 full_matrix、backing_metadata、total_layers。"""
         from core.pipeline.s06_voxel_building import run
@@ -1713,9 +1719,10 @@ class TestS06VoxelBuilding:
 
         assert result["spacer_thick"] == pytest.approx(3.44)
         assert result["total_layers"] == 48
-        np.testing.assert_array_equal(result["full_matrix"][:5, center_row, center_col], np.array([1, 2, 3, 4, 5]))
-        assert np.all(result["full_matrix"][5:43, center_row, center_col] == -1)
-        assert np.all(result["full_matrix"][43:48, center_row, center_col] == 7)
+        column = self._physical_voxel_layers(result)[:, center_row, center_col]
+        np.testing.assert_array_equal(column[:5], np.array([1, 2, 3, 4, 5]))
+        assert np.all(column[5:43] == -1)
+        assert np.all(column[43:48] == 7)
 
     def test_round_fridge_magnet_cavity_only_carves_backing_and_preserves_shell(self):
         """圆形磁铁槽应只在底板内部开盲槽，不得影响光学层或外侧 0.4mm 壳层。"""
@@ -1741,9 +1748,10 @@ class TestS06VoxelBuilding:
 
         result = run(ctx)
         center_row = center_col = 3
-        optical_slice = result["full_matrix"][:5, center_row, center_col]
-        cavity_slice = result["full_matrix"][11:15, center_row, center_col]
-        shell_slice = result["full_matrix"][15:20, center_row, center_col]
+        column = self._physical_voxel_layers(result)[:, center_row, center_col]
+        optical_slice = column[:5]
+        cavity_slice = column[11:15]
+        shell_slice = column[15:20]
 
         np.testing.assert_array_equal(optical_slice, np.array([1, 2, 3, 4, 5]))
         np.testing.assert_array_equal(cavity_slice, np.full(4, -1, dtype=int))
@@ -1772,11 +1780,12 @@ class TestS06VoxelBuilding:
         }
 
         result = run(ctx)
-        cavity_band = result["full_matrix"][12:15]
+        matrix = self._physical_voxel_layers(result)
+        cavity_band = matrix[12:15]
 
         assert np.all(cavity_band[:, 4, 3:6] == -1)
         assert np.all(cavity_band[:, 3, 3:6] == 6)
-        np.testing.assert_array_equal(result["full_matrix"][:5, 4, 4], np.array([1, 2, 3, 4, 5]))
+        np.testing.assert_array_equal(matrix[:5, 4, 4], np.array([1, 2, 3, 4, 5]))
 
     def test_fridge_magnet_cavity_preserves_relief_optical_voxels_inside_backing_range(self):
         """浮雕等可变高度底板场景下，即使光学层与底板同材质编号，也不能被磁铁槽擦除。"""
@@ -1837,9 +1846,10 @@ class TestS06VoxelBuilding:
         center_row = center_col = 3
 
         assert result["total_layers"] == 48
-        np.testing.assert_array_equal(result["full_matrix"][:5, center_row, center_col], np.array([1, 2, 3, 4, 5]))
-        np.testing.assert_array_equal(result["full_matrix"][5:43, center_row, center_col], np.full(38, -1, dtype=int))
-        np.testing.assert_array_equal(result["full_matrix"][43:48, center_row, center_col], np.full(5, 7, dtype=int))
+        column = self._physical_voxel_layers(result)[:, center_row, center_col]
+        np.testing.assert_array_equal(column[:5], np.array([1, 2, 3, 4, 5]))
+        np.testing.assert_array_equal(column[5:43], np.full(38, -1, dtype=int))
+        np.testing.assert_array_equal(column[43:48], np.full(5, 7, dtype=int))
 
 
 # ===========================================================================

@@ -263,6 +263,25 @@ def test_external_spool_identity_is_preserved_in_saved_ticket(client, feedback_r
     assert ticket["context"]["advanced_params"]["generation"]["external_spool_material"] == material
 
 
+def test_saved_ticket_reports_a_segmented_fallback_with_smooth_preview_enabled(client, feedback_root) -> None:
+    payload = _payload()
+    payload["context"].update(
+        enable_smooth_vector_preview=True,
+        vector_preview_renderer="segmented",
+        vector_preview_fallback_reason="shape_limit",
+    )
+    response = client.post("/api/feedback/bug-report", json=payload)
+    assert response.status_code == 200, response.text
+    ticket_id = response.json()["ticket_id"]
+    ticket = _read_ticket_json(feedback_root, ticket_id)
+    assert ticket["context"]["vector_preview_fallback_reason"] == "shape_limit"
+    ticket_dir = next(feedback_root.glob(f"*/{ticket_id}"))
+    assert "vector_preview_renderer: segmented" in (ticket_dir / "index.md").read_text(encoding="utf-8")
+    summary = (ticket_dir / "summary.txt").read_text(encoding="utf-8")
+    assert "矢量预览：平滑；当前轻量模型：分段模型" in summary
+    assert "shape_limit" in summary
+
+
 def test_submit_bug_report_accepts_full_payload_and_logs_canary(
     client: TestClient,
     feedback_root: Path,

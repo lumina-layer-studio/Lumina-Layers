@@ -11,8 +11,12 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { useVectorizerStore } from "../stores/vectorizerStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import VectorizerPanel, { buildFileUrl } from "../components/VectorizerPanel";
+import { I18nProvider } from "../i18n/context";
 import { translations } from "../i18n/translations";
 import { vectorizeImage } from "../api/vectorizer";
+
+// Exercise the real language provider in the picker/drop regressions.
+vi.unmock("../i18n/context");
 
 const {
   mockedApiClient,
@@ -266,6 +270,43 @@ describe("VectorizerPanel send-to-converter", () => {
     resetStore();
     mockedApiClient.defaults.baseURL = "/api";
     vi.clearAllMocks();
+  });
+
+  it.each([
+    { language: "zh" as const, method: "picker", name: "drawing.SVG", type: "", guidance: /直接.*图像转换|图像转换.*直接/ },
+    { language: "en" as const, method: "drop", name: "renamed.png", type: "image/svg+xml; charset=utf-8", guidance: /upload.*directly.*Converter/i },
+  ])("rejects SVG via $method in $language, then accepts a raster", ({ language, method, name, type, guidance }) => {
+    useSettingsStore.setState({ language });
+    const { container } = render(createElement(I18nProvider, { children: createElement(VectorizerPanel) }));
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const svg = new File(["<svg/>"], name, { type });
+    if (method === "picker") {
+      fireEvent.change(input, { target: { files: [svg] } });
+    } else {
+      fireEvent.drop(getPanelButtonByKey("upload_drag_hint"), { dataTransfer: { files: [svg] } });
+    }
+    expect(screen.getByRole("alert")).toHaveTextContent(guidance);
+    expect(getPanelButtonByKey("vec.submit")).toBeDisabled();
+    expect(useVectorizerStore.getState().imageFile).toBeNull();
+    expect(vectorizeImage).not.toHaveBeenCalled();
+
+    const png = new File(["raster"], "drawing.png", { type: "image/png" });
+    fireEvent.change(input, { target: { files: [png] } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(useVectorizerStore.getState().imageFile).toBe(png);
+    expect(getPanelButtonByKey("vec.submit")).toBeEnabled();
+  });
+
+  it("keeps an SVG restored from an older project out of the vectorizer worker", () => {
+    useSettingsStore.setState({ language: "en" });
+    useVectorizerStore.setState({
+      imageFile: new File(["<svg/>"], "old.svg"),
+      imagePreviewUrl: "blob:restored",
+    });
+    render(createElement(I18nProvider, { children: createElement(VectorizerPanel) }));
+    fireEvent.click(getPanelButtonByKey("vec.submit"));
+    expect(screen.getByRole("alert")).toHaveTextContent(/upload.*directly.*Converter/i);
+    expect(vectorizeImage).not.toHaveBeenCalled();
   });
 
   it("uses a full-width scroll area with a wide split content layout", () => {

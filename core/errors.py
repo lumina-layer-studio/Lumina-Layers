@@ -180,6 +180,37 @@ class CoreProcessingError(CoreError):
         super().__init__(detail=detail, error_type="core_processing_error")
 
 
+class PreviewCacheStorageError(CoreError):
+    """The temporary volume could not accommodate a preview array."""
+
+    code = "preview_cache_insufficient_storage"
+    message = (
+        "预览缓存所在磁盘空间不足。请在该磁盘释放空间后重试。 / "
+        "There is not enough disk space for the preview cache. "
+        "Free up space on the drive that stores temporary files and try again."
+    )
+
+    def __init__(self, field: str, requested_bytes: int, free_bytes: int | None) -> None:
+        self.field = field
+        self.requested_bytes = requested_bytes
+        self.free_bytes = free_bytes
+        super().__init__(self.message, self.code)
+
+    def __reduce__(self) -> tuple[type[PreviewCacheStorageError], tuple[str, int, int | None]]:
+        return type(self), (self.field, self.requested_bytes, self.free_bytes)
+
+
+class PreviewCacheShortWriteError(PreviewCacheStorageError):
+    """The writer reported an incomplete array without confirming the reason."""
+
+    code = "preview_cache_short_write"
+    message = (
+        "预览缓存未能写完。请检查临时目录所在磁盘的可用空间、配额及目录的写入权限，然后重试。 / "
+        "The preview cache could not be written in full. Check free space, disk quota, "
+        "and write access to the temporary directory, then try again."
+    )
+
+
 class NativeSvgInvalidError(CoreValidationError):
     """Report deterministic invalid input from the native SVG boundary.
 

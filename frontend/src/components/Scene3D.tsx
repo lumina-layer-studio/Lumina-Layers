@@ -36,6 +36,7 @@ import { resolveLargeFormatTotalHeightMm } from "../utils/largeFormatTileLayout"
 import ModelSurfaceSelector3D from "./ModelSurfaceSelector3D";
 import { resolveModelSurfaceArtworkAsset } from "./modelSurface/artworkAsset";
 import { useConverterStore } from "../stores/converter";
+import { currentPreviewGlbRender } from "../utils/vectorPreviewRenderer";
 import { useSettingsStore } from "../stores/settingsStore";
 import { resolveConverterSettings } from "../stores/converter/project";
 import { computeScaleFactor } from "../utils/scaleUtils";
@@ -997,6 +998,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const storeModelUrl = useConverterStore((s) => s.modelUrl);
   const batchPreviewItems = useConverterStore((s) => s.batchPreviewItems);
   const previewGlbUrl = useConverterStore((s) => s.previewGlbUrl);
+  const previewRender = useConverterStore(currentPreviewGlbRender);
   const effectiveModelUrl =
     modelUrl ?? (previewGlbUrl ? null : storeModelUrl);
   const retryScene = () => {
@@ -1369,6 +1371,12 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
       onPointerCancel={finishViewportPointer}
     >
       {screenshotNotice && <div role="status" className="absolute bottom-4 left-4 z-30 rounded bg-[var(--surface-panel-strong)] p-2 text-sm">{screenshotNotice}</div>}
+      {!effectiveModelUrl && !showModelSurfaceSelector && !batchPreviewItems.length && previewRender?.fallbackReason && (
+        <p role="status" className="pointer-events-none absolute top-3 z-10 max-w-xs rounded-md bg-[var(--surface-panel-strong)] px-2 py-1 text-xs text-[var(--surface-text-muted)]"
+          style={{ left: "calc(var(--lumina-left-dock-width, 0px) + 12px)" }}>
+          {t(previewRender.fallbackReason.endsWith("_limit") ? "viewer_vector_fallback_complexity" : "viewer_vector_fallback_geometry")}
+        </p>
+      )}
       {/* Beginner-tutorial anchor: the visible 3D area between the docks
           (the canvas itself spans underneath both docks). */}
       <div

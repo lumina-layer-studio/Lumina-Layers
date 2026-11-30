@@ -71,6 +71,9 @@ describe("converter store: async GLB polling", () => {
       glb_url: "/api/files/fresh.glb",
       job_token: "token-1",
       error: null,
+      requested_renderer: "vector_analytic",
+      renderer: "segmented",
+      fallback_reason: "shape_limit",
       color_contours: {
         ff0000: [[[0, 0], [1, 0], [1, 1]]],
       },
@@ -88,6 +91,9 @@ describe("converter store: async GLB polling", () => {
     );
     expect(useConverterStore.getState().colorContours).toEqual({
       ff0000: [[[0, 0], [1, 0], [1, 1]]],
+    });
+    expect(useConverterStore.getState().previewGlbRender).toEqual({
+      url: "/api/files/fresh.glb", renderer: "segmented", fallbackReason: "shape_limit",
     });
 
     // Second advance: should not trigger another poll since we're done.

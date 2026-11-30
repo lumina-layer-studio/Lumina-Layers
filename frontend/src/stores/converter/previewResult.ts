@@ -12,6 +12,7 @@ export function previewResultState(state: ConverterState, response: PreviewRespo
     originalPreviewUrl: previewUrl,
     previewBaseImageUrl: normalizeResourceUrl(response.dimensions?.preview_raw_url) ?? previewUrl,
     previewGlbUrl: normalizeResourceUrl(response.preview_glb_url),
+    previewGlbRender: null,
     lutMatchMode: response.lut_match_mode ?? "legacy",
     lutMatchInfo: response.lut_match_info ?? { match_mode: response.lut_match_mode ?? "legacy" },
     palette: (response.palette ?? []).map((entry) => ({

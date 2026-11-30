@@ -163,6 +163,7 @@ class BugReportContext(BaseModel):
     enable_wipe_tower_auto_placement: bool | None = None
     enable_smooth_vector_preview: bool | None = None
     vector_preview_renderer: Literal["vector_analytic", "segmented"] | None = None
+    vector_preview_fallback_reason: str | None = Field(default=None, max_length=128)
     recent_client_logs: list[dict[str, Any]] = Field(default_factory=list)
 
     # --- Reproducible-bug-reports extensions (Req 2/3/5/6). All optional so

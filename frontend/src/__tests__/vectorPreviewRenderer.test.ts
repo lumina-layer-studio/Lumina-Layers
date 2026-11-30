@@ -1,8 +1,9 @@
 import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { rebuildRendererMock } = vi.hoisted(() => ({
+const { rebuildRendererMock, convertPreview } = vi.hoisted(() => ({
   rebuildRendererMock: vi.fn(),
+  convertPreview: vi.fn(),
 }));
 
 vi.mock("../api/converter", async () => {
@@ -11,6 +12,7 @@ vi.mock("../api/converter", async () => {
   );
   return {
     ...actual,
+    convertPreview,
     rebuildVectorPreviewRenderer: rebuildRendererMock,
   };
 });
@@ -25,6 +27,7 @@ import { ModelingMode } from "../api/types";
 import { useVectorPreviewRenderer } from "../hooks/useVectorPreviewRenderer";
 import { converterDocumentHistory, DEFAULT_STATE, useConverterStore } from "../stores/converter";
 import { DEFAULT_SETTINGS, useSettingsStore } from "../stores/settingsStore";
+const realSubmitPreview = useConverterStore.getState().submitPreview;
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -77,6 +80,32 @@ describe("useVectorPreviewRenderer", () => {
     });
     useConverterStore.setState({ ...DEFAULT_STATE } as never);
     useSettingsStore.setState({ ...DEFAULT_SETTINGS });
+  });
+
+  it.each([true, false])("applies the final preference when the first preview started with smooth=%s", async (initial) => {
+    const firstPreview = deferred<object>();
+    convertPreview.mockReturnValueOnce(firstPreview.promise);
+    rebuildRendererMock.mockResolvedValueOnce({ session_id: "fresh-session", status: "pending" });
+    const poll = vi.fn();
+    useConverterStore.setState({
+      ...DEFAULT_STATE,
+      imageFile: new File(["<svg/>"], "ring.svg", { type: "image/svg+xml" }),
+      modeling_mode: ModelingMode.VECTOR, source_version: "legacy", lut_name: "fixture",
+      submitPreview: realSubmitPreview, _pollAsyncGlb: poll,
+      hydrateSelectionDocument: vi.fn(), fetchGradientGroups: vi.fn(),
+    });
+    useSettingsStore.setState({ enableSmoothVectorPreview: initial });
+    renderHook(() => useVectorPreviewRenderer());
+    const preview = useConverterStore.getState().submitPreview();
+    expect(convertPreview.mock.calls[0][1].enable_smooth_vector_preview).toBe(initial);
+    act(() => useSettingsStore.getState().setEnableSmoothVectorPreview(!initial));
+    expect(rebuildRendererMock).not.toHaveBeenCalled();
+    firstPreview.resolve({
+      session_id: "fresh-session", preview_url: "/api/files/image", preview_glb_url: null,
+    });
+    await act(async () => { await preview; });
+    expect(rebuildRendererMock).toHaveBeenCalledExactlyOnceWith("fresh-session", !initial);
+    expect(poll).toHaveBeenCalledTimes(1);
   });
 
   it("switches renderer in place without rebuilding the preview session", async () => {

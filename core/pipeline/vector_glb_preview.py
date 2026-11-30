@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from core.task_cancellation import TaskCancelled, check_task_cancelled
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
 import gc
@@ -23,8 +24,10 @@ from typing import Literal
 
 import numpy as np
 import trimesh
+from shapely import get_num_coordinates
 from shapely.affinity import scale as shapely_scale
 from shapely.affinity import translate as shapely_translate
+from shapely.errors import ShapelyError
 from shapely.geometry import MultiPolygon, Polygon, shape as shapely_shape
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
@@ -56,9 +59,9 @@ _GLTF_QUANTIZATION_EXTENSION = "KHR_mesh_quantization"
 _V2_UINT16_CHUNK_VERTEX_LIMIT = _GLTF_UINT16_MAX_INDEX + 1
 _V2_VECTOR_COMPONENT_COMPOSE_CHUNK_SIZE = 64
 _VECTOR_QUICK_PREVIEW_MAX_BYTES = 64 * 1024 * 1024
-_VECTOR_QUICK_PREVIEW_MAX_SHAPES = 10_000
+_VECTOR_QUICK_PREVIEW_MAX_SHAPES = 20_000
 _VECTOR_QUICK_PREVIEW_MAX_COORDINATES = 4_000_000
-_VECTOR_QUICK_PREVIEW_MAX_SIMPLIFY_MM = 0.05
+_VECTOR_QUICK_PREVIEW_MAX_SIMPLIFY_MM = 0.008
 _ANALYTIC_MIN_AREA_MM2 = 1e-12
 _ANALYTIC_TOPOLOGY_FALLBACK_PIXELS_PER_MM = 10.0
 _ANALYTIC_EXTRUSION_FALLBACK_ERRORS = (
@@ -72,6 +75,12 @@ _ANALYTIC_EXTRUSION_FALLBACK_ERRORS = (
 )
 
 VectorPreviewRole = Literal["color", "backing", "outline", "auxiliary"]
+VectorPreviewFallbackReason = Literal[
+    "invalid_source", "source_unavailable", "byte_limit", "shape_limit", "coordinate_limit",
+    "invalid_geometry", "invalid_bounds", "invalid_preview_inputs", "canvas_mismatch",
+    "component_mask_mismatch", "classification_failed", "color_group_limit",
+    "incomplete_coverage", "no_color_geometry",
+]
 
 
 @dataclass(frozen=True)
@@ -82,7 +91,6 @@ class VectorQuickPreviewSourceV1:
     """
 
     provenance: str
-    shape_data: tuple[dict, ...]
     clipped_shapes: tuple[dict, ...]
     silhouette: BaseGeometry
     image_vectorizer_bounds: BaseGeometry | None
@@ -91,20 +99,12 @@ class VectorQuickPreviewSourceV1:
     svg_coordinate_domain: object | None = None
 
 
-def _quick_preview_geometry_coordinate_count(geometry: BaseGeometry) -> int | None:
-    if isinstance(geometry, Polygon):
-        return len(geometry.exterior.coords) + sum(
-            len(ring.coords) for ring in geometry.interiors
-        )
-    if isinstance(geometry, MultiPolygon):
-        total = 0
-        for polygon in geometry.geoms:
-            count = _quick_preview_geometry_coordinate_count(polygon)
-            if count is None:
-                return None
-            total += count
-        return total
-    return None
+def _quick_preview_fallback(
+    on_fallback: Callable[[VectorPreviewFallbackReason], None] | None,
+    reason: VectorPreviewFallbackReason,
+) -> None:
+    if on_fallback is not None:
+        on_fallback(reason)
 
 
 def _validate_quick_preview_geometry(
@@ -120,10 +120,7 @@ def _validate_quick_preview_geometry(
         return None
     if bounds.shape != (4,) or not np.isfinite(bounds).all():
         return None
-    coordinate_count = _quick_preview_geometry_coordinate_count(geometry)
-    if coordinate_count is None or coordinate_count <= 0:
-        return None
-    return geometry, coordinate_count
+    return geometry, int(get_num_coordinates(geometry))
 
 
 def load_vector_quick_preview_source(
@@ -133,55 +130,54 @@ def load_vector_quick_preview_source(
     max_bytes: int = _VECTOR_QUICK_PREVIEW_MAX_BYTES,
     max_shapes: int = _VECTOR_QUICK_PREVIEW_MAX_SHAPES,
     max_coordinates: int = _VECTOR_QUICK_PREVIEW_MAX_COORDINATES,
+    on_fallback: Callable[[VectorPreviewFallbackReason], None] | None = None,
 ) -> VectorQuickPreviewSourceV1 | None:
     """Load one bounded Vector preview source with an external identity check.
 
     ``expected_provenance`` must come from the owning session metadata; the
-    artifact's self-declared identity is never accepted on its own.
+    artifact's self-declared identity is never accepted on its own. A decline
+    returns None and reports its guard to the optional callback.
 
     从会话持有的 provenance 校验并加载有资源上限的 Vector 预览源；不会仅凭
     工件自报身份接受复用。
     """
 
     if not path or max_bytes <= 0 or max_shapes <= 0 or max_coordinates <= 0:
-        return None
+        return _quick_preview_fallback(on_fallback, "invalid_source")
     try:
         if os.path.getsize(path) > int(max_bytes):
-            return None
+            return _quick_preview_fallback(on_fallback, "byte_limit")
     except OSError:
-        return None
-    entry = _load_vector_parse_clip_cache_artifact_by_provenance(
-        path,
-        expected_provenance,
-    )
+        return _quick_preview_fallback(on_fallback, "source_unavailable")
+    try:
+        entry = _load_vector_parse_clip_cache_artifact_by_provenance(
+            path, expected_provenance, include_shape_data=False,
+        )
+    except (AttributeError, TypeError, ValueError, ShapelyError):
+        return _quick_preview_fallback(on_fallback, "invalid_geometry")
     if entry is None:
-        return None
+        return _quick_preview_fallback(on_fallback, "invalid_source")
 
-    shape_data = entry.get("shape_data")
     clipped_shapes = entry.get("clipped_shapes")
-    if not isinstance(shape_data, list) or not isinstance(clipped_shapes, list):
-        return None
-    if len(shape_data) + len(clipped_shapes) > int(max_shapes):
-        return None
+    if not isinstance(clipped_shapes, list):
+        return _quick_preview_fallback(on_fallback, "invalid_source")
+    if len(clipped_shapes) > max_shapes:
+        return _quick_preview_fallback(on_fallback, "shape_limit")
 
+    # Clipped shapes supply the painted geometry. The parse-stage shapes
+    # describe the same document before occlusion and never reach the renderer.
     coordinate_count = 0
-    for items, geometry_key in (
-        (shape_data, "poly"),
-        (clipped_shapes, "geometry"),
-    ):
-        for item in items:
-            if not isinstance(item, dict):
-                return None
-            validated = _validate_quick_preview_geometry(item.get(geometry_key))
-            if validated is None:
-                return None
-            coordinate_count += validated[1]
-            if coordinate_count > int(max_coordinates):
-                return None
+    for item in clipped_shapes:
+        validated = _validate_quick_preview_geometry(item.get("geometry"))
+        if validated is None:
+            return _quick_preview_fallback(on_fallback, "invalid_geometry")
+        coordinate_count += validated[1]
+        if coordinate_count > max_coordinates:
+            return _quick_preview_fallback(on_fallback, "coordinate_limit")
 
     silhouette_result = _validate_quick_preview_geometry(entry.get("silhouette"))
     if silhouette_result is None:
-        return None
+        return _quick_preview_fallback(on_fallback, "invalid_geometry")
     silhouette, silhouette_coordinates = silhouette_result
     coordinate_count += silhouette_coordinates
 
@@ -189,17 +185,17 @@ def load_vector_quick_preview_source(
     if image_bounds is not None:
         bounds_result = _validate_quick_preview_geometry(image_bounds)
         if bounds_result is None:
-            return None
+            return _quick_preview_fallback(on_fallback, "invalid_geometry")
         image_bounds, bounds_coordinates = bounds_result
         coordinate_count += bounds_coordinates
-    if coordinate_count > int(max_coordinates):
-        return None
+    if coordinate_count > max_coordinates:
+        return _quick_preview_fallback(on_fallback, "coordinate_limit")
 
     try:
         scale_factor = float(entry.get("scale_factor"))
         bbox = tuple(float(value) for value in entry.get("bbox"))
     except (TypeError, ValueError):
-        return None
+        return _quick_preview_fallback(on_fallback, "invalid_bounds")
     if (
         not np.isfinite(scale_factor)
         or scale_factor <= 0
@@ -208,12 +204,11 @@ def load_vector_quick_preview_source(
         or bbox[2] <= 0
         or bbox[3] <= 0
     ):
-        return None
+        return _quick_preview_fallback(on_fallback, "invalid_bounds")
 
     return VectorQuickPreviewSourceV1(
         provenance=expected_provenance,
-        shape_data=tuple(dict(item) for item in shape_data),
-        clipped_shapes=tuple(dict(item) for item in clipped_shapes),
+        clipped_shapes=tuple(clipped_shapes),
         silhouette=silhouette,
         image_vectorizer_bounds=image_bounds,
         scale_factor=scale_factor,
@@ -1548,6 +1543,16 @@ def _is_subpixel_geometry(geometry: BaseGeometry, coord_scale: float) -> bool:
     return bool(np.isfinite(pixel_area) and pixel_area <= 1.0)
 
 
+def _is_preview_sliver(
+    component: Polygon, coord_scale: float, footprint: np.ndarray, interior: np.ndarray,
+) -> bool:
+    # A long one-pixel stroke can cover several square pixels. Check its original
+    # width too: clipping a wide off-canvas shape can also leave just one row.
+    return _is_subpixel_geometry(component, coord_scale) or (
+        bool(footprint.any()) and not interior.any() and component.buffer(-1.0 / coord_scale).is_empty
+    )
+
+
 def _simplify_quick_preview_polygons(
     polygons: tuple[Polygon, ...],
     tolerance_mm: float,
@@ -1578,6 +1583,7 @@ def build_vector_quick_preview_parts(
     backing_rgba: tuple[int, int, int, int],
     backing_thickness_mm: float,
     max_color_groups: int = 128,
+    on_fallback: Callable[[VectorPreviewFallbackReason], None] | None = None,
 ) -> list[VectorPreviewPart] | None:
     """Classify smooth Vector footprints by current colour and height identity.
 
@@ -1608,37 +1614,42 @@ def build_vector_quick_preview_parts(
         or not np.issubdtype(solid.dtype, np.bool_)
         or max_color_groups <= 0
     ):
-        return None
+        return _quick_preview_fallback(on_fallback, "invalid_preview_inputs")
 
     real_width = float(source.bbox[2])
     real_height = float(source.bbox[3])
     if real_width <= 0 or real_height <= 0:
-        return None
+        return _quick_preview_fallback(on_fallback, "invalid_bounds")
     height, width = display.shape[:2]
     coord_scale = float(width) / real_width
     pixels_per_mm = coord_scale / float(source.scale_factor)
     canvas_height_mm = real_height * float(source.scale_factor)
     if not np.isfinite(pixels_per_mm) or pixels_per_mm <= 0:
-        return None
+        return _quick_preview_fallback(on_fallback, "invalid_bounds")
     simplify_tolerance_mm = min(
         _VECTOR_QUICK_PREVIEW_MAX_SIMPLIFY_MM,
         0.5 / pixels_per_mm,
     )
     expected_height = max(1, int(round(real_height * coord_scale)))
     if abs(expected_height - height) > 1:
-        return None
+        return _quick_preview_fallback(on_fallback, "canvas_mismatch")
 
     grouped: dict[
         tuple[tuple[int, int, int], tuple[int, int, int]],
         list[Polygon],
     ] = {}
     solid_bool = solid.astype(bool, copy=False)
+    min_source_area = _ANALYTIC_MIN_AREA_MM2 / source.scale_factor / source.scale_factor
     for item in source.clipped_shapes:
         check_task_cancelled()
         geometry = item.get("geometry") if isinstance(item, dict) else None
         if not isinstance(geometry, (Polygon, MultiPolygon)):
-            return None
+            return _quick_preview_fallback(on_fallback, "invalid_geometry")
         for component in _polygon_components(geometry):
+            # Nearly collinear clipping remnants can still paint a raster pixel.
+            # Apply the same physical area threshold as analytic extrusion.
+            if component.area <= min_source_area:
+                continue
             rasterized = _rasterize_geometry_roi_mask(
                 component,
                 canvas_shape=(height, width),
@@ -1647,16 +1658,16 @@ def build_vector_quick_preview_parts(
             if rasterized is None:
                 if _is_subpixel_geometry(component, coord_scale):
                     continue
-                return None
+                return _quick_preview_fallback(on_fallback, "component_mask_mismatch")
             y_slice, x_slice, component_mask = rasterized
+            component_interior_mask = _interior_preview_mask(component_mask)
             effective_mask = component_mask & solid_bool[y_slice, x_slice]
             if not np.any(effective_mask):
-                if _is_subpixel_geometry(component, coord_scale):
+                if _is_preview_sliver(component, coord_scale, component_mask, component_interior_mask):
                     continue
-                return None
+                return _quick_preview_fallback(on_fallback, "component_mask_mismatch")
             display_codes = _preview_rgb_codes(display[y_slice, x_slice])
             height_codes = _preview_rgb_codes(identity[y_slice, x_slice])
-            component_interior_mask = _interior_preview_mask(component_mask)
             interior_mask = effective_mask & component_interior_mask
             identity_sample_mask = (
                 interior_mask if np.any(interior_mask) else effective_mask
@@ -1665,7 +1676,7 @@ def build_vector_quick_preview_parts(
                 height_codes[identity_sample_mask]
             )
             if dominant_height_code is None:
-                return None
+                return _quick_preview_fallback(on_fallback, "classification_failed")
             owned_effective_mask = effective_mask & (
                 height_codes == dominant_height_code
             )
@@ -1678,7 +1689,7 @@ def build_vector_quick_preview_parts(
                 else owned_effective_mask
             )
             if not np.any(display_sample_mask):
-                return None
+                return _quick_preview_fallback(on_fallback, "classification_failed")
             has_interior_solid_hole = bool(
                 np.any(
                     component_interior_mask
@@ -1692,7 +1703,7 @@ def build_vector_quick_preview_parts(
                     display_codes[display_sample_mask]
                 )
                 if dominant_display_code is None:
-                    return None
+                    return _quick_preview_fallback(on_fallback, "classification_failed")
                 unique_display_codes = np.asarray(
                     [dominant_display_code],
                     dtype=np.uint64,
@@ -1714,7 +1725,7 @@ def build_vector_quick_preview_parts(
                     target_mask=classification_target_mask,
                 )
                 if propagated_display_codes is None:
-                    return None
+                    return _quick_preview_fallback(on_fallback, "classification_failed")
             component_grouped = False
             classified_source_components: list[Polygon] = []
             for raw_display_code in unique_display_codes:
@@ -1731,7 +1742,7 @@ def build_vector_quick_preview_parts(
                         coord_scale=coord_scale,
                     )
                     if source_components is None:
-                        return None
+                        return _quick_preview_fallback(on_fallback, "classification_failed")
                     if not source_components:
                         continue
                     classified_source_components.extend(source_components)
@@ -1759,9 +1770,11 @@ def build_vector_quick_preview_parts(
                 )
                 component_grouped = True
                 if len(grouped) > int(max_color_groups):
-                    return None
+                    return _quick_preview_fallback(on_fallback, "color_group_limit")
             if not component_grouped:
-                return None
+                if _is_preview_sliver(component, coord_scale, component_mask, component_interior_mask):
+                    continue
+                return _quick_preview_fallback(on_fallback, "classification_failed")
             if not has_interior_solid_hole and not preserve_entire_component:
                 try:
                     classified_coverage = _valid_geometry(
@@ -1773,13 +1786,13 @@ def build_vector_quick_preview_parts(
                         else float(component.area)
                     )
                 except (ValueError, TypeError, AttributeError):
-                    return None
+                    return _quick_preview_fallback(on_fallback, "incomplete_coverage")
                 coverage_tolerance = max(1e-12, float(component.area) * 1e-9)
                 if missing_area > coverage_tolerance:
-                    return None
+                    return _quick_preview_fallback(on_fallback, "incomplete_coverage")
 
-    if not grouped or len(grouped) > int(max_color_groups):
-        return None
+    if not grouped:
+        return _quick_preview_fallback(on_fallback, "no_color_geometry")
 
     try:
         color_shell_height = float(PrinterConfig.LAYER_HEIGHT)

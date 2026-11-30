@@ -131,12 +131,20 @@ export interface KeychainAnchorRequest {
   preset: string;
 }
 
-export interface VectorPreviewRendererResponse {
+export type VectorPreviewRenderer = "vector_analytic" | "segmented";
+
+export interface GlbRendererOutcome {
+  requested_renderer: VectorPreviewRenderer | null;
+  renderer: VectorPreviewRenderer | null;
+  fallback_reason: string | null;
+}
+
+export interface VectorPreviewRendererResponse extends GlbRendererOutcome {
   session_id: string;
-  status: "pending";
+  status: "pending" | "ready" | "error";
   job_token: string;
-  glb_url: null;
-  renderer: "vector_analytic" | "segmented";
+  glb_url: string | null;
+  error: string | null;
 }
 
 export interface CoatingMaterialReference {

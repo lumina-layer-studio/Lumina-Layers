@@ -63,7 +63,8 @@ export function isSvgImageFile(file: File | null | undefined): boolean {
   if (!file) {
     return false;
   }
-  return file.type === SVG_MIME_TYPE || file.name.toLowerCase().endsWith(".svg");
+  const mediaType = file.type?.split(";", 1)[0].trim().toLowerCase();
+  return mediaType === SVG_MIME_TYPE || file.name.toLowerCase().endsWith(".svg");
 }
 
 function loadImage(sourceUrl: string): Promise<HTMLImageElement> {

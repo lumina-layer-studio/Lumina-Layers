@@ -136,6 +136,9 @@ function formatValidationDetails(details: unknown[]): string | null {
 }
 
 const STRUCTURED_DETAIL_TRANSLATION_KEYS: ReadonlyMap<string, string> = new Map([
+  ["vectorizer_svg_input", "vec.svg_input_hint"],
+  ["preview_cache_insufficient_storage", "api_error_preview_cache_insufficient_storage"],
+  ["preview_cache_short_write", "api_error_preview_cache_short_write"],
   ["material_archive_unavailable", "api_error_material_archive_unavailable"],
   ["template_material_mapping", "api_error_template_material_mapping"],
   ["vector_native_requires_svg", "api_error_vector_native_requires_svg"],

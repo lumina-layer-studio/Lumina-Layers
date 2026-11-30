@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { useShallow } from "zustand/react/shallow";
 import { useI18n } from "../i18n/context";
-import { useVectorizerStore } from "../stores/vectorizerStore";
+import { SVG_INPUT_HINT, useVectorizerStore } from "../stores/vectorizerStore";
 import { useConverterStore } from "../stores/converter";
 import { useWidgetStore } from "../stores/widgetStore";
 import { usePanZoom } from "../hooks/usePanZoom";
@@ -148,6 +148,9 @@ export default function VectorizerPanel() {
           accept={ACCEPT_FORMATS}
           preview={imagePreviewUrl ?? undefined}
         />
+        {error === SVG_INPUT_HINT && (
+          <p role="alert" className="text-sm text-red-600 dark:text-red-400">{t(SVG_INPUT_HINT)}</p>
+        )}
 
         {/* ===== Basic Parameters ===== */}
         <div className={cx(resolveSectionCardClass(workspace.mode), "flex flex-col gap-3")}>
@@ -286,9 +289,8 @@ export default function VectorizerPanel() {
           variant="primary"
         />
 
-        {/* Error */}
-        {error && (
-          <div className="rounded-[22px] border border-red-200 bg-red-50 p-3 dark:border-red-800 dark:bg-red-900/20">
+        {error && error !== SVG_INPUT_HINT && (
+          <div role="alert" className="rounded-[22px] border border-red-200 bg-red-50 p-3 dark:border-red-800 dark:bg-red-900/20">
             <p className="text-sm text-red-600 dark:text-red-400">
               {t("vec.error")}: {error}
             </p>

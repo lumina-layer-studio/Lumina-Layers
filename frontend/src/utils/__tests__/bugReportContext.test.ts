@@ -142,6 +142,7 @@ describe("collectBugReportContext", () => {
       enable_wipe_tower_auto_placement: false,
       enable_smooth_vector_preview: true,
       vector_preview_renderer: null,
+      vector_preview_fallback_reason: null,
       recent_client_logs: [],
       action_history: [],
       session_history: [],
@@ -168,7 +169,7 @@ describe("collectBugReportContext", () => {
     expect(context.enable_wipe_tower_auto_placement).toBe(false);
   });
 
-  it("captures the smooth SVG preference and selected lightweight renderer", () => {
+  it("reports the renderer of the current GLB independently of the preference", () => {
     useWidgetStore.setState({ activeTab: "converter" });
     useSettingsStore.setState({ enableSmoothVectorPreview: true });
     useConverterStore.setState({
@@ -181,19 +182,25 @@ describe("collectBugReportContext", () => {
       modelSurfaceEnabled: false,
       largeFormatEnabled: false,
       batchPreviewItems: [],
+      previewGlbUrl: "/api/files/visible.glb",
+      previewGlbRender: null,
     });
 
     expect(collectBugReportContext()).toMatchObject({
       enable_smooth_vector_preview: true,
-      vector_preview_renderer: "vector_analytic",
+      vector_preview_renderer: null,
     });
 
-    useSettingsStore.setState({ enableSmoothVectorPreview: false });
-
+    useConverterStore.setState({ previewGlbRender: {
+      url: "/api/files/visible.glb", renderer: "segmented", fallbackReason: "shape_limit",
+    } });
     expect(collectBugReportContext()).toMatchObject({
-      enable_smooth_vector_preview: false,
+      enable_smooth_vector_preview: true,
       vector_preview_renderer: "segmented",
+      vector_preview_fallback_reason: "shape_limit",
     });
+    useConverterStore.setState({ previewGlbUrl: null });
+    expect(collectBugReportContext().vector_preview_renderer).toBeNull();
   });
 
   it("collects full workshop state and runtime diagnostics while the workshop tab is active", () => {

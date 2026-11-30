@@ -13,10 +13,12 @@ from types import SimpleNamespace
 import pytest
 import numpy as np
 import trimesh
-from shapely.geometry import GeometryCollection, LineString, MultiPolygon, Polygon, box
+from shapely import contains_xy, get_precision
+from shapely.geometry import GeometryCollection, LineString, MultiPolygon, Point, Polygon, box
 from shapely.ops import unary_union
 
 from core.pipeline import vector_glb_preview
+from core.svg_coordinate_domain import SvgCoordinateDomain
 import core.vector_engine as vector_engine
 
 
@@ -101,7 +103,9 @@ def _analysis_for_v2_test() -> SimpleNamespace:
     )
 
 
-def _write_quick_preview_source(tmp_path: Path) -> tuple[Path, str]:
+def _write_quick_preview_source(
+    tmp_path: Path, *, clipped_count: int = 1, raw_geometry: Polygon | LineString | None = None,
+) -> tuple[Path, str]:
     svg_path = tmp_path / "source.svg"
     svg_path.write_text("<svg/>", encoding="utf-8")
     geometry = box(0, 0, 4, 2)
@@ -118,7 +122,10 @@ def _write_quick_preview_source(tmp_path: Path) -> tuple[Path, str]:
             cache_key,
             {
                 "shape_data": [
-                    {"poly": geometry, "color": (255, 0, 0), "draw_order": 0}
+                    {
+                        "poly": geometry if raw_geometry is None else raw_geometry,
+                        "color": (255, 0, 0), "draw_order": 0,
+                    }
                 ],
                 "clipped_shapes": [
                     {
@@ -126,7 +133,7 @@ def _write_quick_preview_source(tmp_path: Path) -> tuple[Path, str]:
                         "color": (255, 0, 0),
                         "draw_order": 0,
                     }
-                ],
+                ] * clipped_count,
                 "silhouette": geometry,
                 "image_vectorizer_bounds": box(0, 0, 4, 2),
                 "scale_factor": 10.0,
@@ -211,13 +218,76 @@ def test_load_vector_quick_preview_source_enforces_resource_caps(
     )
 
 
+def test_quick_preview_budgets_rendered_geometry_once(tmp_path: Path) -> None:
+    artifact_path, provenance = _write_quick_preview_source(
+        tmp_path, raw_geometry=LineString([(0, 0), (4, 2)]),
+    )
+
+    # One painted rectangle, its silhouette and the canvas bounds each have
+    # five coordinates. The stroke centerline from parsing is never drawn.
+    source = vector_glb_preview.load_vector_quick_preview_source(
+        str(artifact_path), expected_provenance=provenance,
+        max_shapes=1, max_coordinates=15,
+    )
+    assert source is not None
+    assert len(source.clipped_shapes) == 1
+    reasons = []
+    assert vector_glb_preview.load_vector_quick_preview_source(
+        str(artifact_path), expected_provenance=provenance,
+        max_shapes=1, max_coordinates=14, on_fallback=reasons.append,
+    ) is None
+    assert reasons == ["coordinate_limit"]
+
+
+def test_quick_preview_restores_only_rendered_geometry_on_the_native_grid(tmp_path: Path) -> None:
+    artifact, provenance = _write_quick_preview_source(tmp_path)
+    payload = pickle.loads(artifact.read_bytes())
+    entry = payload["entry"]
+    domain = SvgCoordinateDomain(1.0, 10.0, (0.0, 0.0, 4.0, 2.0))
+    entry["svg_coordinate_domain"] = domain
+    off_grid = box(0.25, 0.0, 4.0, 2.0)
+    entry["shape_data"][0]["poly"] = off_grid
+    artifact.write_bytes(pickle.dumps(payload))
+
+    # A full parse-cache consumer still needs the raw geometry on its grid.
+    with pytest.raises(ValueError, match="coordinate grid"):
+        vector_engine._load_vector_parse_clip_cache_artifact_by_provenance(str(artifact), provenance)
+    source = vector_glb_preview.load_vector_quick_preview_source(
+        str(artifact), expected_provenance=provenance,
+    )
+    assert source is not None
+    assert get_precision(source.clipped_shapes[0]["geometry"]) == domain.grid_size
+
+    entry["clipped_shapes"][0]["geometry"] = off_grid
+    artifact.write_bytes(pickle.dumps(payload))
+    reasons = []
+    assert vector_glb_preview.load_vector_quick_preview_source(
+        str(artifact), expected_provenance=provenance, on_fallback=reasons.append,
+    ) is None
+    assert reasons == ["invalid_geometry"]
+
+
+@pytest.mark.parametrize("count", [20_000, 20_001])
+def test_quick_preview_shape_limit_counts_only_clipped_records(tmp_path: Path, count: int) -> None:
+    artifact_path, provenance = _write_quick_preview_source(tmp_path, clipped_count=count)
+    reasons = []
+    source = vector_glb_preview.load_vector_quick_preview_source(
+        str(artifact_path), expected_provenance=provenance,
+        on_fallback=reasons.append,
+    )
+    if count == 20_000:
+        assert source is not None and len(source.clipped_shapes) == count
+        assert reasons == []
+    else:
+        assert source is None and reasons == ["shape_limit"]
+
+
 def _quick_source_for_classification() -> vector_glb_preview.VectorQuickPreviewSourceV1:
     left = box(0.0, 0.0, 1.0, 1.0)
     middle = box(1.0, 0.0, 2.0, 1.0)
     right = box(2.0, 0.0, 3.0, 1.0)
     return vector_glb_preview.VectorQuickPreviewSourceV1(
         provenance="c" * 64,
-        shape_data=(),
         clipped_shapes=(
             {"geometry": MultiPolygon([left, middle]), "color": (0, 0, 0)},
             {"geometry": right, "color": (0, 0, 0)},
@@ -236,7 +306,6 @@ def test_analytic_parts_match_segmented_preview_world_y_orientation() -> None:
     silhouette = box(0.15, 0.35, 1.35, 1.65)
     source = vector_glb_preview.VectorQuickPreviewSourceV1(
         provenance="a" * 64,
-        shape_data=(),
         clipped_shapes=({"geometry": top_shape, "color": (0, 0, 0)},),
         silhouette=silhouette,
         image_vectorizer_bounds=box(0.0, 0.25, 2.0, 1.75),
@@ -279,7 +348,6 @@ def test_analytic_parts_anchor_full_canvas_for_plain_svg() -> None:
     top_shape = box(0.2, 0.5, 1.2, 1.5)
     source = vector_glb_preview.VectorQuickPreviewSourceV1(
         provenance="a" * 64,
-        shape_data=(),
         clipped_shapes=({"geometry": top_shape, "color": (0, 0, 0)},),
         silhouette=top_shape,
         image_vectorizer_bounds=None,
@@ -347,7 +415,7 @@ def test_analytic_parts_group_by_display_and_height_identity() -> None:
     height_identity_rgb[:, 10:20] = (4, 5, 6)
     height_identity_rgb[:, 20:] = (1, 2, 3)
 
-    parts = vector_glb_preview.build_vector_quick_preview_parts(
+    inputs = dict(
         source=source,
         matched_rgb=matched_rgb,
         height_identity_rgb=height_identity_rgb,
@@ -355,6 +423,12 @@ def test_analytic_parts_group_by_display_and_height_identity() -> None:
         backing_rgba=(250, 250, 250, 255),
         backing_thickness_mm=1.6,
     )
+    reasons = []
+    assert vector_glb_preview.build_vector_quick_preview_parts(
+        **inputs, max_color_groups=2, on_fallback=reasons.append,
+    ) is None
+    assert reasons == ["color_group_limit"]
+    parts = vector_glb_preview.build_vector_quick_preview_parts(**inputs, max_color_groups=3)
 
     color_parts = [part for part in parts if part.role == "color"]
     assert {
@@ -380,7 +454,6 @@ def test_analytic_parts_split_spatial_recolors_inside_one_svg_shape() -> None:
     shape = box(0.0, 0.0, 2.0, 1.0)
     source = vector_glb_preview.VectorQuickPreviewSourceV1(
         provenance="f" * 64,
-        shape_data=(),
         clipped_shapes=({"geometry": shape, "color": (0, 0, 0)},),
         silhouette=shape,
         image_vectorizer_bounds=shape,
@@ -422,7 +495,6 @@ def test_analytic_parts_keep_smooth_boundary_when_edge_pixels_are_noisy() -> Non
     shape = box(0.0, 0.0, 2.0, 1.0)
     source = vector_glb_preview.VectorQuickPreviewSourceV1(
         provenance="f" * 64,
-        shape_data=(),
         clipped_shapes=({"geometry": shape, "color": (0, 0, 0)},),
         silhouette=shape,
         image_vectorizer_bounds=shape,
@@ -477,15 +549,27 @@ def test_analytic_parts_require_stable_height_identity() -> None:
     )
 
 
-def test_analytic_parts_ignore_only_subpixel_clipped_slivers() -> None:
+@pytest.mark.parametrize(
+    ("piece", "painted_column", "expect_preview"),
+    [
+        (box(2.0, 0.0, 2.005, 0.005), None, True),
+        (box(2.025, 0.05, 2.05, 0.95), None, True),  # 2.25 square pixels, one pixel wide
+        (box(2.025, 0.05, 2.05, 0.95), 20, True),
+        (box(2.0, 0.1, 2.9, 0.9), None, False),
+        (box(4.0, 0.1, 4.9, 0.9), None, False),
+        (box(2.99, 0.1, 4.9, 0.9), None, False),  # only one column inside the canvas
+    ],
+    ids=["subpixel", "cleaned-stroke", "painted-stroke", "missing-interior", "off-canvas", "cropped"],
+)
+def test_analytic_parts_skip_only_unsampled_slivers(
+    piece: Polygon, painted_column: int | None, expect_preview: bool,
+) -> None:
     visible = box(0.0, 0.0, 1.0, 1.0)
-    subpixel_sliver = box(2.0, 0.0, 2.005, 0.005)
     source = vector_glb_preview.VectorQuickPreviewSourceV1(
         provenance="d" * 64,
-        shape_data=(),
         clipped_shapes=(
             {"geometry": visible, "color": (0, 0, 0)},
-            {"geometry": subpixel_sliver, "color": (0, 0, 0)},
+            {"geometry": piece, "color": (0, 0, 0)},
         ),
         silhouette=visible,
         image_vectorizer_bounds=box(0.0, 0.0, 3.0, 1.0),
@@ -495,7 +579,10 @@ def test_analytic_parts_ignore_only_subpixel_clipped_slivers() -> None:
     matched_rgb = np.full((10, 30, 3), (20, 30, 40), dtype=np.uint8)
     mask_solid = np.zeros((10, 30), dtype=bool)
     mask_solid[:, :10] = True
+    if painted_column is not None:
+        mask_solid[:, painted_column] = True
 
+    reasons = []
     parts = vector_glb_preview.build_vector_quick_preview_parts(
         source=source,
         matched_rgb=matched_rgb,
@@ -503,11 +590,152 @@ def test_analytic_parts_ignore_only_subpixel_clipped_slivers() -> None:
         mask_solid=mask_solid,
         backing_rgba=(255, 255, 255, 255),
         backing_thickness_mm=1.6,
+        on_fallback=reasons.append,
     )
 
+    if expect_preview:
+        assert parts is not None
+        painted = [
+            extrusion.footprint
+            for part in parts if part.role == "color"
+            for extrusion in part.extrusions
+        ]
+        assert reasons == []
+        expected_area = visible.area + (piece.area if painted_column is not None else 0)
+        assert unary_union(painted).area == pytest.approx(expected_area * source.scale_factor**2)
+        assert unary_union(painted).covers(box(0.0, 0.0, 10.0, 10.0))
+    else:
+        assert parts is None and reasons == ["component_mask_mismatch"]
+
+
+@pytest.mark.parametrize("painted_column", [None, 20, 23], ids=["cleaned", "aligned", "shifted"])
+def test_analytic_preview_accounts_for_a_separate_painted_stroke(painted_column: int | None) -> None:
+    body = box(0, 0, 8, 20)
+    stroke = box(20.1, 2.1, 20.4, 18.1)
+    source = vector_glb_preview.VectorQuickPreviewSourceV1(
+        provenance="d" * 64, clipped_shapes=({"geometry": body}, {"geometry": stroke}),
+        silhouette=body.union(stroke), image_vectorizer_bounds=None,
+        scale_factor=1.0, bbox=(0, 0, 30, 20),
+    )
+    red, blue = (220, 35, 40), (40, 65, 220)
+    rgb = np.full((20, 30, 3), red, dtype=np.uint8)
+    mask = np.zeros(rgb.shape[:2], dtype=bool)
+    mask[:, :9] = True
+    if painted_column is not None:
+        mask[2:19, painted_column] = True
+        rgb[2:19, painted_column] = blue
+
+    reasons = []
+    parts = vector_glb_preview.build_vector_quick_preview_parts(
+        source=source, matched_rgb=rgb, height_identity_rgb=np.full_like(rgb, 128),
+        mask_solid=mask, backing_rgba=(255, 255, 255, 255), backing_thickness_mm=1.2,
+        on_fallback=reasons.append,
+    )
+    if painted_column == 23:
+        assert parts is None
+        assert reasons == ["component_mask_mismatch"]
+        return
+    assert reasons == []
+    areas = {
+        part.rgba[:3]: sum(e.footprint.area for e in part.extrusions)
+        for part in parts if part.role == "color"
+    }
+    expected = {red: 160.0, blue: 4.8} if painted_column == 20 else {red: 160.0}
+    assert areas == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("clear_interior_pixel", [False, True], ids=["solid", "edited-hole"])
+def test_analytic_preview_requires_geometry_for_each_emitted_color_region(
+    monkeypatch: pytest.MonkeyPatch, clear_interior_pixel: bool,
+) -> None:
+    shape = box(0, 0, 20, 10)
+    source = vector_glb_preview.VectorQuickPreviewSourceV1(
+        provenance="d" * 64, clipped_shapes=({"geometry": shape},), silhouette=shape,
+        image_vectorizer_bounds=None, scale_factor=1.0, bbox=(0, 0, 20, 10),
+    )
+    rgb = np.full((20, 40, 3), (255, 0, 0), dtype=np.uint8)
+    rgb[:, 20:] = (0, 0, 255)
+    mask = np.ones(rgb.shape[:2], dtype=bool)
+    if clear_interior_pixel:
+        mask[8, 8] = False
+    scale = vector_glb_preview._scaled_geometry_mm
+
+    def lose_blue_region(region, factor):
+        return None if region.centroid.x > 10 else scale(region, factor)
+
+    monkeypatch.setattr(vector_glb_preview, "_scaled_geometry_mm", lose_blue_region)
+    reasons = []
+    parts = vector_glb_preview.build_vector_quick_preview_parts(
+        source=source, matched_rgb=rgb, height_identity_rgb=np.full_like(rgb, 128),
+        mask_solid=mask, backing_rgba=(255, 255, 255, 255), backing_thickness_mm=1.2,
+        on_fallback=reasons.append,
+    )
+    assert parts is None
+    assert reasons == ["incomplete_coverage"]
+
+
+@pytest.mark.parametrize("row", [4, 3, 1], ids=["touching", "grid-line-roundoff", "shifted"])
+def test_unextrudable_component_explains_only_pixels_touching_its_source(row: int) -> None:
+    # Clipping can leave an almost-collinear polygon. Its edge may paint an
+    # entire row in the raster although it has no measurable display area.
+    grid_line = np.nextafter(0.4, np.inf)
+    sliver = Polygon([(0.1, grid_line), (0.8, grid_line), (0.4, np.nextafter(grid_line, np.inf))])
+    visible = box(1.0, 0.0, 2.0, 1.0)
+    source = vector_glb_preview.VectorQuickPreviewSourceV1(
+        provenance="d" * 64,
+        clipped_shapes=({"geometry": MultiPolygon([visible, sliver])},),
+        silhouette=visible, image_vectorizer_bounds=None,
+        scale_factor=10.0, bbox=(0.0, 0.0, 2.0, 1.0),
+    )
+    pixels = np.full((10, 20, 3), (20, 30, 40), dtype=np.uint8)
+    pixels[:, :10] = (50, 60, 70)
+    mask = np.zeros(pixels.shape[:2], dtype=bool)
+    mask[:, 10:] = True
+    mask[row, 1:8] = True
+    reasons = []
+    parts = vector_glb_preview.build_vector_quick_preview_parts(
+        source=source, matched_rgb=pixels, height_identity_rgb=pixels,
+        mask_solid=mask,
+        backing_rgba=(255, 255, 255, 255), backing_thickness_mm=1.6,
+        on_fallback=reasons.append,
+    )
+    if row == 1:
+        assert parts is None
+        assert reasons == ["component_mask_mismatch"]
+        return
+    assert reasons == []
     assert parts is not None
-    color_parts = [part for part in parts if part.role == "color"]
-    assert sum(len(part.extrusions) for part in color_parts) == 1
+    colors = [part for part in parts if part.role == "color"]
+    assert [(part.rgba[:3], part.height_key) for part in colors] == [((20, 30, 40), "141e28")]
+    assert colors[0].extrusions[0].footprint.equals(box(10.0, 0.0, 20.0, 10.0))
+
+
+def test_classified_stroke_collapsing_to_a_line_preserves_other_painted_parts(monkeypatch) -> None:
+    from dataclasses import replace
+
+    visible = box(0, 0, 1, 1)
+    stroke = box(2.025, 0.05, 2.05, 0.95)  # One pixel wide, more than one square pixel in area.
+    source = replace(_quick_source_for_classification(), clipped_shapes=({"geometry": visible}, {"geometry": stroke}))
+    scale = vector_glb_preview._scaled_geometry_mm
+
+    def repaired_geometry(geometry, factor):
+        if geometry.equals(stroke):
+            return LineString([(20.3, 0.5), (20.3, 9.5)])
+        return scale(geometry, factor)
+
+    monkeypatch.setattr(vector_glb_preview, "_scaled_geometry_mm", repaired_geometry)
+    rgb = np.full((10, 30, 3), (20, 30, 40), dtype=np.uint8)
+    mask = np.zeros(rgb.shape[:2], dtype=bool)
+    mask[:, :10] = True
+    mask[:, 20] = True
+    parts = vector_glb_preview.build_vector_quick_preview_parts(
+        source=source, matched_rgb=rgb, height_identity_rgb=rgb,
+        mask_solid=mask,
+        backing_rgba=(255, 255, 255, 255), backing_thickness_mm=1.6,
+    )
+    assert parts is not None
+    footprints = [e.footprint for part in parts if part.role == "color" for e in part.extrusions]
+    assert unary_union(footprints).equals(box(0, 0, 10, 10))
 
 
 def test_analytic_parts_keep_polygon_components_from_repaired_geometry(
@@ -549,36 +777,40 @@ def test_analytic_parts_keep_polygon_components_from_repaired_geometry(
     assert sum(len(part.extrusions) for part in color_parts) == 4
 
 
-def test_analytic_parts_simplify_only_below_half_preview_pixel() -> None:
-    top_edge = [
-        (x / 10.0, 1.0 if x % 2 == 0 else 0.99)
-        for x in range(99, -1, -1)
-    ]
-    detailed = Polygon([(0.0, 0.0), (10.0, 0.0), (10.0, 1.0), *top_edge])
+@pytest.mark.parametrize("width_px", [60, 960])
+def test_analytic_parts_preserve_curves_and_holes_within_display_tolerance(
+    width_px: int,
+) -> None:
+    center = Point(3.0, 3.0)
+    detailed = center.buffer(2.75, quad_segs=128).difference(
+        center.buffer(0.75, quad_segs=128)
+    )
     source = vector_glb_preview.VectorQuickPreviewSourceV1(
         provenance="e" * 64,
-        shape_data=(),
         clipped_shapes=({"geometry": detailed, "color": (0, 0, 0)},),
         silhouette=detailed,
-        image_vectorizer_bounds=box(0.0, 0.0, 10.0, 1.0),
+        image_vectorizer_bounds=box(0.0, 0.0, 6.0, 6.0),
         scale_factor=1.0,
-        bbox=(0.0, 0.0, 10.0, 1.0),
+        bbox=(0.0, 0.0, 6.0, 6.0),
     )
-    matched_rgb = np.full((10, 100, 3), (20, 30, 40), dtype=np.uint8)
+    matched_rgb = np.full((width_px, width_px, 3), (20, 30, 40), dtype=np.uint8)
+    centers = (np.arange(width_px) + 0.5) * 6.0 / width_px
 
     parts = vector_glb_preview.build_vector_quick_preview_parts(
         source=source,
         matched_rgb=matched_rgb,
         height_identity_rgb=matched_rgb.copy(),
-        mask_solid=np.ones((10, 100), dtype=bool),
+        mask_solid=contains_xy(detailed, centers[None, :], centers[:, None]),
         backing_rgba=(255, 255, 255, 255),
         backing_thickness_mm=1.6,
     )
 
     color_part = next(part for part in parts if part.role == "color")
     simplified = color_part.extrusions[0].footprint
-    assert len(simplified.exterior.coords) < len(detailed.exterior.coords)
-    assert simplified.hausdorff_distance(detailed) <= 0.0500001
+    tolerance_mm = min(0.008, 0.5 * 6.0 / width_px)
+    assert len(simplified.interiors) == 1
+    assert simplified.exterior.hausdorff_distance(detailed.exterior) <= tolerance_mm
+    assert simplified.interiors[0].hausdorff_distance(detailed.interiors[0]) <= tolerance_mm
 
 
 def _mesh_planar_footprint(mesh: trimesh.Trimesh):

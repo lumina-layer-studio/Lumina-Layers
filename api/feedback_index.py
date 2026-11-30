@@ -618,6 +618,7 @@ def generate_index_markdown(
         "enable_wipe_tower_auto_placement",
         "enable_smooth_vector_preview",
         "vector_preview_renderer",
+        "vector_preview_fallback_reason",
     ):
         snapshot_lines.append(f"- {key}: {_safe_str(context.get(key))}")
 
@@ -741,12 +742,14 @@ def generate_summary_text(ticket_id: str, payload: dict[str, Any]) -> str:
     renderer_labels = {
         "vector_analytic": "平滑轮廓",
         "segmented": "分段模型",
-        None: "(当前不适用)",
+        None: "(未记录)",
     }
     vector_renderer_line = (
         f"矢量预览：{vector_preference_label}；当前轻量模型："
         f"{renderer_labels.get(vector_preview_renderer, '(未知)')}。"
     )
+    if context.get("vector_preview_fallback_reason"):
+        vector_renderer_line += f" 回退原因：{context['vector_preview_fallback_reason']}。"
 
     action_history = context.get("action_history") or []
     recent = list(_iter_list(action_history))[-5:]

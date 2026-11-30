@@ -6,9 +6,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, MutableMapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
+import errno
 import os
+import re
+import shutil
 import tempfile
 import uuid
 from pathlib import Path
@@ -17,9 +20,12 @@ from typing import Any
 import numpy as np
 
 from api.session_store import SessionStore
+from api.structured_logging import get_logger
 from config import TEMP_DIR
+from core.errors import PreviewCacheShortWriteError, PreviewCacheStorageError
 
 
+log = get_logger(__name__)
 ARTIFACT_SCHEMA = "preview_cache_artifact_v1"
 PREVIEW_CACHE_REVISION_KEY = "preview_cache_revision"
 PREVIEW_CACHE_MAX_BYTES_ENV = "LUMINA_PREVIEW_CACHE_MAX_BYTES"
@@ -648,24 +654,21 @@ def save_preview_cache_fields(
     updated["metadata"][PREVIEW_CACHE_REVISION_KEY] = uuid.uuid4().hex
     artifact_dir = _artifact_dir_for_ref(updated)
 
-    for field_name, array in dirty_fields.items():
-        if not isinstance(array, np.ndarray):
-            raise TypeError(f"Preview cache field {field_name!r} must be a NumPy array")
-        existing = updated["fields"].get(field_name)
-        revision = int(existing.get("revision", 0)) + 1 if existing else 1
-        artifact_array = _prepare_array_for_artifact(
-            field_name,
-            array,
-            updated.get("metadata", {}),
-        )
-        path, field_ref = _write_new_array_field(
-            field_name,
-            artifact_array,
-            artifact_dir,
-            revision=revision,
-        )
-        store.register_temp_file(session_id, path)
-        updated["fields"][field_name] = field_ref
+    with ExitStack() as rollback:
+        for field_name, array in dirty_fields.items():
+            if not isinstance(array, np.ndarray):
+                raise TypeError(f"Preview cache field {field_name!r} must be a NumPy array")
+            existing = updated["fields"].get(field_name)
+            revision = int(existing.get("revision", 0)) + 1 if existing else 1
+            artifact_array = _prepare_array_for_artifact(field_name, array, updated["metadata"])
+            path, field_ref = _write_new_array_field(
+                field_name, artifact_array, artifact_dir, revision=revision,
+            )
+            rollback.callback(_delete_if_exists, path)
+            updated["fields"][field_name] = field_ref
+        for field_name in dirty_fields:
+            store.register_temp_file(session_id, updated["fields"][field_name]["path"])
+        rollback.pop_all()
 
     return updated
 
@@ -776,6 +779,75 @@ def _safe_field_name(field_name: str) -> str:
     )
 
 
+def _free_bytes_at(directory: Path) -> int | None:
+    # mkdir itself may have failed. Its closest existing parent owns the target volume.
+    for path in (directory, *directory.parents):
+        try:
+            return shutil.disk_usage(path).free
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            break
+    return None
+
+
+def _storage_error_type(
+    error: OSError, array: np.ndarray | None, free_bytes: int | None,
+) -> type[PreviewCacheStorageError] | None:
+    if error.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
+        return PreviewCacheStorageError
+    winerror = getattr(error, "winerror", None)
+    if winerror in (39, 112):  # ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL
+        return PreviewCacheStorageError
+    if error.errno is not None or winerror is not None or array is None:
+        return None
+    # NumPy tofile can lose errno and report only requested/written element counts.
+    short_write = re.fullmatch(r"(\d+) requested and (\d+) written", str(error))
+    if short_write is None:
+        return None
+    requested, written = map(int, short_write.groups())
+    if written >= requested:
+        return None
+    itemsize = array.itemsize if requested == array.size else 1
+    if free_bytes is not None and free_bytes < (requested - written) * itemsize:
+        return PreviewCacheStorageError
+    return PreviewCacheShortWriteError
+
+
+@contextmanager
+def preview_cache_write(
+    field_name: str,
+    directory: str | os.PathLike[str],
+    *,
+    array: np.ndarray | None = None,
+) -> Iterator[None]:
+    """Classify cache write failures while partial files still occupy the volume."""
+    try:
+        yield
+    except OSError as exc:
+        free_bytes = _free_bytes_at(Path(directory))
+        # The total encoded size of a streamed pickle is unknown on failure.
+        requested_bytes = array.nbytes if array is not None else None
+        log.error(
+            "Could not write preview cache artifact",
+            extra={
+                "event": "preview_cache_artifact_write_failed",
+                "field": field_name,
+                "requested_bytes": requested_bytes if requested_bytes is not None else "unknown",
+                "artifact_dir": str(directory),
+                "free_bytes": free_bytes if free_bytes is not None else "unknown",
+                "errno": exc.errno if exc.errno is not None else "unreported",
+                "winerror": getattr(exc, "winerror", None),
+                "error_type": type(exc).__name__,
+                "error_message": str(exc),
+            },
+        )
+        storage_error = _storage_error_type(exc, array, free_bytes)
+        if storage_error is not None:
+            raise storage_error(field_name, requested_bytes, free_bytes) from exc
+        raise
+
+
 def _write_new_array_field(
     field_name: str,
     array: np.ndarray,
@@ -783,23 +855,22 @@ def _write_new_array_field(
     *,
     revision: int = 1,
 ) -> tuple[str, dict[str, Any]]:
-    artifact_dir.mkdir(parents=True, exist_ok=True)
-    safe_name = _safe_field_name(field_name)
-    fd, tmp_path = tempfile.mkstemp(
-        prefix=f"preview_cache_{safe_name}_",
-        suffix=".tmp",
-        dir=str(artifact_dir),
-    )
-    final_path = f"{tmp_path[:-4]}.npy"
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            np.save(handle, array, allow_pickle=False)
-        os.replace(tmp_path, final_path)
-        field_ref = _build_field_ref(final_path, array, revision=revision)
-    except BaseException:
-        _delete_if_exists(tmp_path)
-        _delete_if_exists(final_path)
-        raise
+    with ExitStack() as rollback:
+        with preview_cache_write(field_name, artifact_dir, array=array):
+            artifact_dir.mkdir(parents=True, exist_ok=True)
+            fd, tmp_path = tempfile.mkstemp(
+                prefix=f"preview_cache_{_safe_field_name(field_name)}_",
+                suffix=".tmp",
+                dir=artifact_dir,
+            )
+            rollback.callback(_delete_if_exists, tmp_path)
+            with os.fdopen(fd, "wb") as handle:
+                np.save(handle, array, allow_pickle=False)
+            final_path = f"{tmp_path[:-4]}.npy"
+            os.replace(tmp_path, final_path)
+            rollback.callback(_delete_if_exists, final_path)
+            field_ref = _build_field_ref(final_path, array, revision=revision)
+        rollback.pop_all()
     return final_path, field_ref
 
 
@@ -823,3 +894,8 @@ def _delete_if_exists(path: str) -> None:
         os.remove(path)
     except FileNotFoundError:
         return
+    except OSError as exc:
+        log.warning("Could not remove failed preview cache artifact", extra={
+            "event": "preview_cache_artifact_cleanup_failed", "path": path,
+            "error_type": type(exc).__name__, "error_message": str(exc),
+        })

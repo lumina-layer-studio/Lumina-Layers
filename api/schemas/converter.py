@@ -1731,17 +1731,20 @@ class VectorPreviewRendererRequest(BaseModel):
     )
 
 
-class VectorPreviewRendererResponse(BaseModel):
-    """Pending state returned after scheduling a renderer-only rebuild.
+PreviewGlbRenderer = Literal["vector_analytic", "segmented"]
 
-    仅重建 renderer 后返回的 pending 状态。
-    """
+
+class VectorPreviewRendererResponse(BaseModel):
+    """The submitted job's state. Only a published GLB has a renderer."""
 
     session_id: str
-    status: Literal["pending"] = "pending"
+    status: Literal["pending", "ready", "error"] = "pending"
     job_token: str
-    glb_url: None = None
-    renderer: Literal["vector_analytic", "segmented"]
+    requested_renderer: PreviewGlbRenderer
+    glb_url: str | None = None
+    renderer: PreviewGlbRenderer | None = None
+    fallback_reason: str | None = None
+    error: str | None = None
 
 
 class BedSizeItem(BaseModel):

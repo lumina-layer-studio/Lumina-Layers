@@ -2277,15 +2277,24 @@ def _load_vector_parse_clip_cache_artifact(path, expected_cache_key):
 def _load_vector_parse_clip_cache_artifact_by_provenance(
     path,
     expected_provenance,
+    *,
+    include_shape_data: bool = True,
 ):
-    """Load a parse/clip artifact matching server-held provenance."""
+    """Load a parse/clip artifact matching server-held provenance.
+
+    A display-only consumer may omit the pre-occlusion parse records before
+    copying and restoring the native grid on the records it actually uses.
+    """
 
     if not isinstance(expected_provenance, str) or not expected_provenance:
         return None
     payload = _read_vector_parse_clip_cache_artifact(path)
     if payload is None or payload.get("provenance") != expected_provenance:
         return None
-    return _copy_vector_parse_clip_cache_entry(payload["entry"])
+    entry = payload["entry"]
+    if not include_shape_data:
+        entry = {**entry, "shape_data": ()}
+    return _copy_vector_parse_clip_cache_entry(entry)
 
 
 def _get_image_processor_class():

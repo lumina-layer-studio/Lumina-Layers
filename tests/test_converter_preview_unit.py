@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures.process import BrokenProcessPool
+import errno
 import inspect
 import io
 import json
@@ -669,6 +670,25 @@ def test_empty_svg_real_worker_returns_actionable_422(tmp_path: Path) -> None:
 
 class TestPreviewRegistrationFailureRollback:
     """Preview failures after session creation should not leave hidden sessions."""
+
+    def test_cache_disk_full_during_publication_returns_507_and_rolls_back(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    ) -> None:
+        def fail_save(*args, **kwargs):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        registry = FileRegistry()
+        monkeypatch.setattr(np, "save", fail_save)
+        response, store = _run_preview_with_local_dependencies(
+            monkeypatch, tmp_path, registry=registry,
+        )
+        assert response.status_code == 507, response.text
+        assert response.json()["detail"]["code"] == "preview_cache_insufficient_storage"
+        assert store.created_session_ids
+        for session_id in store.created_session_ids:
+            assert store.get(session_id) is None
+            assert registry.get_session_entries(session_id) == {}
+        assert list(tmp_path.iterdir()) == []
 
     def test_preview_cache_externalize_failure_cleans_pre_registration_files(
         self,

@@ -637,7 +637,7 @@ def test_worker_generate_preview_precomputes_response_payloads(tmp_path) -> None
             os.unlink(path)
 
 
-def test_worker_generate_preview_cleans_temp_artifacts_when_serialization_fails(
+def test_worker_generate_preview_cleans_temp_artifacts_when_metadata_cannot_be_pickled(
     tmp_path,
 ) -> None:
     preview_img = np.zeros((4, 6, 4), dtype=np.uint8)
@@ -660,7 +660,7 @@ def test_worker_generate_preview_cleans_temp_artifacts_when_serialization_fails(
                 "percentage": 100.0,
             }
         ],
-        "color_conf": {},
+        "color_conf": {"unpicklable_value": lambda: None},
         "vector_parse_clip_cache_blob": b"parse-clip-artifact",
     }
 
@@ -670,9 +670,8 @@ def test_worker_generate_preview_cleans_temp_artifacts_when_serialization_fails(
             return_value=(preview_img, cache_payload, "OK"),
         ),
         patch("config.TEMP_DIR", str(tmp_path)),
-        patch("pickle.dump", side_effect=RuntimeError("pickle failed")),
     ):
-        with pytest.raises(RuntimeError, match="pickle failed"):
+        with pytest.raises(AttributeError, match="pickle"):
             worker_generate_preview(
                 image_path="image.png",
                 lut_path="lut.npy",

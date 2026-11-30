@@ -1,7 +1,20 @@
-import { ModelingMode } from "../api/types";
+import { ModelingMode, type VectorPreviewRenderer } from "../api/types";
 import { isSvgImageFile } from "./imageRotation";
 
-export type VectorPreviewRenderer = "vector_analytic" | "segmented";
+export interface PreviewGlbRender {
+  url: string;
+  renderer: VectorPreviewRenderer;
+  fallbackReason: string | null;
+}
+
+/** Keep diagnostics attached to the displayed asset across edits and session changes. */
+export function currentPreviewGlbRender(state: {
+  previewGlbUrl: string | null;
+  previewGlbRender: PreviewGlbRender | null;
+}): PreviewGlbRender | null {
+  const result = state.previewGlbRender;
+  return result && result.url === state.previewGlbUrl ? result : null;
+}
 
 export interface VectorPreviewRendererState {
   imageFile: File | null;

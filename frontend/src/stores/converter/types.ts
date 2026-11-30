@@ -1,4 +1,5 @@
 import type { PresetNameError, SavePresetResult, PresetOptions } from "../conversionPreferences";
+import type { PreviewGlbRender } from "../../utils/vectorPreviewRenderer";
 import type { ApiRequestOptions } from "../../api/client";
 import type {
   AutoHeightMode,
@@ -356,6 +357,7 @@ export interface ConverterRuntimeState {
 
   // 3D 预览
   previewGlbUrl: string | null;
+  previewGlbRender: PreviewGlbRender | null;
   previewPerformanceTiming: PerformanceTiming | null;
   generatePerformanceTiming: PerformanceTiming | null;
   lutMatchMode: string | null;
@@ -721,7 +723,7 @@ export interface ConverterActions {
    * poller via a monotonic token so stale results can never overwrite
    * the freshest GLB. 异步 GLB 轮询；各 replace 成功后一行调用即可。
    */
-  _pollAsyncGlb: () => void;
+  _pollAsyncGlb: (expectedJobToken?: string) => void;
 
   /** Rebuild only the lightweight GLB renderer for the current SVG session. */
   rebuildVectorPreviewRenderer: (

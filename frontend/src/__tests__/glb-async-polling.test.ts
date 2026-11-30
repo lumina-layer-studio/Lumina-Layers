@@ -71,6 +71,9 @@ describe("converter store: async GLB polling", () => {
       glb_url: "/api/files/fresh.glb",
       job_token: "token-1",
       error: null,
+      requested_renderer: "vector_analytic",
+      renderer: "segmented",
+      fallback_reason: "shape_limit",
       color_contours: {
         ff0000: [[[0, 0], [1, 0], [1, 1]]],
       },
@@ -88,6 +91,9 @@ describe("converter store: async GLB polling", () => {
     );
     expect(useConverterStore.getState().colorContours).toEqual({
       ff0000: [[[0, 0], [1, 0], [1, 1]]],
+    });
+    expect(useConverterStore.getState().previewGlbRender).toEqual({
+      url: "/api/files/fresh.glb", renderer: "segmented", fallbackReason: "shape_limit",
     });
 
     // Second advance: should not trigger another poll since we're done.
@@ -130,6 +136,27 @@ describe("converter store: async GLB polling", () => {
       "/api/files/fresh.glb",
     );
     expect(getGlbStatusMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits for the acknowledged job and accepts its segmented fallback", async () => {
+    const ready = {
+      session_id: "sid-test", status: "ready", job_token: "new", error: null,
+      glb_url: "/api/files/fallback.glb", requested_renderer: "vector_analytic",
+      renderer: "segmented", fallback_reason: "incomplete_coverage",
+    };
+    getGlbStatusMock
+      .mockResolvedValueOnce({ ...ready, job_token: "old", glb_url: "/api/files/late.glb" })
+      .mockResolvedValueOnce({ ...ready, job_token: "old", status: "error", glb_url: null, error: "superseded" })
+      .mockResolvedValueOnce(ready);
+
+    useConverterStore.getState()._pollAsyncGlb("new");
+    await vi.advanceTimersToNextTimerAsync();
+    expect(useConverterStore.getState().previewGlbUrl).toBe("/api/files/stale.glb");
+    await vi.advanceTimersToNextTimerAsync();
+    await vi.advanceTimersToNextTimerAsync();
+    expect(useConverterStore.getState().previewGlbRender).toEqual({
+      url: "/api/files/fallback.glb", renderer: "segmented", fallbackReason: "incomplete_coverage",
+    });
   });
 
   it("stops polling when the session changes mid-flight", async () => {

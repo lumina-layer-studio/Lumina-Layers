@@ -55,14 +55,20 @@ jobs:
           python = pathlib.Path('.venv') / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
           subprocess.run([str(python), 'scripts/verify_source_install.py',
                           '--report-dir', 'source-install-report'], check=True)
-      - name: Verify material cache and cloud install UI
+      - name: Verify material, preview and vectorizer UI
         if: runner.os == 'Linux'
         run: |
           python scripts/run_vitest.py run \
             src/__tests__/material-solver-cache-status-card.test.tsx \
             src/__tests__/material-cloud-sync-panel.test.tsx \
             src/__tests__/material-sync-api.test.ts \
-            src/__tests__/material-cache-api.test.ts
+            src/__tests__/material-cache-api.test.ts \
+            src/__tests__/vectorPreviewRenderer.test.ts \
+            src/__tests__/glb-async-polling.test.ts \
+            src/__tests__/project-converter-adapter.test.ts \
+            src/__tests__/vectorizer.test.ts \
+            src/api/__tests__/client.test.ts \
+            src/utils/__tests__/bugReportContext.test.ts
           pnpm --dir frontend exec tsc --noEmit -p tsconfig.app.json
       - name: Exercise OpenMP isolation in the macOS source environment
         if: runner.os == 'macOS'
@@ -124,11 +130,15 @@ jobs:
           tests/test_registry_catalog_errors_unit.py
           tests/test_async_glb_unit.py
           tests/test_glb_cancellation_unit.py
+          tests/test_preview_cache_artifacts_unit.py
+          tests/test_async_jobs.py::test_preview_storage_error_survives_worker_transport_and_async_poll
           tests/test_preview_mesh_cache_unit.py -q
 
       - name: Exercise layered geometry and 3MF writer contracts
         run: >-
           python -m pytest
+          tests/test_fridge_cavity_intervals_unit.py
+          tests/test_vector_glb_v2_kernel_unit.py
           tests/test_layered_surface_mesh_unit.py
           tests/test_layered_surface_mesh_properties.py
           tests/test_unified_layered_meshing_integration.py
@@ -201,11 +211,15 @@ jobs:
           tests/test_registry_catalog_errors_unit.py
           tests/test_async_glb_unit.py
           tests/test_glb_cancellation_unit.py
+          tests/test_preview_cache_artifacts_unit.py
+          tests/test_async_jobs.py::test_preview_storage_error_survives_worker_transport_and_async_poll
           tests/test_preview_mesh_cache_unit.py -q
 
       - name: Exercise production geometry and writer contracts
         run: >-
           python -m pytest
+          tests/test_fridge_cavity_intervals_unit.py
+          tests/test_vector_glb_v2_kernel_unit.py
           tests/test_geos_buffer_fast_unit.py
           tests/test_vector_engine_fixes_unit.py
           tests/test_layered_surface_mesh_unit.py

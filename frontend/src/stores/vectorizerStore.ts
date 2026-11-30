@@ -2,6 +2,9 @@ import { create } from "zustand";
 import type { VectorizeParams, VectorizeResponse } from "../api/types";
 import { apiErrorToVisibleMessage } from "../api/client";
 import { vectorizeImage } from "../api/vectorizer";
+import { isSvgImageFile } from "../utils/imageRotation";
+
+export const SVG_INPUT_HINT = "vec.svg_input_hint";
 
 export interface VectorizerState {
   imageFile: File | null;
@@ -62,6 +65,10 @@ export const useVectorizerStore = create<VectorizerState & VectorizerActions>(
     params: { ...DEFAULT_PARAMS },
 
     setImageFile: (file: File | null) => {
+      if (isSvgImageFile(file)) {
+        set({ error: SVG_INPUT_HINT });
+        return;
+      }
       get().abortController?.abort();
       set({ isProcessing: false, abortController: null });
       const prev = get().imagePreviewUrl;
@@ -84,6 +91,11 @@ export const useVectorizerStore = create<VectorizerState & VectorizerActions>(
     submit: async () => {
       const { imageFile, params } = get();
       if (!imageFile) return;
+      // Older projects can restore an image directly into the store.
+      if (isSvgImageFile(imageFile)) {
+        set({ error: SVG_INPUT_HINT });
+        return;
+      }
 
       const controller = new AbortController();
       set({ isProcessing: true, error: null, result: null, abortController: controller });

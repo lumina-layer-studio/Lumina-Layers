@@ -1,4 +1,5 @@
 import {
+  type GlbStatusResponse,
   GLB_STATUS_TIMEOUT_MS,
   fetchLayerImages as apiFetchLayerImages,
   getGlbStatus as apiGetGlbStatus,
@@ -150,9 +151,10 @@ function _startGlbStatusPolling(
   sessionId: string,
   applyGlbResult: (
     url: string,
-    colorContours?: Record<string, number[][][]> | null,
+    status: GlbStatusResponse,
   ) => void,
   getCurrentSessionId: () => string | null,
+  expectedJobToken?: string,
 ): void {
   _glbPollSequence += 1;
   const mySeq = _glbPollSequence;
@@ -178,14 +180,15 @@ function _startGlbStatusPolling(
       retryDelayMs = GLB_POLL_INTERVAL_MS;
       retrying = false;
 
-      if (status.status === "ready" && status.glb_url) {
+      const isExpectedJob = expectedJobToken === undefined || status.job_token === expectedJobToken;
+      if (isExpectedJob && status.status === "ready" && status.glb_url) {
         const normalized = normalizeResourceUrl(status.glb_url);
         if (normalized) {
-          applyGlbResult(normalized, status.color_contours ?? null);
+          applyGlbResult(normalized, status);
         }
         return;
       }
-      if (status.status === "error") {
+      if (isExpectedJob && status.status === "error") {
         // GLB build failed but the 2D preview already updated; keep the
         // old 3D preview rather than surfacing a modal — the user can
         // retry via any replace action to re-trigger a build.
@@ -197,8 +200,7 @@ function _startGlbStatusPolling(
         });
         return;
       }
-      // idle / pending — continue polling on next tick.
-      // idle / pending 继续轮询下一轮。
+      // Pending, idle, or a snapshot from before the acknowledged job.
       window.setTimeout(() => {
         void tick();
       }, GLB_POLL_INTERVAL_MS);
@@ -232,6 +234,16 @@ export function cancelDerivedPreviewWork(): void {
   _vectorRendererRequestSequence += 1;
 }
 
+/** Once a fresh session is visible, honor renderer changes made while its preview was in flight. */
+export function startPublishedPreviewGlb(state: ConverterState & ConverterActions, submittedSmooth: boolean): void {
+  const latestSmooth = useSettingsStore.getState().enableSmoothVectorPreview;
+  if (latestSmooth !== submittedSmooth && resolveVectorPreviewRenderer(state, latestSmooth)) {
+    void state.rebuildVectorPreviewRenderer(latestSmooth);
+  } else if (!state.previewGlbUrl) {
+    state._pollAsyncGlb();
+  }
+}
+
 export function createDerivedPreviewActions(
   set: (partial: Partial<ConverterState>) => void,
   _get: () => ConverterState & ConverterActions,
@@ -239,26 +251,33 @@ export function createDerivedPreviewActions(
   return {
     // --- GLB 预览 ---
     setPreviewGlbUrl: (url: string | null) => set({ previewGlbUrl: url }),
-    _pollAsyncGlb: () => {
+    _pollAsyncGlb: (expectedJobToken) => {
       const sid = _get().sessionId;
       if (!sid) return;
       _startGlbStatusPolling(
         sid,
-        (url, colorContours) =>
+        (url, status) =>
           set({
             previewGlbUrl: url,
+            previewGlbRender: status.renderer
+              ? { url, renderer: status.renderer, fallbackReason: status.fallback_reason ?? null }
+              : null,
             modelUrl: null,
-            ...(colorContours ? { colorContours } : {}),
+            ...(status.color_contours ? { colorContours: status.color_contours } : {}),
           }),
         () => _get().sessionId,
+        expectedJobToken,
       );
     },
     rebuildVectorPreviewRenderer: async (
       enableSmoothVectorPreview: boolean,
     ) => {
       const requested = _get();
+      const preferenceMatches = () =>
+        useSettingsStore.getState().enableSmoothVectorPreview === enableSmoothVectorPreview;
       if (
         !requested.sessionId ||
+        !preferenceMatches() ||
         resolveVectorPreviewRenderer(
           requested,
           enableSmoothVectorPreview,
@@ -270,43 +289,29 @@ export function createDerivedPreviewActions(
       const sessionId = requested.sessionId;
       const previewRevision = requested.previewRequestRevision;
       const sequence = ++_vectorRendererRequestSequence;
+      // Invalidate any outstanding GET as soon as the user changes the renderer.
+      const pollSequence = ++_glbPollSequence;
+      const isCurrentRequest = (state: ConverterState) =>
+        sequence === _vectorRendererRequestSequence &&
+        state.sessionId === sessionId &&
+        state.previewRequestRevision === previewRevision &&
+        preferenceMatches();
       const runRequest = async (): Promise<void> => {
-        const beforeRequest = _get();
-        if (
-          sequence !== _vectorRendererRequestSequence ||
-          beforeRequest.sessionId !== sessionId ||
-          beforeRequest.previewRequestRevision !== previewRevision ||
-          useSettingsStore.getState().enableSmoothVectorPreview !==
-          enableSmoothVectorPreview
-        ) {
-          return;
-        }
+        if (!isCurrentRequest(_get())) return;
         try {
           const response = await apiRebuildVectorPreviewRenderer(
             sessionId,
             enableSmoothVectorPreview,
           );
           const latest = _get();
-          if (
-            sequence !== _vectorRendererRequestSequence ||
-            latest.sessionId !== sessionId ||
-            latest.previewRequestRevision !== previewRevision ||
-            response.session_id !== sessionId ||
-            useSettingsStore.getState().enableSmoothVectorPreview !==
-            enableSmoothVectorPreview
-          ) {
+          if (!isCurrentRequest(latest) || response.session_id !== sessionId) {
             return;
           }
-          latest._pollAsyncGlb();
+          // A concurrent edit can publish a newer job before this POST returns.
+          latest._pollAsyncGlb(pollSequence === _glbPollSequence ? response.job_token : undefined);
         } catch (error) {
           const latest = _get();
-          if (
-            sequence !== _vectorRendererRequestSequence ||
-            latest.sessionId !== sessionId ||
-            latest.previewRequestRevision !== previewRevision
-          ) {
-            return;
-          }
+          if (!isCurrentRequest(latest)) return;
           postClientLog("converter: vector renderer rebuild failed", {
             scope: "converter",
             phase: "vector-renderer-rebuild",
@@ -315,6 +320,8 @@ export function createDerivedPreviewActions(
               error: summarizeErrorForLog(error),
             },
           });
+          // The server may have accepted the rebuild even if its reply was lost.
+          latest._pollAsyncGlb();
         }
       };
 

@@ -2382,7 +2382,7 @@ def get_segmented_glb_status(
         - ``ready``   — 新 GLB 已写入 FileRegistry，URL 在 ``glb_url`` 中。
         - ``error``   — 后台构建失败；安全公开文案在 ``error`` 中。
 
-    The payload is ``{ status, glb_url, job_token, error, color_contours }``.
+    A ready snapshot reports the renderer of the published file and any fallback reason.
     ``glb_url`` is the same ``/api/files/<id>`` form the synchronous code
     used to return, so the frontend can feed it straight into
     ``previewGlbUrl`` without any rewriting. ``color_contours`` is included
@@ -2400,27 +2400,13 @@ def get_segmented_glb_status(
     # frontend can poll through the brief window between session create
     # and first /preview completion without getting spurious 409s.
     # 尚无 preview_cache：视为 idle，避免新会话短暂窗口期 polling 报 409。
-    if not isinstance(cache, dict):
-        return {
-            "session_id": session_id,
-            "status": "idle",
-            "glb_url": None,
-            "job_token": None,
-            "error": None,
-        }
-
-    snapshot = get_glb_status(cache)
+    snapshot = get_glb_status(cache if isinstance(cache, dict) else {})
     cache_state = cache.get("metadata", {}) if is_preview_cache_artifact_ref(cache) else cache
     return {
         "session_id": session_id,
-        "status": snapshot.get("status", "idle"),
-        "glb_url": snapshot.get("glb_url"),
-        "job_token": snapshot.get("job_token"),
-        "error": snapshot.get("error"),
+        **snapshot,
         "color_contours": (
-            cache_state.get("color_contours")
-            if snapshot.get("status") == "ready"
-            else None
+            cache_state.get("color_contours") if snapshot["status"] == "ready" else None
         ),
     }
 
@@ -2494,32 +2480,33 @@ def rebuild_vector_preview_renderer(
         if request.enable_smooth_vector_preview
         else "segmented"
     )
-    renderer_metadata = {
-        "enable_smooth_vector_preview": bool(
-            request.enable_smooth_vector_preview
-        ),
-        "vector_preview_renderer": requested_renderer,
-    }
     job_token = schedule_glb_build(
         request.session_id,
         store,
         registry,
         cache,
-        metadata_updates=renderer_metadata,
+        metadata_updates={"enable_smooth_vector_preview": request.enable_smooth_vector_preview},
     )
     log.info(
         "Vector preview renderer rebuild scheduled",
         extra={
             "event": "converter_vector_preview_renderer_done",
             "session_id": request.session_id,
-            "renderer": requested_renderer,
+            "requested_renderer": requested_renderer,
             "job_token": job_token,
         },
     )
+    latest = store.get(request.session_id)
+    latest_cache = latest.get("preview_cache") if latest else None
+    if isinstance(latest_cache, dict):
+        snapshot = get_glb_status(latest_cache)
+        if snapshot["job_token"] == job_token:
+            return VectorPreviewRendererResponse(session_id=request.session_id, **snapshot)
+    # A subsequent edit may have superseded this job before the acknowledgement.
     return VectorPreviewRendererResponse(
         session_id=request.session_id,
         job_token=job_token,
-        renderer=requested_renderer,
+        requested_renderer=requested_renderer,
     )
 
 

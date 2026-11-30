@@ -244,6 +244,27 @@ def _native_vector_cache(sid: str, tmp_path: Path) -> dict:
 
 
 class TestRendererDispatch:
+    def test_high_precision_budget_applies_to_analytic_color_groups_and_reuse(self, tmp_path: Path) -> None:
+        sid = _seed_session(tmp_path)
+        cache = _native_vector_cache(sid, tmp_path)
+        # A single smooth outline with 129 local colour bands of equal height.
+        rgb = np.zeros((258, 258, 3), dtype=np.uint8)
+        rgb[:, :, 0] = np.repeat(np.arange(129, dtype=np.uint8), 2)
+        cache.update(matched_rgb=rgb, height_identity_rgb=np.zeros_like(rgb),
+                     mask_solid=np.ones(rgb.shape[:2], dtype=bool), glb_max_meshes=256)
+        high = async_glb_module._build_preview_glb(
+            session_id=sid, store=_test_store, cache=cache, output_path=str(tmp_path / "high.glb"),
+        )
+        assert high.renderer == "vector_analytic"
+        assert Path(high.path).read_bytes()[:4] == b"glTF"
+        # A prior high precision mesh cannot bypass a lower budget.
+        cache.pop("glb_max_meshes")
+        standard = async_glb_module._build_preview_glb(
+            session_id=sid, store=_test_store, cache=cache, output_path=str(tmp_path / "standard.glb"),
+        )
+        assert standard.renderer == "segmented"
+        assert standard.fallback_reason == "color_group_limit"
+
     @pytest.mark.parametrize("smooth", [False, True])
     def test_new_session_reuses_mesh_and_contours_after_first_session_closes(
         self, tmp_path: Path, smooth: bool,
@@ -253,7 +274,7 @@ class TestRendererDispatch:
             cache = _native_vector_cache(sid, tmp_path)
             cache.update(enable_smooth_vector_preview=smooth, target_width_mm=width)
             target = tmp_path / f"{name}.glb"
-            path, renderer = async_glb_module._build_preview_glb(
+            path, renderer, _ = async_glb_module._build_preview_glb(
                 session_id=sid, store=_test_store, cache=cache, output_path=str(target),
             )
             assert path == str(target)
@@ -280,7 +301,7 @@ class TestRendererDispatch:
 
         def render(name: str) -> bytes:
             target = tmp_path / f"{name}.glb"
-            path, _ = async_glb_module._build_preview_glb(
+            path, _, _ = async_glb_module._build_preview_glb(
                 session_id=sid, store=_test_store, cache=cache, output_path=str(target),
             )
             assert path and not cache["_glb_reused"]
@@ -303,7 +324,7 @@ class TestRendererDispatch:
             lambda *_args, **_kwargs: pytest.fail("valid artifact must reach analytic renderer"),
         )
         output = tmp_path / "real-analytic.glb"
-        path, renderer = async_glb_module._build_preview_glb(
+        path, renderer, _ = async_glb_module._build_preview_glb(
             session_id=sid, store=_test_store, cache=cache, output_path=str(output),
         )
         assert renderer == "vector_analytic"
@@ -337,7 +358,7 @@ class TestRendererDispatch:
 
         monkeypatch.setattr(async_glb_module, "generate_segmented_glb", segmented)
         output = tmp_path / "fallback.glb"
-        path, renderer = async_glb_module._build_preview_glb(
+        path, renderer, _ = async_glb_module._build_preview_glb(
             session_id=sid, store=_test_store, cache=cache, output_path=str(output),
         )
         assert renderer == "segmented"
@@ -379,7 +400,7 @@ class TestRendererDispatch:
         )
 
         output_path = tmp_path / "analytic.glb"
-        result, renderer = async_glb_module._build_preview_glb(
+        result, renderer, _ = async_glb_module._build_preview_glb(
             session_id=sid,
             store=_test_store,
             cache=cache,
@@ -421,7 +442,7 @@ class TestRendererDispatch:
 
         monkeypatch.setattr(async_glb_module, "export_vector_quick_preview_glb", export)
 
-        _result, renderer = async_glb_module._build_preview_glb(
+        _result, renderer, _ = async_glb_module._build_preview_glb(
             session_id=sid,
             store=_test_store,
             cache=cache,
@@ -477,7 +498,7 @@ class TestRendererDispatch:
         monkeypatch.setattr(async_glb_module, "generate_segmented_glb", segmented)
 
         output_path = tmp_path / "segmented.glb"
-        result, renderer = async_glb_module._build_preview_glb(
+        result, renderer, _ = async_glb_module._build_preview_glb(
             session_id=sid,
             store=_test_store,
             cache=cache,
@@ -507,7 +528,7 @@ class TestRendererDispatch:
 
         monkeypatch.setattr(async_glb_module, "generate_segmented_glb", segmented)
 
-        result, renderer = async_glb_module._build_preview_glb(
+        result, renderer, _ = async_glb_module._build_preview_glb(
             session_id=sid,
             store=_test_store,
             cache=cache,
@@ -543,7 +564,7 @@ class TestRendererDispatch:
 
         monkeypatch.setattr(async_glb_module, "generate_segmented_glb", segmented)
 
-        result, renderer = async_glb_module._build_preview_glb(
+        result, renderer, _ = async_glb_module._build_preview_glb(
             session_id=sid,
             store=_test_store,
             cache=cache,
@@ -561,6 +582,35 @@ class TestRendererDispatch:
 
 
 class TestRendererRebuildEndpoint:
+    @pytest.mark.parametrize("analytic_source", [False, True])
+    def test_status_reports_the_renderer_of_the_downloaded_glb(
+        self, tmp_path: Path, analytic_source: bool,
+    ) -> None:
+        sid = _seed_session(tmp_path)
+        cache = _native_vector_cache(sid, tmp_path)
+        if not analytic_source:
+            cache.pop("vector_parse_clip_cache_path")
+        # A previous build must not lend its outcome to the new job.
+        cache.update(glb_job_token="previous-job", glb_url="/api/files/old",
+                     glb_renderer="segmented", glb_fallback_reason="old_reason")
+        _test_store.put(sid, "preview_cache", cache)
+        ack = client.post("/api/convert/vector-preview-renderer", json={
+            "session_id": sid, "enable_smooth_vector_preview": True,
+        })
+        assert ack.status_code == 200
+        submitted = ack.json()
+        assert submitted["requested_renderer"] == "vector_analytic"
+        if submitted["status"] == "pending":
+            assert submitted["renderer"] is None and submitted["fallback_reason"] is None
+        ready = _wait_for_status(sid, lambda state: state["status"] == "ready")
+        assert ready["job_token"] == submitted["job_token"]
+        assert ready["requested_renderer"] == "vector_analytic"
+        assert ready["renderer"] == ("vector_analytic" if analytic_source else "segmented")
+        assert ready["fallback_reason"] == (None if analytic_source else "source_unavailable")
+        if submitted["status"] == "ready":
+            assert submitted["renderer"] == ready["renderer"]
+        assert client.get(ready["glb_url"]).content[:4] == b"glTF"
+
     @pytest.mark.parametrize("modeling_mode", ["vector", ModelingMode.VECTOR])
     def test_updates_renderer_only_and_schedules_same_session(
         self,
@@ -611,21 +661,19 @@ class TestRendererRebuildEndpoint:
             "status": "pending",
             "job_token": "renderer-job-token",
             "glb_url": None,
-            "renderer": "segmented",
+            "requested_renderer": "segmented",
+            "renderer": None, "fallback_reason": None, "error": None,
         }
         assert scheduled and scheduled[0][0] == sid
         assert scheduled[0][2] == {
             "enable_smooth_vector_preview": False,
-            "vector_preview_renderer": "segmented",
         }
         after = _test_store.get(sid)["preview_cache"]
         assert after["enable_smooth_vector_preview"] is False
-        assert after["vector_preview_renderer"] == "segmented"
         assert after["matched_rgb"] is original_matched
         for key in before:
             if key not in {
                 "enable_smooth_vector_preview",
-                "vector_preview_renderer",
             }:
                 assert after[key] is before[key]
 
@@ -982,7 +1030,7 @@ class TestGlbStatusLifecycle:
         monkeypatch.setattr(
             async_glb_module,
             "_build_preview_glb",
-            lambda **_kwargs: (str(glb_path), "segmented"),
+            lambda **_kwargs: async_glb_module._GlbBuildResult(str(glb_path), "segmented"),
         )
         original_with_metadata = async_glb_module._with_cache_metadata
 
@@ -1045,7 +1093,7 @@ class TestGlbStatusLifecycle:
         monkeypatch.setattr(
             async_glb_module,
             "_build_preview_glb",
-            lambda **_kwargs: (str(glb_path), "segmented"),
+            lambda **_kwargs: async_glb_module._GlbBuildResult(str(glb_path), "segmented"),
         )
         original_with_metadata = async_glb_module._with_cache_metadata
         replacement_rgb = np.full((3, 3, 3), 37, dtype=np.uint8)
@@ -1121,7 +1169,7 @@ class TestGlbStatusLifecycle:
         monkeypatch.setattr(
             async_glb_module,
             "_build_preview_glb",
-            lambda **_kwargs: (str(glb_path), "segmented"),
+            lambda **_kwargs: async_glb_module._GlbBuildResult(str(glb_path), "segmented"),
         )
 
         async_glb_module._run_glb_build_job(

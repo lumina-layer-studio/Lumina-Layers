@@ -536,14 +536,19 @@ def worker_generate_preview(
     import pickle
     import tempfile
     import time as _time
+    from contextlib import ExitStack
 
     import numpy as np
     from PIL import Image
 
-    from core.preview_sizing import preview_dimensions
-    from config import ModelingMode
+    from api.preview_cache_artifacts import (
+        externalize_preview_cache_to_artifacts,
+        preview_cache_write,
+    )
     from api.structured_logging import get_logger
+    from config import ModelingMode
     from core.converter import generate_preview_cached
+    from core.preview_sizing import preview_dimensions
 
     log = get_logger(__name__)
 
@@ -704,15 +709,14 @@ def worker_generate_preview(
     # Write preview image to a temp PNG file
     from config import TEMP_DIR
 
-    created_temp_paths: list[str] = []
     _t_png = 0.0
     _t_pkl = 0.0
-    try:
+    with ExitStack() as rollback:
         _t = _time.perf_counter()
         if preview_img is not None:
             fd, png_path = tempfile.mkstemp(suffix=".png", dir=TEMP_DIR)
+            rollback.callback(_cleanup_worker_temp_paths, png_path)
             os.close(fd)
-            created_temp_paths.append(png_path)
             if isinstance(preview_img, np.ndarray):
                 height, width = preview_img.shape[:2]
                 display_size = preview_dimensions(width, height)
@@ -746,8 +750,8 @@ def worker_generate_preview(
                     suffix=".pkl",
                     dir=TEMP_DIR,
                 )
+                rollback.callback(_cleanup_worker_temp_paths, vector_cache_path)
                 os.close(fd)
-                created_temp_paths.append(vector_cache_path)
                 with open(vector_cache_path, "wb") as f:
                     f.write(vector_parse_clip_cache_blob)
                 result["vector_parse_clip_cache_path"] = vector_cache_path
@@ -762,8 +766,8 @@ def worker_generate_preview(
                         suffix=".png",
                         dir=TEMP_DIR,
                     )
+                    rollback.callback(_cleanup_worker_temp_paths, raw_png_path)
                     os.close(fd)
-                    created_temp_paths.append(raw_png_path)
                     Image.fromarray(raw_preview_rgba).save(raw_png_path)
                     result["raw_preview_png_path"] = raw_png_path
 
@@ -797,20 +801,19 @@ def worker_generate_preview(
                     computed_gradient_payload = None
                 if computed_gradient_payload is not None:
                     gradient_groups, region_id_map = computed_gradient_payload
-                    fd, region_map_path = tempfile.mkstemp(
-                        prefix="gradient_region_id_map_",
-                        suffix=".npy",
-                        dir=TEMP_DIR,
-                    )
-                    os.close(fd)
-                    created_temp_paths.append(region_map_path)
-                    np.save(region_map_path, region_id_map)
+                    with preview_cache_write(
+                        "gradient_region_id_map", TEMP_DIR, array=region_id_map,
+                    ):
+                        fd, region_map_path = tempfile.mkstemp(
+                            prefix="gradient_region_id_map_",
+                            suffix=".npy",
+                            dir=TEMP_DIR,
+                        )
+                        rollback.callback(_cleanup_worker_temp_paths, region_map_path)
+                        os.close(fd)
+                        np.save(region_map_path, region_id_map, allow_pickle=False)
                     result["gradient_groups"] = gradient_groups
                     result["gradient_region_id_map_path"] = region_map_path
-
-                from api.preview_cache_artifacts import (
-                    externalize_preview_cache_to_artifacts,
-                )
 
                 cache_artifact_ref, _artifact_paths = (
                     externalize_preview_cache_to_artifacts(
@@ -818,20 +821,21 @@ def worker_generate_preview(
                         root_dir=TEMP_DIR,
                     )
                 )
-                created_temp_paths.extend(_artifact_paths)
+                rollback.callback(_cleanup_worker_temp_paths, *_artifact_paths)
                 result["cache_artifact_ref"] = cache_artifact_ref
                 cache_pickle_payload = dict(cache_artifact_ref["metadata"])
 
-            fd, cache_path = tempfile.mkstemp(suffix=".pkl", dir=TEMP_DIR)
-            os.close(fd)
-            created_temp_paths.append(cache_path)
-            with open(cache_path, "wb") as f:
-                pickle.dump(cache_pickle_payload, f)
-            result["cache_data_path"] = cache_path
+            with (
+                preview_cache_write("cache_metadata", TEMP_DIR),
+                tempfile.NamedTemporaryFile(
+                    mode="wb", suffix=".pkl", dir=TEMP_DIR, delete=False,
+                ) as cache_file,
+            ):
+                rollback.callback(_cleanup_worker_temp_paths, cache_file.name)
+                pickle.dump(cache_pickle_payload, cache_file)
+            result["cache_data_path"] = cache_file.name
         _t_pkl = _time.perf_counter() - _t
-    except (OSError, RuntimeError, ValueError, TypeError, pickle.PickleError):
-        _cleanup_worker_temp_paths(*created_temp_paths)
-        raise
+        rollback.pop_all()
 
     cache_artifact_file_bytes = None
     if result["cache_artifact_ref"]:

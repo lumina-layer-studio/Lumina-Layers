@@ -27,7 +27,7 @@ import { useWidgetStore } from "../stores/widgetStore";
 import { useWorkshopStore } from "../workshop/store";
 import { buildAdvancedParams } from "./advancedParamsBuilder";
 import { getRecentClientLogs, serializeDiagnosticValue } from "./clientLog";
-import { resolveVectorPreviewRenderer } from "./vectorPreviewRenderer";
+import { currentPreviewGlbRender, resolveVectorPreviewRenderer } from "./vectorPreviewRenderer";
 import { getFeedbackSources, resolveSourceFile } from "./sourceFileOrigins";
 
 declare const __LUMINA_VERSION__: string | undefined;
@@ -211,12 +211,8 @@ export function collectBugReportContext(): BugReportContextPayload {
     isConverterActive && sourceVersion === "legacy"
       ? [...converter.lut_names]
       : null;
-  const vectorPreviewRenderer = isConverterActive
-    ? resolveVectorPreviewRenderer(
-        converter,
-        settings.enableSmoothVectorPreview,
-      )
-    : null;
+  const vectorRender = isConverterActive && resolveVectorPreviewRenderer(converter, settings.enableSmoothVectorPreview)
+    ? currentPreviewGlbRender(converter) : null;
   const originalImageFile = resolveBugReportOriginalImageFile(converter.imageFile);
 
   return {
@@ -268,7 +264,8 @@ export function collectBugReportContext(): BugReportContextPayload {
     enable_wipe_tower_auto_placement:
       settings.enableWipeTowerAutoPlacement,
     enable_smooth_vector_preview: settings.enableSmoothVectorPreview,
-    vector_preview_renderer: vectorPreviewRenderer,
+    vector_preview_renderer: vectorRender?.renderer ?? null,
+    vector_preview_fallback_reason: vectorRender?.fallbackReason ?? null,
     recent_client_logs: getRecentClientLogs(),
     action_history: actionExport.history,
     session_history: actionExport.session_history,

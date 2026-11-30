@@ -1,9 +1,10 @@
-import { useRef, useEffect, type MouseEvent, type ReactNode } from "react";
+import { useRef, useEffect, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { wheelZoomDelta } from "../../utils/wheelZoom";
 
 interface ZoomViewportProps {
   src?: string;
   alt?: string;
+  imageOrientation?: CSSProperties["imageOrientation"];
   /**
    * 对比图路径。与 ``comparisonSplit`` 一起使用时，对比图叠加在同一视口里，
    * 只在分割线右侧绘制（左侧保留主图），用于拖动滑条对比原图与矢量化结果。
@@ -28,6 +29,7 @@ interface ZoomViewportProps {
 export default function ZoomViewport({
   src,
   alt = "",
+  imageOrientation,
   comparisonSrc,
   comparisonAlt = "",
   comparisonSplit = null,
@@ -49,8 +51,8 @@ export default function ZoomViewport({
       e.preventDefault();
       e.stopPropagation();
       const rect = el.getBoundingClientRect();
-      const mouseX = e.clientX - rect.left;
-      const mouseY = e.clientY - rect.top;
+      const mouseX = e.clientX - rect.left - el.clientLeft;
+      const mouseY = e.clientY - rect.top - el.clientTop;
       zoomRef.current(mouseX, mouseY, wheelZoomDelta(e.deltaY, e.deltaMode, rect.height));
     };
     el.addEventListener("wheel", handler, { passive: false });
@@ -69,34 +71,37 @@ export default function ZoomViewport({
   return (
     <div
       ref={containerRef}
-      className="relative w-full overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 cursor-grab active:cursor-grabbing select-none"
-      style={{ height }}
+      className="relative w-full rounded-lg border border-slate-200 dark:border-slate-700 cursor-grab active:cursor-grabbing select-none"
+      style={{ height, overflow: comparisonVisible ? undefined : "hidden" }}
       {...mouseHandlers}
     >
-      {src && (
-        <img
-          src={src}
-          alt={alt}
-          draggable={false}
-          className="absolute top-0 left-0 w-full h-full object-contain pointer-events-none"
-          style={transformStyle}
-        />
-      )}
-      {comparisonVisible && (
-        <div
-          className="pointer-events-none absolute inset-0"
-          data-testid="zoom-viewport-comparison"
-          style={{ clipPath: `inset(0 0 0 ${comparisonPercent}%)` }}
-        >
+      {/* Clip the images, leaving the whole handle reachable at either edge. */}
+      <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit] bg-slate-100 dark:bg-slate-800">
+        {src && (
           <img
-            src={comparisonSrc}
-            alt={comparisonAlt}
+            src={src}
+            alt={alt}
             draggable={false}
-            className="absolute top-0 left-0 w-full h-full object-contain pointer-events-none"
-            style={transformStyle}
+            className="absolute inset-0 h-full w-full object-contain"
+            style={{ ...transformStyle, imageOrientation }}
           />
-        </div>
-      )}
+        )}
+        {comparisonVisible && (
+          <div
+            className="absolute inset-0 bg-inherit"
+            data-testid="zoom-viewport-comparison"
+            style={{ clipPath: `inset(0 0 0 ${comparisonPercent}%)` }}
+          >
+            <img
+              src={comparisonSrc}
+              alt={comparisonAlt}
+              draggable={false}
+              className="absolute inset-0 h-full w-full object-contain"
+              style={transformStyle}
+            />
+          </div>
+        )}
+      </div>
       {children}
     </div>
   );

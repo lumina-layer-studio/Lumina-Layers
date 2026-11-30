@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 
 import ZoomViewport from "../ZoomViewport"
@@ -11,6 +11,23 @@ const mouseHandlers = {
 }
 
 describe("ZoomViewport", () => {
+  it("measures an overlay wheel from the image origin inside the viewport border", () => {
+    const zoom = vi.fn()
+    const { container } = render(
+      <ZoomViewport scale={1} translate={{ x: 0, y: 0 }} zoom={zoom} mouseHandlers={mouseHandlers}>
+        <button>Overlay</button>
+      </ZoomViewport>,
+    )
+    const viewport = container.firstElementChild!
+    vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue(new DOMRect(39, 59, 322, 302))
+    Object.defineProperties(viewport, { clientLeft: { value: 1 }, clientTop: { value: 1 } })
+
+    fireEvent.wheel(screen.getByRole("button", { name: "Overlay" }), {
+      clientX: 200, clientY: 140, deltaMode: 1, deltaY: -2,
+    })
+    expect(zoom).toHaveBeenCalledExactlyOnceWith(160, 80, -32)
+  })
+
   it("clips the comparison image to the right of the divider with the same transform", () => {
     render(
       <ZoomViewport

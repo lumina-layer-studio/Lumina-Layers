@@ -956,8 +956,12 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     en: "Processing timed out. Retry, or reduce the target size and resolution.",
   },
   api_error_worker_unavailable: {
-    zh: "后台处理进程已中断，请重新执行当前操作。",
-    en: "The background processing worker stopped. Run the operation again.",
+    zh: "处理服务意外中断，请重新执行当前操作。",
+    en: "Processing stopped unexpectedly. Run the operation again.",
+  },
+  api_error_core_dependency: {
+    zh: "当前功能所需的本地计算组件不可用。请重启应用、检查安装是否完整，或关闭该高级选项后重试。",
+    en: "A required local processing component is unavailable. Restart the app, verify the installation, or turn off this advanced option and try again.",
   },
   api_stage_workshop: { zh: "创意工坊", en: "Workshop" },
   api_stage_api: {

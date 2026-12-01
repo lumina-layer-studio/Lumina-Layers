@@ -130,6 +130,25 @@ describe("ErrorTicketPrompt", () => {
       document.removeEventListener("keydown", blockOnDocument);
     }
   });
+
+  it("renders the standalone request ID when message truncation cuts off the trailing ID", () => {
+    const requestId = "req-998877665544";
+    const longEnglishMessage =
+      "Model surface processing failed unexpectedly while building the recessed preview mesh for this model. Try again, or submit a ticket with the details below. " +
+      `(Request ID: ${requestId})`;
+    render(
+      <ErrorTicketPrompt
+        info={{ ...API_ERROR, message: longEnglishMessage, requestId }}
+        onReport={vi.fn()}
+        onDismiss={vi.fn()}
+        onSuppress={vi.fn()}
+      />,
+    );
+
+    const displayedMessage = screen.getByTestId("error-ticket-prompt-message").textContent ?? "";
+    expect(displayedMessage).not.toContain(requestId);
+    expect(screen.getByTestId("error-ticket-prompt-request-id")).toHaveTextContent(requestId);
+  });
 });
 
 describe("buildErrorTicketDescription", () => {

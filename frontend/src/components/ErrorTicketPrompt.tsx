@@ -138,6 +138,8 @@ export function ErrorTicketPrompt({
 
   if (!info || typeof document === "undefined") return null;
 
+  const displayMessage = truncateMessage(info.message);
+
   return createPortal(
     <div
       ref={cardRef}
@@ -170,10 +172,13 @@ export function ErrorTicketPrompt({
           className="min-w-0 break-words [overflow-wrap:anywhere] font-mono text-xs leading-5 text-[var(--error-fg)]"
         >
           {info.statusCode != null ? `HTTP ${info.statusCode} · ` : ""}
-          {truncateMessage(info.message)}
+          {displayMessage}
         </p>
-        {info.requestId && !info.message.includes(info.requestId) && (
-          <span className="min-w-0 break-words [overflow-wrap:anywhere] font-mono text-[11px] text-slate-700 dark:text-slate-200">
+        {info.requestId && !displayMessage.includes(info.requestId) && (
+          <span
+            data-testid="error-ticket-prompt-request-id"
+            className="min-w-0 break-words [overflow-wrap:anywhere] font-mono text-[11px] text-slate-700 dark:text-slate-200"
+          >
             {t("error_ticket_preset_request_id_label")}: {info.requestId}
           </span>
         )}

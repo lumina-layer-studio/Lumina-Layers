@@ -149,8 +149,11 @@ def _delete_externalized_preview_cache_field(
 class TestValidHeightmapUpload:
     """Verify valid heightmap upload returns 200 with expected fields."""
 
-    def test_transparent_pixels_and_absent_colors_do_not_raise_relief(self) -> None:
+    @pytest.mark.parametrize("step", [0.04, 0.08])
+    def test_transparent_pixels_and_absent_colors_do_not_raise_relief(self, step: float) -> None:
         session_id = _setup_session_with_preview(_test_store, 2, 2)
+        _test_store.put(session_id, "material_source", "material_archive")
+        _test_store.put(session_id, "material_layer_height_mm", step)
         cache = _test_store.get(session_id)["preview_cache"]
         cache["mask_solid"][0, 1] = False
         cache["color_palette"].append({"hex": "#FFFFFF", "color": (255, 255, 255)})
@@ -166,7 +169,7 @@ class TestValidHeightmapUpload:
 
         assert response.status_code == 200, response.text
         assert response.json()["color_height_map"] == {
-            "ff0000": 0.08, "00ff00": 2.0, "ffffff": 0.08,
+            "ff0000": step, "00ff00": 2.0, "ffffff": step,
         }
         assert _test_store.get(session_id)["heightmap_color_height_map"] == (
             response.json()["color_height_map"]

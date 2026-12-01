@@ -217,6 +217,20 @@ function extractReadableDetail(data: unknown): string | null {
   if (isRecord(detail)) {
     const detailCode =
       typeof detail.error === "string" ? detail.error : detail.code;
+    if (detailCode === "template_layout_error" && typeof detail.field === "string" &&
+        typeof detail.source_slots === "number" && typeof detail.target_slots === "number") {
+      return tRuntime("api_error_template_layout", {
+        slicer: [detail.source_slicer, detail.source_version].filter(Boolean).join(" "),
+        field: detail.field, source: detail.source_slots, target: detail.target_slots,
+      });
+    }
+    if (detailCode === "export_insufficient_storage" || detailCode === "export_file_in_use" ||
+        detailCode === "export_permission_denied" || detailCode === "export_write_failed") {
+      const message = tRuntime(detailCode, { volume: String(detail.volume ?? "") });
+      return typeof detail.available_bytes === "number"
+        ? message + " " + tRuntime("export_storage_available", { mib: (detail.available_bytes / 1048576).toFixed(1) })
+        : message;
+    }
     if (
       detailCode === "template_slot_capacity" &&
       typeof detail.required_slots === "number" &&

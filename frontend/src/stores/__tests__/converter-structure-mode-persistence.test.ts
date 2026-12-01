@@ -69,7 +69,7 @@ describe("structure mode preference", () => {
     ["fridge magnets", { enable_fridge_magnet: true }],
     ["model surfaces", { modelSurfaceEnabled: true }],
     ["vector relief", { enable_relief: true, modeling_mode: ModelingMode.VECTOR }],
-    ["5-color extended", { color_mode: ColorMode.FIVE_COLOR_EXT }],
+    ["5-color extended", { source_version: "legacy", color_mode: ColorMode.FIVE_COLOR_EXT }],
   ])("keeps the saved preference when %s requires a single side", async (_, constraint) => {
     const store = await startConverter();
     store.getState().setStructureMode(StructureMode.DOUBLE_SIDED);

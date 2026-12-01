@@ -99,11 +99,11 @@ def cleanup_session_files(
     }
     existing_paths = {path for path in candidate_paths if os.path.exists(path)}
 
-    store.cleanup_temp_files_except(body.session_id, keep_paths=keep_paths or None)
     registry.cleanup_session_except(
         body.session_id,
         keep_file_ids=valid_keep_file_ids or None,
     )
+    store.cleanup_temp_files_except(body.session_id, keep_paths=keep_paths, registry=registry)
     cleaned = sum(1 for path in existing_paths if not os.path.exists(path))
     log.info(
         "Session files cleaned",

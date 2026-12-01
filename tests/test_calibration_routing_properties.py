@@ -35,7 +35,7 @@ client: TestClient = TestClient(app)
 # ---------------------------------------------------------------------------
 
 _mock_preview: Image.Image = Image.fromarray(np.zeros((10, 10, 3), dtype=np.uint8))
-_mock_return = ("/tmp/fake.3mf", _mock_preview, "OK")
+
 
 # ---------------------------------------------------------------------------
 # Strategies
@@ -77,6 +77,7 @@ _MODE_TO_MOCK_TARGET: dict[str, str] = {
 )
 @settings(max_examples=200)
 def test_all_color_modes_route_to_valid_core_function(
+    calibration_artifacts,
     mode: CalibrationColorMode,
     block_size: int,
     gap: float,
@@ -90,7 +91,7 @@ def test_all_color_modes_route_to_valid_core_function(
     """
     mock_target = _MODE_TO_MOCK_TARGET[mode.value]
 
-    with patch(mock_target, return_value=_mock_return) as called_mock:
+    with patch(mock_target, return_value=(calibration_artifacts["3mf"], _mock_preview, "OK")) as called_mock:
         response = client.post(
             "/api/calibration/generate",
             json={
@@ -116,6 +117,7 @@ def test_all_color_modes_route_to_valid_core_function(
 )
 @settings(max_examples=200, deadline=None)
 def test_block_size_and_gap_do_not_cause_parameter_errors(
+    calibration_artifacts,
     mode: CalibrationColorMode,
     block_size: int,
     gap: float,
@@ -129,31 +131,31 @@ def test_block_size_and_gap_do_not_cause_parameter_errors(
     with (
         patch(
             "api.routers.calibration.generate_bw_calibration_board",
-            return_value=_mock_return,
+            return_value=(calibration_artifacts["3mf"], _mock_preview, "OK"),
         ),
         patch(
             "api.routers.calibration.generate_calibration_board",
-            return_value=_mock_return,
+            return_value=(calibration_artifacts["3mf"], _mock_preview, "OK"),
         ),
         patch(
             "api.routers.calibration.generate_smart_board",
-            return_value=_mock_return,
+            return_value=(calibration_artifacts["3mf"], _mock_preview, "OK"),
         ),
         patch(
             "api.routers.calibration.generate_8color_batch_zip",
-            return_value=_mock_return,
+            return_value=(calibration_artifacts["3mf"], _mock_preview, "OK"),
         ),
         patch(
             "api.routers.calibration.generate_8color_full_batch_zip",
-            return_value=_mock_return,
+            return_value=(calibration_artifacts["3mf"], _mock_preview, "OK"),
         ),
         patch(
             "api.routers.calibration.generate_smart_board_rybw",
-            return_value=_mock_return,
+            return_value=(calibration_artifacts["3mf"], _mock_preview, "OK"),
         ),
         patch(
             "api.routers.calibration.generate_5color_extended_batch_zip",
-            return_value=_mock_return,
+            return_value=(calibration_artifacts["3mf"], _mock_preview, "OK"),
         ),
     ):
         response = client.post(

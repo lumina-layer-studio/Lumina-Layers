@@ -8,6 +8,10 @@ import * as api from "../api/contributions";
 const translate = (key: string) => key;
 vi.mock("../i18n/context", () => ({ useI18n: () => ({ lang: "zh", t: translate }) }));
 vi.mock("../components/CommunityAccount", () => ({ CommunityConnection: () => null }));
+vi.mock("../utils/feedbackImages", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../utils/feedbackImages")>()),
+  prepareFeedbackImage: vi.fn().mockResolvedValue("cGhvdG8="),
+}));
 vi.mock("../api/extractor", () => ({ listGradientCardMaterials: vi.fn().mockResolvedValue({ materials: [] }) }));
 vi.mock("../api/contributions", () => ({
   getContributionQueue: vi.fn(), configureAutomaticContributions: vi.fn(), actOnContributionQueue: vi.fn(),
@@ -66,6 +70,11 @@ it("reviews frozen data using the queue ID instead of rereading a changed resour
   render(<ContributionDialog kind="materials" resourceKey="Brand/Red" queueId={"b".repeat(32)} onClose={vi.fn()} />);
   await screen.findByDisplayValue("Frozen Red");
   expect(api.prepareContribution).not.toHaveBeenCalled();
+  for (const role of ["white_card", "black_card", "finished_print"]) {
+    const file = new File(["photo"], role + ".jpg", { type: "image/jpeg" });
+    fireEvent.change(screen.getByTestId("contribution-print-photo-input-" + role), { target: { files: [file] } });
+    await screen.findByAltText(new RegExp("contribution_print_slot_" + role));
+  }
   fireEvent.click(screen.getByRole("checkbox"));
   fireEvent.click(screen.getByRole("button", { name: "contribution_submit" }));
   await waitFor(() => expect(api.submitContribution).toHaveBeenCalledWith(expect.objectContaining({

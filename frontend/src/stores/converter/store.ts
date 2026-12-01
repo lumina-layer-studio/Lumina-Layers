@@ -1,4 +1,4 @@
-import { create } from "zustand";
+import { create, type StateCreator } from "zustand";
 import { invalidatePreviewRequest } from "../previewRequestCoordinator";
 import { boundProjectResources, captureProjectSettings, resolveConverterSettings, withCurrentConverterCatalogs } from "./project";
 import { previewResultState } from "./previewResult";
@@ -95,7 +95,7 @@ import {
 } from "../../utils/clientLog";
 import {
   colorRemapToReplacementRegions,
-  computeAutoHeightMap
+  computeAutoHeightMap, normalizeReliefHeightMap, reliefHeightKey,
 } from "../../utils/colorUtils";
 import { rememberDerivedImageSource, resolveSourceFile } from "../../utils/sourceFileOrigins";
 import {
@@ -149,7 +149,7 @@ import {
 } from "./previewCommitGuard";
 import { buildMissingAutoReliefHeightMap,buildPreviewParams } from "./requests";
 import {
-  buildConversionSourceParams,buildNativeModelDefaults,buildNativeModelState,clampValue,filterNativeBrandGroups,getMaterialArchiveReliefMinimumExtraHeight,getNativeBrandGroupByKey,getNativeDbNamesForGroup,getNativeDbOptionNames,getSelectedNativeBrandGroup,getSupportedModeByPair,inferDefaultMaterialBackingDirName,isDynamicMaterialActive,MATERIAL_DYNAMIC_LAYER_COUNT_DEFAULT_MAX,MATERIAL_DYNAMIC_LAYER_COUNT_MIN,materialLayerCountLimit,MATERIAL_LAYER_COUNT_LOCKED_MAX,normalizeDynamicMaterialLayerCount,normalizeLegacyLutNames,normalizeLutColorMode,normalizeLutDrivenReliefState,normalizeLutGroups,normalizeNativeBrandGroups,normalizePublicColorMode,normalizeStringArray,RELIEF_MAX_EXTRA_HEIGHT_MM,resolveConverterSourceSelection,resolveMaterialPrintLayerCount,resolveNativeBrandSelection,resolveNativeSupportedModeForBrand,resolvePreferredSupportedMode,
+  buildConversionSourceParams,buildNativeModelDefaults,buildNativeModelState,clampValue,filterNativeBrandGroups,getMaterialArchiveReliefMinimumExtraHeight,getNativeBrandGroupByKey,getNativeDbNamesForGroup,getNativeDbOptionNames,getSelectedNativeBrandGroup,getSupportedModeByPair,inferDefaultMaterialBackingDirName,isDynamicMaterialActive,MATERIAL_DYNAMIC_LAYER_COUNT_DEFAULT_MAX,MATERIAL_DYNAMIC_LAYER_COUNT_MIN,materialLayerCountLimit,MATERIAL_LAYER_COUNT_LOCKED_MAX,normalizeDynamicMaterialLayerCount,normalizeLegacyLutNames,normalizeLutColorMode,normalizeLutDrivenReliefState,normalizeLutGroups,normalizeNativeBrandGroups,normalizePublicColorMode,effectiveConverterColorMode,normalizeStringArray,RELIEF_MAX_EXTRA_HEIGHT_MM,resolveConverterSourceSelection,resolveMaterialPrintLayerCount,resolveNativeBrandSelection,resolveNativeSupportedModeForBrand,resolvePreferredSupportedMode,
 } from "./sources";
 import type {
   ConverterActions,ConverterState,ModelSurfaceModelRotation,ModelSurfacePlacement,PendingReplacement,RegionData,SelectionMode,SelectionTool,SourceVersion,
@@ -157,7 +157,7 @@ import type {
 export { CONVERTER_ERROR_KEYS } from "./generationActions";
 export { buildLayerImagesSourceKey } from "./previewArtifacts";
 export {
-  clampValue,getMaterialArchiveReliefMinimumExtraHeight,getMaterialArchiveReliefMinimumTotalHeight,inferDefaultMaterialBackingDirName,isDynamicMaterialActive,MATERIAL_DYNAMIC_LAYER_COUNT_DEFAULT_MAX,MATERIAL_DYNAMIC_LAYER_COUNT_MAX,MATERIAL_DYNAMIC_LAYER_COUNT_MIN,MATERIAL_LAYER_COUNT_MAX,MATERIAL_LAYER_COUNT_LOCKED_MAX,materialLayerCountLimit,resolveConverterSourceSelection,
+  effectiveConverterColorMode,clampValue,getMaterialArchiveReliefMinimumExtraHeight,getMaterialArchiveReliefMinimumTotalHeight,inferDefaultMaterialBackingDirName,isDynamicMaterialActive,MATERIAL_DYNAMIC_LAYER_COUNT_DEFAULT_MAX,MATERIAL_DYNAMIC_LAYER_COUNT_MAX,MATERIAL_DYNAMIC_LAYER_COUNT_MIN,MATERIAL_LAYER_COUNT_MAX,MATERIAL_LAYER_COUNT_LOCKED_MAX,materialLayerCountLimit,resolveConverterSourceSelection,
 } from "./sources";
 export type {
   ContentCommitStatus,ConverterActions,ConverterState,ModelSurfaceModelRotation,ModelSurfacePlacement,ModelSurfacePlacementMode,PendingReplacement,RegionData,SelectionDocument,SelectionMode,SelectionTool,SourceVersion,WorkshopConverterImageInput,
@@ -453,12 +453,7 @@ function buildHistoryRestoreState(
     colorRemapMap: colorRemapFromReplacementRegions(response.replacement_regions ?? []),
     historyCanUndo: response.can_undo,
     historyCanRedo: response.can_redo,
-    // color_height_map 由用户在浮雕面板本地编辑（updateColorHeight），从未随预览
-    // 会话上传/持久化到服务端；历史响应不再携带该字段，撤销/重做时必须保留当前
-    // 本地值，避免把用户已配置的逐色高度清空。
-    // color_height_map is edited locally in the relief panel and never persisted
-    // to the preview session; history responses no longer carry it, so undo/redo
-    // must preserve the current local map.
+    // The local relief state owns manual heights and derives automatic ones from this remap.
     free_color_set: new Set(response.free_color_set ?? []),
     selectedGradientRegions: [],
     gradientSelection: null,
@@ -2021,6 +2016,7 @@ export const DEFAULT_STATE: ConverterState = {
   base_spacer_thick: loadBackingThickness(),
   enable_relief: false,
   color_height_map: {},
+  manualColorHeights: null,
   heightmap_max_height: 3.0,
   enable_outline: false,
   outline_width: 2.0,
@@ -2403,8 +2399,24 @@ async function navigateEditorHistory(
 const documentCommand = createDocumentCommandWrapper((action, blocked, options) =>
   converterDocumentHistory.run(action, blocked, options));
 
-export const useConverterStore = create<ConverterState & ConverterActions>()(
-  subscribeWithSelector((set, _get) => ({
+type ConverterStore = ConverterState & ConverterActions;
+
+const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
+  // Recompute derived relief values in the same state change as edits, restores and undo.
+  const set = (update: Partial<ConverterStore> | ((state: ConverterStore) => Partial<ConverterStore>)) =>
+    publish((state) => {
+      const patch = typeof update === "function" ? update(state) : update;
+      if (!(patch.enable_relief ?? state.enable_relief) || patch === state) return patch;
+      const changed = (patch.spacer_thick !== undefined && patch.spacer_thick !== state.spacer_thick)
+        || (patch.recipe_overrides !== undefined && patch.recipe_overrides !== state.recipe_overrides)
+        || (patch.colorRemapMap !== undefined && patch.colorRemapMap !== state.colorRemapMap);
+      if (!changed) return patch;
+      const next = { ...state, ...patch };
+      const maximum = Math.max(next.heightmap_max_height, getMaterialArchiveReliefMinimumExtraHeight(next));
+      const heights = buildMissingAutoReliefHeightMap({ ...next, heightmap_max_height: maximum });
+      return { ...patch, heightmap_max_height: maximum, ...(heights && { color_height_map: heights }) };
+    });
+  return {
     ...DEFAULT_STATE,
     ...createGenerationActions(set, _get, {
       waitForSelectionMutation,
@@ -3152,6 +3164,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         if (version === "legacy") {
           return {
             source_version: "legacy",
+            ...normalizeLutDrivenReliefState(state, { source_version: "legacy" }),
             color_layers: null,
             layer_height_mm: null,
             selectedNativeBrandKey: "",
@@ -3190,6 +3203,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
           : null;
         return {
           source_version: "native",
+          ...normalizeLutDrivenReliefState(state, { source_version: "native" }),
           selectedNativeBrandKey: selectedBrand?.brand_key ?? "",
           selectedNativeDbNames: getNativeDbNamesForGroup(selectedBrand),
           color_layers: preferredMode?.color_layers ?? null,
@@ -3338,6 +3352,8 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
       const materialSuggestionReset = _cancelMaterialSuggestionWork();
       set((state) => ({
         materialLayerHeightMm: height,
+        ...(state.enable_relief ? { heightmap_max_height: Math.max(state.heightmap_max_height,
+          getMaterialArchiveReliefMinimumExtraHeight({ ...state, materialLayerHeightMm: height })) } : {}),
         ...materialSuggestionReset,
         ...buildPreviewSessionResetState(state, true),
       }));
@@ -3549,7 +3565,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
           !state.enable_fridge_magnet &&
           !state.modelSurfaceEnabled &&
           !state.enable_relief &&
-          state.color_mode !== ColorModeEnum.FIVE_COLOR_EXT
+          effectiveConverterColorMode(state) !== ColorModeEnum.FIVE_COLOR_EXT
         ) {
           try {
             localStorage.setItem(STRUCTURE_MODE_STORAGE_KEY, mode);
@@ -3575,7 +3591,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         color_mode: mode,
         enable_relief:
           state.modeling_mode === ModelingModeEnum.VECTOR &&
-          mode === ColorModeEnum.FIVE_COLOR_EXT
+          effectiveConverterColorMode({ ...state, color_mode: mode }) === ColorModeEnum.FIVE_COLOR_EXT
             ? false
             : state.enable_relief,
         threemfDiskPath: null,
@@ -3598,7 +3614,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         modeling_mode: mode,
         enable_relief:
           mode === ModelingModeEnum.VECTOR &&
-          (state.color_mode === ColorModeEnum.FIVE_COLOR_EXT ||
+          (effectiveConverterColorMode(state) === ColorModeEnum.FIVE_COLOR_EXT ||
             state.structure_mode !== StructureModeEnum.SINGLE_SIDED)
             ? false
             : state.enable_relief,
@@ -3953,7 +3969,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         if (
           enabled &&
           state.modeling_mode === ModelingModeEnum.VECTOR &&
-          (state.color_mode === ColorModeEnum.FIVE_COLOR_EXT ||
+          (effectiveConverterColorMode(state) === ColorModeEnum.FIVE_COLOR_EXT ||
             state.structure_mode !== StructureModeEnum.SINGLE_SIDED)
         ) {
           return state;
@@ -3980,31 +3996,18 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
           threemfDiskPath: null,
           downloadUrl: null,
         };
-        // Requirement 6.5: When switching enable_relief from false to true,
-        // auto-initialize color_height_map ONLY if it is currently empty.
-        // Use computeAutoHeightMap to assign different heights based on
-        // luminance, so the relief effect is visible immediately.
-        if (
-          enabled &&
-          !state.enable_relief &&
-          state.palette.length > 0 &&
-          Object.keys(state.color_height_map).length === 0
-        ) {
-          const mode =
-            state.autoHeightMode === "use-heightmap"
-              ? "darker-higher"
-              : (state.autoHeightMode as "darker-higher" | "lighter-higher");
-          updates.color_height_map = computeAutoHeightMap(
-            state.palette,
-            mode,
-            reliefMaxHeight,
-          );
+        const heights = buildMissingAutoReliefHeightMap({ ...state, ...updates });
+        if (heights) {
+          updates.color_height_map = heights;
+          updates.manualColorHeights = state.manualColorHeights ?? state.color_height_map;
         }
         return updates;
       });
     }),
-    setColorHeightMap: documentCommand((map: Record<string, number>) =>
-      set({ color_height_map: map })),
+    setColorHeightMap: documentCommand((map: Record<string, number>) => {
+      const manual = normalizeReliefHeightMap(map);
+      set({ color_height_map: manual, manualColorHeights: manual });
+    }),
     setHeightmapMaxHeight: documentCommand((height: number) => {
       const state = _get();
       const minimumReliefExtraHeight = getMaterialArchiveReliefMinimumExtraHeight(state);
@@ -4013,18 +4016,9 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         minimumReliefExtraHeight,
         RELIEF_MAX_EXTRA_HEIGHT_MM,
       );
-      const oldMax = state.heightmap_max_height;
-      // Proportionally rescale all existing color heights
-      if (oldMax > 0 && Object.keys(state.color_height_map).length > 0) {
-        const ratio = newMax / oldMax;
-        const scaled: Record<string, number> = {};
-        for (const [hex, h] of Object.entries(state.color_height_map)) {
-          scaled[hex] = clampValue(h * ratio, minimumReliefExtraHeight, newMax);
-        }
-        set({ heightmap_max_height: newMax, color_height_map: scaled });
-      } else {
-        set({ heightmap_max_height: newMax });
-      }
+      const heights = buildMissingAutoReliefHeightMap({ ...state, heightmap_max_height: newMax });
+      set({ heightmap_max_height: newMax, ...(heights ? { color_height_map: heights,
+        manualColorHeights: state.manualColorHeights ?? state.color_height_map } : {}) });
     }),
 
     // --- 描边 ---
@@ -4267,7 +4261,11 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
 
     // --- 调色板与选择 ---
     setSelectedColor: (hex: string | null) => set({ selectedColor: hex }),
-    setPalette: (entries: PaletteEntry[]) => set({ palette: entries }),
+    setPalette: (palette: PaletteEntry[]) => set((state) => {
+      const heights = buildMissingAutoReliefHeightMap(state, palette);
+      return { palette, ...(heights ? { color_height_map: heights,
+        manualColorHeights: state.manualColorHeights ?? state.color_height_map } : {}) };
+    }),
 
     clearSelection: async () => {
       const state = _get();
@@ -6126,8 +6124,10 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
 
     // --- 浮雕高度 ---
     updateColorHeight: documentCommand((hex: string, heightMm: number) => {
+      const key = reliefHeightKey(hex);
       set((state) => ({
-        color_height_map: { ...state.color_height_map, [hex]: heightMm },
+        manualColorHeights: { ...(state.manualColorHeights ?? state.color_height_map), [key]: heightMm },
+        color_height_map: { ...state.color_height_map, [key]: heightMm },
       }));
     }),
 
@@ -6137,8 +6137,10 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         state.palette,
         mode,
         state.heightmap_max_height,
+        getMaterialArchiveReliefMinimumExtraHeight(state),
+        state.colorRemapMap,
       );
-      set({ color_height_map: heightMap });
+      set({ autoHeightMode: mode, color_height_map: heightMap, manualColorHeights: {} });
     }),
 
     setAutoHeightMode: documentCommand((mode: AutoHeightMode) =>
@@ -7049,7 +7051,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
           ...remapReplacementRegions,
         ];
         const shouldReplayGlobalReplacements = previewReplacementRegions.length > 0;
-        const colorMode = normalizePublicColorMode(state.color_mode);
+        const colorMode = effectiveConverterColorMode(state);
         const sourceParams =
           buildConversionSourceParams(state);
         if (!sourceParams) {
@@ -7123,10 +7125,6 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
           : null;
         const publishedPreview = previewResultState(state, response);
         const normalizedPalette = publishedPreview.palette ?? [];
-        const autoReliefHeightMap = buildMissingAutoReliefHeightMap(
-          state,
-          normalizedPalette,
-        );
         const resolvedColorLayers = sourceSelection.isMaterial
           ? resolveMaterialPrintLayerCount(state)
           : sourceSelection.source_kind === "native_bundle"
@@ -7159,11 +7157,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
           previewBaseImageUrl:
             normalizeResourceUrl(response.dimensions?.preview_raw_url) ??
             sourcePreviewUrl,
-          ...(shouldResetHeightmapMapping
-            ? clearedHeightmapUploadState()
-            : autoReliefHeightMap
-              ? { color_height_map: autoReliefHeightMap }
-              : {}),
+          ...(shouldResetHeightmapMapping ? clearedHeightmapUploadState() : {}),
           previewGlbUrl: glbUrl,
           generatePerformanceTiming: null,
           colorRemapMap: shouldReplayGlobalReplacements
@@ -8214,8 +8208,10 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
       apiCleanupSessionFiles(state.sessionId, keepIds);
       set({ isLoading: false });
     },
-  })),
-);
+  };
+};
+
+export const useConverterStore = create<ConverterStore>()(subscribeWithSelector(createConverterState));
 
 export const converterDocumentHistory = installConverterDocumentHistory(useConverterStore, (document, editor, sources) => {
   const current = useConverterStore.getState();

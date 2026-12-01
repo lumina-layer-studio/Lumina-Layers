@@ -10,6 +10,19 @@ from pathlib import Path
 import pytest
 from hypothesis import HealthCheck, settings
 
+@pytest.fixture(scope="module")
+def calibration_artifacts(tmp_path_factory):
+    """Supply on-disk writer outputs to routing tests, including Hypothesis examples."""
+    from zipfile import ZipFile
+
+    root = tmp_path_factory.mktemp("calibration")
+    paths = {suffix: str(root / f"board.{suffix}") for suffix in ("zip", "3mf")}
+    for path in paths.values():
+        with ZipFile(path, "w"):
+            pass
+    return paths
+
+
 SMOKE_TEST_FILES = {
     "test_api_app_unit.py",
     "test_api_errors_unit.py",

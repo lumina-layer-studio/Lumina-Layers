@@ -20,6 +20,8 @@ from config import SVG_PIXELS_PER_MM_DEFAULT
 
 _HIGH_FIDELITY_PIXELS_PER_MM = 10.0
 
+from core.print_layers import resolve_surface_display_layer_height_mm as _resolve_model_surface_display_layer_height_mm
+
 # Tile cover thumbnail rasterization caps. The cover thumbnail only needs
 # enough resolution to identify the tile visually; we cap the longest edge
 # to 512 px so downstream PIL letterbox stays cheap, and ensure at least
@@ -1118,6 +1120,7 @@ def worker_batch_convert_item(
         enable_outline=enable_outline,
         outline_width=outline_width,
         batch_preview=True,
+        managed_download={},
     )
 
     # Conversion failure surfaces as no 3MF; keep the legacy contract
@@ -1198,10 +1201,7 @@ def worker_batch_convert_item(
     if not base_stem:
         base_stem = "item"
 
-    # Disambiguate via the produced 3MF basename (which already encodes
-    # the timestamp) so sibling worker calls within the same batch do
-    # not clobber each other's intermediates.
-    # 用产出 3MF 的文件名（已带时间戳）做后缀，避免同批多 worker 撞名。
+    # Preserve the unique storage stem when two items in a batch share an upload name.
     threemf_stem, _ = os.path.splitext(os.path.basename(threemf_path))
 
     target_3mf_name = f"{artifact_prefix}{threemf_stem}.3mf"
@@ -1351,11 +1351,13 @@ def worker_generate_model(
             },
         )
     export_transform_metadata: dict[str, object] = {}
+    managed_download: dict[str, str] = {}
     try:
         result_tuple = generate_final_model(
             image_path=image_path,
             lut_path=lut_path,
             export_transform_metadata=export_transform_metadata,
+            managed_download=managed_download,
             **normalized_params,
         )
     except (
@@ -1398,6 +1400,9 @@ def worker_generate_model(
         "glb_path": glb_path,
         "status_msg": status_msg,
     }
+    if threemf_path and "filename" in managed_download:
+        stem = os.path.splitext(managed_download["filename"])[0]
+        result["download_filename"] = stem + os.path.splitext(threemf_path)[1]
     x_mirrored = export_transform_metadata.get("x_mirrored")
     mirror_span_mm = export_transform_metadata.get("mirror_span_mm")
     if isinstance(x_mirrored, bool) and isinstance(mirror_span_mm, (int, float)):
@@ -1446,11 +1451,12 @@ def worker_generate_model_surface_overlay(
     """
 
     import os
-    import tempfile
     import time as _time
+    from uuid import uuid4
 
     from api.structured_logging import get_logger
     from config import TEMP_DIR
+    from core.errors import CoreError
     from core.model_surface.assembly import (
         MODEL_SURFACE_DISPLAY_LAYER_HEIGHTS_KEY,
     )
@@ -1519,8 +1525,8 @@ def worker_generate_model_surface_overlay(
                 MODEL_SURFACE_DISPLAY_LAYER_HEIGHTS_KEY
             ),
         )
-        fd, out_path = tempfile.mkstemp(suffix=".3mf", dir=TEMP_DIR)
-        os.close(fd)
+        # The native writer owns temporary creation, storage errors, and atomic publication.
+        out_path = os.path.join(TEMP_DIR, f"surface-{uuid4().hex}.3mf")
         cover_source = _resolve_model_surface_cover_source(
             image_path,
             target_width_mm=float(
@@ -1555,7 +1561,7 @@ def worker_generate_model_surface_overlay(
             ),
         )
         export_ready = True
-    except (ValueError, TypeError, KeyError, OSError, RuntimeError) as exc:
+    except (CoreError, ValueError, TypeError, KeyError, OSError, RuntimeError) as exc:
         if out_path and not export_ready:
             _cleanup_worker_temp_paths(out_path)
         log.exception(
@@ -1600,25 +1606,10 @@ def _resolve_model_surface_cover_source(
 
     from io import BytesIO
 
-    import numpy as np
-    from PIL import Image
-
-    from core.pipeline.processing_ops.svg_rasterizer import rasterize_svg
+    from utils.bambu_3mf_cover import render_svg_cover
 
     try:
-        cover_rgba = rasterize_svg(
-            image_path,
-            float(target_width_mm),
-            pixels_per_mm=2.0,
-            crop_to_content=False,
-            _min_quality_px=1,
-            _max_longest_px=512,
-            _cache_result=False,
-        )
-        cover_image = Image.fromarray(
-            np.asarray(cover_rgba, dtype=np.uint8),
-            mode="RGBA",
-        )
+        cover_image = render_svg_cover(image_path, target_width_mm)
         cover_buffer = BytesIO()
         cover_image.save(cover_buffer, format="PNG", optimize=False)
         return cover_buffer.getvalue()
@@ -1633,58 +1624,6 @@ def _resolve_model_surface_cover_source(
             },
         )
         return None
-
-
-def _resolve_model_surface_display_layer_height_mm(
-    converter_params: dict,
-    *,
-    actual_layer_heights_mm: object = None,
-) -> float:
-    """Resolve the uniform slicer layer height for a surface display stack.
-
-    解析模型覆面展示层栈当前使用的统一切片层高。
-    """
-
-    import math
-
-    from config import PrinterConfig
-
-    raw_schedule = actual_layer_heights_mm
-    if raw_schedule is None:
-        raw_schedule = converter_params.get("display_layer_heights_mm")
-    if raw_schedule is not None:
-        try:
-            schedule = tuple(float(value) for value in raw_schedule)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("Model-surface display layer heights are invalid.") from exc
-        if not schedule or any(
-            not math.isfinite(value) or value <= 0.0 for value in schedule
-        ):
-            raise ValueError(
-                "Model-surface display layer heights must be positive and finite."
-            )
-        if any(abs(value - schedule[0]) > 1e-9 for value in schedule[1:]):
-            raise ValueError(
-                "Model-surface non-uniform display layer heights require "
-                "slicer range metadata support."
-            )
-        return schedule[0]
-
-    material_source = str(converter_params.get("material_source") or "lut")
-    raw_height = converter_params.get("layer_height_mm")
-    if material_source == "material_archive":
-        archive_height = converter_params.get("material_layer_height_mm")
-        if archive_height is not None:
-            raw_height = archive_height
-    if raw_height is None:
-        raw_height = PrinterConfig.LAYER_HEIGHT
-    try:
-        height_mm = float(raw_height)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("Model-surface display layer height must be a number.") from exc
-    if not math.isfinite(height_mm) or height_mm <= 0.0:
-        raise ValueError("Model-surface display layer height must be positive and finite.")
-    return height_mm
 
 
 def worker_generate_large_format_svg_native(

@@ -331,7 +331,7 @@ def test_worker_generate_model_forwards_fridge_magnet_params_intact() -> None:
     assert {
         key: value
         for key, value in call_kwargs.items()
-        if key not in {"image_path", "lut_path", "export_transform_metadata"}
+        if key not in {"image_path", "lut_path", "export_transform_metadata", "managed_download"}
     } == params
     assert call_kwargs["export_transform_metadata"] == {
         "x_mirrored": True,

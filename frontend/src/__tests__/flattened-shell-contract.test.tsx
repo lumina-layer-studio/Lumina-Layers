@@ -42,7 +42,7 @@ describe("Button ghost variant", () => {
     expect(button).toHaveAttribute("aria-pressed", "true");
     expect(button).toHaveAttribute("data-active", "true");
 
-    render(<Button label="同色" variant="ghost" onClick={vi.fn()} />);
+    render(<Button label="同色" variant="ghost" active={false} onClick={vi.fn()} />);
     expect(screen.getByRole("button", { name: "同色" })).toHaveAttribute(
       "aria-pressed",
       "false",

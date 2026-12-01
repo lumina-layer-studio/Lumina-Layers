@@ -86,7 +86,9 @@ def test_default_synchronous_edit_uses_single_task_cpu_budget(
             response = client.post(f"/api/convert/{endpoint}", json={"session_id": session_id, **payload})
             assert response.status_code == 200, response.text
             assert plans
-            assert all(plan.outer_demand == 1 and plan.workers == 4 for plan in plans)
+            assert all(plan.outer_demand == 1 and plan.cpu_fair_share_ceiling == 4 for plan in plans)
+            # Replacing one target has a single independent search row.
+            assert all(plan.workers == min(4, plan.work_item_ceiling, plan.work_unit_ceiling) for plan in plans)
             after = hydrate_preview_cache(store.get(session_id)["preview_cache"])
             assert np.any(after["matched_rgb"] != before)
             assert after["material_matrix"].shape == (*before.shape[:2], 7)

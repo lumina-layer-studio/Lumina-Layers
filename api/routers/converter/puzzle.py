@@ -824,6 +824,8 @@ async def puzzle_layout_preview(
             overlay_id = registry.register_bytes(body.session_id, overlay_buffer.getvalue(), "puzzle_overlay.png")
             store.put(body.session_id, "puzzle_overlay_cache_key", overlay_cache_key)
             store.put(body.session_id, "puzzle_overlay_file_id", overlay_id)
+    except _EXPORT_INPUT_ERRORS as exc:
+        raise to_http_exception(exc, "Puzzle layout preview") from exc
     except ROUTER_HANDLED_ERRORS as exc:
         _handle_core_error(exc, "Puzzle layout preview")
 
@@ -963,6 +965,7 @@ async def _generate_puzzle_in_workspace(
         height_mode=height_mode,
         color_height_map=generate_params.color_height_map,
         heightmap_max_height=generate_params.heightmap_max_height,
+        layer_height_mm=generate_params.layer_height_mm,
         session_data=session_data,
         cache=cache,
         cache_ref=preview_cache_ref if isinstance(preview_cache_ref, dict) else None,
@@ -1031,6 +1034,8 @@ async def _generate_puzzle_in_workspace(
         matched_rgb = cache.get("matched_rgb")
         if matched_rgb is None:
             raise ValueError("Preview cache missing matched_rgb for puzzle generation.")
+    except _EXPORT_INPUT_ERRORS as exc:
+        raise to_http_exception(exc, "Puzzle generation setup") from exc
     except ROUTER_HANDLED_ERRORS as exc:
         _handle_core_error(exc, "Puzzle generation setup")
 

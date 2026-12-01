@@ -550,7 +550,7 @@ def perform_cache_cleanup(
         3. ``cleanup_output_dir()`` — delete matching files in OUTPUT_DIR
     """
     registry_cleaned: int = file_registry.clear_all()
-    sessions_cleaned: int = session_store.clear_all()
+    sessions_cleaned: int = session_store.clear_all(registry=file_registry)
     output_files_cleaned, freed_bytes = cleanup_output_dir(output_dir)
 
     return ClearCacheResult(

@@ -45,7 +45,7 @@ import { buildPuzzlePreviewParams, normalizeStoreResourceUrl } from "./previewAr
 import { buildBatchParams, buildGenerateParams, buildMissingAutoReliefHeightMap } from "./requests";
 import {
   buildConversionSourceParams,
-  normalizePublicColorMode,
+  effectiveConverterColorMode,
   resolveConverterSourceSelection,
 } from "./sources";
 import type { ConverterActions, ConverterState, NativeMaterialSelectionAction } from "./types";
@@ -292,6 +292,7 @@ export function createGenerationActions(
           batchPreviewItems: [],
           layerImages: [],
           layerImagesSourceKey: null,
+          layerImagesExpiredSourceKey: null,
         }),
     });
   });
@@ -550,7 +551,7 @@ export function createGenerationActions(
       }
       const autoReliefHeightMap = buildMissingAutoReliefHeightMap(state);
       if (autoReliefHeightMap) {
-        set({ color_height_map: autoReliefHeightMap });
+        set({ color_height_map: autoReliefHeightMap, manualColorHeights: state.manualColorHeights ?? state.color_height_map });
         state = _get();
       }
       const hasCurrentHeightmapUpload =
@@ -653,7 +654,7 @@ export function createGenerationActions(
         // session preview cache and are selected by use_cached_matched_rgb.
         // 仅合并全局替色映射；空间局部改色保留在会话预览缓存中。
         const mergedReplacements = generationReplacements(state);
-        const colorMode = normalizePublicColorMode(state.color_mode);
+        const colorMode = effectiveConverterColorMode(state);
         const sourceParams =
           buildConversionSourceParams(state);
         if (!sourceParams) {
@@ -922,7 +923,7 @@ export function createGenerationActions(
       }
       const autoReliefHeightMap = buildMissingAutoReliefHeightMap(state);
       if (autoReliefHeightMap) {
-        set({ color_height_map: autoReliefHeightMap });
+        set({ color_height_map: autoReliefHeightMap, manualColorHeights: state.manualColorHeights ?? state.color_height_map });
         state = _get();
       }
       if (state.enable_relief && state.autoHeightMode === "use-heightmap") {

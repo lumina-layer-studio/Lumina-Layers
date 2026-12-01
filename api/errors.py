@@ -15,6 +15,7 @@ from core.errors import (
     MaterialRegistryPackageError,
     NativeMaterialSelectionError,
     PreviewCacheStorageError,
+    ExportStorageError,
     TemplateLayoutError,
     TemplateMaterialMappingError,
     TemplateSlotCapacityError,
@@ -67,6 +68,14 @@ def to_http_exception(exc: Exception, context: str) -> HTTPException:
     """
     if isinstance(exc, HTTPException):
         return exc
+    if isinstance(exc, ExportStorageError):
+        status = {"export_insufficient_storage": 507, "export_permission_denied": 403,
+                  "export_file_in_use": 409}.get(exc.error_type, 500)
+        return HTTPException(status, detail={
+            "code": exc.error_type, "message": exc.detail, "volume": exc.volume,
+            "stage": exc.stage, "available_bytes": exc.available_bytes,
+            "errno": exc.errno, "winerror": exc.winerror,
+        })
     if isinstance(exc, PreviewCacheStorageError):
         return HTTPException(status_code=507, detail={
             "code": exc.error_type,
@@ -88,6 +97,10 @@ def to_http_exception(exc: Exception, context: str) -> HTTPException:
                 "message": exc.detail,
                 "required_slots": exc.required_slots,
                 "available_slots": exc.available_slots,
+                "source_slots": exc.available_slots,
+                "target_slots": exc.required_slots,
+                "field": "filament_settings_id",
+                **exc.source,
             },
         )
     if isinstance(exc, TemplateMaterialMappingError):
@@ -100,6 +113,8 @@ def to_http_exception(exc: Exception, context: str) -> HTTPException:
                 "material_count": exc.material_count,
                 "value_count": exc.value_count,
                 "mapping_mode": exc.mapping_mode,
+                "source_slots": exc.material_count,
+                **exc.projection,
             },
         )
     if isinstance(exc, NativeMaterialSelectionError):

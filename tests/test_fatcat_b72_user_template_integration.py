@@ -46,8 +46,10 @@ def test_material_preflight_rejects_palette_larger_than_imported_template(tmp_pa
     assert response.status_code == 422, response.text
     detail = response.json()["detail"]
     assert detail["code"] == "template_slot_capacity"
-    assert detail["required_slots"] == 4
-    assert detail["available_slots"] == 2
+    assert detail["required_slots"] == detail["target_slots"] == 4
+    assert detail["available_slots"] == detail["source_slots"] == 2
+    assert detail["field"] == "filament_settings_id"
+    assert detail["source_slicer"] == "BambuStudio"
 
 
 def test_direct_template_export_reports_capacity_before_queuing_meshes(tmp_path, monkeypatch):
@@ -71,6 +73,54 @@ def test_direct_template_export_reports_capacity_before_queuing_meshes(tmp_path,
     assert error.value.required_slots == 3
     assert error.value.available_slots == 2
     assert not (tmp_path / "output.3mf").exists()
+
+
+@pytest.mark.parametrize("operation", ["compose_project_settings", "compose_model_metadata"])
+def test_late_native_template_contract_error_preserves_source_and_palette(tmp_path, monkeypatch, operation):
+    import fatcat_metadata as sdk
+    from api.errors import to_http_exception
+    from core.errors import TemplateLayoutError
+
+    monkeypatch.setattr(custom_3mf_templates, "_root", lambda: tmp_path / "templates")
+    record = custom_3mf_templates.import_template(SOURCE.read_bytes(), "Two slots")
+    writer = writer_module.BambuStudio3MFWriter(
+        str(tmp_path / "output.3mf"), printer_id="bambu-p1s", slicer="BambuStudio",
+        nozzle_size="0.2", custom_3mf_template_id=record["id"], enable_wipe_tower_auto_placement=False,
+    )
+    writer.add_mesh(trimesh.creation.box(), "White", (255, 255, 255))
+
+    def invalid_native_field(*_):
+        raise ValueError("invalid filament_colour projection")
+
+    monkeypatch.setattr(sdk, operation, invalid_native_field)
+    with pytest.raises(TemplateLayoutError) as failure:
+        writer.export()
+    response = to_http_exception(failure.value, "template")
+    assert response.status_code == 422
+    assert response.detail["field"] == "filament_colour"
+    assert response.detail["source_slicer"] == record["source_slicer"]
+    assert response.detail["source_version"] == record["source_version"]
+    assert (response.detail["source_slots"], response.detail["target_slots"]) == (2, 1)
+    assert not (tmp_path / "output.3mf").exists()
+
+
+def test_native_template_hardware_mismatch_is_a_structured_422(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from api.app import app
+
+    monkeypatch.setattr(custom_3mf_templates, "_root", lambda: tmp_path / "templates")
+    record = custom_3mf_templates.import_template(SOURCE.read_bytes(), "P1S 0.2")
+    with TestClient(app) as client:
+        response = client.post("/api/convert/export-materials", json={"params": {
+            "printer_id": "bambu-p1s", "slicer": "BambuStudio", "nozzle_size": "0.4",
+            "custom_3mf_template_id": record["id"], "lut_name": "bambulab - bambulab_pla_basic_rybw",
+        }})
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "template_hardware_mismatch"
+    assert detail["field"] == "nozzle_diameter"
+    assert detail["source_slicer"] == record["source_slicer"]
+    assert detail["source_version"] == record["source_version"]
 
 
 def test_material_preflight_counts_actual_preview_slots_instead_of_ui_color_mode(tmp_path, monkeypatch):

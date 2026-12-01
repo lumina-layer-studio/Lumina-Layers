@@ -20,6 +20,24 @@ class CoreError(Exception):
         return self.detail
 
 
+class ExportStorageError(CoreError):
+    """Filesystem facts preserved across the export worker boundary."""
+
+    def __init__(self, code: str, output_path: str, stage: str, volume: str,
+                 available_bytes: int | None, os_errno: int | None, winerror: int | None) -> None:
+        super().__init__(f"Could not save the 3MF on {volume} ({stage}).", code)
+        self.output_path = output_path
+        self.stage = stage
+        self.volume = volume
+        self.available_bytes = available_bytes
+        self.errno = os_errno
+        self.winerror = winerror
+
+    def __reduce__(self) -> tuple[type[ExportStorageError], tuple]:
+        return type(self), (self.error_type, self.output_path, self.stage, self.volume,
+                            self.available_bytes, self.errno, self.winerror)
+
+
 class CoreValidationError(CoreError):
     """Raised when caller input/parameters are invalid for core logic."""
 
@@ -82,7 +100,8 @@ class MaterialArchiveUnavailableError(CoreValidationError):
 class TemplateSlotCapacityError(CoreValidationError):
     """The imported template cannot hold every material used by the model."""
 
-    def __init__(self, required_slots: int, available_slots: int):
+    def __init__(self, required_slots: int, available_slots: int, source: Mapping[str, str] | None = None):
+        self.source = dict(source or {})
         self.required_slots = required_slots
         self.available_slots = available_slots
         super().__init__(
@@ -92,11 +111,18 @@ class TemplateSlotCapacityError(CoreValidationError):
         )
         self.error_type = "template_slot_capacity"
 
+    def __reduce__(self) -> tuple:
+        return type(self), (self.required_slots, self.available_slots, self.source)
+
 
 class TemplateMaterialMappingError(CoreValidationError):
     """An imported template has unresolved material-to-nozzle assignments."""
 
-    def __init__(self, field: str, material_count: int, value_count: int, mapping_mode: str) -> None:
+    def __init__(
+        self, field: str, material_count: int, value_count: int, mapping_mode: str,
+        projection: Mapping[str, Any] | None = None,
+    ) -> None:
+        self.projection = dict(projection or {})
         self.field = field
         self.material_count = material_count
         self.value_count = value_count
@@ -110,8 +136,8 @@ class TemplateMaterialMappingError(CoreValidationError):
         )
         self.error_type = "template_material_mapping"
 
-    def __reduce__(self) -> tuple[type[TemplateMaterialMappingError], tuple[str, int, int, str]]:
-        return type(self), (self.field, self.material_count, self.value_count, self.mapping_mode)
+    def __reduce__(self) -> tuple:
+        return type(self), (self.field, self.material_count, self.value_count, self.mapping_mode, self.projection)
 
 
 class TemplateLayoutError(CoreValidationError):
@@ -125,6 +151,14 @@ class TemplateLayoutError(CoreValidationError):
             ) if key in layout
         }
         field = self.layout.get("field", "settings")
+        if self.layout.get("domain") == "hardware":
+            source = " ".join(str(self.layout[key]) for key in ("source_slicer", "source_version") if self.layout.get(key))
+            super().__init__(
+                f"模板 {source} 的 {field} 与所选设备不匹配。请选择对应的切片软件、打印机或喷嘴。 / "
+                f"Template {source} has incompatible {field}. Select its slicer, printer and nozzle."
+            )
+            self.error_type = "template_hardware_mismatch"
+            return
         super().__init__(
             f"自定义 3MF 模板的 {field} 无法对应到本次导出的耗材槽位。"
             "请在原切片软件中检查耗材与喷头配置，重新保存并导入模板。 / "
@@ -135,6 +169,10 @@ class TemplateLayoutError(CoreValidationError):
 
     def __reduce__(self) -> tuple[type[TemplateLayoutError], tuple[dict[str, Any]]]:
         return type(self), (self.layout,)
+
+
+class TemplateHardwareMismatchError(TemplateLayoutError, ValueError):
+    """Expose native hardware mismatches to both legacy and structured callers."""
 
 
 class NativeMaterialSelectionError(CoreValidationError):

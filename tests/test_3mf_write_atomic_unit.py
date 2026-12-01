@@ -6,8 +6,9 @@ import neroued_3mf as n3mf
 import pytest
 import trimesh
 
+from core.errors import ExportStorageError
 from utils.bambu_3mf_writer import export_scene_with_bambu_metadata
-from utils.merged_bambu_3mf_writer import MaterialSlot, MergedBambu3MFWriter, MergedItem, MergedWriteError
+from utils.merged_bambu_3mf_writer import MaterialSlot, MergedBambu3MFWriter, MergedItem
 
 
 @pytest.mark.parametrize("export_kind", ["single", "merged"])
@@ -36,7 +37,7 @@ def test_interrupted_native_export_leaves_no_partial_file(tmp_path, monkeypatch,
         raise n3mf.IOError("Failed to write to 3MF file")
 
     monkeypatch.setattr(n3mf, "write_to_file", interrupted_write)
-    with pytest.raises((OSError, MergedWriteError)):
+    with pytest.raises(ExportStorageError) as failure:
         if export_kind == "single":
             write_single(target)
         else:
@@ -45,5 +46,6 @@ def test_interrupted_native_export_leaves_no_partial_file(tmp_path, monkeypatch,
                 target, plate_width_mm=256, plate_depth_mm=256,
                 enable_wipe_tower_auto_placement=False,
             )
+    assert failure.value.stage == "write"
     assert target.read_bytes() == complete_bytes
     assert list(target.parent.iterdir()) == [target]

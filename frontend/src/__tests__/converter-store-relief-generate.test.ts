@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   convertGenerateLargeFormat: vi.fn(),
   convertGeneratePuzzle: vi.fn(),
   replaceColorsBatch: vi.fn(),
+  replacementHistory: vi.fn(),
+  getEditorCommitStatus: vi.fn(),
   uploadHeightmap: vi.fn(),
   fetchGradientGroups: vi.fn(),
   fetchSessionLutInfo: vi.fn(),
@@ -20,12 +22,15 @@ vi.mock("../api/converter", async () => {
     await vi.importActual<typeof import("../api/converter")>("../api/converter");
   return {
     ...actual,
+    getEditorSelection: vi.fn().mockResolvedValue({ selected_pixel_count: 0, selection_revision: 0, content_revision: 0 }),
     fetchExportMaterialSelection: vi.fn(async () => (await import("./fixtures/exportMaterialSelection")).READY_EXPORT_MATERIAL_SELECTION),
     convertPreview: mocks.convertPreview,
     convertGenerate: mocks.convertGenerate,
     convertGenerateLargeFormat: mocks.convertGenerateLargeFormat,
     convertGeneratePuzzle: mocks.convertGeneratePuzzle,
     replaceColorsBatch: mocks.replaceColorsBatch,
+    replacementHistory: mocks.replacementHistory,
+    getEditorCommitStatus: mocks.getEditorCommitStatus,
     uploadHeightmap: mocks.uploadHeightmap,
     fetchGradientGroups: mocks.fetchGradientGroups,
     mutateFreeColors: mocks.mutateFreeColors,
@@ -181,6 +186,8 @@ describe("converter store relief generate flow", () => {
     mocks.convertPreview.mockResolvedValue(previewResponse());
     mocks.convertGenerate.mockResolvedValue(generateResponse());
     mocks.replaceColorsBatch.mockReset();
+    mocks.replacementHistory.mockReset();
+    mocks.getEditorCommitStatus.mockReset();
     mocks.convertGenerateLargeFormat.mockResolvedValue({
       status: "ok",
       message: "Large format generated",
@@ -214,6 +221,38 @@ describe("converter store relief generate flow", () => {
       }),
     );
     mocks.showBrowserCompletionNotification.mockReset();
+  });
+
+  it("restores automatic heights with server undo, redo and a failed replacement receipt", async () => {
+    const store = await loadStore();
+    const palette = ["000000", "777777"].map(hex => ({
+      quantized_hex: hex, matched_hex: hex, pixel_count: 1, percentage: 50,
+    }));
+    store.setState({ ...baseReadyState(), sessionId: "relief-history", enable_relief: true,
+      autoHeightMode: "darker-higher", palette, heightmap_max_height: 3,
+      color_height_map: { "000000": 3, "777777": 1.2 }, manualColorHeights: { "777777": 1.2 },
+      _pollAsyncGlb: vi.fn() });
+    const region = { matched_hex: "#000000", quantized_hex: "#000000", replacement_hex: "#ffffff" };
+    const response = { preview_url: "/api/files/edited", can_undo: true, can_redo: false,
+      replacement_regions: [region], editor_content_revision: 1 };
+    mocks.replaceColorsBatch.mockResolvedValueOnce(response);
+    store.getState().applyColorRemap("000000", "ffffff");
+    await vi.waitFor(() => expect(store.getState().replacePreviewLoading).toBe(false));
+    const heights = () => store.getState().color_height_map;
+    expect(heights()["000000"]).toBeCloseTo(0.08);
+    mocks.replacementHistory.mockResolvedValueOnce({ ...response, entry_kind: "replace", replacement_regions: [],
+      can_undo: false, can_redo: true, editor_content_revision: 2 });
+    await store.getState().undoColorRemap();
+    expect(heights()["000000"]).toBe(3);
+    mocks.replacementHistory.mockResolvedValueOnce({ ...response, entry_kind: "replace", editor_content_revision: 3 });
+    await store.getState().redoColorRemap();
+    expect(heights()["000000"]).toBeCloseTo(0.08);
+    mocks.replaceColorsBatch.mockRejectedValueOnce(new Error("replacement rejected"));
+    mocks.getEditorCommitStatus.mockResolvedValueOnce({ status: "failed" });
+    store.getState().applyColorRemap("ffffff", "333333");
+    await vi.waitFor(() => expect(store.getState().contentCommitStatus).toBe("failed"));
+    expect(store.getState().colorRemapMap).toEqual({ "000000": "ffffff" });
+    expect(heights()).toEqual({ "000000": 0.08, "777777": 1.2 });
   });
 
   it("auto-builds color height map when relief is enabled before the first full generate preview", async () => {
@@ -477,8 +516,8 @@ describe("converter store relief generate flow", () => {
 
     expect(mocks.convertGenerate).toHaveBeenCalledOnce();
     const [, generateParams] = mocks.convertGenerate.mock.calls[0];
-    expect(generateParams.color_height_map).toEqual({ "111111": 2.88 });
-    expect(useConverterStore.getState().color_height_map).toEqual({
+    expect(generateParams.color_height_map).toMatchObject({ "111111": 2.88, eeeeee: expect.any(Number) });
+    expect(useConverterStore.getState().manualColorHeights).toEqual({
       "111111": 0.88,
     });
   });
@@ -504,9 +543,9 @@ describe("converter store relief generate flow", () => {
     expect(mocks.convertGenerate).toHaveBeenCalledOnce();
     const [, generateParams] = mocks.convertGenerate.mock.calls[0];
     expect(generateParams.material_source).toBe("material_archive");
-    expect(generateParams.color_height_map).toEqual({ "111111": 0.8 });
-    expect(generateParams.heightmap_max_height).toBeCloseTo(0.8, 10);
-    expect(useConverterStore.getState().color_height_map).toEqual({
+    expect(generateParams.color_height_map).toEqual({ "111111": 0.88 });
+    expect(generateParams.heightmap_max_height).toBeCloseTo(0.88, 10);
+    expect(useConverterStore.getState().manualColorHeights).toEqual({
       "111111": 0.08,
     });
   });
@@ -691,9 +730,9 @@ describe("converter store relief generate flow", () => {
 
     expect(mocks.convertGeneratePuzzle).toHaveBeenCalledOnce();
     const [, puzzleRequest] = mocks.convertGeneratePuzzle.mock.calls[0];
-    expect(puzzleRequest.params.color_height_map).toEqual({ "111111": 2.88 });
+    expect(puzzleRequest.params.color_height_map).toMatchObject({ "111111": 2.88, eeeeee: expect.any(Number) });
     expect(puzzleRequest.params.heightmap_max_height).toBeCloseTo(5, 10);
-    expect(useConverterStore.getState().color_height_map).toEqual({
+    expect(useConverterStore.getState().manualColorHeights).toEqual({
       "111111": 0.88,
     });
   });
@@ -722,9 +761,10 @@ describe("converter store relief generate flow", () => {
     expect(largeFormatRequest.target_height_mm).toBeUndefined();
     expect(largeFormatRequest.params.color_height_map).toEqual({
       "111111": 2.88,
+      eeeeee: expect.any(Number),
     });
     expect(largeFormatRequest.params.heightmap_max_height).toBeCloseTo(5, 10);
-    expect(useConverterStore.getState().color_height_map).toEqual({
+    expect(useConverterStore.getState().manualColorHeights).toEqual({
       "111111": 0.88,
     });
   });
@@ -1089,7 +1129,8 @@ describe("converter store relief generate flow", () => {
 
     await useConverterStore.getState().submitPreview();
 
-    expect(useConverterStore.getState().color_height_map).toEqual(manualMap);
+    expect(useConverterStore.getState().manualColorHeights).toEqual(manualMap);
+    expect(useConverterStore.getState().color_height_map).toMatchObject({ ...manualMap, eeeeee: expect.any(Number) });
   });
 
   it("keeps heightmap mode blocked until a heightmap mapping exists", async () => {

@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 
 
 def prepare_template_for_export(
-    template: Mapping[str, Any], *, target: MetadataTarget,
+    template: Mapping[str, Any], *, target: MetadataTarget, target_slots: int | None = None,
 ) -> dict[str, Any]:
     """Invalidate stale automatic Bambu routing caches on an export-only copy."""
     prepared = deepcopy(dict(template))
@@ -41,5 +41,10 @@ def prepare_template_for_export(
             # manual assignments or replace the material preset/variant arrays.
             prepared.pop(field)
         else:
-            raise TemplateMaterialMappingError(field, material_count, len(values), safe_mode)
+            from utils.fatcat_metadata import project_source_hints
+
+            raise TemplateMaterialMappingError(field, material_count, len(values), safe_mode, {
+                **project_source_hints(template),
+                "target_slots": target_slots if target_slots is not None else material_count,
+            })
     return prepared

@@ -109,7 +109,7 @@ from api.workshop_runtime_service import (
     start_existing_backend_runtime,
 )
 from core.workshop import WorkshopError
-from core.errors import PreviewCacheStorageError
+from core.errors import CoreValidationError, PreviewCacheStorageError
 from api.routers.projects import router as projects_router
 
 log = get_logger(__name__)
@@ -381,7 +381,7 @@ def _run_cleanup_pass(
     store = session_store if active_session_store is None else active_session_store
     registry = file_registry if active_file_registry is None else active_file_registry
 
-    expired_sids = store.cleanup_expired()
+    expired_sids = store.cleanup_expired(registry=registry)
     registry_cleanup_sids = list(
         dict.fromkeys([*expired_sids, *store.get_registry_cleanup_candidate_session_ids()])
     )
@@ -642,6 +642,10 @@ def create_app() -> FastAPI:
             content={"detail": jsonable_encoder(exc.detail)},
             headers=exc.headers,
         )
+
+    @app.exception_handler(CoreValidationError)
+    async def _core_validation_error(request: Request, exc: CoreValidationError) -> JSONResponse:
+        return await _log_http_exception(request, to_http_exception(exc, "request input"))
 
     @app.exception_handler(PreviewCacheStorageError)
     async def _preview_cache_storage_error(request: Request, exc: PreviewCacheStorageError) -> JSONResponse:

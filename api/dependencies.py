@@ -132,6 +132,7 @@ def _build_worker_pool(config: WorkerPoolConfig) -> WorkerPoolManager:
 # ``file_registry`` 的现有调用方, 公共 API 保持不变.
 session_store: SessionStore = _build_session_store()
 file_registry: FileRegistry = _build_file_registry()
+session_store.file_registry = file_registry
 
 _worker_pool_config = WorkerPoolConfig.from_env()
 worker_pool: WorkerPoolManager = _build_worker_pool(_worker_pool_config)

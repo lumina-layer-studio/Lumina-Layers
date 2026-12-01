@@ -659,6 +659,7 @@ describe('setEnableRelief auto-initialization', () => {
     useConverterStore.setState({
       enable_relief: false,
       color_height_map: {},
+      manualColorHeights: null,
       heightmap_max_height: 5.0,
       palette: [],
     });
@@ -693,7 +694,7 @@ describe('setEnableRelief auto-initialization', () => {
     expect(heights[0]).not.toBeCloseTo(heights[1], 1);
   });
 
-  it('does NOT overwrite existing color_height_map', () => {
+  it('retains legacy manual heights and supplies missing palette entries', () => {
     useConverterStore.setState({
       palette: [
         { quantized_hex: 'ff0000', matched_hex: 'ee0000', pixel_count: 100, percentage: 50 },
@@ -707,8 +708,9 @@ describe('setEnableRelief auto-initialization', () => {
 
     const state = useConverterStore.getState();
     expect(state.enable_relief).toBe(true);
-    // Should keep the existing map untouched
-    expect(state.color_height_map).toEqual({ 'ee0000': 3.5 });
+    expect(state.manualColorHeights).toEqual({ ee0000: 3.5 });
+    expect(state.color_height_map.ee0000).toBe(3.5);
+    expect(state.color_height_map['00ee00']).toBeGreaterThan(0.08);
   });
 
   it('does NOT auto-initialize when palette is empty', () => {

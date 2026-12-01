@@ -1093,7 +1093,7 @@ def test_generate_puzzle_artifact_cache_rejects_relief_height_below_manifest_dep
     response = client.post("/api/convert/generate-puzzle", json=body)
 
     assert response.status_code == 422, response.text
-    assert "0.80 mm" in response.json()["detail"]
+    assert "0.88 mm" in response.json()["detail"]
     _mock_pool.submit.assert_not_called()
 
 

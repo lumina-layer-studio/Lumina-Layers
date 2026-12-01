@@ -885,10 +885,6 @@ def test_vector_generate_material_archive_passes_processor_export_color_mode(
         "config.OUTPUT_DIR", str(output_dir)
     ), patch(
         "config.MODELS_DIR", str(models_dir)
-    ), patch.object(
-        vector_branch,
-        "rasterize_svg",
-        return_value=np.zeros((80, 100, 4), dtype=np.uint8),
     ), patch(
         "trimesh.Scene.export", return_value=b"glb"
     ):

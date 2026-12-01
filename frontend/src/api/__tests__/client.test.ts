@@ -27,6 +27,16 @@ const jsonHeaders = {
 };
 
 describe("apiClient", () => {
+  it.each(["zh", "en"] as const)("explains a full export volume in %s and preserves the retry path", (language) => {
+    useSettingsStore.setState({ language });
+    const message = apiErrorToVisibleMessage({
+      isAxiosError: true,
+      response: { status: 507, data: { detail: { code: "export_insufficient_storage", volume: "DataDisk", available_bytes: 96 * 1024 ** 2 } } },
+    });
+    expect(message).toContain("DataDisk");
+    expect(message).toContain("96.0 MiB");
+    expect(message).toContain(language === "zh" ? "当前会话" : "current session");
+  });
   it("puts the background task ID in the visible error, ticket prompt and diagnostic log", async () => {
     useErrorTicketPromptStore.getState()._resetForTests();
     let poll = 0;

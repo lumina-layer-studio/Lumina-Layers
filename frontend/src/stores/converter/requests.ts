@@ -1,6 +1,6 @@
 import type { ColorReplacementItem, LutColorEntry, PaletteEntry } from "../../api/types";
 import { svgHoleCompensationOptions } from "../../constants/svgHoleCompensation";
-import { computeAutoHeightMap, toAbsoluteReliefHeightMap } from "../../utils/colorUtils";
+import { computeAutoHeightMap, reliefHeightKey, toAbsoluteReliefHeightMap } from "../../utils/colorUtils";
 import type { SettingsState } from "../settingsStore";
 import { newestEditorContentRevision } from "./editorRevision";
 import { externalSpoolMaterial, scopedNativeFilamentProfiles } from "./nativeMaterialSelection";
@@ -8,7 +8,8 @@ import {
   buildConversionSourceParams,
   clampAbsoluteReliefHeightMap,
   getMaterialArchiveReliefMinimumTotalHeight,
-  normalizePublicColorMode,
+  effectiveConverterColorMode,
+  getMaterialArchiveReliefMinimumExtraHeight,
   resolveColorMatchingWeights,
   resolveMaterialPrintLayerCount,
   resolveRecipeAwareLayerCount,
@@ -39,7 +40,7 @@ function buildConversionInputParams(
           ? (sourceParams.layer_height_mm ?? undefined)
           : (state.layer_height_mm ?? undefined),
     target_width_mm: state.target_width_mm,
-    color_mode: normalizePublicColorMode(state.color_mode),
+    color_mode: effectiveConverterColorMode(state),
     modeling_mode: state.modeling_mode,
     quantize_colors: state.quantize_colors,
     high_precision_3d_preview: state.high_precision_3d_preview,
@@ -221,7 +222,6 @@ export function buildBatchParams(
   return {
     ...buildConversionInputParams(state, settings, sourceParams),
     ...buildOutputParams(state, settings),
-    color_mode: state.color_mode,
     ...(state.enable_relief
       ? {
         height_mode: "color",
@@ -237,8 +237,10 @@ export function buildMissingAutoReliefHeightMap(
     ConverterState,
     | "enable_relief"
     | "autoHeightMode"
-    | "color_height_map"
-    | "heightmap_max_height"
+    | "color_height_map" | "manualColorHeights" | "colorRemapMap"
+    | "source_version" | "materialLayerHeightMm" | "materialLayerCount"
+    | "materialDynamicLayerCountEnabled" | "materialMaxLayerCount" | "spacer_thick"
+    | "heightmap_max_height" | "recipe_overrides"
     | "palette"
     | "lutColors"
   >,
@@ -246,7 +248,6 @@ export function buildMissingAutoReliefHeightMap(
 ): Record<string, number> | null {
   if (!state.enable_relief) return null;
   if (state.autoHeightMode === "use-heightmap") return null;
-  if (Object.keys(state.color_height_map).length > 0) return null;
   const palette =
     paletteOverride ??
     (state.palette.length > 0
@@ -260,10 +261,21 @@ export function buildMissingAutoReliefHeightMap(
           percentage: 0,
         };
       }));
-  if (palette.length === 0) return null;
-  return computeAutoHeightMap(
+  const manual = state.manualColorHeights ?? state.color_height_map;
+  if (palette.length === 0 && !Object.keys(manual).length) return null;
+  const minimum = getMaterialArchiveReliefMinimumExtraHeight(state);
+  const heights = computeAutoHeightMap(
     palette,
     state.autoHeightMode,
     state.heightmap_max_height,
+    minimum,
+    state.colorRemapMap,
   );
+  for (const [key, value] of Object.entries(manual)) {
+    const identity = reliefHeightKey(key);
+    if (palette.length === 0 || Object.hasOwn(heights, identity)) {
+      heights[identity] = Math.max(minimum, Math.min(state.heightmap_max_height, value));
+    }
+  }
+  return heights;
 }

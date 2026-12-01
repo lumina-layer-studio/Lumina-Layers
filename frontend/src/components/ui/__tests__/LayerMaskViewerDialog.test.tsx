@@ -33,6 +33,16 @@ describe("LayerMaskViewerDialog", () => {
     vi.restoreAllMocks()
   })
 
+  it("keeps optical direction and numbering visible in a compact desktop dialog", () => {
+    render(<LayerMaskViewerDialog open opticalLayers isCompact activeIndex={1}
+      onChangeIndex={vi.fn()} onClose={vi.fn()} layers={[
+        { layer_index: 0, name: "1", url: "/api/files/one" },
+        { layer_index: 1, name: "2", url: "/api/files/two" },
+      ]} />)
+    expect(screen.getByTitle("action_optical_layer_direction")).toBeVisible()
+    expect(screen.getByText("action_optical_layer_number")).toBeVisible()
+  })
+
   it("renders the active layer inside a canvas preview surface", () => {
     render(
       <LayerMaskViewerDialog

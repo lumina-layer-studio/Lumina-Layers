@@ -55,7 +55,7 @@ from utils.bambu_3mf_cover import (
     build_plate_small_preview,
 )
 from utils.slicer_3mf_support import (
-    DEFAULT_EXPORT_SETTINGS,
+    DEFAULT_EXPORT_SETTINGS, export_process_settings,
     resolve_export_device as _resolve_export_device,
     build_wipe_tower_placement_request as _build_wipe_tower_placement_request,
     build_wipe_tower_patch_settings as _build_wipe_tower_patch_settings,
@@ -78,7 +78,6 @@ from utils.fatcat_metadata import (
     native_project_source_catalog,
     native_source_for_target,
     process_setting_aliases,
-    resolve_template_build_plate,
     select_metadata_target,
     select_user_template_metadata_target,
     patch_wipe_tower,
@@ -87,6 +86,7 @@ from utils.fatcat_metadata import (
     read_placement_warnings,
     serialize_layer_config_ranges,
     template_import_parts,
+    template_projection_error,
     validate_template_hardware,
 )
 
@@ -643,6 +643,7 @@ def load_export_project_settings(
     device_profile_id: Optional[str] = None,
     *,
     custom_3mf_template_id: Optional[str] = None,
+    prepare_materials: bool = True,
 ) -> dict:
     """Resolve export settings from FatCat or a saved user project.
 
@@ -707,7 +708,7 @@ def load_export_project_settings(
             source_slicer,
             normalize_slicer_software_id(slicer),
         )
-        return prepare_template_for_export(template, target=target)
+        return prepare_template_for_export(template, target=target) if prepare_materials else template
 
     request = build_builtin_project_settings_request(
         {}, [{"name": "PLA", "colour": "#808080", "material_type": "PLA"}],
@@ -1004,19 +1005,12 @@ class Slicer3MFWriter:
                 沿用旧输入的既有选择，明确类型优先于显示名；用户模板保留调校。）
         """
         from config import normalize_slicer_software_id
-        from core.machine_process_overlay import merge_lumina_process_settings
 
         self.output_path = output_path
         self.objects: list[_MeshExportEntry] = []
         self.color_mode = color_mode
         self.printer_id = printer_id
         self.slicer = normalize_slicer_software_id(slicer)
-        defaults = dict(self.DEFAULT_SETTINGS)
-        if self.slicer == "PrusaSlicer":
-            defaults["brim_type"] = "outer_only"
-        self.settings = merge_lumina_process_settings(
-            defaults, settings, aliases=process_setting_aliases(self.slicer),
-        )
         self._material_types = dict(material_types or {})
         self.external_spool_material = external_spool_material
         self._native_filament_profiles = dict(native_filament_profiles or {})
@@ -1067,28 +1061,9 @@ class Slicer3MFWriter:
                 face=self.face_orientation,
             )
         )
-        aliases = process_setting_aliases(self.slicer)
-        # The dedicated backing-density parameter owns this geometry setting.
-        self.settings = merge_lumina_process_settings(
-            self.settings,
-            {"sparse_infill_density": f"{self.effective_backing_infill_density_percent}%"},
-            aliases=aliases,
+        self.settings = export_process_settings(
+            self.slicer, self.DEFAULT_SETTINGS, settings, self.effective_backing_infill_density_percent,
         )
-        if self.effective_backing_infill_density_percent < 100:
-            # A zero-layer top shell leaves the non-viewing face as exposed
-            # sparse infill even when the template carries a thickness value.
-            # Keep the template thickness contract and require one top skin.
-            top_field = aliases.get("top_shell_layers", "top_shell_layers")
-            top_values = {
-                str(value) for key, value in self.settings.items()
-                if aliases.get(key, key) == top_field and value is not None
-            }
-            # Keep conflicting explicit aliases intact for SDK validation.
-            if len(top_values) <= 1:
-                top_layers = max(1, int(next(iter(top_values), "0")))
-                self.settings = merge_lumina_process_settings(
-                    self.settings, {"top_shell_layers": str(top_layers)}, aliases=aliases,
-                )
         self._project_slot_names: list[str] = []
         self._project_preview_colors: dict | None = None
         self._source_slot_indices: dict[str, int] = {}
@@ -1111,16 +1086,9 @@ class Slicer3MFWriter:
             self._custom_template is None or self.build_plate_id is not None
         ):
             return
-        target = self._select_metadata_target()
-        self._template_build_plate = resolve_template_build_plate(
-            slicer_id=target.slicer_id,
-            default_build_plate_uid=target.build_plate_uid,
-            model_plate_value=self._custom_template.get("_lumina_template_plate_value"),
-            sidecar_bed_value=self._custom_template.get("_lumina_template_sidecar_bed"),
-            project_bed_value=read_project_layout(
-                self._custom_template, slicer_id=self.slicer,
-            )["bed_type"],
-        )
+        from core.custom_3mf_templates import imported_template_build_plate
+
+        self._template_build_plate = imported_template_build_plate(self._custom_template, self._select_metadata_target())
 
     def add_mesh(self, mesh: trimesh.Trimesh, name: str, color_rgb: tuple):
         """Add a mesh object to the scene.
@@ -1365,7 +1333,12 @@ class Slicer3MFWriter:
         )
         fatcat_resource_bytes = self._build_resource_bytes()
         model_request["resource_roles"] = list(fatcat_resource_bytes)
-        model_metadata = compose_model_metadata(project.settings, model_request)
+        try:
+            model_metadata = compose_model_metadata(project.settings, model_request)
+        except (ValueError, RuntimeError) as exc:
+            if self._custom_template is None:
+                raise
+            raise template_projection_error(self._custom_template, project_request, exc, "model_settings.config") from exc
         root_model = model_metadata.get("root_model")
         if not isinstance(root_model, dict):
             raise RuntimeError(

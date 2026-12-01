@@ -1854,7 +1854,7 @@ class TestGenerateParameterCompleteness:
         )
 
         assert response.status_code == 422, response.text
-        assert "0.80 mm" in response.json()["detail"]
+        assert "0.88 mm" in response.json()["detail"]
         _mock_pool.submit.assert_not_called()
 
     def test_generate_reuses_artifact_preview_analysis_when_params_match(
@@ -6582,7 +6582,7 @@ class TestLargeFormatDimensionsAndRouting:
             )
 
         assert response.status_code == 422, response.text
-        assert "0.80 mm" in response.json()["detail"]
+        assert "0.88 mm" in response.json()["detail"]
         raster_helper.assert_not_called()
 
     def test_large_format_rejects_relief_height_below_override_depth(
@@ -6649,7 +6649,7 @@ class TestLargeFormatDimensionsAndRouting:
             )
 
         assert response.status_code == 422, response.text
-        assert "0.80 mm" in response.json()["detail"]
+        assert "0.88 mm" in response.json()["detail"]
         raster_helper.assert_not_called()
 
     def test_large_format_heightmap_mode_rejects_missing_session_heightmap(self) -> None:
@@ -9276,7 +9276,7 @@ def test_generate_route_rejects_material_archive_relief_color_height_below_optic
     )
 
     assert response.status_code == 422, response.text
-    assert "0.80 mm" in response.json()["detail"]
+    assert "0.88 mm" in response.json()["detail"]
     _mock_pool.submit.assert_not_called()
 
 
@@ -9332,7 +9332,7 @@ def test_generate_route_rejects_material_archive_relief_height_below_override_de
     )
 
     assert response.status_code == 422, response.text
-    assert "0.80 mm" in response.json()["detail"]
+    assert "0.88 mm" in response.json()["detail"]
     _mock_pool.submit.assert_not_called()
 
 
@@ -9380,7 +9380,7 @@ def test_generate_route_rejects_material_archive_heightmap_below_optical_depth(t
 
     assert response.status_code == 422, response.text
     assert "heightmap_max_height" in response.json()["detail"]
-    assert "0.80 mm" in response.json()["detail"]
+    assert "0.88 mm" in response.json()["detail"]
     _mock_pool.submit.assert_not_called()
 
 

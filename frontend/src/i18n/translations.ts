@@ -769,6 +769,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "矢量建模模式仅支持 SVG 文件。请上传 SVG，或切换到“高保真”或“像素艺术”模式。",
     en: "Vector Native mode requires an SVG file. Upload an SVG, or switch to High-Fidelity or Pixel Art mode.",
   },
+  api_error_template_layout: {
+    zh: "{slicer} 模板字段 {field} 无法从 {source} 个源槽映射到所需的 {target} 个槽。请在原切片器中检查耗材配置，重新保存并导入模板。",
+    en: "The {slicer} template field {field} cannot map {source} source slots to {target} requested slots. Check the filament settings in the original slicer, then save and import the template again.",
+  },
   api_error_template_slot_capacity: {
     zh: "当前模型需要 {requiredSlots} 个耗材槽，但所选 3MF 模板只有 {availableSlots} 个。请换用至少 {requiredSlots} 槽的模板，或减少模型使用的耗材。",
     en: "This model needs {requiredSlots} material slots, but the selected 3MF template has {availableSlots}. Choose a template with at least {requiredSlots} slots or use fewer materials.",
@@ -857,6 +861,23 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "服务器等待依赖服务时超时。",
     en: "The server timed out waiting for a dependency.",
   },
+  export_insufficient_storage: {
+    zh: "数据盘 {volume} 空间不足。请清理空间或在启动器迁移数据目录，然后在当前会话重新导出。",
+    en: "Data volume {volume} has insufficient space. Free space or move the data directory in Launcher, then retry this export in the current session.",
+  },
+  export_permission_denied: {
+    zh: "无法写入数据盘 {volume}。请检查写入权限或在启动器迁移数据目录，然后重新导出。",
+    en: "Cannot write to data volume {volume}. Check write permissions or move the data directory in Launcher, then retry this export.",
+  },
+  export_file_in_use: {
+    zh: "数据盘 {volume} 上的输出文件正被占用。请关闭占用文件的程序，然后重新导出。",
+    en: "The output file on {volume} is in use. Close the application using it, then retry this export.",
+  },
+  export_write_failed: {
+    zh: "写入数据盘 {volume} 失败。请检查磁盘连接和输出目录，然后重新导出。",
+    en: "Writing to {volume} failed. Check the disk connection and output directory, then retry this export.",
+  },
+  export_storage_available: { zh: "当前可用 {mib} MiB。", en: "{mib} MiB available." },
   api_error_http_default: {
     zh: "接口请求失败。请重试；如果问题持续，请提交反馈。",
     en: "The API request failed. Try again, or submit feedback if it keeps happening.",
@@ -6783,6 +6804,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "透明镀层高度",
     en: "Transparent Coating Height",
   },
+  coating_face_up_hint: {
+    zh: "观看面朝上打印。切片器用浅灰色表示透明涂层槽，请装入透明耗材。",
+    en: "The viewing face prints upwards. The slicer shows the clear coating slot in light gray. Load transparent filament.",
+  },
   coating_height_hint: {
     zh: "透明镀层覆盖层的高度（毫米）。值越大镀层凸起越高，表面越光滑。",
     en: "Height of the transparent coating layer (in mm). Larger values produce taller coating protrusion and a smoother surface.",
@@ -7134,6 +7159,15 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   action_layers_title: {
     zh: "分层预览",
     en: "Layer Preview",
+  },
+  action_optical_layer_number: { zh: "光学层 {layer}", en: "Optical layer {layer}" },
+  action_layer_session_expired: {
+    zh: "分层图会话已过期。请重新运行预览以生成新的分层图。",
+    en: "The layer preview session has expired. Run the preview again to rebuild the layer images.",
+  },
+  action_optical_layer_direction: {
+    zh: "光学层从观看面向底板编号。观看面朝下时按此顺序打印，朝上时反序打印。",
+    en: "Optical layers are numbered from the viewing face towards the backing. They print in this order face down, and in reverse order face up.",
   },
   action_layer_nth: {
     zh: "第",

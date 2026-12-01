@@ -895,11 +895,11 @@ def _register_stage_a_params_download(
         raise
 
 
-def _close_session_safely(store: SessionStore, session_id: str | None) -> None:
+def _close_session_safely(store: SessionStore, registry: FileRegistry, session_id: str | None) -> None:
     if not session_id:
         return
     try:
-        store.close(session_id)
+        store.close(session_id, registry=registry)
     except (ValueError, TypeError, OSError, RuntimeError):
         pass
 
@@ -1024,7 +1024,7 @@ async def extractor_extract_single_stage(
         stage_json_id = registry.register_path(session_id, result.stage_json_path)
     except Exception as exc:
         _cleanup_registry_session_safely(registry, session_id)
-        _close_session_safely(store, session_id)
+        _close_session_safely(store, registry, session_id)
         _raise_file_registration_error(
             exc,
             context="Single-stage dataset file registration",
@@ -1102,7 +1102,7 @@ async def extractor_fit_stage_a(
         if source_mode == "session" and _is_missing_stage_json_path(stage_json_path):
             raise _expired_stage_json_exception() from e
         if created_session_for_upload:
-            _close_session_safely(store, sid_for_registry)
+            _close_session_safely(store, registry, sid_for_registry)
         _raise_internal_route_error(
             e,
             context="Stage A fitting",
@@ -1111,7 +1111,7 @@ async def extractor_fit_stage_a(
         )
     except (ValueError, TypeError, OSError, RuntimeError) as e:
         if created_session_for_upload:
-            _close_session_safely(store, sid_for_registry)
+            _close_session_safely(store, registry, sid_for_registry)
         _raise_internal_route_error(
             e,
             context="Stage A fitting",
@@ -1125,7 +1125,7 @@ async def extractor_fit_stage_a(
         _remove_path_safely(result.params_path)
         if created_session_for_upload:
             _cleanup_registry_session_safely(registry, sid_for_registry)
-            _close_session_safely(store, sid_for_registry)
+            _close_session_safely(store, registry, sid_for_registry)
         _raise_file_registration_error(
             exc,
             context="Stage A parameter file registration",
@@ -1327,7 +1327,7 @@ async def extractor_extract_gradient_card_stage_a(
         stage_a_id = _register_stage_a_params_download(registry, result.params_path)
     except Exception as exc:
         _cleanup_registry_session_safely(registry, session_id)
-        _close_session_safely(store, session_id)
+        _close_session_safely(store, registry, session_id)
         _raise_file_registration_error(
             exc,
             context="Gradient card Stage A file registration",

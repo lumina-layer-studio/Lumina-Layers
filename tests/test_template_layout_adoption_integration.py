@@ -191,6 +191,48 @@ def test_separate_backing_preflight_resolves_legacy_boundaries_before_geometry(t
     assert failure.value.layout["domain"] == "material_device"
 
 
+@pytest.mark.parametrize("route", ["raster", "vector", "surface", "separate_backing"])
+def test_preflight_uses_the_writer_projection_for_each_print_project(tmp_path, monkeypatch, route):
+    from config import LUTMetadata, PaletteEntry
+    from core.export_material_selection import resolve_export_material_selection
+    from tests.template_slot_layout_fixtures import synthetic_p2s_template
+    from utils.bambu_3mf_writer import BambuStudio3MFWriter
+
+    project, _, _ = synthetic_p2s_template()
+    template_id = _saved_template(tmp_path, monkeypatch, project, source_slicer="BambuStudio", source_version="02.08.02.61")
+    names = [f"Optical {i}" for i in range(9)]
+    source = {
+        "lut_metadata": LUTMetadata(palette=[PaletteEntry(color=name, material="PLA") for name in names]),
+        "slot_names": names, "preview_colors": {i: [i, 20, 40, 255] for i in range(9)},
+        "surface_overlay_enabled": route == "surface",
+    }
+    density = 100 if route == "surface" else 40
+    params = {"slicer": "BambuStudio", "printer_id": "bambu-p2s", "custom_3mf_template_id": template_id, "layer_height_mm": 0.04,
+              "spacer_thick": 1.6, "modeling_mode": "vector" if route == "vector" else "high-fidelity",
+              "backing_infill_density_percent": density,
+              "backing_output": "separate_project" if route == "separate_backing" else "same_project"}
+    captured = []
+    monkeypatch.setattr(adapter, "compose_project_settings", lambda template, request: captured.append(request))
+    resolve_export_material_selection(params, source_context=source)
+    assert len(captured) == 1
+
+    native_settings = {"layer_height": "0.04"}
+    if route != "surface":
+        native_settings["initial_layer_height"] = "0.04"
+    if route == "vector":
+        native_settings.update(line_width="0.42", initial_layer_line_width="0.42")
+    expected_indices = [0] if route == "separate_backing" else list(range(9))
+    palette = [(names[i], (i, 20, 40)) for i in expected_indices]
+    writer = BambuStudio3MFWriter(
+        str(tmp_path / "comparison.3mf"), printer_id="bambu-p2s", custom_3mf_template_id=template_id, settings=native_settings,
+        base_height_mm=1.6, backing_infill_density_percent=density, material_types={name: "PLA" for name, _ in palette},
+        preserve_template_filament_slots=False if route == "separate_backing" else None,
+    )
+    writer._set_project_palette([name for name, _ in palette], dict(palette), {names[i]: i for i in expected_indices})
+    writing = writer._build_fatcat_project_request(palette, writer._select_metadata_target())
+    assert captured[0] == writing
+
+
 def test_import_rejects_invalid_layout_without_saving_a_template(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     from api.app import app

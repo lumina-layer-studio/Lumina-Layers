@@ -1,5 +1,6 @@
 export {
   useConverterStore,
+  effectiveConverterColorMode,
   converterDocumentHistory,
   CONVERTER_ERROR_KEYS,
   clampValue,

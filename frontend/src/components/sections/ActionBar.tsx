@@ -22,6 +22,7 @@ export default function ActionBar() {
   const embedProject = useProjectExportStore((state) => state.embed)
   const [zoomedLayerIdx, setZoomedLayerIdx] = useState<number | null>(null)
   const fetchedLayerSourceRef = useRef<string | null>(null)
+  const recoveringLayers = useRef<{ source: string; urls: Set<string> } | null>(null)
 
   const imageFile = useConverterStore((s) => s.imageFile)
   const lut_name = useConverterStore((s) => s.lut_name)
@@ -76,6 +77,8 @@ export default function ActionBar() {
   const layerImages = useConverterStore((s) => s.layerImages)
   const layerImagesSourceKey = useConverterStore((s) => s.layerImagesSourceKey)
   const layerImagesCurrentKey = useConverterStore(buildLayerImagesSourceKey)
+  const expiredLayerSource = useConverterStore((s) => s.layerImagesExpiredSourceKey)
+  const layerSessionExpired = !!layerImagesCurrentKey && expiredLayerSource === layerImagesCurrentKey
   const sourceSelection = useMemo(
     () =>
       resolveConverterSourceSelection({
@@ -147,6 +150,11 @@ export default function ActionBar() {
   const activeLayerImages =
     layerImagesSourceKey === layerImagesCurrentKey ? layerImages : EMPTY_LAYER_IMAGES
   const hasPreview = !!previewDisplayUrl && !!sessionId
+  const recoverLayerImage = () => {
+    if (!layerImagesCurrentKey || layerImagesLoading || recoveringLayers.current?.source === layerImagesCurrentKey) return
+    recoveringLayers.current = { source: layerImagesCurrentKey, urls: new Set(activeLayerImages.map(layer => layer.url)) }
+    void fetchLayerImages(layerImagesCurrentKey)
+  }
 
   useEffect(() => {
     if (!sessionId) {
@@ -158,6 +166,7 @@ export default function ActionBar() {
       !hasPreview ||
       isLoading ||
       !layerImagesCurrentKey ||
+      layerSessionExpired ||
       layerImagesLoading ||
       activeLayerImages.length > 0
     ) {
@@ -176,6 +185,7 @@ export default function ActionBar() {
     hasPreview,
     isLoading,
     layerImagesCurrentKey,
+    layerSessionExpired,
     layerImagesLoading,
     sessionId,
   ])
@@ -311,10 +321,13 @@ export default function ActionBar() {
         layers={activeLayerImages}
         activeIndex={zoomedLayerIdx}
         onChangeIndex={setZoomedLayerIdx}
+        opticalLayers
+        onImageError={recoverLayerImage}
         onClose={() => setZoomedLayerIdx(null)}
         isCompact={workspace.isCompact}
       />
 
+      {layerSessionExpired && <div role="status" className="text-sm text-[var(--surface-text-muted)]">{t("action_layer_session_expired")}</div>}
       {activeLayerImages.length > 0 && (
         <div className="flex flex-col gap-3">
           <div className={cardDividerClass} aria-hidden="true" />
@@ -333,7 +346,14 @@ export default function ActionBar() {
                 <div className="relative w-full overflow-hidden rounded-lg border border-slate-200/70 dark:border-slate-700/70">
                   <img
                     src={layer.url}
-                    alt={`${t("action_layer_nth")}${idx + 1}${t("action_layer_unit")}`}
+                    onError={recoverLayerImage}
+                    onLoad={() => {
+                      const pending = recoveringLayers.current
+                      if (pending?.source === layerImagesCurrentKey && !pending.urls.has(layer.url)) {
+                        recoveringLayers.current = null
+                      }
+                    }}
+                    alt={t("action_optical_layer_number").replace("{layer}", String(idx + 1))}
                     className="w-full transition-transform group-hover:scale-105"
                     draggable={false}
                   />
@@ -344,7 +364,7 @@ export default function ActionBar() {
                   </div>
                 </div>
                 <span className="text-[11px] text-slate-600 dark:text-slate-400">
-                  {t("action_layer_nth")}{idx + 1}{t("action_layer_unit")}
+                  {t("action_optical_layer_number").replace("{layer}", String(idx + 1))}
                 </span>
               </div>
             ))}

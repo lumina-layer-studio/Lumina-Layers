@@ -27,6 +27,8 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from PIL import Image
 from pydantic import BaseModel, StrictBool, TypeAdapter, ValidationError
 
+from core.color_modes import is_five_color_extended_mode
+from core.pipeline.svg_opacity import should_use_opacity_safe_svg_raster_fallback
 from api.project_export import embed_generated_project, revision_bytes
 from api.dependencies import get_file_registry, get_session_store, get_worker_pool
 from api.editor_commit import get_editor_content_revision
@@ -75,12 +77,7 @@ from api.workers.converter_workers import (
     worker_generate_model_surface_overlay,
 )
 from core.batch_layout import LayoutResult, XYBBox, layout_shelf_by_row
-from core.errors import (
-    CachedPreviewAnalysisError, CoatingLayerHeightError, ExternalSpoolSelectionError,
-    KeychainPlacementError, MaterialArchiveUnavailableError,
-    NativeMaterialSelectionError, TemplateLayoutError, TemplateMaterialMappingError, TemplateSlotCapacityError,
-    WipeTowerLayoutError,
-)
+from core.errors import CachedPreviewAnalysisError, CoreValidationError, ExportStorageError
 from .export_materials import require_material_selection
 from core.model_surface.types import ModelSurfaceError
 from core.naming import generate_preserved_upload_3mf_filename
@@ -274,17 +271,7 @@ from .common import (
 router = APIRouter()
 log = get_logger(__name__)
 
-_EXPORT_INPUT_ERRORS = (
-    CoatingLayerHeightError,
-    ExternalSpoolSelectionError,
-    KeychainPlacementError,
-    MaterialArchiveUnavailableError,
-    NativeMaterialSelectionError,
-    TemplateLayoutError,
-    TemplateMaterialMappingError,
-    TemplateSlotCapacityError,
-    WipeTowerLayoutError,
-)
+_EXPORT_INPUT_ERRORS = (CoreValidationError, ExportStorageError)
 
 # ---------------------------------------------------------------------------
 # Batch merge constants (not exposed via API / UI / settings)
@@ -1144,6 +1131,8 @@ def _preview_analysis_params_match(
     ):
         return False, "param_mismatch:target_width_mm"
     for key, expected, kind in checks:
+        if key == "color_mode" and session_material_source == "material_archive":
+            continue  # Material archives have their own palette and no LUT color mode.
         if kind == "raw":
             if cache.get(key, _MISSING) != expected:
                 return False, f"param_mismatch:{key}"
@@ -1975,7 +1964,7 @@ def _has_requested_fridge_magnet_cavities(request: ConvertGenerateRequest) -> bo
 
 
 def _validate_native_vector_relief_compatibility(
-    request: ConvertGenerateRequest,
+    request: ConvertGenerateRequest, material_source: str = "lut",
 ) -> None:
     """Reject native SVG relief branches that would otherwise export flat.
 
@@ -1986,7 +1975,7 @@ def _validate_native_vector_relief_compatibility(
         return
     if (
         request.structure_mode != StructureMode.SINGLE_SIDED
-        or request.color_mode == ColorMode.FIVE_COLOR_EXT
+        or is_five_color_extended_mode(request.color_mode, material_source)
     ):
         raise HTTPException(
             status_code=422,
@@ -2042,7 +2031,7 @@ async def convert_generate(
         custom_3mf_template_id=request.custom_3mf_template_id,
         supports_custom_template=True,
     )
-    _validate_native_vector_relief_compatibility(request)
+    _validate_native_vector_relief_compatibility(request, session_data.get("material_source", "lut"))
     require_material_selection(request, session_data)
 
     # Retrieve paths stored during preview
@@ -2066,6 +2055,11 @@ async def convert_generate(
     # artifact is created. Native source SVGs retain their geometry and now
     # use the dynamic material contract directly.
     core_modeling_mode = CoreModelingMode(request.modeling_mode.value)
+    if should_use_opacity_safe_svg_raster_fallback(
+        image_path=image_path, color_mode=request.color_mode, modeling_mode=core_modeling_mode,
+        material_source=session_material_source,
+    ):
+        core_modeling_mode = CoreModelingMode.HIGH_FIDELITY
     dynamic_material_settings = _resolve_session_dynamic_material_settings(
         session_data=session_data,
         request=request,
@@ -2101,12 +2095,7 @@ async def convert_generate(
     replacement_regions = session_data.get("replacement_regions") or None
     if request.replacement_regions is not None:
         replacement_regions = [
-            {
-                "quantized_hex": r.quantized_hex,
-                "matched_hex": r.matched_hex,
-                "replacement_hex": r.replacement_hex,
-            }
-            for r in request.replacement_regions
+            r.model_dump(exclude_none=True) for r in request.replacement_regions
         ]
     recipe_overrides = _resolve_recipe_overrides(session_data, request)
     preview_recipe_overrides = _backfill_recipe_override_virtual_materials(
@@ -2172,6 +2161,7 @@ async def convert_generate(
         height_mode=height_mode,
         color_height_map=request.color_height_map,
         heightmap_max_height=request.heightmap_max_height,
+        layer_height_mm=request.layer_height_mm,
         session_data=session_data,
         cache=cache,
         cache_ref=cache_ref,
@@ -2748,15 +2738,14 @@ async def convert_generate(
     registration_complete = False
     try:
         try:
-            download_filename = None
+            download_filename = result.get("download_filename")
             if (
                 body.preserve_upload_filename_for_3mf
                 and not generated_color_card_svg
             ):
-                download_filename = generate_preserved_upload_3mf_filename(
-                    session_data.get("source_basename")
-                )
-                download_filename = str(Path(download_filename).with_suffix(Path(threemf_path).suffix))
+                preserved_name = generate_preserved_upload_3mf_filename(session_data.get("source_basename"))
+                if preserved_name:
+                    download_filename = str(Path(preserved_name).with_suffix(Path(threemf_path).suffix))
             embed_generated_project(threemf_path, request.project_revision_file_id, registry)
             download_id = registry.register_path(
                 str(uuid.uuid4()),
@@ -3011,8 +3000,7 @@ def _resolve_large_format_shared_params(
     replacement_regions = session_data.get("replacement_regions") or None
     if request.replacement_regions is not None:
         replacement_regions = [
-            {"quantized_hex": r.quantized_hex, "matched_hex": r.matched_hex, "replacement_hex": r.replacement_hex}
-            for r in request.replacement_regions
+            r.model_dump(exclude_none=True) for r in request.replacement_regions
         ]
     if cached_analysis_is_final:
         replacement_regions = None
@@ -4024,7 +4012,7 @@ async def convert_generate_large_format(
         custom_3mf_template_id=request.custom_3mf_template_id,
         supports_custom_template=True,
     )
-    _validate_native_vector_relief_compatibility(request)
+    _validate_native_vector_relief_compatibility(request, session_data.get("material_source", "lut"))
     require_material_selection(request, session_data)
 
     if _has_requested_fridge_magnet_cavities(request):
@@ -4072,6 +4060,7 @@ async def convert_generate_large_format(
         height_mode=request.height_mode or "color",
         color_height_map=request.color_height_map,
         heightmap_max_height=request.heightmap_max_height,
+        layer_height_mm=request.layer_height_mm,
         session_data=session_data,
         cache=cache,
         cache_ref=cache_ref,
@@ -4267,6 +4256,8 @@ async def convert_generate_large_format(
                     ) from exc
                 native_fallback_error = exc
                 native_fallback_cause = exc
+            except _EXPORT_INPUT_ERRORS as exc:
+                raise to_http_exception(exc, "large-format native 3MF inputs") from exc
             except Exception as exc:  # noqa: BLE001 - endpoint recovery boundary
                 if dynamic_material_settings[0]:
                     raise HTTPException(
@@ -4357,6 +4348,8 @@ async def convert_generate_large_format(
                     status_code=503,
                     detail=LARGE_FORMAT_GENERATION_FAILED_DETAIL,
                 ) from fallback_exc
+            except _EXPORT_INPUT_ERRORS as exc:
+                raise to_http_exception(exc, "large-format fallback 3MF inputs") from exc
             except Exception as fallback_exc:  # noqa: BLE001 - recovery boundary
                 if native_fallback_error is None or (
                     isinstance(fallback_exc, HTTPException)
@@ -4979,7 +4972,7 @@ async def convert_batch(
         if enable_relief and resolved_modeling_mode == CoreModelingMode.VECTOR:
             if (
                 structure_mode != StructureMode.SINGLE_SIDED.value
-                or color_mode == ColorMode.FIVE_COLOR_EXT.value
+                or is_five_color_extended_mode(color_mode, material_source)
             ):
                 raise HTTPException(
                     status_code=422,
@@ -4994,6 +4987,7 @@ async def convert_batch(
             height_mode=resolved_height_mode,
             color_height_map=parsed_color_height_map,
             heightmap_max_height=heightmap_max_height,
+            layer_height_mm=layer_height_mm,
             material_layer_count=(
                 material_max_layer_count
                 if material_dynamic_layer_count_enabled

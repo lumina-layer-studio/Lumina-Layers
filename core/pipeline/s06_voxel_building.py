@@ -16,7 +16,8 @@ import time
 import numpy as np
 
 from config import PrinterConfig, get_source_kind
-from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm
+from core.color_modes import is_five_color_extended_mode
+from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm, resolve_print_structure
 
 _log = get_logger(__name__)
 
@@ -52,19 +53,8 @@ def _update_bambu_base_layer_ctx_from_voxels(
     if ctx.get("enable_coating"):
         color_height_mm += resolve_coating_height_mm(ctx.get("coating_height_mm"))
 
-    structure_mode_text = str(structure_mode or "")
-    color_mode_text = str(color_mode or "")
-    is_double = "双面" in structure_mode_text or "Double" in structure_mode_text
-    is_5color = "5-Color Extended" in color_mode_text
-
-    if face_orientation_override in {"up", "down", "double"}:
-        face_orientation = face_orientation_override
-    elif is_double:
-        face_orientation = "double"
-    elif is_5color:
-        face_orientation = "up"
-    else:
-        face_orientation = "down"
+    structure = resolve_print_structure(structure_mode, color_mode, ctx.get("material_source"))
+    face_orientation = face_orientation_override if face_orientation_override in {"up", "down", "double"} else structure.face
 
     ctx["bambu_base_height_mm"] = float(base_height_mm)
     ctx["bambu_color_height_mm"] = float(color_height_mm)
@@ -596,6 +586,7 @@ def _build_relief_voxel_matrix(
     global_max_height=None,
     height_identity_rgb=None,
     *,
+    minimum_backing_layers: int = 0,
     backing_mask: np.ndarray | None = None,
     layer_height_mm: float = PrinterConfig.LAYER_HEIGHT,
 ):
@@ -690,7 +681,7 @@ def _build_relief_voxel_matrix(
     # Painted columns reserve space for the optical recipe above their backing.
     # A backing-only column has no recipe to subtract from its physical height.
     requested_layers = np.ceil(np.round(np.maximum(layer_height, pixel_heights) / layer_height, 12)).astype(int)
-    optical_start_z = np.clip(requested_layers, OPTICAL_LAYERS, max_z_layers) - OPTICAL_LAYERS
+    optical_start_z = np.clip(requested_layers, OPTICAL_LAYERS + minimum_backing_layers, max_z_layers) - OPTICAL_LAYERS
     backing_z_max_map = np.where(footprint, optical_start_z - 1, -1)
     if backing_mask is not None:
         bare = footprint & ~mask_solid
@@ -897,11 +888,13 @@ def run(ctx: dict) -> dict:
 
     heightmap_stats = None
 
+    structure_mode = resolve_print_structure(
+        structure_mode, color_mode, ctx.get("material_source"), cloisonne=enable_cloisonne,
+    ).mode
     try:
         # ========== 5-Color Extended: force single-sided face-up ==========
-        if "5-Color Extended" in color_mode:
+        if is_five_color_extended_mode(color_mode, ctx.get("material_source")):
             _log.debug(f"5-Color Extended: forcing single-sided face-up")
-            structure_mode = "单面"
             if enable_relief:
                 _log.debug(f"5-Color Extended: 2.5D relief mode disabled (incompatible)")
                 enable_relief = False
@@ -918,9 +911,6 @@ def run(ctx: dict) -> dict:
             wire_width_mm = ctx.get("wire_width_mm", 0.4)
             wire_height_mm = ctx.get("wire_height_mm", 0.4)
             _log.debug(f"Wire: width={wire_width_mm}mm, height={wire_height_mm}mm")
-
-            # Force single-sided (face-up)
-            structure_mode = "单面"
 
             # Extract wireframe mask from matched colours
             processor = ctx.get("processor")
@@ -996,6 +986,7 @@ def run(ctx: dict) -> dict:
                     height_matrix=heightmap_height_matrix,
                     global_max_height=relief_global_max_height,
                     height_identity_rgb=height_identity_rgb,
+                    minimum_backing_layers=int(ctx.get("material_source") == "material_archive"),
                     layer_height_mm=layer_height_mm,
                 )
             else:

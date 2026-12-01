@@ -412,6 +412,34 @@ def test_generate_vector_source_mismatch_allowlist_keeps_other_failures_internal
     )
 
 
+def test_spawned_validation_error_reaches_generate_client(tmp_path, monkeypatch):
+    from core.batch_layout.layout_helper import layout_shelf_by_row
+    from tests.test_template_layout_adoption_integration import DEVICE
+
+    class InvalidLayoutPool(WorkerPoolManager):
+        async def submit_timed(self, _function, *args, **kwargs):
+            return await super().submit_timed(layout_shelf_by_row, [], 0, 100)
+
+    store, registry = SessionStore(), FileRegistry()
+    sid = _seed_generate_session(store, tmp_path)
+    pool = InvalidLayoutPool(max_workers=1)
+    monkeypatch.setitem(app.dependency_overrides, get_worker_pool, lambda: pool)
+    monkeypatch.setitem(app.dependency_overrides, get_session_store, lambda: store)
+    monkeypatch.setitem(app.dependency_overrides, get_file_registry, lambda: registry)
+    pool.start()
+    try:
+        response = TestClient(app, raise_server_exceptions=False).post("/api/convert/generate", json={
+            "session_id": sid, "params": {**DEVICE, "lut_name": "test_lut"},
+        })
+        assert response.status_code == 422
+        assert response.json()["detail"] == "plate_width_mm must be > 0, got 0"
+        assert pool.is_alive
+    finally:
+        pool.shutdown(wait=True)
+        registry.clear_all()
+        store.clear_all()
+
+
 @pytest.mark.parametrize(
     ("status_msg", "source_path", "modeling_mode", "surface_overlay"),
     [

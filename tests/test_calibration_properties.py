@@ -157,7 +157,7 @@ _MODE_TO_CORE_FUNC = {
 }
 
 # Dummy return value for all mocked core functions: (path, PIL Image, status_str)
-_DUMMY_RETURN = ("/tmp/dummy.3mf", Image.new("RGB", (10, 10)), "ok")
+_PREVIEW = Image.new("RGB", (10, 10))
 
 
 @settings(max_examples=200)
@@ -173,6 +173,7 @@ _DUMMY_RETURN = ("/tmp/dummy.3mf", Image.new("RGB", (10, 10)), "ok")
     ),
 )
 def test_api_forwards_block_size_and_gap_for_all_modes(
+    calibration_artifacts,
     mode: CalibrationColorMode,
     block_size: int,
     gap: float,
@@ -190,7 +191,7 @@ def test_api_forwards_block_size_and_gap_for_all_modes(
     core_func_path = _MODE_TO_CORE_FUNC[mode]
     client = _make_calibration_client()
 
-    with patch(core_func_path, return_value=_DUMMY_RETURN) as mock_fn:
+    with patch(core_func_path, return_value=(calibration_artifacts["3mf"], _PREVIEW, "ok")) as mock_fn:
         payload = {
             "color_mode": mode.value,
             "block_size": block_size,

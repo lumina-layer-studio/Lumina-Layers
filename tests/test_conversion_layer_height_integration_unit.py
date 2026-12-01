@@ -181,7 +181,8 @@ def test_raster_004_quantizes_magnet_depth_on_the_authored_lattice(tmp_path):
     result = s06_voxel_building.run(ctx)
     assert not result.get("error")
     assert result["bambu_base_height_mm"] == pytest.approx(0.84)
-    assert np.count_nonzero(result["full_matrix"][:, 1, 1] == -1) == 11
+    air_planes = result["full_matrix"][:, 1, 1] == -1
+    assert np.diff(result["voxel_z_edges"])[air_planes].sum() == 11
     assert np.count_nonzero(result["full_matrix"][:, 0, 0] == -1) == 0
 
 

@@ -399,6 +399,8 @@ export interface ColorReplacementItem {
 
 /** 调色板条目：量化原色、LUT 匹配色、像素统计 */
 export interface PaletteEntry {
+  height_keys?: string[]; // Original relief identities visible in this swatch.
+  height_key_counts?: Record<string, number>; // Actual pixels per original identity.
   quantized_hex: string; // 量化原色
   matched_hex: string; // LUT 匹配色
   pixel_count: number; // 像素数量

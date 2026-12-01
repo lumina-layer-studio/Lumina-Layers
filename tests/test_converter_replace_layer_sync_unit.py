@@ -492,7 +492,7 @@ class TestLayerImagesCache:
         assert payload["session_id"] == sid
         assert len(payload["layers"]) == 1
         assert payload["layers"][0]["layer_index"] == 0
-        assert payload["layers"][0]["name"] == "Layer 0"
+        assert payload["layers"][0]["name"] == "Optical layer 1"
         assert payload["layers"][0]["url"].startswith("/api/files/")
         layer = _decode_layer_png(payload["layers"][0]["url"])
         np.testing.assert_array_equal(
@@ -520,6 +520,7 @@ class TestLayerImagesCache:
         assert [e["name"] for e in first["layers"]] == [
             e["name"] for e in second["layers"]
         ]
+        assert [e["url"] for e in first["layers"]] == [e["url"] for e in second["layers"]]
         assert first_bytes == second_bytes, (
             "cache hit must reuse encoded PNG bytes byte-for-byte"
         )
@@ -563,7 +564,7 @@ class TestLayerImagesCache:
         first_bytes = [_read_bytes(entry["url"]) for entry in first["layers"]]
 
         cached_entry = _test_store.get(sid)["layer_images_cache"]
-        tracked_paths = set(_test_store.get_temp_file_paths(sid))
+        tracked_paths = {e["path"] for e in _test_registry.get_session_entries(sid).values()}
         assert cached_entry["layers"]
         for item in cached_entry["layers"]:
             assert "png_bytes" not in item

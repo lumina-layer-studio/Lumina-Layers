@@ -3,6 +3,8 @@
  * 配方导入适配器：解析配方文件并映射回 converter store 状态。
  */
 
+import { normalizePublicColorMode } from "../stores/converter/sources";
+import { normalizeReliefHeightMap } from "../utils/colorUtils";
 import type {
   AssetEntry,
   ConverterRecipeSource,
@@ -319,7 +321,7 @@ export function matchLut(
   lutRef: LutReference,
   localLuts: LutInfo[],
 ): LutMatchResult {
-  const compatible = localLuts.filter((lut) => lut.color_mode === lutRef.color_mode);
+  const compatible = localLuts.filter((lut) => normalizePublicColorMode(lut.color_mode) === normalizePublicColorMode(lutRef.color_mode));
   const byRecord = lutRef.path_hint
     ? compatible.filter((lut) => lut.path === lutRef.path_hint)
     : [];
@@ -544,10 +546,7 @@ export function restoreConverterRecipe(
     };
   });
 
-  const colorHeightMap: Record<string, number> = {};
-  for (const [hex, height] of Object.entries(conv.relief.color_height_map)) {
-    colorHeightMap[stripHash(hex)] = height;
-  }
+  const colorHeightMap = normalizeReliefHeightMap(conv.relief.color_height_map);
 
   const puzzle = conv.puzzle ?? DEFAULT_CONVERTER_RECIPE_PUZZLE;
 
@@ -634,7 +633,7 @@ export function restoreConverterRecipe(
     source_version: sourceVersion as ConverterState["source_version"],
     lut_name: lutName,
     lut_names: legacyLutNames,
-    color_mode: conv.base.color_mode as ConverterState["color_mode"],
+    color_mode: normalizePublicColorMode(conv.base.color_mode),
     modeling_mode: conv.base.modeling_mode as ConverterState["modeling_mode"],
     target_width_mm: conv.base.target_width_mm,
     target_height_mm: conv.base.target_height_mm,
@@ -706,6 +705,7 @@ export function restoreConverterRecipe(
     enable_relief: conv.relief.enable_relief,
     autoHeightMode: conv.relief.auto_height_mode as ConverterState["autoHeightMode"],
     color_height_map: colorHeightMap,
+    manualColorHeights: normalizeReliefHeightMap(conv.relief.manual_color_heights ?? colorHeightMap),
     heightmap_max_height: conv.relief.heightmap_max_height,
 
     // Outline
@@ -766,6 +766,7 @@ export function restoreConverterRecipe(
     layerImages: [],
     layerImagesOpen: false,
     layerImagesSourceKey: null,
+    layerImagesExpiredSourceKey: null,
     regionData: null,
     selectedRegions: [],
     pendingReplacement: null,

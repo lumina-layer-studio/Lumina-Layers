@@ -31,6 +31,8 @@ interface LayerMaskViewerDialogProps {
   activeIndex: number | null
   onChangeIndex: (index: number) => void
   onClose: () => void
+  opticalLayers?: boolean
+  onImageError?: () => void
   isCompact?: boolean
 }
 
@@ -42,6 +44,8 @@ export default function LayerMaskViewerDialog({
   activeIndex,
   onChangeIndex,
   onClose,
+  onImageError,
+  opticalLayers = false,
   isCompact = false,
 }: LayerMaskViewerDialogProps) {
   const { t } = useI18n()
@@ -248,7 +252,9 @@ export default function LayerMaskViewerDialog({
 
   const currentIndex = activeIndex
   const totalLayers = layers.length
-  const dialogTitle = `${t("action_layer_nth")}${currentIndex + 1}${t("action_layer_unit")}`
+  const dialogTitle = opticalLayers ? t("action_optical_layer_number").replace("{layer}", String(currentIndex + 1))
+    : `${t("action_layer_nth")}${currentIndex + 1}${t("action_layer_unit")}`
+  const layerDescription = opticalLayers ? t("action_optical_layer_direction") : activeLayer.name
   const canGoPrev = currentIndex > 0
   const canGoNext = currentIndex < totalLayers - 1
   const dialogWidthClass = isCompact
@@ -293,15 +299,15 @@ export default function LayerMaskViewerDialog({
               >
                 {dialogTitle}
               </span>
-              {!isCompact && activeLayer.name ? (
+              {layerDescription && (
                 <span
-                  className="truncate text-sm"
+                  className={isCompact ? "min-w-0 truncate text-xs" : "truncate text-sm"}
                   style={{ color: "var(--surface-text-muted)" }}
-                  title={activeLayer.name}
+                  title={layerDescription}
                 >
-                  {activeLayer.name}
+                  {layerDescription}
                 </span>
-              ) : null}
+              )}
             </div>
 
             <div
@@ -350,6 +356,7 @@ export default function LayerMaskViewerDialog({
           <div className={`relative min-h-0 ${bodyHeightClass}`}>
             <CanvasPreviewSurface
               src={activeLayer.url}
+              onImageError={onImageError}
               alt={dialogTitle}
               className="h-full w-full checkerboard-bg"
               surfaceClassName="cursor-grab active:cursor-grabbing"

@@ -29,7 +29,15 @@ def runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         encoding="utf-8",
     )
     monkeypatch.setattr(source_dependencies, "REQUIREMENTS", requirements)
-    monkeypatch.setattr(source_dependencies.sys, "platform", "linux")
+    # Keep cross-platform simulation local to the dependency checker. Other
+    # libraries cache the host platform, and pytest swaps stderr during tests.
+    class CheckerSys:
+        platform = "linux"
+
+        def __getattr__(self, name: str):
+            return getattr(sys, name)
+
+    monkeypatch.setattr(source_dependencies, "sys", CheckerSys())
     versions = {
         "fastapi": "0.115.0", "uvicorn": "0.35.0", "numpy": "2.2.0",
         "Pillow": "11.0.0", "fatcat-metadata": FATCAT_VERSION,

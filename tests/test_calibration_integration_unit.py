@@ -33,7 +33,7 @@ client: TestClient = TestClient(create_app())
 _mock_preview: Image.Image = Image.fromarray(
     np.zeros((10, 10, 3), dtype=np.uint8)
 )
-_mock_return = ("/tmp/fake.3mf", _mock_preview, "OK")
+
 
 class _RegisterPathFailingRegistry(FileRegistry):
     """Registry stub that records the generated path before failing."""
@@ -245,10 +245,10 @@ class TestColorModeRouting:
         assert failing_client.get(body["download_url"]).status_code == 200
         assert output_path.exists()
 
-    def test_bw_mode_routes_to_generate_bw(self) -> None:
+    def test_bw_mode_routes_to_generate_bw(self, calibration_artifacts) -> None:
         with patch(
             "api.routers.calibration.generate_bw_calibration_board",
-            return_value=_mock_return,
+            return_value=(calibration_artifacts["3mf"], _mock_preview, "OK"),
         ) as mock_fn:
             response = client.post(
                 "/api/calibration/generate",
@@ -267,10 +267,10 @@ class TestColorModeRouting:
             assert mock_fn.call_args.kwargs["backing_thickness_mm"] == 1.6
             _assert_default_device_kwargs(mock_fn.call_args.kwargs)
 
-    def test_four_color_mode_routes_to_generate_calibration_board(self) -> None:
+    def test_four_color_mode_routes_to_generate_calibration_board(self, calibration_artifacts) -> None:
         with patch(
             "api.routers.calibration.generate_calibration_board",
-            return_value=_mock_return,
+            return_value=(calibration_artifacts["3mf"], _mock_preview, "OK"),
         ) as mock_fn:
             response = client.post(
                 "/api/calibration/generate",
@@ -290,10 +290,10 @@ class TestColorModeRouting:
             assert mock_fn.call_args.kwargs["backing_thickness_mm"] == 1.6
             _assert_default_device_kwargs(mock_fn.call_args.kwargs)
 
-    def test_six_color_mode_routes_to_generate_smart_board(self) -> None:
+    def test_six_color_mode_routes_to_generate_smart_board(self, calibration_artifacts) -> None:
         with patch(
             "api.routers.calibration.generate_smart_board",
-            return_value=_mock_return,
+            return_value=(calibration_artifacts["3mf"], _mock_preview, "OK"),
         ) as mock_fn:
             response = client.post(
                 "/api/calibration/generate",
@@ -311,10 +311,10 @@ class TestColorModeRouting:
             assert mock_fn.call_args.kwargs["backing_thickness_mm"] == 1.6
             _assert_default_device_kwargs(mock_fn.call_args.kwargs)
 
-    def test_eight_color_full_export_routes_to_generate_8color_full_batch_zip(self) -> None:
+    def test_eight_color_full_export_routes_to_generate_8color_full_batch_zip(self, calibration_artifacts) -> None:
         with patch(
             "api.routers.calibration.generate_8color_full_batch_zip",
-            return_value=("/tmp/fake_full.zip", _mock_preview, "OK"),
+            return_value=(calibration_artifacts["zip"], _mock_preview, "OK"),
         ) as mock_fn:
             response = client.post(
                 "/api/calibration/generate",
@@ -333,10 +333,10 @@ class TestColorModeRouting:
             assert mock_fn.call_args.kwargs["backing_thickness_mm"] == 1.6
             _assert_default_device_kwargs(mock_fn.call_args.kwargs)
 
-    def test_eight_color_mode_routes_to_generate_8color_batch_zip(self) -> None:
+    def test_eight_color_mode_routes_to_generate_8color_batch_zip(self, calibration_artifacts) -> None:
         with patch(
             "api.routers.calibration.generate_8color_batch_zip",
-            return_value=("/tmp/fake.zip", _mock_preview, "OK"),
+            return_value=(calibration_artifacts["zip"], _mock_preview, "OK"),
         ) as mock_fn:
             response = client.post(
                 "/api/calibration/generate",
@@ -363,10 +363,10 @@ class TestColorModeRouting:
 class TestParameterMapping:
     """Verify Pydantic request fields map correctly to core function args."""
 
-    def test_block_size_and_gap_mapped_correctly(self) -> None:
+    def test_block_size_and_gap_mapped_correctly(self, calibration_artifacts) -> None:
         with patch(
             "api.routers.calibration.generate_bw_calibration_board",
-            return_value=_mock_return,
+            return_value=(calibration_artifacts["3mf"], _mock_preview, "OK"),
         ) as mock_fn:
             response = client.post(
                 "/api/calibration/generate",
@@ -389,10 +389,10 @@ class TestParameterMapping:
             assert isinstance(call_kwargs["block_size_mm"], float)
             assert call_kwargs["backing_color"] == "White"
 
-    def test_fractional_block_size_is_accepted(self) -> None:
+    def test_fractional_block_size_is_accepted(self, calibration_artifacts) -> None:
         with patch(
             "api.routers.calibration.generate_calibration_board",
-            return_value=_mock_return,
+            return_value=(calibration_artifacts["3mf"], _mock_preview, "OK"),
         ) as mock_fn:
             response = client.post(
                 "/api/calibration/generate",
@@ -412,11 +412,11 @@ class TestParameterMapping:
             assert mock_fn.call_args.kwargs["backing_thickness_mm"] == 1.2
             _assert_default_device_kwargs(mock_fn.call_args.kwargs)
 
-    def test_backing_thickness_defaults_when_omitted(self) -> None:
+    def test_backing_thickness_defaults_when_omitted(self, calibration_artifacts) -> None:
         """Omitting backing_thickness in the payload should fall back to the schema default (1.2 mm)."""
         with patch(
             "api.routers.calibration.generate_calibration_board",
-            return_value=_mock_return,
+            return_value=(calibration_artifacts["3mf"], _mock_preview, "OK"),
         ) as mock_fn:
             response = client.post(
                 "/api/calibration/generate",
@@ -435,10 +435,10 @@ class TestParameterMapping:
             assert mock_fn.call_args.kwargs["backing_thickness_mm"] == 1.2
             _assert_default_device_kwargs(mock_fn.call_args.kwargs)
 
-    def test_device_settings_are_forwarded_to_core_generator(self) -> None:
+    def test_device_settings_are_forwarded_to_core_generator(self, calibration_artifacts) -> None:
         with patch(
             "api.routers.calibration.generate_calibration_board",
-            return_value=_mock_return,
+            return_value=(calibration_artifacts["3mf"], _mock_preview, "OK"),
         ) as mock_fn:
             response = client.post(
                 "/api/calibration/generate",
@@ -455,7 +455,7 @@ class TestParameterMapping:
 
         assert response.status_code == 200
         assert response.json()["threemf_disk_path"] is None
-        assert "/tmp/fake.3mf" not in response.text
+        assert calibration_artifacts["3mf"] not in response.text
         mock_fn.assert_called_once()
         kwargs = mock_fn.call_args.kwargs
         assert kwargs["printer_id"] == "bambu-p1s"

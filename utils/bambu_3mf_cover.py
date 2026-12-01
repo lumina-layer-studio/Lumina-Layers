@@ -206,6 +206,16 @@ def _composite_to_white(image: "Image.Image") -> "Image.Image":
     return image.convert("RGB")
 
 
+def render_svg_cover(source: str, target_width_mm: float = 256.0) -> Image.Image:
+    """Render the full transparent canvas within the largest plate preview size."""
+    from core.pipeline.processing_ops.svg_rasterizer import rasterize_svg
+
+    return Image.fromarray(rasterize_svg(
+        source, target_width_mm, pixels_per_mm=2.0, crop_to_content=False,
+        _min_quality_px=1, _max_longest_px=512, _cache_result=False,
+    ))
+
+
 def _decode_source(
     source: _CoverSource,
 ) -> Tuple[Optional["Image.Image"], Optional[dict]]:
@@ -243,6 +253,8 @@ def _decode_source(
                 return None, _make_warning(
                     "source_empty", f"zero-byte file: {source}"
                 )
+            if source.lower().endswith(".svg"):
+                return _composite_to_white(render_svg_cover(source)), None
             with Image.open(source) as opened:
                 opened.load()
                 if opened.width < 1 or opened.height < 1:
@@ -254,7 +266,7 @@ def _decode_source(
                 # in-memory copy first so we can release the file handle when
                 # the ``with`` block exits.
                 return _composite_to_white(opened), None
-        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+        except (OSError, ValueError, RuntimeError, ImportError, SyntaxError, Image.DecompressionBombError) as exc:
             return None, _make_warning("source_decode_error", str(exc))
         except MemoryError:
             raise
@@ -274,7 +286,7 @@ def _decode_source(
                         f"decoded size {opened.size} has zero dimension",
                     )
                 return _composite_to_white(opened), None
-        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+        except (OSError, ValueError, RuntimeError, ImportError, SyntaxError, Image.DecompressionBombError) as exc:
             return None, _make_warning("source_decode_error", str(exc))
         except MemoryError:
             raise

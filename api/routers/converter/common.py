@@ -24,7 +24,7 @@ from api.preview_cache_artifacts import (
 from api.selection_state import RECIPE_OVERRIDE_APPLIED_MASKS_KEY
 from api.session_store import SessionStore
 from api.structured_logging import bind_session_id, get_logger
-from config import PrinterConfig
+from core.print_layers import resolve_layer_height_mm
 from core.material_lut_synthesis import infer_material_archive_base_channel_idx
 from core.model_surface.types import MODEL_SURFACE_ARTWORK_NO_OVERLAP
 from core.model_surface.validation import (
@@ -567,7 +567,8 @@ def _resolve_material_archive_optical_layer_count(
         dynamic_maximum = _positive_int(
             session_data.get("material_max_layer_count", 10)
         )
-        return dynamic_maximum if dynamic_maximum is not None else 10
+        # Ignore the dormant fixed-layer setting but retain any longer custom recipe.
+        return max(dynamic_maximum or 10, _recipe_override_layer_count(recipe_overrides) or 0)
 
     candidates: list[int] = []
 
@@ -612,6 +613,7 @@ def _validate_material_archive_relief_minimum_height(
     cache: dict | None = None,
     cache_ref: dict | None = None,
     material_layer_count: object | None = None,
+    layer_height_mm: float | None = None,
     requested_color_layers: object | None = None,
     recipe_overrides: list[dict[str, object]] | None = None,
 ) -> None:
@@ -631,7 +633,14 @@ def _validate_material_archive_relief_minimum_height(
     if optical_layers is None:
         return
 
-    min_height_mm = optical_layers * float(PrinterConfig.LAYER_HEIGHT)
+    metadata = (cache_ref or {}).get("metadata") or {}
+    stored = {**metadata, **(cache or {}), **(session_data or {})}
+    layer_height = resolve_layer_height_mm({
+        "material_source": material_source,
+        "layer_height_mm": layer_height_mm or stored.get("layer_height_mm"),
+        "material_layer_height_mm": stored.get("material_layer_height_mm"),
+    })
+    min_height_mm = (optical_layers + 1) * layer_height
     mode = height_mode or "color"
     if mode == "heightmap":
         requested = float(heightmap_max_height or 0.0)
@@ -640,7 +649,7 @@ def _validate_material_archive_relief_minimum_height(
                 status_code=422,
                 detail=(
                     "Material-archive relief heightmap_max_height must be at least "
-                    f"{_format_mm(min_height_mm)} for {optical_layers} optical layers; "
+                    f"{_format_mm(min_height_mm)} for {optical_layers} optical layers and one backing layer; "
                     f"received {_format_mm(requested)}."
                 ),
             )
@@ -658,7 +667,7 @@ def _validate_material_archive_relief_minimum_height(
             status_code=422,
             detail=(
                 "Material-archive relief color heights must be at least "
-                f"{_format_mm(min_height_mm)} for {optical_layers} optical layers; "
+                f"{_format_mm(min_height_mm)} for {optical_layers} optical layers and one backing layer; "
                 f"received minimum {_format_mm(min_color_height)}."
             ),
         )

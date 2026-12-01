@@ -1366,7 +1366,7 @@ def test_keyed_json_overlong_recipe_does_not_disable_valid_rows(tmp_path):
     assert base_resp.json()["combinations"] == [[0, 1, 2, 3, 4]]
 
 
-def test_mixed_five_and_six_layer_keyed_json_recipes_remain_queryable(tmp_path):
+def test_mixed_five_and_six_layer_keyed_json_recipes_remain_queryable(tmp_path, calibration_artifacts):
     """Mixed 5C Extended keyed JSON rows must keep both legacy and six-layer recipes."""
     metadata = LUTMetadata(
         palette=[
@@ -1398,7 +1398,7 @@ def test_mixed_five_and_six_layer_keyed_json_recipes_remain_queryable(tmp_path):
 
     def _fake_generate_recipe_swatch(*, recipes, **kwargs):
         captured["recipes"] = recipes
-        return ("E:/tmp/generated_swatch.3mf", None, "ok")
+        return (calibration_artifacts["3mf"], None, "ok")
 
     with (
         patch("api.routers.five_color.LUTManager.get_lut_path", return_value=str(lut_path)),
@@ -2512,7 +2512,7 @@ def test_match_color_derives_recipe_when_stack_lut_has_no_recipe_columns():
 # POST /api/five-color/generate-swatch
 # ---------------------------------------------------------------------------
 
-def test_generate_swatch_uses_canonical_lut_metadata_instead_of_client_payload():
+def test_generate_swatch_uses_canonical_lut_metadata_instead_of_client_payload(calibration_artifacts):
     """Swatch generation must derive base color metadata and result hex from the LUT."""
     engine = _FakeSwatchEngine()
     captured: dict[str, object] = {}
@@ -2520,7 +2520,7 @@ def test_generate_swatch_uses_canonical_lut_metadata_instead_of_client_payload()
     def _fake_generate_recipe_swatch(*, recipes, **kwargs):
         captured["recipes"] = recipes
         captured["kwargs"] = kwargs
-        return ("E:/tmp/generated_swatch.3mf", None, "ok")
+        return (calibration_artifacts["3mf"], None, "ok")
 
     with (
         patch("api.routers.five_color._load_engine", return_value=(engine, "test_lut")),
@@ -2567,7 +2567,7 @@ def test_generate_swatch_uses_canonical_lut_metadata_instead_of_client_payload()
     assert captured["kwargs"]["device_profile_id"] == "OrcaSlicer:bbl:bambu-lab-p1s:0.2"
 
 
-def test_generate_swatch_preserves_six_layer_extended_recipe():
+def test_generate_swatch_preserves_six_layer_extended_recipe(calibration_artifacts):
     """Swatch generation passes 5C Extended six-layer recipes through intact."""
     engine = _FakeSwatchEngine(expected_selection_length=6)
     captured: dict[str, object] = {}
@@ -2575,7 +2575,7 @@ def test_generate_swatch_preserves_six_layer_extended_recipe():
     def _fake_generate_recipe_swatch(*, recipes, **kwargs):
         captured["recipes"] = recipes
         captured["kwargs"] = kwargs
-        return ("E:/tmp/generated_swatch.3mf", None, "ok")
+        return (calibration_artifacts["3mf"], None, "ok")
 
     with (
         patch("api.routers.five_color._load_engine", return_value=(engine, "extended_lut")),

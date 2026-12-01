@@ -378,6 +378,7 @@ export const EMPTY_LUT_MATCH_STATE = {
 export const INVALIDATE_LAYER_IMAGES_AFTER_REPLACE = {
   layerImages: [] as { layer_index: number; name: string; url: string }[],
   layerImagesSourceKey: null as string | null,
+  layerImagesExpiredSourceKey: null as string | null,
 } as const;
 
 type PortableProjectColorState = Pick<

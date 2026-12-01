@@ -15,7 +15,10 @@ import time
 import uuid
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
+
+if TYPE_CHECKING:
+    from api.file_registry import FileRegistry
 
 from sqlalchemy import CheckConstraint, Column, DateTime, MetaData, Table, Text, delete, insert, select, update
 from sqlalchemy.dialects import postgresql
@@ -268,27 +271,27 @@ class PostgresSessionBackend(SessionStore):
             )
             return self._timestamp(expires_at)
 
-    def close(self, session_id: str) -> int:
+    def close(self, session_id: str, *, registry: FileRegistry | None = None) -> int:
         """Close a session immediately and clean its tracked temp files.
         立即关闭指定 session，并清理其追踪的临时文件。
         """
-        return self.close_except(session_id, keep_paths=None)
+        return self.close_except(session_id, keep_paths=None, registry=registry)
 
-    def cleanup_temp_files_except(self, session_id: str, keep_paths: set[str] | None = None) -> int:
+    def cleanup_temp_files_except(self, session_id: str, keep_paths: set[str] | None = None, *, registry: FileRegistry | None = None) -> int:
         """Clean tracked temp files while preserving the session itself.
         清理追踪的临时文件，但保留 session 数据本身。
         """
-        cleaned, _ = self._cleanup_session(session_id, keep_paths=keep_paths, remove_session=False)
+        cleaned, _ = self._cleanup_session(session_id, keep_paths=keep_paths, remove_session=False, registry=registry)
         return cleaned
 
-    def close_except(self, session_id: str, keep_paths: set[str] | None = None) -> int:
+    def close_except(self, session_id: str, keep_paths: set[str] | None = None, *, registry: FileRegistry | None = None) -> int:
         """Close a session while preserving selected temp-file paths.
         关闭指定 session，并保留 keep_paths 中的临时文件路径。
         """
-        cleaned, _ = self._cleanup_session(session_id, keep_paths=keep_paths, remove_session=True)
+        cleaned, _ = self._cleanup_session(session_id, keep_paths=keep_paths, remove_session=True, registry=registry)
         return cleaned
 
-    def cleanup_expired(self) -> list[str]:
+    def cleanup_expired(self, *, registry: FileRegistry | None = None) -> list[str]:
         """Clean up expired sessions and return their IDs.
         清理过期 session，返回已清理的 session ID 列表。
         """
@@ -303,12 +306,12 @@ class PostgresSessionBackend(SessionStore):
         cleaned_sessions: list[str] = []
         for row in rows:
             sid = str(row._mapping["id"])
-            _, closed = self._cleanup_session(sid, keep_paths=None, remove_session=True)
+            _, closed = self._cleanup_session(sid, keep_paths=None, remove_session=True, registry=registry)
             if closed:
                 cleaned_sessions.append(sid)
         return cleaned_sessions
 
-    def clear_all(self) -> int:
+    def clear_all(self, *, registry: FileRegistry | None = None) -> int:
         """清除所有会话及其临时文件，返回清理的会话数量。"""
         with self._engine.begin() as conn:
             now = self._now()
@@ -316,7 +319,7 @@ class PostgresSessionBackend(SessionStore):
             rows = conn.execute(select(_SESSIONS.c.id).where(_SESSIONS.c.state != "retired")).all()
         cleaned_sessions = 0
         for row in rows:
-            _, closed = self._cleanup_session(str(row._mapping["id"]), keep_paths=None, remove_session=True)
+            _, closed = self._cleanup_session(str(row._mapping["id"]), keep_paths=None, remove_session=True, registry=registry)
             if closed:
                 cleaned_sessions += 1
         return cleaned_sessions
@@ -394,6 +397,7 @@ class PostgresSessionBackend(SessionStore):
         session_id: str,
         keep_paths: set[str] | None = None,
         remove_session: bool = True,
+        registry: FileRegistry | None = None,
     ) -> tuple[int, bool]:
         keep_paths = keep_paths or set()
         session_uuid = self._session_uuid(session_id)
@@ -413,7 +417,7 @@ class PostgresSessionBackend(SessionStore):
             ]
 
         attempted_paths = [path for path in snapshot_paths if path not in keep_paths]
-        cleaned, failed_paths = self._delete_paths(attempted_paths)
+        cleaned, failed_paths = self._delete_paths(attempted_paths, keep_paths, registry or self.file_registry)
         attempted_path_set = set(attempted_paths)
         failed_path_set = set(failed_paths)
 
@@ -462,24 +466,6 @@ class PostgresSessionBackend(SessionStore):
                 return cleaned, True
             return cleaned, False
 
-    def _delete_paths(self, paths: list[str]) -> tuple[int, list[str]]:
-        cleaned = 0
-        failed_paths: list[str] = []
-        for path in paths:
-            if not os.path.exists(path):
-                cleaned += 1
-                continue
-            try:
-                os.remove(path)
-                cleaned += 1
-            except FileNotFoundError:
-                cleaned += 1
-            except (PermissionError, OSError):
-                if os.path.exists(path):
-                    failed_paths.append(path)
-                else:
-                    cleaned += 1
-        return cleaned, failed_paths
 
     def _session_row_exists(self, conn: Any, session_uuid: uuid.UUID) -> bool:
         return conn.execute(select(_SESSIONS.c.id).where(_SESSIONS.c.id == session_uuid)).first() is not None

@@ -19,7 +19,7 @@ import cv2
 
 from api.structured_logging import get_logger
 from api.worker_diagnostics import report_worker_stage
-from core.errors import CachedPreviewAnalysisError
+from core.errors import CachedPreviewAnalysisError, TemplateLayoutError
 from core.svg_hole_compensation import validate_svg_compensation_scope
 from core.pipeline import (
     s01_input_validation,
@@ -190,7 +190,7 @@ def run_raster_pipeline(ctx: dict) -> dict:
         t0 = time.perf_counter()
         try:
             ctx = module.run(ctx)
-        except CachedPreviewAnalysisError:
+        except (CachedPreviewAnalysisError, TemplateLayoutError):
             raise
         except COORDINATOR_HANDLED_ERRORS as exc:
             if optional:

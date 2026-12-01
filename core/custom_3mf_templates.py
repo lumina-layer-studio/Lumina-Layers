@@ -141,12 +141,53 @@ def require_template_slot_capacity(
 ) -> int:
     """Return native capacity, rejecting material slots the template cannot supply."""
     from core.errors import TemplateSlotCapacityError
-    from utils.fatcat_metadata import read_project_material_slots
+    from utils.fatcat_metadata import project_source_hints, read_project_material_slots
 
     available_slots = len(read_project_material_slots(template, target=target))
     if required_slots > available_slots:
-        raise TemplateSlotCapacityError(required_slots, available_slots)
+        raise TemplateSlotCapacityError(required_slots, available_slots, project_source_hints(template))
     return available_slots
+
+
+def imported_template_build_plate(template: Mapping[str, Any], target: MetadataTarget) -> dict[str, str]:
+    """Resolve the imported bed using the native sidecar and project precedence."""
+    from utils.fatcat_metadata import read_project_layout, resolve_template_build_plate
+
+    return resolve_template_build_plate(
+        slicer_id=target.slicer_id, default_build_plate_uid=target.build_plate_uid,
+        model_plate_value=template.get("_lumina_template_plate_value"),
+        sidecar_bed_value=template.get("_lumina_template_sidecar_bed"),
+        project_bed_value=read_project_layout(template, slicer_id=target.slicer_id)["bed_type"],
+    )
+
+
+def template_export_process_settings(params: Mapping[str, Any], *, slicer: str, backing_height_mm: float) -> dict:
+    from core.backing_infill import resolve_effective_backing_infill_density_percent
+    from core.print_layers import resolve_layer_height_mm, resolve_print_structure, resolve_surface_display_layer_height_mm, resolve_vector_line_width_mm
+    from utils.slicer_3mf_support import DEFAULT_EXPORT_SETTINGS, export_process_settings
+
+    surface = bool(params.get("surface_overlay_enabled"))
+    height = f"{(resolve_surface_display_layer_height_mm(params) if surface else resolve_layer_height_mm(params)):g}"
+    overrides = {"layer_height": height}
+    if not surface:
+        overrides["initial_layer_height"] = height
+        if str(params.get("modeling_mode")) == "vector":
+            from core.pipeline.svg_opacity import should_use_opacity_safe_svg_raster_fallback
+            if not should_use_opacity_safe_svg_raster_fallback(
+                image_path=params.get("image_path"), color_mode=params.get("color_mode"),
+                modeling_mode="vector", material_source=params.get("material_source"),
+            ):
+                width = resolve_vector_line_width_mm(params.get("nozzle_size"))
+                overrides.update(line_width=width, initial_layer_line_width=width)
+    structure = resolve_print_structure(
+        params.get("structure_mode"), params.get("color_mode"), params.get("material_source"),
+        relief=bool(params.get("enable_relief")), cloisonne=bool(params.get("enable_cloisonne")),
+    )
+    density = resolve_effective_backing_infill_density_percent(
+        100 if surface else params.get("backing_infill_density_percent", 100),
+        base_height_mm=backing_height_mm, face=structure.face,
+    )
+    return export_process_settings(slicer, DEFAULT_EXPORT_SETTINGS, overrides, density)
 
 
 def build_template_project_request(

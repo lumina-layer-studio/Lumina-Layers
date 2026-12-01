@@ -76,7 +76,7 @@ from config import (
     normalize_svg_pixels_per_mm,
 )
 from core.converter import generate_empty_bed_glb, generate_segmented_glb
-from core.errors import CoreError, KeychainPlacementError, MaterialArchiveUnavailableError
+from core.errors import CoreError, CoreValidationError
 from core.keychain_attachment import LoopProfile
 from core.naming import generate_segmented_glb_filename
 from core.heightmap_loader import HeightmapLoader
@@ -583,7 +583,7 @@ def _rollback_preview_session_after_failure(
     for cleanup_target, cleanup in (
         # Invalidate GLB ownership before cleanup; a late background result
         # must fail its session/revision checks instead of registering anew.
-        ("session_store", lambda: store.close(session_id)),
+        ("session_store", lambda: store.close(session_id, registry=registry)),
         ("file_registry", lambda: registry.cleanup_session(session_id)),
     ):
         try:
@@ -705,6 +705,8 @@ async def prepare_material_catalog(
         raise
     except FileNotFoundError as exc:
         raise HTTPException(404, "Selected material archive was not found.") from exc
+    except CoreValidationError as exc:
+        raise to_http_exception(exc, "material catalog inputs") from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     except (CoreError, OSError, RuntimeError) as exc:
@@ -1326,8 +1328,8 @@ async def convert_preview(
         )
         _t_worker = time.perf_counter() - _worker_t0
         worker_completed = True
-    except MaterialArchiveUnavailableError as exc:
-        raise to_http_exception(exc, "preview material selection") from exc
+    except CoreValidationError as exc:
+        raise to_http_exception(exc, "preview inputs") from exc
     except (DynamicMaterialCandidateError, DynamicMaterialSolverError) as e:
         _handle_core_error(e, "preview generation")
     except BrokenProcessPool as e:
@@ -2090,26 +2092,6 @@ def _register_cached_layer_path(
     return f"/api/files/{file_id}"
 
 
-def _write_private_layer_png(
-    *,
-    session_id: str,
-    store: SessionStore,
-    png_bytes: bytes,
-) -> str:
-    fd, path = tempfile.mkstemp(suffix=".png", dir=TEMP_DIR)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(png_bytes)
-    except BaseException:
-        try:
-            os.remove(path)
-        except FileNotFoundError:
-            pass
-        raise
-    store.register_temp_file(session_id, path)
-    return path
-
-
 @router.get("/layer-images/{session_id}")
 def get_layer_images(
     session_id: str,
@@ -2119,8 +2101,7 @@ def get_layer_images(
     """Generate per-layer material preview images from cached preview data.
     从缓存的预览数据生成每层材料预览图。
 
-    Returns a list of layer image URLs with material names.
-    返回每层图片 URL 和材料名称列表。
+    Return one image per optical layer, ordered from the viewing face inward.
     """
     session_data = _require_session(store, session_id)
     cache, cache_ref = _require_preview_cache_for_layer_images(session_data)
@@ -2164,10 +2145,17 @@ def get_layer_images(
     ):
         t_hit = time.perf_counter()
         layers_out: list[dict] = []
+        refreshed = False
         for idx, item in enumerate(cached_entry["layers"]):
             png_bytes = item.get("png_bytes")
             png_path = item.get("path")
-            slot_name = item.get("name", f"Layer {idx}")
+            slot_name = f"Optical layer {idx + 1}"
+            layer_url = item.get("url")
+            cached_id = layer_url.rsplit("/", 1)[-1] if isinstance(layer_url, str) else None
+            entry = registry.get_entry(cached_id) if cached_id else None
+            if entry and entry["session_id"] == session_id and registry.resolve(cached_id):
+                layers_out.append({"layer_index": idx, "name": slot_name, "url": layer_url})
+                continue
             if isinstance(png_path, str) and os.path.exists(png_path):
                 layer_url = _register_cached_layer_path(
                     session_id=session_id,
@@ -2189,6 +2177,9 @@ def get_layer_images(
                 cached_entry = None
                 layers_out = []
                 break
+            if item.get("url") != layer_url:
+                item["url"] = layer_url
+                refreshed = True
             layers_out.append(
                 {
                     "layer_index": idx,
@@ -2197,6 +2188,8 @@ def get_layer_images(
                 }
             )
         if cached_entry is not None and layers_out:
+            if refreshed:
+                store.put(session_id, "layer_images_cache", cached_entry)
             log.debug(
                 "layer-images cache hit",
                 extra={
@@ -2315,27 +2308,12 @@ def get_layer_images(
     layers: list[dict] = []
     cached_layers: list[dict] = []
     for layer_idx, png_bytes in enumerate(encoded_bytes):
-        png_path = _write_private_layer_png(
-            session_id=session_id,
-            store=store,
-            png_bytes=png_bytes,
-        )
-        slot_name = (
-            slots[layer_idx] if layer_idx < len(slots) else f"Layer {layer_idx}"
-        )
-        layers.append(
-            {
-                "layer_index": layer_idx,
-                "name": slot_name,
-                "url": _register_cached_layer_path(
-                    session_id=session_id,
-                    registry=registry,
-                    layer_idx=layer_idx,
-                    path=png_path,
-                ),
-            }
-        )
-        cached_layers.append({"name": slot_name, "path": png_path})
+        file_id = registry.register_bytes(session_id, png_bytes, f"layer_{layer_idx}.png", purpose="layer_image")
+        url = f"/api/files/{file_id}"
+        layers.append({"layer_index": layer_idx, "name": f"Optical layer {layer_idx + 1}", "url": url})
+        # The registry owns the PNG. Session expiry must not unlink another live file ID.
+        entry = registry.get_entry(file_id)
+        cached_layers.append({"url": url, "path": entry["path"] if entry else None})
 
     # Persist the newly built PNGs so the next call with the same inputs
     # hits the fast path above.
@@ -2441,7 +2419,7 @@ async def resolve_keychain_anchor(
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=409, detail=PREVIEW_CACHE_UNAVAILABLE_DETAIL) from exc
-    except KeychainPlacementError as exc:
+    except CoreValidationError as exc:
         raise to_http_exception(exc, "Keychain attachment") from exc
     return KeychainAnchorResponse(x=x, y=y)
 
@@ -2569,7 +2547,8 @@ async def upload_heightmap(
     grayscale_resized = HeightmapLoader._resize_to_target(grayscale, target_w, target_h)
 
     # 7. Compute per-color average height from heightmap
-    base_thickness: float = PrinterConfig.LAYER_HEIGHT  # 0.08mm
+    from core.print_layers import resolve_layer_height_mm
+    base_thickness = resolve_layer_height_mm({**cache, **session_data})
     mask_solid: np.ndarray | None = cache.get("mask_solid")
     height_matrix = HeightmapLoader._map_grayscale_to_height(
         grayscale_resized,

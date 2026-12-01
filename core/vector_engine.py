@@ -96,6 +96,7 @@ from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm
 from core import geos_buffer_fast
 from core import native_svg_adapter
 from core.svg_arc_geometry import parse_svg_document, parse_svg_path
+from core.color_modes import is_five_color_extended_mode
 from core.svg_coordinate_domain import (
     PRINT_GRID_KEY,
     SVG_COORDINATE_CONTRACT_VERSION,
@@ -3532,6 +3533,21 @@ def _apply_matched_rgb_overrides_to_analysis_impl(
         )
 
         local_matched_rgb = matched_arr[y_slice, x_slice]
+        # Pixels own all three fields together. A merged polygon must never acquire
+        # a displayed color, relief identity and physical stack from separate votes.
+        colors = local_matched_rgb[effective_mask]
+        identities = identity_arr[y_slice, x_slice][effective_mask] if identity_arr is not None else None
+        if np.any(colors != colors[0]) or (identities is not None and np.any(identities != identities[0])):
+            columns = [colors]
+            if identities is not None:
+                columns.append(identities)
+            if matrix_arr is not None:
+                columns.append(matrix_arr[y_slice, x_slice][effective_mask])
+            states, counts = np.unique(np.column_stack(columns), axis=0, return_counts=True)
+            winner = states[np.argmax(counts)]
+            effective_mask &= np.all(local_matched_rgb == winner[:3], axis=2)
+            if identities is not None:
+                effective_mask &= np.all(identity_arr[y_slice, x_slice] == winner[3:6], axis=2)
         dominant_rgb = _dominant_rgb(local_matched_rgb[effective_mask])
         if identity_arr is not None:
             local_identity_rgb = identity_arr[y_slice, x_slice]
@@ -3866,6 +3882,7 @@ class VectorProcessor:
                 暗色保护的彩度门槛。
         """
         self.color_mode = color_mode
+        self.material_source = "lut"
         _log.debug("Initializing Native Vector Engine (%s)...", color_mode)
 
         ImageProcessor = _get_image_processor_class()
@@ -3933,6 +3950,7 @@ class VectorProcessor:
         """
         instance = cls.__new__(cls)
         instance.color_mode = color_mode
+        instance.material_source = "material_archive"
         instance.img_processor = img_processor
         instance._init_runtime_defaults()
         _log.debug(
@@ -5347,7 +5365,7 @@ class VectorProcessor:
         is_double_sided = (
             "双面" in structure_mode_value or "Double" in structure_mode_value
         )
-        is_5color = "5-Color Extended" in self.color_mode
+        is_5color = is_five_color_extended_mode(self.color_mode, getattr(self, "material_source", "lut"))
         is_single_sided = (
             "单面" in structure_mode_value or "Single" in structure_mode_value
         )
@@ -5477,6 +5495,7 @@ class VectorProcessor:
         if should_mirror_vector_export(
             structure_mode,
             self.color_mode,
+            material_source=getattr(self, "material_source", "lut"),
             enable_relief=enable_relief,
         ):
             mirror_transform = np.array(

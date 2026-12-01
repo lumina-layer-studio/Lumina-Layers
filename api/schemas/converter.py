@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from api.dynamic_material_settings import normalize_dynamic_material_settings
 from api.schemas.dynamic_material import DynamicMaterialResultResponse
 from api.schemas.lut import LutSourceSelection
+from core.color_modes import is_five_color_extended_mode
 from config import (
     PrinterConfig,
     SVG_PIXELS_PER_MM_DEFAULT,
@@ -98,6 +99,8 @@ class ColorMode(str, Enum):
 
 
 def _normalize_color_mode_alias(value: object) -> object:
+    if isinstance(value, str) and is_five_color_extended_mode(value):
+        return ColorMode.FIVE_COLOR_EXT.value
     if isinstance(value, str) and value.strip() == "8-Color":
         return ColorMode.EIGHT_COLOR.value
     return value
@@ -689,6 +692,8 @@ class ConvertGenerateRequest(LutSourceSelection, SvgHoleCompensationOptions):
     def validate_svg_pixels_per_mm(cls, value: float) -> float:
         return normalize_svg_pixels_per_mm(value)
 
+    material_source: Literal["lut", "material_archive"] = "lut"
+
     @model_validator(mode="after")
     def validate_sparse_backing_contract(self) -> "ConvertGenerateRequest":
         """Reject geometry whose variable surface cannot use one safe Z range.
@@ -696,7 +701,9 @@ class ConvertGenerateRequest(LutSourceSelection, SvgHoleCompensationOptions):
         """
         if self.backing_output == "separate_project" and (
             not self.separate_backing or self.structure_mode != StructureMode.SINGLE_SIDED
-            or self.enable_relief or self.color_mode == ColorMode.FIVE_COLOR_EXT
+            or self.enable_relief or is_five_color_extended_mode(
+                self.color_mode, "material_archive" if self.lut_name == "__material_archive__" else self.material_source,
+            )
         ):
             raise ValueError("Independent backing projects require a single-sided model with separated backing and no relief or 5-color extended structure")
         if self.enable_relief and self.backing_infill_density_percent < 100:

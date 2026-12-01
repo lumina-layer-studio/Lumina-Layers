@@ -286,9 +286,11 @@ class TestMerge5ColorExtendedMissingFiles:
 class TestCalibration5ColorExtended:
     """Verify calibration generate endpoint dispatches to correct core function for 5-Color Extended."""
 
-    def test_5color_extended_routes_to_generate_5color_extended_batch_zip(self) -> None:
+    def test_5color_extended_routes_to_generate_5color_extended_batch_zip(self, tmp_path) -> None:
         """5-Color Extended (1444) mode dispatches to generate_5color_extended_batch_zip()."""
-        mock_return = ("/tmp/fake_5c.zip", _mock_preview, "OK")
+        output = tmp_path / "five-color.zip"
+        output.touch()
+        mock_return = (str(output), _mock_preview, "OK")
         with patch(
             "api.routers.calibration.generate_5color_extended_batch_zip",
             return_value=mock_return,
@@ -312,9 +314,11 @@ class TestCalibration5ColorExtended:
             assert kwargs["slicer"] == "BambuStudio"
             assert kwargs["nozzle_size"] == "0.4"
 
-    def test_5color_extended_response_contains_download_and_preview_urls(self) -> None:
+    def test_5color_extended_response_contains_download_and_preview_urls(self, tmp_path) -> None:
         """Response should contain download_url and preview_url."""
-        mock_return = ("/tmp/fake_5c.zip", _mock_preview, "5-Color Extended OK")
+        output = tmp_path / "five-color.zip"
+        output.touch()
+        mock_return = (str(output), _mock_preview, "5-Color Extended OK")
         with patch(
             "api.routers.calibration.generate_5color_extended_batch_zip",
             return_value=mock_return,

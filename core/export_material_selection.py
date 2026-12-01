@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -126,7 +127,7 @@ def _source_materials(
     coating = resolve_coating_material(
         params.get("coating_material"), slot_names=names,
         preview_colors=colours, material_types=types,
-    ) if params.get("enable_coating") else None
+    ) if params.get("enable_coating") and not (source.get("surface_overlay_enabled") or params.get("surface_model_file_id")) else None
     records = []
     for index, name in enumerate(names):
         rgb = colours.get(name, colours.get(index, colours.get(str(index), (128, 128, 128))))
@@ -168,7 +169,10 @@ def resolve_export_material_selection(
     在生成前预检原生材料选择，保留工艺参数；导入调校模板继续采用自身设置。
     """
     if params.get("custom_3mf_template_id"):
-        from core.custom_3mf_templates import build_template_project_request, load_template
+        from core.custom_3mf_templates import (
+            build_template_project_request, imported_template_build_plate, load_template, template_export_process_settings,
+        )
+        from utils.slicer_3mf_support import resolve_export_device
         from utils.fatcat_metadata import compose_project_settings
         from core.template_material_mapping import prepare_template_for_export
 
@@ -177,19 +181,32 @@ def resolve_export_material_selection(
             slicer=str(params.get("slicer") or template["_lumina_template_slicer"]),
             build_plate_id=params.get("build_plate_id"),
         )
-        template = prepare_template_for_export(template, target=target)
-        source = source_context if source_context is not None else params
-        materials = _source_materials(params, source_context)
-        request = build_template_project_request(
-            template, materials, target=target,
-            filament_slot_mode="compact" if source.get("material_source") == "material_archive" else "auto",
-            override_build_plate=params.get("build_plate_id") is not None,
+        _, profile, _ = resolve_export_device(
+            printer_id=str(params.get("printer_id") or "bambu-h2d"), slicer=target.slicer_id,
+            nozzle_size=params.get("nozzle_size"), device_profile_id=params.get("device_profile_id"),
+            build_plate_id=params.get("build_plate_id"),
         )
-        compose_project_settings(template, request)
-        if params.get("backing_output") == "separate_project":
-            # The backing is a compact one-material project. Checking it also
-            # requires FatCat to resolve every slot boundary, rather than merely
-            # preserving an ambiguous legacy array in an identity projection.
+        profile_facts = {"registry": profile is not None, "brand": getattr(profile, "brand", ""),
+                         "display_name": getattr(profile, "display_name", ""), "slicer_id": target.slicer_id}
+        source = source_context if source_context is not None else params
+        try:
+            materials = _source_materials(params, source_context)
+        except (ValueError, FileNotFoundError):
+            # Report an unusable saved routing map even before a palette is selected.
+            prepare_template_for_export(template, target=target)
+            raise
+        surface = bool(source.get("surface_overlay_enabled") or params.get("surface_model_file_id"))
+        split = params.get("backing_output") == "separate_project" and not surface
+        facts = {**source, **params, "material_source": source.get("material_source", "lut"), "surface_overlay_enabled": surface}
+        from core.print_layers import resolve_layer_height_mm
+        layer_height = resolve_layer_height_mm(facts)
+        backing_height = max(1, round(float(params.get("spacer_thick") or 0.0) / layer_height)) * layer_height
+        palette = materials
+        slot_mode = "compact" if source.get("material_source") == "material_archive" else "auto"
+        source_indices = None
+        if split:
+            # Only the backing palette is fixed before meshing. The model writer
+            # projects its actual occupied material slots before publishing the ZIP.
             if source.get("material_source") == "material_archive":
                 from core.converter import _resolve_material_archive_backing_color_id
 
@@ -197,14 +214,22 @@ def resolve_export_material_selection(
                     source.get("selected_materials"), params.get("material_backing_material_index"),
                 )
             else:
-                backing_index = ColorSystem.get(str(params.get("color_mode") or "4-Color (RYBW)"))["map"].get("White", 0)
-            backing_material = materials[backing_index]
-            backing_request = build_template_project_request(
-                template, [backing_material], target=target, filament_slot_mode="compact",
-                source_slot_indices={backing_material["name"]: backing_index},
-                override_build_plate=params.get("build_plate_id") is not None,
-            )
-            compose_project_settings(template, backing_request)
+                color_config = ColorSystem.get(str(params.get("color_mode") or "4-Color (RYBW)"))
+                backing_index = color_config["map"].get(params.get("backing_color_name") or "White", 0)
+            backing = materials[backing_index]
+            palette, slot_mode = [backing], "compact"
+            source_indices = {backing["name"]: backing_index}
+
+        template = prepare_template_for_export(template, target=target, target_slots=len(palette))
+        if not params.get("build_plate_id"):
+            plate = imported_template_build_plate(template, target)
+            target = replace(target, build_plate_uid=plate["build_plate_uid"])
+        request = build_template_project_request(
+            template, palette, target=target, filament_slot_mode=slot_mode, source_slot_indices=source_indices,
+            process_settings=template_export_process_settings(facts, slicer=target.slicer_id, backing_height_mm=backing_height),
+            source_profile=profile_facts, override_build_plate=True,
+        )
+        compose_project_settings(template, request)
         return {"ready": True, "materials": [], "issues": [], "build_plates": [],
                 "slicer_id": str(params.get("slicer") or ""), "machine_uid": "",
                 "nozzle_uid": "", "build_plate_uid": "",

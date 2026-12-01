@@ -4,6 +4,14 @@ import type {
   LutDetailsCatalogItem,
 } from "../../api/types";
 
+/** Normalize persisted and catalog spellings when a mode crosses the converter API boundary. */
+export function normalizePublicColorMode(value?: string | null): ColorMode {
+  const name = value?.trim() || ColorMode.FOUR_COLOR_RYBW;
+  const key = name.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (key === "5colorextended" || key === "5colorextended1444") return ColorMode.FIVE_COLOR_EXT;
+  return name === "8-Color" ? ColorMode.EIGHT_COLOR : (name as ColorMode);
+}
+
 export const COLOR_MODE_BUCKETS = [
   ColorMode.BW,
   ColorMode.FOUR_COLOR_CMYW,

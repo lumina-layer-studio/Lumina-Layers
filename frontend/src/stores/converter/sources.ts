@@ -3,6 +3,9 @@ import { ColorMode as ColorModeEnum, ModelingMode as ModelingModeEnum } from "..
 import { useSettingsStore } from "../settingsStore";
 import type { ConverterState, SourceVersion } from "./types";
 import { resolveConverterSettings } from "./project";
+import { normalizePublicColorMode } from "./legacyLutSelection";
+
+export { normalizePublicColorMode };
 
 function looksLikeWhiteMaterialLabel(label: string | null | undefined): boolean {
   const text = String(label ?? "").trim().toLowerCase();
@@ -30,8 +33,6 @@ export function clampValue(value: number, min: number, max: number): number {
 const RELIEF_MIN_EXTRA_HEIGHT_MM = 0.08;
 
 export const RELIEF_MAX_EXTRA_HEIGHT_MM = 15.0;
-
-const MATERIAL_ARCHIVE_RELIEF_LAYER_HEIGHT_MM = 0.08;
 
 export const MATERIAL_DYNAMIC_LAYER_COUNT_MIN = 5;
 
@@ -66,6 +67,8 @@ export function normalizeDynamicMaterialLayerCount(
 }
 
 type MaterialArchiveReliefMinimumState = {
+  recipe_overrides?: ConverterState["recipe_overrides"];
+  materialLayerHeightMm?: number;
   source_version: SourceVersion;
   materialLayerCount: number;
   materialDynamicLayerCountEnabled?: boolean;
@@ -104,10 +107,10 @@ export function resolveMaterialPrintLayerCount(
 }
 
 export function resolveRecipeAwareLayerCount(
-  state: ConverterState,
+  state: { recipe_overrides?: ConverterState["recipe_overrides"] },
   baseLayerCount: number | undefined,
 ): number | undefined {
-  const overrideLayerCount = state.recipe_overrides.reduce(
+  const overrideLayerCount = (state.recipe_overrides ?? []).reduce(
     (maximum, override) => Math.max(maximum, override.recipe.length),
     0,
   );
@@ -139,12 +142,9 @@ export function getMaterialArchiveReliefMinimumTotalHeight(
   if (state.source_version !== "material") {
     return RELIEF_MIN_EXTRA_HEIGHT_MM;
   }
-  const layerCount = state.materialDynamicLayerCountEnabled
-    ? (state.materialMaxLayerCount ?? state.materialLayerCount)
-    : state.materialLayerCount;
+  const layerCount = resolveRecipeAwareLayerCount(state, resolveMaterialPrintLayerCount(state)) ?? 1;
   return (
-    Math.max(1, Math.round(layerCount)) *
-    MATERIAL_ARCHIVE_RELIEF_LAYER_HEIGHT_MM
+    (1 + Math.max(1, Math.round(layerCount))) * (state.materialLayerHeightMm ?? 0.08)
   );
 }
 
@@ -154,7 +154,7 @@ export function getMaterialArchiveReliefMinimumExtraHeight(
   const minimumTotalHeight = getMaterialArchiveReliefMinimumTotalHeight(state);
   return clampValue(
     minimumTotalHeight - state.spacer_thick,
-    RELIEF_MIN_EXTRA_HEIGHT_MM,
+    state.source_version === "material" ? (state.materialLayerHeightMm ?? 0.08) : RELIEF_MIN_EXTRA_HEIGHT_MM,
     RELIEF_MAX_EXTRA_HEIGHT_MM,
   );
 }
@@ -187,8 +187,13 @@ export function normalizeStringArray(values: string[]): string[] {
   return normalized;
 }
 
-export function normalizePublicColorMode(value: string): ColorMode {
-  return value === "8-Color" ? ColorModeEnum.EIGHT_COLOR : (value as ColorMode);
+
+export function effectiveConverterColorMode(
+  state: Pick<ConverterState, "source_version" | "color_mode">,
+): ColorMode {
+  const mode = normalizePublicColorMode(state.color_mode);
+  return state.source_version === "material" && mode === ColorModeEnum.FIVE_COLOR_EXT
+    ? ColorModeEnum.FOUR_COLOR_RYBW : mode;
 }
 
 export function normalizeLutColorMode<T extends { color_mode?: string }>(info: T): T {
@@ -204,11 +209,11 @@ export function normalizeLutColorMode<T extends { color_mode?: string }>(info: T
 export function normalizeLutDrivenReliefState(
   state: Pick<
     ConverterState,
-    "color_mode" | "enable_relief" | "modeling_mode"
+    "source_version" | "color_mode" | "enable_relief" | "modeling_mode"
   >,
   updates: Partial<ConverterState>,
 ): Partial<ConverterState> {
-  const nextColorMode = updates.color_mode ?? state.color_mode;
+  const nextColorMode = effectiveConverterColorMode({ ...state, ...updates });
   const nextModelingMode = updates.modeling_mode ?? state.modeling_mode;
   if (
     nextModelingMode === ModelingModeEnum.VECTOR &&

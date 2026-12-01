@@ -60,6 +60,7 @@ export const DEFAULT_LAYER_IMAGES_STATE = {
   layerImagesLoading: false,
   layerImagesOpen: false,
   layerImagesSourceKey: null as string | null,
+  layerImagesExpiredSourceKey: null as string | null,
 };
 
 export const DEFAULT_PUZZLE_PREVIEW_STATE = {
@@ -248,6 +249,7 @@ export function createDerivedPreviewActions(
   set: (partial: Partial<ConverterState>) => void,
   _get: () => ConverterState & ConverterActions,
 ): Pick<ConverterActions, "setPreviewGlbUrl" | "_pollAsyncGlb" | "rebuildVectorPreviewRenderer" | "fetchLayerImages" | "resetLayerImages" | "setLayerImagesOpen"> {
+  let layerRequest = 0;
   return {
     // --- GLB 预览 ---
     setPreviewGlbUrl: (url: string | null) => set({ previewGlbUrl: url }),
@@ -339,6 +341,7 @@ export function createDerivedPreviewActions(
         previewSourceKey ?? buildLayerImagesSourceKey(currentState);
       if (!currentState.sessionId || !requestedSourceKey) return;
       const requestedSessionId = currentState.sessionId;
+      const request = ++layerRequest;
       const shouldClearStaleLayers =
         currentState.layerImages.length > 0 &&
         currentState.layerImagesSourceKey !== requestedSourceKey;
@@ -349,6 +352,7 @@ export function createDerivedPreviewActions(
       });
       try {
         const res = await apiFetchLayerImages(requestedSessionId);
+        if (request !== layerRequest) return;
         const latestState = _get();
         if (
           latestState.sessionId !== requestedSessionId ||
@@ -363,16 +367,26 @@ export function createDerivedPreviewActions(
           layerImagesLoading: false,
           layerImagesOpen: true,
           layerImagesSourceKey: requestedSourceKey,
+          layerImagesExpiredSourceKey: null,
         });
       } catch (e) {
-        console.error("fetchLayerImages failed:", e);
-        set({ layerImagesLoading: false });
+        if (request !== layerRequest) return;
+        if (buildLayerImagesSourceKey(_get()) !== requestedSourceKey) {
+          set({ layerImagesLoading: false });
+          return;
+        }
+        if (axios.isAxiosError(e) && e.response?.status === 404) {
+          set({ ...DEFAULT_LAYER_IMAGES_STATE, layerImagesExpiredSourceKey: requestedSourceKey });
+        } else {
+          console.error("fetchLayerImages failed:", e);
+          set({ layerImagesLoading: false });
+        }
       }
     },
-    resetLayerImages: () =>
-      set({
-        ...DEFAULT_LAYER_IMAGES_STATE,
-      }),
+    resetLayerImages: () => {
+      ++layerRequest;
+      set({ ...DEFAULT_LAYER_IMAGES_STATE });
+    },
     setLayerImagesOpen: (open: boolean) => set({ layerImagesOpen: open }),
   };
 }

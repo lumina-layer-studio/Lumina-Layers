@@ -78,7 +78,8 @@ def test_registry_only_x1_effective_native_tower_defaults_reach_layout(tmp_path,
     assert request.tower_rib_width == 8.0
     assert request.tower_square_rib_body is True
     assert request.tower_infill_spacing_ratio == 1.5
-    assert request.purge_volume == (45.0 if writer.slicer == "BambuStudio" else 30.0)
+    # The Orca X1 project declares prime_volume=45; Bambu applies its 45 mm³ floor.
+    assert request.purge_volume == 45.0
     assert request.tower_extra_rib_length == 0.0
     assert request.tower_brim == 3.0
 

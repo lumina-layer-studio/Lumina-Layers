@@ -33,6 +33,17 @@ from dataclasses import dataclass, field
 from typing import Any, Iterator, Optional
 
 
+def is_five_color_extended_mode(color_mode: object, material_source: object = "lut") -> bool:
+    """The face-up five-color stack belongs to LUTs, including legacy mode aliases."""
+    if material_source == "material_archive":
+        return False
+    name = str(getattr(color_mode, "value", color_mode) or "")
+    if "5-Color Extended" in name:
+        return True
+    mode = ColorMode.from_name(name)
+    return mode is not None and mode.display_names[0] == "5-Color Extended"
+
+
 def _normalize_lookup_name(name: str) -> str:
     return "".join(ch for ch in str(name).lower() if ch.isalnum())
 

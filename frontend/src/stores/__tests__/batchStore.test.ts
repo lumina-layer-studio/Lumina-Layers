@@ -69,6 +69,7 @@ function resetStore(): void {
     enable_cleanup: true,
     enable_relief: false,
     color_height_map: {},
+    manualColorHeights: null,
     heightmap_max_height: 3.0,
     autoHeightMode: "darker-higher",
     palette: [],
@@ -199,8 +200,8 @@ describe("submitBatch API 调用和状态管理", () => {
       height_mode: "color",
       heightmap_max_height: 4.2,
       color_height_map: {
-        "#ff0000": 1.7,
-        "#ffffff": 1.3,
+        ff0000: 1.7,
+        ffffff: 1.3,
       },
     });
   });
@@ -318,6 +319,7 @@ describe("submitBatch API 调用和状态管理", () => {
       spacer_thick: 1.2,
       heightmap_max_height: 2.0,
       color_height_map: {},
+    manualColorHeights: null,
       palette: [],
       lutColors: [
         { hex: "#000000", rgb: [0, 0, 0] },

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useConverterStore } from "../../stores/converter";
 import { buildLayerImagesSourceKey } from "../../stores/converter/store";
+import * as converterApi from "../../api/converter";
 import ActionBar from "../sections/ActionBar";
 import { translations } from "../../i18n/translations";
 import { useSettingsStore } from "../../stores/settingsStore";
@@ -58,6 +59,7 @@ describe("ActionBar — auto batch mode", () => {
       layerImages: [],
       layerImagesLoading: false,
       layerImagesSourceKey: null,
+      layerImagesExpiredSourceKey: null,
       fetchLayerImages: vi.fn(),
       modelUrl: null,
       threemfDiskPath: null,
@@ -513,6 +515,55 @@ describe("ActionBar — auto batch mode", () => {
         buildLayerImagesSourceKey(useConverterStore.getState()),
       );
     });
+  });
+
+  it("replaces broken images with a rerun-preview hint after a 404, and recovers with a new preview", async () => {
+    const request = vi.spyOn(converterApi, "fetchLayerImages")
+      .mockRejectedValueOnce({ isAxiosError: true, response: { status: 404 } })
+      .mockResolvedValueOnce({ session_id: "fresh-session", layers: [{ layer_index: 0, name: "New layer", url: "/api/files/new" }] });
+    useConverterStore.setState({
+      imageFile: makeFile("preview.png"), lut_name: "colors", sessionId: "old-session",
+      previewImageUrl: "/api/files/base", previewBaseImageUrl: "/api/files/base",
+      layerImagesOpen: true, fetchLayerImages: useConverterStore.getInitialState().fetchLayerImages,
+      layerImages: [{ layer_index: 0, name: "Layer 1", url: "/api/files/stale" }],
+    });
+    useConverterStore.setState({ layerImagesSourceKey: buildLayerImagesSourceKey(useConverterStore.getState()) });
+    render(<ActionBar />);
+    const thumbnail = screen.getByRole("img");
+    fireEvent.error(thumbnail);
+    fireEvent.error(thumbnail);
+    expect(await screen.findByText(translations.action_layer_session_expired.zh)).toBeVisible();
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(request).toHaveBeenCalledExactlyOnceWith("old-session");
+    act(() => useConverterStore.setState({ sessionId: "fresh-session" }));
+    await waitFor(() => expect(screen.getByRole("img")).toHaveAttribute("src", "/api/files/new"));
+    expect(screen.queryByText(translations.action_layer_session_expired.zh)).toBeNull();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("recovers concurrent missing thumbnails once and can recover again after a successful refresh", async () => {
+    const fetchLayerImages = vi.fn();
+    useConverterStore.setState({
+      batchMode: false, imageFile: makeFile("preview.png"), lut_name: "test_lut",
+      sessionId: "session-file-expired", previewBaseImageUrl: "/api/files/base",
+      previewImageUrl: "/api/files/base", layerImagesOpen: true,
+      layerImages: [{ layer_index: 0, name: "Optical layer 1", url: "/api/files/expired" }],
+      fetchLayerImages,
+    });
+    const key = buildLayerImagesSourceKey(useConverterStore.getState());
+    useConverterStore.setState({ layerImagesSourceKey: key });
+    render(<ActionBar />);
+    const thumbnail = screen.getByRole("img");
+    fireEvent.error(thumbnail);
+    fireEvent.error(thumbnail);
+    expect(fetchLayerImages).toHaveBeenCalledExactlyOnceWith(key);
+    act(() => useConverterStore.setState({
+      layerImages: [{ layer_index: 0, name: "Optical layer 1", url: "/api/files/replacement" }],
+    }));
+    const replacement = screen.getByRole("img");
+    fireEvent.load(replacement);
+    fireEvent.error(replacement);
+    expect(fetchLayerImages).toHaveBeenCalledTimes(2);
   });
 
   it("does not refetch layer images for highlight-only preview churn when the base preview is unchanged", async () => {

@@ -9,6 +9,8 @@ import CustomRecipeDialog from "../ui/CustomRecipeDialog";
 import { useI18n } from "../../i18n/context";
 import { cx, cardClass, groupHeaderClass, wellPadClass } from "../ui/panelPrimitives";
 import MaterialLayerBenefitCurve from "./MaterialLayerBenefitCurve";
+import { reliefHeightKeys } from "../../utils/colorUtils";
+import { getMaterialArchiveReliefMinimumExtraHeight } from "../../stores/converter/sources";
 import SelectionToolPicker from "./SelectionToolPicker";
 
 // ========== ToolbarGroup ==========
@@ -38,12 +40,14 @@ interface PaletteItemProps {
   dynamicRecipe?: DynamicMaterialRecipe;
   isSelected: boolean;
   remappedHex: string | undefined;
-  heightMm: number | undefined;
+  heights: Record<string, number>;
   showHeightSlider: boolean;
   maxHeight: number;
+  minHeight: number;
+  heightStep: number;
   isFreeColor?: boolean;
   onSelect: () => void;
-  onHeightChange: (h: number) => void;
+  onHeightChange: (key: string, height: number) => void;
 }
 
 function PaletteItem({
@@ -51,9 +55,11 @@ function PaletteItem({
   dynamicRecipe,
   isSelected,
   remappedHex,
-  heightMm,
+  heights,
   showHeightSlider,
   maxHeight,
+  minHeight,
+  heightStep,
   isFreeColor = false,
   onSelect,
   onHeightChange,
@@ -117,7 +123,8 @@ function PaletteItem({
     );
   }
 
-  // Vertical compact block with height slider (relief mode, 3-col grid)
+  const identities = reliefHeightKeys(entry);
+  // One selectable swatch and percentage, with a control for each underlying identity.
   return (
     <div
       role="button"
@@ -156,15 +163,17 @@ function PaletteItem({
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => e.stopPropagation()}
       >
-        <Slider
-          label=""
-          value={heightMm ?? maxHeight * 0.5}
-          min={0.08}
-          max={maxHeight}
-          step={0.04}
-          unit="mm"
-          onChange={onHeightChange}
-        />
+        {identities.map(identity => (
+          <Slider key={identity}
+            label={identities.length > 1 ? `#${identity}` : ""}
+            value={heights[identity] ?? minHeight}
+            min={minHeight}
+            max={maxHeight}
+            step={heightStep}
+            unit="mm"
+            onChange={height => onHeightChange(identity, height)}
+          />
+        ))}
       </div>
     </div>
   );
@@ -258,6 +267,7 @@ export default function PalettePanel({
   const { t } = useI18n();
   const [recipeDialogOpen, setRecipeDialogOpen] = useState(false);
   const palette = useConverterStore((s) => s.palette);
+  const useHeightmap = useConverterStore((s) => s.autoHeightMode === "use-heightmap");
   const materialDynamicRecipes = useConverterStore(
     (s) => s.materialDynamicRecipes,
   );
@@ -279,6 +289,8 @@ export default function PalettePanel({
   const toggleColorInSelection = useConverterStore((s) => s.toggleColorInSelection);
   const removeColorFromSelection = useConverterStore((s) => s.removeColorFromSelection);
   const enable_relief = useConverterStore((s) => s.enable_relief);
+  const minHeight = useConverterStore(getMaterialArchiveReliefMinimumExtraHeight);
+  const heightStep = useConverterStore((s) => s.source_version === "material" ? s.materialLayerHeightMm : 0.04);
   const color_height_map = useConverterStore((s) => s.color_height_map);
   const updateColorHeight = useConverterStore((s) => s.updateColorHeight);
   const colorRemapMap = useConverterStore((s) => s.colorRemapMap);
@@ -634,12 +646,14 @@ export default function PalettePanel({
                   }
                   isSelected={getIsSelected(entry.matched_hex)}
                   remappedHex={colorRemapMap[entry.matched_hex]}
-                  heightMm={color_height_map[entry.matched_hex]}
-                  showHeightSlider={enable_relief}
+                  heights={color_height_map}
+                  showHeightSlider={enable_relief && !useHeightmap}
                   maxHeight={heightmap_max_height}
+                  minHeight={minHeight}
+                  heightStep={heightStep}
                   isFreeColor={free_color_set.has(entry.matched_hex)}
                   onSelect={() => handleSelect(entry.matched_hex)}
-                  onHeightChange={(h) => updateColorHeight(entry.matched_hex, h)}
+                  onHeightChange={updateColorHeight}
                 />
               ))}
             </div>

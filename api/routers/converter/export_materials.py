@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal, Mapping
+from typing import Annotated, Any, Mapping
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile, HTTPException
 from pydantic import BaseModel, Field
@@ -26,7 +26,6 @@ router = APIRouter()
 
 
 class ExportMaterialsParams(ConvertGenerateRequest):
-    material_source: Literal["lut", "material_archive"] = "lut"
     selected_materials: list[str] = Field(default_factory=list)
 
 
@@ -69,6 +68,9 @@ def _material_source_context(
     cache = get_preview_cache_metadata(dict(session.get("preview_cache") or {}))
     return {
         "material_source": session.get("material_source", "lut"),
+        "image_path": session.get("image_path"),
+        "surface_overlay_enabled": bool(session.get("surface_overlay_enabled")),
+        "material_layer_height_mm": session.get("material_layer_height_mm") or session.get("layer_height_mm"),
         "selected_materials": session.get("selected_materials") or [],
         "materials_dir": session.get("project_materials_dir"),
         "lut_path": session.get("lut_path"),

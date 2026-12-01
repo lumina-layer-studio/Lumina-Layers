@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import io
 import json
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
+import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -366,3 +368,64 @@ def test_real_preview_replace_manual_generate_and_close_download_lifecycle() -> 
         store.clear_all()
         registry.clear_all()
         app.dependency_overrides.clear()
+
+@pytest.mark.parametrize("step", [0.04, 0.08])
+def test_fixed_archive_exports_color_and_grayscale_relief_with_a_longer_region_recipe(step, monkeypatch):
+    monkeypatch.setattr("core.naming._get_timestamp", lambda: "20010101_020304")
+    app, store, registry = create_app(), SessionStore(), FileRegistry()
+    app.dependency_overrides[get_session_store] = lambda: store
+    app.dependency_overrides[get_file_registry] = lambda: registry
+    app.dependency_overrides[get_worker_pool] = _InlineWorkerPool
+    monkeypatch.setattr("core.material_lut_synthesis.MATERIALS_DIR", str(_FIXTURE_MATERIALS))
+    monkeypatch.setattr("api.routers.converter.replace.schedule_glb_build", lambda *a, **kw: None)
+    monkeypatch.setattr("api.routers.converter.generate._record_material_archive_usage_safe", lambda *a, **kw: None)
+    client = TestClient(app, raise_server_exceptions=False)
+    try:
+        common = {"target_width_mm": 10, "modeling_mode": "high-fidelity", "quantize_colors": 8,
+                  "enable_cleanup": False, "material_source": "material_archive", "material_backing_material_index": 0}
+        preview = client.post("/api/convert/preview", files={"image": _png_upload_from_fixture()},
+            data={**common, "selected_materials": json.dumps(_MATERIALS), "material_layer_count": 8,
+                  "material_layer_height_mm": step})
+        assert preview.status_code == 200, preview.text
+        sid = preview.json()["session_id"]
+        region = client.post("/api/convert/region-detect", json={"session_id": sid, "x": 1, "y": 1})
+        assert region.status_code == 200, region.text
+        region_id = region.json()["region_id"]
+        recipe = {"region_id": region_id, "recipe": [1, 2] * 5, "layer_order": "Top2Bottom"}
+        edit = client.post("/api/convert/apply-recipe-override", json={
+            "session_id": sid, "region_ids": [region_id], "recipe": recipe["recipe"],
+            "layer_order": "Top2Bottom", "color_layers": 10, "layer_height_mm": step,
+        })
+        assert edit.status_code == 200, edit.text
+        assert store.get(sid)["recipe_overrides"][-1]["recipe"] == recipe["recipe"]
+        total = round(11 * step, 2)
+        params = {**common, "lut_name": "__material_archive__", "layer_height_mm": step, "color_layers": 10,
+                  "spacer_thick": 0.32, "enable_relief": True, "heightmap_max_height": total,
+                  "structure_mode": "Single-sided", "recipe_overrides": [recipe],
+                  "color_height_map": {row["matched_hex"]: total for row in preview.json()["palette"]}}
+        downloads = []
+        for mode in ("color", "heightmap"):
+            if mode == "heightmap":
+                uploaded = client.post("/api/convert/upload-heightmap", files={"heightmap": _png_upload_from_fixture()},
+                                       data={"session_id": sid, "max_relief_height": total})
+                assert uploaded.status_code == 200, uploaded.text
+            generated = client.post("/api/convert/generate", json={"session_id": sid, "params": {**params, "height_mode": mode}})
+            assert generated.status_code == 200, generated.text
+            url = generated.json()["download_url"]
+            download = client.get(url)
+            assert download.status_code == 200
+            assert "_Lumina_" in download.headers["content-disposition"]
+            downloads.append((url, download.content, download.headers["content-disposition"]))
+        assert downloads[0][0] != downloads[1][0]
+        assert downloads[0][2] == downloads[1][2]
+        assert client.post("/api/session/close", json={"session_id": sid}).status_code == 200
+        for url, original_bytes, _ in downloads:
+            response = client.get(url)
+            assert response.status_code == 200
+            assert response.content == original_bytes
+            with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+                assert archive.testzip() is None and "3D/3dmodel.model" in archive.namelist()
+    finally:
+        registry.clear_all()
+        store.clear_all(registry=registry)
+        client.close()

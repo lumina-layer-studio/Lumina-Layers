@@ -93,6 +93,7 @@ export interface ConverterRecipeRelief {
   enable_relief: boolean;
   auto_height_mode: string;
   color_height_map: Record<string, number>;
+  manual_color_heights?: Record<string, number>;
   heightmap_max_height: number;
 }
 

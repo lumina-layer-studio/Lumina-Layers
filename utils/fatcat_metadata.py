@@ -12,6 +12,7 @@ import importlib
 import json
 import math
 import os
+import re
 import zipfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping, NotRequired, Protocol, Sequence, TypedDict, cast
@@ -20,6 +21,7 @@ import numpy as np
 
 if TYPE_CHECKING:
     import trimesh
+    from core.errors import TemplateLayoutError
 
 
 class MeshMetadataEntry(Protocol):
@@ -1003,6 +1005,26 @@ def _project_validation_error(detail: Mapping[str, Any]) -> Exception:
     return NativeMaterialSelectionError(detail)
 
 
+def template_projection_error(
+    project: Mapping[str, Any], request: Mapping[str, Any], exc: Exception, fallback_field: str,
+) -> TemplateLayoutError:
+    """Describe a legacy native failure using the original and requested material axes."""
+    from core.errors import TemplateLayoutError
+
+    reason = str(exc)
+    field = next((token for token in re.findall(r"\b\w+\b", reason) if token in project), fallback_field)
+    source = {key: request[key] for key in ("source_slicer", "source_version") if request.get(key)}
+    details = {
+        **project_source_hints(project), **source, "field": field,
+        "domain": "scoped_differences" if field == "different_settings_to_system" else "project",
+        "source_slots": len(project.get("filament_settings_id") or project.get("filament_colour") or []),
+        "target_slots": len(request.get("source_materials") or []), "reason": reason,
+    }
+    if isinstance(project.get(field), list):
+        details["actual_length"] = len(project[field])
+    return TemplateLayoutError(details)
+
+
 def read_project_layout(
     project: Mapping[str, object], *, slicer_id: str,
 ) -> ProjectLayout:
@@ -1085,8 +1107,17 @@ def validate_template_hardware(
         )
     except sdk.ProjectValidationError as exc:
         raise _project_validation_error(exc.detail) from exc
-    except RuntimeError as exc:
-        raise ValueError(str(exc)) from exc
+    except (ValueError, RuntimeError) as exc:
+        from core.errors import TemplateHardwareMismatchError
+
+        field = "slicer" if source_slicer != selected_slicer else next((
+            key for key in ("printer_model", "nozzle_diameter") if template.get(key) != expected.get(key)
+        ), "project_settings.config")
+        raise TemplateHardwareMismatchError({
+            "source_slicer": source_slicer, **project_source_hints(template), "domain": "hardware",
+            "field": field, "reason": str(exc),
+            "source_slots": len(template.get("filament_settings_id") or template.get("filament_colour") or []),
+        }) from exc
 
 
 def decode_source_metadata(
@@ -1198,6 +1229,11 @@ def compose_project_settings(
         raw = fatcat.compose_project_settings(project_json, request_json)
     except fatcat.ProjectValidationError as exc:
         raise _project_validation_error(exc.detail) from exc
+    except (ValueError, RuntimeError) as exc:
+        # Older 0.1.x readers can report template fields without structured details.
+        if request.get("material_mode") != "preserve_template":
+            raise
+        raise template_projection_error(base_project, request, exc, "project_settings.config") from exc
     return cast(ProjectComposition, _parse_native_json(raw))
 
 
@@ -1246,7 +1282,10 @@ def compose_model_metadata(
     request_json = json.dumps(
         dict(request), ensure_ascii=False, separators=(",", ":")
     )
-    raw = fatcat.compose_model_metadata(project_json, request_json)
+    try:
+        raw = fatcat.compose_model_metadata(project_json, request_json)
+    except fatcat.ProjectValidationError as exc:
+        raise _project_validation_error(exc.detail) from exc
     return cast(ModelComposition, _parse_native_json(raw))
 
 

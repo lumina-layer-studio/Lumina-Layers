@@ -14,7 +14,8 @@ import time
 import numpy as np
 
 from config import MODELS_DIR, get_printer_profile
-from core.naming import generate_model_filename
+from core.errors import TemplateLayoutError
+from core.naming import generate_model_filename, model_storage_filename
 from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm
 from utils.slicer_3mf_writer import (
     export_scene_with_slicer_metadata as export_scene_with_bambu_metadata,
@@ -151,7 +152,8 @@ def run(ctx: dict) -> dict:
     out_path = piece_path
     if not out_path:
         base_name = os.path.splitext(os.path.basename(image_path))[0]
-        out_path = os.path.join(MODELS_DIR, generate_model_filename(base_name, modeling_mode, color_mode))
+        filename = generate_model_filename(base_name, modeling_mode, color_mode)
+        out_path = os.path.join(MODELS_DIR, model_storage_filename(filename, ctx.get("managed_download")))
 
     # Check if scene has any geometry before exporting
     if len(scene.geometry) == 0:
@@ -260,6 +262,8 @@ def run(ctx: dict) -> dict:
             ctx["_hifi_timings"] = _hifi_timings
             _log.debug(f"export_3mf done: {_export_elapsed:.3f}s")
         _log.debug(f"3MF exported with embedded settings: {out_path}")
+    except TemplateLayoutError:
+        raise
     except (ValueError, TypeError, RuntimeError, OSError) as e:
         _log.exception(
             "3MF export failed",

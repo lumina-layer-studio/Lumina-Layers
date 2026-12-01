@@ -221,6 +221,18 @@ Installing `requirements.txt` downloads the PyPI wheels for `fatcat-metadata==0.
 
 Startup checks the selected Python environment and frontend dependencies before starting services. Missing packages, incompatible versions and native-module load failures include a repair command for that interpreter. Run `python start_all.py --check-dependencies` to check without starting, or `python api_server.py --check-dependencies` for the backend alone. After updating the source, rerun the Python and pnpm installation commands above in the same virtual environment.
 
+### Alternative: install and run with uv
+
+With [uv](https://docs.astral.sh/uv/getting-started/installation/) and pnpm installed, run these commands from the repository root instead of steps 2 and 3:
+
+```bash
+uv sync --locked --python 3.12
+pnpm --dir frontend install --frozen-lockfile
+uv run --locked python start_all.py
+```
+
+uv creates `.venv` and installs the versions in `uv.lock` without manual activation. After pulling updates, rerun the sync and frontend install commands. For the backend only, run `uv run --locked python api_server.py`. For tests, run `uv run --locked --group dev python -m pytest`. If you use the optional PostgreSQL backend, add `--group postgres` to your uv commands. The Electron launcher also detects the root `.venv` created by uv.
+
 ### Optional: desktop window
 
 After installing the Python and frontend dependencies above:

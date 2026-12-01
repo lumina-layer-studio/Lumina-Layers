@@ -1,0 +1,62 @@
+[project]
+name = "lumina-layers"
+version = "0.0.0"
+requires-python = ">=3.12,<3.15"
+# Keep these in sync with the pip-based source and packaging workflows.
+dependencies = [
+    "pillow-heif>=0.18.0",
+    "rawpy>=0.21.0",
+    "python-multipart",
+    "numpy",
+    "opencv-python",
+    "Pillow",
+    "trimesh>=4.0.0",
+    "scipy",
+    "networkx",
+    "lxml",
+    "resvg-py>=0.2.6",
+    "colormath",
+    "svgelements>=1.9.0",
+    "shapely>=2.1.0",
+    "mapbox-earcut",
+    "lumina-svg-core==0.3.5",
+    "manifold3d>=3.4.0",
+    "packaging>=25.0",
+    "fastapi",
+    "uvicorn",
+    "httpx",
+    "cryptography>=44.0.0,<46.0.0",
+    "numba",
+    "msgpack",
+    "psutil>=5.9.8",
+    "uv==0.13.7",
+    "neroued-vectorizer>=0.1.1",
+    "neroued-3mf==0.4.2",
+    "fatcat-metadata==0.1.11",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0,<9.0",
+    "pytest-asyncio>=0.23.0",
+    "hypothesis>=6.0,<7.0",
+    "rasterio>=1.5.0",
+]
+postgres = [
+    "alembic>=1.14",
+    "sqlalchemy>=2.0",
+    "psycopg[binary]>=3.2",
+]
+
+[tool.uv]
+# Run directly from the checkout; there is no wheel for the application itself.
+package = false
+# Keep runtime-only installs the default. Opt into dev and postgres explicitly.
+default-groups = []
+# Match the wheel-only constraints in requirements.txt.
+no-build-package = ["fatcat-metadata", "neroued-3mf", "lumina-svg-core", "neroued-vectorizer"]
+environments = [
+    "sys_platform == 'win32' and platform_machine == 'AMD64'",
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'darwin' and platform_machine == 'arm64'",
+]

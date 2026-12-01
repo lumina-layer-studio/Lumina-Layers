@@ -106,9 +106,11 @@ def test_box_material_library_and_contribution_preserve_measured_card(
     assert prepared.json()["display"]["material_type"] == (display_type or "PLA")
 
     # Offline catalogs read the pair from a ZIP before the material is installed.
-    with zipfile.ZipFile(tmp_path / "collection.zip", "w") as bundle:
+    collection = tmp_path / "collection.zip"
+    with zipfile.ZipFile(collection, "w") as bundle:
         bundle.write(archive, "materials/Example/Blue/material.json")
         bundle.write(stage, "materials/Example/Blue/stage_A_parameters.json")
+    with zipfile.ZipFile(collection) as bundle:
         catalog = _material_catalog_row(bundle, {
             "local_directory": "Example/Blue", "material_id": "sample", "revision_id": "one", "channel": "community",
         })

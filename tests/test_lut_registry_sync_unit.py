@@ -14,21 +14,28 @@ import os
 import ssl
 import time
 import zipfile
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from itertools import count
 from pathlib import Path, PurePosixPath
 from threading import Event
+from types import SimpleNamespace
 from typing import Any
+from uuid import UUID
 
 import httpx
 import msgpack
 import numpy as np
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from api.app import create_app
 from api.routers import lut as lut_router
+from api.routers.lut_registry import router as lut_registry_router
 from api.services import lut_registry_sync as sync
+from core import registry_catalog_cache
 from core.lut_board_preview import lut_board_preview
 from utils.lut_manager import LUTManager
 
@@ -275,6 +282,14 @@ def desktop_registry(monkeypatch):
         monkeypatch.setattr(sync, "_make_http_client", lambda: httpx.Client(transport=transport))
 
     return connect
+
+
+@pytest.fixture
+def registry_api() -> Iterator[TestClient]:
+    app = FastAPI()
+    app.include_router(lut_registry_router)
+    with TestClient(app) as client:
+        yield client
 
 
 def _expire_lut_catalog_snapshots():
@@ -610,7 +625,7 @@ def test_complete_paginated_refresh_retires_old_install_and_preserves_current_ro
 @pytest.mark.parametrize(("late_status", "pause_at_write"), [(200, False), (304, False), (200, True)],
                          ids=["late-200", "late-304", "late-disk-replace"])
 def test_inflight_install_rejects_revision_removed_by_completed_refresh(
-    desktop_registry, monkeypatch, late_status: int, pause_at_write: bool,
+    desktop_registry, registry_api, monkeypatch, late_status: int, pause_at_write: bool,
 ) -> None:
     package = _bundle_bytes()
     retired = _entry(
@@ -659,9 +674,8 @@ def test_inflight_install_rejects_revision_removed_by_completed_refresh(
         assert sync.fetch_remote_catalog()["items"][0]["revision_id"] == "r1"
         _expire_lut_catalog_snapshots()
         priming = False
-    api = TestClient(create_app())
     with ThreadPoolExecutor(max_workers=1) as executor:
-        pending = executor.submit(api.post, "/api/lut-registry/install", json={"lut_id": "A", "revision_id": "r1"})
+        pending = executor.submit(registry_api.post, "/api/lut-registry/install", json={"lut_id": "A", "revision_id": "r1"})
         try:
             assert install_waiting.wait(15), "The install did not reach the selected pause"
             refreshed = sync.fetch_remote_catalog(limit=100, refresh=True)
@@ -676,7 +690,17 @@ def test_inflight_install_rejects_revision_removed_by_completed_refresh(
 
 
 @pytest.mark.parametrize("refresh_again", [False, True])
-def test_install_rechecks_uncovered_page_once_without_retired_etag(desktop_registry, refresh_again: bool) -> None:
+def test_install_rechecks_uncovered_page_once_without_retired_etag(
+    desktop_registry, registry_api, monkeypatch, refresh_again: bool,
+) -> None:
+    # Two requests can start within one Windows wall-clock tick. Give the older
+    # request the larger random suffix so chance cannot determine the winner.
+    tick = time.time_ns()
+    clock = SimpleNamespace(time_ns=lambda: tick, monotonic_ns=time.monotonic_ns)
+    monkeypatch.setattr(registry_catalog_cache, "time", clock)
+    nonces = count((1 << 48) - 1, -1)
+    decreasing_ids = SimpleNamespace(uuid4=lambda: UUID(int=next(nonces) << 80))
+    monkeypatch.setattr(registry_catalog_cache, "uuid", decreasing_ids)
     package = _bundle_bytes()
     retired = _entry(package, lut_id="A", revision_id="r1")
     current = [{**retired, "revision_id": "r2"}, {**retired, "lut_id": "B"}]
@@ -703,9 +727,13 @@ def test_install_rechecks_uncovered_page_once_without_retired_etag(desktop_regis
 
     desktop_registry(serve)
     assert sync.fetch_remote_catalog()["items"][0]["revision_id"] == "r1"
+    # Start both competing reads from the preceding client's on-disk format.
+    primed, = (LUTManager.cloud_lut_sync_dir() / "catalogs").glob("*-g*.json")
+    prefix, _, query = primed.name.split("-")
+    primed.rename(primed.with_name(f"{prefix}-g{tick:020d}.000000000001-{query}"))
     _expire_lut_catalog_snapshots()
     priming = False
-    result = TestClient(create_app()).post("/api/lut-registry/install", json={"lut_id": "A", "revision_id": "r1"})
+    result = registry_api.post("/api/lut-registry/install", json={"lut_id": "A", "revision_id": "r1"})
     assert validators == ['"retired"', None]
     assert result.status_code == (503 if refresh_again else 422)
     assert not sync.read_installed_index()["luts"]

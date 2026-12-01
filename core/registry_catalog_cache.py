@@ -179,15 +179,18 @@ class CatalogPageSnapshot(CatalogSnapshot):
             self.payload = self._legacy_exact_page()
         self._write_generation = self._generation
         if self._query.get("offset") == "0":
-            # Order by request start, so a slow first page cannot republish an
-            # older listing. Nothing becomes visible until the atomic store.
+            # The shared monotonic clock orders concurrent starts. A persisted
+            # generation can predate a reboot or use the old wall-clock format:
+            # advance beyond it, keeping the start tick to break that floor's ties.
             previous = int(self._generation[:20]) if self._generation else 0
-            self._write_generation = f"{max(time.time_ns(), previous + 1):020d}.{uuid.uuid4().hex[:12]}"
+            start = time.monotonic_ns()
+            self._write_generation = f"{max(start, previous + 1):020d}.{start:016x}{uuid.uuid4().hex[:12]}"
 
     def _current_generation(self) -> str:
         prefix = self.group_prefix + "g"
         tokens = (p.name[len(prefix):].partition("-")[0] for p in self.path.parent.glob(prefix + "*-*.json"))
-        return max((t for t in tokens if len(t) == 33 and t[:20].isdigit() and t[20] == "."), default="")
+        # The original suffix contained only a 12-digit nonce.
+        return max((t for t in tokens if len(t) in (33, 49) and t[:20].isdigit() and t[20] == "."), default="")
 
     def _page_path(self, generation: str) -> Path:
         return self.path.with_name(f"{self.group_prefix}g{generation}-{self._query_filename}")

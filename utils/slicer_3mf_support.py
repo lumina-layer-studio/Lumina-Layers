@@ -246,6 +246,7 @@ def build_wipe_tower_placement_request(
         layer_height=layer_height,
         nozzle_diameter=max(0.1, float(nozzle_size)),
         purge_volume=layout["purge_volume"],
+        tool_purge_volumes=tuple(layout.get("tower_tool_purge_volumes", ())),
         tower_x=layout["tower_x"],
         tower_y=layout["tower_y"],
         tower_width=layout["tower_width"],

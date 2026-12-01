@@ -176,6 +176,47 @@ def test_snapmaker_u1_mixed_materials_reserve_ramming_and_separate_tower_bands()
 
 
 @pytest.mark.parametrize(
+    ("height", "purge_rows", "tool_volumes", "wall"),
+    [
+        ("0.12", ["15", "90"] * 4, [45, 90, 45, 90], "rectangle"),
+        ("0.08", ["15", "90"] * 4, [45, 90, 45, 90], "rectangle"),
+        ("0.12", ["15"] * 7 + ["90"], [45, 45, 45, 45], "rib"),
+    ],
+)
+def test_snapmaker_u1_standard_flow_keeps_room_for_a_176mm_model(
+    height: str, purge_rows: list[str], tool_volumes: list[int], wall: str,
+) -> None:
+    writer = BambuStudio3MFWriter(
+        "standard-flow.3mf", slicer="SnapmakerOrca", printer_id="snapmaker-u1",
+        device_profile_id="SnapmakerOrca:snapmaker:snapmaker-u1:0.4",
+        settings={"layer_height": height, "initial_layer_print_height": height},
+        native_filament_profiles={
+            f"Material {i}": "Snapmaker PLA Glow @U1 0.4 nozzle" for i in range(1, 5)
+        },
+    )
+    _add_material_boxes(writer, width=176.0, depth=176.0, height=0.24)
+    request = writer._build_fatcat_project_request(
+        writer._build_material_palette()[0], writer._select_metadata_target(),
+    )
+    project = json.loads(compose_builtin_project_settings(request)["project_settings_json"])
+    assert project["filament_volume_type"] == ["standard"] * 4
+    assert project["filament_flow_support"] == ["standard", "high_flow"] * 4
+    project["filament_minimal_purge_on_wipe_tower"] = purge_rows
+
+    placement = writer._get_wipe_tower_placement(effective_settings=project)
+
+    assert placement is not None
+    assert placement.requires_manual_adjustment is False
+    assert placement.model_bounds.width == pytest.approx(176.0)
+    assert placement.model_bounds.height == pytest.approx(176.0)
+    layout = read_project_layout(project, slicer_id=writer.slicer)
+    assert layout["purge_volume"] == 45
+    assert layout["tower_tool_purge_volumes"] == tool_volumes
+    assert (placement.tower_wall_type or project["wipe_tower_wall_type"]) == wall
+    assert placement.model_outer_bounds.intersection_area(placement.tower_outer_bounds) == 0
+
+
+@pytest.mark.parametrize(
     ("slicer", "wall_fields", "rib_width", "square_rib_body"),
     [
         ("OrcaSlicer", {"wipe_tower_wall_type": "rib"}, 8.0, True),

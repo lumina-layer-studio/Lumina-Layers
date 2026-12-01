@@ -264,6 +264,17 @@ def test_estimated_depth_reserves_native_discrete_paths_and_block_walls() -> Non
     assert depth == pytest.approx(126.5)
 
 
+def test_tower_depth_budgets_the_largest_reachable_destinations_once_each() -> None:
+    # Each horizontal path holds exactly 1 mm³. Three changes use the
+    # largest three destinations, plus the same six structural lines.
+    settings = dict(width=21.0, model_height=0.24, material_count=4, layer_height=0.1,
+                    nozzle_diameter=0.4, purge_volume=45.0, extruder_count=4)
+    even = estimate_wipe_tower_depth(**settings)
+    mixed = estimate_wipe_tower_depth(**settings, tool_purge_volumes=(45, 90, 45, 90))
+    assert mixed - even == pytest.approx(2 * 45 * 0.5)
+    assert estimate_wipe_tower_depth(**settings, tool_purge_volumes=(45,) * 4) == pytest.approx(even)
+
+
 def test_auto_layout_replans_tower_even_when_template_layout_is_safe() -> None:
     request = _request(
         bed_size=(256.0, 256.0),

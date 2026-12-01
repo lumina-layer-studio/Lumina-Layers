@@ -128,6 +128,7 @@ class WipeTowerPlacementRequest:
     reserve_model_brim_at_bed_edge: bool = True
     nozzle_change_volume: float = 0.0
     separate_material_bands: bool = False
+    tool_purge_volumes: tuple[float, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -231,11 +232,13 @@ def estimate_wipe_tower_depth(
     extruder_count: int = 1,
     filament_change_volume: float = 0.0,
     cyclic_toolchanges: bool = False,
+    tool_purge_volumes: Sequence[float] = (),
 ) -> float:
     """Estimate peak tower depth from native transition-volume facts.
 
+    Each optional per-tool volume is the purge allowance in mm³ for that destination.
     按原生换料体积和循环换料规则估算擦料塔深度，用于预留占地；
-    不改变冲刷量，也不会关闭擦料塔。
+    可按目标喷头传入各自的冲刷量（mm³）。
     """
 
     width = max(2.0, float(width))
@@ -252,13 +255,19 @@ def estimate_wipe_tower_depth(
     spacing_ratio = max(0.01, float(tower_infill_spacing_ratio))
     usable_line_length = max(tower_line_width, width - 2.0 * tower_line_width)
     transition_count = max(0, transition_count)
-    purge_line_length = purge_volume / (layer_height * tower_line_width)
-    lines_per_transition = (
-        math.ceil(purge_line_length / usable_line_length)
-        if purge_line_length > _EPSILON
-        else 0
-    )
-    line_count = lines_per_transition * transition_count
+
+    def purge_lines(volume: float) -> int:
+        line_length = max(0.0, volume) / (layer_height * tower_line_width)
+        return math.ceil(line_length / usable_line_length) if line_length > _EPSILON else 0
+
+    if tool_purge_volumes and len(tool_purge_volumes) >= transition_count:
+        # A single visit to each destination can have a different native
+        # volume. Round each deposited path before adding the largest visits.
+        destinations = sorted(tool_purge_volumes, reverse=True)[:transition_count]
+        line_count = sum(purge_lines(volume) for volume in destinations)
+    else:
+        peak = max(tool_purge_volumes, default=purge_volume)
+        line_count = purge_lines(max(purge_volume, peak)) * transition_count
     change_depth = 0.0
     change_volume = max(0.0, float(filament_change_volume))
     if extruder_count > 1 and change_volume > _EPSILON:
@@ -303,6 +312,9 @@ def _estimate_request_tower_depth(
             # A same-head nozzle exchange can ram the old filament and prime
             # the new one during the same visit.
             purge_volume=request.purge_volume + request.nozzle_change_volume,
+            tool_purge_volumes=tuple(
+                volume + request.nozzle_change_volume for volume in request.tool_purge_volumes
+            ),
             tower_infill_spacing_ratio=request.tower_infill_spacing_ratio,
             extruder_count=request.extruder_count,
             filament_change_volume=request.filament_change_volume,

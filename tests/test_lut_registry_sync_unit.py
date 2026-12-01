@@ -11,11 +11,13 @@ import hashlib
 import io
 import json
 import os
+import sqlite3
 import ssl
 import time
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timezone
 from itertools import count
 from pathlib import Path, PurePosixPath
@@ -883,19 +885,25 @@ def base_desktop_catalog(request: pytest.FixtureRequest) -> bytes:
     return base64.b64decode(golden["package_base64"])
 
 
-@pytest.mark.parametrize("count", [101, 200, 201])
-def test_offline_legacy_array_catalog_paginates_through_the_last_cached_lut(
-    desktop_registry, registry_api: TestClient, count: int,
-) -> None:
+def _seed_legacy_array_catalog(count: int, offsets: Iterable[int]) -> Path:
     source = "https://registry.example/api/material-registry/v1"
     directory = LUTManager.cloud_lut_sync_dir() / "catalogs"
     channels = [("channel", "official"), ("channel", "community")]
-    for offset in range(0, count, 100):
+    for offset in offsets:
         params = [*channels, ("limit", "100"), ("offset", str(offset))]
         # Ungrouped snapshots use the b2cf2d21 wire format: hashed query
         # filename and a bare response body with no pagination metadata.
         snapshot = registry_catalog_cache.CatalogSnapshot(directory, source, "/luts/catalog", params)
         snapshot.store(httpx.Response(200, json=[{"lut_id": f"R{i}"} for i in range(offset, min(offset + 100, count))]))
+    return directory
+
+
+@pytest.mark.parametrize("count", [101, 200, 201])
+def test_offline_legacy_array_catalog_paginates_through_the_last_cached_lut(
+    desktop_registry, registry_api: TestClient, count: int,
+) -> None:
+    source = "https://registry.example/api/material-registry/v1"
+    directory = _seed_legacy_array_catalog(count, range(0, count, 100))
     other = registry_catalog_cache.CatalogSnapshot(
         directory, source, "/luts/catalog", [("channel", "official"), ("limit", "100"), ("offset", "0")],
     )
@@ -916,6 +924,41 @@ def test_offline_legacy_array_catalog_paginates_through_the_last_cached_lut(
         totals.append(page["total"])
     assert found == [f"R{i}" for i in range(count)]
     assert totals == [count] * len(totals)
+
+
+@pytest.mark.parametrize("live_count", [1, 100])
+def test_live_array_catalog_uses_only_live_rows_when_the_cache_counter_is_locked(
+    desktop_registry, registry_api: TestClient, live_count: int,
+) -> None:
+    directory = _seed_legacy_array_catalog(201, [0, 100, 200])
+    live_rows = [{"lut_id": f"live-{i}"} for i in range(live_count)]
+    desktop_registry(lambda request: httpx.Response(200, json=live_rows))
+    with closing(sqlite3.connect(directory / "catalog-order.sqlite3")) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        response = registry_api.get("/api/lut-registry/catalog", params={"limit": 100, "refresh": True})
+    assert response.status_code == 200
+    page = response.json()
+    assert page["cached"] is False
+    assert [item["lut_id"] for item in page["items"]] == [row["lut_id"] for row in live_rows]
+    assert page["total"] == live_count
+
+
+@pytest.mark.parametrize("known_count", [0, 201])
+def test_offline_empty_array_page_reports_known_catalog_extent(
+    desktop_registry, registry_api: TestClient, known_count: int,
+) -> None:
+    _seed_legacy_array_catalog(known_count, [*range(0, known_count, 100), 300])
+
+    def offline(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("offline", request=request)
+
+    desktop_registry(offline)
+    response = registry_api.get("/api/lut-registry/catalog", params={"limit": 100, "offset": 300})
+    assert response.status_code == 200
+    page = response.json()
+    assert page["cached"] is True
+    assert page["items"] == []
+    assert page["total"] == known_count
 
 
 @pytest.mark.parametrize("base_desktop_catalog", [False, True], ids=["ui-pages-only", "older-exact-page"], indirect=True)

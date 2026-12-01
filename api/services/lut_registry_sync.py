@@ -411,7 +411,7 @@ def _normalize_catalog_item(
 
 
 def _normalize_catalog_response(
-    payload: Any, config: LutRegistryConfig, *, offset: int, pages: CatalogPageSnapshot | None,
+    payload: Any, config: LutRegistryConfig, *, offset: int, offline_pages: CatalogPageSnapshot | None,
 ) -> dict[str, Any]:
     if isinstance(payload, list):
         items = payload
@@ -424,11 +424,10 @@ def _normalize_catalog_response(
         raise LutRegistryRemoteError("LUT catalog response must be a JSON object or list")
 
     if total is None:
-        total = offset + len(items)
-        if pages is not None:
-            # Legacy arrays describe a slice. Sibling pages from this query
-            # and generation establish how far pagination can actually reach.
-            for snapshot in pages.related_payloads():
+        total = offset + len(items) if items else 0
+        if offline_pages is not None:
+            # Only an offline listing can draw on its cached sibling pages.
+            for snapshot in offline_pages.related_payloads():
                 page = _catalog_page(snapshot)
                 if page is not None and (page.rows or page.total is not None):
                     extent = page.total if page.total is not None else page.offset + len(page.rows)
@@ -754,10 +753,13 @@ def _fetch_lut_catalog(
         scope = catalog_source_scope(base_url, channels, config.token)
         if preview_ids is not None:
             return {"source_scope": scope, "previews": _preview_rows(body, set(preview_ids))}
+        from_cache = response.headers.get("x-lumina-catalog-cached") == "true"
         return {
-            **_normalize_catalog_response(body, config, offset=_bounded_offset(offset), pages=pages),
+            **_normalize_catalog_response(
+                body, config, offset=_bounded_offset(offset), offline_pages=pages if from_cache else None,
+            ),
             "source_scope": scope,
-            "cached": response.headers.get("x-lumina-catalog-cached") == "true",
+            "cached": from_cache,
             "fetched_at": response.headers.get("x-lumina-catalog-fetched-at"),
         }
     except ValueError as exc:

@@ -97,6 +97,39 @@ describe("ErrorTicketPrompt", () => {
     expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "预览" }));
   });
+
+  it("dismisses on the first Escape from inside the card even if a document listener stops propagation", () => {
+    const onDismiss = vi.fn();
+    const blockOnDocument = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+      }
+    };
+    document.addEventListener("keydown", blockOnDocument);
+    try {
+      render(
+        <div id="root">
+          <div data-tutorial="preview-button">
+            <button type="button">预览</button>
+          </div>
+          <ErrorTicketPrompt
+            info={API_ERROR}
+            onReport={vi.fn()}
+            onDismiss={onDismiss}
+            onSuppress={vi.fn()}
+          />
+        </div>,
+      );
+
+      const closeBtn = screen.getByTestId("error-ticket-prompt-close");
+      closeBtn.focus();
+      fireEvent.keyDown(closeBtn, { key: "Escape" });
+      expect(onDismiss).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "预览" }));
+    } finally {
+      document.removeEventListener("keydown", blockOnDocument);
+    }
+  });
 });
 
 describe("buildErrorTicketDescription", () => {

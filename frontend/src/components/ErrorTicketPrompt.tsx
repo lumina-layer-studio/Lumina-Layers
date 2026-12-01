@@ -108,14 +108,32 @@ export function ErrorTicketPrompt({
 
   useEffect(() => {
     if (!info || typeof window === "undefined") return;
-    const handleKeyDown = (event: KeyboardEvent): void => {
+    // Capture Escape when focus is inside the card before document-level
+    // tooltip/popover handlers (e.g. Floating UI) can swallow propagation.
+    const handleCaptureKeyDown = (event: KeyboardEvent): void => {
+      if (
+        event.key === "Escape" &&
+        !event.defaultPrevented &&
+        event.target instanceof Node &&
+        cardRef.current?.contains(event.target)
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        handleDismiss();
+      }
+    };
+    const handleBubbleKeyDown = (event: KeyboardEvent): void => {
       if (event.key === "Escape" && !event.defaultPrevented) {
         event.stopPropagation();
         handleDismiss();
       }
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", handleCaptureKeyDown, true);
+    window.addEventListener("keydown", handleBubbleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleCaptureKeyDown, true);
+      window.removeEventListener("keydown", handleBubbleKeyDown);
+    };
   }, [info, handleDismiss]);
 
   if (!info || typeof document === "undefined") return null;

@@ -222,11 +222,11 @@ export function StatusBanner({
     >
       <div className="min-w-0 flex-1">
         {title && (
-          <p className="text-sm font-semibold text-slate-900 dark:text-slate-50">
+          <p className="break-words [overflow-wrap:anywhere] text-sm font-semibold text-slate-900 dark:text-slate-50">
             {title}
           </p>
         )}
-        <div className="text-sm leading-6 text-slate-700 dark:text-slate-200">
+        <div className="min-w-0 break-words [overflow-wrap:anywhere] text-sm leading-6 text-slate-700 dark:text-slate-200">
           {children}
         </div>
       </div>

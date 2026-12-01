@@ -355,11 +355,14 @@ export function createDerivedPreviewActions(
       const shouldClearStaleLayers =
         currentState.layerImages.length > 0 &&
         currentState.layerImagesSourceKey !== requestedSourceKey;
+      const shouldClearLayerError =
+        currentState.layerImagesExpiredSourceKey !== null ||
+        currentState.errorMeta?.stage === "layer_images";
 
       set({
         ...(shouldClearStaleLayers ? DEFAULT_LAYER_IMAGES_STATE : {}),
         layerImagesLoading: true,
-        error: null,
+        ...(shouldClearLayerError ? { error: null } : {}),
       });
       try {
         const res = await apiFetchLayerImages(requestedSessionId);
@@ -373,12 +376,16 @@ export function createDerivedPreviewActions(
           set({ layerImagesLoading: false });
           return;
         }
+        const clearResolvedLayerError =
+          latestState.layerImagesExpiredSourceKey !== null ||
+          latestState.errorMeta?.stage === "layer_images";
         set({
           layerImages: res.layers,
           layerImagesLoading: false,
           layerImagesOpen: true,
           layerImagesSourceKey: requestedSourceKey,
           layerImagesExpiredSourceKey: null,
+          ...(clearResolvedLayerError ? { error: null } : {}),
         });
       } catch (e) {
         if (request !== layerRequest) return;

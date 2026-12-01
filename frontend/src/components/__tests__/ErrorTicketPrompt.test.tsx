@@ -70,16 +70,21 @@ describe("ErrorTicketPrompt", () => {
     expect(text.endsWith("…")).toBe(true);
   });
 
-  it("snaps long multi-word messages to word boundaries and dismisses on Escape", () => {
+  it("snaps long multi-word messages to word boundaries and restores focus off BODY on Escape", () => {
     const onDismiss = vi.fn();
     const longWords = Array.from({ length: 30 }, (_, idx) => `segment${idx}`).join(" ");
     render(
-      <ErrorTicketPrompt
-        info={{ ...API_ERROR, statusCode: undefined, message: longWords }}
-        onReport={vi.fn()}
-        onDismiss={onDismiss}
-        onSuppress={vi.fn()}
-      />,
+      <div id="root">
+        <div data-tutorial="preview-button">
+          <button type="button">预览</button>
+        </div>
+        <ErrorTicketPrompt
+          info={{ ...API_ERROR, statusCode: undefined, message: longWords }}
+          onReport={vi.fn()}
+          onDismiss={onDismiss}
+          onSuppress={vi.fn()}
+        />
+      </div>,
     );
 
     const text = screen.getByTestId("error-ticket-prompt-message").textContent ?? "";
@@ -87,8 +92,10 @@ describe("ErrorTicketPrompt", () => {
     expect(text).toMatch(/segment\d+…$/);
     expect(screen.getByText(/req-42/)).toBeInTheDocument();
 
+    screen.getByRole("button", { name: "暂不" }).focus();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "预览" }));
   });
 });
 

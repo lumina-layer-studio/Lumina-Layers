@@ -657,4 +657,43 @@ describe("ActionBar — auto batch mode", () => {
     expect(banner).toHaveAttribute("role", "alert");
     expect(screen.queryByTestId("converter-diagnostic-rerun")).toBeNull();
   });
+
+  it("preserves a 507 error banner when a previous preview session already exists", async () => {
+    const fetchLayerImagesSpy = vi
+      .spyOn(converterApi, "fetchLayerImages")
+      .mockResolvedValue({
+        session_id: "existing-session",
+        layers: [{ layer_index: 0, name: "Layer 1", url: "/api/files/layer-1" }],
+      });
+
+    useConverterStore.setState({
+      batchMode: false,
+      imageFile: makeFile("art.png"),
+      lut_name: "test_lut",
+      sessionId: "existing-session",
+      previewImageUrl: "/api/files/existing-preview.png",
+      previewBaseImageUrl: "/api/files/existing-preview.png",
+      layerImages: [],
+      isLoading: false,
+      error: translations.api_error_out_of_memory.zh,
+      errorMeta: {
+        code: "processing_out_of_memory",
+        statusCode: 507,
+        recoverable: true,
+        action: null,
+        stage: "preview",
+        requestId: "req-oom-existing",
+      },
+      fetchLayerImages: useConverterStore.getInitialState().fetchLayerImages,
+    });
+
+    render(<ActionBar />);
+
+    await waitFor(() => {
+      expect(fetchLayerImagesSpy).toHaveBeenCalledOnce();
+      expect(screen.getByRole("img")).toHaveAttribute("src", "/api/files/layer-1");
+    });
+    expect(useConverterStore.getState().error).toBe(translations.api_error_out_of_memory.zh);
+    expect(screen.getByTestId("converter-diagnostic-banner")).toBeVisible();
+  });
 });

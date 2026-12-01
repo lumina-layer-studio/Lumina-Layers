@@ -1,5 +1,5 @@
 import CloseButton from "./ui/CloseButton";
-import { useEffect, type JSX } from "react";
+import { useCallback, useEffect, useRef, type JSX } from "react";
 import { createPortal } from "react-dom";
 
 import { useI18n } from "../i18n/context";
@@ -44,23 +44,85 @@ export function ErrorTicketPrompt({
   onSuppress,
 }: ErrorTicketPromptProps): JSX.Element | null {
   const { t } = useI18n();
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!info || typeof document === "undefined") {
+      previousFocusRef.current = null;
+      return;
+    }
+    const active = document.activeElement;
+    previousFocusRef.current =
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      active !== document.documentElement
+        ? active
+        : null;
+  }, [info]);
+
+  const restoreFocusAfterClose = useCallback((): void => {
+    if (typeof document === "undefined") return;
+    const savedTarget = previousFocusRef.current;
+    const shouldRestore = (): boolean => {
+      const active = document.activeElement;
+      return (
+        active === null ||
+        active === document.body ||
+        active === document.documentElement ||
+        Boolean(cardRef.current?.contains(active))
+      );
+    };
+    const resolveTarget = (): HTMLElement | null => {
+      if (
+        savedTarget &&
+        savedTarget.isConnected &&
+        !savedTarget.hasAttribute("disabled") &&
+        savedTarget.getAttribute("aria-disabled") !== "true"
+      ) {
+        return savedTarget;
+      }
+      return document.querySelector<HTMLElement>(
+        '[data-tutorial="preview-button"] button:not(:disabled), #root button:not(:disabled), button:not(:disabled)',
+      );
+    };
+    const applyFocus = (): void => {
+      if (!shouldRestore()) return;
+      resolveTarget()?.focus({ preventScroll: true });
+    };
+    applyFocus();
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(applyFocus);
+    }
+  }, []);
+
+  const handleDismiss = useCallback((): void => {
+    onDismiss();
+    restoreFocusAfterClose();
+  }, [onDismiss, restoreFocusAfterClose]);
+
+  const handleSuppress = useCallback((): void => {
+    onSuppress();
+    restoreFocusAfterClose();
+  }, [onSuppress, restoreFocusAfterClose]);
 
   useEffect(() => {
     if (!info || typeof window === "undefined") return;
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.key === "Escape" && !event.defaultPrevented) {
         event.stopPropagation();
-        onDismiss();
+        handleDismiss();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [info, onDismiss]);
+  }, [info, handleDismiss]);
 
   if (!info || typeof document === "undefined") return null;
 
   return createPortal(
     <div
+      ref={cardRef}
       role="alertdialog"
       aria-live="assertive"
       aria-labelledby="error-ticket-prompt-title"
@@ -77,23 +139,23 @@ export function ErrorTicketPrompt({
         </h2>
         <CloseButton
           label={t("error_ticket_prompt_close")}
-          onClick={onDismiss}
+          onClick={handleDismiss}
           data-testid="error-ticket-prompt-close"
         />
       </div>
       <div
         data-tone="error"
-        className="status-banner mt-2.5 flex flex-col gap-1 py-2 px-3"
+        className="status-banner mt-2.5 flex min-w-0 flex-col gap-1 py-2 px-3"
       >
         <p
           data-testid="error-ticket-prompt-message"
-          className="break-words font-mono text-xs leading-5 text-[var(--error-fg)]"
+          className="min-w-0 break-words [overflow-wrap:anywhere] font-mono text-xs leading-5 text-[var(--error-fg)]"
         >
           {info.statusCode != null ? `HTTP ${info.statusCode} · ` : ""}
           {truncateMessage(info.message)}
         </p>
         {info.requestId && !info.message.includes(info.requestId) && (
-          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+          <span className="min-w-0 break-words [overflow-wrap:anywhere] font-mono text-[11px] text-slate-700 dark:text-slate-200">
             {t("error_ticket_preset_request_id_label")}: {info.requestId}
           </span>
         )}
@@ -109,7 +171,7 @@ export function ErrorTicketPrompt({
           type="button"
           data-testid="error-ticket-prompt-suppress"
           className={`${ghostControlClass} mr-auto rounded-md px-2 py-1 text-xs text-slate-500 dark:text-slate-400`}
-          onClick={onSuppress}
+          onClick={handleSuppress}
         >
           {t("error_ticket_prompt_suppress")}
         </button>
@@ -117,7 +179,7 @@ export function ErrorTicketPrompt({
           label={t("error_ticket_prompt_dismiss")}
           variant="secondary"
           size="sm"
-          onClick={onDismiss}
+          onClick={handleDismiss}
         />
         <Button
           label={t("error_ticket_prompt_submit")}

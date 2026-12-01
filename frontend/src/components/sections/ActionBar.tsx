@@ -329,8 +329,10 @@ export default function ActionBar() {
               />
             }
           >
-            <div className="flex flex-col items-start gap-2">
-              <p className="break-words text-[13px] leading-5">{t(error)}</p>
+            <div className="flex min-w-0 w-full flex-col items-start gap-2">
+              <p className="min-w-0 w-full break-words [overflow-wrap:anywhere] text-[13px] leading-5">
+                {t(error)}
+              </p>
               {!batchMode && errorMeta?.action === "rerun_preview" && (
                 <Button
                   label={t("action_rerun_preview")}
@@ -359,7 +361,11 @@ export default function ActionBar() {
         isCompact={workspace.isCompact}
       />
 
-      {layerSessionExpired && <div role="status" className="text-sm text-[var(--surface-text-muted)]">{t("action_layer_session_expired")}</div>}
+      {layerSessionExpired && !(error && errorMeta?.action === "rerun_preview") && (
+        <div role="status" className="text-sm text-[var(--surface-text-muted)]">
+          {t("action_layer_session_expired")}
+        </div>
+      )}
       {activeLayerImages.length > 0 && (
         <div className="flex flex-col gap-3">
           <div className={cardDividerClass} aria-hidden="true" />

@@ -55,8 +55,8 @@ SDK 包版本、Workshop API 版本和模块版本分别管理，不能用它们
 | 宿主锁定的 SDK / Host SDK pin | `1.0.1` | 固定宿主依赖，不限制模块使用 SDK 1.0.2 / Host pin, not a module SDK requirement |
 | 推荐的模块 SDK / Recommended module SDK | `1.0.2` | 新模块开发 / New module development |
 | Workshop API / Manifest | `1.0.0` / `1` | 两个 SDK 版本共用 / Shared protocol and package format |
-| 官方预装拼豆包 / Bundled bead module | `1.0.1` | 固定的离线安装与恢复包 / Pinned offline installation and recovery |
-| 在线拼豆更新 / Catalog bead update | `1.0.8` | 用户可安装的已审核更新 / Reviewed user-installed update |
+| 官方预装拼豆包 / Bundled bead module | `1.0.9` | 固定的离线安装与恢复包 / Pinned offline installation and recovery |
+| 在线拼豆更新 / Catalog bead update | `1.0.9` | 用户可安装的已审核更新 / Reviewed user-installed update |
 
 SDK 1.0.2 保留 PNG 交接和 `ui.getState()`，新增可选 `svgBytes`、
 `recommendedTotalThicknessMm` 和 `ui.stateChanged` 事件订阅。当前宿主已实现这些扩展；

@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
   "moduleId": "lumina.bead-pattern",
-  "version": "1.0.1",
+  "version": "1.0.9",
   "repository": "https://github.com/lumina-layer-studio/Lumina-Fuse-Bead-Studio",
-  "releaseTag": "v1.0.1",
-  "releaseAsset": "lumina.bead-pattern-1.0.1.lumina-workshop",
-  "downloadUrl": "https://github.com/lumina-layer-studio/Lumina-Fuse-Bead-Studio/releases/download/v1.0.1/lumina.bead-pattern-1.0.1.lumina-workshop",
-  "assetBytes": 117755,
-  "sha256": "a67c39167c35bd0fb2a5e0144ae019d95bd2394963bedaf925abb5b02fbb9158",
-  "manifestSha256": "9b7e67267a78b29ea2f8f0e30adac5c343b047615933b132af19bf6b8f47b9a3"
+  "releaseTag": "v1.0.9",
+  "releaseAsset": "lumina.bead-pattern-1.0.9.lumina-workshop",
+  "downloadUrl": "https://github.com/lumina-layer-studio/Lumina-Fuse-Bead-Studio/releases/download/v1.0.9/lumina.bead-pattern-1.0.9.lumina-workshop",
+  "assetBytes": 368576,
+  "sha256": "dc8e1eccca470bc0bbf2a52737f5179b3c9586c8b26719fedbb8823e3779f98b",
+  "manifestSha256": "0a071e10fe4bffaff1810ff9cb2a6f9503ebe485a373750383e120439d0a2cdf"
 }

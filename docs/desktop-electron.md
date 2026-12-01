@@ -55,8 +55,8 @@ python -m pip install -r requirements.txt
 来源提交、仓库和版本由 `scripts/fatcat_packaging_contract.py`
 统一维护。FatCat 来自公开仓库
 [`MOVIBALE/fatcat-metadata`](https://github.com/MOVIBALE/fatcat-metadata)，固定
-完整提交 `313e1821be9ff311538ae4899616a910f7e5e690`。构建脚本从其根目录
-的 `pyproject.toml` 构建 `0.1.10` wheel，无需进入 `cpp/`，不会修改 SDK 源码。
+完整提交 `08cf5302a73326df0748c15ae265127a4d295798`。构建脚本从其根目录
+的 `pyproject.toml` 构建 `0.1.11` wheel，无需进入 `cpp/`，不会修改 SDK 源码。
 以下供维护者复现源码构建；普通用户使用上方 PyPI 安装即可。
 它需要 Git、CMake 和 C++20 编译器（FatCat 本身使用 C++17）。
 源码提交和版本必须与下方固定值一致。
@@ -68,7 +68,7 @@ writer 固定在上游 v0.4.2 提交 `656f87c55caf742cef2e958a7fc5199cdba2c6f0`�
 
 ```powershell
 git clone https://github.com/MOVIBALE/fatcat-metadata.git ..\fatcat-metadata
-git -C ..\fatcat-metadata checkout 313e1821be9ff311538ae4899616a910f7e5e690
+git -C ..\fatcat-metadata checkout 08cf5302a73326df0748c15ae265127a4d295798
 git clone https://github.com/Neroued/neroued_3mf.git ..\neroued-3mf
 git -C ..\neroued-3mf checkout 656f87c55caf742cef2e958a7fc5199cdba2c6f0
 

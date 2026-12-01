@@ -9,7 +9,7 @@ from typing import Any, Callable, Sequence, TypeVar
 from urllib.parse import urljoin, urlsplit
 
 import httpx
-from core.registry_catalog_cache import CatalogSnapshot
+from core.registry_catalog_cache import CatalogPageSuperseded, CatalogSnapshot
 from core.public_resources import (
     PUBLIC_REGISTRY_URL, PUBLIC_REGISTRY_FALLBACK_URL, material_registry_url, is_static_catalog,
 )
@@ -197,7 +197,7 @@ def fetch_catalog(*, client: Any, primary: str, family: str, suffix: str,
         etag: Primary cache validator. / 主库缓存校验值。
         snapshot: Optional scoped snapshot for a paginated catalog or preview batch.
         prepare_snapshot: Prepare the representation to persist, independently of the live response.
-        offline_fallback: Project compatible snapshots when an exact query cannot be served.
+        offline_fallback: Project the current listing when an exact query is unavailable or superseded.
 
     Returns:
         HTTP response with normalized fallback package URLs. / 包地址规范化后的响应。
@@ -260,21 +260,35 @@ def fetch_catalog(*, client: Any, primary: str, family: str, suffix: str,
         if cached is not None:
             return cached
         raise
-    if snapshot and _public_client(client, headers, channels):
-        if response.status_code == 304:
-            cached = snapshot.response(offline=False)
-            if cached is not None:
+    if snapshot and _public_client(client, headers, channels) and response.status_code in (200, 304):
+        try:
+            representation = response
+            if response.status_code == 304:
+                representation = snapshot.response(offline=False)
+                if representation is None:
+                    return response
                 if snapshot.etag:
-                    cached.headers["ETag"] = snapshot.etag
-                snapshot.store(cached)
-                return snapshot.response(offline=False) or cached
-            return response
-        if response.status_code == 200:
-            if prepare_snapshot is not None:
+                    representation.headers["ETag"] = snapshot.etag
+            elif prepare_snapshot is not None:
                 prepared = prepare_snapshot(response, snapshot)
                 if prepared is not None:
                     snapshot.store(prepared)
                 return response
-            snapshot.store(response)
-            return snapshot.response(offline=False) or response
+            snapshot.store(representation)
+            return snapshot.response(offline=False) or representation
+        except CatalogPageSuperseded:
+            # Preserve parsing errors from the wire, even when a concurrent
+            # refresh succeeded. Only a valid page can be replaced.
+            if response.status_code == 304 and effective_etag is None:
+                return response
+            if response.status_code == 200:
+                try:
+                    if not isinstance(response.json(), (dict, list)):
+                        return response
+                except ValueError:
+                    return response
+            current = offline_fallback() if offline_fallback is not None else None
+            if current is None:
+                raise
+            return current
     return response

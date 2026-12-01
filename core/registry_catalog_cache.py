@@ -8,7 +8,7 @@ import json
 import secrets
 import time
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -17,7 +17,13 @@ import httpx
 
 _MAX_BYTES = 8 * 1024 * 1024
 _MAX_ENTRIES = 32
+_LEGACY_MAX_PAGE_SIZE = 200  # Largest LUT limit accepted by the b2cf2d2 client.
 _SCOPE_KEY = secrets.token_bytes(32)
+
+
+def _snapshot_filename(url: str, params: Any) -> str:
+    key = json.dumps([url, params], sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(key.encode("utf-8")).hexdigest() + ".json"
 
 
 def catalog_source_scope(source: str, channels: Sequence[str], token: str | None) -> str:
@@ -46,8 +52,7 @@ class CatalogSnapshot:
     ) -> None:
         self.url = source + suffix
         self.params = params
-        key = json.dumps([self.url, params], sort_keys=True, ensure_ascii=False)
-        filename = hashlib.sha256(key.encode("utf-8")).hexdigest() + ".json"
+        filename = _snapshot_filename(self.url, params)
         self.group_prefix = ""
         if group is not None:
             group_key = json.dumps([self.url, group]).encode("utf-8")
@@ -91,10 +96,9 @@ class CatalogSnapshot:
             paths.add(self._loaded_path)
         return paths
 
-    def related_payloads(self, *, max_age_seconds: float | None = None) -> Iterator[dict[str, Any]]:
-        """Read one query group newest first and stop reading files when the caller finds its rows."""
+    def _read_paths(self, paths: Iterable[Path]) -> Iterator[tuple[Path, dict[str, Any]]]:
         newest = []
-        for path in self._related_paths():
+        for path in paths:
             try:
                 newest.append((path.stat().st_mtime_ns, path))
             except OSError:
@@ -102,8 +106,12 @@ class CatalogSnapshot:
         for _, path in sorted(newest, reverse=True)[:_MAX_ENTRIES]:
             # A concurrent refresh may have replaced the file since construction.
             payload = self._load(path)
-            if payload is None:
-                continue
+            if payload is not None:
+                yield path, payload
+
+    def related_payloads(self, *, max_age_seconds: float | None = None) -> Iterator[dict[str, Any]]:
+        """Read one query group newest first and stop reading files when the caller finds its rows."""
+        for path, payload in self._read_paths(self._related_paths()):
             if path == self._loaded_path:
                 payload.setdefault("params", self.params)
             if max_age_seconds is not None and not snapshot_is_recent(payload, max_age_seconds):
@@ -149,6 +157,10 @@ class CatalogSnapshot:
             expired.unlink(missing_ok=True)
 
 
+class CatalogPageSuperseded(RuntimeError):
+    """A newer listing was published while this page was in flight."""
+
+
 class CatalogPageSnapshot(CatalogSnapshot):
     """A successful first page starts a listing. Later pages belong to the listing they requested."""
 
@@ -161,6 +173,10 @@ class CatalogPageSnapshot(CatalogSnapshot):
             self.path = self._page_path(self._generation)
             self._loaded_path = self.path
             self.payload = self._load(self.path)
+        elif self.payload is not None:
+            # The exact legacy file may precede a newer, differently paginated
+            # first page. Its ETag must retire with its representation.
+            self.payload = self._legacy_exact_page()
         self._write_generation = self._generation
         if self._query.get("offset") == "0":
             # Order by request start, so a slow first page cannot republish an
@@ -182,19 +198,88 @@ class CatalogPageSnapshot(CatalogSnapshot):
             return set(self.path.parent.glob(f"{self.group_prefix}g{generation}-*.json"))
         return super()._related_paths()
 
-    def related_payloads(self, *, max_age_seconds: float | None = None) -> Iterator[dict[str, Any]]:
-        legacy = not self._current_generation()
-        for page in super().related_payloads():
-            try:
-                query = httpx.QueryParams(page.get("params"))
-            except (TypeError, ValueError, IndexError):
+    def _legacy_pages(self) -> Iterator[dict[str, Any]]:
+        # The base client saved only the hash of (URL, ordered query) in the
+        # filename. Page contents supply offset hints, never channel identity.
+        paths = (path for path in self.path.parent.glob("*.json")
+                 if len(path.stem.removeprefix(self.group_prefix)) == 64)
+        offsets = {0, int(self._query["offset"])}
+        channels = [("channel", value) for value in self._query.get_list("channel")]
+        scope = httpx.QueryParams(channels)
+        unresolved: dict[str, tuple[datetime, Path, int]] = {}
+        matched: list[tuple[datetime, Path, int, Any]] = []
+        for path, page in self._read_paths(paths):
+            body = page["body"]
+            rows = body.get("items", body.get("luts")) if isinstance(body, dict) else body
+            if not isinstance(rows, list):
                 continue
-            if max_age_seconds is None or snapshot_is_recent(page, max_age_seconds):
+            try:
+                fetched = datetime.fromisoformat(page["fetched_at"])
+                if fetched.tzinfo is None:
+                    continue
+                if path.name.startswith(self.group_prefix):
+                    params = page["params"]
+                    query = httpx.QueryParams(params)
+                    if (query.remove("limit").remove("offset") != scope
+                            or path.name != self.group_prefix + _snapshot_filename(self.url, params)):
+                        continue
+                    offset = int(query["offset"])
+                    matched.append((fetched, path, offset, params))
+                    offsets.update((offset, offset + len(rows)))
+                else:
+                    unresolved[path.name] = (fetched, path, len(rows))
+                    if isinstance(body, dict):
+                        if type(body.get("offset")) is int:
+                            offsets.add(body["offset"])
+                        total = body.get("total", body.get("total_count"))
+                        if type(total) is int:
+                            offsets.add(total - len(rows))
+            except (IndexError, KeyError, TypeError, ValueError):
+                continue
+
+        checked = set()
+        while offsets and unresolved:
+            offset = offsets.pop()
+            if offset in checked or offset < 0:
+                continue
+            checked.add(offset)
+            for size in range(1, _LEGACY_MAX_PAGE_SIZE + 1):
+                params = [*channels, ("limit", str(size)), ("offset", str(offset))]
+                record = unresolved.pop(_snapshot_filename(self.url, params), None)
+                if record is not None:
+                    fetched, path, count = record
+                    if count <= size:
+                        matched.append((fetched, path, offset, params))
+                        # A bare list may omit its offset. Follow the authenticated
+                        # preceding page, including a short last page.
+                        offsets.add(offset + count)
+
+        seen = set()
+        for _, path, offset, params in sorted(matched, reverse=True):
+            name = path.name.removeprefix(self.group_prefix)
+            if name in seen:
+                continue
+            seen.add(name)
+            page = self._load(path)
+            if self._current_generation():
+                return
+            if page is not None:
+                page["params"] = params
                 yield page
-            # Pre-generation snapshots can only be trusted back to the newest
-            # first page. This also handles a desktop upgrading with a warm cache.
-            if legacy and query.get("offset") == "0":
+            if offset == 0:
                 break
+
+    def _legacy_exact_page(self) -> dict[str, Any] | None:
+        return next((page for page in self._legacy_pages()
+                     if _snapshot_filename(self.url, page["params"]) == self._query_filename), None)
+
+    def related_payloads(self, *, max_age_seconds: float | None = None) -> Iterator[dict[str, Any]]:
+        if self._current_generation():
+            yield from super().related_payloads(max_age_seconds=max_age_seconds)
+        else:
+            for page in self._legacy_pages():
+                if max_age_seconds is None or snapshot_is_recent(page, max_age_seconds):
+                    yield page
 
     def response(self, *, offline: bool) -> httpx.Response | None:
         if offline:
@@ -203,14 +288,18 @@ class CatalogPageSnapshot(CatalogSnapshot):
             if self._generation:
                 self.payload = self._load(self.path)
             else:
-                self.payload = next((page for page in self.related_payloads()
-                                     if httpx.QueryParams(page.get("params")) == self._query), None)
-        return super().response(offline=offline)
+                self.payload = self._legacy_exact_page()
+        response = super().response(offline=offline)
+        if not offline:
+            self._check_write_generation()
+        return response
+
+    def _check_write_generation(self) -> None:
+        if self._write_generation < self._current_generation():
+            raise CatalogPageSuperseded("The catalog changed while this page was being fetched")
 
     def store(self, response: httpx.Response) -> None:
-        if self._write_generation < self._current_generation():
-            self.payload = None
-            return
+        self._check_write_generation()
         self._generation = self._write_generation
         if self._generation:
             self.path = self._page_path(self._generation)
@@ -218,9 +307,12 @@ class CatalogPageSnapshot(CatalogSnapshot):
 
     def _prune(self) -> None:
         # Retired pages must not displace active pages or thumbnail batches from the shared LRU.
-        if self._generation < self._current_generation():
+        try:
+            self._check_write_generation()
+        except CatalogPageSuperseded:
             self.path.unlink(missing_ok=True)
-        elif self._generation and self._query.get("offset") == "0":
+            raise
+        if self._generation and self._query.get("offset") == "0":
             for path in self.path.parent.glob(self.group_prefix + "*.json"):
                 name = path.name.removeprefix(self.group_prefix)
                 if not name.startswith("g") or name[1:].partition("-")[0] < self._generation:

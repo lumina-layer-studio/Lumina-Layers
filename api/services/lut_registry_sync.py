@@ -28,7 +28,9 @@ import numpy as np
 
 from core.native_reference import build_model_package_runtime_payload
 from core.filament_display import catalog_thumbnail_metadata, filament_display
-from core.registry_catalog_cache import CatalogPageSnapshot, CatalogSnapshot, catalog_source_scope, snapshot_is_recent
+from core.registry_catalog_cache import (
+    CatalogPageSnapshot, CatalogPageSuperseded, CatalogSnapshot, catalog_source_scope, snapshot_is_recent,
+)
 from core.public_resources import is_static_catalog, lut_registry_url, registry_read_token
 from core.registry_transport import (
     RegistryCatalogNotFoundError,
@@ -635,6 +637,7 @@ def fetch_remote_catalog(
 def _fetch_lut_catalog(
     *, config: LutRegistryConfig, channels: tuple[str, ...], client: httpx.Client, cache_dir: Path | None,
     limit: int, offset: int, preview_ids: list[str] | None = None, refresh: bool = False,
+    retry_superseded: bool = True,
 ) -> dict[str, Any]:
     base_url = _require_base_url(config)
     params = _catalog_params(channels, limit, offset)
@@ -696,6 +699,15 @@ def _fetch_lut_catalog(
                 response = projection(offline=True) or httpx.Response(
                     200, json={"previews": []}, request=response.request,
                 )
+    except CatalogPageSuperseded as exc:
+        if retry_superseded:
+            # The winning listing has no complete slice for this query. Fetch
+            # it once using that listing's snapshot and validator.
+            return _fetch_lut_catalog(
+                config=config, channels=channels, client=client, cache_dir=cache_dir, limit=limit, offset=offset,
+                preview_ids=preview_ids, refresh=refresh, retry_superseded=False,
+            )
+        raise LutRegistryRemoteError("The LUT catalog changed again. Please retry the request.", status_code=503) from exc
     except RegistryCatalogNotFoundError as exc:
         raise LutRegistryRemoteError(
             "LUT Registry catalog endpoint was not found (HTTP 404). "

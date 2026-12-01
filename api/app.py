@@ -559,15 +559,6 @@ def create_app() -> FastAPI:
     # 长请求转为可轮询任务，避免反向代理超时 504。
     app.add_middleware(AsyncJobMiddleware)
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-        expose_headers=["X-Request-ID", "X-Lumina-Job"],
-    )
-
     @app.middleware("http")
     async def request_context_middleware(request: Request, call_next):
         request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
@@ -609,6 +600,16 @@ def create_app() -> FastAPI:
         reset_request_id(request_token)
         reset_session_id(session_token)
         return response
+
+    # Wrap the request boundary so both handled and unexpected failures carry CORS headers.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=["X-Request-ID", "X-Lumina-Job"],
+    )
 
     @app.exception_handler(StarletteHTTPException)
     async def _log_http_exception(

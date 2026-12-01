@@ -1,4 +1,7 @@
 import apiClient, { type ApiRequestOptions } from "./client";
+import { extractApiErrorMeta } from "./errorDetails";
+import { useErrorTicketPromptStore } from "../stores/errorTicketPromptStore";
+import axios from "axios";
 import type {
   ConvertPreviewRequest,
   ConvertGenerateRequest,
@@ -759,12 +762,25 @@ export interface GlbStatusResponse extends GlbRendererOutcome {
  */
 export async function getGlbStatus(
   sessionId: string,
+  options: { expectedJobToken?: string; isCurrent?: () => boolean } = {},
 ): Promise<GlbStatusResponse> {
-  const response = await apiClient.get<GlbStatusResponse>(
-    `/convert/glb-status/${encodeURIComponent(sessionId)}`,
-    { timeout: GLB_STATUS_TIMEOUT_MS, suppressErrorTicket: true },
-  );
-  return response.data;
+  const path = `/convert/glb-status/${encodeURIComponent(sessionId)}`;
+  try {
+    const response = await apiClient.get<GlbStatusResponse>(path,
+      { timeout: GLB_STATUS_TIMEOUT_MS, suppressErrorTicket: true });
+    return response.data;
+  } catch (error) {
+    const meta = extractApiErrorMeta(error);
+    const token = axios.isAxiosError(error) ? error.response?.data?.detail?.job_token : undefined;
+    if (options.isCurrent?.() && typeof token === "string" &&
+      (options.expectedJobToken === undefined || token === options.expectedJobToken) &&
+      meta.statusCode === 500 && meta.recoverable === false) {
+      useErrorTicketPromptStore.getState().reportApiError({
+        ...meta, path, message: error instanceof Error ? error.message : "3D preview failed.",
+      });
+    }
+    throw error;
+  }
 }
 
 export const GLB_STATUS_TIMEOUT_MS = 30_000;

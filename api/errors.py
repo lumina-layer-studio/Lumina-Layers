@@ -8,6 +8,7 @@ from urllib.error import HTTPError, URLError
 from concurrent.futures.process import BrokenProcessPool
 import httpx
 from fastapi import HTTPException
+from api.structured_logging import get_logger
 from core.errors import (
     CoreDependencyError,
     is_allocation_error,
@@ -278,5 +279,12 @@ def to_http_exception(exc: Exception, context: str) -> HTTPException:
     if isinstance(exc, CoreValidationError):
         return HTTPException(422, detail={"code": exc.error_type, "message": exc.detail, "recoverable": True})
     if isinstance(exc, CoreDependencyError):
-        return HTTPException(502, detail={"code": exc.error_type, "message": exc.detail, "recoverable": True})
+        get_logger(__name__).warning("Required processing component is unavailable", extra={
+            "event": "core_dependency_unavailable", "stage": context,
+            "error_type": type(exc).__name__, "error_message": exc.detail,
+        })
+        return HTTPException(502, detail={
+            "code": exc.error_type, "recoverable": True,
+            "message": "A required processing component is unavailable. Restart the application and retry, or repair the installation.",
+        })
     return internal_processing_error(context)

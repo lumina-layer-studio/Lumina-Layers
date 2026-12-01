@@ -4,6 +4,7 @@ import { useSettingsStore, type SettingsState } from "../settingsStore";
 import type { ConverterState, SourceVersion } from "./types";
 import { resolveConverterSettings } from "./project";
 import { normalizePublicColorMode } from "./legacyLutSelection";
+import { FRIDGE_MAGNET_LAYER_HEIGHT_MM, resolveFridgeMagnetSpacerThick } from "../../constants/fridgeMagnets";
 
 export { normalizePublicColorMode };
 
@@ -67,6 +68,7 @@ export function normalizeDynamicMaterialLayerCount(
 }
 
 type MaterialArchiveReliefMinimumState = {
+  batchMode?: boolean;
   recipe_overrides?: ConverterState["recipe_overrides"];
   materialLayerHeightMm?: number;
   source_version: SourceVersion;
@@ -107,9 +109,10 @@ export function resolveMaterialPrintLayerCount(
 }
 
 export function resolveRecipeAwareLayerCount(
-  state: { recipe_overrides?: ConverterState["recipe_overrides"] },
+  state: { recipe_overrides?: ConverterState["recipe_overrides"]; batchMode?: boolean },
   baseLayerCount: number | undefined,
 ): number | undefined {
+  if (state.batchMode) return baseLayerCount;
   const overrideLayerCount = (state.recipe_overrides ?? []).reduce(
     (maximum, override) => Math.max(maximum, override.recipe.length),
     0,
@@ -680,6 +683,11 @@ export function buildConversionSourceParams(state: ConverterState, settings?: Se
 
 export type EffectiveConverterSpec = ReturnType<typeof resolveEffectiveConverterSpec>;
 
+export function effectiveConverterLayerHeight(state: Pick<ConverterState, "source_version" | "materialLayerHeightMm" | "layer_height_mm">): number {
+  const height = state.source_version === "material" ? state.materialLayerHeightMm : state.layer_height_mm;
+  return height != null && Number.isFinite(height) && height > 0 ? height : FRIDGE_MAGNET_LAYER_HEIGHT_MM;
+}
+
 export function resolveEffectiveConverterSpec(
   state: ConverterState,
   settings: SettingsState,
@@ -701,10 +709,13 @@ export function resolveEffectiveConverterSpec(
     ? StructureMode.SINGLE_SIDED : state.structure_mode;
   return {
     source, settings: resolveConverterSettings(state, settings), colorMode,
+    spacerThickness: resolveFridgeMagnetSpacerThick(state.spacer_thick, state.enable_fridge_magnet,
+      state.fridge_magnets, layerHeight ?? effectiveConverterLayerHeight(state)),
     colorLayers: resolveRecipeAwareLayerCount(state, layers ?? undefined), layerHeight: layerHeight ?? undefined,
     reliefMinimum: getMaterialArchiveReliefMinimumTotalHeight(state), relief, structure,
     separateProject: state.separate_backing && state.backingOutput === "separate_project" &&
-      structure === StructureMode.SINGLE_SIDED && !fiveColor && !relief && !state.modelSurfaceEnabled,
+      state.structure_mode === StructureMode.SINGLE_SIDED && !fiveColor && !state.enable_relief &&
+      !state.batchMode && !state.puzzleEnabled && !state.largeFormatEnabled && !state.modelSurfaceEnabled,
     backingDensity: relief || state.modelSurfaceEnabled ? 100 : state.backing_infill_density_percent,
   };
 }

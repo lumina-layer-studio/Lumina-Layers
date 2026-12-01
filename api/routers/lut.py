@@ -19,7 +19,7 @@ import numpy as np
 from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile
 from fastapi.responses import Response
 
-from api.errors import preview_session_expired
+from api.errors import preview_session_expired, to_http_exception
 from api.dependencies import get_session_store
 from api.project_workflows import resolve_project_lut
 
@@ -90,25 +90,8 @@ _lut_list_cache_checked_at: float | None = None
 _lut_list_cache_file_map: tuple[tuple[str, str], ...] | None = None
 _lut_list_cache_response: LUTListResponse | None = None
 _ALLOWED_LUT_EXTENSIONS = {".npy", ".json", ".npz", ".msgpack"}
-_LUT_MERGE_FAILED_DETAIL = (
-    "Unable to merge the selected LUTs. Check that each LUT uses a "
-    "supported format and compatible color mode."
-)
-_LUT_COMPARE_FAILED_DETAIL = (
-    "Unable to compare the selected LUTs. Check that both LUTs use "
-    "supported formats with comparable recipes."
-)
-_LUT_DETAILS_CATALOG_FAILED_DETAIL = (
-    "Unable to load the LUT catalog. Check that LUT presets are available and try again."
-)
-_LUT_DETAILS_FAILED_DETAIL = (
-    "Unable to load LUT details. Check that the selected LUT is valid and try again."
-)
 _LUT_UPLOAD_INVALID_DETAIL = (
     "Invalid LUT file. Use a supported LUT format with readable color entries."
-)
-_LUT_UPLOAD_FAILED_DETAIL = (
-    "Unable to save the LUT upload. Check server storage permissions and try again."
 )
 _LUT_RECIPE_COLOR_PREDICTION_FAILED_DETAIL = (
     "Unable to predict the recipe color. Check that the LUT supports "
@@ -361,10 +344,7 @@ def get_lut_details_catalog() -> LutDetailsCatalogResponse:
                 **_lut_error_fields(exc),
             },
         )
-        raise HTTPException(
-            status_code=500,
-            detail=_LUT_DETAILS_CATALOG_FAILED_DETAIL,
-        ) from exc
+        raise to_http_exception(exc, "lut") from exc
     return LutDetailsCatalogResponse(
         groups=[
             LutDetailsCatalogGroup(
@@ -684,7 +664,7 @@ async def upload_lut(file: UploadFile = File(..., description="LUT 文件 (.npy/
                 **_lut_error_fields(exc),
             },
         )
-        raise HTTPException(status_code=500, detail=_LUT_UPLOAD_FAILED_DETAIL) from exc
+        raise to_http_exception(exc, "lut") from exc
     finally:
         os.unlink(tmp_path)
 
@@ -849,10 +829,7 @@ def merge_luts_endpoint(request: MergeRequest, project_context: ProjectContext =
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(
-            status_code=500,
-            detail=_LUT_MERGE_FAILED_DETAIL,
-        ) from exc
+        raise to_http_exception(exc, "lut") from exc
 
 
 @router.post("/compare")
@@ -959,10 +936,7 @@ def compare_luts_endpoint(request: CompareRequest, project_context: ProjectConte
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(
-            status_code=500,
-            detail=_LUT_COMPARE_FAILED_DETAIL,
-        ) from exc
+        raise to_http_exception(exc, "lut") from exc
 
 
 @router.get("/{lut_name}/colors")
@@ -1208,10 +1182,7 @@ def get_lut_details(lut_name: str, project_context: ProjectContext = None) -> Lu
                 **_lut_error_fields(exc),
             },
         )
-        raise HTTPException(
-            status_code=500,
-            detail=_LUT_DETAILS_FAILED_DETAIL,
-        ) from exc
+        raise to_http_exception(exc, "lut") from exc
 
     log.info(
         "LUT details returned",

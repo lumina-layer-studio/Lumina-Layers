@@ -701,6 +701,8 @@ class ConvertGenerateRequest(LutSourceSelection, SvgHoleCompensationOptions):
         """Reject geometry whose variable surface cannot use one safe Z range.
         拒绝无法用统一 Z 区间保护观赏面的可变高度几何。
         """
+        if self.enable_fridge_magnet:
+            self.structure_mode = StructureMode.SINGLE_SIDED
         if self.backing_output == "separate_project" and (
             not self.separate_backing or self.structure_mode != StructureMode.SINGLE_SIDED
             or self.enable_relief or is_five_color_extended_mode(

@@ -152,6 +152,7 @@ import {
 } from "./previewCommitGuard";
 import { buildMissingAutoReliefHeightMap,buildPreviewParams } from "./requests";
 import {
+  effectiveConverterLayerHeight,
   buildConversionSourceParams,buildNativeModelDefaults,buildNativeModelState,clampValue,filterNativeBrandGroups,getMaterialArchiveReliefMinimumExtraHeight,getNativeBrandGroupByKey,getNativeDbNamesForGroup,getNativeDbOptionNames,getSelectedNativeBrandGroup,getSupportedModeByPair,inferDefaultMaterialBackingDirName,isDynamicMaterialActive,MATERIAL_DYNAMIC_LAYER_COUNT_DEFAULT_MAX,MATERIAL_DYNAMIC_LAYER_COUNT_MIN,materialLayerCountLimit,MATERIAL_LAYER_COUNT_LOCKED_MAX,normalizeDynamicMaterialLayerCount,normalizeLegacyLutNames,normalizeLutColorMode,normalizeLutDrivenReliefState,normalizeLutGroups,normalizeNativeBrandGroups,normalizePublicColorMode,effectiveConverterColorMode,normalizeStringArray,RELIEF_MAX_EXTRA_HEIGHT_MM,resolveConverterSourceSelection,resolveMaterialPrintLayerCount,resolveNativeBrandSelection,resolveNativeSupportedModeForBrand,resolvePreferredSupportedMode,
 } from "./sources";
 import type {
@@ -582,6 +583,9 @@ function buildFridgeMagnetState(
     | "base_spacer_thick"
     | "enable_fridge_magnet"
     | "fridge_magnets"
+    | "source_version"
+    | "layer_height_mm"
+    | "materialLayerHeightMm"
   >,
   overrides?: Partial<
     Pick<
@@ -613,6 +617,7 @@ function buildFridgeMagnetState(
       baseSpacerThick,
       enableFridgeMagnet,
       fridgeMagnets,
+      effectiveConverterLayerHeight(state),
     ),
   };
 }
@@ -8240,6 +8245,11 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
 };
 
 export const useConverterStore = create<ConverterStore>()(subscribeWithSelector(createConverterState));
+
+useConverterStore.subscribe(effectiveConverterLayerHeight, () => {
+  const state = useConverterStore.getState();
+  if (state.enable_fridge_magnet) useConverterStore.setState(buildFridgeMagnetState(state));
+});
 
 export const converterDocumentHistory = installConverterDocumentHistory(useConverterStore, (document, editor, sources) => {
   const current = useConverterStore.getState();

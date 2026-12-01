@@ -236,7 +236,9 @@ def test_broken_native_uv_environment_prints_a_project_repair(runtime, monkeypat
     expected = ["uv", "sync", "--reinstall-package", "fatcat-metadata", "--inexact", "--project", str(project)]
     assert checker._command(expected) in capsys.readouterr().err
     modules["neroued_3mf"] = ImportError("missing binary")
-    assert checker._repair_command(checker.check_backend_dependencies()) == [
+    command = checker._repair_command(checker.check_backend_dependencies())
+    assert command[:2] == [checker.sys.executable, "-c"]
+    assert command[3:] == [
         "uv", "sync", "--reinstall", "--inexact", "--project", str(project),
     ]
 

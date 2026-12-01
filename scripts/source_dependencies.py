@@ -146,9 +146,9 @@ def _repair_command(issues: list[str]) -> list[str]:
         command.extend(["--inexact", "--project", str(project)])
         if os.environ.get("VIRTUAL_ENV") and Path(os.environ["VIRTUAL_ENV"]).resolve() == venv.resolve():
             command.append("--active")
-        elif venv.resolve() != (project / ".venv").resolve():
+        else:
             # A user can launch an external interpreter directly without activating it.
-            # Tell uv which environment contains the broken wheel on both Windows and POSIX.
+            # Bind even project .venv interpreters when an inherited uv setting points elsewhere.
             return [sys.executable, "-c",
                     "import os, subprocess, sys; os.environ['UV_PROJECT_ENVIRONMENT'] = sys.prefix; "
                     "sys.exit(subprocess.call(sys.argv[1:]))", *command]

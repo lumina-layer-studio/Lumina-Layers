@@ -40,7 +40,7 @@ from typing import Literal, NamedTuple, NoReturn, TypedDict
 
 from fastapi import HTTPException
 
-from api.errors import internal_processing_error, preview_session_expired, to_http_exception
+from api.errors import internal_processing_error, preview_session_expired, resource_error, to_http_exception
 from api.file_registry import FileRegistry
 from api.preview_mesh_cache import RecentPreviewMesh, mesh_input_digest
 from api.preview_cache_artifacts import (
@@ -148,17 +148,19 @@ def _hydrate_cache_for_glb_worker(cache: dict) -> dict:
     try:
         return hydrate_preview_cache_for_worker(cache)
     except (OSError, ValueError, TypeError, KeyError, EOFError) as exc:
+        if resource_error(exc, "preview_3d") is not None:
+            raise
         raise _GlbPreviewCacheUnavailableError(
             _GLB_CACHE_UNAVAILABLE_MESSAGE
         ) from exc
 
 
-def _glb_failure(exc: Exception) -> dict:
+def _glb_failure(exc: Exception, request_id: str | None = None) -> dict:
     mapped = (preview_session_expired(_GLB_CACHE_UNAVAILABLE_MESSAGE)
               if isinstance(exc, _GlbPreviewCacheUnavailableError) else to_http_exception(exc, "preview_3d"))
     legacy_message = _GLB_BUILD_FAILED_MESSAGE if mapped.status_code == 500 else mapped.detail["message"]
     return {"glb_error": legacy_message, "glb_failure": {
-        "status": mapped.status_code, "detail": mapped.detail,
+        "status": mapped.status_code, "detail": {**mapped.detail, "request_id": request_id or uuid.uuid4().hex},
     }}
 
 
@@ -819,18 +821,20 @@ def _run_glb_build_job(
         log.debug("Superseded GLB build stopped", extra={
             "event": "converter_glb_cancelled", "session_id": session_id, "job_token": job_token,
         })
-    except _GLB_BUILD_ERRORS as exc:
+    except Exception as exc:
         # Record the error so the status endpoint can surface it and the
         # frontend can stop polling. Do NOT re-raise — this is a detached
         # worker thread; propagation would only log at the ThreadPoolExecutor.
         # 记录到 cache 让前端 polling 得到 error 态并停止轮询；不重抛以免
         # 线程池打印无法关联的 Traceback。
+        failure = _glb_failure(exc)
         log.warning(
             "GLB build failed",
             extra={
                 "event": "converter_glb_build_failed",
                 "session_id": session_id,
                 "job_token": job_token,
+                "request_id": failure["glb_failure"]["detail"]["request_id"],
                 "error_type": type(exc).__name__,
                 "error_message": str(exc),
             },
@@ -850,7 +854,7 @@ def _run_glb_build_job(
             latest_cache,
             {
                 "glb_url": None,
-                **_glb_failure(exc),
+                **failure,
                 "glb_completed_at": time.time(),
             },
         )

@@ -37,6 +37,7 @@ vi.mock("../utils/clientLog", () => ({
 }));
 
 import { useConverterStore } from "../stores/converter/store";
+import { useSettingsStore } from "../stores/settingsStore";
 
 function flushAsync(timerStep = 600): Promise<void> {
   // Advance any scheduled setTimeout by one interval and drain the
@@ -47,6 +48,24 @@ function flushAsync(timerStep = 600): Promise<void> {
 }
 
 describe("converter store: async GLB polling", () => {
+  it.each([
+    [504, "processing_timeout", "Processing timed out"], [500, "internal_processing_error", "3D preview"],
+    [409, "preview_session_expired", "current preview has expired"], [507, "processing_out_of_memory", "Not enough available memory"],
+    [403, "file_permission_denied", "No write access"],
+  ])("stops for terminal %s without retrying for sixty seconds", async (status, code, message) => {
+    useSettingsStore.setState({ language: "en" });
+    useConverterStore.setState({ error: null, errorMeta: null });
+    getGlbStatusMock.mockRejectedValue({ isAxiosError: true, response: {
+      status, headers: { "X-Request-ID": "glb-terminal" },
+      data: { detail: { code, job_token: "current", stage: "preview_3d", recoverable: status !== 500 } },
+    } });
+    useConverterStore.getState()._pollAsyncGlb("current");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(getGlbStatusMock).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(useConverterStore.getState().error).toContain(message);
+    expect(useConverterStore.getState().errorMeta).toMatchObject({ code, requestId: "glb-terminal" });
+  });
   beforeEach(() => {
     getGlbStatusMock.mockReset();
     // Reset only the bits we touch so neighbouring tests running in
@@ -85,7 +104,7 @@ describe("converter store: async GLB polling", () => {
     // 再 drain 一次让 resolved mock 的链式 then 完成。
     await flushAsync(0);
 
-    expect(getGlbStatusMock).toHaveBeenCalledWith("sid-test");
+    expect(getGlbStatusMock).toHaveBeenCalledWith("sid-test", expect.objectContaining({ isCurrent: expect.any(Function) }));
     expect(useConverterStore.getState().previewGlbUrl).toBe(
       "/api/files/fresh.glb",
     );

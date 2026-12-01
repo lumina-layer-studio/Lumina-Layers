@@ -16,7 +16,7 @@ import time
 import numpy as np
 
 from config import PrinterConfig, get_source_kind
-from core.print_layers import resolve_export_plan
+from core.print_layers import magnet_layer_counts, resolve_export_plan
 
 _log = get_logger(__name__)
 
@@ -216,7 +216,6 @@ def _carve_fridge_magnet_cavities(
     if not fridge_magnets:
         return full_matrix
 
-    shell_layers = max(1, int(round(0.4 / layer_height_mm)))
     backing_z_min_map = backing_metadata.get("backing_z_min_map")
     backing_z_max_map = backing_metadata.get("backing_z_max_map")
     if backing_z_min_map is None or backing_z_max_map is None:
@@ -229,7 +228,7 @@ def _carve_fridge_magnet_cavities(
     cuts: list[tuple[int, int, dict]] = []
     for magnet in fridge_magnets:
         thickness_mm = float(magnet.get("thickness_mm") or 0.0)
-        cavity_layers = max(1, int(round(thickness_mm / layer_height_mm)))
+        shell_layers, cavity_layers = magnet_layer_counts(thickness_mm, layer_height_mm)
         cavity_z_range = _resolve_fridge_cavity_z_range(
             backing_metadata["backing_z_range"],
             shell_layers,

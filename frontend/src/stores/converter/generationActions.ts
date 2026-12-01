@@ -1034,7 +1034,7 @@ export function createGenerationActions(
           elapsed_ms: getElapsedMsSince(batchStartTime),
           preview_item_count: previewItems.length,
         });
-        notifyCompletion("batch");
+        if (result.results.some((item) => item.status === "success")) notifyCompletion("batch");
       } catch (err) {
         if (!isCurrentBatchRequest()) return;
         const materialSelection = materialSelectionFromExportError(err);

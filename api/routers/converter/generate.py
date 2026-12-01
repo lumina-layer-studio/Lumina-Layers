@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Annotated, Literal, NamedTuple
-from api.errors import internal_processing_error, preview_session_expired, to_http_exception
+from api.errors import internal_processing_error, preview_session_expired, resource_error, to_http_exception
 from api.project_resources import stage_project_resources, discard_project_resources
 
 import asyncio
@@ -4660,6 +4660,10 @@ async def convert_batch(
     # 和耗材档案。
     material_source = _validate_material_source(material_source)
     image_count = len(images)
+    if layer_height_mm is None and material_layer_height_mm is not None:
+        layer_height_mm = material_layer_height_mm
+    if layer_height_mm is not None:
+        material_layer_height_mm = layer_height_mm
     selected_material_names: list[str] = []
     resolved_material_backing_index = 0
     temp_native_bundle_path: str | None = None
@@ -4982,7 +4986,17 @@ async def convert_batch(
                     DynamicMaterialSolverError, *_EXPORT_INPUT_ERRORS,
                 ):
                     raise
-                except ROUTER_HANDLED_ERRORS as exc:
+                except Exception as exc:
+                    from PIL import UnidentifiedImageError
+
+                    cause = exc.__cause__ if isinstance(exc, HTTPException) else exc
+                    if cause is not None and (mapped := resource_error(cause, "batch")):
+                        raise mapped from cause
+                    invalid_input = isinstance(exc, (ValueError, UnidentifiedImageError)) or (
+                        isinstance(exc, HTTPException) and exc.status_code in {400, 415, 422}
+                    )
+                    if not invalid_input:
+                        raise
                     _log_batch_item_failure(
                         batch_run_id=batch_run_id,
                         filename=filename,

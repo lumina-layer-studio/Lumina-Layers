@@ -2114,7 +2114,10 @@ describe("native bundle converter flow", () => {
       await flushGlbPoll();
       await flushGlbPoll(0);
 
-      expect(mocks.getGlbStatus).toHaveBeenCalledWith("session-preview-async");
+      expect(mocks.getGlbStatus).toHaveBeenCalledWith("session-preview-async", {
+        expectedJobToken: undefined,
+        isCurrent: expect.any(Function),
+      });
       expect(useConverterStore.getState().previewGlbUrl).toBe(
         "/api/files/preview-ready.glb",
       );
@@ -2182,7 +2185,10 @@ describe("native bundle converter flow", () => {
       await flushGlbPoll();
       await flushGlbPoll(0);
 
-      expect(mocks.getGlbStatus).toHaveBeenCalledWith("session-vector-async");
+      expect(mocks.getGlbStatus).toHaveBeenCalledWith("session-vector-async", {
+        expectedJobToken: undefined,
+        isCurrent: expect.any(Function),
+      });
       expect(useConverterStore.getState().previewGlbUrl).toBe(
         "/api/files/segmented-vector-preview.glb",
       );
@@ -2567,6 +2573,7 @@ describe("native bundle converter flow", () => {
 
       expect(mocks.getGlbStatus).toHaveBeenCalledWith(
         "session-heightmap-async",
+        { expectedJobToken: undefined, isCurrent: expect.any(Function) },
       );
       expect(useConverterStore.getState().previewGlbUrl).toBe(
         "/api/files/flat-preview.glb",
@@ -2611,6 +2618,7 @@ describe("native bundle converter flow", () => {
 
       expect(mocks.getGlbStatus).toHaveBeenCalledWith(
         "session-heightmap-newer-poll",
+        { expectedJobToken: undefined, isCurrent: expect.any(Function) },
       );
       expect(useConverterStore.getState().previewGlbUrl).toBe(
         "/api/files/newer-preview.glb",

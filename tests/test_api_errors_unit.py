@@ -33,7 +33,9 @@ def test_core_validation_error_maps_to_422() -> None:
 def test_core_dependency_error_maps_to_502() -> None:
     exc = to_http_exception(CoreDependencyError("missing optional dependency"), "converter")
     assert exc.status_code == 502
-    assert exc.detail == {"code": "core_dependency_error", "message": "missing optional dependency", "recoverable": True}
+    assert exc.detail["code"] == "core_dependency_error"
+    assert exc.detail["recoverable"] is True
+    assert "missing optional dependency" not in exc.detail["message"]
 
 
 def test_core_processing_error_maps_to_500() -> None:

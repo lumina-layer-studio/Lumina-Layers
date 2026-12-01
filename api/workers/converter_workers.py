@@ -1188,15 +1188,7 @@ def worker_batch_convert_item(
                         "error_message": str(cleanup_error),
                     },
                 )
-        if isinstance(exc, MemoryError):
-            raise
-        return {
-            "threemf_path": None,
-            "preview_glb_path": None,
-            "metadata_sidecar_path": None,
-            "xy_bbox_mm": (0.0, 0.0),
-            "status_msg": "Cannot read the exported batch model footprint. Retry conversion.",
-        }
+        raise
 
     source_filename = os.path.basename(image_path) or "input.png"
     base_stem, _ = os.path.splitext(source_filename)

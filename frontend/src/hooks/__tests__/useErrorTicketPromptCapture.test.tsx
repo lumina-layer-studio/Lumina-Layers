@@ -50,7 +50,7 @@ describe("useErrorTicketPromptCapture", () => {
     expect(useErrorTicketPromptStore.getState().pending).toBeNull();
   });
 
-  it("still offers a ticket for a failed fetch from a Lumina module", () => {
+  it("does not offer a ticket for a failed fetch from a Lumina module", () => {
     renderHook(() => useErrorTicketPromptCapture(true));
 
     const error = new TypeError("Failed to fetch");
@@ -58,7 +58,12 @@ describe("useErrorTicketPromptCapture", () => {
     error.stack = `TypeError: Failed to fetch\n    at loadModel (${appModule}:26:13)\n    at ${window.location.href}:30:9`;
     dispatchRejection(error);
 
-    expect(useErrorTicketPromptStore.getState().pending?.message).toBe("Failed to fetch");
+    expect(useErrorTicketPromptStore.getState().pending).toBeNull();
+
+    const crash = new TypeError("Cannot read properties of undefined");
+    crash.stack = `TypeError: ${crash.message}\n    at renderModel (${appModule}:40:5)`;
+    window.dispatchEvent(new ErrorEvent("error", { error: crash }));
+    expect(useErrorTicketPromptStore.getState().pending?.message).toBe(crash.message);
   });
 
   it("does not offer a duplicate ticket for a recovered scene error", () => {

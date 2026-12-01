@@ -24,10 +24,12 @@ class PrintStructure(NamedTuple):
 
 def resolve_print_structure(
     structure_mode: object, color_mode: object, material_source: object,
-    *, relief: bool = False, cloisonne: bool = False,
+    *, relief: bool = False, cloisonne: bool = False, fridge_magnet: bool = False,
 ) -> PrintStructure:
     """Resolve physical structure before choosing meshes and backing protection depth."""
     mode = str(getattr(structure_mode, "value", structure_mode) or "Single-sided")
+    if fridge_magnet:
+        mode = "Single-sided"
     if cloisonne or is_five_color_extended_mode(color_mode, material_source):
         return PrintStructure("单面", "up")
     if relief:
@@ -120,6 +122,13 @@ def resolve_coating_height_mm(value: object) -> float:
     return ticks / 50
 
 
+def magnet_layer_counts(thickness_mm: float, layer_height_mm: float) -> tuple[int, int]:
+    """Round the protective shell and cavity up to whole physical layers."""
+    shell = max(1, math.ceil(FRIDGE_MAGNET_SHELL_THICKNESS_MM / layer_height_mm - 1e-9))
+    cavity = max(1, math.ceil(thickness_mm / layer_height_mm - 1e-9))
+    return shell, cavity
+
+
 def minimum_magnet_backing_mm(
     fridge_magnets: Sequence[Mapping[str, Any]] | None,
     *,
@@ -129,15 +138,13 @@ def minimum_magnet_backing_mm(
     if not fridge_magnets:
         return 0.0
 
-    shell_layers = max(1, round(FRIDGE_MAGNET_SHELL_THICKNESS_MM / layer_height_mm))
-    required_layers = shell_layers
+    required_layers = 0
     for magnet in fridge_magnets:
         thickness_mm = float(magnet.get("thickness_mm") or 0.0)
         if thickness_mm <= 0:
             continue
-        cavity_layers = max(1, int(round(thickness_mm / layer_height_mm)))
-        physical_layers = math.ceil((thickness_mm + FRIDGE_MAGNET_SHELL_THICKNESS_MM) / layer_height_mm - 1e-9)
-        required_layers = max(required_layers, shell_layers + cavity_layers, physical_layers)
+        shell_layers, cavity_layers = magnet_layer_counts(thickness_mm, layer_height_mm)
+        required_layers = max(required_layers, shell_layers + cavity_layers)
 
     return round(required_layers * layer_height_mm, 10)
 
@@ -205,6 +212,7 @@ def resolve_export_plan(params: Mapping[str, Any]) -> ExportPlan:
     relief = bool(params.get("enable_relief") and not (surface or five_color or cloisonne))
     structure = resolve_print_structure(
         params.get("structure_mode"), params.get("color_mode"), source, relief=relief, cloisonne=cloisonne,
+        fridge_magnet=bool(params.get("enable_fridge_magnet")),
     )
     face = params.get("bambu_face_orientation")
     if face in {"down", "up", "double"}:

@@ -107,6 +107,7 @@ const STRUCTURED_DETAIL_TRANSLATION_KEYS: ReadonlyMap<string, string> = new Map(
   ["preview_session_expired", "api_error_preview_expired"],
   ["processing_timeout", "api_error_processing_timeout"],
   ["processing_worker_unavailable", "api_error_worker_unavailable"],
+  ["core_dependency_error", "api_error_core_dependency"],
   ["processing_out_of_memory", "api_error_out_of_memory"],
   ["insufficient_storage", "api_error_storage_full"],
   ["file_permission_denied", "api_error_file_permission"],

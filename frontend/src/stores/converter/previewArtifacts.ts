@@ -172,7 +172,10 @@ function _startGlbStatusPolling(
     if (getCurrentSessionId() !== sessionId) return;
 
     try {
-      const status = await apiGetGlbStatus(sessionId);
+      const status = await apiGetGlbStatus(sessionId, {
+        expectedJobToken,
+        isCurrent: () => _glbPollSequence === mySeq && getCurrentSessionId() === sessionId,
+      });
       // Re-check all guards after the awaited round-trip: another replace
       // may have scheduled a newer build while we waited, and its token
       // will surface via the next poll started by that replace — we must
@@ -212,6 +215,11 @@ function _startGlbStatusPolling(
       const token = axios.isAxiosError(err) ? err.response?.data?.detail?.job_token : null;
       if (expectedJobToken && token && token !== expectedJobToken) {
         window.setTimeout(() => { void tick(); }, GLB_POLL_INTERVAL_MS);
+        return;
+      }
+      const meta = extractApiErrorMeta(err);
+      if (meta.code || (token && meta.statusCode != null && meta.statusCode >= 400)) {
+        onFailure(err);
         return;
       }
       const delay = glbPollRetryDelay(err, retryDelayMs);

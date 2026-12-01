@@ -199,6 +199,25 @@ def _wait_for_status(
     )
 
 
+@pytest.mark.parametrize(("failure", "status", "code"), [
+    (KeyError("private mesh key"), 500, "internal_processing_error"),
+    (TimeoutError("private mesh timeout"), 504, "processing_timeout"),
+])
+def test_thread_failure_always_publishes_terminal_status(tmp_path, monkeypatch, failure, status, code):
+    sid = _seed_session(tmp_path)
+    _convert_seeded_session_to_artifact(sid, tmp_path)
+    def fail(cache):
+        raise failure
+    _install_glb_stub(monkeypatch, fail)
+    token = async_glb_module.schedule_glb_build(sid, _test_store, _test_registry, _test_store.get(sid)["preview_cache"])
+    body = _wait_for_status(sid, lambda result: "detail" in result, expected_status=status)
+    assert body["detail"]["code"] == code
+    assert body["detail"]["job_token"] == token
+    assert body["detail"]["request_id"]
+    assert body["detail"]["recoverable"] is (status != 500)
+    assert "private" not in json.dumps(body)
+
+
 def _native_vector_cache(sid: str, tmp_path: Path) -> dict:
     session_data = _test_store.get(sid)
     assert session_data is not None

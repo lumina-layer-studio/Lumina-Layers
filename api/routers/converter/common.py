@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from fastapi.params import Form as FormParameter
 from PIL import Image
 
-from api.errors import preview_session_expired, to_http_exception
+from api.errors import preview_session_expired, resource_error, to_http_exception
 from api.dynamic_material_settings import normalize_dynamic_material_settings
 from api.file_bridge import ndarray_to_png_bytes, pil_to_png_bytes
 from api.gradient_group_payload import compute_gradient_group_payload
@@ -806,7 +806,9 @@ def _require_preview_cache(
     if is_preview_cache_artifact_ref(cache):
         try:
             return hydrate_preview_cache(cache, fields=None if fields is None else set(fields))
-        except (OSError, EOFError, ValueError) as exc:
+        except (OSError, EOFError, ValueError, MemoryError) as exc:
+            if mapped := resource_error(exc, "preview"):
+                raise mapped from exc
             log.warning(
                 "Preview cache artifact unavailable",
                 extra={

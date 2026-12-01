@@ -20,7 +20,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from PIL import Image
 from pydantic import ValidationError
 
-from api.errors import internal_processing_error, preview_session_expired, to_http_exception
+from api.errors import internal_processing_error, preview_session_expired, resource_error, to_http_exception
 from api.dependencies import get_file_registry, get_session_store, get_worker_pool
 from api.dynamic_material_response import dynamic_material_result_from_cache
 from api.editor_project import EDITOR_PROJECT_MAX_BYTES, editor_project_preview_params
@@ -2193,6 +2193,8 @@ def get_layer_images(
                 mmap_mode="r",
             )
         except (OSError, ValueError, TypeError, KeyError, EOFError) as exc:
+            if mapped := resource_error(exc, "layer_images"):
+                raise mapped from exc
             raise preview_session_expired(LAYER_IMAGES_PREVIEW_CACHE_UNAVAILABLE_DETAIL) from exc
         material_matrix = hydrated.get("material_matrix")
         mask_solid = hydrated.get("mask_solid")

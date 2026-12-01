@@ -47,7 +47,7 @@ function buildOutputParams(
   const settings = spec.settings;
   const spool = externalSpoolMaterial(state, settings);
   return {
-    spacer_thick: state.spacer_thick,
+    spacer_thick: spec.spacerThickness,
     backing_infill_density_percent: spec.backingDensity,
     structure_mode: spec.structure,
     separate_backing: state.separate_backing,
@@ -200,7 +200,7 @@ export function buildBatchParams(
   settings: SettingsState,
   sourceParams: SourceParams,
 ) {
-  const spec = resolveEffectiveConverterSpec(state, settings, sourceParams);
+  const spec = resolveEffectiveConverterSpec({ ...state, batchMode: true }, settings, sourceParams);
   const relief = buildReliefParams(state, spec);
   return {
     ...buildConversionInputParams(state, spec),

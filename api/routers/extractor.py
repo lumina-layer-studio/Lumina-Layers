@@ -30,7 +30,7 @@ from api.colorchecker_artifacts import (
     touch_colorchecker_private_file,
 )
 from api.dependencies import get_file_registry, get_session_store
-from api.errors import to_http_exception
+from api.errors import internal_processing_error, to_http_exception
 from api.file_bridge import (
     ndarray_to_png_bytes,
     pil_to_png_bytes,
@@ -109,13 +109,6 @@ COLORCHECKER_SERVICE_UNAVAILABLE_DETAIL = (
     "ColorChecker processing service is unavailable. "
     "Check the server ColorChecker dependencies and try again."
 )
-EXTRACTOR_LUT_DOWNLOAD_REGISTRATION_FAILED_DETAIL = (
-    "Extractor LUT download could not be prepared. Try the extraction again."
-)
-EXTRACTOR_EXTRACT_FAILED_DETAIL = (
-    "Color extraction failed. Recheck the source image or calibration corners "
-    "and try again."
-)
 MANUAL_FIX_TARGET_OUT_OF_RANGE_DETAIL = (
     "Manual correction target is outside the current LUT. "
     "Refresh the preview and try again."
@@ -123,7 +116,6 @@ MANUAL_FIX_TARGET_OUT_OF_RANGE_DETAIL = (
 MANUAL_FIX_INVALID_COLOR_DETAIL = (
     "Manual correction color is invalid. Use a valid hex or RGB color."
 )
-MANUAL_FIX_FAILED_DETAIL = "Manual fix failed"
 INVALID_JSON_FORM_DETAIL_TEMPLATE = (
     "Invalid {field_name} JSON. Check the form value and try again."
 )
@@ -236,10 +228,7 @@ def _register_final_lut_download(
                 "ttl_seconds": EXTRACTOR_LUT_DOWNLOAD_TTL_SECONDS,
             },
         )
-        raise HTTPException(
-            status_code=500,
-            detail=EXTRACTOR_LUT_DOWNLOAD_REGISTRATION_FAILED_DETAIL,
-        ) from exc
+        raise to_http_exception(exc, "extractor") from exc
     return download_id, download_path
 
 
@@ -746,7 +735,7 @@ async def extractor_rotate(
     rotate_start = time.perf_counter()
     rotated = rotate_image(img_arr, rotation_label)
     if rotated is None:
-        raise HTTPException(status_code=500, detail="Image rotation failed")
+        raise internal_processing_error("extractor")
 
     rotated_bytes = ndarray_to_png_bytes(rotated)
     # Release intermediate arrays early
@@ -1557,10 +1546,7 @@ async def extractor_extract(
                 "extract_ms": round(extract_ms, 1),
             },
         )
-        raise HTTPException(
-            status_code=500,
-            detail=EXTRACTOR_EXTRACT_FAILED_DETAIL,
-        )
+        raise internal_processing_error("extractor")
 
     # Keep all pages for this editor under a session-owned directory.
     # The optional workspace ID preserves the legacy HTTP contract.
@@ -1743,7 +1729,7 @@ def extractor_manual_fix(
         validation_detail = _manual_fix_validation_detail(status_msg)
         if validation_detail:
             raise HTTPException(status_code=422, detail=validation_detail)
-        raise HTTPException(status_code=500, detail=MANUAL_FIX_FAILED_DETAIL)
+        raise internal_processing_error("extractor")
 
     # Register updated preview
     preview_bytes = _image_to_png_bytes(preview_result)

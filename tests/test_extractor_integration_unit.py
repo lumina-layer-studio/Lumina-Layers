@@ -19,7 +19,6 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from api.routers.extractor import EXTRACTOR_LUT_DOWNLOAD_REGISTRATION_FAILED_DETAIL
 from api.app import app
 from api.dependencies import get_file_registry, get_session_store
 from api.file_registry import FileRegistry
@@ -256,10 +255,6 @@ class TestSessionStatePersistence:
             extractor_logger.removeHandler(caplog.handler)
             app_logger.removeHandler(caplog.handler)
 
-        public_detail = (
-            "Color extraction failed. Recheck the source image or calibration "
-            "corners and try again."
-        )
         assert response.status_code == 500
         assert_internal_error(response.json()["detail"], "extractor")
         assert raw_status not in response.text
@@ -294,7 +289,7 @@ class TestSessionStatePersistence:
             if getattr(record, "event", None) == "api_http_error"
         ]
         assert len(http_records) == 1
-        assert http_records[0].error_message == public_detail
+        assert "internal_processing_error" in http_records[0].error_message
         assert "/Users/min/private" not in http_records[0].error_message
 
     def test_extract_lut_download_registration_failure_is_bounded(
@@ -370,7 +365,7 @@ class TestSessionStatePersistence:
             if getattr(record, "event", None) == "api_http_error"
         ]
         assert len(http_records) == 1
-        assert http_records[0].error_message == EXTRACTOR_LUT_DOWNLOAD_REGISTRATION_FAILED_DETAIL
+        assert "internal_processing_error" in http_records[0].error_message
         assert "/Users/min/private" not in http_records[0].error_message
         assert [
             record

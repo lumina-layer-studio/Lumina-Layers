@@ -330,14 +330,18 @@ class TestPlateAndPlaceholderPngs:
             for name in ("Metadata/plate_1.png", "Metadata/plate_no_light_1.png"):
                 _verify_png(zf.read(name))
 
-    def test_top_and_pick_match_the_2x2_placeholder(
+    def test_top_and_pick_are_aligned_native_projections(
         self, exported_with_cover_path
     ) -> None:
         out_path, _ = exported_with_cover_path
-        placeholder = BambuStudio3MFWriter._build_preview_placeholder_png_bytes()
         with zipfile.ZipFile(out_path) as zf:
-            assert zf.read("Metadata/top_1.png") == placeholder
-            assert zf.read("Metadata/pick_1.png") == placeholder
+            top = _decode_png(zf.read("Metadata/top_1.png"))
+            pick = _decode_png(zf.read("Metadata/pick_1.png"))
+            assert top.size == pick.size == (512, 512)
+            assert top.mode == pick.mode == "RGBA"
+            assert top.getchannel("A").tobytes() == pick.getchannel("A").tobytes()
+            assert len(top.getcolors(512 * 512)) > 1
+            assert {color for _, color in pick.getcolors(512 * 512)} == {(0, 0, 0, 0), (1, 0, 0, 255)}
 
     def test_model_settings_keep_plate_thumbnail_keys(
         self, exported_with_cover_path

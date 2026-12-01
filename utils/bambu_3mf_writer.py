@@ -9,6 +9,7 @@ FatCat 合成原生项目元数据，Neroued 将几何与元数据单次写包�
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from datetime import date
 import io
 import math
 import os
@@ -52,8 +53,10 @@ from core.wipe_tower_placement import (
 from utils.bambu_3mf_cover import (
     CoverPngBundle,
     CoverThumbnailBuilder,
+    PlatePreviewRenderer,
     build_plate_small_preview,
 )
+from utils.slicer_3mf_metadata import complete_native_metadata
 from utils.slicer_3mf_support import (
     DEFAULT_EXPORT_SETTINGS, export_process_settings,
     resolve_export_device as _resolve_export_device,
@@ -95,7 +98,6 @@ log = get_logger(__name__)
 
 # Lazy import: avoid loading the native 3MF extension until export is requested.
 _n3mf = None
-_PREVIEW_PLACEHOLDER_PNG_BYTES: Optional[bytes] = None
 _LAYER_HEIGHT_GRID_MM = 0.02
 _MAX_LAYER_HEIGHT_NOZZLE_RATIO = 0.7
 _COATING_Z_TOLERANCE_MM = 1e-7
@@ -948,6 +950,8 @@ class Slicer3MFWriter:
         native_filament_profiles: Mapping[str, str] | None = None,
         external_spool_material: str | None = None,
         coating_regions: _CoatingRegions | None = None,
+        metadata_date: date | None = None,
+        metadata_title: str | None = None,
     ):
         """Initialize a writer for an exact native target or saved user project.
         初始化使用精确原生目标或已保存用户项目的 3MF 写入器。
@@ -980,8 +984,8 @@ class Slicer3MFWriter:
                 backing receives protected solid ranges next to viewing surfaces.
                 （请求的深层底板填充百分比；薄底板会提升为 100%，较深底板会在
                 观赏面附近写入实心保护区间。）
-            cover_source: Cover thumbnail image source. ``None`` uses silent
-                placeholder (calibration / kit / recipe swatch). ``str`` is
+            cover_source: Cover thumbnail image source. ``None`` keeps silent
+                cover placeholders; plate/top/pick previews use mesh geometry. ``str`` is
                 treated as a filesystem path; ``bytes`` as encoded image bytes;
                 ``PIL.Image.Image`` as a decoded image. Decode failures fall
                 back to placeholder bytes plus one WARNING log per export.
@@ -1053,6 +1057,8 @@ class Slicer3MFWriter:
         self._project_preview_colors: dict | None = None
         self._source_slot_indices: dict[str, int] = {}
         self.cover_source: "str | bytes | Image.Image | None" = cover_source
+        self.metadata_date = metadata_date
+        self.metadata_title = metadata_title
         self.cover_bundle: Optional[CoverPngBundle] = None
         self.preserve_template_filament_slots = preserve_template_filament_slots
         self._custom_template = (
@@ -1316,7 +1322,7 @@ class Slicer3MFWriter:
         model_request = self._build_export_model_request(
             metadata_target, assembly_id, geometry, material_palette, project,
         )
-        fatcat_resource_bytes = self._build_resource_bytes()
+        fatcat_resource_bytes = self._build_resource_bytes(project, model_request)
         model_request["resource_roles"] = list(fatcat_resource_bytes)
         try:
             model_metadata = compose_model_metadata(project.settings, model_request)
@@ -1324,6 +1330,10 @@ class Slicer3MFWriter:
             if self._custom_template is None:
                 raise
             raise template_projection_error(self._custom_template, project_request, exc, "model_settings.config") from exc
+        complete_native_metadata(
+            model_metadata, model_request, fatcat_resource_bytes, output_path=self.output_path,
+            metadata_date=self.metadata_date, title=self.metadata_title,
+        )
         root_model = model_metadata.get("root_model")
         if not isinstance(root_model, dict):
             raise RuntimeError(
@@ -1533,6 +1543,8 @@ class Slicer3MFWriter:
             bed_type=metadata_defaults["plate_value"],
         )
         model_request["active_material_count"] = len(material_palette)
+        model_request["transform"] = [1, 0, 0, 0, 1, 0, 0, 0, 1, *project.build_translation]
+        model_request["offset_mm"] = [0, 0, 0]
         if self.external_spool_material is not None:
             model_request["plate"]["filament_maps"] = external_spool_filament_map(
                 self.external_spool_material, [name for name, _ in material_palette],
@@ -1609,25 +1621,34 @@ class Slicer3MFWriter:
                 component_inputs["layer_config_ranges"] = layer_ranges
         return component_inputs
 
-    def _build_resource_bytes(self) -> dict[str, bytes]:
+    def _build_resource_bytes(
+        self, project: _SingleExportProject, model_request: ModelMetadataRequest,
+    ) -> dict[str, bytes]:
         """Build this scene's cover and preview resources."""
         self._ensure_cover_bundle()
         cover_bundle = self.cover_bundle
         if cover_bundle is None:
             raise RuntimeError("Lumina did not produce a cover resource bundle")
-        placeholder_preview = self._build_preview_placeholder_png_bytes()
+        renderer = PlatePreviewRenderer(project.layout["printable_area"])
+        for entry in self.objects:
+            renderer.add_mesh(
+                entry.mesh.vertices, entry.mesh.faces, entry.color_rgb,
+                int(model_request["identify_id"]), model_request["transform"],
+            )
+        top_preview, pick_preview = renderer.png_bytes()
+        plate_main = top_preview if cover_bundle.is_placeholder else cover_bundle.plate_main
         fatcat_resource_bytes = {
-            "plate_main": cover_bundle.plate_main,
-            "plate_no_light": cover_bundle.plate_no_light,
-            "top_preview": placeholder_preview,
-            "pick_preview": placeholder_preview,
+            "plate_main": plate_main,
+            "plate_no_light": top_preview if cover_bundle.is_placeholder else cover_bundle.plate_no_light,
+            "top_preview": top_preview,
+            "pick_preview": pick_preview,
             "thumbnail_package": cover_bundle.thumbnail_3mf,
             "thumbnail_middle": cover_bundle.thumbnail_middle,
             "thumbnail_small": cover_bundle.thumbnail_small,
         }
         if "plate_small" in metadata_resource_specs(self.slicer):
             fatcat_resource_bytes["plate_small"] = (
-                self._build_plate_small_bytes(cover_bundle.plate_main)
+                self._build_plate_small_bytes(plate_main)
             )
         return fatcat_resource_bytes
 
@@ -1907,43 +1928,6 @@ class Slicer3MFWriter:
                 extra=extra,
             )
 
-    @staticmethod
-    def _build_preview_placeholder_png_bytes() -> bytes:
-        """Build a tiny valid PNG payload for referenced plate preview assets.
-
-        构建一个微型合法 PNG，用于未渲染时占位 ``Metadata/plate_*.png`` /
-        ``top_*.png`` / ``pick_*.png`` 等预览资源。
-
-        Returns:
-            bytes: A Pillow-generated 2x2 opaque grey PNG, guaranteed to pass
-                ``PIL.Image.verify()`` and any downstream PNG decoder. The
-                result is cached at module level so repeated calls during a
-                single export are free.
-                （由 Pillow 生成的 2x2 不透明灰色 PNG，保证能通过
-                ``PIL.Image.verify()`` 以及下游任意 PNG 解码器；模块级缓存，
-                同一次导出多次调用零额外开销）
-
-        Notes:
-            The previous implementation was a hardcoded 68-byte payload whose
-            ``IDAT`` chunk CRC was incorrect. Bambu Studio and Orca-family
-            slicers silently ignore malformed thumbnails and render a blank
-            tile, but Anycubic Slicer Next decodes every referenced
-            ``Metadata/*.png`` eagerly on import and crashes on the bad CRC,
-            producing a Windows ``Application Hang`` event.
-            （此前硬编码的 68 字节占位 PNG 的 ``IDAT`` chunk CRC 错误；
-            Bambu Studio 与 Orca 家族切片器对坏缩略图静默降级，
-            但纵维立方切片软件 Anycubic Slicer Next 在导入时会预渲染每一张
-            ``Metadata/*.png``，遇到坏 CRC 直接崩溃，在 Windows 事件日志中
-            表现为 ``Application Hang``。）
-        """
-        global _PREVIEW_PLACEHOLDER_PNG_BYTES
-        if _PREVIEW_PLACEHOLDER_PNG_BYTES is None:
-            image = Image.new("RGBA", (2, 2), (128, 128, 128, 255))
-            buffer = io.BytesIO()
-            image.save(buffer, format="PNG", optimize=True)
-            _PREVIEW_PLACEHOLDER_PNG_BYTES = buffer.getvalue()
-        return _PREVIEW_PLACEHOLDER_PNG_BYTES
-
     _build_plate_small_bytes = staticmethod(build_plate_small_preview)
 
     def _build_plate_summary_input(
@@ -2125,8 +2109,8 @@ def export_scene_with_slicer_metadata(
             emits viewing-surface solid ranges for deeper backing.
             （请求的深层底板填充百分比；写入器会把完全受保护的底板提升为 100%，
             并为较深底板输出观赏面实心区间。）
-        cover_source: Cover thumbnail image source. ``None`` uses silent
-            placeholder (calibration / kit / recipe swatch / 既有调用方默认值);
+        cover_source: Cover thumbnail image source. ``None`` keeps silent cover
+            placeholders and renders plate/top/pick previews from mesh geometry;
             ``str`` is a filesystem path, ``bytes`` is encoded image bytes,
             ``PIL.Image.Image`` is a decoded image. Decode failures fall back
             to placeholder bytes plus one WARNING log per export.

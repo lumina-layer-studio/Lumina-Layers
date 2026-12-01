@@ -315,6 +315,10 @@ class TestMergedWriterBambuCompatibility:
                     "/Metadata/cut_information.xml": "text/xml",
                     "/Metadata/filament_sequence.json": "application/json",
                     "/Metadata/lumina_wipe_tower_placement.json": "application/json",
+                    **{f"/Metadata/{name}_1.png": "image/png"
+                       for name in ("plate", "plate_no_light", "top", "pick")},
+                    **{f"/Auxiliaries/.thumbnails/thumbnail_{name}.png": "image/png"
+                       for name in ("3mf", "middle", "small")},
                 }
 
                 # 10. These sidecars use model indexes in Bambu reference

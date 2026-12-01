@@ -237,6 +237,8 @@ class ModelMetadataRequest(TypedDict):
     resource_roles: NotRequired[list[str]]
     source_slice_info_xml: NotRequired[str]
     output_options: NotRequired[dict[str, bool]]
+    transform: NotRequired[list[float]]
+    offset_mm: NotRequired[list[float]]
 
 
 class ComposedBuildItem(TypedDict):

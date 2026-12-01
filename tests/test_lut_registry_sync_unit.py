@@ -693,11 +693,11 @@ def test_inflight_install_rejects_revision_removed_by_completed_refresh(
 def test_install_rechecks_uncovered_page_once_without_retired_etag(
     desktop_registry, registry_api, monkeypatch, refresh_again: bool,
 ) -> None:
-    # Two requests can start within one Windows wall-clock tick. Give the older
-    # request the larger random suffix so chance cannot determine the winner.
+    # Windows Python 3.12 can repeat both clocks across requests. Assign the
+    # older request the larger nonce so chance cannot determine the winner.
     tick = time.time_ns()
-    clock = SimpleNamespace(time_ns=lambda: tick, monotonic_ns=time.monotonic_ns)
-    monkeypatch.setattr(registry_catalog_cache, "time", clock)
+    monkeypatch.setattr(time, "time_ns", lambda: tick)
+    monkeypatch.setattr(time, "monotonic_ns", lambda: tick)
     nonces = count((1 << 48) - 1, -1)
     decreasing_ids = SimpleNamespace(uuid4=lambda: UUID(int=next(nonces) << 80))
     monkeypatch.setattr(registry_catalog_cache, "uuid", decreasing_ids)
@@ -737,6 +737,33 @@ def test_install_rechecks_uncovered_page_once_without_retired_etag(
     assert validators == ['"retired"', None]
     assert result.status_code == (503 if refresh_again else 422)
     assert not sync.read_installed_index()["luts"]
+
+
+@pytest.mark.parametrize("intervening_refresh", [False, True])
+def test_install_with_unwritable_catalog_counter_observes_concurrent_publication(
+    desktop_registry, registry_api, intervening_refresh: bool,
+) -> None:
+    counter = LUTManager.cloud_lut_sync_dir() / "catalogs" / "catalog-order.sqlite3"
+    counter.mkdir(parents=True)  # The first request cannot open the counter as a file.
+    package = _bundle_bytes()
+    retired = _entry(package, lut_id="A", revision_id="r1")
+    package_reads = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        if not request.url.path.endswith("/luts/catalog"):
+            package_reads.append(request.url.path)
+            return httpx.Response(200, content=package)
+        if request.url.params["limit"] == "1":
+            return _registry_catalog_page(request, [{**retired, "revision_id": "r2"}])
+        if intervening_refresh:
+            counter.rmdir()
+            assert sync.fetch_remote_catalog(limit=1, refresh=True)["items"][0]["revision_id"] == "r2"
+        return _registry_catalog_page(request, [retired])
+
+    desktop_registry(serve)
+    response = registry_api.post("/api/lut-registry/install", json={"lut_id": "A", "revision_id": "r1"})
+    assert response.status_code == (422 if intervening_refresh else 200)
+    assert package_reads == ([] if intervening_refresh else [retired["package_url"]])
 
 
 @pytest.mark.parametrize(("body", "error"), [(b'{"broken"', "not valid JSON"), (b"null", "JSON object or list")])
@@ -915,6 +942,42 @@ def test_upgrade_drops_the_validator_of_a_retired_exact_base_page(desktop_regist
     catalog = sync.fetch_remote_catalog(limit=200, refresh=True)
     assert validators == [None]
     assert [row["lut_id"] for row in catalog["items"]] == ["live"]
+
+
+@pytest.mark.parametrize("conflicting_first_page", [False, True])
+def test_upgrade_resolves_legacy_pages_written_in_one_clock_tick(
+    desktop_registry, registry_api, base_desktop_catalog, conflicting_first_page: bool,
+) -> None:
+    stamp = datetime.now(timezone.utc).isoformat()
+    etags = {'"first-100"', '"tail-100"'}
+    if conflicting_first_page:
+        etags.add('"retired-200"')
+    for path in (LUTManager.cloud_lut_sync_dir() / "catalogs").glob("*.json"):
+        snapshot = json.loads(path.read_text("utf-8"))
+        if snapshot["etag"] in etags:
+            snapshot["fetched_at"] = stamp
+            path.write_text(json.dumps(snapshot), encoding="utf-8")
+
+    reads = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/luts/catalog"), "Requested a retired package"
+        reads.append(request.headers.get("If-None-Match"))
+        if not conflicting_first_page:
+            raise ssl.SSLEOFError(8, "catalog offline")
+        return _registry_catalog_page(request, [])
+
+    desktop_registry(serve)
+    if conflicting_first_page:
+        # The previous format cannot order two differently paginated first
+        # pages with the same timestamp. Verify online without either ETag.
+        status = registry_api.post("/api/lut-registry/install", json={"lut_id": "A", "revision_id": "r1"})
+        assert status.status_code == 422
+        assert reads == [None]
+    else:
+        catalog = sync.fetch_remote_catalog(limit=200)
+        assert catalog["cached"] and catalog["total"] == 101
+        assert catalog["items"][-1]["lut_id"] == "B"
 
 
 @pytest.mark.parametrize("scope", ["source", "public-channel", "credential", "injected-client"])

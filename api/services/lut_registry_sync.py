@@ -653,7 +653,7 @@ def _fetch_lut_catalog(
     batches = None
     if cache_dir is not None and not static:
         pages = CatalogPageSnapshot(cache_dir, base_url, "/luts/catalog", _catalog_params(channels, limit, offset),
-                                    group=_snapshot_group(channels))
+                                    group=_snapshot_group(channels), for_request=preview_ids is None)
         if preview_ids is not None:
             batches = CatalogSnapshot(cache_dir, base_url, "/luts/catalog", params,
                                       group=_snapshot_group(channels, previews=True))

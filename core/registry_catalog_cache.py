@@ -6,9 +6,10 @@ import hashlib
 import hmac
 import json
 import secrets
-import time
+import sqlite3
 import uuid
 from collections.abc import Iterable, Iterator, Sequence
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -164,7 +165,9 @@ class CatalogPageSuperseded(RuntimeError):
 class CatalogPageSnapshot(CatalogSnapshot):
     """A successful first page starts a listing. Later pages belong to the listing they requested."""
 
-    def __init__(self, directory: Path, source: str, suffix: str, params: Any, *, group: str) -> None:
+    def __init__(
+        self, directory: Path, source: str, suffix: str, params: Any, *, group: str, for_request: bool = False,
+    ) -> None:
         super().__init__(directory, source, suffix, params, group=group)
         self._query_filename = self.path.name.removeprefix(self.group_prefix)
         self._query = httpx.QueryParams(params)
@@ -177,19 +180,35 @@ class CatalogPageSnapshot(CatalogSnapshot):
             # The exact legacy file may precede a newer, differently paginated
             # first page. Its ETag must retire with its representation.
             self.payload = self._legacy_exact_page()
-        self._write_generation = self._generation
+        self._write_generation: str | None = self._generation
         if self._query.get("offset") == "0":
-            # The shared monotonic clock orders concurrent starts. A persisted
-            # generation can predate a reboot or use the old wall-clock format:
-            # advance beyond it, keeping the start tick to break that floor's ties.
-            previous = int(self._generation[:20]) if self._generation else 0
-            start = time.monotonic_ns()
-            self._write_generation = f"{max(start, previous + 1):020d}.{start:016x}{uuid.uuid4().hex[:12]}"
+            self._write_generation = self._reserve_generation() if for_request else None
+
+    def _reserve_generation(self) -> str | None:
+        # Reserve in request order across threads and processes. A failed GET
+        # never publishes its number. Existing page files establish the floor
+        # when upgrading or rebuilding the cache's single-row counter.
+        floor = int(self._generation[:20]) if self._generation else 0
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with closing(sqlite3.connect(self.path.parent / "catalog-order.sqlite3", timeout=2)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("CREATE TABLE IF NOT EXISTS catalog_order (id INTEGER PRIMARY KEY, ordinal INTEGER NOT NULL)")
+                row = db.execute("SELECT ordinal FROM catalog_order WHERE id = 1").fetchone()
+                if row and not isinstance(row[0], int):
+                    return None
+                ordinal = max(floor, row[0] if row else 0) + 1
+                db.execute("INSERT OR REPLACE INTO catalog_order VALUES (1, ?)", (ordinal,))
+            return f"{ordinal:020d}.{uuid.uuid4().hex[:12]}"
+        except (OSError, sqlite3.Error, OverflowError):
+            # The live result remains usable if the observed listing is still
+            # current. Without a reserved number it cannot replace a snapshot.
+            return None
 
     def _current_generation(self) -> str:
         prefix = self.group_prefix + "g"
         tokens = (p.name[len(prefix):].partition("-")[0] for p in self.path.parent.glob(prefix + "*-*.json"))
-        # The original suffix contained only a 12-digit nonce.
+        # Accept both the nonce-only and extended clock/nonce filenames.
         return max((t for t in tokens if len(t) in (33, 49) and t[:20].isdigit() and t[20] == "."), default="")
 
     def _page_path(self, generation: str) -> Path:
@@ -227,6 +246,9 @@ class CatalogPageSnapshot(CatalogSnapshot):
                             or path.name != self.group_prefix + _snapshot_filename(self.url, params)):
                         continue
                     offset = int(query["offset"])
+                    limit = int(query["limit"])
+                    if offset < 0 or not 1 <= limit <= _LEGACY_MAX_PAGE_SIZE or len(rows) > limit:
+                        continue
                     matched.append((fetched, path, offset, params))
                     offsets.update((offset, offset + len(rows)))
                 else:
@@ -257,8 +279,19 @@ class CatalogPageSnapshot(CatalogSnapshot):
                         # preceding page, including a short last page.
                         offsets.add(offset + count)
 
+        heads = [(stamp, httpx.QueryParams(params)["limit"]) for stamp, _, offset, params in matched if offset == 0]
+        head_time = max((stamp for stamp, _ in heads), default=None)
+        head_limits = {limit for stamp, limit in heads if stamp == head_time}
+        if len(head_limits) > 1:
+            # The old writer recorded no sequence. Clock-tied first pages of
+            # different sizes have no authoritative order or validator.
+            return
         seen = set()
-        for _, path, offset, params in sorted(matched, reverse=True):
+        for stamp, path, _, params in sorted(matched, reverse=True):
+            if head_time is not None and stamp < head_time:
+                break
+            if stamp == head_time and httpx.QueryParams(params)["limit"] not in head_limits:
+                continue
             name = path.name.removeprefix(self.group_prefix)
             if name in seen:
                 continue
@@ -269,8 +302,6 @@ class CatalogPageSnapshot(CatalogSnapshot):
             if page is not None:
                 page["params"] = params
                 yield page
-            if offset == 0:
-                break
 
     def _legacy_exact_page(self) -> dict[str, Any] | None:
         return next((page for page in self._legacy_pages()
@@ -298,11 +329,19 @@ class CatalogPageSnapshot(CatalogSnapshot):
         return response
 
     def _check_write_generation(self) -> None:
-        if self._write_generation < self._current_generation():
+        current = self._current_generation()
+        if self._write_generation is None:
+            superseded = current != self._generation
+        else:
+            superseded = current > self._write_generation
+        if superseded:
             raise CatalogPageSuperseded("The catalog changed while this page was being fetched")
 
     def store(self, response: httpx.Response) -> None:
         self._check_write_generation()
+        if self._write_generation is None:
+            self.payload = None
+            return
         self._generation = self._write_generation
         if self._generation:
             self.path = self._page_path(self._generation)

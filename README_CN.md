@@ -221,6 +221,18 @@ python start_all.py
 
 启动时会先检查当前 Python 环境与前端依赖；缺包、版本不匹配或原生模块无法加载时，会显示问题和对应解释器的安装命令。只想检查环境，可以运行 `python start_all.py --check-dependencies`；仅运行后端时用 `python api_server.py --check-dependencies`。更新源码后，在同一个虚拟环境中重新执行上面的 Python 和 pnpm 安装命令。
 
+### 可选：使用 uv 安装和启动
+
+安装 [uv](https://docs.astral.sh/uv/getting-started/installation/) 和 pnpm 后，在仓库根目录执行以下命令，可替代上面的第 2、3 步：
+
+```bash
+uv sync --locked --python 3.12
+pnpm --dir frontend install --frozen-lockfile
+uv run --locked python start_all.py
+```
+
+uv 会创建 `.venv`，并按 `uv.lock` 安装依赖，无需手动激活环境。更新源码后，重新执行同步依赖和 pnpm 安装命令。只启动后端可用 `uv run --locked python api_server.py`；运行测试可用 `uv run --locked --group dev python -m pytest`。使用可选的 PostgreSQL 后端时，在对应的 uv 命令中加 `--group postgres`。Electron 启动器也会查找 uv 在仓库根目录创建的 `.venv`。
+
 ### 可选：桌面窗口
 
 完成上面的 Python 和前端依赖安装后执行：

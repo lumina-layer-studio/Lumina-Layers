@@ -226,12 +226,12 @@ python start_all.py
 安装 [uv](https://docs.astral.sh/uv/getting-started/installation/) 和 pnpm 后，在仓库根目录执行以下命令，可替代上面的第 2、3 步：
 
 ```bash
-uv sync --locked --python 3.12
+uv sync --python 3.12
 pnpm --dir frontend install --frozen-lockfile
-uv run --locked python start_all.py
+uv run python start_all.py
 ```
 
-uv 会创建 `.venv`，并按 `uv.lock` 安装依赖，无需手动激活环境。更新源码后，重新执行同步依赖和 pnpm 安装命令。只启动后端可用 `uv run --locked python api_server.py`；运行测试可用 `uv run --locked --group dev python -m pytest`。使用可选的 PostgreSQL 后端时，在对应的 uv 命令中加 `--group postgres`。Electron 启动器也会查找 uv 在仓库根目录创建的 `.venv`。
+uv 会解析 Python 依赖并创建 `.venv`，无需手动激活环境。生成的本地 `uv.lock` 不纳入 Git 管理。更新源码后，重新执行同步依赖和 pnpm 安装命令。只启动后端可用 `uv run python api_server.py`；运行测试可用 `uv run --group dev python -m pytest`。使用可选的 PostgreSQL 后端时，在对应的 uv 命令中加 `--group postgres`。Electron 启动器也会查找 uv 在仓库根目录创建的 `.venv`。
 
 ### 可选：桌面窗口
 

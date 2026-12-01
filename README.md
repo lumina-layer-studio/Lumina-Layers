@@ -226,12 +226,12 @@ Startup checks the selected Python environment and frontend dependencies before 
 With [uv](https://docs.astral.sh/uv/getting-started/installation/) and pnpm installed, run these commands from the repository root instead of steps 2 and 3:
 
 ```bash
-uv sync --locked --python 3.12
+uv sync --python 3.12
 pnpm --dir frontend install --frozen-lockfile
-uv run --locked python start_all.py
+uv run python start_all.py
 ```
 
-uv creates `.venv` and installs the versions in `uv.lock` without manual activation. After pulling updates, rerun the sync and frontend install commands. For the backend only, run `uv run --locked python api_server.py`. For tests, run `uv run --locked --group dev python -m pytest`. If you use the optional PostgreSQL backend, add `--group postgres` to your uv commands. The Electron launcher also detects the root `.venv` created by uv.
+uv resolves the Python dependencies and creates `.venv` without manual activation. It generates a local `uv.lock` that is not tracked by Git. After pulling updates, rerun the sync and frontend install commands. For the backend only, run `uv run python api_server.py`. For tests, run `uv run --group dev python -m pytest`. If you use the optional PostgreSQL backend, add `--group postgres` to your uv commands. The Electron launcher also detects the root `.venv` created by uv.
 
 ### Optional: desktop window
 

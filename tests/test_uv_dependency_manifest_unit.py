@@ -1,4 +1,4 @@
-"""Keep the locked uv install compatible with the existing pip entry points."""
+"""Keep the uv install compatible with the existing pip entry points."""
 
 import tomllib
 from pathlib import Path

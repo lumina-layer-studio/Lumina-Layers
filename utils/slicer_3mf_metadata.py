@@ -28,6 +28,9 @@ def complete_native_metadata(
 
     root = ET.fromstring(model_settings["content"])
     if root.find("assemble") is None and "assembly_id" in request:
+        missing = [name for name in ("transform", "offset_mm") if name not in request]
+        if missing:
+            raise ValueError(f"Assembly request is missing {', '.join(missing)}")
         transform = request["transform"]
         offset = request["offset_mm"]
         if len(transform) != 12 or len(offset) != 3 or not all(

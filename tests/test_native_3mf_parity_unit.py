@@ -189,3 +189,97 @@ def test_merged_export_renders_each_instance_with_distinct_pick_id(tmp_path):
         assert values["Title"] == "merged"
         settings = ET.fromstring(archive.read("Metadata/model_settings.config"))
         assert len(settings.findall("assemble/assemble_item")) == 2
+
+
+@pytest.mark.parametrize("vertices,faces", [
+    ([], []), (np.array([]), np.array([])),
+    (np.empty((0, 3)), np.empty((0, 3), dtype=int)),
+    (np.zeros((3, 3)), []), ([], np.array([[0, 1, 2]])),
+])
+def test_empty_mesh_projection_is_a_noop(vertices, faces):
+    from utils.bambu_3mf_cover import PlatePreviewRenderer
+
+    renderer = PlatePreviewRenderer([[0, 0], [256, 0], [256, 256], [0, 256]])
+    mesh = trimesh.creation.box((20, 20, 1))
+    mesh.apply_translation((128, 128, 0))
+    renderer.add_mesh(mesh.vertices, mesh.faces, (255, 0, 0), 1)
+    before = renderer.png_bytes()
+    renderer.add_mesh(vertices, faces, (0, 255, 0), 2)
+    assert renderer.png_bytes() == before
+
+
+@pytest.mark.parametrize("vertices,faces,field", [
+    ([0, 0, 0], [[0, 0, 0]], "vertices"),
+    ([[0, 0]], [[0, 0, 0]], "vertices"),
+    (np.zeros((1, 3, 1)), [[0, 0, 0]], "vertices"),
+    ([[0, 0, 0]], [0, 0, 0], "faces"),
+    ([[0, 0, 0]], [[0, 0]], "faces"),
+    ([[0, 0, 0]], np.zeros((1, 3, 1), dtype=int), "faces"),
+])
+def test_nonempty_mesh_projection_rejects_invalid_array_shapes(vertices, faces, field):
+    from utils.bambu_3mf_cover import PlatePreviewRenderer
+
+    renderer = PlatePreviewRenderer([[0, 0], [256, 0], [256, 256], [0, 256]])
+    with pytest.raises(ValueError, match=rf"{field}.*\(N, 3\)"):
+        renderer.add_mesh(vertices, faces, (255, 0, 0), 1)
+
+
+@pytest.mark.parametrize("missing", [("transform",), ("offset_mm",), ("transform", "offset_mm")])
+def test_legacy_assembly_reports_missing_coordinate_fields(missing):
+    from utils.slicer_3mf_metadata import complete_native_metadata
+
+    description = {"root_model": {"metadata": []}, "parts": [
+        {"role": "model_settings", "path": "Metadata/model_settings.config", "content": '<config />'}]}
+    request = {"assembly_id": 4, "transform": [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
+               "offset_mm": [0, 0, 0]}
+    for name in missing:
+        request.pop(name)
+    with pytest.raises(ValueError, match="Assembly.*missing") as error:
+        complete_native_metadata(description, request, {}, output_path="part.3mf")
+    assert all(name in str(error.value) for name in missing)
+    assert description["parts"][0]["content"] == '<config />'
+
+
+@pytest.mark.parametrize("cover", [None, Image.new("RGB", (240, 80), "red")])
+@pytest.mark.parametrize("area", [None, [], ["invalid"]])
+def test_missing_bed_keeps_cover_and_uses_unpickable_previews(tmp_path, cover, area):
+    from utils.bambu_3mf_cover import CoverThumbnailBuilder
+    from utils.bambu_3mf_writer import read_wipe_tower_placement_warnings
+
+    output = tmp_path / "no-bed.3mf"
+    writer = make_writer(output, cover_source=cover)
+    writer.enable_wipe_tower_auto_placement = True
+    template = writer._get_base_config_template()
+    if area is None:
+        template.pop("printable_area", None)
+    else:
+        template["printable_area"] = area
+    writer._custom_template = template
+    writer.export()
+
+    assert read_wipe_tower_placement_warnings(output) == ["wipe_tower_manual_adjustment_required"]
+    cover_bundle = CoverThumbnailBuilder().build(cover)
+    with zipfile.ZipFile(output) as archive:
+        assert archive.testzip() is None
+        for name in ("top_1", "pick_1"):
+            assert not read_image(archive, f"Metadata/{name}.png").any()
+        assert archive.read("Metadata/plate_1.png") == cover_bundle.plate_main
+        assert archive.read("Metadata/plate_no_light_1.png") == cover_bundle.plate_no_light
+        root = ET.fromstring(archive.read("3D/3dmodel.model"))
+        metadata = {n.get("name"): n.text for n in root.findall("{*}metadata")}
+        assert metadata["Title"] == "no-bed"
+        assert metadata["Thumbnail_Middle"].lstrip("/") in archive.namelist()
+        assert ET.fromstring(archive.read("Metadata/model_settings.config")).find("assemble/assemble_item") is not None
+
+
+@pytest.mark.parametrize("area", [
+    None, [], np.empty((0, 2)), [[0, 0]], [[0, 0], [256, 256]],
+    [[0, 0], [0, 0], [0, 0]], [[0, 0], [128, 0], [256, 0]],
+    [[0, 0], [256, 0], [256, float("nan")]],
+    [[0, 0], [256, 0], [256, float("inf")]],
+])
+def test_preview_rejects_unavailable_or_degenerate_bed_coordinates(area):
+    from utils.bambu_3mf_cover import PlatePreviewRenderer
+
+    with pytest.raises(ValueError, match="printable area"):
+        PlatePreviewRenderer(area)

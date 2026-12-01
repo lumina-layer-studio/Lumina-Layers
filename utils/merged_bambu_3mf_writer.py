@@ -1141,8 +1141,13 @@ class MergedSlicer3MFWriter:
             build_transforms=build_transforms,
         )
         builder = self._create_document_builder(core_layout=project.core_layout)
-        renderer = (PlatePreviewRenderer(project.layout["printable_area"])
-                    if "top_preview" in metadata_resource_specs(metadata_target.slicer_id) else None)
+        renderer = None
+        if "top_preview" in metadata_resource_specs(metadata_target.slicer_id):
+            try:
+                renderer = PlatePreviewRenderer(project.layout.get("printable_area", []))
+            except (TypeError, ValueError):
+                # Preserve export without inventing a bed for picking coordinates.
+                pass
         geometry = self._queue_merged_geometry(builder, assemblies, project, source_materials, renderer)
         metadata_request = self._build_merged_metadata_request(
             metadata_target, assemblies, output_path, project, geometry,
@@ -1650,13 +1655,20 @@ class MergedSlicer3MFWriter:
         renderer: PlatePreviewRenderer | None = None,
     ) -> dict[str, bytes]:
         """Build previews from the final combined geometry rather than old sources."""
-        from utils.bambu_3mf_cover import CoverThumbnailBuilder, build_plate_small_preview
+        from utils.bambu_3mf_cover import (
+            CoverThumbnailBuilder, build_empty_plate_preview, build_plate_small_preview,
+        )
 
         # Source previews describe their old geometry/layout, even for one input.
         resource_bytes: dict[str, bytes] = {}
         if renderer is not None:
             top, pick = renderer.png_bytes()
             resource_bytes.update(plate_main=top, plate_no_light=top, top_preview=top, pick_preview=pick)
+        elif "top_preview" in metadata_resource_specs(metadata_target.slicer_id):
+            cover = CoverThumbnailBuilder().build(None)
+            empty_preview = build_empty_plate_preview()
+            resource_bytes.update(plate_main=cover.plate_main, plate_no_light=cover.plate_no_light,
+                                  top_preview=empty_preview, pick_preview=empty_preview)
         if resource_overrides:
             resource_bytes.update({key: value for key, value in resource_overrides.items()
                                    if key not in {"top_preview", "pick_preview"}})

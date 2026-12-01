@@ -54,6 +54,7 @@ from utils.bambu_3mf_cover import (
     CoverPngBundle,
     CoverThumbnailBuilder,
     PlatePreviewRenderer,
+    build_empty_plate_preview,
     build_plate_small_preview,
 )
 from utils.slicer_3mf_metadata import complete_native_metadata
@@ -1629,17 +1630,26 @@ class Slicer3MFWriter:
         cover_bundle = self.cover_bundle
         if cover_bundle is None:
             raise RuntimeError("Lumina did not produce a cover resource bundle")
-        renderer = PlatePreviewRenderer(project.layout["printable_area"])
-        for entry in self.objects:
-            renderer.add_mesh(
-                entry.mesh.vertices, entry.mesh.faces, entry.color_rgb,
-                int(model_request["identify_id"]), model_request["transform"],
-            )
-        top_preview, pick_preview = renderer.png_bytes()
-        plate_main = top_preview if cover_bundle.is_placeholder else cover_bundle.plate_main
+        try:
+            renderer = PlatePreviewRenderer(project.layout.get("printable_area", []))
+        except (TypeError, ValueError):
+            # Keep the existing missing-bed export path; unknown coordinates
+            # cannot support a truthful picking projection.
+            renderer = None
+        if renderer is None:
+            top_preview = pick_preview = build_empty_plate_preview()
+        else:
+            for entry in self.objects:
+                renderer.add_mesh(
+                    entry.mesh.vertices, entry.mesh.faces, entry.color_rgb,
+                    int(model_request["identify_id"]), model_request["transform"],
+                )
+            top_preview, pick_preview = renderer.png_bytes()
+        use_projection = renderer is not None and cover_bundle.is_placeholder
+        plate_main = top_preview if use_projection else cover_bundle.plate_main
         fatcat_resource_bytes = {
             "plate_main": plate_main,
-            "plate_no_light": top_preview if cover_bundle.is_placeholder else cover_bundle.plate_no_light,
+            "plate_no_light": top_preview if use_projection else cover_bundle.plate_no_light,
             "top_preview": top_preview,
             "pick_preview": pick_preview,
             "thumbnail_package": cover_bundle.thumbnail_3mf,

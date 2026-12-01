@@ -34,6 +34,7 @@ __all__ = [
     "COVER_PLATE_SPECS",
     "clear_cover_thumbnail_cache",
     "build_plate_small_preview",
+    "build_empty_plate_preview",
     "PlatePreviewRenderer",
 ]
 
@@ -50,11 +51,12 @@ class PlatePreviewRenderer:
 
     def __init__(self, printable_area: list[list[float]]) -> None:
         area = np.asarray(printable_area, dtype=np.float64)
-        if area.ndim != 2 or area.shape[1] != 2 or not np.isfinite(area).all():
+        if (area.ndim != 2 or area.shape[1] != 2 or len(area) < 3
+                or not np.isfinite(area).all()):
             raise ValueError("Preview requires a finite XY printable area")
         lower, upper = area.min(axis=0), area.max(axis=0)
         extent = float(np.max(upper - lower))
-        if extent <= 0:
+        if np.any(upper <= lower):
             raise ValueError("Preview requires a non-empty printable area")
         self._center = (lower + upper) / 2
         self._scale = self.size / extent
@@ -67,16 +69,22 @@ class PlatePreviewRenderer:
         identify_id: int, transform: list[float] | tuple[float, ...] | None = None,
     ) -> None:
         """Project actual triangles, preserving concavities, holes and occlusion."""
+        points = np.asarray(vertices, dtype=np.float64)
+        face_indices = np.asarray(faces)
+        for name, values in (("vertices", points), ("faces", face_indices)):
+            if values.size and (values.ndim != 2 or values.shape[1] != 3):
+                raise ValueError(f"Preview {name} must have shape (N, 3)")
+        if not points.size or not face_indices.size:
+            return
         if not 0 <= identify_id <= 0xFFFFFF:
             raise ValueError("Native picking identify_id must fit in 24 bits")
-        points = np.asarray(vertices, dtype=np.float64)
         if transform is not None:
             matrix = np.asarray(transform, dtype=np.float64)
             points = points @ matrix[:9].reshape(3, 3) + matrix[9:]
         projected = points.copy()
         projected[:, 0] = (points[:, 0] - self._center[0]) * self._scale + self.size / 2
         projected[:, 1] = (self._center[1] - points[:, 1]) * self._scale + self.size / 2
-        triangles = projected[np.asarray(faces)]
+        triangles = projected[face_indices]
         a, b, c = triangles[:, 0], triangles[:, 1], triangles[:, 2]
         denominator = (b[:, 1] - c[:, 1]) * (a[:, 0] - c[:, 0]) + (c[:, 0] - b[:, 0]) * (a[:, 1] - c[:, 1])
         lower = np.maximum(np.ceil(triangles[:, :, :2].min(axis=1) - .5), 0).astype(np.int64)
@@ -125,6 +133,15 @@ class PlatePreviewRenderer:
             image.save(buffer, format="PNG", compress_level=1)
             payloads.append(buffer.getvalue())
         return tuple(payloads)
+
+
+@lru_cache(maxsize=1)
+def build_empty_plate_preview() -> bytes:
+    """Return an unpickable 512px PNG when bed coordinates are unavailable."""
+    image = Image.new("RGBA", (PlatePreviewRenderer.size, PlatePreviewRenderer.size))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG", compress_level=1)
+    return buffer.getvalue()
 
 
 def build_plate_small_preview(plate_main: bytes) -> bytes:

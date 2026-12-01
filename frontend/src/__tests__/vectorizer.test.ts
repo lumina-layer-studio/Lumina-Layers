@@ -7,7 +7,7 @@
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { StrictMode, createElement } from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useVectorizerStore } from "../stores/vectorizerStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import VectorizerPanel, { buildFileUrl } from "../components/VectorizerPanel";
@@ -331,9 +331,10 @@ describe("VectorizerPanel send-to-converter", () => {
     );
   });
 
-  it("fetches svg with normalized url and forwards it to converter tab", async () => {
+  it("shares the pending SVG transfer between export and sending the file to the converter", async () => {
     const svgBlob = new Blob(["<svg/>"], { type: "image/svg+xml" });
-    downloadResourceBlobMock.mockResolvedValueOnce(svgBlob);
+    let finishDownload!: (blob: Blob) => void;
+    downloadResourceBlobMock.mockReturnValueOnce(new Promise<Blob>((resolve) => { finishDownload = resolve; }));
 
     useVectorizerStore.setState({
       imagePreviewUrl: "blob:original-preview",
@@ -349,26 +350,25 @@ describe("VectorizerPanel send-to-converter", () => {
       },
     });
 
-    render(createElement(VectorizerPanel));
-
-    fireEvent.click(getPanelButtonByKey("vec.send_to_converter"));
-
-    await waitFor(() => {
-      expect(downloadResourceBlobMock).toHaveBeenCalledWith(
-        "/api/files/vectorized.svg",
-      );
-    });
-
-    await waitFor(() => {
+    const save = vi.fn().mockResolvedValue({ status: "saved" });
+    vi.stubGlobal("electronAPI", { supportsGeneratedSvgSave: true, saveGeneratedFile: save });
+    try {
+      render(createElement(VectorizerPanel));
+      fireEvent.click(getPanelButtonByKey("vec.send_to_converter"));
+      fireEvent.click(getPanelButtonByKey("vec.download_svg"));
+      expect(downloadResourceBlobMock.mock.calls).toEqual([["/api/files/vectorized.svg"]]);
+      await act(async () => { finishDownload(svgBlob); });
+      await waitFor(() => expect(save).toHaveBeenCalledOnce());
       expect(loadVectorizedSvgIntoConverterSpy).toHaveBeenCalledTimes(1);
-    });
-
-    const fileArg = loadVectorizedSvgIntoConverterSpy.mock.calls[0]?.[0];
-    expect(fileArg).toBeInstanceOf(File);
-    expect(fileArg.name).toBe("vectorized.svg");
-    expect(fileArg.type).toBe("image/svg+xml");
-
-    expect(setWidgetActiveTabSpy).toHaveBeenCalledWith("converter");
+      const fileArg = loadVectorizedSvgIntoConverterSpy.mock.calls[0][0];
+      expect(fileArg).toBeInstanceOf(File);
+      expect(fileArg.name).toBe("vectorized.svg");
+      expect(fileArg.type).toBe("image/svg+xml");
+      expect(await fileArg.text()).toBe("<svg/>");
+      expect(setWidgetActiveTabSpy).toHaveBeenCalledWith("converter");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("shows a readable error when sending an expired svg to the converter fails", async () => {
@@ -433,7 +433,7 @@ describe("VectorizerPanel send-to-converter", () => {
     expect(loadVectorizedSvgIntoConverterSpy).not.toHaveBeenCalled();
   });
 
-  it("downloads svg after validating the resource fetch succeeds", async () => {
+  it.each(["saved", "canceled", "error"])("sends the fetched SVG to one native save dialog (%s)", async (status) => {
     const svgBlob = new Blob(["<svg/>"], { type: "image/svg+xml" });
     downloadResourceBlobMock.mockResolvedValueOnce(svgBlob);
 
@@ -451,66 +451,29 @@ describe("VectorizerPanel send-to-converter", () => {
       },
     });
 
-    render(createElement(VectorizerPanel));
-
-    const originalCreateElement = document.createElement.bind(document);
-    const originalCreateObjectURL = URL.createObjectURL;
-    const originalRevokeObjectURL = URL.revokeObjectURL;
-    const anchorMock = {
-      href: "",
-      download: "",
-      click: vi.fn(),
-      remove: vi.fn(),
-      style: {},
-    } as unknown as HTMLAnchorElement;
-    const appendChildSpy = vi
-      .spyOn(document.body, "appendChild")
-      .mockImplementation((node: Node) => node);
-    const createObjectURLSpy = vi.fn().mockReturnValue("blob:download-svg");
-    const revokeObjectURLSpy = vi.fn();
-    Object.defineProperty(URL, "createObjectURL", {
-      configurable: true,
-      value: createObjectURLSpy,
-    });
-    Object.defineProperty(URL, "revokeObjectURL", {
-      configurable: true,
-      value: revokeObjectURLSpy,
-    });
-
-    const createElementSpy = vi
-      .spyOn(document, "createElement")
-      .mockImplementation((tagName: string, options?: ElementCreationOptions) => {
-        if (tagName.toLowerCase() === "a") {
-          return anchorMock;
-        }
-        return originalCreateElement(tagName, options);
-      });
-
+    const save = vi.fn().mockResolvedValue({ status, code: "write-failed" });
+    vi.stubGlobal("electronAPI", { supportsGeneratedSvgSave: true, saveGeneratedFile: save });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     try {
-      fireEvent.click(getPanelButtonByKey("vec.download_svg"));
-      await waitFor(() => {
-        expect(downloadResourceBlobMock).toHaveBeenCalledWith(
-          "/api/files/vectorized.svg",
-        );
-      });
+      render(createElement(I18nProvider, { children: createElement(VectorizerPanel) }));
+      const button = getPanelButtonByKey("vec.download_svg");
+      fireEvent.click(button);
+      await waitFor(() => expect(button).toBeEnabled());
+      expect(downloadResourceBlobMock.mock.calls).toEqual([["/api/files/vectorized.svg"]]);
+      expect(save).toHaveBeenCalledOnce();
+      const payload = save.mock.calls[0][0];
+      expect(payload).toMatchObject({ purpose: "svg", filename: "vectorized.svg" });
+      expect(new TextDecoder().decode(payload.bytes)).toBe("<svg/>");
+      expect(click).not.toHaveBeenCalled();
+      if (status === "error") {
+        expect(screen.getByRole("alert")).toHaveTextContent(/保存失败|Save failed/i);
+      } else {
+        expect(screen.queryByRole("alert")).toBeNull();
+      }
     } finally {
-      createElementSpy.mockRestore();
-      appendChildSpy.mockRestore();
-      Object.defineProperty(URL, "createObjectURL", {
-        configurable: true,
-        value: originalCreateObjectURL,
-      });
-      Object.defineProperty(URL, "revokeObjectURL", {
-        configurable: true,
-        value: originalRevokeObjectURL,
-      });
+      vi.unstubAllGlobals();
+      click.mockRestore();
     }
-
-    expect(createObjectURLSpy).toHaveBeenCalledWith(svgBlob);
-    expect(anchorMock.href).toBe("blob:download-svg");
-    expect(anchorMock.download).toBe("vectorized.svg");
-    expect(anchorMock.click).toHaveBeenCalledTimes(1);
-    expect(revokeObjectURLSpy).toHaveBeenCalledWith("blob:download-svg");
   });
 
   it("shows a readable error instead of downloading an expired svg response", async () => {

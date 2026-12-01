@@ -55,6 +55,8 @@ jobs:
           python = pathlib.Path('.venv') / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
           subprocess.run([str(python), 'scripts/verify_source_install.py',
                           '--report-dir', 'source-install-report'], check=True)
+      - name: Verify desktop loopback routing and generated file saves
+        run: node --test electron/__tests__/backend-endpoint.test.cjs electron/__tests__/generated-file-save.test.cjs
       - name: Verify material, preview and vectorizer UI
         if: runner.os == 'Linux'
         run: |
@@ -67,8 +69,13 @@ jobs:
             src/__tests__/glb-async-polling.test.ts \
             src/__tests__/project-converter-adapter.test.ts \
             src/__tests__/vectorizer.test.ts \
+            src/__tests__/dev-resource-proxy.test.ts \
+            src/__tests__/saveGeneratedFile.test.ts \
+            src/__tests__/five-color-query-panel.test.tsx \
+            src/__tests__/material-recipe-query-panel.test.tsx \
             src/api/__tests__/client.test.ts \
             src/utils/__tests__/bugReportContext.test.ts
+          python scripts/run_vitest.py run src/__tests__/lut-cloud-sync-panel.test.tsx
           pnpm --dir frontend exec tsc --noEmit -p tsconfig.app.json
       - name: Exercise OpenMP isolation in the macOS source environment
         if: runner.os == 'macOS'
@@ -127,6 +134,8 @@ jobs:
           tests/test_material_sync_history_unit.py
           tests/test_material_sync_scheduler_unit.py
           tests/test_registry_failover_unit.py
+          tests/test_lut_registry_sync_unit.py
+          tests/test_public_catalog_unit.py
           tests/test_registry_catalog_errors_unit.py
           tests/test_async_glb_unit.py
           tests/test_glb_cancellation_unit.py
@@ -208,6 +217,8 @@ jobs:
           tests/test_material_sync_history_unit.py
           tests/test_material_sync_scheduler_unit.py
           tests/test_registry_failover_unit.py
+          tests/test_lut_registry_sync_unit.py
+          tests/test_public_catalog_unit.py
           tests/test_registry_catalog_errors_unit.py
           tests/test_async_glb_unit.py
           tests/test_glb_cancellation_unit.py

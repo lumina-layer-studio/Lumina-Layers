@@ -3,6 +3,7 @@ import { serializeProject } from "./archive";
 import { newProjectIdentity } from "./identity";
 import type { ProjectSnapshot } from "./types";
 import type { SaveOutcome } from "../utils/saveGeneratedFile";
+import { downloadBlob } from "../utils/downloadBlob";
 
 export interface ProjectFileHandle {
   name: string;
@@ -146,11 +147,7 @@ export async function rememberProject(snapshot: ProjectSnapshot, opened: OpenedP
   return entry;
 }
 export function downloadBytes(bytes: Uint8Array, name: string, type: string) {
-  const url = URL.createObjectURL(new Blob([bytes], { type }));
-  const anchor = document.createElement("a");
-  anchor.href = url; anchor.download = name;
-  document.body.appendChild(anchor); anchor.click(); anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  downloadBlob(new Blob([bytes], { type }), name);
 }
 export async function prepareProjectSave(entry: ProjectFileEntry | null, saveAs: boolean, name: string): Promise<ProjectFileHandle | null | undefined> {
   if (nativeProjects) return undefined;

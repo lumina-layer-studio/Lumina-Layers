@@ -1,4 +1,5 @@
 import axios from "axios";
+import { FILE_PROXY_TRANSPORT_ERROR_HEADER } from "../../devServerConfig";
 import { createAsyncJobAdapter } from "./asyncJobAdapter";
 import { createRequestRetryAdapter } from "./requestRetryAdapter";
 import { postClientLog, summarizeErrorForLog } from "../utils/clientLog";
@@ -712,30 +713,67 @@ function buildResourceNetworkError(
   return error;
 }
 
+function isInterruptedResourceTransfer(error: unknown, url: string, init?: RequestInit): boolean {
+  if (!isRecord(error)) return false;
+  if (error.name === "NetworkError") return true;
+  if (error.name !== "TypeError") return false;
+  // Fetch uses TypeError for both network failures and invalid request options.
+  // Validate the GET without sending it or relying on engine-specific error text.
+  try {
+    const base = globalThis.document?.baseURI ?? globalThis.location?.href;
+    new Request(new URL(url, base), init);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isFileProxyTransportError(response: Response, url: string): boolean {
+  if (response.status !== 502 || getResponseHeaderValue(response.headers, FILE_PROXY_TRANSPORT_ERROR_HEADER) !== "1") {
+    return false;
+  }
+  // The public URL can include a reverse-proxy prefix before /api/files/.
+  const resource = new URL(response.url || url, globalThis.document?.baseURI ?? "http://localhost");
+  return resource.pathname.includes("/api/files/");
+}
+
 export async function downloadResourceBlob(
   url: string,
   init?: RequestInit,
 ): Promise<Blob> {
+  const isDownloadGet = (init?.method ?? "GET").toUpperCase() === "GET" && init?.body == null;
+  let canRetry = isDownloadGet;
   let response: Response;
-  try {
-    response = await fetch(url, init);
-  } catch (error) {
-    throw buildResourceNetworkError(url, error);
+  for (;;) {
+    init?.signal?.throwIfAborted();
+    try {
+      response = await fetch(url, init);
+      if (isDownloadGet && isFileProxyTransportError(response, url)) {
+        throw new DOMException("The development proxy lost its connection to the file server.", "NetworkError");
+      }
+      if (resourceResponseFailed(response)) break;
+      // Receiving headers does not guarantee the complete file arrived.
+      return await response.blob();
+    } catch (error) {
+      init?.signal?.throwIfAborted();
+      if (isRecord(error) && error.name === "AbortError") throw error;
+      if (canRetry && isInterruptedResourceTransfer(error, url, init)) {
+        canRetry = false;
+        continue;
+      }
+      throw buildResourceNetworkError(url, error);
+    }
   }
-  const failed =
-    response.ok === false ||
+  const data = await readResourceErrorData(response);
+  init?.signal?.throwIfAborted();
+  throw buildResourceDownloadError(url, response, data);
+}
+
+function resourceResponseFailed(response: Response): boolean {
+  return response.ok === false ||
     (typeof response.ok !== "boolean" &&
       typeof response.status === "number" &&
       response.status >= 400);
-  if (failed) {
-    const data = await readResourceErrorData(response);
-    throw buildResourceDownloadError(url, response, data);
-  }
-  try {
-    return await response.blob();
-  } catch (error) {
-    throw buildResourceNetworkError(url, error);
-  }
 }
 
 export async function assertResourceDownloadAvailable(
@@ -755,12 +793,7 @@ export async function assertResourceDownloadAvailable(
   } catch (error) {
     throw buildResourceNetworkError(url, error);
   }
-  const failed =
-    response.ok === false ||
-    (typeof response.ok !== "boolean" &&
-      typeof response.status === "number" &&
-      response.status >= 400);
-  if (failed) {
+  if (resourceResponseFailed(response)) {
     const data = await readResourceErrorData(response);
     throw buildResourceDownloadError(url, response, data);
   }

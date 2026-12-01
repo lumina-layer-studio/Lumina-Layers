@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import ssl
 
 import httpx
 import pytest
@@ -18,6 +19,40 @@ def static_source(monkeypatch):
     monkeypatch.setenv("LUMINA_PUBLIC_CATALOG_URL", BASE)
     monkeypatch.delenv("LUMINA_MATERIAL_REGISTRY_URL", raising=False)
     monkeypatch.delenv("LUMINA_LUT_REGISTRY_URL", raising=False)
+
+
+def test_static_index_recovers_from_tls_eof_on_the_same_source(static_source, tmp_path):
+    requests = []
+
+    def handle(request):
+        requests.append(str(request.url))
+        if len(requests) == 1:
+            raise ssl.SSLEOFError(ssl.SSL_ERROR_EOF, "connection closed during handshake")
+        return httpx.Response(200, json={"schema_version": 1, "items": []})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        assert read_document(client, BASE, "/luts/catalog.json", tmp_path).json()["items"] == []
+    assert requests == [BASE + "/luts/catalog.json"] * 2
+
+    def disconnected(_request):
+        raise TimeoutError("handshake operation timed out")
+
+    with httpx.Client(transport=httpx.MockTransport(disconnected)) as client:
+        cached = read_document(client, BASE, "/luts/catalog.json", tmp_path, refresh=True)
+    assert cached.headers["x-lumina-catalog-cached"] == "true"
+    assert cached.json()["items"] == []
+
+
+def test_static_snapshot_is_not_reused_after_response_sets_a_session(static_source, tmp_path):
+    responses = iter((
+        httpx.Response(200, json={"schema_version": 1, "items": []}),
+        httpx.Response(503, headers={"Set-Cookie": "session=test; Path=/"}),
+    ))
+    with httpx.Client(transport=httpx.MockTransport(lambda _: next(responses))) as client:
+        read_document(client, BASE, "/luts/catalog.json", tmp_path)
+        with pytest.raises(httpx.HTTPStatusError) as error:
+            read_document(client, BASE, "/luts/catalog.json", tmp_path, refresh=True)
+    assert error.value.response.status_code == 503
 
 
 def test_search_paging_and_refresh_use_one_cached_index_without_packages(static_source, tmp_path):

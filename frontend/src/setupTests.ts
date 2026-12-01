@@ -16,7 +16,7 @@ vi.mock("./i18n/context", () => ({
 }));
 
 // jsdom has no layout scrolling; dropdown keyboard navigation uses this DOM API.
-if (typeof HTMLElement.prototype.scrollIntoView !== "function") {
+if (typeof HTMLElement !== "undefined" && typeof HTMLElement.prototype.scrollIntoView !== "function") {
   Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
     configurable: true,
     writable: true,
@@ -68,9 +68,11 @@ const localStorageMock = (function () {
     }
   };
 })();
-Object.defineProperty(window, 'localStorage', { value: localStorageMock });
-// jsdom exposes dialog elements but does not implement their browser methods.
-Object.defineProperties(HTMLDialogElement.prototype, {
-  showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
-  close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; this.dispatchEvent(new Event("close")); } },
-});
+if (typeof window !== "undefined") {
+  Object.defineProperty(window, 'localStorage', { value: localStorageMock });
+  // jsdom exposes dialog elements but does not implement their browser methods.
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
+    close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; this.dispatchEvent(new Event("close")); } },
+  });
+}

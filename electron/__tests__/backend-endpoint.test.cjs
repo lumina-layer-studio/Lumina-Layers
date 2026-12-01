@@ -18,6 +18,26 @@ async function server(t, handler, port = 0) {
 }
 const health = id => JSON.stringify({ status: "ok", service: "lumina-studio", desktop_instance_id: id });
 
+test("a fixed desktop proxy still handles remote hosts and keeps existing exceptions", () => {
+  const switches = new Map([
+    ["proxy-server", "https://proxy.example:8443"],
+    ["proxy-bypass-list", "keep.example;<-loopback>"],
+  ]);
+  const commandLine = {
+    getSwitchValue: name => switches.get(name) || "",
+    appendSwitch: (name, value) => switches.set(name, value),
+  };
+  helper().bypassDesktopLoopback(commandLine);
+  assert.deepEqual(Object.fromEntries(switches), {
+    "proxy-server": "https://proxy.example:8443",
+    "proxy-bypass-list": "keep.example;<-loopback>;127.0.0.1;localhost;[::1]",
+  });
+  switches.clear();
+  switches.set("proxy-pac-url", "https://proxy.example/network.pac");
+  helper().bypassDesktopLoopback(commandLine);
+  assert.deepEqual(Object.fromEntries(switches), { "proxy-pac-url": "https://proxy.example/network.pac" });
+});
+
 test("busy C-Lodop port is skipped without stopping its owner; new backend identity validates", async t => {
   const foreign = await server(t, (_req, res) => res.end("<html>C-Lodop</html>"));
   const endpoint = await helper().selectBackendEndpoint({ preferredPort: foreign.address().port });

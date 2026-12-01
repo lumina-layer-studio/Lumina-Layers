@@ -14,6 +14,7 @@ import {
   buildApiResourceUrl,
   downloadResourceBlob,
 } from "../api/client"
+import { downloadBlob } from "../utils/downloadBlob"
 import Dropdown from "./ui/Dropdown"
 import { useWorkspaceMode } from "../hooks/useWorkspaceMode"
 import { useI18n } from "../i18n/context"
@@ -104,25 +105,14 @@ export default function FiveColorQueryPanel() {
     if (!swatchDownloadUrl || isDownloadingSwatch) return
     setIsDownloadingSwatch(true)
     setSwatchDownloadError(null)
-    let objectUrl: string | null = null
     try {
       const blob = await downloadResourceBlob(buildApiResourceUrl(swatchDownloadUrl))
-      objectUrl = URL.createObjectURL(blob)
-      const anchor = document.createElement("a")
-      anchor.href = objectUrl
-      anchor.download = "five-color-swatch.3mf"
-      anchor.style.display = "none"
-      document.body.appendChild(anchor)
-      anchor.click()
-      anchor.remove()
+      downloadBlob(blob, "five-color-swatch.3mf")
     } catch (err) {
       setSwatchDownloadError(
         apiErrorToVisibleMessage(err, t("five_color_error_download_swatch_failed")),
       )
     } finally {
-      if (objectUrl) {
-        URL.revokeObjectURL(objectUrl)
-      }
       setIsDownloadingSwatch(false)
     }
   }, [isDownloadingSwatch, swatchDownloadUrl, t])

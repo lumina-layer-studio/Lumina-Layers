@@ -38,6 +38,7 @@ const {
 } = require("./generated-file-directory.cjs");
 const {
   assertPortsAvailable,
+  bypassDesktopLoopback,
   selectBackendEndpoint,
   commitBackendEndpoint,
   validateHealthResponse,
@@ -100,6 +101,8 @@ const IS_WIN = process.platform === "win32";
 const IS_MAC = process.platform === "darwin";
 const workshopSessionToken = createWorkshopSessionToken();
 let workshopSafeMode = false;
+
+bypassDesktopLoopback(app.commandLine);
 
 protocol.registerSchemesAsPrivileged([
   {

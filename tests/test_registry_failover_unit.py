@@ -1,5 +1,6 @@
 """Public registry failover preserves identity and validation boundaries."""
 import hashlib
+import ssl
 
 import httpx
 import pytest
@@ -24,6 +25,47 @@ def registry_env(monkeypatch):
         monkeypatch.delenv(f"LUMINA_{family}_REGISTRY_TOKEN", raising=False)
         monkeypatch.setenv(f"LUMINA_{family}_REGISTRY_CHANNELS", "official")
     material_registry_client.invalidate_material_registry_remote_catalog_cache()
+
+
+@pytest.mark.parametrize("error", [
+    ssl.SSLEOFError(ssl.SSL_ERROR_EOF, "EOF during handshake"),
+    TimeoutError("handshake operation timed out"),
+])
+def test_raw_tls_interruption_uses_configured_backup(error):
+    hosts = []
+
+    def handle(request):
+        hosts.append(request.url.host)
+        if request.url.host == "primary.test":
+            raise error
+        return httpx.Response(200, json={"items": []})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        assert lut.fetch_remote_catalog(client=client)["items"] == []
+    assert hosts == ["primary.test", "backup.test"]
+
+
+def test_certificate_error_does_not_retry_or_serve_cached_catalog(tmp_path):
+    hosts = []
+
+    def handle(request):
+        hosts.append(request.url.host)
+        if len(hosts) == 1:
+            return httpx.Response(200, json={"items": []})
+        if request.url.host == "backup.test":
+            return httpx.Response(200, json={"items": []})
+        try:
+            raise ssl.SSLCertVerificationError(ssl.SSL_ERROR_SSL, "certificate verify failed")
+        except ssl.SSLCertVerificationError as exc:
+            raise httpx.ConnectError(str(exc), request=request) from exc
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        options = dict(client=client, primary=PRIMARY, family="LUT", suffix="/luts/catalog",
+                       channels=["official"], headers={}, params=[], cache_dir=tmp_path)
+        assert fetch_catalog(**options).status_code == 200
+        with pytest.raises(httpx.ConnectError):
+            fetch_catalog(**options)
+    assert hosts == ["primary.test", "primary.test"]
 
 
 @pytest.mark.parametrize("family", ["material", "lut"])

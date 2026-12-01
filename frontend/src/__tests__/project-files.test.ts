@@ -1,8 +1,10 @@
 import "fake-indexeddb/auto";
+import { Blob as NodeBlob, resolveObjectURL } from "node:buffer";
+import { URL as NodeURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
-import { saveProjectFile, type ProjectFileHandle } from "../project/files";
+import { downloadBytes, saveProjectFile, type ProjectFileHandle } from "../project/files";
 import { createProjectAsset, createProjectSnapshot } from "../project/identity";
-import { parseProject } from "../project/archive";
+import { parseProject, serializeProject } from "../project/archive";
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const snapshot = () => createProjectSnapshot({ name: "File", workflowKinds: ["converter"], documents: [{
@@ -15,6 +17,30 @@ function destination() {
   const handle = { name: "file.lum", createWritable: async () => stream, isSameEntry: async () => false } as unknown as ProjectFileHandle;
   return { handle, stream, read: () => parseProject(bytes) };
 }
+
+it("lets a delayed browser download read the complete project archive", async () => {
+  const bytes = await serializeProject(snapshot());
+  vi.useFakeTimers();
+  vi.stubGlobal("Blob", NodeBlob);
+  vi.stubGlobal("URL", NodeURL);
+  let url = "";
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    expect(this.download).toBe("File.lum");
+    url = this.href;
+  });
+  try {
+    downloadBytes(bytes, "File.lum", "application/zip");
+    vi.advanceTimersByTime(5_000);
+    const downloaded = resolveObjectURL(url);
+    expect(downloaded).toBeDefined();
+    expect(new Uint8Array(await downloaded!.arrayBuffer())).toEqual(bytes);
+    vi.runAllTimers();
+    expect(resolveObjectURL(url)).toBeUndefined();
+  } finally {
+    if (url) NodeURL.revokeObjectURL(url);
+    vi.useRealTimers();
+  }
+});
 
 it("retains the written file handle when the recent-project database fails", async () => {
   vi.spyOn(indexedDB, "open").mockImplementation(() => { throw new Error("catalog unavailable"); });

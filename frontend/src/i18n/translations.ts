@@ -11497,6 +11497,8 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "采集层高",
     en: "Calibration Layer Height",
   },
+  mat_gradient_library_board_depth: { zh: "卡片预览厚度", en: "Card preview thickness" },
+  mat_gradient_library_warnings: { zh: "校准警告", en: "Calibration warnings" },
   mat_gradient_library_details: {
     zh: "详细信息",
     en: "Details",

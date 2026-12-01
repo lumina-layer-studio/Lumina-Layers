@@ -179,6 +179,10 @@ def _saved_material_library_item_from_archive(
     archive_path = material_dir / "material.json"
     stage_a_path = material_files._resolve_stage_a_params_path(material_dir, archive_payload)
     archive_payload = dict(archive_payload)
+    box_params = None
+    if material_runs.is_box_archive(archive_payload):
+        box_params = material_files._load_json_object(stage_a_path, "Invalid Stage A parameters")
+        archive_payload = material_runs.box_display_archive(archive_payload, box_params)
     for field in ("fit_summary", "material_summary"):
         if not isinstance(archive_payload.get(field), dict):
             archive_payload[field] = {}
@@ -197,8 +201,10 @@ def _saved_material_library_item_from_archive(
     verification_runs = material_runs._load_existing_verification_runs(
         material_dir,
         archive_payload,
+        box_params,
     )
     verification_history = material_runs._summarize_verification_runs(verification_runs)
+    fluorescence = archive_payload.get("fluorescence")
     try:
         verification_count = int(
             archive_payload.get("verification_count")
@@ -244,6 +250,11 @@ def _saved_material_library_item_from_archive(
         "mean_delta_e": overall_validation.get("mean_delta_e"),
         "verification_count": verification_count,
         "verification_history": verification_history,
+        "warnings": material_runs._warning_strings(
+            fit_summary.get("warnings"),
+            verification_history[0]["warnings"] if verification_count == 1 and len(verification_history) == 1 else None,
+            fluorescence.get("warnings") if isinstance(fluorescence, dict) else None,
+        ),
         # Usage statistics (sidecar file, never gates main flow):
         # 使用次数（边车文件，缺失/损坏时回退为 0，不阻塞主流程）
         "usage_total": int(usage_payload.get("total") or 0),

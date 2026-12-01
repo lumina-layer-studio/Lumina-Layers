@@ -139,12 +139,11 @@ describe("calibration card interaction", () => {
     expect(screen.queryByRole("group", { name: "切换校准板" })).toBeNull();
   });
 
-  it("keeps distinct measured colors in flat, rotated print order and leaves missing samples empty", () => {
-    render(<CalibrationThumbnail kind="materials" size="lg" display={{
-      preview_swatches: { black: ["#303030", "#881414"], white: ["#fafafa", "#ff4400"] },
-    }} />);
-    const image = screen.getByRole("img", { name: /实测/ }) as HTMLImageElement;
-    const doc = new DOMParser().parseFromString(decodeURIComponent(image.src.split(",")[1]), "image/svg+xml");
+  it.each([2, 3, 4, 5, 7, 8, 10, 11, 13, 14, 16, 17])("fills the 18-cell grid from %i nearest measured samples", (count) => {
+    const black = Array.from({ length: count }, (_, i) => `#3000${i.toString(16).padStart(2, "0")}`);
+    const white = Array.from({ length: count }, (_, i) => `#fa00${i.toString(16).padStart(2, "0")}`);
+    render(<CalibrationThumbnail kind="materials" size="lg" display={{ preview_swatches: { black, white } }} />);
+    const doc = graphic(screen.getByRole("img", { name: /实测/ }) as HTMLImageElement);
     const boards = [...doc.querySelectorAll("g")];
     expect(boards).toHaveLength(2);
     for (const [side, board] of boards.entries()) {
@@ -152,9 +151,10 @@ describe("calibration card interaction", () => {
       expect(cells).toHaveLength(18);
       expect(cells[0].getAttribute("d")).toBe("M23 1h10v10h-10Z");
       expect(cells[17].getAttribute("d")).toBe("M1 56h10v10h-10Z");
-      expect(cells[0].getAttribute("fill")).toBe(side ? "#fafafa" : "#303030");
-      expect(cells[17].getAttribute("fill")).toBe(side ? "#ff4400" : "#881414");
-      expect(board.querySelectorAll('[fill="none"]')).toHaveLength(16);
+      const samples = side ? white : black;
+      expect([...cells].map((cell) => cell.getAttribute("fill"))).toEqual(
+        Array.from({ length: 18 }, (_, i) => samples[Math.round(i * (count - 1) / 17)]),
+      );
     }
   });
 

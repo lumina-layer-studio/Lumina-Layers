@@ -66,6 +66,7 @@ def prepare_contribution(kind: ResourceKind, key: str) -> PreparedContribution:
                                  (params, ("meta", "source"))):
             if any(field in document and not isinstance(document[field], dict) for field in fields):
                 raise ValueError("Calibration metadata must contain JSON objects.")
+        archive = material_runs.box_display_archive(archive, params)
         display = material_package._display_payload_from_material_archive(archive, key)
         display.update(material_runs.measured_gradient_preview(archive))
         display["material_type"] = material_files._picker_metadata_from_archive(

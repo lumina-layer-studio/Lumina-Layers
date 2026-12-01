@@ -1,6 +1,7 @@
 import { LibraryIdentity, LibraryFields, LibraryCardIdentity } from "./ui/LibraryDetails";
 import ResourceDetailsPanel from "./ui/ResourceDetailsPanel";
 import CalibrationThumbnail from "./ui/CalibrationThumbnail";
+import { calibrationPreview } from "../utils/calibrationPreview";
 import ResourceContribution from "./ResourceContribution";
 import { savedMaterialIdentity } from "../utils/libraryFilamentIdentity";
 import { filamentMatches } from "../utils/filamentIdentity";
@@ -115,6 +116,19 @@ const normalizeLibraryItem = (item: SavedMaterialLibraryItem): SavedMaterialLibr
   material_file_url: normalizeResourceUrl(item.material_file_url) ?? item.material_file_url,
   stage_a_params_url: normalizeResourceUrl(item.stage_a_params_url) ?? item.stage_a_params_url,
 });
+
+function CalibrationWarnings({ warnings, open }: { warnings?: string[]; open?: boolean }) {
+  const { t } = useI18n();
+  if (!warnings?.length) return null;
+  return (
+    <details open={open} className="min-w-0 rounded-lg bg-[var(--surface-well)] px-3 py-2 text-xs">
+      <summary className="cursor-pointer font-medium">{t("mat_gradient_library_warnings")} ({warnings.length})</summary>
+      <ul className="mt-2 list-disc space-y-1.5 break-words pl-4">
+        {warnings.map((warning) => <li key={warning}>{warning}</li>)}
+      </ul>
+    </details>
+  );
+}
 
 const getMaterialBrand = (item: SavedMaterialLibraryItem): string | null => {
   const brand = item.brand?.trim();
@@ -505,6 +519,7 @@ export default function MaterialLibraryPanel() {
 
   const renderMaterialDetails = (item: SavedMaterialLibraryItem) => {
     const identity = identities.get(item.directory_name)!;
+    const { boardThicknessMm } = calibrationPreview({ kind: "materials", display: item.display });
     const busy = pendingDeleteDirectoryName === item.directory_name || pendingUpdateDirectoryName === item.directory_name;
     return (
       <div className="grid min-w-0 gap-4">
@@ -515,9 +530,11 @@ export default function MaterialLibraryPanel() {
           <LibraryFields rows={[
             { label: t("mat_gradient_library_fit_error_label"), value: formatNumericValue(item.mean_delta_e, 2) },
             { label: t("mat_gradient_library_layer_height_label"), value: typeof item.layer_height_mm === "number" ? `${item.layer_height_mm.toFixed(2)} mm` : "—" },
+            ...(boardThicknessMm !== undefined ? [{ label: t("mat_gradient_library_board_depth"), value: `${boardThicknessMm.toFixed(2)} mm` }] : []),
             { label: t("mat_gradient_library_verification_count_label"), value: Math.max(1, Number(item.verification_count ?? 1)) },
           ]} />
         </div>
+        <CalibrationWarnings warnings={item.warnings} />
         <div data-testid="material-library-item-usage" className="grid gap-3 border-t panel-divider pt-3.5">
           <LibraryFields rows={[{ label: t("mat_gradient_library_usage_count_label"), value: Number(item.usage_total ?? 0) }]} />
           {item.usage_by_color_mode && <ul className="grid gap-1 text-xs text-slate-500 dark:text-slate-400">{Object.entries(item.usage_by_color_mode).sort((left, right) => right[1] - left[1]).map(([mode, count]) => <li key={mode} className="flex justify-between gap-2"><span>{mode}</span><span>{count}</span></li>)}</ul>}
@@ -782,17 +799,19 @@ export default function MaterialLibraryPanel() {
                                 {historyRgb ? historyRgb.join(", ") : "-"}
                               </dd>
                             </div>
-                            <div className={`${mutedSectionCardClass} px-3 py-3 sm:col-span-2 xl:col-span-2`}>
-                              <dt className="text-xs font-medium uppercase tracking-[0.18em] text-slate-500 dark:text-slate-400">
-                                {t("mat_gradient_library_history_orientation_label")}
-                              </dt>
-                              <dd className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-50">
-                                {tRuntime("mat_gradient_library_history_orientation_value", {
-                                  white: historyItem.white_detected_orientation || "-",
-                                  black: historyItem.black_detected_orientation || "-",
-                                })}
-                              </dd>
-                            </div>
+                            {(historyItem.white_detected_orientation || historyItem.black_detected_orientation) && (
+                              <div className={`${mutedSectionCardClass} px-3 py-3 sm:col-span-2 xl:col-span-2`}>
+                                <dt className="text-xs font-medium uppercase tracking-[0.18em] text-slate-500 dark:text-slate-400">
+                                  {t("mat_gradient_library_history_orientation_label")}
+                                </dt>
+                                <dd className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-50">
+                                  {tRuntime("mat_gradient_library_history_orientation_value", {
+                                    white: historyItem.white_detected_orientation || "-",
+                                    black: historyItem.black_detected_orientation || "-",
+                                  })}
+                                </dd>
+                              </div>
+                            )}
                           </dl>
 
                           <dl className="mt-3 grid gap-3">
@@ -831,6 +850,7 @@ export default function MaterialLibraryPanel() {
                               </div>
                             </div>
                           </dl>
+                          <CalibrationWarnings warnings={historyItem.warnings} open />
                         </article>
                       );
                     })}

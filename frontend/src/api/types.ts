@@ -1165,6 +1165,7 @@ export interface GradientCardMaterialUpdateResponse {
 
 export interface SavedMaterialVerificationHistoryItem {
   verification_index: number;
+  warnings?: string[];
   captured_at?: string | null;
   mean_delta_e?: number | null;
   rmse_linear?: number | null;
@@ -1180,6 +1181,7 @@ export interface SavedMaterialVerificationHistoryItem {
 
 export interface SavedMaterialLibraryItem {
   material_name: string;
+  warnings?: string[];
   display?: Record<string, unknown> | null;
   directory_name: string;
   brand?: string | null;

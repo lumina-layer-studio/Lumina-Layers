@@ -326,6 +326,7 @@ class SavedMaterialVerificationHistoryItemResponse(BaseModel):
     """Summary row for a single saved material verification run."""
 
     verification_index: int
+    warnings: list[str] = Field(default_factory=list)
     captured_at: str | None = None
     mean_delta_e: float | None = None
     rmse_linear: float | None = None
@@ -345,6 +346,7 @@ class SavedMaterialLibraryItemResponse(BaseModel):
     """
 
     material_name: str
+    warnings: list[str] = Field(default_factory=list)
     display: dict[str, Any] | None = None
     directory_name: str
     brand: str | None = None

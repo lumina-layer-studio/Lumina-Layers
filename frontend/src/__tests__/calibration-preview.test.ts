@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { calibrationPreview } from "../utils/calibrationPreview";
+import { calibrationCardTexture } from "../utils/calibrationCardArtwork";
 
 describe("calibration thumbnails", () => {
   it("samples actual, paired black and white substrate readings in their original order", () => {
@@ -14,6 +15,31 @@ describe("calibration thumbnails", () => {
     expect(preview.white).toEqual(layers.map((v) => `#64${v}08`));
     expect(preview.boardThicknessMm).toBe(2.96);
     expect(black[0]).toEqual([0, 4, 110]);
+  });
+
+  it.each([6, 9, 12, 15, 18])("fits all %i measured patches on each substrate in print order", (count) => {
+    const black = Array.from({ length: count }, (_, i) => [i, 20, 30]);
+    const white = Array.from({ length: count }, (_, i) => [230, 200, i]);
+    const preview = calibrationPreview({ kind: "materials", display: { preview_swatches: { black, white } } });
+    const svg = decodeURIComponent(calibrationCardTexture(preview).split(",")[1]);
+    const boards = [...new DOMParser().parseFromString(svg, "image/svg+xml").querySelectorAll("g")];
+    expect(boards).toHaveLength(2);
+    for (const [side, board] of boards.entries()) {
+      const cells = [...board.querySelectorAll("path")];
+      const expected = side ? white : black;
+      expect(cells.map((cell) => cell.getAttribute("fill"))).toEqual(
+        expected.map((rgb) => "#" + rgb.map((v) => v.toString(16).padStart(2, "0")).join("")),
+      );
+      const rows = count / 3;
+      for (const [index, cell] of cells.entries()) {
+        const path = cell.getAttribute("d")!.match(/^M([\d.]+) ([\d.]+)h10v([\d.]+)h-10Z$/);
+        expect(path).toBeTruthy();
+        const [x, y, height] = path!.slice(1).map(Number);
+        expect(x).toBe([23, 12, 1][Math.floor(index / rows)]);
+        expect(y).toBeCloseTo(1 + (index % rows) * (height + 1));
+        if (index % rows === rows - 1) expect(y + height).toBeCloseTo(66);
+      }
+    }
   });
 
   it("falls back to an illustrative color without manufacturing black or white substrate measurements", () => {

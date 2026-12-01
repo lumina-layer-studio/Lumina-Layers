@@ -73,6 +73,7 @@ class ProjectLayout(TypedDict):
     tower_cyclic_toolchanges: NotRequired[bool]
     tower_square_rib_body: NotRequired[bool | None]
     tower_wall_types: NotRequired[list[str]]
+    tower_tool_purge_volumes: NotRequired[list[float]]
     tower_preview_x_guard_enabled: NotRequired[bool]
     tower_preview_x_guard_margin: NotRequired[float]
 

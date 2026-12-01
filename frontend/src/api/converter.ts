@@ -772,8 +772,8 @@ export async function getGlbStatus(
   } catch (error) {
     const meta = extractApiErrorMeta(error);
     const token = axios.isAxiosError(error) ? error.response?.data?.detail?.job_token : undefined;
-    if (options.isCurrent?.() && typeof token === "string" &&
-      (options.expectedJobToken === undefined || token === options.expectedJobToken) &&
+    const staleJob = typeof token === "string" && options.expectedJobToken !== undefined && token !== options.expectedJobToken;
+    if (options.isCurrent?.() && !staleJob &&
       meta.statusCode === 500 && meta.recoverable === false) {
       useErrorTicketPromptStore.getState().reportApiError({
         ...meta, path, message: error instanceof Error ? error.message : "3D preview failed.",

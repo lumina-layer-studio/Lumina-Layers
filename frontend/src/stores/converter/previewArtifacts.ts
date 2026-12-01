@@ -218,11 +218,12 @@ function _startGlbStatusPolling(
         return;
       }
       const meta = extractApiErrorMeta(err);
-      if (meta.code || (token && meta.statusCode != null && meta.statusCode >= 400)) {
+      const transientRead = !token && [502, 503, 504].includes(meta.statusCode ?? 0);
+      const delay = glbPollRetryDelay(err, retryDelayMs);
+      if (!transientRead && (meta.code || (meta.statusCode != null && (token || delay === null)))) {
         onFailure(err);
         return;
       }
-      const delay = glbPollRetryDelay(err, retryDelayMs);
       if (!retrying) {
         postClientLog("converter: glb poll network error", {
           scope: "converter",

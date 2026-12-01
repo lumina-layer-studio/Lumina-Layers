@@ -33,12 +33,15 @@ it.each([
   [500, false, "current", true, true], [500, false, "old", true, false],
   [500, false, "current", false, false], [504, true, "current", true, false],
   [409, true, "current", true, false], [0, false, "current", true, false],
+  [500, false, undefined, true, true], [500, false, undefined, false, false],
+  [500, true, undefined, true, false], [504, true, undefined, true, false],
+  [409, true, undefined, true, false], [0, false, undefined, true, false],
 ])("classifies GLB %s recoverable=%s token=%s owner=%s", async (status, recoverable, token, active, expected) => {
   const original = apiClient.defaults.adapter;
   apiClient.defaults.adapter = async (config) => {
     throw new AxiosError("failed", status ? "ERR_BAD_RESPONSE" : "ERR_NETWORK", config, undefined,
       status ? { status, statusText: "failed", headers: { "x-request-id": "glb-42" }, config,
-        data: { detail: { code: status === 500 ? "internal_processing_error" : "processing_timeout", job_token: token, recoverable } } } : undefined);
+        data: { detail: { code: status === 500 ? "internal_processing_error" : "processing_timeout", ...(token === undefined ? {} : { job_token: token }), recoverable } } } : undefined);
   };
   try {
     await expect(getGlbStatus("session", { expectedJobToken: "current", isCurrent: () => active })).rejects.toBeDefined();

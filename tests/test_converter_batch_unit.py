@@ -839,6 +839,70 @@ def test_batch_spawned_system_failure_is_terminal(batch_process_executor, kind, 
     assert "private" not in response.text
 
 
+def _real_3mf_reader_failure(kind, fn, args):
+    """Exercise the actual footprint reader after exporting a valid 3MF."""
+    import trimesh
+    from utils.bambu_3mf_writer import export_scene_with_bambu_metadata
+    from utils.merged_bambu_3mf_writer import read_merge_source_info
+
+    with tempfile.TemporaryDirectory(prefix="batch-reader-") as directory:
+        path = Path(directory) / "source.3mf"
+        box = trimesh.creation.box(extents=[10.0, 8.0, 2.0])
+        box.metadata["bambu_material_name"] = "Bambu PLA Black"
+        scene = trimesh.Scene()
+        scene.add_geometry(box, geom_name="Bambu PLA Black")
+        export_scene_with_bambu_metadata(
+            scene=scene, output_path=str(path), slot_names=["Bambu PLA Black"],
+            preview_colors={"Bambu PLA Black": (16, 16, 16, 255)},
+            settings={}, color_mode="4-Color",
+        )
+        footprint, slots = read_merge_source_info(path)
+        assert footprint == pytest.approx((10.0, 8.0))
+        assert slots
+        failures = {
+            "enomem": OSError(errno.ENOMEM, "private ZIP allocation"),
+            "enospc": OSError(errno.ENOSPC, "private ZIP storage"),
+            "memory": MemoryError("private ZIP allocation"),
+            "timeout": TimeoutError("private ZIP timeout"),
+            "unknown": RuntimeError("private ZIP failure"),
+        }
+        original_mode = path.stat().st_mode
+        try:
+            with patch("core.converter.convert_image_to_3d", return_value=(str(path), None, None, "ok", None)):
+                if kind == "permission":
+                    path.chmod(0)
+                    return fn(*args)
+                with patch.object(ZipFile, "open", side_effect=failures[kind]):
+                    return fn(*args)
+        finally:
+            if path.exists():
+                path.chmod(original_mode)
+
+
+@pytest.mark.parametrize(("kind", "status", "code"), [
+    ("permission", 403, "file_permission_denied"),
+    ("enomem", 507, "processing_out_of_memory"),
+    ("enospc", 507, "insufficient_storage"),
+    ("memory", 507, "processing_out_of_memory"),
+    ("timeout", 504, "processing_timeout"),
+    ("unknown", 500, "internal_processing_error"),
+])
+def test_batch_real_3mf_read_failure_preserves_status(batch_process_executor, kind, status, code):
+    if kind == "permission" and (os.name == "nt" or os.geteuid() == 0):
+        pytest.skip("chmod denial requires an unprivileged POSIX account")
+
+    async def submit(fn, *args, **kwargs):
+        return await asyncio.wrap_future(batch_process_executor.submit(_real_3mf_reader_failure, kind, fn, args))
+
+    _mock_pool.submit = AsyncMock(side_effect=submit)
+    with patch("api.routers.converter.generate.LUTManager.get_lut_path", return_value="/tmp/fake.npy"):
+        response = client.post("/api/convert/batch", files=[("images", _make_test_image_buf())], data={"lut_name": "test"})
+    assert response.status_code == status, response.text
+    assert response.json()["detail"]["code"] == code
+    assert response.headers["X-Request-ID"]
+    assert "private" not in response.text
+
+
 def test_batch_spawned_invalid_image_preserves_partial_success(batch_process_executor):
     kinds = iter(["input", "success"])
 

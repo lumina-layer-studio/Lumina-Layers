@@ -582,7 +582,8 @@ def _parse_source_assembly(
             )
     except MergedWriteError:
         raise
-    except (zipfile.BadZipFile, OSError) as exc:
+    # Preserve OS failure types when the reader runs in a process pool.
+    except zipfile.BadZipFile as exc:
         raise MergedWriteError(
             f"MergedItem[{item_idx}].source_3mf_path could not be opened as zip: {exc}"
         ) from exc

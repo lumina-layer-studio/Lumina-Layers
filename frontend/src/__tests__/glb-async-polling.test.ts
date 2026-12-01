@@ -48,6 +48,35 @@ function flushAsync(timerStep = 600): Promise<void> {
 }
 
 describe("converter store: async GLB polling", () => {
+  it.each([502, 503, 504])("recovers a structured transient HTTP %s read without a job token", async (status) => {
+    useConverterStore.setState({ previewGlbUrl: null, error: null, errorMeta: null });
+    getGlbStatusMock.mockRejectedValueOnce({ isAxiosError: true, response: {
+      status, headers: {}, data: { detail: { code: "processing_timeout", recoverable: true } },
+    } }).mockResolvedValueOnce({
+      session_id: "sid-test", status: "ready", job_token: "current",
+      glb_url: "/api/files/recovered.glb", error: null,
+    });
+    useConverterStore.getState()._pollAsyncGlb("current");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(getGlbStatusMock).toHaveBeenCalledTimes(1);
+    expect(useConverterStore.getState().error).toBeNull();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(getGlbStatusMock).toHaveBeenCalledTimes(2);
+    expect(useConverterStore.getState().previewGlbUrl).toBe("/api/files/recovered.glb");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([500, 409, 403, 507, 404, 422])("shows terminal HTTP %s without a job token", async (status) => {
+    useConverterStore.setState({ error: null, errorMeta: null });
+    getGlbStatusMock.mockRejectedValueOnce({ isAxiosError: true, response: { status, headers: {}, data: {} } });
+    useConverterStore.getState()._pollAsyncGlb("current");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(getGlbStatusMock).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(useConverterStore.getState().error).toBeTruthy();
+    expect(useConverterStore.getState().errorMeta?.statusCode).toBe(status);
+  });
+
   it.each([
     [504, "processing_timeout", "Processing timed out"], [500, "internal_processing_error", "3D preview"],
     [409, "preview_session_expired", "current preview has expired"], [507, "processing_out_of_memory", "Not enough available memory"],

@@ -27,7 +27,7 @@ PNG_1X1 = base64.b64decode(
     "+A8AAQUBAScY42YAAAAASUVORK5CYII="
 )
 MODULE_ID = "lumina.bead-pattern"
-MODULE_VERSION = "1.0.1"
+MODULE_VERSION = "1.0.9"
 ASSET_NAME = f"{MODULE_ID}-{MODULE_VERSION}.lumina-workshop"
 REPOSITORY = (
     "https://github.com/lumina-layer-studio/Lumina-Fuse-Bead-Studio"

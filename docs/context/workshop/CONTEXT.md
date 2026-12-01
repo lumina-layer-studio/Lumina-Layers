@@ -56,9 +56,9 @@ handoff fields, and use `ui.getState()` when UI events are unavailable. Includin
 PNG alongside unknown fields does not satisfy older hosts' closed schemas.
 Modules may instead require a tested host range that supports the extensions;
 declare actual host/API compatibility in the manifest.
-The offline bead seed stays at `1.0.1`; the signed online catalog also offers
-the reviewed `1.0.8` module. Startup does not force an online upgrade, and seed
-restore keeps using the exact lock. Existing assets and digests are immutable.
+The offline bead seed and signed online catalog both offer `1.0.9`.
+Startup does not force an online upgrade, and seed restore uses the exact
+lock. Existing assets and digests are immutable.
 
 ### Python trust and lifecycle
 
@@ -311,7 +311,7 @@ Before a desktop release, download the exact SDK asset and checksum named by
 .venv/bin/python scripts/verify_workshop_release_chain.py \
   --sdk-archive /path/to/lumina-workshop-sdk-1.0.1.tgz \
   --sdk-checksum /path/to/lumina-workshop-sdk-1.0.1.tgz.sha256 \
-  --seed-archive /path/to/lumina.bead-pattern-1.0.1.lumina-workshop
+  --seed-archive /path/to/lumina.bead-pattern-1.0.9.lumina-workshop
 ```
 
 This gate performs no network access and fails if any Release byte, checksum,

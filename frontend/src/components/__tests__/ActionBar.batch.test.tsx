@@ -599,4 +599,62 @@ describe("ActionBar — auto batch mode", () => {
 
     expect(fetchLayerImages).not.toHaveBeenCalled();
   });
+
+  it("renders a warning StatusBanner with one-click rerun preview when errorMeta requests rerun_preview, and clears on dismiss", () => {
+    const submitPreview = vi.fn();
+    useConverterStore.setState({
+      batchMode: false,
+      imageFile: makeFile("art.png"),
+      lut_name: "test_lut",
+      submitPreview,
+      error: translations.api_error_preview_expired.zh,
+      errorMeta: {
+        code: "preview_session_expired",
+        statusCode: 409,
+        recoverable: true,
+        action: "rerun_preview",
+        stage: "preview",
+        requestId: "req-rerun-1",
+      },
+    });
+
+    render(<ActionBar />);
+
+    const banner = screen.getByTestId("converter-diagnostic-banner");
+    expect(banner).toHaveAttribute("data-tone", "warning");
+    expect(banner).toHaveAttribute("role", "status");
+    expect(screen.getByText(translations.api_error_preview_expired.zh)).toBeInTheDocument();
+
+    const rerunBtn = screen.getByTestId("converter-diagnostic-rerun");
+    fireEvent.click(rerunBtn);
+    expect(submitPreview).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByTestId("converter-diagnostic-dismiss"));
+    expect(useConverterStore.getState().error).toBeNull();
+    expect(useConverterStore.getState().errorMeta).toBeNull();
+  });
+
+  it("renders an error alert StatusBanner without rerun button for non-preview errors", () => {
+    useConverterStore.setState({
+      batchMode: false,
+      imageFile: makeFile("art.png"),
+      lut_name: "test_lut",
+      error: translations.api_error_out_of_memory.zh,
+      errorMeta: {
+        code: "processing_out_of_memory",
+        statusCode: 507,
+        recoverable: true,
+        action: null,
+        stage: "export",
+        requestId: "req-oom-1",
+      },
+    });
+
+    render(<ActionBar />);
+
+    const banner = screen.getByTestId("converter-diagnostic-banner");
+    expect(banner).toHaveAttribute("data-tone", "error");
+    expect(banner).toHaveAttribute("role", "alert");
+    expect(screen.queryByTestId("converter-diagnostic-rerun")).toBeNull();
+  });
 });

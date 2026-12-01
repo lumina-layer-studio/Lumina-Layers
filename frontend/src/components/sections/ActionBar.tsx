@@ -2,6 +2,7 @@ import { useMemo, useState, useRef, useEffect } from "react"
 import { buildLayerImagesSourceKey, CONVERTER_ERROR_KEYS, resolveConverterSourceSelection, useConverterStore } from "../../stores/converter"
 import Button from "../ui/Button"
 import Checkbox from "../ui/Checkbox"
+import CloseButton from "../ui/CloseButton"
 import { useSettingsStore } from "../../stores/settingsStore"
 import { supportsExternalSpool } from "../../stores/converter/nativeMaterialSelection"
 import { cardDividerClass } from "../ui/panelPrimitives"
@@ -46,6 +47,8 @@ export default function ActionBar() {
   const contentCommitStatus = useConverterStore((s) => s.contentCommitStatus)
   const reconcileUnknownContentCommit = useConverterStore((s) => s.reconcileUnknownContentCommit)
   const error = useConverterStore((s) => s.error)
+  const errorMeta = useConverterStore((s) => s.errorMeta)
+  const setError = useConverterStore((s) => s.setError)
   const previewImageUrl = useConverterStore((s) => s.previewImageUrl)
   const previewBaseImageUrl = useConverterStore((s) => s.previewBaseImageUrl)
   const puzzleOverlayUrl = useConverterStore((s) => s.puzzleOverlayUrl)
@@ -310,9 +313,38 @@ export default function ActionBar() {
         </>
       )}
 
-      {error && error !== CONVERTER_ERROR_KEYS.batchCustomTemplateUnsupported && (
-        <div className="text-xs text-red-500 dark:text-red-400">{t(error)}</div>
-      )}
+      {error &&
+        error !== CONVERTER_ERROR_KEYS.batchCustomTemplateUnsupported &&
+        !(layerSessionExpired && errorMeta?.statusCode === 404 && !errorMeta?.code) && (
+          <StatusBanner
+            tone={errorMeta?.action === "rerun_preview" ? "warning" : "error"}
+            role={errorMeta?.action === "rerun_preview" ? "status" : "alert"}
+            data-testid="converter-diagnostic-banner"
+            action={
+              <CloseButton
+                label={t("action_dismiss_diagnostic")}
+                onClick={() => setError(null)}
+                disabled={isLoading || isGenerating || batchLoading}
+                data-testid="converter-diagnostic-dismiss"
+              />
+            }
+          >
+            <div className="flex flex-col items-start gap-2">
+              <p className="break-words text-[13px] leading-5">{t(error)}</p>
+              {!batchMode && errorMeta?.action === "rerun_preview" && (
+                <Button
+                  label={t("action_rerun_preview")}
+                  variant="secondary"
+                  size="sm"
+                  onClick={submitPreview}
+                  disabled={!canSubmit || isLoading || isGenerating || replacePreviewLoading}
+                  loading={isLoading}
+                  data-testid="converter-diagnostic-rerun"
+                />
+              )}
+            </div>
+          </StatusBanner>
+        )}
 
       <BedSizeSelector />
 

@@ -69,6 +69,27 @@ describe("ErrorTicketPrompt", () => {
     expect(text.length).toBeLessThan(200);
     expect(text.endsWith("…")).toBe(true);
   });
+
+  it("snaps long multi-word messages to word boundaries and dismisses on Escape", () => {
+    const onDismiss = vi.fn();
+    const longWords = Array.from({ length: 30 }, (_, idx) => `segment${idx}`).join(" ");
+    render(
+      <ErrorTicketPrompt
+        info={{ ...API_ERROR, statusCode: undefined, message: longWords }}
+        onReport={vi.fn()}
+        onDismiss={onDismiss}
+        onSuppress={vi.fn()}
+      />,
+    );
+
+    const text = screen.getByTestId("error-ticket-prompt-message").textContent ?? "";
+    expect(text.endsWith("…")).toBe(true);
+    expect(text).toMatch(/segment\d+…$/);
+    expect(screen.getByText(/req-42/)).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("buildErrorTicketDescription", () => {

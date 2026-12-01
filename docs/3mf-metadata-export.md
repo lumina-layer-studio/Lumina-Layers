@@ -64,7 +64,7 @@ validation stays at the existing SDK, source parser and writer boundaries.
 - **neroued-3mf** owns the one final 3MF package write.
 
 FatCat is distributed as `fatcat-metadata`, imported as `fatcat_metadata`.
-Lumina uses `fatcat-metadata==0.1.10` for H3C and the slicer profiles listed below.
+Lumina uses `fatcat-metadata==0.1.11` for H3C and the slicer profiles listed below.
 Built-in process and filament selection respects native printer compatibility;
 an incompatible inherited default falls back to a compatible native preset.
 Lumina's layer, wall and infill overrides preserve the native multi-tool heating,
@@ -73,20 +73,24 @@ FatCat completes declared native material-array defaults before slot selection
 and merging, retaining explicit per-slot values and variant groups. Lumina plans
 Flash rib towers from the SDK's native geometry facts and may use the supported
 rectangular wall when the rib body cannot fit, without resizing the model.
+Orca tower placement uses the selected process's purge volume. If the rib tower
+cannot fit, Lumina can place a native rectangular tower beside the model. On Snapmaker U1,
+the layout also reserves space for the active filament's ramming volume and
+separate tower sections for materials with different adhesion characteristics.
 Imported templates with incomplete trailing flush pairs are completed before
 slot projection, preserving existing values and custom flush matrices.
 It preserves Windows long paths and exact machine queries, and supports explicit X2D plate head assignments.
 Lumina resolves only the selected machine's native dependencies during export.
 Maintainer builds use the public
 [`MOVIBALE/fatcat-metadata`](https://github.com/MOVIBALE/fatcat-metadata) root
-project at source revision `925e0104d33978d7507d28200548ea2cecb06131` and pins
+project at source revision `df64a1b77cd0c9da38ba269d7be778e70e66ac74` and pins
 the writer contract in
 `scripts/fatcat_packaging_contract.py`; build and installation steps are in
 [the desktop setup guide](desktop-electron.md).
 
 FatCat 发行包名为 `fatcat-metadata`，导入名为 `fatcat_metadata`。
 导入模板末尾缺失的冲刷参数对会在槽位投影前补齐，已有参数和自定义冲刷矩阵保留。
-本体使用 `fatcat-metadata==0.1.10`，支持 H3C 及下列切片配置，保留 Windows 长路径支持，并用
+本体使用 `fatcat-metadata==0.1.11`，支持 H3C 及下列切片配置，保留 Windows 长路径支持，并用
 `native_project_source` 只解析所选机型依赖。通过 `requirements.txt`
 安装 PyPI 正式 wheel。X2D 支持按耗材名称指定外置料盘。
 内置工艺与耗材都按原生打印机兼容规则筛选；机器继承到不兼容的默认工艺时，
@@ -95,9 +99,12 @@ FatCat 发行包名为 `fatcat-metadata`，导入名为 `fatcat_metadata`。
 FatCat 在槽位选择与合并前补齐声明的原生耗材默认数组，保留已有逐槽参数与变体分组。
 Lumina 按 SDK 提供的原生几何规则规划 Flash 肋条塔；肋条塔无法放入时可选择原生
 矩形塔，不缩放模型。
+Orca 按所选工艺的预冲量摆放擦料塔，肋条塔放不下时可在模型旁放置原生矩形塔。
+Snapmaker U1 还会按各耗材实际选中的预挤出量
+预留空间，并给黏附特性不同的材料分别留出擦料区。
 维护者从公开仓库
 [`MOVIBALE/fatcat-metadata`](https://github.com/MOVIBALE/fatcat-metadata) 的根项目构建，
-源码提交固定为 `925e0104d33978d7507d28200548ea2cecb06131`，并在
+源码提交固定为 `df64a1b77cd0c9da38ba269d7be778e70e66ac74`，并在
 `scripts/fatcat_packaging_contract.py` 维护 writer 合同；构建与安装步骤见
 [桌面环境指南](desktop-electron.md)。
 
@@ -132,7 +139,7 @@ Production 接口及 Windows 中文/长路径修复。源码构建固定同一�
 
 The current source pin includes Bambu Studio 02.09.01.70, OrcaSlicer 2.4.2,
 QIDI Studio 02.07.02.73, ElegooSlicer 1.5.3.5, Anycubic Slicer Next
-2.0.0.6, Flash Studio 1.7.19, Snapmaker Orca 2.4.1, and PrusaSlicer
+2.0.0.6, Flash Studio 1.7.19, Snapmaker Orca 2.4.1 (vendor presets 02.03.04.05), and PrusaSlicer
 3.0.0-alpha13 metadata.
 Native process defaults supply specific printing speeds. Lumina no longer sends
 the historical overall `print_speed` placeholder. Specific speed overrides follow

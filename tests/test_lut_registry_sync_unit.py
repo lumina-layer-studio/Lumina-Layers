@@ -883,6 +883,41 @@ def base_desktop_catalog(request: pytest.FixtureRequest) -> bytes:
     return base64.b64decode(golden["package_base64"])
 
 
+@pytest.mark.parametrize("count", [101, 200, 201])
+def test_offline_legacy_array_catalog_paginates_through_the_last_cached_lut(
+    desktop_registry, registry_api: TestClient, count: int,
+) -> None:
+    source = "https://registry.example/api/material-registry/v1"
+    directory = LUTManager.cloud_lut_sync_dir() / "catalogs"
+    channels = [("channel", "official"), ("channel", "community")]
+    for offset in range(0, count, 100):
+        params = [*channels, ("limit", "100"), ("offset", str(offset))]
+        # Ungrouped snapshots use the b2cf2d21 wire format: hashed query
+        # filename and a bare response body with no pagination metadata.
+        snapshot = registry_catalog_cache.CatalogSnapshot(directory, source, "/luts/catalog", params)
+        snapshot.store(httpx.Response(200, json=[{"lut_id": f"R{i}"} for i in range(offset, min(offset + 100, count))]))
+    other = registry_catalog_cache.CatalogSnapshot(
+        directory, source, "/luts/catalog", [("channel", "official"), ("limit", "100"), ("offset", "0")],
+    )
+    other.store(httpx.Response(200, json={"items": [{"lut_id": "other"}], "total": 999}))
+
+    def offline(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("offline", request=request)
+
+    desktop_registry(offline)
+    found = []
+    totals = []
+    for offset in range(0, count, 100):
+        response = registry_api.get("/api/lut-registry/catalog", params={"limit": 100, "offset": offset})
+        assert response.status_code == 200
+        page = response.json()
+        assert page["cached"] is True
+        found.extend(item["lut_id"] for item in page["items"])
+        totals.append(page["total"])
+    assert found == [f"R{i}" for i in range(count)]
+    assert totals == [count] * len(totals)
+
+
 @pytest.mark.parametrize("base_desktop_catalog", [False, True], ids=["ui-pages-only", "older-exact-page"], indirect=True)
 def test_upgrade_reconstructs_base_desktop_pages_from_the_current_query_only(
     desktop_registry, base_desktop_catalog: bytes, _isolated_lut_dir: Path,

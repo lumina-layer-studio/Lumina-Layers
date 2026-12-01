@@ -75,6 +75,7 @@ jobs:
             src/__tests__/material-recipe-query-panel.test.tsx \
             src/api/__tests__/client.test.ts \
             src/utils/__tests__/bugReportContext.test.ts
+          python scripts/run_vitest.py run src/__tests__/lut-cloud-sync-panel.test.tsx
           pnpm --dir frontend exec tsc --noEmit -p tsconfig.app.json
       - name: Exercise OpenMP isolation in the macOS source environment
         if: runner.os == 'macOS'

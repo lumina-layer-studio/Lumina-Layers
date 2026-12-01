@@ -3,6 +3,8 @@ import "./communityTestMocks";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import LutCloudSyncPanel from "../components/LutCloudSyncPanel";
+import * as i18n from "../i18n/context";
+import { useSettingsStore } from "../stores/settingsStore";
 import {
   fetchCloudLutRegistryCatalog,
   fetchCloudLutRegistryStatus,
@@ -227,6 +229,50 @@ describe("LutCloudSyncPanel", () => {
     await waitFor(() => expect(screen.getByText(/offline/)).toBeInTheDocument());
     expect(screen.getByRole("button", { name: /Official CMYW LUT/ })).toBeInTheDocument();
     expect(screen.queryByText(/目录已刷新|Catalog refreshed/i)).not.toBeInTheDocument();
+  });
+  it.each(["older first", "latest first"])("announces installation when the latest catalog settles (%s)", async (order) => {
+    const baseline = await fetchCloudLutRegistryCatalog();
+    const latest = { ...baseline, total: 1, items: [
+      { ...baseline.items[0], local_state: "installed", display: { name: "Latest catalog entry" } },
+    ] };
+    let finishOlder!: (page: typeof baseline) => void;
+    let finishLatest!: (page: typeof baseline) => void;
+    vi.mocked(fetchCloudLutRegistryCatalog).mockClear()
+      .mockResolvedValueOnce(baseline)
+      .mockReturnValueOnce(new Promise(resolve => { finishOlder = resolve; }))
+      .mockReturnValueOnce(new Promise(resolve => { finishLatest = resolve; }));
+    const onInstalled = vi.fn();
+    const actual = await vi.importActual<typeof i18n>("../i18n/context");
+    const useLocale = vi.spyOn(i18n, "useI18n").mockImplementation(actual.useI18n);
+    const { unmount } = render(<LutCloudSyncPanel onInstalled={onInstalled} />, { wrapper: actual.I18nProvider });
+    const success = /已将「Official CMYW LUT」添加到本地|Added “Official CMYW LUT” to library/;
+    const { language, setLanguage } = useSettingsStore.getState();
+    try {
+      const card = (await screen.findByText("Official CMYW LUT")).closest("article")!;
+      fireEvent.click(within(card).getByRole("button", { name: "下载到本地" }));
+      await waitFor(() => expect(fetchCloudLutRegistryCatalog).toHaveBeenCalledTimes(2));
+      // Changing language starts a fresh status/catalog read in this mounted panel.
+      act(() => setLanguage("en"));
+      await waitFor(() => expect(fetchCloudLutRegistryCatalog).toHaveBeenCalledTimes(3));
+      if (order === "older first") {
+        await act(async () => finishOlder(baseline));
+        expect(onInstalled).not.toHaveBeenCalled();
+        expect(screen.queryByText(success)).not.toBeInTheDocument();
+      }
+      await act(async () => finishLatest(latest));
+      expect(screen.getByText("Latest catalog entry")).toBeInTheDocument();
+      expect(onInstalled).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(success)).toBeInTheDocument();
+      if (order === "latest first") {
+        await act(async () => finishOlder(baseline));
+        expect(screen.getByText("Latest catalog entry")).toBeInTheDocument();
+        expect(onInstalled).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      unmount();
+      setLanguage(language);
+      useLocale.mockRestore();
+    }
   });
   it("identifies offline catalog snapshots while keeping downloads explicit", async () => {
     const response = await fetchCloudLutRegistryCatalog();

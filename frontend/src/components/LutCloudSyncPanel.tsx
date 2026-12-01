@@ -160,8 +160,12 @@ export default function LutCloudSyncPanel({ initialPersonalFilter = "all", initi
   const [error, setError] = useState<string | null>(null);
   const generation = useRef(0);
   const offset = useRef(0);
+  const inFlightCatalog = useRef<{
+    read: Promise<boolean>;
+    follow: (latest: Promise<boolean>) => void;
+  } | null>(null);
 
-  const loadCatalogAndStatus = useCallback(async (refresh = false) => {
+  const readCatalogAndStatus = useCallback(async (refresh: boolean) => {
     const request = ++generation.current;
     setIsLoading(true);
     setIsLoadingMore(false);
@@ -196,6 +200,21 @@ export default function LutCloudSyncPanel({ initialPersonalFilter = "all", initi
       if (request === generation.current) setIsLoading(false);
     }
   }, [t]);
+
+  const loadCatalogAndStatus = useCallback((refresh = false) => {
+    const previous = inFlightCatalog.current;
+    const read = readCatalogAndStatus(refresh);
+    const ready = new Promise<boolean>((resolve, reject) => {
+      inFlightCatalog.current = { read, follow: resolve };
+      read.then(resolve, reject);
+    });
+    // Waiters on an older read adopt its replacement immediately, even if
+    // the older network request never returns.
+    previous?.follow(ready);
+    return ready.finally(() => {
+      if (inFlightCatalog.current?.read === read) inFlightCatalog.current = null;
+    });
+  }, [readCatalogAndStatus]);
 
   useEffect(() => {
     void loadCatalogAndStatus();

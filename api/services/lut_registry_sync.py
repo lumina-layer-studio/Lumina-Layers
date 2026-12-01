@@ -410,16 +410,29 @@ def _normalize_catalog_item(
     return normalized
 
 
-def _normalize_catalog_response(payload: Any, config: LutRegistryConfig) -> dict[str, Any]:
+def _normalize_catalog_response(
+    payload: Any, config: LutRegistryConfig, *, offset: int, pages: CatalogPageSnapshot | None,
+) -> dict[str, Any]:
     if isinstance(payload, list):
         items = payload
-        total = len(items)
+        total = None
     elif isinstance(payload, dict):
         raw_items = payload.get("items", payload.get("luts", []))
         items = raw_items if isinstance(raw_items, list) else []
-        total = payload.get("total", payload.get("total_count", len(items)))
+        total = payload.get("total", payload.get("total_count"))
     else:
         raise LutRegistryRemoteError("LUT catalog response must be a JSON object or list")
+
+    if total is None:
+        total = offset + len(items)
+        if pages is not None:
+            # Legacy arrays describe a slice. Sibling pages from this query
+            # and generation establish how far pagination can actually reach.
+            for snapshot in pages.related_payloads():
+                page = _catalog_page(snapshot)
+                if page is not None and (page.rows or page.total is not None):
+                    extent = page.total if page.total is not None else page.offset + len(page.rows)
+                    total = max(total, extent)
 
     index = _read_installed_index_safe()
     normalized_items = [
@@ -742,7 +755,7 @@ def _fetch_lut_catalog(
         if preview_ids is not None:
             return {"source_scope": scope, "previews": _preview_rows(body, set(preview_ids))}
         return {
-            **_normalize_catalog_response(body, config),
+            **_normalize_catalog_response(body, config, offset=_bounded_offset(offset), pages=pages),
             "source_scope": scope,
             "cached": response.headers.get("x-lumina-catalog-cached") == "true",
             "fetched_at": response.headers.get("x-lumina-catalog-fetched-at"),

@@ -952,10 +952,7 @@ async def extractor_colorchecker_warp_preview(
             patch_orientation=patch_orientation,
         )
     except ColorCheckerUnavailableError as exc:
-        raise HTTPException(
-            status_code=500,
-            detail=COLORCHECKER_SERVICE_UNAVAILABLE_DETAIL,
-        ) from exc
+        raise HTTPException(503, detail={"code": "colorchecker_unavailable", "message": COLORCHECKER_SERVICE_UNAVAILABLE_DETAIL, "recoverable": True}) from exc
     except ColorCheckerCalibrationError as exc:
         raise HTTPException(
             status_code=422,
@@ -1042,10 +1039,7 @@ async def extractor_colorchecker_detect_chart(
             **reference_kwargs,
         )
     except ColorCheckerUnavailableError as exc:
-        raise HTTPException(
-            status_code=500,
-            detail=COLORCHECKER_SERVICE_UNAVAILABLE_DETAIL,
-        ) from exc
+        raise HTTPException(503, detail={"code": "colorchecker_unavailable", "message": COLORCHECKER_SERVICE_UNAVAILABLE_DETAIL, "recoverable": True}) from exc
     except ColorCheckerCalibrationError as exc:
         raise HTTPException(
             status_code=422,
@@ -1200,15 +1194,12 @@ async def extractor_colorchecker_calibrate(
             "ColorChecker calibration failed because the service is unavailable",
             extra={
                 "event": "extractor_colorchecker_calibrate_failed",
-                "status_code": 500,
+                "status_code": 503,
                 "error_type": type(exc).__name__,
                 "error_message": str(exc),
             },
         )
-        raise HTTPException(
-            status_code=500,
-            detail=COLORCHECKER_SERVICE_UNAVAILABLE_DETAIL,
-        ) from exc
+        raise HTTPException(503, detail={"code": "colorchecker_unavailable", "message": COLORCHECKER_SERVICE_UNAVAILABLE_DETAIL, "recoverable": True}) from exc
     except ColorCheckerCalibrationError as exc:
         if full_png_path is not None:
             try:

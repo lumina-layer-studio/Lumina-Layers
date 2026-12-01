@@ -29,6 +29,7 @@ from api.preview_cache_artifacts import (
 from api.routers.converter import replace as replace_router
 from api.session_store import SessionStore
 from api.schemas.converter import EditorCommitStatusResponse
+from tests.structured_error_assertions import expired_preview_message
 
 client: TestClient = TestClient(app)
 
@@ -1251,8 +1252,8 @@ class TestSourceColorPickCanary:
 
         assert response.status_code == 409
         detail = response.json()["detail"]
-        assert "Re-run preview" in detail
-        assert str(stale_path) not in detail
+        assert "Re-run preview" in expired_preview_message(detail)
+        assert str(stale_path) not in str(detail)
 
     def test_source_color_pick_emits_converter_source_color_pick_done_canary(
         self,

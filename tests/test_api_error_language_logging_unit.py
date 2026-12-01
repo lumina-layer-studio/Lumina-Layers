@@ -78,11 +78,12 @@ def test_api_error_logs_use_specific_events_with_actionable_language(tmp_path: P
     assert responses["validation_422"].status_code == 422
     assert responses["validation_422"].headers.get("x-request-id")
     assert responses["http_500"].status_code == 500
-    assert responses["http_500"].json() == {"detail": "forced server failure"}
+    assert responses["http_500"].json()["detail"]["code"] == "internal_processing_error"
+    assert "forced server failure" not in responses["http_500"].text
     assert responses["http_500"].headers.get("x-test-error") == "preserved"
     assert responses["http_500"].headers.get("x-request-id")
     assert responses["unhandled_500"].status_code == 500
-    assert responses["unhandled_500"].json() == {"detail": "Internal server error"}
+    assert responses["unhandled_500"].json()["detail"] == responses["http_500"].json()["detail"]
     assert responses["unhandled_500"].headers.get("x-request-id")
 
     events = [record["event"] for record in records]

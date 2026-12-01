@@ -38,9 +38,9 @@ from core.mesh_export_parts import (
     get_mesh_export_part_ranges,
     mesh_export_parts_are_conditional,
 )
+from core.print_layers import BackingProcess
 from core.backing_infill import (
     get_viewing_surface_solid_z_ranges,
-    normalize_backing_infill_density_percent,
     resolve_effective_backing_infill_density_percent,
 )
 from core.wipe_tower_placement import (
@@ -1030,9 +1030,6 @@ class Slicer3MFWriter:
         self.watermark = watermark
         self.enable_relief = bool(enable_relief)
         self.coating_regions = coating_regions
-        self.enable_base_layer_height_modifier = bool(
-            enable_base_layer_height_modifier
-        ) and not self.enable_relief
         self.enable_wipe_tower_auto_placement = bool(
             enable_wipe_tower_auto_placement
         )
@@ -1042,25 +1039,13 @@ class Slicer3MFWriter:
         if normalized_face_orientation not in _VALID_LAYER_CONFIG_FACES:
             normalized_face_orientation = "down"
         self.face_orientation = normalized_face_orientation
-        self.requested_backing_infill_density_percent = (
-            normalize_backing_infill_density_percent(
-                backing_infill_density_percent
-            )
+        backing = BackingProcess.resolve(
+            backing_infill_density_percent, self.base_height_mm, self.face_orientation,
+            relief=self.enable_relief, layer_modifier=bool(enable_base_layer_height_modifier),
         )
-        if (
-            self.enable_relief
-            and self.requested_backing_infill_density_percent < 100
-        ):
-            raise ValueError(
-                "Sparse backing infill is not supported for variable-height relief exports."
-            )
-        self.effective_backing_infill_density_percent = (
-            resolve_effective_backing_infill_density_percent(
-                self.requested_backing_infill_density_percent,
-                base_height_mm=self.base_height_mm,
-                face=self.face_orientation,
-            )
-        )
+        self.enable_base_layer_height_modifier = backing.layer_modifier
+        self.requested_backing_infill_density_percent = backing.requested_density
+        self.effective_backing_infill_density_percent = backing.density
         self.settings = export_process_settings(
             self.slicer, self.DEFAULT_SETTINGS, settings, self.effective_backing_infill_density_percent,
         )

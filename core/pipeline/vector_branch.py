@@ -39,8 +39,8 @@ import trimesh
 
 from api.structured_logging import get_logger
 from config import BedManager
-from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm, resolve_print_structure, resolve_vector_line_width_mm
-from core.errors import CachedPreviewAnalysisError, TemplateLayoutError
+from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm, resolve_export_plan, resolve_vector_line_width_mm
+from core.errors import CachedPreviewAnalysisError, CoreError
 from core.color_similarity import parse_hex_color, rgb_to_hex
 from core.geometry_utils import create_keychain_loop
 from core.keychain_attachment import (
@@ -936,23 +936,11 @@ def _update_bambu_base_layer_ctx_for_vector(
             preserves the historical printer default.\uff08\u5b9e\u9645\u77e2\u91cf\u5c42\u9ad8\uff1b``None``
             \u65f6\u6cbf\u7528\u5386\u53f2\u6253\u5370\u673a\u9ed8\u8ba4\u503c\u3002\uff09
     """
-    layer_h = resolve_layer_height_mm(ctx if layer_height_mm is None else {"layer_height_mm": layer_height_mm})
-    backing_layer_count = max(1, int(round(float(thickness_mm) / layer_h)))
-    base_height_mm = backing_layer_count * layer_h
-    color_height_mm = max(0, int(num_layers)) * layer_h
-    if ctx.get("enable_coating"):
-        color_height_mm += resolve_coating_height_mm(ctx.get("coating_height_mm"))
-
-    face_orientation = resolve_print_structure(
-        structure_mode, color_mode, ctx.get("material_source"), relief=bool(ctx.get("enable_relief")),
-    ).face
-
-    ctx["bambu_base_height_mm"] = float(base_height_mm)
-    ctx["bambu_color_height_mm"] = float(color_height_mm)
-    ctx["bambu_face_orientation"] = face_orientation
-    ctx["enable_base_layer_height_modifier"] = bool(
-        ctx.get("enable_base_layer_height_modifier", True)
-    ) and not bool(ctx.get("enable_relief", False))
+    facts = {**ctx, "structure_mode": structure_mode, "color_mode": color_mode,
+             "color_layers": num_layers, "spacer_thick": thickness_mm}
+    if layer_height_mm is not None:
+        facts["layer_height_mm"] = layer_height_mm
+    ctx.update(resolve_export_plan(facts).mesh_metadata())
 
 
 # ===================================================================
@@ -2404,14 +2392,8 @@ def _run_vector_branch(ctx: dict) -> dict:
             )
             return ctx
 
-        _lw = resolve_vector_line_width_mm(ctx.get("nozzle_size", "0.4"))
-        layer_height_setting = f"{_resolve_vector_layer_height_mm(ctx):g}"
-        vec_print_settings = {
-            "layer_height": layer_height_setting,
-            "initial_layer_height": layer_height_setting,
-            "line_width": _lw,
-            "initial_layer_line_width": _lw,
-        }
+        plan = resolve_export_plan(ctx)
+        vec_print_settings = plan.layer_settings(vector_line_width=resolve_vector_line_width_mm(ctx.get("nozzle_size")))
 
         # ------------------------------------------------------------------
         # Keep the source artwork appearance in the native package and 2D preview.
@@ -2448,7 +2430,7 @@ def _run_vector_branch(ctx: dict) -> dict:
                 )
 
         if ctx.get("add_loop"):
-            validate_keychain_export(scene, separate_backing=ctx.get("backing_output") == "separate_project")
+            validate_keychain_export(scene, separate_backing=plan.split_backing)
         export_t0 = time.perf_counter()
         # Cover thumbnail source resolution priority:
         # 1. ``ctx['svg_raster_preview_bytes']`` (rasterized SVG preview bytes
@@ -2477,23 +2459,18 @@ def _run_vector_branch(ctx: dict) -> dict:
             nozzle_size=ctx.get("nozzle_size", "0.4"),
             project_slot_names=vec_slot_list,
             material_types=ctx.get("material_types"),
-            backing_output=ctx.get("backing_output", "same_project"),
+            backing_output="separate_project" if plan.split_backing else "same_project",
             external_spool_material=ctx.get("external_spool_material"),
             native_filament_profiles=ctx.get("native_filament_profiles"),
-            enable_base_layer_height_modifier=(
-                bool(ctx.get("enable_base_layer_height_modifier", True))
-                and not bool(ctx.get("enable_relief", False))
-            ),
+            enable_base_layer_height_modifier=plan.backing.layer_modifier,
             enable_wipe_tower_auto_placement=bool(
                 ctx.get("enable_wipe_tower_auto_placement", True)
             ),
-            enable_relief=bool(ctx.get("enable_relief", False)),
-            base_height_mm=float(ctx.get("bambu_base_height_mm", 0.0)),
-            color_height_mm=float(ctx.get("bambu_color_height_mm", 0.0)),
-            face_orientation=str(ctx.get("bambu_face_orientation", "down")),
-            backing_infill_density_percent=int(
-                ctx.get("backing_infill_density_percent", 100)
-            ),
+            enable_relief=plan.relief,
+            base_height_mm=plan.base_height_mm,
+            color_height_mm=plan.color_height_mm,
+            face_orientation=plan.structure.face,
+            backing_infill_density_percent=plan.backing.requested_density,
             cover_source=vector_cover_source,
             coating_height_mm=coating_height_mm,
             device_profile_id=ctx.get("device_profile_id") or None,
@@ -2505,7 +2482,7 @@ def _run_vector_branch(ctx: dict) -> dict:
                 else None
             ),
         )
-        if ctx.get("backing_output") == "separate_project":
+        if plan.split_backing:
             out_path = exported_path
         vector_timing["export_3mf_s"] = time.perf_counter() - export_t0
         log.info(
@@ -2625,7 +2602,7 @@ def _run_vector_branch(ctx: dict) -> dict:
         ctx["error"] = error_msg
         return ctx
 
-    except TemplateLayoutError:
+    except CoreError:
         raise
     except COORDINATOR_HANDLED_ERRORS as e:
         error_msg = (

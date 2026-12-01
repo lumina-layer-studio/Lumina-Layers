@@ -22,6 +22,7 @@ from core.material_color_solver import (
     MaterialParams,
     predict_material_recipe_srgb,
 )
+from tests.structured_error_assertions import expired_preview_message
 
 
 def _client_with_state() -> tuple[TestClient, SessionStore, FileRegistry]:
@@ -3007,7 +3008,7 @@ def test_region_recipe_endpoint_missing_material_matrix_returns_409() -> None:
         json={"session_id": session_id, "region_ids": ["r1"]},
     )
     assert response.status_code == 409
-    assert "material_matrix" in response.json()["detail"]
+    assert "material_matrix" in expired_preview_message(response.json()["detail"])
 
 
 def test_region_recipe_endpoint_no_regions_returns_409() -> None:
@@ -3056,7 +3057,7 @@ def test_apply_recipe_override_material_archive_missing_selected_materials_retur
         },
     )
     assert response.status_code == 409, response.text
-    assert "selected_materials" in response.json()["detail"]
+    assert "selected_materials" in expired_preview_message(response.json()["detail"])
     session_data = store.get(session_id)
     assert session_data is not None
     assert (

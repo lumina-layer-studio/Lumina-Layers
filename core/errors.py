@@ -5,8 +5,18 @@ Core modules should raise these exceptions instead of API-specific errors.
 
 from __future__ import annotations
 
+import errno
 from dataclasses import dataclass
 from typing import Any, Mapping
+
+
+def is_allocation_error(exc: BaseException) -> bool:
+    if isinstance(exc, MemoryError) or (isinstance(exc, OSError) and exc.errno == errno.ENOMEM):
+        return True
+    if getattr(exc, "code", None) == -4:
+        import cv2
+        return isinstance(exc, cv2.error)  # cv::Error::StsNoMem
+    return False
 
 
 @dataclass
@@ -18,6 +28,10 @@ class CoreError(Exception):
 
     def __str__(self) -> str:
         return self.detail
+
+    def __reduce__(self) -> tuple:
+        # Keyword construction leaves BaseException.args empty in a worker.
+        return type(self), (self.detail,), vars(self)
 
 
 class ExportStorageError(CoreError):
@@ -188,6 +202,9 @@ class NativeMaterialSelectionError(CoreValidationError):
         super().__init__(message)
         self.error_type = "native_material_selection_required"
 
+    def __reduce__(self) -> tuple:
+        return type(self), (self.material_selection,)
+
 
 class ExternalSpoolSelectionError(CoreValidationError):
     """The requested material cannot be assigned to the X2D external spool."""
@@ -263,6 +280,11 @@ class NativeSvgInvalidError(CoreValidationError):
         self.reason_code = str(reason_code)
         super().__init__(detail)
 
+    def __reduce__(self) -> tuple:
+        from functools import partial
+
+        return partial(type(self), reason_code=self.reason_code), (self.detail,)
+
 
 class NativeSvgInternalError(CoreProcessingError):
     """Report a native SVG ABI or processing failure without legacy retry.
@@ -273,6 +295,11 @@ class NativeSvgInternalError(CoreProcessingError):
     def __init__(self, detail: str, *, reason_code: str):
         self.reason_code = str(reason_code)
         super().__init__(detail)
+
+    def __reduce__(self) -> tuple:
+        from functools import partial
+
+        return partial(type(self), reason_code=self.reason_code), (self.detail,)
 
 
 class CachedPreviewAnalysisError(CoreError):

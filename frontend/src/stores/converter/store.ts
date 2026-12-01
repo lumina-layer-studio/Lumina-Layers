@@ -9,8 +9,11 @@ import { subscribeWithSelector } from "zustand/middleware";
 import { trackLuminaEvent } from "../../analytics/umami";
 import {
   apiErrorToVisibleMessage,
-  downloadResourceBlob,
-} from "../../api/client";
+  converterFailure,
+  extractApiErrorMeta,
+  previewRequiredError,
+} from "../../api/errorDetails";
+import { downloadResourceBlob } from "../../api/client";
 import {
   applyRecipeOverride as apiApplyRecipeOverride,
   autoDetectColors as apiAutoDetectColors,
@@ -349,6 +352,7 @@ async function recoverBrowserImagePreview(file: File, failedUrl: string): Promis
       error: tRuntime("converter_image_preview_failed", {
         error: visibleConverterError(error, tRuntime("api_error_http_default")),
       }),
+      errorMeta: extractApiErrorMeta(error),
     });
   }
   if (failedUrl.startsWith("blob:")) URL.revokeObjectURL(failedUrl);
@@ -1204,7 +1208,7 @@ async function settleReplacementPreviewError(
     contentCommitOperationId: guard.operationId,
     replacePreviewLoading: false,
     historyBusy: false,
-    error: visibleConverterError(error, fallback),
+    ...converterFailure(error, fallback),
   });
   return reconcileContentCommitStatus(
     current,
@@ -2093,6 +2097,7 @@ export const DEFAULT_STATE: ConverterState = {
   nativeMaterialSelectionLoading: false,
   nativeMaterialSelectionError: null,
   error: null,
+  errorMeta: null,
   previewImageUrl: null,
   modelUrl: null,
   lutList: [],
@@ -2321,7 +2326,7 @@ async function commitColorRemap(
       getState(), previewCommit, getState, setState, err, failureMessage,
     );
     if (!settlement.active || settlement.committed || settlement.unknown) return;
-    setState({ replacePreviewLoading: false, error: visibleConverterError(err, failureMessage) });
+    setState({ replacePreviewLoading: false, ...converterFailure(err, failureMessage) });
   }
 }
 
@@ -2391,7 +2396,7 @@ async function navigateEditorHistory(
     setState({
       historyBusy: false,
       replacePreviewLoading: false,
-      error: apiErrorToVisibleMessage(err, failureMessage),
+      ...converterFailure(err, failureMessage),
     });
   }
 }
@@ -2401,11 +2406,30 @@ const documentCommand = createDocumentCommandWrapper((action, blocked, options) 
 
 type ConverterStore = ConverterState & ConverterActions;
 
-const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
+function normalizeErrorPatch<T extends Partial<ConverterStore>>(patch: T): T {
+  if (!("error" in patch)) return patch;
+  if (patch.error && patch.errorMeta) return patch;
+  return { ...patch, errorMeta: patch.error ? {
+    code: null, statusCode: null, recoverable: true, action: null, stage: null, requestId: null,
+  } : null };
+}
+
+const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) => {
+  // External project restores and imperative updates use the same error contract as actions.
+  api.setState = (update, replace?: boolean) => {
+    const apply = (state: ConverterStore) => {
+      const patch = typeof update === "function" ? update(state) : update;
+      return patch === state ? state : normalizeErrorPatch(patch);
+    };
+    if (replace === true) publish((state) => apply(state) as ConverterStore, true);
+    else publish(apply);
+  };
   // Recompute derived relief values in the same state change as edits, restores and undo.
   const set = (update: Partial<ConverterStore> | ((state: ConverterStore) => Partial<ConverterStore>)) =>
     publish((state) => {
-      const patch = typeof update === "function" ? update(state) : update;
+      const result = typeof update === "function" ? update(state) : update;
+      if (result === state) return state;
+      const patch = normalizeErrorPatch(result);
       if (!(patch.enable_relief ?? state.enable_relief) || patch === state) return patch;
       const changed = (patch.spacer_thick !== undefined && patch.spacer_thick !== state.spacer_thick)
         || (patch.recipe_overrides !== undefined && patch.recipe_overrides !== state.recipe_overrides)
@@ -2470,7 +2494,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
         gradientGroupsSessionId: null,
         gradientSelection: null,
         selectedGradientRegions: [],
-        error: tRuntime("converter_session_expired"),
+        ...previewRequiredError(),
       });
     },
 
@@ -2554,7 +2578,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
             if (_get().imageFile !== file || _get().imagePreviewUrl !== null) {
               return;
             }
-            set({ error: rawPreviewFailureMessage(err) });
+            set({ error: rawPreviewFailureMessage(err), errorMeta: extractApiErrorMeta(err) });
           });
         return;
       }
@@ -2632,7 +2656,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
         }
       } catch (err) {
         set({
-          error: visibleConverterError(err, tRuntime("basic_image_rotation_failed")),
+          ...converterFailure(err, tRuntime("basic_image_rotation_failed")),
         });
       } finally {
         if (_get().isLoading) {
@@ -2780,6 +2804,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
       const previewUrl = URL.createObjectURL(file);
       set({
         modelSurfaceEnabled: true,
+        error: null,
         backing_infill_density_percent:
           BACKING_INFILL_DENSITY_DEFAULT_PERCENT,
         structure_mode: StructureModeEnum.SINGLE_SIDED,
@@ -2816,13 +2841,13 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
         if (_get().modelSurfaceFile !== file) {
           return;
         }
+        const message = visibleConverterError(err, tRuntime("model_surface_upload_failed"));
         set({
           modelSurfaceLoading: false,
           modelSurfaceModelFileId: null,
-          modelSurfaceError: visibleConverterError(
-            err,
-            tRuntime("model_surface_upload_failed"),
-          ),
+          modelSurfaceError: message,
+          error: message,
+          errorMeta: extractApiErrorMeta(err),
         });
       }
     }, { blocked: () => Promise.resolve() }),
@@ -2859,13 +2884,15 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
         return;
       }
       if (!state.modelSurfaceModelFileId || !Number.isFinite(faceIndex)) {
-        set({ modelSurfaceError: tRuntime("model_surface_error_upload_first") });
+        const message = tRuntime("model_surface_error_upload_first");
+        set({ modelSurfaceError: message, error: message });
         return;
       }
       const modelFileId = state.modelSurfaceModelFileId;
       set({
         modelSurfaceSelecting: true,
         modelSurfaceError: null,
+        error: null,
       });
       try {
         const response: ModelSurfaceSelectResponse = await apiSelectModelSurface(
@@ -2899,12 +2926,12 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
         if (_get().modelSurfaceModelFileId !== modelFileId) {
           return;
         }
+        const message = visibleConverterError(err, tRuntime("model_surface_select_failed"));
         set({
           modelSurfaceSelecting: false,
-          modelSurfaceError: visibleConverterError(
-            err,
-            tRuntime("model_surface_select_failed"),
-          ),
+          modelSurfaceError: message,
+          error: message,
+          errorMeta: extractApiErrorMeta(err),
         });
       }
     }, { blocked: () => Promise.resolve() }),
@@ -4241,7 +4268,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
         }
         set({
           ...DEFAULT_PUZZLE_PREVIEW_STATE,
-          error: visibleConverterError(err, "Puzzle preview failed"),
+          ...converterFailure(err, "Puzzle preview failed"),
         });
         return false;
       }
@@ -4347,7 +4374,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
     applySelectionMutation: async (input) => {
       const initial = _get();
       if (!initial.sessionId) {
-        set({ error: "请先预览图片" });
+        set(previewRequiredError());
         return false;
       }
       const requestedSessionId = initial.sessionId;
@@ -4522,7 +4549,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
     detectRegion: async (x: number, y: number) => {
       const state = _get();
       if (!state.sessionId) {
-        set({ error: "请先预览图片" });
+        set(previewRequiredError());
         return;
       }
       const sessionIdAtRequest = state.sessionId;
@@ -4576,7 +4603,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
         });
       } catch (err) {
         set({
-          error: visibleConverterError(err, "Region detect failed"),
+          ...converterFailure(err, "Region detect failed"),
         });
       }
     },
@@ -4585,7 +4612,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
     detectAndAccumulateRegion: async (x: number, y: number) => {
       const state = _get();
       if (!state.sessionId) {
-        set({ error: "请先预览图片" });
+        set(previewRequiredError());
         return;
       }
       const sessionIdAtRequest = state.sessionId;
@@ -4646,7 +4673,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
         }
       } catch (err) {
         set({
-          error: visibleConverterError(err, "Region detect failed"),
+          ...converterFailure(err, "Region detect failed"),
         });
       }
     },
@@ -4798,7 +4825,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
       const initialState = _get();
       const sid = initialState.sessionId;
       if (!sid) {
-        set({ error: "请先预览图片" });
+        set(previewRequiredError());
         return;
       }
       const pendingSelection = waitForSelectionMutation(sid);
@@ -4893,7 +4920,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
         }
         set({
           replacePreviewLoading: false,
-          error: visibleConverterError(err, "区域颜色替换失败"),
+          ...converterFailure(err, "区域颜色替换失败"),
         });
       }
     },
@@ -4906,7 +4933,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
       const initialState = _get();
       const sid = initialState.sessionId;
       if (!sid) {
-        set({ error: "请先预览图片" });
+        set(previewRequiredError());
         return;
       }
       const pendingSelection = waitForSelectionMutation(sid);
@@ -4997,7 +5024,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
         if (_get().sessionId !== sid) return;
         set({
           replacePreviewLoading: false,
-          error: visibleConverterError(err, "区域颜色替换失败"),
+          ...converterFailure(err, "区域颜色替换失败"),
         });
       }
     },
@@ -5222,7 +5249,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
         if (_get().sessionId !== sid) return;
         set({
           replacePreviewLoading: false,
-          error: visibleConverterError(err, "合并去海带纹失败"),
+          ...converterFailure(err, "合并去海带纹失败"),
         });
       }
     },
@@ -5361,7 +5388,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
         if (_get().sessionId !== sid) return;
         set({
           replacePreviewLoading: false,
-          error: visibleConverterError(err, "区域二次量化失败"),
+          ...converterFailure(err, "区域二次量化失败"),
         });
       }
     },
@@ -5458,7 +5485,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
         if (_get().sessionId !== sid) return;
         set({
           replacePreviewLoading: false,
-          error: visibleConverterError(err, "合并换色失败"),
+          ...converterFailure(err, "合并换色失败"),
         });
       }
     },
@@ -5471,7 +5498,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
     ) => {
       const state = _get();
       if (!state.sessionId) {
-        set({ error: "请先预览图片" });
+        set(previewRequiredError());
         return;
       }
       await _get().commitRecipeOverride({
@@ -5495,7 +5522,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
       const virtualMaterials = request.virtual_materials;
       const initialState = _get();
       if (!initialState.sessionId || initialState.sessionId !== request.session_id) {
-        set({ error: "请先预览图片" });
+        set(previewRequiredError());
         return;
       }
       const sessionId = initialState.sessionId;
@@ -5618,7 +5645,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
               if (!settlement.active || settlement.committed || settlement.unknown) return;
         set({
           replacePreviewLoading: false,
-          error: visibleConverterError(err, "自定义配方应用失败"),
+          ...converterFailure(err, "自定义配方应用失败"),
         });
       }
     },
@@ -5712,7 +5739,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
           if (!settlement.active || settlement.committed || settlement.unknown) return true;
           set({
             replacePreviewLoading: false,
-            error: visibleConverterError(err, "Selection color replacement failed"),
+            ...converterFailure(err, "Selection color replacement failed"),
           });
         }
         return true;
@@ -5881,7 +5908,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
             if (_get().sessionId !== sid) return;
             set({
               replacePreviewLoading: false,
-              error: visibleConverterError(
+              ...converterFailure(
                 err,
                 "Multi-region color replacement failed",
               ),
@@ -6104,7 +6131,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
               previewBaseImageUrl:
                 clearRollbackState.previewBaseImageUrl ?? fallback,
               replacePreviewLoading: false,
-              error: visibleConverterError(err, "清空颜色调整失败"),
+              ...converterFailure(err, "清空颜色调整失败"),
             });
           });
       } else {
@@ -6201,7 +6228,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
         set({
           ...clearedHeightmapUploadState(),
           isLoading: false,
-          error: visibleConverterError(err, "Heightmap upload failed"),
+          ...converterFailure(err, "Heightmap upload failed"),
         });
       }
     },
@@ -6243,7 +6270,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
       } catch (err) {
         set({
           bedSizesLoading: false,
-          error: visibleConverterError(err, "热床尺寸列表加载失败"),
+          ...converterFailure(err, "热床尺寸列表加载失败"),
         });
       }
     },
@@ -6258,7 +6285,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
         await _get().refreshResourceCatalog();
       } catch (err) {
         set({
-          error: visibleConverterError(err, "LUT 上传失败"),
+          ...converterFailure(err, "LUT 上传失败"),
         });
         throw err;
       }
@@ -6332,7 +6359,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
       } catch (err) {
         set({
           lutListLoading: false,
-          error: visibleConverterError(err, "LUT 列表加载失败"),
+          ...converterFailure(err, "LUT 列表加载失败"),
           lutListError: visibleConverterError(err, "LUT 列表加载失败"),
         });
       }
@@ -6443,7 +6470,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
         }
         set({
           nativeBrandGroupsLoading: false,
-          error: visibleConverterError(err, "品牌目录加载失败"),
+          ...converterFailure(err, "品牌目录加载失败"),
         });
       }
     },
@@ -6476,7 +6503,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
         });
       } catch (err) {
         set({ legacyCatalogLoading: false, legacyCatalogError: visibleConverterError(err, "LUT 详情目录加载失败") });
-        _get().setError(visibleConverterError(err, "LUT 详情目录加载失败"));
+        set(converterFailure(err, "LUT 详情目录加载失败"));
       }
     },
 
@@ -6539,6 +6566,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
         set({
           lutColorsLoading: false,
           error: lutErrorToVisibleMessage(err, "LUT 颜色加载失败"),
+          errorMeta: extractApiErrorMeta(err),
         });
       }
     },
@@ -6889,7 +6917,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
         if (!settlement.active || settlement.committed || settlement.unknown) return;
         set({
           replacePreviewLoading: false,
-          error: visibleConverterError(err, "去海带纹替换失败"),
+          ...converterFailure(err, "去海带纹替换失败"),
         });
       }
     },
@@ -7231,7 +7259,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
             if (isStalePreviewRequest()) return;
             if (_get().sessionId !== freeColorRestoreSessionId) return;
             set({
-              error: visibleConverterError(
+              ...converterFailure(
                 err,
                 "Free color restore failed",
               ),
@@ -7329,7 +7357,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
         }
         set({
           isLoading: false,
-          error: visibleConverterError(err, "预览失败"),
+          ...converterFailure(err, "预览失败"),
         });
         trackLuminaEvent("lumina_converter_preview_failed", {
           source_version: state.source_version,
@@ -7430,7 +7458,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
       } catch (err) {
         set({
           isCropping: false,
-          error: visibleConverterError(err, "Crop failed"),
+          ...converterFailure(err, "Crop failed"),
         });
       }
     }, { blocked: () => Promise.resolve() }),
@@ -7461,7 +7489,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
       } catch (err) {
         set({
           autoDetectColorsLoading: false,
-          error: visibleConverterError(err, "Auto color detection failed"),
+          ...converterFailure(err, "Auto color detection failed"),
         });
       }
     }, { blocked: () => Promise.resolve() }),
@@ -7513,7 +7541,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
               if (_get().imageFile !== lastFile || _get().imagePreviewUrl !== null) {
                 return;
               }
-              set({ error: rawPreviewFailureMessage(err) });
+              set({ error: rawPreviewFailureMessage(err), errorMeta: extractApiErrorMeta(err) });
             });
         } else {
           const previewUrl = URL.createObjectURL(lastFile);
@@ -7745,7 +7773,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
               if (_get().imageFile !== singleFile || _get().imagePreviewUrl !== null) {
                 return;
               }
-              set({ error: rawPreviewFailureMessage(err) });
+              set({ error: rawPreviewFailureMessage(err), errorMeta: extractApiErrorMeta(err) });
             });
           return;
         }
@@ -7924,12 +7952,12 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
             colorRemapMap: previousMap,
             remapHistory: currentHistory.slice(0, -1),
             replacePreviewLoading: false,
-            error: visibleConverterError(err, "颜色替换失败"),
+            ...converterFailure(err, "颜色替换失败"),
           });
         } else {
           set({
             replacePreviewLoading: false,
-            error: visibleConverterError(err, "颜色替换失败"),
+            ...converterFailure(err, "颜色替换失败"),
           });
         }
       }
@@ -8035,7 +8063,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
             "Free color update failed",
           );
           if (settlement.unknown || settlement.committed || !settlement.active) return;
-          set({ error: visibleConverterError(err, "Free color update failed") });
+          set({ ...converterFailure(err, "Free color update failed") });
         }
       });
     }, { localEditor: true }),
@@ -8094,7 +8122,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get) => {
             "Free color clear failed",
           );
           if (settlement.unknown || settlement.committed || !settlement.active) return;
-          set({ error: visibleConverterError(err, "Free color clear failed") });
+          set({ ...converterFailure(err, "Free color clear failed") });
         }
       });
     }, { localEditor: true }),
@@ -8242,7 +8270,7 @@ export const converterDocumentHistory = installConverterDocumentHistory(useConve
     };
     if (isRawFileConverter(file) && !previewUrl) {
       void uploadImagePreview(file).then(result => publishDimensions(result.width, result.height, result.preview_url)).catch(error => {
-        if (useConverterStore.getState().imageFile === file) useConverterStore.setState({ error: rawPreviewFailureMessage(error) });
+        if (useConverterStore.getState().imageFile === file) useConverterStore.setState({ error: rawPreviewFailureMessage(error), errorMeta: extractApiErrorMeta(error) });
       });
     } else if (previewUrl) {
       const image = new Image();

@@ -157,7 +157,10 @@ def select_model_surface(
 
     resolved = registry.resolve(request.model_file_id)
     if resolved is None:
-        raise HTTPException(status_code=404, detail="Uploaded model file is unavailable.")
+        raise HTTPException(409, detail={
+            "code": "model_surface_source_unavailable", "message": "Upload the surface model again and select a surface.",
+            "stage": "model_surface", "recoverable": True,
+        })
     model_path, _filename = resolved
 
     try:
@@ -187,7 +190,9 @@ def select_model_surface(
             selection = select_planar_component(loaded.mesh, int(face_index))
             footprint = build_surface_footprint(loaded.mesh, selection.face_indices)
     except ModelSurfaceError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(422, detail=public_model_surface_error_detail(exc) or {
+            "code": "model_surface_selection_invalid", "message": "Select a valid model surface.", "recoverable": True,
+        }) from exc
 
     selection_id = str(uuid.uuid4())
     _cache_surface_selection(
@@ -339,7 +344,10 @@ def resolve_surface_preview_config(
     assert model_file_id is not None
     resolved = registry.resolve(model_file_id)
     if resolved is None:
-        raise HTTPException(status_code=404, detail="Uploaded model file is unavailable.")
+        raise HTTPException(409, detail={
+            "code": "model_surface_source_unavailable", "message": "Upload the surface model again and select a surface.",
+            "stage": "model_surface", "recoverable": True,
+        })
     model_path, _filename = resolved
 
     try:
@@ -367,7 +375,7 @@ def resolve_surface_preview_config(
         raise HTTPException(
             status_code=422,
             detail=public_model_surface_error_detail(exc)
-            or f"Invalid model surface preview configuration: {exc}",
+            or {"code": "model_surface_selection_invalid", "message": "Select a valid model surface.", "recoverable": True},
         ) from exc
 
     placement_public = asdict(placement)

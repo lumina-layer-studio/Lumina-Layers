@@ -280,7 +280,7 @@ def test_preview_rejects_selection_from_a_different_uploaded_model(
         },
     ).json()
 
-    with pytest.raises(HTTPException, match="Invalid model surface preview"):
+    with pytest.raises(HTTPException) as caught:
         resolve_surface_preview_config(
             registry=registry,
             model_file_id=second["model_file_id"],
@@ -298,6 +298,8 @@ def test_preview_rejects_selection_from_a_different_uploaded_model(
             ),
             source_path=str(image_path),
         )
+    assert caught.value.status_code == 422
+    assert caught.value.detail["code"] == "model_surface_selection_invalid"
 
 
 def _fake_worker_result(tmp_path) -> dict:

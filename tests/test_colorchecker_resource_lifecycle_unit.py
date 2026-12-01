@@ -30,6 +30,7 @@ from api.routers.extractor import (
 )
 from api.session_store import SessionStore
 from config import COLORCHECKER_TEMP_TTL_SECONDS, IMAGE_PREVIEW_MAX_EDGE
+from tests.structured_error_assertions import assert_internal_error
 
 _COLORCHECKER_PREVIEW_UNREADABLE_DETAIL = (
     "ColorChecker preview is unavailable or unreadable. "
@@ -42,9 +43,6 @@ _COLORCHECKER_PREVIEW_GENERATION_FAILED_DETAIL = (
 _COLORCHECKER_PREVIEW_SERVICE_UNAVAILABLE_DETAIL = (
     "ColorChecker preview service is unavailable. "
     "Check the server ColorChecker dependencies and try again."
-)
-_COLORCHECKER_PREVIEW_PREPARATION_FAILED_DETAIL = (
-    "ColorChecker preview could not be prepared. Please try again."
 )
 _PREVIEW_ARTIFACT_UNREADABLE_DETAIL = (
     "Preview artifact is unavailable or unreadable. "
@@ -231,8 +229,8 @@ def test_preview_artifact_rejects_unreadable_private_artifact_without_path(
     assert response.status_code == 422
     detail = response.json()["detail"]
     assert detail == _PREVIEW_ARTIFACT_UNREADABLE_DETAIL
-    assert bad_path not in detail
-    assert "cannot identify image file" not in detail
+    assert bad_path not in str(detail)
+    assert "cannot identify image file" not in str(detail)
 
 
 def test_preview_resource_upload_rejects_decode_error_without_path(monkeypatch) -> None:
@@ -279,8 +277,10 @@ def test_preview_resource_upload_hides_unavailable_error_detail(monkeypatch) -> 
         files={"file": ("chart.png", _png_bytes(), "image/png")},
     )
 
-    assert response.status_code == 500
-    assert response.json()["detail"] == _COLORCHECKER_PREVIEW_SERVICE_UNAVAILABLE_DETAIL
+    assert response.status_code == 503
+    assert response.json()["detail"] == {
+        "code": "colorchecker_unavailable", "message": _COLORCHECKER_PREVIEW_SERVICE_UNAVAILABLE_DETAIL, "recoverable": True,
+    }
     assert private_path not in response.text
     assert "cannot import" not in response.text
 
@@ -311,7 +311,7 @@ def test_extractor_colorchecker_source_bounds_registry_failure(
         app_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert response.json()["detail"] == _COLORCHECKER_PREVIEW_PREPARATION_FAILED_DETAIL
+    assert_internal_error(response.json()["detail"], "extractor")
     assert "colorchecker source registry unavailable" not in response.text
     assert "/Users/min/private" not in response.text
     assert len(registry.paths) == 1
@@ -808,8 +808,8 @@ def test_colorchecker_confirm_rejects_unreadable_source_preview_without_path(
     assert response.status_code == 422
     detail = response.json()["detail"]
     assert detail == _COLORCHECKER_PREVIEW_UNREADABLE_DETAIL
-    assert str(bad_preview_path) not in detail
-    assert "cannot identify image file" not in detail
+    assert str(bad_preview_path) not in str(detail)
+    assert "cannot identify image file" not in str(detail)
 
 
 def test_colorchecker_confirm_rejects_unreadable_full_artifact_without_path(
@@ -826,8 +826,8 @@ def test_colorchecker_confirm_rejects_unreadable_full_artifact_without_path(
     assert response.status_code == 422
     detail = response.json()["detail"]
     assert detail == _COLORCHECKER_UNREADABLE_DETAIL
-    assert bad_path not in detail
-    assert "cannot identify image file" not in detail
+    assert bad_path not in str(detail)
+    assert "cannot identify image file" not in str(detail)
 
 
 _UNSAFE_JSON_DETAIL_FRAGMENTS = ("Expecting", "line", "column", "char")
@@ -1114,8 +1114,10 @@ def test_colorchecker_calibrate_hides_unavailable_error_detail(
     finally:
         target_logger.removeHandler(caplog.handler)
 
-    assert response.status_code == 500
-    assert response.json()["detail"] == COLORCHECKER_SERVICE_UNAVAILABLE_DETAIL
+    assert response.status_code == 503
+    assert response.json()["detail"] == {
+        "code": "colorchecker_unavailable", "message": COLORCHECKER_SERVICE_UNAVAILABLE_DETAIL, "recoverable": True,
+    }
     assert private_path not in response.text
     assert "cannot import" not in response.text
 
@@ -1125,7 +1127,7 @@ def test_colorchecker_calibrate_hides_unavailable_error_detail(
         if getattr(record, "event", None) == "extractor_colorchecker_calibrate_failed"
     ]
     assert len(records) == 1
-    assert records[0].status_code == 500
+    assert records[0].status_code == 503
     assert records[0].error_type == "ColorCheckerUnavailableError"
     assert private_path in records[0].error_message
 
@@ -1369,8 +1371,10 @@ def test_colorchecker_detect_hides_unavailable_error_detail(
         data={"colorchecker_source_file_id": source_id},
     )
 
-    assert response.status_code == 500
-    assert response.json()["detail"] == COLORCHECKER_SERVICE_UNAVAILABLE_DETAIL
+    assert response.status_code == 503
+    assert response.json()["detail"] == {
+        "code": "colorchecker_unavailable", "message": COLORCHECKER_SERVICE_UNAVAILABLE_DETAIL, "recoverable": True,
+    }
     assert private_path not in response.text
     assert "cannot import" not in response.text
 
@@ -1515,8 +1519,8 @@ def test_extract_rejects_unreadable_colorchecker_full_artifact_without_path(
     assert response.status_code == 422
     detail = response.json()["detail"]
     assert detail == _COLORCHECKER_UNREADABLE_DETAIL
-    assert bad_path not in detail
-    assert "cannot identify image file" not in detail
+    assert bad_path not in str(detail)
+    assert "cannot identify image file" not in str(detail)
     assert captured == {}
 
 

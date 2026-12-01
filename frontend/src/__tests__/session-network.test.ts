@@ -47,9 +47,9 @@ describe("background session renewal", () => {
     pushAction.mockRestore();
   });
 
-  it("still offers a ticket when a user operation fails", async () => {
+  it("keeps gateway outages quiet during user operations", async () => {
     await expect(apiClient.post("/convert/replace-colors-batch", {})).rejects.toBeInstanceOf(AxiosError);
-    expect(useErrorTicketPromptStore.getState().pending?.path).toBe("/convert/replace-colors-batch");
+    expect(useErrorTicketPromptStore.getState().pending).toBeNull();
   });
 
   it("bounds renewal requests and forwards cancellation", async () => {

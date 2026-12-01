@@ -19,6 +19,7 @@ import numpy as np
 from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile
 from fastapi.responses import Response
 
+from api.errors import preview_session_expired
 from api.dependencies import get_session_store
 from api.project_workflows import resolve_project_lut
 
@@ -972,7 +973,7 @@ def get_lut_colors(lut_name: str, session_id: str | None = None, store: SessionS
     if session_id:
         session = store.get(session_id)
         if session is None:
-            raise HTTPException(404, "Project preview session expired")
+            raise preview_session_expired()
         path = session.get("lut_path")
     else:
         path = LUTManager.get_lut_path(lut_name)

@@ -1,6 +1,7 @@
 import type { PresetNameError, SavePresetResult, PresetOptions } from "../conversionPreferences";
 import type { PreviewGlbRender } from "../../utils/vectorPreviewRenderer";
-import type { ApiRequestOptions } from "../../api/client";
+import type { ApiRequestOptions, ConverterErrorMeta } from "../../api/client";
+export type { ConverterErrorMeta } from "../../api/client";
 import type {
   AutoHeightMode,
   BatchPreviewItem,
@@ -394,6 +395,7 @@ export interface ConverterRuntimeState {
   isLoading: boolean;
   isGenerating: boolean;
   error: string | null;
+  errorMeta: ConverterErrorMeta | null;
   previewImageUrl: string | null;
   modelUrl: string | null;
 

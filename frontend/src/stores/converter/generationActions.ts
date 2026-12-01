@@ -1,7 +1,7 @@
 import { trackLuminaEvent } from "../../analytics/umami";
 import { freezeGenerationProject } from "../../project/generationExport";
 import { useProjectSessionStore } from "../projectSessionStore";
-import { apiErrorToVisibleMessage as visibleConverterError } from "../../api/client";
+import { apiErrorToVisibleMessage as visibleConverterError, converterFailure, previewRequiredError } from "../../api/errorDetails";
 import {
   convertBatch as apiConvertBatch,
   convertGenerate as apiConvertGenerate,
@@ -166,7 +166,7 @@ function generationReplacements(state: ConverterState): ColorReplacementItem[] |
 }
 
 function generationSourceIdentity(state: ConverterState): string {
-  return JSON.stringify([buildConversionSourceParams(state), state.color_mode, state.enable_coating]);
+  return JSON.stringify([buildConversionSourceParams(state), effectiveConverterColorMode(state), state.enable_coating && !state.modelSurfaceEnabled]);
 }
 
 export function createGenerationActions(
@@ -204,7 +204,7 @@ export function createGenerationActions(
       const { sessionId, isLoading } = _get();
       if (isLoading) return null;
       if (!sessionId) {
-        set({ error: "请先预览图片" });
+        set(previewRequiredError());
         return null;
       }
       if (activeGenerations.has(sessionId)) return null;
@@ -384,7 +384,7 @@ export function createGenerationActions(
         await preflightMaterials(sessionId, params, "edit", isCurrent);
       } catch (error) {
         if (isCurrent()) {
-          set({ error: visibleConverterError(error, "native_material_load_failed") });
+          set({ ...converterFailure(error, "native_material_load_failed") });
         }
       } finally {
         if (_generateRequestSequence === sequence && (!batchMode || _batchRequestSequence === batchSequence)) {
@@ -654,7 +654,6 @@ export function createGenerationActions(
         // session preview cache and are selected by use_cached_matched_rgb.
         // 仅合并全局替色映射；空间局部改色保留在会话预览缓存中。
         const mergedReplacements = generationReplacements(state);
-        const colorMode = effectiveConverterColorMode(state);
         const sourceParams =
           buildConversionSourceParams(state);
         if (!sourceParams) {
@@ -664,6 +663,7 @@ export function createGenerationActions(
           return null;
         }
         const baseParams: ConvertGenerateRequest = buildGenerateParams(state, generateSettings, sourceParams, mergedReplacements, editor.confirmedEditorRevision(sessionId));
+        const colorMode = baseParams.color_mode;
         const projectSequence = useProjectSessionStore.getState().changeSequence;
         preparedParams = baseParams;
 
@@ -876,7 +876,7 @@ export function createGenerationActions(
           }
         }
         set({
-          error: visibleConverterError(err, "生成失败"),
+          ...converterFailure(err, "生成失败"),
         });
         trackLuminaEvent("lumina_converter_generate_failed", {
           source_version: state.source_version,
@@ -1044,7 +1044,7 @@ export function createGenerationActions(
         }
         set({
           batchLoading: false,
-          error: visibleConverterError(err, "批量处理失败"),
+          ...converterFailure(err, "批量处理失败"),
         });
         trackLuminaEvent("lumina_batch_convert_failed", {
           source_version: state.source_version,

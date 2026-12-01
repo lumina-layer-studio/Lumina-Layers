@@ -400,7 +400,7 @@ def _run_material_archive_branch(ctx: dict) -> dict:
                 substrate=substrate,
                 grid_resolution=requested_grid,
             )
-        except (MemoryError, RuntimeError, ValueError) as exc:
+        except (RuntimeError, ValueError) as exc:
             _log.error(
                 "Material solver cache load failed: %s",
                 exc,
@@ -595,7 +595,7 @@ def _run_material_archive_branch(ctx: dict) -> dict:
                 substrate=substrate,
                 grid_resolution=requested_grid,
             )
-        except (MemoryError, RuntimeError, ValueError) as exc:
+        except (RuntimeError, ValueError) as exc:
             _log.error(
                 "Material solver runtime build failed: %s",
                 exc,

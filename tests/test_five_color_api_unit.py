@@ -29,6 +29,7 @@ from api.routers.five_color import _engine_cache
 from api.schemas.five_color import BaseColorsResponse
 from config import LUTMetadata, PaletteEntry
 from core.five_color_combination import ColorQueryEngine, StackLUTLoader
+from tests.structured_error_assertions import assert_internal_error
 
 client = TestClient(create_app())
 
@@ -2083,12 +2084,9 @@ def test_get_base_colors_lut_load_failure_uses_public_error_language():
 
     assert resp.status_code == 500
     detail = resp.json()["detail"]
-    assert detail == (
-        "Unable to load the selected LUT. Check that the file exists and uses a "
-        "supported LUT format."
-    )
-    assert private_path not in detail
-    assert "bad header" not in detail
+    assert_internal_error(detail, "five_color")
+    assert private_path not in str(detail)
+    assert "bad header" not in str(detail)
 
 
 def test_get_base_colors_lut_loader_exception_uses_public_error_language():
@@ -2109,12 +2107,9 @@ def test_get_base_colors_lut_loader_exception_uses_public_error_language():
 
     assert resp.status_code == 500
     detail = resp.json()["detail"]
-    assert detail == (
-        "Unable to load the selected LUT. Check that the file exists and uses a "
-        "supported LUT format."
-    )
-    assert private_path not in detail
-    assert "line 1" not in detail
+    assert_internal_error(detail, "five_color")
+    assert private_path not in str(detail)
+    assert "line 1" not in str(detail)
 
 
 # ---------------------------------------------------------------------------
@@ -2944,7 +2939,7 @@ def test_generate_swatch_cleans_output_when_registry_fails(
     )
 
     assert response.status_code == 500
-    assert response.json()["detail"] == safe_detail
+    assert_internal_error(response.json()["detail"], "five_color")
     assert "registry backend unavailable" not in response.text
     assert "Internal server error" not in response.text
     records = [
@@ -3015,7 +3010,7 @@ def test_generate_swatch_hides_export_failure_detail(
         target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert response.json()["detail"] == safe_detail
+    assert_internal_error(response.json()["detail"], "five_color")
     assert private_path not in response.text
     assert "3MF export failed" not in response.text
 

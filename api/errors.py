@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import errno
+from urllib.error import HTTPError, URLError
+
+from concurrent.futures.process import BrokenProcessPool
+import httpx
 from fastapi import HTTPException
 from core.errors import (
     CoreDependencyError,
-    CoreError,
-    CoreProcessingError,
+    is_allocation_error,
+    CachedPreviewAnalysisError,
     CoreValidationError,
     MaterialArchiveUnavailableError,
     MaterialSyncBusyError,
@@ -51,6 +56,93 @@ WORKSHOP_BACKEND_STATUS_BY_CODE: dict[str, int] = {
 }
 
 
+def processing_stage(path: str) -> str:
+    """Resolve a stable public operation name without including request data."""
+    parts = path.strip("/").split("/")
+    namespace = parts[1] if len(parts) > 1 else ""
+    route = parts[2] if len(parts) > 2 else ""
+    if namespace == "convert":
+        if route.startswith("model-surface"):
+            return "model_surface"
+        return {
+            "generate": "export", "generate-large-format": "large_format",
+            "generate-puzzle": "puzzle", "puzzle-layout-preview": "puzzle",
+            "crop": "crop", "bed-preview": "bed_preview", "batch": "batch",
+            "glb-status": "preview_3d", "layer-images": "layer_images",
+            "export-materials": "preflight", "project-export-materials": "preflight",
+            "color-card": "export",
+        }.get(route, "preview")
+    if namespace == "system":
+        return "settings" if "settings" in route else "preview" if "preview" in route else "system"
+    return {
+        "material-sync": "material_sync", "preview-resources": "preview",
+        "extractor": "extractor", "calibration": "calibration", "lut": "lut",
+        "vectorize": "vectorizer", "vectorizer": "vectorizer", "workshop": "workshop",
+        "five-color": "five_color", "slicer": "slicer", "feedback": "feedback", "projects": "project",
+        "single-stage": "calibration",
+    }.get(namespace, "api")
+
+
+def preview_session_expired(message: str = "Preview data has expired. Run preview again.") -> HTTPException:
+    return HTTPException(409, detail={
+        "code": "preview_session_expired", "message": message,
+        "recoverable": True, "action": "rerun_preview",
+    })
+
+
+def internal_processing_error(stage: str) -> HTTPException:
+    return HTTPException(500, detail={
+        "code": "internal_processing_error", "stage": stage,
+        "message": "Processing failed. Use the request ID to locate the error.",
+        "recoverable": False,
+    })
+
+
+def resource_error(exc: BaseException, stage: str) -> HTTPException | None:
+    """Classify OS and transport failures using error types and platform error numbers."""
+    if is_allocation_error(exc):
+        return HTTPException(507, detail={
+            "code": "processing_out_of_memory", "stage": stage, "recoverable": True,
+            "message": "Reduce the target size or pixel density, or close other programs and retry.",
+        })
+    if stage == "material_sync":
+        if isinstance(exc, (httpx.HTTPStatusError, HTTPError)):
+            status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else exc.code
+            if status in (408, 504):
+                return to_http_exception(MaterialRegistryTimeoutError(), stage)
+            if 500 <= status < 600:
+                return to_http_exception(MaterialRegistryNetworkError(), stage)
+        cause = exc.reason if isinstance(exc, URLError) else exc
+        if isinstance(cause, (TimeoutError, httpx.TimeoutException)):
+            return to_http_exception(MaterialRegistryTimeoutError(), stage)
+        if isinstance(exc, (URLError, ConnectionError, httpx.RequestError)):
+            return to_http_exception(MaterialRegistryNetworkError(), stage)
+    if isinstance(exc, TimeoutError):
+        return HTTPException(504, detail={
+            "code": "processing_timeout", "stage": stage, "recoverable": True,
+            "message": "Processing timed out. Retry with a smaller input.",
+        })
+    if isinstance(exc, BrokenProcessPool):
+        return HTTPException(503, detail={
+            "code": "processing_worker_unavailable", "stage": stage, "recoverable": True,
+            "message": "The processing worker stopped. Retry the operation.",
+        })
+    if not isinstance(exc, OSError):
+        return None
+    winerror = getattr(exc, "winerror", None)
+    if exc.errno in {errno.ENOSPC, getattr(errno, "EDQUOT", -1)} or winerror in {39, 112}:
+        status, code, message = 507, "insufficient_storage", "Free up space on the destination drive and retry."
+    elif winerror in {32, 33} or exc.errno in {errno.EBUSY, getattr(errno, "ETXTBSY", -1)}:
+        status, code, message = 409, "file_in_use", "Close the program using the file and retry."
+    elif isinstance(exc, PermissionError) or exc.errno in {errno.EACCES, errno.EPERM, errno.EROFS} or winerror == 5:
+        status, code, message = 403, "file_permission_denied", "Check write access to the destination folder."
+    else:
+        return None
+    return HTTPException(status, detail={
+        "code": code, "stage": stage, "message": message, "recoverable": True,
+    })
+
+
 def to_http_exception(exc: Exception, context: str) -> HTTPException:
     """Map domain/unknown exceptions to stable HTTPException.
 
@@ -68,20 +160,24 @@ def to_http_exception(exc: Exception, context: str) -> HTTPException:
     """
     if isinstance(exc, HTTPException):
         return exc
+    if isinstance(exc, CachedPreviewAnalysisError):
+        return preview_session_expired()
+    if mapped := resource_error(exc, context):
+        return mapped
     if isinstance(exc, ExportStorageError):
         status = {"export_insufficient_storage": 507, "export_permission_denied": 403,
                   "export_file_in_use": 409}.get(exc.error_type, 500)
         return HTTPException(status, detail={
             "code": exc.error_type, "message": exc.detail, "volume": exc.volume,
             "stage": exc.stage, "available_bytes": exc.available_bytes,
-            "errno": exc.errno, "winerror": exc.winerror,
+            "errno": exc.errno, "winerror": exc.winerror, "recoverable": status != 500,
         })
     if isinstance(exc, PreviewCacheStorageError):
         return HTTPException(status_code=507, detail={
             "code": exc.error_type,
             "message": exc.detail,
             "field": exc.field,
-            "requested_bytes": exc.requested_bytes,
+            "requested_bytes": exc.requested_bytes, "recoverable": True,
             "free_bytes": exc.free_bytes,
         })
     if isinstance(exc, TemplateLayoutError):
@@ -146,6 +242,7 @@ def to_http_exception(exc: Exception, context: str) -> HTTPException:
                     if no_candidate
                     else "The exact dynamic material solver is temporarily unavailable."
                 ),
+                "recoverable": True,
                 "target_srgb": (
                     list(exc.target_srgb) if exc.target_srgb is not None else None
                 ),
@@ -161,7 +258,7 @@ def to_http_exception(exc: Exception, context: str) -> HTTPException:
                 "message": (
                     "The exact dynamic material solver is temporarily unavailable."
                 ),
-                "target_srgb": None,
+                "target_srgb": None, "recoverable": True,
                 "layer_count": None,
                 "stage": "exact_search_engine",
             },
@@ -175,16 +272,11 @@ def to_http_exception(exc: Exception, context: str) -> HTTPException:
         status = (409 if isinstance(exc, MaterialSyncBusyError) else
                   504 if isinstance(exc, MaterialRegistryTimeoutError) else
                   502 if isinstance(exc, MaterialRegistryNetworkError) else 422)
-        return HTTPException(status_code=status, detail={"code": exc.error_type, "message": exc.detail})
+        return HTTPException(status_code=status, detail={"code": exc.error_type, "message": exc.detail, "recoverable": True})
     if isinstance(exc, MaterialArchiveUnavailableError):
         return HTTPException(status_code=422, detail={"code": exc.error_type, "message": exc.detail})
     if isinstance(exc, CoreValidationError):
-        return HTTPException(status_code=422, detail=exc.detail)
+        return HTTPException(422, detail={"code": exc.error_type, "message": exc.detail, "recoverable": True})
     if isinstance(exc, CoreDependencyError):
-        return HTTPException(status_code=502, detail=exc.detail)
-    if isinstance(exc, (CoreProcessingError, CoreError)):
-        return HTTPException(status_code=500, detail=exc.detail)
-    return HTTPException(
-        status_code=500,
-        detail=f"{context} failed. Check the server log for details.",
-    )
+        return HTTPException(502, detail={"code": exc.error_type, "message": exc.detail, "recoverable": True})
+    return internal_processing_error(context)

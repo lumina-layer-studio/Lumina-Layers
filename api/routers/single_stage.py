@@ -22,6 +22,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Reques
 from starlette.requests import ClientDisconnect
 
 from config import MATERIALS_DIR, TEMP_DIR
+from api.errors import preview_session_expired
 from api.colorchecker_artifacts import load_colorchecker_full_rgb, scale_corner_points
 from api.dependencies import get_file_registry, get_session_store, get_worker_pool
 from api.errors import to_http_exception
@@ -3326,7 +3327,7 @@ async def material_solver_cache_suggest_colors(
     if isinstance(session_id, str) and session_id:
         session = store.get(session_id)
         if session is None:
-            raise HTTPException(404, "Project preview session expired")
+            raise preview_session_expired()
         if session.get("selected_materials") != dir_names:
             raise HTTPException(422, "Material selection differs from the project preview")
         materials = load_multiple_materials(dir_names, materials_dir=session.get("project_materials_dir"))

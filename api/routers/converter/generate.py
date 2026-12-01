@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Annotated, Literal, NamedTuple
+from api.errors import internal_processing_error, preview_session_expired, to_http_exception
 from api.project_resources import stage_project_resources, discard_project_resources
 
 import asyncio
@@ -32,7 +33,6 @@ from core.pipeline.svg_opacity import should_use_opacity_safe_svg_raster_fallbac
 from api.project_export import embed_generated_project, revision_bytes
 from api.dependencies import get_file_registry, get_session_store, get_worker_pool
 from api.editor_commit import get_editor_content_revision
-from api.errors import to_http_exception
 from api.export_device_validation import validate_export_device_selection
 from api.file_bridge import ensure_png_tempfile
 from api.file_registry import FileRegistry
@@ -151,7 +151,7 @@ def _assert_editor_snapshot_current(
             if latest_session is None:
                 if allow_missing_session:
                     return
-                raise HTTPException(status_code=404, detail="Session not found")
+                raise preview_session_expired("Session not found")
             actual_revision = get_editor_content_revision(latest_session)
             if actual_revision != expected_revision:
                 raise HTTPException(
@@ -188,13 +188,7 @@ def _snapshot_generation_session(session_data: dict) -> dict:
     try:
         return deepcopy(session_data)
     except (OSError, TypeError, ValueError, RuntimeError) as exc:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "Generation inputs could not be snapshotted safely; "
-                "refresh preview and try again."
-            ),
-        ) from exc
+        raise preview_session_expired('Generation inputs could not be snapshotted safely; refresh preview and try again.') from exc
 
 
 def _capture_generation_snapshot(
@@ -334,6 +328,12 @@ _MODEL_SURFACE_DEFAULT_POCKET_DEPTH_MM: float = 0.4
 _SELECT_ALL_COLOR_REGION_PREFIX = "__select_all_color__:"
 
 
+def _failure_log_message(exc: Exception) -> str:
+    if isinstance(exc, HTTPException):
+        return str(exc.detail.get("message", exc.detail) if isinstance(exc.detail, dict) else exc.detail)
+    return str(exc)
+
+
 def _model_generation_failure_exception(
     status_msg: object,
     *,
@@ -357,7 +357,7 @@ def _model_generation_failure_exception(
             status_code=422,
             detail=public_detail,
         )
-    return HTTPException(status_code=500, detail=MODEL_GENERATION_FAILED_DETAIL)
+    return internal_processing_error("export")
 
 
 class _GenerateBody(BaseModel):
@@ -382,11 +382,11 @@ def _prepare_model_surface_overlay_worker_params(
 
     model_path = session_data.get("surface_model_path")
     if not isinstance(model_path, str) or not model_path or not os.path.exists(model_path):
-        raise HTTPException(status_code=409, detail=MODEL_SURFACE_SOURCE_UNAVAILABLE_DETAIL)
+        raise preview_session_expired(MODEL_SURFACE_SOURCE_UNAVAILABLE_DETAIL)
 
     footprint = session_data.get("surface_footprint")
     if not isinstance(footprint, dict):
-        raise HTTPException(status_code=409, detail=MODEL_SURFACE_CONFIG_UNAVAILABLE_DETAIL)
+        raise preview_session_expired(MODEL_SURFACE_CONFIG_UNAVAILABLE_DETAIL)
 
     worker_params = dict(params)
     worker_params["surface_model_path"] = model_path
@@ -402,12 +402,9 @@ def _prepare_model_surface_overlay_worker_params(
             )
         )
     except (TypeError, ValueError) as exc:
-        raise HTTPException(
-            status_code=409,
-            detail=MODEL_SURFACE_CONFIG_UNAVAILABLE_DETAIL,
-        ) from exc
+        raise preview_session_expired(MODEL_SURFACE_CONFIG_UNAVAILABLE_DETAIL) from exc
     if pocket_depth_mm <= 0.0:
-        raise HTTPException(status_code=409, detail=MODEL_SURFACE_CONFIG_UNAVAILABLE_DETAIL)
+        raise preview_session_expired(MODEL_SURFACE_CONFIG_UNAVAILABLE_DETAIL)
     worker_params["surface_pocket_depth_mm"] = pocket_depth_mm
     worker_params["converter_params"] = _prepare_model_surface_converter_params(
         session_data,
@@ -432,10 +429,7 @@ def _prepare_model_surface_converter_params(
         try:
             converter_params["target_width_mm"] = float(target_width_mm)
         except (TypeError, ValueError) as exc:
-            raise HTTPException(
-                status_code=409,
-                detail=MODEL_SURFACE_CONFIG_UNAVAILABLE_DETAIL,
-            ) from exc
+            raise preview_session_expired(MODEL_SURFACE_CONFIG_UNAVAILABLE_DETAIL) from exc
 
     # Surface overlay uses the uploaded model as the final body. Disable
     # feature add-ons that would append standalone geometry to the artwork
@@ -521,15 +515,9 @@ def _require_preview_cache_for_generate(
     """
     cache = session_data.get("preview_cache")
     if cache is None:
-        raise HTTPException(
-            status_code=409,
-            detail=PREVIEW_CACHE_UNAVAILABLE_DETAIL,
-        )
+        raise preview_session_expired(PREVIEW_CACHE_UNAVAILABLE_DETAIL)
     if not isinstance(cache, dict):
-        raise HTTPException(
-            status_code=409,
-            detail=PREVIEW_CACHE_INVALID_DETAIL,
-        )
+        raise preview_session_expired(PREVIEW_CACHE_INVALID_DETAIL)
     if is_preview_cache_artifact_ref(cache):
         return get_preview_cache_metadata(cache), cache
     return cache, None
@@ -791,10 +779,7 @@ def _resolve_validated_large_format_cached_analysis_paths(
         EOFError,
         zipfile.BadZipFile,
     ) as exc:
-        raise HTTPException(
-            status_code=409,
-            detail=invalid_detail,
-        ) from exc
+        raise preview_session_expired(invalid_detail) from exc
 
     return (
         matched_rgb_path,
@@ -881,7 +866,7 @@ def _resolve_validated_edit_projection_paths(
         EOFError,
         zipfile.BadZipFile,
     ) as exc:
-        raise HTTPException(status_code=409, detail=invalid_detail) from exc
+        raise preview_session_expired(invalid_detail) from exc
 
     return (
         original_matched_rgb_path,
@@ -907,13 +892,13 @@ def _build_edit_projection_metadata(
             )
         source_h, source_w = (int(source_shape[0]), int(source_shape[1]))
     except (KeyError, TypeError, ValueError, IndexError, OverflowError) as exc:
-        raise HTTPException(status_code=409, detail=invalid_detail) from exc
+        raise preview_session_expired(invalid_detail) from exc
     if (
         source_h <= 0
         or source_w <= 0
         or mode not in {"delta", "recipe_masks"}
     ):
-        raise HTTPException(status_code=409, detail=invalid_detail)
+        raise preview_session_expired(invalid_detail)
     return {
         "mode": mode,
         "source_shape": [source_h, source_w],
@@ -925,13 +910,7 @@ def _require_loadable_material_archive_cache_path(
     field_name: str,
 ) -> str:
     if path is None:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"Preview cache missing {field_name}. Re-run preview before "
-                "generating material-archive models."
-            ),
-        )
+        raise preview_session_expired(f'Preview cache missing {field_name}. Re-run preview before generating material-archive models.')
 
     try:
         loaded = np.load(path, mmap_mode="r", allow_pickle=False)
@@ -947,14 +926,7 @@ def _require_loadable_material_archive_cache_path(
             if mmap_obj is not None:
                 mmap_obj.close()
     except (OSError, ValueError, TypeError) as exc:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"Preview cache {field_name} artifact is unavailable or "
-                "unreadable. Re-run preview before generating "
-                "material-archive models."
-            ),
-        ) from exc
+        raise preview_session_expired(f'Preview cache {field_name} artifact is unavailable or unreadable. Re-run preview before generating material-archive models.') from exc
 
     return path
 
@@ -1177,10 +1149,7 @@ def _require_large_format_cached_analysis_semantics(
         preview_layer_height_mm=preview_layer_height_mm,
     )
     if not matches:
-        raise HTTPException(
-            status_code=409,
-            detail=LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL,
-        )
+        raise preview_session_expired(LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL)
 
 
 def _require_standard_cached_analysis_semantics(
@@ -1212,10 +1181,7 @@ def _require_standard_cached_analysis_semantics(
         compare_target_width=False,
     )
     if not matches:
-        raise HTTPException(
-            status_code=409,
-            detail=STANDARD_CACHED_ANALYSIS_INVALID_DETAIL,
-        )
+        raise preview_session_expired(STANDARD_CACHED_ANALYSIS_INVALID_DETAIL)
 
 
 def _can_reuse_preview_analysis(
@@ -1452,14 +1418,7 @@ def _cache_field_array(
             mmap_mode=mmap_mode,
         )
     except (OSError, ValueError, TypeError, KeyError, EOFError) as exc:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"Preview cache {field_name} artifact is unavailable or "
-                "unreadable. Re-run preview before generating with "
-                "recipe overrides."
-            ),
-        ) from exc
+        raise preview_session_expired(f'Preview cache {field_name} artifact is unavailable or unreadable. Re-run preview before generating with recipe overrides.') from exc
     return hydrated.get(field_name)
 
 
@@ -1724,7 +1683,7 @@ def _prepare_recipe_override_worker_inputs(
     region_masks = session_data.get("selected_region_masks") or {}
     lut_metadata = cache.get("lut_metadata")
     if cached_material_matrix is None:
-        raise HTTPException(status_code=409, detail="Preview cache missing material_matrix")
+        raise preview_session_expired("Preview cache missing material_matrix")
     if not isinstance(region_masks, dict):
         region_masks = {}
     session_data["selected_region_masks"] = region_masks
@@ -1787,19 +1746,11 @@ def _prepare_recipe_override_worker_inputs(
             mmap_mode="r",
         )
         if cached_mask_solid is None:
-            raise HTTPException(
-                status_code=409,
-                detail="Preview cache missing mask_solid; re-run preview before generating with recipe overrides.",
-            )
+            raise preview_session_expired("Preview cache missing mask_solid; re-run preview before generating with recipe overrides.")
         mask_solid_arr = np.asarray(cached_mask_solid, dtype=bool)
         if mask_solid_arr.shape != material_matrix_override.shape[:2]:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "mask_solid shape does not match material_matrix; "
-                    "re-run preview before generating with recipe overrides."
-                ),
-            )
+            raise preview_session_expired("mask_solid shape does not match material_matrix; "
+                    "re-run preview before generating with recipe overrides.")
         material_matrix_override = _ensure_material_matrix_signed_capacity(
             material_matrix_override,
             -1,
@@ -2039,7 +1990,7 @@ async def convert_generate(
     lut_path: str | None = session_data.get("lut_path")
     session_material_source = session_data.get("material_source", "lut")
     if not image_path or not os.path.exists(image_path):
-        raise HTTPException(status_code=409, detail=SOURCE_IMAGE_UNAVAILABLE_DETAIL)
+        raise preview_session_expired(SOURCE_IMAGE_UNAVAILABLE_DETAIL)
     _validate_svg_hole_compensation(
         enabled=request.svg_hole_compensation_enabled,
         image_path=image_path,
@@ -2047,7 +1998,7 @@ async def convert_generate(
     )
     if session_material_source != "material_archive":
         if not lut_path or not os.path.exists(lut_path):
-            raise HTTPException(status_code=409, detail=LUT_DATA_UNAVAILABLE_DETAIL)
+            raise preview_session_expired(LUT_DATA_UNAVAILABLE_DETAIL)
     else:
         lut_path = "__material_archive__"
 
@@ -2128,13 +2079,10 @@ async def convert_generate(
             "color_palette",
         )
         if not color_palette:
-            raise HTTPException(
-                status_code=409,
-                detail=PREVIEW_COLOR_PALETTE_UNAVAILABLE_DETAIL,
-            )
+            raise preview_session_expired(PREVIEW_COLOR_PALETTE_UNAVAILABLE_DETAIL)
         hex_colors = [e["hex"] for e in color_palette if "hex" in e]
         if not hex_colors:
-            raise HTTPException(status_code=409, detail="color_palette has no hex entries.")
+            raise preview_session_expired("color_palette has no hex entries.")
         from core.color_card import generate_color_card_svg
         svg_path = generate_color_card_svg(hex_colors, show_labels=True, output_dir=TEMP_DIR)
         store.register_temp_file(body.session_id, svg_path)
@@ -2199,18 +2147,12 @@ async def convert_generate(
                     surface_target_width_mm
                 )
             except (TypeError, ValueError, OverflowError) as exc:
-                raise HTTPException(
-                    status_code=409,
-                    detail=MODEL_SURFACE_CONFIG_UNAVAILABLE_DETAIL,
-                ) from exc
+                raise preview_session_expired(MODEL_SURFACE_CONFIG_UNAVAILABLE_DETAIL) from exc
             if (
                 not math.isfinite(generation_analysis_target_width_mm)
                 or generation_analysis_target_width_mm <= 0
             ):
-                raise HTTPException(
-                    status_code=409,
-                    detail=MODEL_SURFACE_CONFIG_UNAVAILABLE_DETAIL,
-                )
+                raise preview_session_expired(MODEL_SURFACE_CONFIG_UNAVAILABLE_DETAIL)
     preview_target_width_matches = _preview_analysis_param_matches(
         cache,
         "target_width_mm",
@@ -2667,28 +2609,16 @@ async def convert_generate(
     except ModelSurfaceError as exc:
         detail = public_model_surface_error_detail(exc)
         if detail is None:
-            raise HTTPException(
-                status_code=500,
-                detail=MODEL_GENERATION_FAILED_DETAIL,
-            ) from exc
+            raise to_http_exception(exc, "model_surface") from exc
         raise HTTPException(status_code=422, detail=detail) from exc
     except (DynamicMaterialCandidateError, DynamicMaterialSolverError) as exc:
         _handle_core_error(exc, "3MF generation")
     except CachedPreviewAnalysisError as exc:
-        raise HTTPException(
-            status_code=409,
-            detail=STANDARD_CACHED_ANALYSIS_INVALID_DETAIL,
-        ) from exc
+        raise preview_session_expired(STANDARD_CACHED_ANALYSIS_INVALID_DETAIL) from exc
     except BrokenProcessPool as exc:
-        raise HTTPException(
-            status_code=503,
-            detail=MODEL_GENERATION_FAILED_DETAIL,
-        ) from exc
+        raise to_http_exception(exc, "export") from exc
     except ROUTER_HANDLED_ERRORS as exc:
-        raise HTTPException(
-            status_code=500,
-            detail=MODEL_GENERATION_FAILED_DETAIL,
-        ) from exc
+        raise to_http_exception(exc, "export") from exc
     worker_elapsed = time.perf_counter() - worker_t0
 
     # 4. Result processing (I/O + FileRegistry, main thread)
@@ -2763,10 +2693,7 @@ async def convert_generate(
                 error_message=str(exc),
                 path=threemf_path,
             )
-            raise HTTPException(
-                status_code=500,
-                detail=MODEL_GENERATION_FAILED_DETAIL,
-            ) from exc
+            raise to_http_exception(exc, "export") from exc
 
         if glb_reuses_preview_path:
             latest_session_data = store.get(sid)
@@ -2904,7 +2831,7 @@ def _resolve_large_format_dimensions(
         or ratio_w <= 0
         or ratio_h <= 0
     ):
-        raise HTTPException(status_code=409, detail="Preview cache is missing valid aspect ratio data.")
+        raise preview_session_expired("Preview cache is missing valid aspect ratio data.")
 
     aspect_ratio = ratio_w / ratio_h
     requested_width = request.target_width_mm
@@ -3091,10 +3018,7 @@ def _validated_large_format_axis_boundaries(
         for boundaries in (source_boundaries, cache_boundaries)
         for previous, current in zip(boundaries, boundaries[1:])
     ):
-        raise HTTPException(
-            status_code=409,
-            detail=LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL,
-        )
+        raise preview_session_expired(LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL)
     return source_boundaries, cache_boundaries
 
 
@@ -3189,10 +3113,7 @@ async def _generate_large_format_svg_native(
             error_type=type(e).__name__,
             error_message=str(e),
         )
-        raise HTTPException(
-            status_code=409,
-            detail=LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL,
-        ) from e
+        raise preview_session_expired(LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL) from e
     except (DynamicMaterialCandidateError, DynamicMaterialSolverError) as e:
         _handle_core_error(e, "large-format SVG generation")
     except BrokenProcessPool as e:
@@ -3202,10 +3123,7 @@ async def _generate_large_format_svg_native(
             error_type=type(e).__name__,
             error_message=str(e),
         )
-        raise HTTPException(
-            status_code=503,
-            detail=LARGE_FORMAT_GENERATION_FAILED_DETAIL,
-        ) from e
+        raise to_http_exception(e, "large_format") from e
     except ROUTER_HANDLED_ERRORS as e:
         _log_large_format_failure(
             session_id=sid,
@@ -3213,7 +3131,7 @@ async def _generate_large_format_svg_native(
             error_type=type(e).__name__,
             error_message=str(e),
         )
-        raise HTTPException(status_code=500, detail=LARGE_FORMAT_GENERATION_FAILED_DETAIL)
+        raise internal_processing_error("large_format")
     zip_path = result["zip_path"]
     zip_registered = False
     try:
@@ -3233,10 +3151,7 @@ async def _generate_large_format_svg_native(
                 artifact_role="download_zip",
                 path=zip_path,
             )
-            raise HTTPException(
-                status_code=500,
-                detail=LARGE_FORMAT_GENERATION_FAILED_DETAIL,
-            ) from exc
+            raise to_http_exception(exc, "large_format") from exc
         zip_registered = True
     finally:
         if not zip_registered:
@@ -3452,15 +3367,9 @@ async def _generate_large_format_raster(
         and mask_solid_path is not None
         and material_matrix_path is not None
     ):
-        raise HTTPException(
-            status_code=409,
-            detail=LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL,
-        )
+        raise preview_session_expired(LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL)
     if dynamic_cached_analysis_requested and quantized_image_path is None:
-        raise HTTPException(
-            status_code=409,
-            detail=LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL,
-        )
+        raise preview_session_expired(LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL)
 
     if material_matrix_path is not None:
         loading_role = "material_matrix"
@@ -3496,14 +3405,9 @@ async def _generate_large_format_raster(
                 artifact_role=loading_role,
                 path=loading_path,
             )
-            raise HTTPException(
-                status_code=409 if cached_analysis_requested else 500,
-                detail=(
-                    LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL
-                    if cached_analysis_requested
-                    else LARGE_FORMAT_RECIPE_OVERRIDE_LOAD_FAILED_DETAIL
-                ),
-            ) from exc
+            detail = (LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL if cached_analysis_requested else
+                      "Large-format recipe override data could not be loaded. Re-run preview and try again.")
+            raise preview_session_expired(detail) from exc
 
         if cached_analysis_requested:
             cached_analysis_valid = (
@@ -3541,15 +3445,9 @@ async def _generate_large_format_raster(
                 )
             )
             if not cached_analysis_valid:
-                raise HTTPException(
-                    status_code=409,
-                    detail=LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL,
-                )
+                raise preview_session_expired(LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL)
         elif not isinstance(full_material_matrix, np.ndarray) or full_material_matrix.ndim != 3:
-            raise HTTPException(
-                status_code=500,
-                detail="Large-format recipe override matrix must be 3-dimensional",
-            )
+            raise preview_session_expired("Large-format recipe override matrix must be 3-dimensional")
 
         spatial_target_h, spatial_target_w = full_material_matrix.shape[:2]
 
@@ -3597,10 +3495,7 @@ async def _generate_large_format_raster(
                 artifact_role="recipe_override_masks",
                 path=recipe_override_masks_path,
             )
-            raise HTTPException(
-                status_code=500,
-                detail=LARGE_FORMAT_RECIPE_OVERRIDE_LOAD_FAILED_DETAIL,
-            ) from exc
+            raise preview_session_expired(LARGE_FORMAT_RECIPE_OVERRIDE_LOAD_FAILED_DETAIL) from exc
 
     px_per_mm_x = px_w / total_width_mm if px_w else 0.0
     px_per_mm_y = px_h / total_height_mm if px_h else 0.0
@@ -3888,10 +3783,7 @@ async def _generate_large_format_raster(
                 raise
             except BrokenProcessPool as e:
                 _discard_pending_awaitables(futures, future_index + 1)
-                raise HTTPException(
-                    status_code=503,
-                    detail=LARGE_FORMAT_GENERATION_FAILED_DETAIL,
-                ) from e
+                raise to_http_exception(e, "large_format") from e
             except (DynamicMaterialCandidateError, DynamicMaterialSolverError) as e:
                 _discard_pending_awaitables(futures, future_index + 1)
                 _handle_core_error(e, "large-format tile generation")
@@ -3911,7 +3803,7 @@ async def _generate_large_format_raster(
                         error_type="LargeFormatTileFailure",
                         error_message=raw_error,
                     )
-            raise HTTPException(status_code=500, detail=LARGE_FORMAT_GENERATION_FAILED_DETAIL)
+            raise internal_processing_error("large_format")
 
         fd, zip_path = tempfile.mkstemp(suffix=".zip", dir=TEMP_DIR)
         os.close(fd)
@@ -3934,10 +3826,7 @@ async def _generate_large_format_raster(
                 artifact_role="download_zip",
                 path=zip_path,
             )
-            raise HTTPException(
-                status_code=500,
-                detail=LARGE_FORMAT_GENERATION_FAILED_DETAIL,
-            ) from exc
+            raise to_http_exception(exc, "large_format") from exc
         zip_ready = True
 
         msg = f"Generated {len(successful_paths)}/{cols * rows} tiles ({cols}×{rows})"
@@ -4025,11 +3914,11 @@ async def convert_generate_large_format(
     lut_path: str | None = session_data.get("lut_path")
     session_material_source = session_data.get("material_source", "lut")
     if not image_path or not os.path.exists(image_path):
-        raise HTTPException(status_code=409, detail=SOURCE_IMAGE_UNAVAILABLE_DETAIL)
+        raise preview_session_expired(SOURCE_IMAGE_UNAVAILABLE_DETAIL)
     if session_material_source == "material_archive":
         lut_path = "__material_archive__"
     elif not lut_path or not os.path.exists(lut_path):
-        raise HTTPException(status_code=409, detail=LUT_DATA_UNAVAILABLE_DETAIL)
+        raise preview_session_expired(LUT_DATA_UNAVAILABLE_DETAIL)
     is_svg_vector = (
         str(image_path).lower().endswith(".svg")
         and request.modeling_mode.value == "vector"
@@ -4238,10 +4127,7 @@ async def convert_generate_large_format(
                 # only increases pressure and can kill the worker host.
                 raise
             except BrokenProcessPool as exc:
-                raise HTTPException(
-                    status_code=503,
-                    detail=LARGE_FORMAT_GENERATION_FAILED_DETAIL,
-                ) from exc
+                raise to_http_exception(exc, "large_format") from exc
             except HTTPException as exc:
                 if exc.status_code not in {500, 504}:
                     raise
@@ -4268,10 +4154,7 @@ async def convert_generate_large_format(
                             "Re-preview the SVG or simplify unsupported geometry."
                         ),
                     ) from exc
-                native_fallback_error = HTTPException(
-                    status_code=500,
-                    detail=LARGE_FORMAT_GENERATION_FAILED_DETAIL,
-                )
+                native_fallback_error = internal_processing_error("large_format")
                 native_fallback_cause = exc
 
             if native_fallback_error is not None:
@@ -4280,11 +4163,7 @@ async def convert_generate_large_format(
                     SVG_LARGE_FORMAT_NATIVE_FAILURE_FALLBACK_WARNING
                 )
                 fallback_cause = native_fallback_cause or native_fallback_error
-                error_message = (
-                    str(fallback_cause.detail)
-                    if isinstance(fallback_cause, HTTPException)
-                    else str(fallback_cause)
-                )
+                error_message = _failure_log_message(fallback_cause)
                 log.warning(
                     "Native large-format SVG generation failed; using raster fallback",
                     extra={
@@ -4344,10 +4223,7 @@ async def convert_generate_large_format(
             except MemoryError:
                 raise
             except BrokenProcessPool as fallback_exc:
-                raise HTTPException(
-                    status_code=503,
-                    detail=LARGE_FORMAT_GENERATION_FAILED_DETAIL,
-                ) from fallback_exc
+                raise to_http_exception(fallback_exc, "large_format") from fallback_exc
             except _EXPORT_INPUT_ERRORS as exc:
                 raise to_http_exception(exc, "large-format fallback 3MF inputs") from exc
             except Exception as fallback_exc:  # noqa: BLE001 - recovery boundary
@@ -4356,11 +4232,7 @@ async def convert_generate_large_format(
                     and 400 <= fallback_exc.status_code < 500
                 ):
                     raise
-                fallback_error_message = (
-                    str(fallback_exc.detail)
-                    if isinstance(fallback_exc, HTTPException)
-                    else str(fallback_exc)
-                )
+                fallback_error_message = _failure_log_message(fallback_exc)
                 _log_large_format_failure(
                     session_id=sid,
                     failure_kind="raster_fallback_failed",
@@ -5123,7 +4995,7 @@ async def convert_batch(
                     ))
         workers_completed = True
     except BrokenProcessPool as exc:
-        raise HTTPException(status_code=503, detail=BATCH_GENERATION_FAILED_DETAIL) from exc
+        raise to_http_exception(exc, "batch") from exc
     except (DynamicMaterialCandidateError, DynamicMaterialSolverError) as exc:
         _handle_core_error(exc, "batch material generation")
     except _EXPORT_INPUT_ERRORS as exc:

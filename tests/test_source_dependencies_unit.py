@@ -220,6 +220,44 @@ def test_repair_command_targets_the_actual_python_and_requirements(runtime, monk
     assert "Traceback" not in error
 
 
+@pytest.mark.parametrize("marked", [True, False])
+def test_broken_native_uv_environment_prints_a_project_repair(runtime, monkeypatch, capsys, marked):
+    checker, _, modules = runtime
+    project = checker.REQUIREMENTS.parent
+    (project / "pyproject.toml").touch()
+    venv = project / ".venv"
+    venv.mkdir()
+    (venv / "pyvenv.cfg").write_text("uv = 0.13.7\n" if marked else "home = python\n")
+    monkeypatch.setattr(checker.sys, "prefix", str(venv))
+    if not marked:
+        monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+    modules["fatcat_metadata_neroued"] = ImportError("incompatible architecture")
+    assert not checker.report_backend_dependencies()
+    expected = ["uv", "sync", "--reinstall-package", "fatcat-metadata", "--inexact", "--project", str(project)]
+    assert checker._command(expected) in capsys.readouterr().err
+    modules["neroued_3mf"] = ImportError("missing binary")
+    assert checker._repair_command(checker.check_backend_dependencies()) == [
+        "uv", "sync", "--reinstall", "--inexact", "--project", str(project),
+    ]
+
+
+def test_uv_repair_targets_the_launched_external_environment(runtime, monkeypatch, tmp_path) -> None:
+    checker, _, _ = runtime
+    project = checker.REQUIREMENTS.parent
+    (project / "pyproject.toml").touch()
+    external = tmp_path / "external"
+    external.mkdir()
+    (external / "pyvenv.cfg").write_text("uv = 0.13.7")
+    monkeypatch.setattr(checker.sys, "prefix", str(external))
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    command = checker._repair_command(["fatcat_metadata: broken"])
+    assert command[:2] == [checker.sys.executable, "-c"]
+    assert "UV_PROJECT_ENVIRONMENT" in command[2]
+    assert command[3:] == ["uv", "sync", "--reinstall-package", "fatcat-metadata", "--inexact", "--project", str(project)]
+    monkeypatch.setenv("VIRTUAL_ENV", str(external))
+    assert checker._repair_command(["fatcat_metadata: broken"])[-1] == "--active"
+
+
 def test_unsupported_python_is_reported_before_native_import(runtime, monkeypatch) -> None:
     checker, _, modules = runtime
     monkeypatch.setattr(sys, "version_info", (3, 11, 9))

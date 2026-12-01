@@ -3,11 +3,7 @@
  * to submit a bug-report ticket after an unexpected error.
  * 错误工单提示 Store：在发生意外错误后，决定是否弹出“是否提交工单”的提示。
  *
- * Only unexpected failures qualify: API responses with status >= 500 and
- * uncaught frontend runtime errors. 4xx responses are usually input
- * validation that the panel already explains, so they never prompt.
- * 仅意外故障会触发：接口 5xx 与前端未捕获异常。4xx 通常是输入校验错误，
- * 面板已有说明，不弹提示。
+ * Internal API faults and uncaught frontend crashes qualify for a ticket.
  *
  * Noise guards: one prompt at a time (a new error after the card is closed
  * prompts again), a per-session opt-out, and an ignore list for feedback/log endpoints so a
@@ -17,9 +13,6 @@
  */
 
 import { create } from "zustand";
-
-/** Lowest HTTP status that counts as an unexpected server failure. */
-export const ERROR_TICKET_PROMPT_MIN_STATUS = 500;
 
 /**
  * API paths whose failures must never prompt (the feedback pipeline itself).
@@ -60,6 +53,7 @@ interface ErrorTicketPromptState {
 
   reportApiError: (input: {
     statusCode: number | null;
+    recoverable?: boolean;
     path: string | null;
     requestId?: string | null;
     message: string;
@@ -78,8 +72,9 @@ interface ErrorTicketPromptState {
 export function isTicketWorthyApiError(
   statusCode: number | null,
   path: string | null,
+  recoverable = false,
 ): boolean {
-  if (typeof statusCode !== "number" || statusCode < ERROR_TICKET_PROMPT_MIN_STATUS) {
+  if (statusCode !== 500 || recoverable) {
     return false;
   }
   const normalizedPath = path ?? "";
@@ -109,9 +104,9 @@ export const useErrorTicketPromptStore = create<ErrorTicketPromptState>((set, ge
     pending: null,
     suppressed: false,
 
-    reportApiError: ({ statusCode, path, requestId, message }) => {
+    reportApiError: ({ statusCode, path, requestId, message, recoverable }) => {
       try {
-        if (!isTicketWorthyApiError(statusCode, path)) return;
+        if (!isTicketWorthyApiError(statusCode, path, recoverable)) return;
         offer({
           kind: "api",
           message,

@@ -12,6 +12,7 @@ from PIL import Image
 
 from config import ModelingMode
 from core.export_materials import resolve_coating_material
+from core.print_layers import resolve_export_plan
 from core.pipeline import s06_voxel_building, s07_mesh_generation, s08_auxiliary_meshes, s09_export_3mf, s11_glb_preview
 
 
@@ -87,6 +88,7 @@ def test_double_sided_raster_exports_exact_coats_and_layer_settings(
     ctx = _raster_context(main_height, coat_height, tmp_path)
     ctx["structure_mode"] = "Double-sided"
     ctx["enable_outline"] = True
+    preflight = resolve_export_plan({**ctx, "color_layers": 3})
     for stage in (s06_voxel_building, s07_mesh_generation, s08_auxiliary_meshes, s09_export_3mf):
         ctx = stage.run(ctx)
         assert not ctx.get("error")
@@ -97,6 +99,9 @@ def test_double_sided_raster_exports_exact_coats_and_layer_settings(
     )
     assert ctx["scene"].geometry["Outline"].bounds[:, 2] == pytest.approx([0, body_top])
     assert ctx["bambu_color_height_mm"] == pytest.approx(3 * main_height + coat_height)
+    assert ctx["bambu_color_height_mm"] == pytest.approx(preflight.color_height_mm)
+    assert ctx["bambu_base_height_mm"] == pytest.approx(preflight.base_height_mm)
+    assert ctx["bambu_face_orientation"] == preflight.structure.face == "double"
 
     with ZipFile(ctx["out_path"]) as archive:
         _assert_serialized_coating(archive, coat_height, count=2)

@@ -54,6 +54,7 @@ from config import TEMP_DIR
 from core.pipeline._input_validation_common import (
     VECTOR_NATIVE_REQUIRES_SVG_DETAIL,
 )
+from tests.structured_error_assertions import assert_internal_error
 
 # Isolated store/registry per test module to avoid cross-test pollution
 _test_store: SessionStore = SessionStore(ttl=1800)
@@ -2447,16 +2448,14 @@ class TestGeneralExceptionReturns500:
                 },
             )
         assert response.status_code == 500
-        assert response.json()["detail"] == (
-            "Preview generation failed. Re-run preview and try again."
-        )
+        assert_internal_error(response.json()['detail'], "preview")
         assert private_path not in response.text
         assert "Worker crashed" not in response.text
         assert _mock_pool.submit.await_count == 1
         log_exception.assert_called_once()
         log_extra = log_exception.call_args.kwargs["extra"]
         assert log_extra["error_type"] == "RuntimeError"
-        assert log_extra["error_message"] == response.json()["detail"]
+        assert log_extra["error_message"] == "Preview generation failed. Re-run preview and try again."
         assert private_path not in log_extra["error_message"]
 
     def test_preview_worker_crash_returns_503_without_replay(
@@ -2488,9 +2487,8 @@ class TestGeneralExceptionReturns500:
         assert response.status_code == 503
         assert _mock_pool.submit.await_count == 1
         assert not source.exists()
-        assert response.json()["detail"] == (
-            "Preview generation failed. Re-run preview and try again."
-        )
+        assert response.json()["detail"]["code"] == "processing_worker_unavailable"
+        assert response.json()["detail"]["recoverable"] is True
 
     def test_preview_vector_source_mismatch_returns_actionable_422(self) -> None:
         """Known VECTOR + raster validation errors must remain user-visible."""
@@ -2565,9 +2563,7 @@ class TestGeneralExceptionReturns500:
             )
 
         assert response.status_code == 500
-        assert response.json()["detail"] == (
-            "Preview generation failed. Re-run preview and try again."
-        )
+        assert_internal_error(response.json()['detail'], "preview")
 
     @pytest.mark.parametrize(
         ("diagnostic", "expected_error"),
@@ -2696,9 +2692,7 @@ class TestGeneralExceptionReturns500:
             )
 
         assert response.status_code == 500
-        assert response.json()["detail"] == (
-            "Preview generation failed. Re-run preview and try again."
-        )
+        assert_internal_error(response.json()['detail'], "preview")
 
     @pytest.mark.parametrize(
         "diagnostic",
@@ -2747,9 +2741,7 @@ class TestGeneralExceptionReturns500:
             )
 
         assert response.status_code == 500
-        assert response.json()["detail"] == (
-            "Preview generation failed. Re-run preview and try again."
-        )
+        assert_internal_error(response.json()['detail'], "preview")
 
     def test_preview_missing_worker_output_uses_public_error_language(self) -> None:
         """Worker status_msg should not leak local paths when no PNG is returned."""
@@ -2783,9 +2775,7 @@ class TestGeneralExceptionReturns500:
             )
 
         assert response.status_code == 500
-        assert response.json()["detail"] == (
-            "Preview generation failed. Re-run preview and try again."
-        )
+        assert_internal_error(response.json()['detail'], "preview")
         assert private_path not in response.text
         assert "permission denied" not in response.text
 
@@ -3000,9 +2990,7 @@ class TestConverterSourceUploadValidation:
         )
 
         assert response.status_code == 500
-        assert response.json()["detail"] == (
-            "Preview generation failed. Re-run preview and try again."
-        )
+        assert_internal_error(response.json()['detail'], "preview")
         pool.submit_timed.assert_not_awaited()
 
     def test_decompression_bomb_returns_structured_413(

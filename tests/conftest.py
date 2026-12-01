@@ -63,9 +63,6 @@ REFERENCE_ASSET_TESTS = {
         "test_native_model_package_preview_preserves_palette_order_colors",
         "test_native_model_package_preview_uses_bundle_exact_lookup_instead_of_monochrome_blue",
     },
-    "test_reference_layer_images_unit.py": {
-        "test_reference_colordb_layer_images_are_available",
-    },
 }
 
 SVG_DIAGNOSIS_ASSET_TESTS = {

@@ -21,11 +21,8 @@ from PIL import Image
 from api.app import create_app
 from api.dependencies import get_file_registry
 from api.file_registry import FileRegistry
-from api.routers.calibration import (
-    CALIBRATION_GENERATION_FAILED_DETAIL,
-    CALIBRATION_OUTPUT_PREPARATION_FAILED_DETAIL,
-)
 from config import DEFAULT_PRINTER_ID, DEFAULT_SLICER_ID
+from tests.structured_error_assertions import assert_internal_error
 
 client: TestClient = TestClient(create_app())
 
@@ -580,9 +577,7 @@ class TestErrorHandling:
             target_logger.removeHandler(caplog.handler)
 
         assert response.status_code == 500
-        assert response.json() == {
-            "detail": CALIBRATION_OUTPUT_PREPARATION_FAILED_DETAIL,
-        }
+        assert_internal_error(response.json()["detail"], "calibration")
         events = {getattr(record, "event", None) for record in caplog.records}
         assert "calibration_output_preparation_failed" in events
         assert "api_unhandled_exception" not in events
@@ -604,7 +599,7 @@ class TestErrorHandling:
                 },
             )
             assert response.status_code == 500
-            assert response.json()["detail"] == CALIBRATION_GENERATION_FAILED_DETAIL
+            assert_internal_error(response.json()["detail"], "calibration")
             assert "disk full" not in response.text
             assert private_path not in response.text
 

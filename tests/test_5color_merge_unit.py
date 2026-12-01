@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from api.app import app
-from api.routers.calibration import CALIBRATION_GENERATION_FAILED_DETAIL
+from tests.structured_error_assertions import assert_internal_error
 
 client: TestClient = TestClient(app)
 
@@ -358,7 +358,7 @@ class TestCalibration5ColorExtended:
                 },
             )
             assert response.status_code == 500
-            assert response.json()["detail"] == CALIBRATION_GENERATION_FAILED_DETAIL
+            assert_internal_error(response.json()["detail"], "calibration")
             log_error.assert_called_once()
             diagnostics = log_error.call_args.kwargs["extra"]
             assert diagnostics["event"] == "calibration_core_operation_failed"

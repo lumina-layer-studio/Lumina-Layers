@@ -75,11 +75,14 @@ def test_catalog_404_identifies_registry_configuration_without_retrying(
 
     assert response.status_code == 502
     detail = response.json()["detail"]
+    if family == "MATERIAL":
+        assert detail["code"] == "material_registry_catalog_missing" and detail["recoverable"] is True
+        detail = detail["message"]
     assert "404" in detail
     assert f"LUMINA_{family}_REGISTRY_URL" in detail
     assert "Registry service" in detail
-    assert httpx.URL(base_url).host not in detail
-    assert "confidential/tenant" not in detail
+    assert httpx.URL(base_url).host not in str(detail)
+    assert "confidential/tenant" not in str(detail)
     assert len(requests) == 1
     expected_path = "/luts/catalog" if family == "LUT" else "/materials/catalog"
     assert str(requests[0].url).startswith(base_url + expected_path + "?")

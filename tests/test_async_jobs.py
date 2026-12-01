@@ -185,7 +185,9 @@ async def test_unhandled_exception_in_a_job_becomes_a_500():
         first = await client.post("/api/crash", headers=ASYNC)
         final = await _poll(client, first.json()["job_id"])
     assert final.status_code == 500
-    assert final.json() == {"detail": "Internal server error"}
+    assert final.json()["detail"]["code"] == "internal_processing_error"
+    assert final.json()["detail"]["stage"] == "api"
+    assert final.json()["detail"]["recoverable"] is False
 
 
 @pytest.mark.anyio
@@ -331,7 +333,7 @@ async def test_async_500_id_matches_real_spawn_worker_log(tmp_path, monkeypatch)
             "preview_cache_insufficient_storage",
         ),
         ("cache_metadata", OSError(errno.ENOSPC, "Disk full"), "preview_cache_insufficient_storage"),
-        ("gradient_region_id_map", PermissionError(errno.EACCES, "Permission denied"), None),
+        ("gradient_region_id_map", PermissionError(errno.EACCES, "Permission denied"), "file_permission_denied"),
         ("cache_metadata", OSError("16 requested and 0 written"), None),
     ],
     ids=["mask-full", "mask-short", "region-full", "metadata-full", "region-denied", "metadata-io"],
@@ -382,7 +384,8 @@ async def test_preview_storage_error_survives_worker_transport_and_async_poll(
     finally:
         pool.shutdown(wait=True)
 
-    assert final.status_code == (507 if expected_code else 500), final.text
+    expected_status = 403 if expected_code == "file_permission_denied" else 507 if expected_code else 500
+    assert final.status_code == expected_status, final.text
     assert str(tmp_path) not in final.text
     assert list(cache_dir.iterdir()) == []
     records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
@@ -397,9 +400,10 @@ async def test_preview_storage_error_survives_worker_transport_and_async_poll(
         assert record["requested_bytes"] == "unknown"
     else:
         assert requested_bytes > 0
-    if expected_code:
-        detail = final.json()["detail"]
-        assert detail["code"] == expected_code
+    detail = final.json()["detail"]
+    assert detail["code"] == (expected_code or "internal_processing_error")
+    assert detail["recoverable"] is bool(expected_code)
+    if expected_status == 507:
         assert "空间" in detail["message"] and "space" in detail["message"]
         assert detail["field"] == field
         assert detail["requested_bytes"] == requested_bytes

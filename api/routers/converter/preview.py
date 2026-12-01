@@ -20,10 +20,10 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from PIL import Image
 from pydantic import ValidationError
 
+from api.errors import internal_processing_error, preview_session_expired, to_http_exception
 from api.dependencies import get_file_registry, get_session_store, get_worker_pool
 from api.dynamic_material_response import dynamic_material_result_from_cache
 from api.editor_project import EDITOR_PROJECT_MAX_BYTES, editor_project_preview_params
-from api.errors import to_http_exception
 from api.file_bridge import ensure_png_tempfile, ndarray_to_png_bytes
 from api.file_registry import FileRegistry
 from api.project_resources import stage_project_resources, discard_project_resources
@@ -119,9 +119,6 @@ router = APIRouter()
 log = get_logger(__name__)
 _PREVIEW_GENERATION_FAILED_DETAIL = (
     "Preview generation failed. Re-run preview and try again."
-)
-_CROP_FAILED_DETAIL = (
-    "Image crop failed. Please retry or choose a different image."
 )
 AUTO_DETECT_COLORS_FAILED_DETAIL = (
     "颜色分析失败，请重新上传图片，或手动设置颜色数后继续。"
@@ -791,7 +788,7 @@ def get_bed_preview(
         _handle_core_error(e, "Bed preview generation")
 
     if glb_path is None:
-        raise HTTPException(status_code=500, detail="Failed to generate bed preview")
+        raise internal_processing_error("bed_preview")
 
     try:
         glb_id = registry.register_path(
@@ -932,7 +929,7 @@ async def crop_image(
                     "error_message": str(exc),
                 },
             )
-            raise HTTPException(status_code=500, detail=_CROP_FAILED_DETAIL) from exc
+            raise to_http_exception(exc, "crop") from exc
         registered_result = True
         return CropResponse(
             status="ok",
@@ -1333,10 +1330,7 @@ async def convert_preview(
     except (DynamicMaterialCandidateError, DynamicMaterialSolverError) as e:
         _handle_core_error(e, "preview generation")
     except BrokenProcessPool as e:
-        raise HTTPException(
-            status_code=503,
-            detail=_PREVIEW_GENERATION_FAILED_DETAIL,
-        ) from e
+        raise to_http_exception(e, "preview") from e
     except ROUTER_HANDLED_ERRORS as e:
         public_detail = _public_pipeline_validation_detail(
             e,
@@ -1364,7 +1358,7 @@ async def convert_preview(
                 "error_message": _PREVIEW_GENERATION_FAILED_DETAIL,
             },
         )
-        raise HTTPException(status_code=500, detail=_PREVIEW_GENERATION_FAILED_DETAIL)
+        raise to_http_exception(e, "preview") from e
     finally:
         if not worker_completed:
             discard_project_resources(project_resources)
@@ -1444,7 +1438,7 @@ async def convert_preview(
                         },
                     )
             if worker_preview_png_path is None:
-                raise HTTPException(status_code=500, detail=_PREVIEW_GENERATION_FAILED_DETAIL)
+                raise internal_processing_error("preview")
 
             _t = time.perf_counter()
             if worker_cache_artifact_ref is not None:
@@ -1465,7 +1459,7 @@ async def convert_preview(
                 )
             else:
                 if worker_cache_data_path is None:
-                    raise HTTPException(status_code=500, detail="Preview worker returned no cache data")
+                    raise internal_processing_error("preview")
                 # Load cache_data from disk (worker serialized to .pkl)
                 with open(worker_cache_data_path, "rb") as f:
                     cache_data = pickle.load(f)
@@ -2043,12 +2037,9 @@ def _require_preview_cache_for_layer_images(
 ) -> tuple[dict, dict | None]:
     cache = session_data.get("preview_cache")
     if cache is None:
-        raise HTTPException(
-            status_code=409,
-            detail=PREVIEW_CACHE_UNAVAILABLE_DETAIL,
-        )
+        raise preview_session_expired(PREVIEW_CACHE_UNAVAILABLE_DETAIL)
     if not isinstance(cache, dict):
-        raise HTTPException(status_code=400, detail="Invalid preview cache")
+        raise preview_session_expired("Invalid preview cache")
     if is_preview_cache_artifact_ref(cache):
         return get_preview_cache_metadata(cache), cache
     return cache, None
@@ -2065,13 +2056,7 @@ def _require_preview_cache_for_heightmap(session_data: dict) -> dict:
             mmap_mode="r",
         )
     except (OSError, ValueError, TypeError, KeyError, EOFError) as exc:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "Preview cache is unavailable. "
-                "Re-run preview before uploading a heightmap."
-            ),
-        ) from exc
+        raise preview_session_expired('Preview cache is unavailable. Re-run preview before uploading a heightmap.') from exc
     cache.update(hydrated)
     return cache
 
@@ -2108,7 +2093,7 @@ def get_layer_images(
 
     color_conf = cache.get("color_conf")
     if color_conf is None:
-        raise HTTPException(status_code=400, detail="Preview cache missing required data")
+        raise preview_session_expired("Preview cache missing required data")
 
     # For Merged LUTs, use the corrected preview_colors and slot_names from cache
     # (constructed in P01 from LUT palette), otherwise fall back to color_conf
@@ -2208,17 +2193,14 @@ def get_layer_images(
                 mmap_mode="r",
             )
         except (OSError, ValueError, TypeError, KeyError, EOFError) as exc:
-            raise HTTPException(
-                status_code=409,
-                detail=LAYER_IMAGES_PREVIEW_CACHE_UNAVAILABLE_DETAIL,
-            ) from exc
+            raise preview_session_expired(LAYER_IMAGES_PREVIEW_CACHE_UNAVAILABLE_DETAIL) from exc
         material_matrix = hydrated.get("material_matrix")
         mask_solid = hydrated.get("mask_solid")
     else:
         material_matrix = cache.get("material_matrix")
         mask_solid = cache.get("mask_solid")
     if material_matrix is None or mask_solid is None:
-        raise HTTPException(status_code=400, detail="Preview cache missing required data")
+        raise preview_session_expired("Preview cache missing required data")
 
     material_matrix = np.asarray(material_matrix)
     mask_solid = np.asarray(mask_solid, dtype=bool)
@@ -2379,6 +2361,10 @@ def get_segmented_glb_status(
     # and first /preview completion without getting spurious 409s.
     # 尚无 preview_cache：视为 idle，避免新会话短暂窗口期 polling 报 409。
     snapshot = get_glb_status(cache if isinstance(cache, dict) else {})
+    if snapshot["status"] == "error":
+        from .async_glb import glb_status_exception
+
+        raise glb_status_exception(cache, snapshot["job_token"])
     cache_state = cache.get("metadata", {}) if is_preview_cache_artifact_ref(cache) else cache
     return {
         "session_id": session_id,
@@ -2399,14 +2385,14 @@ async def resolve_keychain_anchor(
     session = _require_session(store, request.session_id)
     cache = session.get("preview_cache")
     if not isinstance(cache, dict):
-        raise HTTPException(status_code=409, detail=PREVIEW_CACHE_UNAVAILABLE_DETAIL)
+        raise preview_session_expired(PREVIEW_CACHE_UNAVAILABLE_DETAIL)
     metadata = get_preview_cache_metadata(cache)
     mode = metadata.get("modeling_mode")
     is_vector = getattr(mode, "value", mode) == "vector"
     field = "keychain_vector_body" if is_vector else "mask_solid"
     path = get_preview_cache_field_path(cache, field)
     if path is None:
-        raise HTTPException(status_code=409, detail=PREVIEW_CACHE_UNAVAILABLE_DETAIL)
+        raise preview_session_expired(PREVIEW_CACHE_UNAVAILABLE_DETAIL)
     pixel_scale = metadata.get("pixel_scale")
     if not pixel_scale:
         pixel_scale = float(metadata["target_width_mm"]) / int(metadata["target_w"])
@@ -2418,7 +2404,7 @@ async def resolve_keychain_anchor(
             LoopProfile(request.width, request.length, request.hole, request.angle), request.preset,
         )
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=409, detail=PREVIEW_CACHE_UNAVAILABLE_DETAIL) from exc
+        raise preview_session_expired(PREVIEW_CACHE_UNAVAILABLE_DETAIL) from exc
     except CoreValidationError as exc:
         raise to_http_exception(exc, "Keychain attachment") from exc
     return KeychainAnchorResponse(x=x, y=y)
@@ -2441,7 +2427,7 @@ def rebuild_vector_preview_renderer(
     session_data = _require_session(store, request.session_id)
     cache = session_data.get("preview_cache")
     if not isinstance(cache, dict):
-        raise HTTPException(status_code=409, detail=PREVIEW_CACHE_UNAVAILABLE_DETAIL)
+        raise preview_session_expired(PREVIEW_CACHE_UNAVAILABLE_DETAIL)
     metadata = get_preview_cache_metadata(cache)
     modeling_mode = metadata.get("modeling_mode")
     modeling_mode_value = str(

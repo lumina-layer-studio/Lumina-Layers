@@ -19,11 +19,13 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from api.routers.extractor import EXTRACTOR_LUT_DOWNLOAD_REGISTRATION_FAILED_DETAIL
 from api.app import app
 from api.dependencies import get_file_registry, get_session_store
 from api.file_registry import FileRegistry
 from api.session_store import SessionStore
 from utils.lut_manager import LUTManager
+from tests.structured_error_assertions import assert_internal_error
 
 client: TestClient = TestClient(app)
 
@@ -259,7 +261,7 @@ class TestSessionStatePersistence:
             "corners and try again."
         )
         assert response.status_code == 500
-        assert response.json()["detail"] == public_detail
+        assert_internal_error(response.json()["detail"], "extractor")
         assert raw_status not in response.text
         assert "/Users/min/private" not in response.text
         assert "Request failed with status code 500" not in response.text
@@ -343,9 +345,7 @@ class TestSessionStatePersistence:
             app_logger.removeHandler(caplog.handler)
 
         assert response.status_code == 500
-        assert response.json()["detail"] == (
-            "Extractor LUT download could not be prepared. Try the extraction again."
-        )
+        assert_internal_error(response.json()["detail"], "extractor")
         assert "/Users/min/private" not in response.text
         assert registry.registered_paths
         assert list(tmp_path.glob("extractor_lut_*")) == []
@@ -370,7 +370,7 @@ class TestSessionStatePersistence:
             if getattr(record, "event", None) == "api_http_error"
         ]
         assert len(http_records) == 1
-        assert http_records[0].error_message == response.json()["detail"]
+        assert http_records[0].error_message == EXTRACTOR_LUT_DOWNLOAD_REGISTRATION_FAILED_DETAIL
         assert "/Users/min/private" not in http_records[0].error_message
         assert [
             record

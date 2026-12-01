@@ -15,7 +15,8 @@ from core.converter import generate_preview_cached
 def test_reference_colordb_layer_images_are_available() -> None:
     """ReferenceDB previews should expose per-layer preview images through the layer-images route."""
     lut_path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "dbs",

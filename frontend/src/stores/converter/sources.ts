@@ -1,6 +1,6 @@
 import type { ColorMode, LutSupportedMode, NativeBrandGroup } from "../../api/types";
-import { ColorMode as ColorModeEnum, ModelingMode as ModelingModeEnum } from "../../api/types";
-import { useSettingsStore } from "../settingsStore";
+import { ColorMode as ColorModeEnum, ModelingMode as ModelingModeEnum, StructureMode } from "../../api/types";
+import { useSettingsStore, type SettingsState } from "../settingsStore";
 import type { ConverterState, SourceVersion } from "./types";
 import { resolveConverterSettings } from "./project";
 import { normalizePublicColorMode } from "./legacyLutSelection";
@@ -589,8 +589,9 @@ export function buildMaterialSourceParams(
     | "materialMinLayerCount"
     | "materialMaxLayerCount"
   > & Partial<Pick<ConverterState, "projectSettings">>,
+  settings: SettingsState = useSettingsStore.getState(),
 ) {
-  const settingsState = resolveConverterSettings(state, useSettingsStore.getState());
+  const settingsState = resolveConverterSettings(state, settings);
   const materialGridResolution = settingsState.enableSolverCacheGridSelection
     ? settingsState.solverCacheGridResolution
     : undefined;
@@ -669,10 +670,41 @@ export function normalizeLegacyLutNames(
   });
 }
 
-export function buildConversionSourceParams(state: ConverterState) {
+export function buildConversionSourceParams(state: ConverterState, settings?: SettingsState) {
   return state.source_version === "material"
-    ? buildMaterialSourceParams(state)
+    ? buildMaterialSourceParams(state, settings)
     : state.source_version === "native"
       ? buildNativeSourceParams(resolveConverterSourceSelection(state), state)
       : buildLegacySourceParams(state);
+}
+
+export type EffectiveConverterSpec = ReturnType<typeof resolveEffectiveConverterSpec>;
+
+export function resolveEffectiveConverterSpec(
+  state: ConverterState,
+  settings: SettingsState,
+  selectedSource?: ReturnType<typeof buildConversionSourceParams>,
+) {
+  const source = state.source_version === "material" ? buildMaterialSourceParams(state, settings)
+    : selectedSource ?? buildConversionSourceParams(state, settings);
+  if (!source) throw new Error("Select a material brand and database before conversion.");
+  const colorMode = effectiveConverterColorMode(state);
+  const material = state.source_version === "material";
+  const layers = material ? resolveMaterialPrintLayerCount(state)
+    : source.source_kind === "native_bundle" ? source.color_layers : state.color_layers;
+  const layerHeight = material ? state.materialLayerHeightMm
+    : source.source_kind === "native_bundle" ? source.layer_height_mm : state.layer_height_mm;
+  const fiveColor = colorMode === ColorModeEnum.FIVE_COLOR_EXT;
+  const relief = state.enable_relief && !fiveColor && !state.modelSurfaceEnabled && !state.enable_cloisonne;
+  const structure = fiveColor || state.modelSurfaceEnabled || state.enable_fridge_magnet ||
+    state.enable_cloisonne || (relief && state.modeling_mode === ModelingModeEnum.VECTOR)
+    ? StructureMode.SINGLE_SIDED : state.structure_mode;
+  return {
+    source, settings: resolveConverterSettings(state, settings), colorMode,
+    colorLayers: resolveRecipeAwareLayerCount(state, layers ?? undefined), layerHeight: layerHeight ?? undefined,
+    reliefMinimum: getMaterialArchiveReliefMinimumTotalHeight(state), relief, structure,
+    separateProject: state.separate_backing && state.backingOutput === "separate_project" &&
+      structure === StructureMode.SINGLE_SIDED && !fiveColor && !relief && !state.modelSurfaceEnabled,
+    backingDensity: relief || state.modelSurfaceEnabled ? 100 : state.backing_infill_density_percent,
+  };
 }

@@ -6,6 +6,7 @@
 
 import { useEffect } from "react";
 
+import { isApiTransportFailure } from "../api/errorDetails";
 import { useErrorTicketPromptStore } from "../stores/errorTicketPromptStore";
 import { isHandledSceneError } from "../utils/handledSceneErrors";
 
@@ -39,11 +40,11 @@ export function useErrorTicketPromptCapture(enabled: boolean): void {
     const { reportClientError } = useErrorTicketPromptStore.getState();
 
     const handleError = (event: ErrorEvent) => {
-      if (isHandledSceneError(event.error)) return;
+      if (isHandledSceneError(event.error) || isApiTransportFailure(event.error)) return;
       reportClientError(describeThrownValue(event.error, event.message ?? ""));
     };
     const handleUnhandledRejection = (event: PromiseRejectionEvent) => {
-      if (isInlineDocumentFetchFailure(event.reason)) return;
+      if (isApiTransportFailure(event.reason) || isInlineDocumentFetchFailure(event.reason)) return;
       reportClientError(describeThrownValue(event.reason));
     };
 

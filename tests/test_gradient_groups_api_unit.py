@@ -1,10 +1,10 @@
 """Unit tests for the gradient-groups read endpoint.
 
 Validates:
-- Missing session -> HTTP 404.
+- Missing session -> HTTP 409 with a new-preview action.
 - Session without cached gradient groups -> status ``unavailable`` + empty list.
 - Session with cached payload -> status ``ok`` + faithful round-trip.
-- Malformed cached payload -> HTTP 500 with a structured log.
+- Malformed cached payload -> HTTP 409 with a structured log.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from api.app import app
 from api.dependencies import get_session_store, get_file_registry
 from api.file_registry import FileRegistry
 from api.session_store import SessionStore
+from tests.structured_error_assertions import expired_preview_message
 
 
 _test_store: SessionStore = SessionStore(ttl=1800)
@@ -64,9 +65,10 @@ def _sample_group_payload() -> list[dict]:
     ]
 
 
-def test_unknown_session_returns_404() -> None:
+def test_unknown_session_requires_preview() -> None:
     response = client.get("/api/convert/gradient-groups/does-not-exist")
-    assert response.status_code == 404
+    assert response.status_code == 409
+    assert response.json()["detail"]["action"] == "rerun_preview"
 
 
 def test_session_without_groups_returns_unavailable() -> None:
@@ -103,7 +105,7 @@ def test_session_with_groups_returns_ok_and_roundtrips_payload() -> None:
         _test_store.close(sid)
 
 
-def test_malformed_cached_payload_returns_500() -> None:
+def test_malformed_cached_payload_requires_preview() -> None:
     sid = _test_store.create()
     try:
         # Missing required fields to trigger a Pydantic validation error.
@@ -113,8 +115,8 @@ def test_malformed_cached_payload_returns_500() -> None:
             [{"group_index": 1, "total_pixel_count": "not-an-int"}],
         )
         response = client.get(f"/api/convert/gradient-groups/{sid}")
-        assert response.status_code == 500
+        assert response.status_code == 409
         body = response.json()
-        assert "corrupted" in body.get("detail", "").lower()
+        assert "corrupted" in expired_preview_message(body["detail"]).lower()
     finally:
         _test_store.close(sid)

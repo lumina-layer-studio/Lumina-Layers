@@ -1469,7 +1469,7 @@ def _propagate_preview_codes(
             return_indices=True,
         )
         propagated = np.asarray(codes)[tuple(nearest_indices)]
-    except (ImportError, RuntimeError, TypeError, ValueError, MemoryError):
+    except (ImportError, RuntimeError, TypeError, ValueError):
         return None
     if propagated.shape != target_mask.shape:
         return None

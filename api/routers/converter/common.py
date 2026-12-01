@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from fastapi.params import Form as FormParameter
 from PIL import Image
 
-from api.errors import to_http_exception
+from api.errors import preview_session_expired, to_http_exception
 from api.dynamic_material_settings import normalize_dynamic_material_settings
 from api.file_bridge import ndarray_to_png_bytes, pil_to_png_bytes
 from api.gradient_group_payload import compute_gradient_group_payload
@@ -469,6 +469,7 @@ def _resolve_session_dynamic_material_settings(
             status_code=409,
             detail={
                 "code": "dynamic_material_preview_mismatch",
+                "action": "rerun_preview", "recoverable": True,
                 "message": (
                     "Dynamic material settings differ from the preview. "
                     "Re-run preview before generating."
@@ -695,7 +696,7 @@ def _require_session(store: SessionStore, session_id: str) -> dict:
     bind_session_id(session_id)
     data = store.get(session_id)
     if data is None:
-        raise HTTPException(status_code=404, detail=f"Session {session_id} not found")
+        raise preview_session_expired()
     return data
 
 
@@ -801,7 +802,7 @@ def _require_preview_cache(
     """
     cache = session_data.get("preview_cache")
     if cache is None:
-        raise HTTPException(status_code=409, detail=PREVIEW_CACHE_UNAVAILABLE_DETAIL)
+        raise preview_session_expired(PREVIEW_CACHE_UNAVAILABLE_DETAIL)
     if is_preview_cache_artifact_ref(cache):
         try:
             return hydrate_preview_cache(cache, fields=None if fields is None else set(fields))
@@ -815,7 +816,7 @@ def _require_preview_cache(
                     "error_message": str(exc),
                 },
             )
-            raise HTTPException(status_code=409, detail=PREVIEW_CACHE_UNAVAILABLE_DETAIL) from exc
+            raise preview_session_expired(PREVIEW_CACHE_UNAVAILABLE_DETAIL) from exc
     return cache
 
 

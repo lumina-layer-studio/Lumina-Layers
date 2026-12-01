@@ -175,7 +175,7 @@ def _install_glb_stub(
 
 
 def _wait_for_status(
-    sid: str, predicate: Callable[[dict], bool], timeout_s: float = 5.0
+    sid: str, predicate: Callable[[dict], bool], timeout_s: float = 5.0, *, expected_status: int = 200
 ) -> dict:
     """Poll /glb-status until *predicate* accepts or *timeout_s* elapses.
 
@@ -189,9 +189,9 @@ def _wait_for_status(
     last: dict = {}
     while time.perf_counter() < deadline:
         resp = client.get(f"/api/convert/glb-status/{sid}")
-        assert resp.status_code == 200, resp.text
+        assert resp.status_code in {200, expected_status}, resp.text
         last = resp.json()
-        if predicate(last):
+        if resp.status_code == expected_status and predicate(last):
             return last
         time.sleep(0.02)
     raise AssertionError(
@@ -688,7 +688,8 @@ class TestRendererRebuildEndpoint:
                 "enable_smooth_vector_preview": True,
             },
         )
-        assert missing.status_code == 404
+        assert missing.status_code == 409
+        assert missing.json()["detail"]["code"] == "preview_session_expired"
 
         closed_sid = _seed_session(tmp_path)
         _test_store.close(closed_sid)
@@ -699,7 +700,8 @@ class TestRendererRebuildEndpoint:
                 "enable_smooth_vector_preview": True,
             },
         )
-        assert closed.status_code == 404
+        assert closed.status_code == 409
+        assert closed.json()["detail"]["action"] == "rerun_preview"
 
         raster_sid = _seed_session(tmp_path)
         raster = client.post(
@@ -770,9 +772,10 @@ class TestGlbStatusLifecycle:
         assert body["glb_url"] is None
         assert body["job_token"] is None
 
-    def test_unknown_session_returns_404(self) -> None:
+    def test_unknown_session_requires_a_new_preview(self) -> None:
         resp = client.get("/api/convert/glb-status/not-a-session")
-        assert resp.status_code == 404
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["code"] == "preview_session_expired"
 
     def test_pending_then_ready_after_replace(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -840,12 +843,13 @@ class TestGlbStatusLifecycle:
             )
             assert resp.status_code == 200
 
-            final = _wait_for_status(sid, lambda b: b["status"] == "error")
-            assert final["glb_url"] is None
-            assert final["error"] == _GLB_STATUS_SAFE_ERROR
-            assert private_path not in final["error"]
-            assert "OSError" not in final["error"]
-            assert "permission denied" not in final["error"]
+            final = _wait_for_status(sid, lambda b: "detail" in b, expected_status=500)["detail"]
+            assert final["code"] == "internal_processing_error"
+            assert final["stage"] == "preview_3d"
+            assert final["job_token"]
+            assert private_path not in final["message"]
+            assert "OSError" not in final["message"]
+            assert "permission denied" not in final["message"]
 
             failure_records = [
                 record
@@ -1508,14 +1512,13 @@ class TestGlbStatusLifecycle:
         )
 
         response = client.get(f"/api/convert/glb-status/{sid}")
-        assert response.status_code == 200
-        status = response.json()
-        assert status["status"] == "error"
-        assert status["glb_url"] is None
-        assert "3D preview cache is unavailable" in status["error"]
-        assert "Re-run preview" in status["error"]
-        assert "FileNotFoundError" not in status["error"]
-        assert stale_path not in status["error"]
+        assert response.status_code == 409
+        detail = response.json()["detail"]
+        assert detail["code"] == "preview_session_expired"
+        assert detail["action"] == "rerun_preview"
+        assert detail["recoverable"] is True
+        assert detail["job_token"] == job_token
+        assert stale_path not in detail["message"]
         assert calls == []
 
     def test_session_close_removes_active_glb_and_vector_geometry(

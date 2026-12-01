@@ -6,6 +6,7 @@ import {
   rebuildVectorPreviewRenderer as apiRebuildVectorPreviewRenderer,
 } from "../../api/converter";
 import axios from "axios";
+import { converterFailure, extractApiErrorMeta } from "../../api/errorDetails";
 import { postClientLog, summarizeErrorForLog } from "../../utils/clientLog";
 import { normalizeResourceUrl } from "../../utils/resourceUrl";
 import { resolveVectorPreviewRenderer } from "../../utils/vectorPreviewRenderer";
@@ -155,6 +156,7 @@ function _startGlbStatusPolling(
     status: GlbStatusResponse,
   ) => void,
   getCurrentSessionId: () => string | null,
+  onFailure: (error: unknown) => void,
   expectedJobToken?: string,
 ): void {
   _glbPollSequence += 1;
@@ -207,6 +209,11 @@ function _startGlbStatusPolling(
       }, GLB_POLL_INTERVAL_MS);
     } catch (err) {
       if (_glbPollSequence !== mySeq || getCurrentSessionId() !== sessionId) return;
+      const token = axios.isAxiosError(err) ? err.response?.data?.detail?.job_token : null;
+      if (expectedJobToken && token && token !== expectedJobToken) {
+        window.setTimeout(() => { void tick(); }, GLB_POLL_INTERVAL_MS);
+        return;
+      }
       const delay = glbPollRetryDelay(err, retryDelayMs);
       if (!retrying) {
         postClientLog("converter: glb poll network error", {
@@ -221,6 +228,8 @@ function _startGlbStatusPolling(
         retrying = true;
         retryDelayMs = Math.min(retryDelayMs * 2, GLB_STATUS_TIMEOUT_MS);
         window.setTimeout(() => { void tick(); }, delay);
+      } else if (extractApiErrorMeta(err).code) {
+        onFailure(err);
       }
     }
   };
@@ -268,6 +277,7 @@ export function createDerivedPreviewActions(
             ...(status.color_contours ? { colorContours: status.color_contours } : {}),
           }),
         () => _get().sessionId,
+        (error) => set(converterFailure(error)),
         expectedJobToken,
       );
     },
@@ -349,6 +359,7 @@ export function createDerivedPreviewActions(
       set({
         ...(shouldClearStaleLayers ? DEFAULT_LAYER_IMAGES_STATE : {}),
         layerImagesLoading: true,
+        error: null,
       });
       try {
         const res = await apiFetchLayerImages(requestedSessionId);
@@ -375,11 +386,12 @@ export function createDerivedPreviewActions(
           set({ layerImagesLoading: false });
           return;
         }
-        if (axios.isAxiosError(e) && e.response?.status === 404) {
-          set({ ...DEFAULT_LAYER_IMAGES_STATE, layerImagesExpiredSourceKey: requestedSourceKey });
+        const failure = converterFailure(e);
+        if (failure.errorMeta.action === "rerun_preview" || failure.errorMeta.statusCode === 404) {
+          set({ ...DEFAULT_LAYER_IMAGES_STATE, layerImagesExpiredSourceKey: requestedSourceKey, ...failure });
         } else {
           console.error("fetchLayerImages failed:", e);
-          set({ layerImagesLoading: false });
+          set({ layerImagesLoading: false, ...failure });
         }
       }
     },

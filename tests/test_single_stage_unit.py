@@ -21,10 +21,6 @@ import api.file_bridge as file_bridge
 from api.app import create_app
 from api.dependencies import get_file_registry, get_session_store
 from api.file_registry import FileRegistry
-from api.routers.calibration import SINGLE_STAGE_KIT_GENERATION_FAILED_DETAIL
-from api.routers.single_stage import (
-    MATERIAL_SOLVER_CACHE_LIST_FAILED_DETAIL,
-)
 from api.session_store import SessionStore
 from config import PaletteEntry
 from core.single_stage import (
@@ -55,6 +51,7 @@ from core.single_stage import (
 )
 from core.single_stage.kit import SingleStageSpec, _build_stage_matrix, _build_stage_scene
 from core.single_stage.processing import _safe_extract_zip
+from tests.structured_error_assertions import assert_internal_error
 
 
 _UPLOAD_IMAGE_UNREADABLE_DETAIL = (
@@ -212,7 +209,7 @@ def test_material_solver_cache_list_hides_storage_error_detail(
     response = client.get("/api/extractor/material-solver-caches")
 
     assert response.status_code == 500
-    assert response.json()["detail"] == MATERIAL_SOLVER_CACHE_LIST_FAILED_DETAIL
+    assert_internal_error(response.json()["detail"], "extractor")
     assert private_path not in response.text
     assert "permission denied" not in response.text
 
@@ -307,7 +304,7 @@ def test_material_solver_cache_status_rejects_malformed_local_material(
     detail = response.json()["detail"]
     assert "cannot be used by the material solver" in detail
     assert "parameters.channels[0].E" in detail
-    assert str(tmp_path) not in detail
+    assert str(tmp_path) not in str(detail)
 
 
 @pytest.mark.parametrize(
@@ -361,7 +358,7 @@ def test_material_solver_cache_status_redacts_invalid_stage_a_params_path(
         "stage_a_params_file must reference an existing file inside the material directory"
         in detail
     )
-    assert stage_a_params_file not in detail
+    assert stage_a_params_file not in str(detail)
     assert unsafe_fragment not in response.text
     assert str(tmp_path) not in response.text
 
@@ -692,7 +689,7 @@ def test_generate_single_stage_kit_hides_core_error_detail(
     )
 
     assert response.status_code == 500
-    assert response.json()["detail"] == SINGLE_STAGE_KIT_GENERATION_FAILED_DETAIL
+    assert_internal_error(response.json()["detail"], "calibration")
     assert "permission denied" not in response.text
     assert private_path not in response.text
 
@@ -1421,9 +1418,7 @@ def test_extract_single_stage_route_cleans_session_when_registration_fails(
         target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert response.json()["detail"] == (
-        "Single-stage dataset file registration failed. Check the server log for details."
-    )
+    assert_internal_error(response.json()["detail"], "extractor")
     assert "registry backend unavailable" not in response.text
     assert registry.paths == [str(stage_json_path)]
     assert len(registry.cleanup_session_ids) == 1
@@ -1470,9 +1465,7 @@ def test_extract_single_stage_route_sanitizes_internal_file_error(
         target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert response.json()["detail"] == (
-        "Single-stage dataset extraction failed. Check the server log for details."
-    )
+    assert_internal_error(response.json()["detail"], "extractor")
     assert str(leaked_path) not in response.text
     assert "manifest missing" not in response.text
     assert store._store == {}
@@ -1519,9 +1512,7 @@ def test_extract_single_stage_route_redacts_internal_processing_errors(
         target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert response.json()["detail"] == (
-        "Single-stage dataset extraction failed. Check the server log for details."
-    )
+    assert_internal_error(response.json()["detail"], "extractor")
     assert raw_message not in response.text
     assert "/Users/min/private" not in response.text
     assert "Request failed with status code 500" not in response.text
@@ -1606,7 +1597,7 @@ def test_fit_stage_a_session_route_rejects_expired_stage_json(
     assert response.status_code == 409
     detail = response.json()["detail"]
     assert "expired" in detail
-    assert str(stage_json_path) not in detail
+    assert str(stage_json_path) not in str(detail)
     assert fit_called is False
 
 
@@ -1638,7 +1629,7 @@ def test_fit_stage_a_session_route_maps_stage_json_race_to_expired(
     assert response.status_code == 409
     detail = response.json()["detail"]
     assert "expired" in detail
-    assert str(stage_json_path) not in detail
+    assert str(stage_json_path) not in str(detail)
 
 
 def test_fit_stage_a_session_route_requires_extracted_dataset() -> None:
@@ -1771,9 +1762,7 @@ def test_fit_stage_a_upload_route_cleans_session_when_registration_fails(
         target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert response.json()["detail"] == (
-        "Stage A parameter file registration failed. Check the server log for details."
-    )
+    assert_internal_error(response.json()["detail"], "extractor")
     assert "registry backend unavailable" not in response.text
     assert len(registry.paths) == 1
     assert registry.paths[0] != str(params_path)
@@ -1836,9 +1825,7 @@ def test_fit_stage_a_upload_route_cleans_session_when_fit_file_missing(
         target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert response.json()["detail"] == (
-        "Stage A fitting failed. Check the server log for details."
-    )
+    assert_internal_error(response.json()["detail"], "extractor")
     assert "reference assets missing" not in response.text
     assert store._store == {}
     assert not uploaded_stage_json.exists()
@@ -1901,9 +1888,7 @@ def test_fit_stage_a_upload_route_redacts_internal_processing_errors(
         target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert response.json()["detail"] == (
-        "Stage A fitting failed. Check the server log for details."
-    )
+    assert_internal_error(response.json()["detail"], "extractor")
     assert raw_message not in response.text
     assert "/Users/min/private" not in response.text
     assert "Request failed with status code 500" not in response.text
@@ -2429,9 +2414,7 @@ def test_extractor_update_gradient_card_material_rolls_back_when_registration_fa
     )
 
     assert response.status_code == 500
-    assert response.json()["detail"] == (
-        "Gradient card material file registration failed. Check the server log for details."
-    )
+    assert_internal_error(response.json()["detail"], "extractor")
     assert "registry backend unavailable" not in response.text
     assert registry.first_file_id is not None
     assert registry.resolve(registry.first_file_id) is None
@@ -2489,9 +2472,7 @@ def test_extractor_update_gradient_card_material_restores_existing_archive_on_co
     )
 
     assert response.status_code == 500
-    assert response.json()["detail"] == (
-        "Gradient card material update failed. Check the server log for details."
-    )
+    assert_internal_error(response.json()["detail"], "extractor")
     assert "disk full" not in response.text
     assert "/Users/min/private" not in response.text
     archive_payload = json.loads(archive_path.read_text(encoding="utf-8"))
@@ -3294,9 +3275,7 @@ def test_gradient_card_stage_a_route_sanitizes_internal_extract_errors(
         target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert response.json()["detail"] == (
-        "Gradient card Stage A extraction failed. Check the server log for details."
-    )
+    assert_internal_error(response.json()["detail"], "extractor")
     assert "/Users/min/private" not in response.text
     assert raw_message not in response.text
     assert store._store == {}
@@ -3383,9 +3362,7 @@ def test_gradient_card_stage_a_route_rolls_back_when_preview_registration_fails(
         target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert response.json()["detail"] == (
-        "Gradient card Stage A file registration failed. Check the server log for details."
-    )
+    assert_internal_error(response.json()["detail"], "extractor")
     assert "/Users/min/private" not in response.text
     assert "registry wrote" not in response.text
     assert registry.path_file_ids == []
@@ -3490,9 +3467,7 @@ def test_extractor_save_gradient_card_material_removes_new_archive_when_registra
         target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert response.json()["detail"] == (
-        "Gradient card material file registration failed. Check the server log for details."
-    )
+    assert_internal_error(response.json()["detail"], "extractor")
     assert "registry backend unavailable" not in response.text
     assert registry.paths == [str(archive_path)]
     assert not material_dir.exists()
@@ -3585,9 +3560,7 @@ def test_extractor_save_gradient_card_material_restores_existing_archive_on_regi
     )
 
     assert response.status_code == 500
-    assert response.json()["detail"] == (
-        "Gradient card material file registration failed. Check the server log for details."
-    )
+    assert_internal_error(response.json()["detail"], "extractor")
     assert "registry backend unavailable" not in response.text
     assert registry.first_file_id is not None
     assert registry.resolve(registry.first_file_id) is None
@@ -3653,9 +3626,7 @@ def test_extractor_save_gradient_card_material_restores_existing_archive_on_core
     )
 
     assert response.status_code == 500
-    assert response.json()["detail"] == (
-        "Gradient card material save failed. Check the server log for details."
-    )
+    assert_internal_error(response.json()["detail"], "extractor")
     assert "disk full" not in response.text
     assert "/Users/min/private" not in response.text
     archive_payload = json.loads(archive_path.read_text(encoding="utf-8"))
@@ -3719,9 +3690,7 @@ def test_extractor_save_gradient_card_material_removes_new_archive_on_core_failu
     )
 
     assert response.status_code == 500
-    assert response.json()["detail"] == (
-        "Gradient card material save failed. Check the server log for details."
-    )
+    assert_internal_error(response.json()["detail"], "extractor")
     assert "disk full" not in response.text
     assert "/Users/min/private" not in response.text
     assert not archive_path.exists()
@@ -3814,8 +3783,8 @@ def test_gradient_card_stage_a_rejects_unreadable_image_without_pil_detail() -> 
     assert response.status_code == 422
     detail = response.json()["detail"]
     assert detail == _UPLOAD_IMAGE_UNREADABLE_DETAIL
-    assert "cannot identify image file" not in detail
-    assert "BytesIO object" not in detail
+    assert "cannot identify image file" not in str(detail)
+    assert "BytesIO object" not in str(detail)
 
 
 def test_list_saved_stage_a_material_archives_reads_saved_material_directory(tmp_path: Path) -> None:
@@ -4466,10 +4435,7 @@ def test_gradient_card_material_library_route_hides_scan_error_detail(
         target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert response.json()["detail"] == (
-        "Gradient-card material library could not be loaded. "
-        "Check saved material storage and try again."
-    )
+    assert_internal_error(response.json()["detail"], "extractor")
     assert private_path not in response.text
     assert "Permission denied" not in response.text
     records = [
@@ -4530,10 +4496,7 @@ def test_gradient_card_material_library_route_hides_registration_error_detail(
         target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert response.json()["detail"] == (
-        "Gradient-card material library could not be loaded. "
-        "Check saved material storage and try again."
-    )
+    assert_internal_error(response.json()["detail"], "extractor")
     assert private_path not in response.text
     assert "registry failed" not in response.text
     records = [
@@ -4592,10 +4555,7 @@ def test_gradient_card_material_library_route_handles_registry_backend_error(
         target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert response.json()["detail"] == (
-        "Gradient-card material library could not be loaded. "
-        "Check saved material storage and try again."
-    )
+    assert_internal_error(response.json()["detail"], "extractor")
     assert private_path not in response.text
     assert "database registry failed" not in response.text
     records = [
@@ -4656,9 +4616,7 @@ def test_gradient_card_material_delete_route_redacts_storage_errors(
         target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert response.json()["detail"] == (
-        "Gradient card material delete failed. Check the server log for details."
-    )
+    assert_internal_error(response.json()["detail"], "extractor")
     assert "permission denied" not in response.text
     assert private_path not in response.text
     records = [
@@ -6074,9 +6032,7 @@ def test_gradient_card_material_export_route_redacts_storage_errors(
         target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert response.json()["detail"] == (
-        "Gradient card material export failed. Check the server log for details."
-    )
+    assert_internal_error(response.json()["detail"], "extractor")
     assert "cannot write" not in response.text
     assert private_path not in response.text
     records = [
@@ -6120,10 +6076,7 @@ def test_gradient_card_material_export_cleans_archive_when_registry_fails(
     )
 
     assert response.status_code == 500
-    assert response.json()["detail"] == (
-        "Gradient card material export file registration failed. "
-        "Check the server log for details."
-    )
+    assert_internal_error(response.json()["detail"], "extractor")
     assert "registry backend unavailable" not in response.text
     assert registry.archive_path == str(exported_zip)
     assert not exported_zip.exists()
@@ -6175,10 +6128,7 @@ def test_generate_material_swatch_cleans_output_when_registry_fails(
     )
 
     assert response.status_code == 500
-    assert response.json()["detail"] == (
-        "Material swatch file registration failed. "
-        "Check the server log for details."
-    )
+    assert_internal_error(response.json()["detail"], "extractor")
     assert "registry backend unavailable" not in response.text
     assert registry.generated_path == str(swatch_path)
     assert not swatch_path.exists()
@@ -6239,7 +6189,7 @@ def test_generate_material_swatch_hides_export_failure_detail(
         target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert response.json()["detail"] == safe_detail
+    assert_internal_error(response.json()["detail"], "extractor")
     assert private_path not in response.text
     assert "3MF export failed" not in response.text
 
@@ -6699,7 +6649,7 @@ def test_gradient_card_material_import_route_rejects_invalid_stage_a_solver_para
     detail = response.json()["detail"]
     assert "cannot be used by the material solver" in detail
     assert "parameters.channels[0]" in detail
-    assert str(tmp_path) not in detail
+    assert str(tmp_path) not in str(detail)
     assert (materials_root / "BrandA" / "pla-basic").exists() is False
 
 
@@ -6870,7 +6820,7 @@ def test_gradient_card_material_import_route_redacts_internal_import_errors(
             target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert response.json()["detail"] == "Material import failed. Check the server log for details."
+    assert_internal_error(response.json()["detail"], "extractor")
     assert private_path not in response.text
     assert "Request failed with status code 500" not in response.text
 

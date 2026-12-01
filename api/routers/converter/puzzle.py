@@ -30,9 +30,9 @@ from pydantic import BaseModel
 from PIL import Image
 from shapely.geometry import Polygon
 
+from api.errors import internal_processing_error, preview_session_expired, to_http_exception
 from api.project_export import revision_bytes
 from api.dependencies import get_file_registry, get_session_store, get_worker_pool
-from api.errors import to_http_exception
 from api.export_device_validation import validate_export_device_selection
 from api.file_registry import FileRegistry
 from api.preview_cache_artifacts import (
@@ -119,10 +119,6 @@ _PUZZLE_ASSEMBLY_FAILED_DETAIL = (
     "Puzzle 3MF assembly failed. The generated pieces could not be "
     "combined into a downloadable file. Try generating the puzzle again."
 )
-_PUZZLE_PIECE_GENERATION_FAILED_DETAIL = (
-    "Puzzle generation failed for one or more pieces. Re-run preview and "
-    "try generating the puzzle again."
-)
 _MATERIAL_PUZZLE_ANALYSIS_UNAVAILABLE_DETAIL = (
     "Material puzzle preview analysis is incomplete or inconsistent. "
     "Re-run preview before generating puzzle pieces."
@@ -191,15 +187,9 @@ def _require_puzzle_cache(
     """
     cache = session_data.get("preview_cache")
     if cache is None:
-        raise HTTPException(
-            status_code=409,
-            detail=PREVIEW_CACHE_UNAVAILABLE_DETAIL,
-        )
+        raise preview_session_expired(PREVIEW_CACHE_UNAVAILABLE_DETAIL)
     if not isinstance(cache, dict):
-        raise HTTPException(
-            status_code=409,
-            detail=PREVIEW_CACHE_INVALID_DETAIL,
-        )
+        raise preview_session_expired(PREVIEW_CACHE_INVALID_DETAIL)
     if not is_preview_cache_artifact_ref(cache):
         return cache
 
@@ -213,13 +203,7 @@ def _require_puzzle_cache(
             )
         )
     except (OSError, ValueError, TypeError, KeyError, EOFError) as exc:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "Puzzle preview cache is unavailable. "
-                "Re-run preview before using puzzle mode."
-            ),
-        ) from exc
+        raise preview_session_expired('Puzzle preview cache is unavailable. Re-run preview before using puzzle mode.') from exc
     return loaded
 
 
@@ -248,16 +232,13 @@ def _require_material_puzzle_analysis(
         isinstance(value, np.ndarray)
         for value in (matched_rgb, mask_solid, quantized_image, material_matrix)
     ):
-        raise HTTPException(
-            status_code=409,
-            detail=_MATERIAL_PUZZLE_ANALYSIS_UNAVAILABLE_DETAIL,
-        )
+        raise preview_session_expired(_MATERIAL_PUZZLE_ANALYSIS_UNAVAILABLE_DETAIL)
     if (
         matched_rgb.dtype != np.uint8
         or matched_rgb.ndim != 3
         or matched_rgb.shape[2] != 3
     ):
-        raise HTTPException(status_code=409, detail=_MATERIAL_PUZZLE_ANALYSIS_UNAVAILABLE_DETAIL)
+        raise preview_session_expired(_MATERIAL_PUZZLE_ANALYSIS_UNAVAILABLE_DETAIL)
     image_shape = matched_rgb.shape[:2]
     if (
         mask_solid.dtype != np.bool_
@@ -270,7 +251,7 @@ def _require_material_puzzle_analysis(
         or material_matrix.shape[2] <= 0
         or (layer_count is not None and material_matrix.shape[2] != layer_count)
     ):
-        raise HTTPException(status_code=409, detail=_MATERIAL_PUZZLE_ANALYSIS_UNAVAILABLE_DETAIL)
+        raise preview_session_expired(_MATERIAL_PUZZLE_ANALYSIS_UNAVAILABLE_DETAIL)
     return matched_rgb, mask_solid, quantized_image, material_matrix
 
 
@@ -988,14 +969,7 @@ async def _generate_puzzle_in_workspace(
             compare_target_width=compensation_active,
         )
         if not matches:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "SVG hole compensation settings changed. Re-run preview before generating the puzzle."
-                    if compensation_active else
-                    "Puzzle image-analysis settings changed. Re-run preview before generating the puzzle."
-                ),
-            )
+            raise preview_session_expired('SVG hole compensation settings changed. Re-run preview before generating the puzzle.' if compensation_active else 'Puzzle image-analysis settings changed. Re-run preview before generating the puzzle.')
     material_puzzle_analysis: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None
     material_recipe_overrides: list[dict[str, object]] | None = None
     if session_material_source == "material_archive":
@@ -1016,11 +990,11 @@ async def _generate_puzzle_in_workspace(
     image_path: str | None = session_data.get("image_path")
     lut_path: str | None = session_data.get("lut_path")
     if not image_path or not os.path.exists(image_path):
-        raise HTTPException(status_code=409, detail=SOURCE_IMAGE_UNAVAILABLE_DETAIL)
+        raise preview_session_expired(SOURCE_IMAGE_UNAVAILABLE_DETAIL)
     if session_material_source == "material_archive":
         lut_path = "__material_archive__"
     elif not lut_path or not os.path.exists(lut_path):
-        raise HTTPException(status_code=409, detail=LUT_DATA_UNAVAILABLE_DETAIL)
+        raise preview_session_expired(LUT_DATA_UNAVAILABLE_DETAIL)
 
     try:
         layout, _layout_cache_key = _resolve_layout(
@@ -1043,10 +1017,7 @@ async def _generate_puzzle_in_workspace(
         material_puzzle_analysis is not None
         and source_rgba.shape[:2] != material_puzzle_analysis[0].shape[:2]
     ):
-        raise HTTPException(
-            status_code=409,
-            detail=_MATERIAL_PUZZLE_ANALYSIS_UNAVAILABLE_DETAIL,
-        )
+        raise preview_session_expired(_MATERIAL_PUZZLE_ANALYSIS_UNAVAILABLE_DETAIL)
 
     free_color_set = _resolve_free_color_set(session_data, generate_params)
     relief_global_max_height = _resolve_relief_global_max_height(session_data, generate_params)
@@ -1103,10 +1074,7 @@ async def _generate_puzzle_in_workspace(
                 "error_message": str(exc),
             },
         )
-        raise HTTPException(
-            status_code=409,
-            detail="Puzzle color resources are unavailable. Re-run preview before generating.",
-        ) from exc
+        raise preview_session_expired("Puzzle color resources are unavailable. Re-run preview before generating.") from exc
     piece_jobs: list[_PuzzlePieceJob] = []
     skipped_transparent_count = 0
     skipped_cells_count = 0
@@ -1283,13 +1251,8 @@ async def _generate_puzzle_in_workspace(
                         piece_solid_mask=assets.mask_solid,
                     )
                 except (TypeError, ValueError) as exc:
-                    raise HTTPException(
-                        status_code=409,
-                        detail=(
-                            "Material puzzle recipe-override analysis is incomplete. "
-                            "Re-run preview before generating puzzle pieces."
-                        ),
-                    ) from exc
+                    raise preview_session_expired("Material puzzle recipe-override analysis is incomplete. "
+                            "Re-run preview before generating puzzle pieces.") from exc
                 worker_params["recipe_overrides"] = [
                     _serialize_recipe_override_for_worker(item)
                     for item in material_recipe_overrides
@@ -1303,24 +1266,14 @@ async def _generate_puzzle_in_workspace(
                     assets.material_matrix[np.asarray(assets.mask_solid, dtype=bool)]
                     >= len(selected_materials)
                 ):
-                    raise HTTPException(
-                        status_code=409,
-                        detail=(
-                            "Material puzzle virtual-material metadata is incomplete. "
-                            "Re-run preview before generating puzzle pieces."
-                        ),
-                    )
+                    raise preview_session_expired("Material puzzle virtual-material metadata is incomplete. "
+                            "Re-run preview before generating puzzle pieces.")
             elif np.any(
                 assets.material_matrix[np.asarray(assets.mask_solid, dtype=bool)]
                 >= len(selected_materials)
             ):
-                raise HTTPException(
-                    status_code=409,
-                    detail=(
-                        "Material puzzle virtual-material metadata is unavailable. "
-                        "Re-run preview before generating puzzle pieces."
-                    ),
-                )
+                raise preview_session_expired("Material puzzle virtual-material metadata is unavailable. "
+                        "Re-run preview before generating puzzle pieces.")
         if session_material_source == "material_archive":
             worker_params["materials_dir"] = materials_dir
             worker_params["material_source"] = "material_archive"
@@ -1433,10 +1386,7 @@ async def _generate_puzzle_in_workspace(
                     "error_message": str(exc),
                 },
             )
-            raise HTTPException(
-                status_code=503,
-                detail=_PUZZLE_PIECE_GENERATION_FAILED_DETAIL,
-            ) from exc
+            raise to_http_exception(exc, "puzzle") from exc
         except ROUTER_HANDLED_ERRORS as exc:
             errors.append(f"{piece.label}: {exc}")
 
@@ -1451,10 +1401,7 @@ async def _generate_puzzle_in_workspace(
                 "error_message": "; ".join(errors[:5]),
             },
         )
-        raise HTTPException(
-            status_code=500,
-            detail=_PUZZLE_PIECE_GENERATION_FAILED_DETAIL,
-        )
+        raise internal_processing_error("puzzle")
 
     if not successful_entries:
         raise HTTPException(
@@ -1578,7 +1525,7 @@ async def _generate_puzzle_in_workspace(
                 "error_message": _PUZZLE_ASSEMBLY_FAILED_DETAIL,
             },
         )
-        raise HTTPException(status_code=500, detail=_PUZZLE_ASSEMBLY_FAILED_DETAIL)
+        raise internal_processing_error("puzzle")
     finally:
         if not combined_registered:
             _remove_temp_path(download_path)

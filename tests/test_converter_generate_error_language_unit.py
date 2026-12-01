@@ -36,10 +36,10 @@ VECTOR_SVG_REQUIRED_DETAIL = (
 
 
 def _assert_public_converter_detail(detail: str) -> None:
-    assert "Call POST" not in detail
-    assert "POST" not in detail
-    assert "/api/convert" not in detail
-    assert "/preview" not in detail
+    assert "Call POST" not in str(detail)
+    assert "POST" not in str(detail)
+    assert "/api/convert" not in str(detail)
+    assert "/preview" not in str(detail)
     assert "preview" in detail.lower()
 
 
@@ -59,8 +59,10 @@ def test_converter_preview_cache_errors_use_user_language(call) -> None:
     with pytest.raises(HTTPException) as exc_info:
         call()
 
-    assert exc_info.value.status_code in {400, 409}
-    _assert_public_converter_detail(str(exc_info.value.detail))
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail["code"] == "preview_session_expired"
+    assert exc_info.value.detail["action"] == "rerun_preview"
+    _assert_public_converter_detail(exc_info.value.detail["message"])
 
 
 def _seed_generate_session(
@@ -166,9 +168,8 @@ def test_generate_worker_exception_uses_public_error_language(tmp_path: Path) ->
     response = _post_generate_with_pool(tmp_path, pool)
 
     assert response.status_code == 500
-    assert response.json()["detail"] == (
-        "3MF generation failed. Re-run preview and try generating the model again."
-    )
+    assert response.json()["detail"]["code"] == "internal_processing_error"
+    assert response.json()["detail"]["stage"] == "export"
     assert private_path not in response.text
     assert "decode failed" not in response.text
 
@@ -231,9 +232,8 @@ def test_generate_missing_worker_output_uses_public_error_language(tmp_path: Pat
     response = _post_generate_with_pool(tmp_path, pool)
 
     assert response.status_code == 500
-    assert response.json()["detail"] == (
-        "3MF generation failed. Re-run preview and try generating the model again."
-    )
+    assert response.json()["detail"]["code"] == "internal_processing_error"
+    assert response.json()["detail"]["stage"] == "export"
     assert private_path not in response.text
     assert "permission denied" not in response.text
 
@@ -343,9 +343,8 @@ def test_generate_server_created_color_card_svg_failure_stays_internal(
     )
 
     assert response.status_code == 500
-    assert response.json()["detail"] == (
-        "3MF generation failed. Re-run preview and try generating the model again."
-    )
+    assert response.json()["detail"]["code"] == "internal_processing_error"
+    assert response.json()["detail"]["stage"] == "export"
     submitted_source = Path(pool.submit_timed.await_args.args[1])
     assert submitted_source.suffix == ".svg"
     assert submitted_source != tmp_path / "source.svg"
@@ -407,9 +406,8 @@ def test_generate_vector_source_mismatch_allowlist_keeps_other_failures_internal
     )
 
     assert exception.status_code == 500
-    assert exception.detail == (
-        "3MF generation failed. Re-run preview and try generating the model again."
-    )
+    assert exception.detail["code"] == "internal_processing_error"
+    assert exception.detail["stage"] == "export"
 
 
 def test_spawned_validation_error_reaches_generate_client(tmp_path, monkeypatch):
@@ -432,7 +430,7 @@ def test_spawned_validation_error_reaches_generate_client(tmp_path, monkeypatch)
             "session_id": sid, "params": {**DEVICE, "lut_name": "test_lut"},
         })
         assert response.status_code == 422
-        assert response.json()["detail"] == "plate_width_mm must be > 0, got 0"
+        assert response.json()["detail"]["message"] == "plate_width_mm must be > 0, got 0"
         assert pool.is_alive
     finally:
         pool.shutdown(wait=True)
@@ -484,6 +482,5 @@ def test_generate_svg_diagnostic_allowlist_does_not_reclassify_other_failures(
     )
 
     assert exception.status_code == 500
-    assert exception.detail == (
-        "3MF generation failed. Re-run preview and try generating the model again."
-    )
+    assert exception.detail["code"] == "internal_processing_error"
+    assert exception.detail["stage"] == "export"

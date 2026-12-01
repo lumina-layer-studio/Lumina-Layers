@@ -10,6 +10,7 @@ endpoint (endpoint registered in a later task).
 import json
 import os
 import re
+import tempfile
 import uuid
 import cv2
 from collections.abc import Mapping
@@ -483,10 +484,7 @@ def _raise_image_preview_preparation_error(
             "original_filename": original_filename,
         },
     )
-    raise HTTPException(
-        status_code=500,
-        detail=IMAGE_PREVIEW_PREPARATION_FAILED_DETAIL,
-    ) from exc
+    raise to_http_exception(exc, "preview") from exc
 
 
 def cleanup_output_dir(output_dir: str) -> tuple[int, int]:
@@ -967,9 +965,6 @@ def resolve_settings_file(env: Mapping[str, str]) -> Path:
 
 
 SETTINGS_FILE: Path = resolve_settings_file(os.environ)
-SETTINGS_SAVE_FAILED_DETAIL = (
-    "Settings could not be saved. Check disk permissions or free space and try again."
-)
 
 
 @router.get(
@@ -1037,14 +1032,23 @@ def save_settings(settings: UserSettings) -> SaveSettingsResponse:
                 existing = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
                 if isinstance(existing, dict):
                     stored_payload.update(existing)
-        except (OSError, TypeError, UnicodeError, json.JSONDecodeError):
+        except (FileNotFoundError, TypeError, UnicodeError, json.JSONDecodeError):
             # A broken legacy file must not prevent the validated current
             # settings from repairing it.
             stored_payload = {}
         stored_payload.update(settings_payload)
         serialized = json.dumps(stored_payload, indent=2, ensure_ascii=False)
         SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        SETTINGS_FILE.write_text(serialized, encoding="utf-8")
+        temporary: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=SETTINGS_FILE.parent,
+                                             prefix=".settings-", delete=False) as stream:
+                temporary = Path(stream.name)
+                stream.write(serialized)
+            os.replace(temporary, SETTINGS_FILE)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
         log.info(
             "User settings saved",
             extra={
@@ -1065,7 +1069,7 @@ def save_settings(settings: UserSettings) -> SaveSettingsResponse:
                 "settings_path": str(SETTINGS_FILE),
             },
         )
-        raise HTTPException(status_code=500, detail=SETTINGS_SAVE_FAILED_DETAIL) from exc
+        raise to_http_exception(exc, "settings") from exc
 
 
 @router.get("/stats")

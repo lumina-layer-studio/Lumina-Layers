@@ -20,7 +20,7 @@ from config import SVG_PIXELS_PER_MM_DEFAULT
 
 _HIGH_FIDELITY_PIXELS_PER_MM = 10.0
 
-from core.print_layers import resolve_surface_display_layer_height_mm as _resolve_model_surface_display_layer_height_mm
+from core.print_layers import resolve_export_plan, resolve_surface_display_layer_height_mm as _resolve_model_surface_display_layer_height_mm
 
 # Tile cover thumbnail rasterization caps. The cover thumbnail only needs
 # enough resolution to identify the tile visually; we cap the longest edge
@@ -1188,6 +1188,8 @@ def worker_batch_convert_item(
                         "error_message": str(cleanup_error),
                     },
                 )
+        if isinstance(exc, MemoryError):
+            raise
         return {
             "threemf_path": None,
             "preview_glb_path": None,
@@ -1519,12 +1521,11 @@ def worker_generate_model_surface_overlay(
             pocket_depth_mm=pocket_depth_mm,
             model_transform=model_transform,
         )
-        display_layer_height_mm = _resolve_model_surface_display_layer_height_mm(
-            converter_params,
-            actual_layer_heights_mm=overlay.scene.metadata.get(
-                MODEL_SURFACE_DISPLAY_LAYER_HEIGHTS_KEY
-            ),
-        )
+        plan = resolve_export_plan({
+            **converter_params, "surface_overlay_enabled": True,
+            "display_layer_heights_mm": overlay.scene.metadata.get(MODEL_SURFACE_DISPLAY_LAYER_HEIGHTS_KEY,
+                                                                    converter_params.get("display_layer_heights_mm")),
+        })
         # The native writer owns temporary creation, storage errors, and atomic publication.
         out_path = os.path.join(TEMP_DIR, f"surface-{uuid4().hex}.3mf")
         cover_source = _resolve_model_surface_cover_source(
@@ -1546,7 +1547,7 @@ def worker_generate_model_surface_overlay(
             preserve_template_filament_slots=(
                 False if converter_params.get("material_source") == "material_archive" else None
             ),
-            settings={"layer_height": f"{display_layer_height_mm:g}"},
+            settings=plan.layer_settings(),
             color_mode=str(converter_params.get("color_mode", "4-Color")),
             printer_id=str(normalized_params.get("printer_id", "bambu-h2d")),
             custom_3mf_template_id=normalized_params.get("custom_3mf_template_id"),
@@ -1555,13 +1556,13 @@ def worker_generate_model_surface_overlay(
             cover_source=cover_source,
             device_profile_id=normalized_params.get("device_profile_id") or None,
             build_plate_id=normalized_params.get("build_plate_id") or None,
-            enable_base_layer_height_modifier=False,
+            enable_base_layer_height_modifier=plan.backing.layer_modifier,
             enable_wipe_tower_auto_placement=bool(
                 converter_params.get("enable_wipe_tower_auto_placement", True)
             ),
         )
         export_ready = True
-    except (CoreError, ValueError, TypeError, KeyError, OSError, RuntimeError) as exc:
+    except (CoreError, MemoryError, ValueError, TypeError, KeyError, OSError, RuntimeError) as exc:
         if out_path and not export_ready:
             _cleanup_worker_temp_paths(out_path)
         log.exception(

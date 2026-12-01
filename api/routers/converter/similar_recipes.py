@@ -10,8 +10,9 @@ import time
 from dataclasses import replace
 
 import numpy as np
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 
+from api.errors import preview_session_expired
 from api.dependencies import get_session_store
 from api.preview_cache_artifacts import is_preview_cache_artifact_ref
 from api.schemas.converter import SimilarRecipesRequest
@@ -66,14 +67,14 @@ def _session_layer_params(session_data: dict) -> tuple[int, float]:
     """
     cache = session_data.get("preview_cache")
     if cache is None:
-        raise HTTPException(status_code=409, detail=PREVIEW_CACHE_UNAVAILABLE_DETAIL)
+        raise preview_session_expired(PREVIEW_CACHE_UNAVAILABLE_DETAIL)
     if is_preview_cache_artifact_ref(cache):
         cache = cache.get("metadata") or {}
     if not isinstance(cache, dict):
         cache = {}
     layers = cache.get("color_layers") or session_data.get("color_layers")
     if not layers:
-        raise HTTPException(status_code=409, detail=PREVIEW_CACHE_UNAVAILABLE_DETAIL)
+        raise preview_session_expired(PREVIEW_CACHE_UNAVAILABLE_DETAIL)
     height = cache.get("layer_height_mm") or session_data.get("layer_height_mm") or 0.08
     return int(layers), float(height)
 
@@ -170,14 +171,14 @@ def _lut_suggestions(
                 "error_message": str(exc),
             },
         )
-        raise HTTPException(status_code=409, detail=SIMILAR_RECIPES_LUT_UNAVAILABLE_DETAIL) from exc
+        raise preview_session_expired(SIMILAR_RECIPES_LUT_UNAVAILABLE_DETAIL) from exc
     if lut_data is None:
-        raise HTTPException(status_code=409, detail=SIMILAR_RECIPES_LUT_UNAVAILABLE_DETAIL)
+        raise preview_session_expired(SIMILAR_RECIPES_LUT_UNAVAILABLE_DETAIL)
 
     lut_rgb = np.asarray(lut_data.get("lut_rgb"))
     ref_stacks = np.asarray(lut_data.get("ref_stacks"))
     if lut_rgb.size == 0 or ref_stacks.ndim != 2 or ref_stacks.shape[0] != lut_rgb.reshape(-1, 3).shape[0]:
-        raise HTTPException(status_code=409, detail=SIMILAR_RECIPES_LUT_UNAVAILABLE_DETAIL)
+        raise preview_session_expired(SIMILAR_RECIPES_LUT_UNAVAILABLE_DETAIL)
 
     predictive = _predictive_candidates(lut_data) if request.include_predictive else None
     candidates = rank_similar_recipes(
@@ -206,7 +207,7 @@ def _image_suggestions(
     preview_cache = _require_preview_cache(session_data, _IMAGE_SUGGESTION_FIELDS)
     matched_rgb = preview_cache.get("matched_rgb")
     if matched_rgb is None:
-        raise HTTPException(status_code=409, detail=PREVIEW_CACHE_UNAVAILABLE_DETAIL)
+        raise preview_session_expired(PREVIEW_CACHE_UNAVAILABLE_DETAIL)
     return rank_image_colors(
         reference_rgb,
         matched_rgb,

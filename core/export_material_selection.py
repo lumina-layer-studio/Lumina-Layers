@@ -11,6 +11,7 @@ from typing import Any, Mapping
 
 from config import ColorSystem
 from core.errors import NativeMaterialSelectionError
+from core.print_layers import ExportPlan, resolve_export_plan
 from core.export_materials import resolve_coating_material
 from core.machine_registry import load_machine_registry, resolve_machine_registry_root
 from core.material_lut_provider import load_materials
@@ -70,7 +71,7 @@ def present_material_selection(
 
 
 def _source_materials(
-    params: Mapping[str, Any], source_context: Mapping[str, Any] | None,
+    params: Mapping[str, Any], source_context: Mapping[str, Any] | None, plan: ExportPlan | None = None,
 ) -> list[dict[str, Any]]:
     source = source_context if source_context is not None else params
     is_material_archive = source.get("material_source") == "material_archive"
@@ -123,11 +124,13 @@ def _source_materials(
             metadata = source.get("lut_metadata", metadata)
     if not is_material_archive:
         types = build_lut_material_types(metadata, names)
+    if plan is None:
+        plan = resolve_export_plan({**source, **params})
     choices = params.get("native_filament_profiles") or {}
     coating = resolve_coating_material(
         params.get("coating_material"), slot_names=names,
         preview_colors=colours, material_types=types,
-    ) if params.get("enable_coating") and not (source.get("surface_overlay_enabled") or params.get("surface_model_file_id")) else None
+    ) if plan.coating_height_mm else None
     records = []
     for index, name in enumerate(names):
         rgb = colours.get(name, colours.get(index, colours.get(str(index), (128, 128, 128))))
@@ -168,6 +171,12 @@ def resolve_export_material_selection(
 
     在生成前预检原生材料选择，保留工艺参数；导入调校模板继续采用自身设置。
     """
+    source = source_context if source_context is not None else params
+    facts = {**source, **params}
+    if source_context is not None:
+        facts["material_source"] = source.get("material_source", params.get("material_source", "lut"))
+        facts["surface_overlay_enabled"] = source.get("surface_overlay_enabled", params.get("surface_overlay_enabled"))
+    plan = resolve_export_plan(facts)
     if params.get("custom_3mf_template_id"):
         from core.custom_3mf_templates import (
             build_template_project_request, imported_template_build_plate, load_template, template_export_process_settings,
@@ -188,23 +197,16 @@ def resolve_export_material_selection(
         )
         profile_facts = {"registry": profile is not None, "brand": getattr(profile, "brand", ""),
                          "display_name": getattr(profile, "display_name", ""), "slicer_id": target.slicer_id}
-        source = source_context if source_context is not None else params
         try:
-            materials = _source_materials(params, source_context)
+            materials = _source_materials(params, source_context, plan)
         except (ValueError, FileNotFoundError):
             # Report an unusable saved routing map even before a palette is selected.
             prepare_template_for_export(template, target=target)
             raise
-        surface = bool(source.get("surface_overlay_enabled") or params.get("surface_model_file_id"))
-        split = params.get("backing_output") == "separate_project" and not surface
-        facts = {**source, **params, "material_source": source.get("material_source", "lut"), "surface_overlay_enabled": surface}
-        from core.print_layers import resolve_layer_height_mm
-        layer_height = resolve_layer_height_mm(facts)
-        backing_height = max(1, round(float(params.get("spacer_thick") or 0.0) / layer_height)) * layer_height
         palette = materials
         slot_mode = "compact" if source.get("material_source") == "material_archive" else "auto"
         source_indices = None
-        if split:
+        if plan.split_backing:
             # Only the backing palette is fixed before meshing. The model writer
             # projects its actual occupied material slots before publishing the ZIP.
             if source.get("material_source") == "material_archive":
@@ -226,7 +228,7 @@ def resolve_export_material_selection(
             target = replace(target, build_plate_uid=plate["build_plate_uid"])
         request = build_template_project_request(
             template, palette, target=target, filament_slot_mode=slot_mode, source_slot_indices=source_indices,
-            process_settings=template_export_process_settings(facts, slicer=target.slicer_id, backing_height_mm=backing_height),
+            process_settings=template_export_process_settings(facts, slicer=target.slicer_id, plan=plan),
             source_profile=profile_facts, override_build_plate=True,
         )
         compose_project_settings(template, request)
@@ -242,7 +244,7 @@ def resolve_export_material_selection(
         device_profile_id=params.get("device_profile_id"),
         build_plate_id=params.get("build_plate_id"),
     )
-    request = build_builtin_project_settings_request({}, _source_materials(params, source_context),
+    request = build_builtin_project_settings_request({}, _source_materials(params, source_context, plan),
                                                       target=target)
     return present_material_selection(resolve_project_materials(request),
                                       device_profile_id=params.get("device_profile_id"), target=target)

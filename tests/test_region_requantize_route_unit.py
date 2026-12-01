@@ -27,6 +27,7 @@ from api.dependencies import get_file_registry, get_session_store
 from api.file_registry import FileRegistry
 from api.session_store import SessionStore
 from core.gradient_group_analyzer import REGION_ID_ENCODING_MULTIPLIER
+from tests.structured_error_assertions import expired_preview_message
 
 REGION_REQUANTIZE_MATERIALS_UNAVAILABLE_DETAIL = (
     "Region re-quantisation cannot load the selected material archives. "
@@ -216,8 +217,8 @@ def test_requantize_source_image_error_uses_safe_detail(
             json=_region_requantize_payload(session_id),
         )
 
-    assert resp.status_code == 500
-    assert resp.json()["detail"] == REGION_REQUANTIZE_SOURCE_IMAGE_UNAVAILABLE_DETAIL
+    assert resp.status_code == 409
+    assert expired_preview_message(resp.json()["detail"]) == REGION_REQUANTIZE_SOURCE_IMAGE_UNAVAILABLE_DETAIL
     assert str(corrupt_source) not in resp.text
 
 

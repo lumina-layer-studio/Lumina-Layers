@@ -16,6 +16,7 @@ from api.app import app
 from api.dependencies import get_session_store, get_file_registry
 from api.file_registry import FileRegistry
 from api.session_store import SessionStore
+from tests.structured_error_assertions import expired_preview_message
 
 # Isolated store/registry per test module
 _test_store: SessionStore = SessionStore(ttl=1800)
@@ -63,9 +64,9 @@ def _create_session_with_preview() -> str:
 
 
 class TestSessionNotFound:
-    """Verify unknown session_id returns HTTP 404."""
+    """An unknown session requires a new preview."""
 
-    def test_replace_color_unknown_session_returns_404(self) -> None:
+    def test_replace_color_unknown_session_requires_preview(self) -> None:
         response = client.post(
             "/api/convert/replace-color",
             json={
@@ -74,7 +75,8 @@ class TestSessionNotFound:
                 "replacement_color": "#0000ff",
             },
         )
-        assert response.status_code == 404
+        assert response.status_code == 409
+        assert expired_preview_message(response.json()["detail"])
 
 
 # =========================================================================
@@ -97,7 +99,7 @@ class TestNoPreviewCacheReturns409:
             },
         )
         assert response.status_code == 409
-        assert "preview" in response.json()["detail"].lower()
+        assert "preview" in expired_preview_message(response.json()["detail"]).lower()
 
     def test_replace_color_known_precommit_failure_is_confirmed_failed(self) -> None:
         sid = _test_store.create()

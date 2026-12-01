@@ -66,6 +66,11 @@ it.each([0.04, 0.08])("keeps the relief floor in sync with surviving recipes at 
       heightmap_max_height: 0.04, color_height_map: { ffffff: 0.04 }, manualColorHeights: {}, palette });
     useConverterStore.getState().upsertRecipeOverrides(["area"], Array(10).fill(1), "Top2Bottom");
     const state = useConverterStore.getState();
+    const source = buildConversionSourceParams(state)!;
+    for (const request of [buildPreviewParams(state, settings, source, []),
+      buildGenerateParams(state, settings, source, undefined, undefined), buildBatchParams(state, settings, source)]) {
+      expect(request).toMatchObject({ material_source: "material_archive", color_layers: 10, layer_height_mm: step });
+    }
     const min = 11 * step;
     expect(state.color_height_map.ffffff + state.spacer_thick).toBeCloseTo(min);
     expect(state.heightmap_max_height + state.spacer_thick).toBeGreaterThanOrEqual(min - 1e-9);

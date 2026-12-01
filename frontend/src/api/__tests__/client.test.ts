@@ -16,6 +16,7 @@ import { useSettingsStore } from "../../stores/settingsStore";
 import { createAsyncJobAdapter } from "../asyncJobAdapter";
 import apiClient, {
   apiErrorToVisibleMessage,
+  extractApiErrorMeta,
   assertResourceDownloadAvailable,
   buildApiResourceUrl,
   downloadResourceBlob,
@@ -27,6 +28,11 @@ const jsonHeaders = {
 };
 
 describe("apiClient", () => {
+  it("keeps an interrupted fetch resource recoverable after its message is localized", () => {
+    expect(extractApiErrorMeta(Object.assign(new Error("连接中断"), { response: { status: null } })))
+      .toMatchObject({ code: null, statusCode: null, recoverable: true });
+  });
+
   it.each(["zh", "en"] as const)("explains a full export volume in %s and preserves the retry path", (language) => {
     useSettingsStore.setState({ language });
     const message = apiErrorToVisibleMessage({
@@ -149,7 +155,31 @@ describe("apiClient", () => {
     expect(useActionHistoryStore.getState().history).toHaveLength(0);
   });
 
+  it.each([502, 503, 504, 507, 500])("keeps recoverable HTTP %i out of the ticket prompt", async (status) => {
+    const prompt = vi.spyOn(useErrorTicketPromptStore.getState(), "reportApiError");
+    const data = { detail: { code: "processing_out_of_memory", recoverable: true, stage: "preview" } };
+    const response = { status, data, headers: { "X-Request-ID": "memory-job" } };
+    apiClient.defaults.adapter = vi.fn().mockRejectedValue(Object.assign(new Error(), { response }));
+    const error = await apiClient.post("/convert/preview").catch((reason: unknown) => reason);
+    expect(prompt).not.toHaveBeenCalled();
+    expect(extractApiErrorMeta(error)).toEqual({
+      statusCode: status, code: "processing_out_of_memory", recoverable: true,
+      action: null, stage: "preview", requestId: "memory-job",
+    });
+    prompt.mockRestore();
+  });
+
+  it.each(["zh", "en"] as const)("localizes validation bounds and the failing stage in %s", (language) => {
+    useSettingsStore.setState({ language });
+    const validation = { loc: ["body", "params", "target_width_mm"], type: "greater_than", msg: "Input should be greater than 0" };
+    expect(apiErrorToVisibleMessage({ response: { status: 422, data: { detail: [validation] } } }))
+      .toBe(language === "zh" ? "宽度必须大于 0。" : "Width must be greater than 0.");
+    const response = { status: 500, data: { detail: { code: "internal_processing_error", stage: "puzzle" } } };
+    expect(apiErrorToVisibleMessage({ response })).toContain(language === "zh" ? "拼图" : "Puzzle");
+  });
+
   it("turns FastAPI validation details into a readable rejected message", async () => {
+    useSettingsStore.setState({ language: "zh" });
     const error = new Error("Request failed with status code 422");
     Object.assign(error, {
       config: { method: "post", url: "/convert/puzzle-layout-preview" },
@@ -168,7 +198,7 @@ describe("apiClient", () => {
     await expect(
       apiClient.post("/convert/puzzle-layout-preview", {}),
     ).rejects.toMatchObject({
-      message: "body.session_id: Field required; body.params: Field required",
+      message: "请填写预览会话。 请填写转换参数。",
     });
 
     expect(postClientLog).toHaveBeenCalledWith(
@@ -177,7 +207,7 @@ describe("apiClient", () => {
         details: expect.objectContaining({
           status_code: 422,
           error_message:
-            "body.session_id: Field required; body.params: Field required",
+            "请填写预览会话。 请填写转换参数。",
         }),
       }),
     );

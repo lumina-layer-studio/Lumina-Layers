@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 import zipfile
 
 if TYPE_CHECKING:
+    from core.print_layers import ExportPlan
     from utils.fatcat_metadata import MetadataTarget
 
 
@@ -161,33 +162,24 @@ def imported_template_build_plate(template: Mapping[str, Any], target: MetadataT
     )
 
 
-def template_export_process_settings(params: Mapping[str, Any], *, slicer: str, backing_height_mm: float) -> dict:
-    from core.backing_infill import resolve_effective_backing_infill_density_percent
-    from core.print_layers import resolve_layer_height_mm, resolve_print_structure, resolve_surface_display_layer_height_mm, resolve_vector_line_width_mm
+def template_export_process_settings(
+    params: Mapping[str, Any], *, slicer: str, backing_height_mm: float | None = None,
+    plan: ExportPlan | None = None,
+) -> dict:
+    from core.print_layers import resolve_export_plan, resolve_vector_line_width_mm
     from utils.slicer_3mf_support import DEFAULT_EXPORT_SETTINGS, export_process_settings
 
-    surface = bool(params.get("surface_overlay_enabled"))
-    height = f"{(resolve_surface_display_layer_height_mm(params) if surface else resolve_layer_height_mm(params)):g}"
-    overrides = {"layer_height": height}
-    if not surface:
-        overrides["initial_layer_height"] = height
-        if str(params.get("modeling_mode")) == "vector":
-            from core.pipeline.svg_opacity import should_use_opacity_safe_svg_raster_fallback
-            if not should_use_opacity_safe_svg_raster_fallback(
-                image_path=params.get("image_path"), color_mode=params.get("color_mode"),
-                modeling_mode="vector", material_source=params.get("material_source"),
-            ):
-                width = resolve_vector_line_width_mm(params.get("nozzle_size"))
-                overrides.update(line_width=width, initial_layer_line_width=width)
-    structure = resolve_print_structure(
-        params.get("structure_mode"), params.get("color_mode"), params.get("material_source"),
-        relief=bool(params.get("enable_relief")), cloisonne=bool(params.get("enable_cloisonne")),
-    )
-    density = resolve_effective_backing_infill_density_percent(
-        100 if surface else params.get("backing_infill_density_percent", 100),
-        base_height_mm=backing_height_mm, face=structure.face,
-    )
-    return export_process_settings(slicer, DEFAULT_EXPORT_SETTINGS, overrides, density)
+    if plan is None:
+        plan = resolve_export_plan(params if backing_height_mm is None else {**params, "bambu_base_height_mm": backing_height_mm})
+    width = None
+    if not plan.surface and str(params.get("modeling_mode")) == "vector":
+        from core.pipeline.svg_opacity import should_use_opacity_safe_svg_raster_fallback
+        if not should_use_opacity_safe_svg_raster_fallback(
+            image_path=params.get("image_path"), color_mode=params.get("color_mode"),
+            modeling_mode="vector", material_source=params.get("material_source"),
+        ):
+            width = resolve_vector_line_width_mm(params.get("nozzle_size"))
+    return export_process_settings(slicer, DEFAULT_EXPORT_SETTINGS, plan.layer_settings(vector_line_width=width), plan.backing.density)
 
 
 def build_template_project_request(

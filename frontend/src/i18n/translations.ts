@@ -781,6 +781,169 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "所选 3MF 模板的喷头分配不完整。请在 Bambu Studio 中为每种耗材指定喷头，或选择自动耗材分组，然后保存并重新导入模板。",
     en: "The selected 3MF template has incomplete nozzle assignments. In Bambu Studio, assign every material to a nozzle or choose automatic material grouping, then save and import the template again.",
   },
+  api_error_preview_expired: {
+    zh: "预览数据已失效，请重新预览。",
+    en: "Preview data has expired. Run preview again.",
+  },
+  api_error_registry_catalog_missing: { zh: "耗材目录接口返回 404。请检查 LUMINA_MATERIAL_REGISTRY_URL 是否指向提供 /materials/catalog 的服务。", en: "The material catalog returned HTTP 404. Check that LUMINA_MATERIAL_REGISTRY_URL points to a registry providing /materials/catalog." },
+  api_error_registry_unavailable: { zh: "耗材服务暂不可用，请检查连接和服务地址后重试。", en: "The material registry is unavailable. Check the connection and registry address, then retry." },
+  api_error_out_of_memory: {
+    zh: "处理所需内存不足。请缩小目标尺寸、降低像素密度，或关闭占用内存的程序后重试。",
+    en: "There is not enough memory. Reduce the target size or pixel density, or close other programs and retry.",
+  },
+  api_error_internal_stage: {
+    zh: "{stage}失败。重试后仍失败时，可使用请求 ID 提交反馈。",
+    en: "{stage} failed. If it happens again, include the request ID in a bug report.",
+  },
+  api_error_storage_full: {
+    zh: "目标磁盘空间不足。请释放空间后重试。",
+    en: "The destination drive is full. Free up space and retry.",
+  },
+  api_error_file_in_use: {
+    zh: "文件正在被占用。请关闭使用该文件的程序后重试。",
+    en: "The file is in use. Close the program using it and retry.",
+  },
+  api_error_file_permission: {
+    zh: "没有写入权限。请检查目标目录的权限后重试。",
+    en: "Check write permission for the destination folder and retry.",
+  },
+  api_error_http_507: {
+    zh: "处理资源不足。请检查可用内存和磁盘空间后重试。",
+    en: "Check available memory and disk space, then retry.",
+  },
+  api_field_preview_session: { zh: "预览会话", en: "the preview session" },
+  api_field_parameters: { zh: "转换参数", en: "conversion settings" },
+  api_validation_field: {
+    zh: "此项",
+    en: "This field",
+  },
+  api_validation_required: {
+    zh: "请填写{field}。",
+    en: "Enter a value for {field}.",
+  },
+  api_validation_number: {
+    zh: "{field}需要填写数字。",
+    en: "Enter a number for {field}.",
+  },
+  api_validation_integer: {
+    zh: "{field}需要填写整数。",
+    en: "Enter a whole number for {field}.",
+  },
+  api_validation_choice: {
+    zh: "请为{field}选择有效选项。",
+    en: "Select a valid option for {field}.",
+  },
+  api_validation_greater_than: {
+    zh: "{field}必须大于 {limit}。",
+    en: "{field} must be greater than {limit}.",
+  },
+  api_validation_greater_than_equal: {
+    zh: "{field}不能小于 {limit}。",
+    en: "{field} must be at least {limit}.",
+  },
+  api_validation_less_than: {
+    zh: "{field}必须小于 {limit}。",
+    en: "{field} must be less than {limit}.",
+  },
+  api_validation_less_than_equal: {
+    zh: "{field}不能超过 {limit}。",
+    en: "{field} must be at most {limit}.",
+  },
+  api_validation_invalid: {
+    zh: "请检查{field}的值。",
+    en: "Check the value for {field}.",
+  },
+  api_error_source_reupload: {
+    zh: "源文件已失效。请重新上传文件并预览。",
+    en: "Upload the source file again and run preview.",
+  },
+  api_error_lut_reselect: {
+    zh: "颜色数据已失效。请重新选择色卡或耗材并预览。",
+    en: "Select the LUT or materials again and run preview.",
+  },
+  api_error_surface_source: {
+    zh: "覆面模型已失效。请重新上传模型并选择表面。",
+    en: "Upload the surface model again and select a surface.",
+  },
+  api_error_surface_selection: {
+    zh: "请重新选择模型表面后预览。",
+    en: "Select a model surface and run preview again.",
+  },
+  api_error_colorchecker_unavailable: {
+    zh: "色卡校正组件暂不可用，请检查安装后重试。",
+    en: "The color checker component is unavailable. Check the installation and retry.",
+  },
+  api_stage_preview: {
+    zh: "图片预览",
+    en: "Image preview",
+  },
+  api_stage_export: {
+    zh: "3MF 导出",
+    en: "3MF export",
+  },
+  api_stage_crop: {
+    zh: "图片裁剪",
+    en: "Image cropping",
+  },
+  api_stage_bed_preview: {
+    zh: "热床预览",
+    en: "Print bed preview",
+  },
+  api_stage_large_format: {
+    zh: "大幅面导出",
+    en: "Tiled export",
+  },
+  api_stage_puzzle: {
+    zh: "拼图处理",
+    en: "Puzzle processing",
+  },
+  api_stage_model_surface: {
+    zh: "模型覆面",
+    en: "Model surface processing",
+  },
+  api_stage_batch: {
+    zh: "批量转换",
+    en: "Batch conversion",
+  },
+  api_stage_layer_images: {
+    zh: "分层预览",
+    en: "Layer preview",
+  },
+  api_stage_preview_3d: {
+    zh: "3D 预览",
+    en: "3D preview",
+  },
+  api_stage_preflight: {
+    zh: "导出预检",
+    en: "Export preflight",
+  },
+  api_stage_settings: {
+    zh: "保存设置",
+    en: "Saving settings",
+  },
+  api_stage_material_sync: {
+    zh: "耗材同步",
+    en: "Material sync",
+  },
+  api_stage_system: {
+    zh: "系统操作",
+    en: "System operation",
+  },
+  api_stage_extractor: { zh: "色卡提取", en: "Color extraction" },
+  api_stage_calibration: { zh: "耗材校准", en: "Material calibration" },
+  api_stage_lut: { zh: "色表处理", en: "LUT processing" },
+  api_stage_vectorizer: { zh: "矢量化", en: "Vectorization" },
+  api_stage_five_color: { zh: "五色处理", en: "Five-color processing" },
+  api_stage_slicer: { zh: "切片软件", en: "Slicer" },
+  api_stage_feedback: { zh: "工单提交", en: "Ticket submission" },
+  api_stage_project: { zh: "工程处理", en: "Project processing" },
+  api_error_processing_timeout: { zh: "处理超时，请重试或减小输入尺寸。", en: "Processing timed out. Retry or use a smaller input." },
+  api_error_worker_unavailable: { zh: "处理进程已停止，请重新执行此操作。", en: "The processing worker stopped. Retry the operation." },
+  api_stage_workshop: { zh: "创意工坊", en: "Workshop" },
+  api_stage_api: {
+    zh: "请求处理",
+    en: "Request processing",
+  },
   api_error_preview_cache_insufficient_storage: {
     zh: "预览缓存所在磁盘空间不足。请在该磁盘释放空间后重试。",
     en: "There is not enough disk space for the preview cache. Free up space on the drive that stores temporary files and try again.",

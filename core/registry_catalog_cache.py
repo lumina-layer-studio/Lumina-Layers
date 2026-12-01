@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import time
 import uuid
 from collections.abc import Iterator, Sequence
 from datetime import datetime, timezone
@@ -23,6 +24,14 @@ def catalog_source_scope(source: str, channels: Sequence[str], token: str | None
     """Opaque identity for pages served from the same source and credential scope."""
     data = json.dumps([source, sorted(channels), token or ""]).encode("utf-8")
     return hmac.digest(_SCOPE_KEY, data, "sha256").hex()
+
+
+def snapshot_is_recent(payload: dict[str, Any], max_age_seconds: float) -> bool:
+    try:
+        age = datetime.now(timezone.utc) - datetime.fromisoformat(payload["fetched_at"])
+        return 0 <= age.total_seconds() < max_age_seconds
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 class CatalogAccessDenied(RuntimeError):
@@ -76,13 +85,16 @@ class CatalogSnapshot:
             "x-lumina-catalog-fetched-at": str(self.payload.get("fetched_at", "")),
         })
 
-    def related_payloads(self, *, max_age_seconds: float | None = None) -> Iterator[dict[str, Any]]:
-        """Read one query group newest first and stop reading files when the caller finds its rows."""
+    def _related_paths(self) -> set[Path]:
         paths = set(self.path.parent.glob(self.group_prefix + "*.json")) if self.group_prefix else set()
         if self.payload is not None:
             paths.add(self._loaded_path)
+        return paths
+
+    def related_payloads(self, *, max_age_seconds: float | None = None) -> Iterator[dict[str, Any]]:
+        """Read one query group newest first and stop reading files when the caller finds its rows."""
         newest = []
-        for path in paths:
+        for path in self._related_paths():
             try:
                 newest.append((path.stat().st_mtime_ns, path))
             except OSError:
@@ -94,13 +106,8 @@ class CatalogSnapshot:
                 continue
             if path == self._loaded_path:
                 payload.setdefault("params", self.params)
-            if max_age_seconds is not None:
-                try:
-                    age = datetime.now(timezone.utc) - datetime.fromisoformat(payload["fetched_at"])
-                    if not 0 <= age.total_seconds() < max_age_seconds:
-                        continue
-                except (KeyError, TypeError, ValueError):
-                    continue
+            if max_age_seconds is not None and not snapshot_is_recent(payload, max_age_seconds):
+                continue
             yield payload
 
     def store(self, response: httpx.Response) -> None:
@@ -131,9 +138,91 @@ class CatalogSnapshot:
                 self._loaded_path = self.path
             finally:
                 temporary.unlink(missing_ok=True)
-            snapshots = sorted(self.path.parent.glob("*.json"), key=lambda path: path.stat().st_mtime, reverse=True)
-            for expired in snapshots[_MAX_ENTRIES:]:
-                expired.unlink(missing_ok=True)
+            self._prune()
         except (OSError, ValueError):
             # Cache persistence cannot turn a usable response into a failure.
             return
+
+    def _prune(self) -> None:
+        snapshots = sorted(self.path.parent.glob("*.json"), key=lambda path: path.stat().st_mtime, reverse=True)
+        for expired in snapshots[_MAX_ENTRIES:]:
+            expired.unlink(missing_ok=True)
+
+
+class CatalogPageSnapshot(CatalogSnapshot):
+    """A successful first page starts a listing. Later pages belong to the listing they requested."""
+
+    def __init__(self, directory: Path, source: str, suffix: str, params: Any, *, group: str) -> None:
+        super().__init__(directory, source, suffix, params, group=group)
+        self._query_filename = self.path.name.removeprefix(self.group_prefix)
+        self._query = httpx.QueryParams(params)
+        self._generation = self._current_generation()
+        if self._generation:
+            self.path = self._page_path(self._generation)
+            self._loaded_path = self.path
+            self.payload = self._load(self.path)
+        self._write_generation = self._generation
+        if self._query.get("offset") == "0":
+            # Order by request start, so a slow first page cannot republish an
+            # older listing. Nothing becomes visible until the atomic store.
+            previous = int(self._generation[:20]) if self._generation else 0
+            self._write_generation = f"{max(time.time_ns(), previous + 1):020d}.{uuid.uuid4().hex[:12]}"
+
+    def _current_generation(self) -> str:
+        prefix = self.group_prefix + "g"
+        tokens = (p.name[len(prefix):].partition("-")[0] for p in self.path.parent.glob(prefix + "*-*.json"))
+        return max((t for t in tokens if len(t) == 33 and t[:20].isdigit() and t[20] == "."), default="")
+
+    def _page_path(self, generation: str) -> Path:
+        return self.path.with_name(f"{self.group_prefix}g{generation}-{self._query_filename}")
+
+    def _related_paths(self) -> set[Path]:
+        generation = self._current_generation()
+        if generation:
+            return set(self.path.parent.glob(f"{self.group_prefix}g{generation}-*.json"))
+        return super()._related_paths()
+
+    def related_payloads(self, *, max_age_seconds: float | None = None) -> Iterator[dict[str, Any]]:
+        legacy = not self._current_generation()
+        for page in super().related_payloads():
+            try:
+                query = httpx.QueryParams(page.get("params"))
+            except (TypeError, ValueError, IndexError):
+                continue
+            if max_age_seconds is None or snapshot_is_recent(page, max_age_seconds):
+                yield page
+            # Pre-generation snapshots can only be trusted back to the newest
+            # first page. This also handles a desktop upgrading with a warm cache.
+            if legacy and query.get("offset") == "0":
+                break
+
+    def response(self, *, offline: bool) -> httpx.Response | None:
+        if offline:
+            if self._current_generation() != self._generation:
+                return None
+            if self._generation:
+                self.payload = self._load(self.path)
+            else:
+                self.payload = next((page for page in self.related_payloads()
+                                     if httpx.QueryParams(page.get("params")) == self._query), None)
+        return super().response(offline=offline)
+
+    def store(self, response: httpx.Response) -> None:
+        if self._write_generation < self._current_generation():
+            self.payload = None
+            return
+        self._generation = self._write_generation
+        if self._generation:
+            self.path = self._page_path(self._generation)
+        super().store(response)
+
+    def _prune(self) -> None:
+        # Retired pages must not displace active pages or thumbnail batches from the shared LRU.
+        if self._generation < self._current_generation():
+            self.path.unlink(missing_ok=True)
+        elif self._generation and self._query.get("offset") == "0":
+            for path in self.path.parent.glob(self.group_prefix + "*.json"):
+                name = path.name.removeprefix(self.group_prefix)
+                if not name.startswith("g") or name[1:].partition("-")[0] < self._generation:
+                    path.unlink(missing_ok=True)
+        super()._prune()

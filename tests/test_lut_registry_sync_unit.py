@@ -13,7 +13,10 @@ import os
 import ssl
 import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
+from threading import Event
 from typing import Any
 
 import httpx
@@ -155,6 +158,14 @@ def _entry(package_data: bytes, **overrides: Any) -> dict[str, Any]:
     }
     data.update(overrides)
     return data
+
+
+def _registry_catalog_page(request: httpx.Request, listed: list[dict[str, Any]]) -> httpx.Response:
+    start = int(request.url.params["offset"])
+    size = int(request.url.params["limit"])
+    return httpx.Response(200, json={
+        "luts": listed[start:start + size], "offset": start, "total_count": len(listed),
+    })
 
 
 @pytest.mark.parametrize("private_channels", [False, True])
@@ -415,6 +426,52 @@ def test_incomplete_preview_refresh_preserves_verified_art_for_later_offline_rea
     assert previews() == items
 
 
+@pytest.mark.parametrize("b_hash_changes", [False, True], ids=["unchanged-B", "new-hash-for-B-r1"])
+@pytest.mark.parametrize("preview_arrives_first", [False, True], ids=["listing-first", "preview-first"])
+def test_partial_preview_refresh_persists_new_art_and_only_current_cached_boards(
+    desktop_registry, b_hash_changes: bool, preview_arrives_first: bool,
+) -> None:
+    def artwork(lut_id: str, revision_id: str, first: int) -> dict[str, Any]:
+        colors = np.arange(first, first + 12, dtype=np.uint8).reshape(4, 3)
+        return {
+            "lut_id": lut_id, "revision_id": revision_id, "content_hash": _sha256(colors.tobytes()),
+            "display": lut_board_preview(colors, None, {}),
+        }
+
+    old_a, new_a = artwork("A", "r1", 10), artwork("A", "r2", 60)
+    old_b = artwork("B", "r1", 110)
+    listed = delivered = [old_a, old_b]
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/luts/catalog")
+        if request.url.params.get_list("preview_id"):
+            return httpx.Response(200, json={"previews": delivered})
+        rows = [{**row, "display": {"lut_board_available": True}} for row in listed]
+        return httpx.Response(200, json={"luts": rows, "total_count": len(rows), "offset": 0})
+
+    def previews(*, refresh: bool = False) -> list[dict[str, Any]]:
+        response = sync.fetch_remote_catalog(preview_ids=["A", "B"], limit=2, refresh=refresh)
+        return sorted(response["previews"], key=lambda row: row["lut_id"])
+
+    desktop_registry(serve)
+    assert sync.fetch_remote_catalog(limit=100)["total"] == 2
+    assert previews() == [old_a, old_b]
+    delivered = [new_a]
+    if preview_arrives_first:
+        assert previews(refresh=True) == [new_a]
+    listed = [new_a, artwork("B", "r1", 160) if b_hash_changes else old_b]
+    assert sync.fetch_remote_catalog(limit=100, refresh=True)["items"][0]["content_hash"] == new_a["content_hash"]
+    if not preview_arrives_first:
+        assert previews() == [new_a]
+
+    def offline(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadError("connection reset", request=request)
+
+    _expire_lut_catalog_snapshots()
+    desktop_registry(offline)
+    assert previews() == ([new_a] if b_hash_changes else [new_a, old_b])
+
+
 @pytest.mark.parametrize("bad_response", ["malformed", "oversize"])
 def test_explicit_refresh_does_not_disguise_bad_response_as_previous_success(
     desktop_registry, monkeypatch, bad_response,
@@ -485,6 +542,155 @@ def test_new_complete_listing_removes_old_revision_from_offline_install(desktop_
     with pytest.raises(sync.LutRegistryPackageError, match="entry was not found"):
         sync.install_lut_package(lut_id=entry["lut_id"], revision_id=entry["revision_id"])
     assert not sync.read_installed_index()["luts"]
+
+
+@pytest.mark.parametrize("replace_a", [True, False], ids=["replaced", "withdrawn"])
+def test_complete_paginated_refresh_retires_old_install_and_preserves_current_rows(
+    desktop_registry, _isolated_lut_dir: Path, replace_a: bool,
+) -> None:
+    packages: dict[str, bytes] = {}
+
+    def catalog_entry(lut_id: str, revision_id: str, content: bytes) -> dict[str, Any]:
+        url = f"/api/material-registry/v1/luts/packages/{lut_id}-{revision_id}.zip"
+        packages[url] = _bundle_bytes(content)
+        return _entry(
+            packages[url], lut_id=lut_id, revision_id=revision_id, content_hash=_sha256(content),
+            local_path=f"Official/{lut_id}.json", package_url=url,
+        )
+
+    old_a = catalog_entry("A", "r1", _DEFAULT_LUT_BYTES)
+    new_content = _DEFAULT_LUT_BYTES.replace(b"255,255,255", b"61,93,127")
+    new_a = catalog_entry("A", "r2", new_content)
+    last = catalog_entry("B", "r1", _DEFAULT_LUT_BYTES)
+    current = [{**last, "lut_id": f"other-{n}"} for n in range(100)] + [last]
+    listed = current.copy()
+    listed[85] = old_a
+    catalog_online = True
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/luts/catalog"):
+            if not catalog_online:
+                raise ssl.SSLEOFError(8, "EOF occurred in violation of protocol")
+            return _registry_catalog_page(request, listed)
+        assert path != old_a["package_url"], "Requested the retired A:r1 package after the catalog refresh"
+        return httpx.Response(200, content=packages[path])
+
+    desktop_registry(serve)
+    old_page = sync.fetch_remote_catalog(limit=25, offset=75)
+    assert ("A", "r1") in {(r["lut_id"], r["revision_id"]) for r in old_page["items"]}
+    listed = current
+    if replace_a:
+        listed[0] = new_a
+    first = sync.fetch_remote_catalog(limit=100, offset=0, refresh=True)
+    second = sync.fetch_remote_catalog(limit=100, offset=100)
+    assert first["total"] == 101 and len(first["items"]) == 100
+    assert [row["revision_id"] for row in first["items"] if row["lut_id"] == "A"] == (["r2"] if replace_a else [])
+    assert [row["lut_id"] for row in second["items"]] == ["B"]
+
+    catalog_online = False
+    assert sync.fetch_remote_catalog(limit=100, offset=100, refresh=True)["cached"]
+    with pytest.raises(sync.LutRegistryPackageError, match="entry was not found"):
+        sync.install_lut_package(lut_id="A", revision_id="r1")
+    valid = [(last, _DEFAULT_LUT_BYTES)]
+    if replace_a:
+        valid.append((new_a, new_content))
+    for row, content in valid:
+        record = sync.install_lut_package(lut_id=row["lut_id"], revision_id=row["revision_id"])
+        assert (record["lut_id"], record["revision_id"]) == (row["lut_id"], row["revision_id"])
+        assert (_isolated_lut_dir / record["installed_path"]).read_bytes() == content
+
+    catalog_online = True
+    with pytest.raises(sync.LutRegistryPackageError, match="entry was not found"):
+        sync.install_lut_package(lut_id="A", revision_id="r1")
+    assert "A@r1" not in sync.read_installed_index()["luts"]
+
+
+def test_late_tail_response_cannot_restore_a_retired_install_after_refresh(desktop_registry) -> None:
+    package = _bundle_bytes()
+    retired = _entry(package, lut_id="A", revision_id="r1")
+    current_tail = _entry(package, lut_id="B", revision_id="r1")
+    first_page = [{**current_tail, "lut_id": f"other-{n}"} for n in range(100)]
+    old_catalog = first_page + [retired]
+    listed = old_catalog
+    old_tail_started = Event()
+    release_old_tail = Event()
+    catalog_reads = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/luts/catalog"), "A retired package download was attempted"
+        rows_at_request_start = listed
+        offset = int(request.url.params["offset"])
+        catalog_reads.append(offset)
+        if rows_at_request_start is old_catalog and offset == 100:
+            old_tail_started.set()
+            assert release_old_tail.wait(15), "The overlapping refresh did not finish"
+        return _registry_catalog_page(request, rows_at_request_start)
+
+    desktop_registry(serve)
+    assert sync.fetch_remote_catalog(limit=100)["total"] == 101
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending = executor.submit(sync.fetch_remote_catalog, limit=100, offset=100)
+        try:
+            assert old_tail_started.wait(15), "The old tail request did not reach the transport"
+            listed = first_page + [current_tail]
+            assert sync.fetch_remote_catalog(limit=100, refresh=True)["total"] == 101
+            fresh_tail = sync.fetch_remote_catalog(limit=100, offset=100)
+            assert [row["lut_id"] for row in fresh_tail["items"]] == ["B"]
+        finally:
+            release_old_tail.set()
+        pending.result(timeout=15)
+
+    reads_before_install = len(catalog_reads)
+    with pytest.raises(sync.LutRegistryPackageError, match="entry was not found"):
+        sync.install_lut_package(lut_id="A", revision_id="r1")
+    assert len(catalog_reads) > reads_before_install
+    assert not sync.read_installed_index()["luts"]
+
+
+def test_upgrade_reads_the_latest_pages_of_a_warm_legacy_catalog(desktop_registry, _isolated_lut_dir: Path) -> None:
+    package = _bundle_bytes()
+    current = _entry(package, lut_id="B", revision_id="r1")
+    retired = _entry(
+        package, lut_id="A", revision_id="r1", package_url="/api/material-registry/v1/luts/packages/A-r1.zip",
+    )
+    first_page = [{**current, "lut_id": f"other-{n}"} for n in range(100)]
+    obsolete_page = first_page[75:100]
+    obsolete_page[10] = retired
+
+    # Names, request params and JSON shape written by the previous desktop client (5a44ad520).
+    directory = LUTManager.cloud_lut_sync_dir() / "catalogs"
+    directory.mkdir(parents=True, exist_ok=True)
+    prefix = "e10dd4ec4fb1c7424c3ea4d5701f961be0820e557a40807ec2f9c1e9f689b136-"
+    legacy_pages = [
+        (25, 75, obsolete_page, "a03e6c86b602f2bc9af5f0aac6167ab9fcbd5a076b2aac2877ec259a440de264"),
+        (100, 0, first_page, "5bd928fd511d0c56f1945f3d01695da8cfd510099d2c45d5e4f3be405d85119c"),
+        (100, 100, [current], "cc14eaae79f5a0758e9426db0e3bd71042b80783a7ed57db89e5900438d3e30e"),
+    ]
+    for stamp, (size, offset, rows, suffix) in enumerate(legacy_pages, int(time.time()) - 3):
+        path = directory / f"{prefix}{suffix}.json"
+        path.write_text(json.dumps({
+            "url": "https://registry.example/api/material-registry/v1/luts/catalog",
+            "params": [
+                ["channel", "official"], ["channel", "community"], ["limit", str(size)], ["offset", str(offset)],
+            ],
+            "body": {"luts": rows, "offset": offset, "total_count": 101},
+            "etag": None, "fetched_at": datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
+        }), encoding="utf-8")
+        os.utime(path, (stamp, stamp))
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/luts/catalog"):
+            raise ssl.SSLEOFError(8, "EOF occurred in violation of protocol")
+        assert request.url.path == current["package_url"], "Upgrade reused a retired legacy package"
+        return httpx.Response(200, content=package)
+
+    desktop_registry(serve)
+    record = sync.install_lut_package(lut_id="B", revision_id="r1")
+    assert (_isolated_lut_dir / record["installed_path"]).read_bytes() == _DEFAULT_LUT_BYTES
+    with pytest.raises(sync.LutRegistryPackageError, match="entry was not found"):
+        sync.install_lut_package(lut_id="A", revision_id="r1")
+    assert "A@r1" not in sync.read_installed_index()["luts"]
 
 
 @pytest.mark.parametrize("scope", ["source", "public-channel", "credential", "injected-client"])

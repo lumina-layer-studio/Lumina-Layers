@@ -1,4 +1,5 @@
 import axios from "axios";
+import { FILE_PROXY_TRANSPORT_ERROR_HEADER } from "../../devServerConfig";
 import { createAsyncJobAdapter } from "./asyncJobAdapter";
 import { createRequestRetryAdapter } from "./requestRetryAdapter";
 import { postClientLog, summarizeErrorForLog } from "../utils/clientLog";
@@ -727,16 +728,29 @@ function isInterruptedResourceTransfer(error: unknown, url: string, init?: Reque
   }
 }
 
+function isFileProxyTransportError(response: Response, url: string): boolean {
+  if (response.status !== 502 || getResponseHeaderValue(response.headers, FILE_PROXY_TRANSPORT_ERROR_HEADER) !== "1") {
+    return false;
+  }
+  // The public URL can include a reverse-proxy prefix before /api/files/.
+  const resource = new URL(response.url || url, globalThis.document?.baseURI ?? "http://localhost");
+  return resource.pathname.includes("/api/files/");
+}
+
 export async function downloadResourceBlob(
   url: string,
   init?: RequestInit,
 ): Promise<Blob> {
-  let canRetry = (init?.method ?? "GET").toUpperCase() === "GET" && init?.body == null;
+  const isDownloadGet = (init?.method ?? "GET").toUpperCase() === "GET" && init?.body == null;
+  let canRetry = isDownloadGet;
   let response: Response;
   for (;;) {
     init?.signal?.throwIfAborted();
     try {
       response = await fetch(url, init);
+      if (isDownloadGet && isFileProxyTransportError(response, url)) {
+        throw new DOMException("The development proxy lost its connection to the file server.", "NetworkError");
+      }
       if (resourceResponseFailed(response)) break;
       // Receiving headers does not guarantee the complete file arrived.
       return await response.blob();

@@ -181,8 +181,8 @@ def fetch_catalog(*, client: Any, primary: str, family: str, suffix: str,
                   channels: Sequence[str], headers: dict[str, str], params: Any,
                   etag: str | None = None, cache_dir: Path | None = None,
                   force_refresh: bool = False,
-                  snapshot_group: str | None = None,
-                  cacheable_response: Callable[[httpx.Response, CatalogSnapshot], bool] | None = None,
+                  snapshot: CatalogSnapshot | None = None,
+                  prepare_snapshot: Callable[[httpx.Response, CatalogSnapshot], httpx.Response | None] | None = None,
                   offline_fallback: Callable[[], httpx.Response | None] | None = None) -> Any:
     """Read a catalog with stable primary package URLs. / 读取目录并保留稳定的主库包地址。
 
@@ -195,8 +195,8 @@ def fetch_catalog(*, client: Any, primary: str, family: str, suffix: str,
         headers: Request headers. / 请求头。
         params: Query parameters. / 查询参数。
         etag: Primary cache validator. / 主库缓存校验值。
-        snapshot_group: Optional group for lookup across pages of the same public catalog.
-        cacheable_response: Decide whether a live response may replace the last good snapshot.
+        snapshot: Optional scoped snapshot for a paginated catalog or preview batch.
+        prepare_snapshot: Prepare the representation to persist, independently of the live response.
         offline_fallback: Project compatible snapshots when an exact query cannot be served.
 
     Returns:
@@ -209,9 +209,10 @@ def fetch_catalog(*, client: Any, primary: str, family: str, suffix: str,
         return fetch_static_catalog(client=client, primary=primary, family=family,
                                     channels=channels, params=params, cache_dir=cache_dir,
                                     refresh=force_refresh)
-    snapshot = CatalogSnapshot(cache_dir, primary, suffix, params, group=snapshot_group) if (
-        cache_dir is not None and etag is None and _public_client(client, headers, channels)
-    ) else None
+    if cache_dir is None or etag is not None or not _public_client(client, headers, channels):
+        snapshot = None
+    elif snapshot is None:
+        snapshot = CatalogSnapshot(cache_dir, primary, suffix, params)
     effective_etag = etag if etag is not None else snapshot.etag if snapshot else None
 
     def request(base: str) -> Any:
@@ -269,7 +270,10 @@ def fetch_catalog(*, client: Any, primary: str, family: str, suffix: str,
                 return snapshot.response(offline=False) or cached
             return response
         if response.status_code == 200:
-            if cacheable_response is not None and not cacheable_response(response, snapshot):
+            if prepare_snapshot is not None:
+                prepared = prepare_snapshot(response, snapshot)
+                if prepared is not None:
+                    snapshot.store(prepared)
                 return response
             snapshot.store(response)
             return snapshot.response(offline=False) or response

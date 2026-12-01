@@ -2,6 +2,7 @@ export const DEFAULT_DEV_HOST = "0.0.0.0";
 export const DEFAULT_DEV_PORT = 4174;
 export const DEFAULT_API_PROXY_TARGET = "http://localhost:8000";
 export const DEFAULT_ALLOWED_HOSTS = ["online.luminastudio.com.cn"] as const;
+export const FILE_PROXY_TRANSPORT_ERROR_HEADER = "x-lumina-file-proxy-transport-error";
 
 interface DevServerEnv {
   PORT?: string;

@@ -1,9 +1,14 @@
 import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import { readFileSync } from 'fs'
-import { resolveApiProxyTarget, resolveDevServerConfig } from './devServerConfig'
+import type { IncomingMessage } from 'node:http'
+import { FILE_PROXY_TRANSPORT_ERROR_HEADER, resolveApiProxyTarget, resolveDevServerConfig } from './devServerConfig'
 
 const pkg = JSON.parse(readFileSync('./package.json', 'utf-8'))
+
+function isFileDownload(request: IncomingMessage) {
+  return request?.method === "GET" && request.url?.startsWith("/api/files/");
+}
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -81,8 +86,21 @@ export default defineConfig({
         target: resolveApiProxyTarget(process.env),
         changeOrigin: true,
         configure(proxy) {
+          proxy.on("error", (_error, request, downstream) => {
+            if (!isFileDownload(request) || downstream.headersSent || downstream.destroyed || downstream.writableEnded) {
+              return;
+            }
+            // Closing an unanswered socket can make Chrome silently resend a GET.
+            // A marked response lets the download client own its single retry.
+            downstream.writeHead(502, {
+              [FILE_PROXY_TRANSPORT_ERROR_HEADER]: "1",
+              "Cache-Control": "no-store",
+            }).end();
+          });
           proxy.on("proxyRes", (upstream, request, downstream) => {
-            if (request.method !== "GET" || !request.url?.startsWith("/api/files/")) return;
+            if (!isFileDownload(request)) return;
+            // Reserve this header for the proxy's own connection failures.
+            delete upstream.headers[FILE_PROXY_TRANSPORT_ERROR_HEADER];
             // A partial upstream body never emits "end". Close the browser
             // socket as well so fetch can discard the partial file and retry.
             upstream.once("close", () => {

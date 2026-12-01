@@ -28,7 +28,7 @@ import numpy as np
 
 from core.native_reference import build_model_package_runtime_payload
 from core.filament_display import catalog_thumbnail_metadata, filament_display
-from core.registry_catalog_cache import CatalogSnapshot, catalog_source_scope
+from core.registry_catalog_cache import CatalogPageSnapshot, CatalogSnapshot, catalog_source_scope, snapshot_is_recent
 from core.public_resources import is_static_catalog, lut_registry_url, registry_read_token
 from core.registry_transport import (
     RegistryCatalogNotFoundError,
@@ -447,22 +447,74 @@ def _catalog_rows(body: Any) -> list[Any] | None:
     return rows if isinstance(rows, list) else None
 
 
-def _complete_first_page(snapshot: dict[str, Any], rows: list[Any]) -> bool:
+@dataclass(frozen=True)
+class _CatalogPage:
+    offset: int
+    rows: list[Any]
+    total: int | None
+
+
+def _catalog_page(snapshot: dict[str, Any]) -> _CatalogPage | None:
+    body = snapshot["body"]
+    rows = _catalog_rows(body)
     try:
         query = httpx.QueryParams(snapshot.get("params"))
+        start = int(query["offset"])
         limit = int(query["limit"])
     except (KeyError, IndexError, TypeError, ValueError):
-        return False
-    if query.get("offset") != "0" or not 1 <= limit <= MAX_CATALOG_LIMIT:
-        return False
-    body = snapshot["body"]
+        return None
+    if rows is None or start < 0 or not 1 <= limit <= MAX_CATALOG_LIMIT or len(rows) > limit:
+        return None
+    end = start + len(rows)
     if isinstance(body, dict):
-        if body.get("offset", 0) != 0 or body.get("count", len(rows)) != len(rows):
-            return False
+        if body.get("offset", start) != start or body.get("count", len(rows)) != len(rows):
+            return None
         total = body.get("total", body.get("total_count"))
         if total is not None:
-            return type(total) is int and total == len(rows)
-    return len(rows) < limit
+            if type(total) is not int or total < 0 or (rows and end > total):
+                return None
+            return _CatalogPage(start, rows, total)
+    # An empty page past the end does not reveal the catalog's exact size.
+    return _CatalogPage(start, rows, end if len(rows) < limit and (rows or start == 0) else None)
+
+
+def _catalog_fully_covered(spans: list[tuple[int, int]], totals: set[int]) -> bool:
+    if len(totals) != 1:
+        return False
+    total, = totals
+    covered = 0
+    for start, end in sorted(spans):
+        if start > covered:
+            break
+        covered = max(covered, end)
+    return covered == total
+
+
+def _cached_catalog_slice(pages: CatalogPageSnapshot, offset: int, limit: int) -> httpx.Response | None:
+    """Project a complete requested slice from pages of the same listing generation."""
+    entries: dict[int, Any] = {}
+    totals: set[int] = set()
+    fetched_at = ""
+    for snapshot in pages.related_payloads():
+        page = _catalog_page(snapshot)
+        if page is None:
+            continue
+        fetched_at = fetched_at or str(snapshot.get("fetched_at", ""))
+        if page.total is not None:
+            totals.add(page.total)
+        start = max(offset, page.offset)
+        end = min(offset + limit, page.offset + len(page.rows))
+        for index in range(start, end):
+            entries.setdefault(index, page.rows[index - page.offset])
+    if len(totals) != 1:
+        return None
+    total, = totals
+    indices = range(offset, min(offset + limit, total))
+    if not all(index in entries for index in indices):
+        return None
+    return httpx.Response(200, json={"items": [entries[index] for index in indices], "total": total},
+                          headers={"x-lumina-catalog-cached": "true", "x-lumina-catalog-fetched-at": fetched_at},
+                          request=httpx.Request("GET", pages.url))
 
 
 def _requested_rows(
@@ -499,28 +551,43 @@ def _preview_rows(body: Any, wanted: set[str]) -> list[dict[str, Any]]:
 
 
 def _cached_previews(
-    pages: CatalogSnapshot, batches: CatalogSnapshot, wanted: set[str], *, offline: bool,
+    pages: CatalogPageSnapshot, batches: CatalogSnapshot, wanted: set[str], *, offline: bool,
+    live_rows: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]] | None:
     """Combine actual artwork only, using the latest listed identities for the requested IDs."""
     age = None if offline else _RECENT_LUT_LOOKUP_SECONDS
-    pending = set(wanted)
     identities = {}
     boards = {}
-    for snapshot in pages.related_payloads(max_age_seconds=age):
-        rows = _catalog_rows(snapshot["body"])
-        if rows is None:
+    spans = []
+    totals = set()
+    for snapshot in pages.related_payloads():
+        page = _catalog_page(snapshot)
+        if page is None:
             continue
-        for identity, row in _requested_rows(rows, pending):
+        spans.append((page.offset, page.offset + len(page.rows)))
+        if page.total is not None:
+            totals.add(page.total)
+        fresh_art = age is None or snapshot_is_recent(snapshot, age)
+        for identity, row in _requested_rows(page.rows, wanted):
             identities.setdefault(identity[0], set()).add(identity)
-            board = _board_row(row)
+            board = _board_row(row) if fresh_art else None
             if board is not None and len(boards) < _MAX_LUT_PREVIEWS:
                 boards[identity] = board
-        pending.difference_update(identities)
-        if _complete_first_page(snapshot, rows):
-            identities.update({key: set() for key in pending})
-            break
-        if not pending:
-            break
+    if _catalog_fully_covered(spans, totals):
+        for lut_id in wanted:
+            identities.setdefault(lut_id, set())
+
+    if live_rows is not None:
+        # A live board can arrive before its listing. Retain its exact identity;
+        # readers will match it to the catalog current at the time of lookup.
+        live_boards = dict(_requested_rows(live_rows, wanted))
+        unlisted = wanted - identities.keys()
+        for identity in live_boards:
+            if identity[0] in unlisted:
+                identities.setdefault(identity[0], set()).add(identity)
+        for identity, row in boards.items():
+            live_boards.setdefault(identity, row)
+        boards = live_boards
 
     def complete() -> bool:
         return (wanted <= {key[0] for key in boards}
@@ -535,7 +602,7 @@ def _cached_previews(
                     boards.setdefault(key, row)
             if complete() or len(boards) == _MAX_LUT_PREVIEWS:
                 break
-    return list(boards.values()) if complete() or (offline and boards) else None
+    return list(boards.values())[:_MAX_LUT_PREVIEWS] if complete() or (offline and boards) else None
 
 
 def fetch_remote_catalog(
@@ -579,49 +646,49 @@ def _fetch_lut_catalog(
     if not _public_client(client, headers, channels):
         cache_dir = None
     static = is_static_catalog(base_url)
-    group = _snapshot_group(channels, previews=preview_ids is not None)
+    pages = None
+    batches = None
+    if cache_dir is not None and not static:
+        pages = CatalogPageSnapshot(cache_dir, base_url, "/luts/catalog", _catalog_params(channels, limit, offset),
+                                    group=_snapshot_group(channels))
+        if preview_ids is not None:
+            batches = CatalogSnapshot(cache_dir, base_url, "/luts/catalog", params,
+                                      group=_snapshot_group(channels, previews=True))
 
     def projection(*, offline: bool) -> httpx.Response | None:
-        if cache_dir is None or static or not _public_client(client, headers, channels):
+        if pages is None or not _public_client(client, headers, channels):
             return None
-        pages = CatalogSnapshot(cache_dir, base_url, "/luts/catalog", _catalog_params(channels, MAX_CATALOG_LIMIT, 0),
-                                group=_snapshot_group(channels))
-        request = httpx.Request("GET", pages.url, params=params)
-        if preview_ids is not None:
-            batches = CatalogSnapshot(cache_dir, base_url, "/luts/catalog", params, group=group)
+        if batches is not None and preview_ids is not None:
             previews = _cached_previews(pages, batches, set(preview_ids), offline=offline)
-            return httpx.Response(200, json={"previews": previews}, request=request) if previews else None
-        for snapshot in pages.related_payloads():
-            entries = _catalog_rows(snapshot["body"])
-            if entries is not None and _complete_first_page(snapshot, entries):
-                start = _bounded_offset(offset)
-                return httpx.Response(200, json={"items": entries[start:start + _bounded_limit(limit)], "total": len(entries)},
-                                      headers={"x-lumina-catalog-cached": "true",
-                                               "x-lumina-catalog-fetched-at": str(snapshot.get("fetched_at", ""))},
-                                      request=request)
-        return None
+            if not previews:
+                return None
+            return httpx.Response(200, json={"previews": previews}, request=httpx.Request("GET", pages.url, params=params))
+        return _cached_catalog_slice(pages, _bounded_offset(offset), _bounded_limit(limit))
 
-    def retains_verified_previews(response: httpx.Response, snapshot: CatalogSnapshot) -> bool:
-        if snapshot.payload is None:
-            return True
+    def merge_preview_snapshot(response: httpx.Response, snapshot: CatalogSnapshot) -> httpx.Response | None:
         wanted = set(preview_ids or ())
-        previous = {row["lut_id"] for row in _preview_rows(snapshot.payload["body"], wanted)}
-        if not previous:
-            return True
         try:
-            current = _preview_rows(response.json(), wanted)
+            body = response.json()
         except ValueError:
-            return False
-        return previous <= {row["lut_id"] for row in current}
+            return None
+        rows = body.get("previews") if isinstance(body, dict) and "previews" in body else _catalog_rows(body)
+        if not isinstance(rows, list):
+            return None
+        current = _preview_rows(body, wanted)
+        merged = _cached_previews(pages, snapshot, wanted, offline=True, live_rows=current) if pages else None
+        if merged == current and current == rows:
+            return response
+        # Only the unmodified wire representation can reuse the server's ETag.
+        return httpx.Response(200, json={"previews": merged or []}, request=response.request)
 
     try:
         response = projection(offline=False) if preview_ids is not None and not refresh else None
         if response is None:
             response = fetch_catalog(
                 client=client, primary=base_url, family="LUT", suffix="/luts/catalog", channels=channels,
-                params=params, headers=headers, cache_dir=cache_dir, snapshot_group=group,
+                params=params, headers=headers, cache_dir=cache_dir, snapshot=batches or pages,
                 offline_fallback=lambda: projection(offline=True), force_refresh=refresh,
-                cacheable_response=retains_verified_previews if preview_ids is not None else None,
+                prepare_snapshot=merge_preview_snapshot if batches is not None else None,
             )
             if (preview_ids is not None and cache_dir is not None and not static
                     and response.headers.get("x-lumina-catalog-cached") == "true"):
@@ -1362,22 +1429,18 @@ def _resolve_catalog_entry_for_install(
     base_url = _require_base_url(config)
     pages = None
     if cache_dir is not None and not is_static_catalog(base_url) and _public_client(client, _headers(config), channels):
-        pages = CatalogSnapshot(cache_dir, base_url, "/luts/catalog", _catalog_params(channels, MAX_CATALOG_LIMIT, 0),
-                                group=_snapshot_group(channels))
+        pages = CatalogPageSnapshot(cache_dir, base_url, "/luts/catalog", _catalog_params(channels, MAX_CATALOG_LIMIT, 0),
+                                    group=_snapshot_group(channels))
 
     def cached_entry(*, offline: bool) -> dict[str, Any] | None:
         if pages is not None and _public_client(client, _headers(config), channels):
             for snapshot in pages.related_payloads(max_age_seconds=None if offline else _RECENT_LUT_LOOKUP_SECONDS):
-                items = _catalog_rows(snapshot["body"])
-                if items is None:
+                page = _catalog_page(snapshot)
+                if page is None:
                     continue
-                for item in items:
+                for item in page.rows:
                     if isinstance(item, dict) and _catalog_item_matches(item, lut_id=lut_id, revision_id=revision_id):
                         return _normalize_catalog_item(item)
-                if _complete_first_page(snapshot, items):
-                    if offline:
-                        raise LutRegistryPackageError("LUT registry catalog entry was not found")
-                    break
         return None
 
     recent = cached_entry(offline=False)

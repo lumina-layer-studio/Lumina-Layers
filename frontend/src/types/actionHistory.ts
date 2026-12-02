@@ -186,6 +186,10 @@ export interface AdvancedParamsOutline {
  */
 export interface AdvancedParamsCloisonne {
   enable_cloisonne: boolean;
+  cloisonne_wire_source: string | null;
+  cloisonne_fill_mode: string | null;
+  cloisonne_enamel_mode: string | null;
+  cloisonne_wire_profile: string | null;
   wire_width_mm: number | null;
   wire_height_mm: number | null;
 }

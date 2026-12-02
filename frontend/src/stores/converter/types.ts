@@ -8,6 +8,10 @@ import type {
   BatchResponse,
   BackingOutput,
   BedSizeItem,
+  CloisonneEnamelMode,
+  CloisonneFillMode,
+  CloisonneWireProfile,
+  CloisonneWireSource,
   ColorMode,
   ColorReplacementItem,
   DynamicMaterialRecipe,
@@ -219,6 +223,10 @@ export interface ConverterDocumentState {
   enable_outline: boolean;
   outline_width: number;
   enable_cloisonne: boolean;
+  cloisonne_wire_source: CloisonneWireSource;
+  cloisonne_fill_mode: CloisonneFillMode;
+  cloisonne_enamel_mode: CloisonneEnamelMode;
+  cloisonne_wire_profile: CloisonneWireProfile;
   wire_width_mm: number;
   wire_height_mm: number;
   enable_coating: boolean;
@@ -610,6 +618,10 @@ export interface ConverterActions {
   setEnableOutline: (enabled: boolean) => void;
   setOutlineWidth: (width: number) => void;
   setEnableCloisonne: (enabled: boolean) => void;
+  setCloisonneWireSource: (source: CloisonneWireSource) => void;
+  setCloisonneFillMode: (mode: CloisonneFillMode) => void;
+  setCloisonneEnamelMode: (mode: CloisonneEnamelMode) => void;
+  setCloisonneWireProfile: (profile: CloisonneWireProfile) => void;
   setWireWidthMm: (width: number) => void;
   setWireHeightMm: (height: number) => void;
   setEnableCoating: (enabled: boolean) => void;

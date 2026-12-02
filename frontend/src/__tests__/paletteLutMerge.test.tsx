@@ -68,7 +68,7 @@ describe('Palette-LUT Merge Unit Tests', () => {
 
   // ===== Persist version 验证 =====
   describe('Persist version', () => {
-    it('persist version is 9', () => {
+    it('persist version is 10', () => {
       // v6 -> v7: colour entry moved to a top-level secondary tab; dropped
       // colorWorkstationCollapsed.
       // v8 keeps a defensive sanitizer for unknown tabs/widgets while the
@@ -81,7 +81,7 @@ describe('Palette-LUT Merge Unit Tests', () => {
       const options = (
         useWidgetStore.persist as unknown as { getOptions: () => { version: number } }
       ).getOptions();
-      expect(options.version).toBe(9);
+      expect(options.version).toBe(10);
     });
   });
 

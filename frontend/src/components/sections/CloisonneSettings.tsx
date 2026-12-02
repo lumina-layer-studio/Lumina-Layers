@@ -1,45 +1,169 @@
-import { useConverterStore } from "../../stores/converter";
+import { hasOnlySvgInputs, useConverterStore } from "../../stores/converter";
+import { useSettingsStore } from "../../stores/settingsStore";
 import { useI18n } from "../../i18n/context";
-import { ModelingMode } from "../../api/types";
+import type {
+  CloisonneEnamelMode,
+  CloisonneFillMode,
+  CloisonneWireProfile,
+  CloisonneWireSource,
+} from "../../api/types";
 import Checkbox from "../ui/Checkbox";
+import RadioGroup from "../ui/RadioGroup";
 import Slider from "../ui/Slider";
-import { StatusBanner } from "../ui/panelPrimitives";
+import {
+  StatusBanner,
+  cardDividerClass,
+  dependentGroupClass,
+} from "../ui/panelPrimitives";
 import { WIKI_DOCS } from "../../utils/wikiDocs";
+import { getCloisonneMinWireWidthMm } from "../../utils/cloisonneLimits";
+
+const WIRE_SOURCE_DESC_KEY: Record<CloisonneWireSource, string> = {
+  structural: "cloisonne_wire_source_desc_structural",
+  lineart: "cloisonne_wire_source_desc_lineart",
+  svg: "cloisonne_wire_source_desc_svg",
+  palette: "cloisonne_wire_source_desc_palette",
+};
 
 export default function CloisonneSettings() {
   const { t } = useI18n();
   const enable_cloisonne = useConverterStore((s) => s.enable_cloisonne);
+  const cloisonne_wire_source = useConverterStore((s) => s.cloisonne_wire_source);
+  const cloisonne_fill_mode = useConverterStore((s) => s.cloisonne_fill_mode);
+  const cloisonne_enamel_mode = useConverterStore((s) => s.cloisonne_enamel_mode);
+  const cloisonne_wire_profile = useConverterStore((s) => s.cloisonne_wire_profile);
   const wire_width_mm = useConverterStore((s) => s.wire_width_mm);
   const wire_height_mm = useConverterStore((s) => s.wire_height_mm);
-  const modeling_mode = useConverterStore((s) => s.modeling_mode);
+  const isSvgInput = useConverterStore(hasOnlySvgInputs);
+  const nozzleSize = useSettingsStore((s) => s.nozzleSize);
+
   const setEnableCloisonne = useConverterStore((s) => s.setEnableCloisonne);
+  const setCloisonneWireSource = useConverterStore((s) => s.setCloisonneWireSource);
+  const setCloisonneFillMode = useConverterStore((s) => s.setCloisonneFillMode);
+  const setCloisonneEnamelMode = useConverterStore((s) => s.setCloisonneEnamelMode);
+  const setCloisonneWireProfile = useConverterStore((s) => s.setCloisonneWireProfile);
   const setWireWidthMm = useConverterStore((s) => s.setWireWidthMm);
   const setWireHeightMm = useConverterStore((s) => s.setWireHeightMm);
 
-  const isVector = modeling_mode === ModelingMode.VECTOR;
+  const wireWidthViolation = enable_cloisonne
+    ? getCloisonneMinWireWidthMm(wire_width_mm, nozzleSize)
+    : null;
 
   return (
-    <div className="flex flex-col gap-4">
-      {/* 🚧 施工中标记 / Work-in-progress banner */}
-      <StatusBanner tone="warning">
-        <span className="flex items-center gap-2">
-          <span aria-hidden="true">🚧</span>
-          <span>{t("cloisonne_wip")}</span>
-        </span>
-      </StatusBanner>
+    <div className="flex flex-col gap-3">
       <Checkbox
         label={t("cloisonne_enable")}
         checked={enable_cloisonne}
         onChange={setEnableCloisonne}
-        disabled={isVector}
         tooltip={t("cloisonne_enable_hint")}
         wikiPath={WIKI_DOCS.cloisonne}
       />
       {enable_cloisonne && (
-        <>
-          <Slider label={t("cloisonne_wire_width")} tooltip={t("cloisonne_wire_width_hint")} wikiPath={WIKI_DOCS.cloisonne} value={wire_width_mm} min={0.2} max={1.2} step={0.1} unit="mm" onChange={setWireWidthMm} />
-          <Slider label={t("cloisonne_wire_height")} tooltip={t("cloisonne_wire_height_hint")} wikiPath={WIKI_DOCS.cloisonne} value={wire_height_mm} min={0.04} max={1.0} step={0.04} unit="mm" onChange={setWireHeightMm} />
-        </>
+        <div className={dependentGroupClass}>
+          <div className="flex flex-col gap-1">
+            <RadioGroup
+              label={t("cloisonne_wire_source")}
+              tooltip={t("cloisonne_wire_source_hint")}
+              wikiPath={WIKI_DOCS.cloisonne}
+              value={cloisonne_wire_source}
+              columns={2}
+              disabledValues={isSvgInput ? [] : ["svg"]}
+              options={[
+                { value: "structural", label: t("cloisonne_wire_source_structural") },
+                { value: "lineart", label: t("cloisonne_wire_source_lineart") },
+                { value: "svg", label: t("cloisonne_wire_source_svg") },
+                { value: "palette", label: t("cloisonne_wire_source_palette") },
+              ]}
+              onChange={(v) => setCloisonneWireSource(v as CloisonneWireSource)}
+            />
+            <p className="text-xs leading-5 text-slate-500 dark:text-slate-400">
+              {t(WIRE_SOURCE_DESC_KEY[cloisonne_wire_source])}
+            </p>
+          </div>
+
+          <RadioGroup
+            label={t("cloisonne_fill_mode")}
+            tooltip={t("cloisonne_fill_mode_hint")}
+            wikiPath={WIKI_DOCS.cloisonne}
+            value={cloisonne_fill_mode}
+            columns={2}
+            options={[
+              { value: "printed", label: t("cloisonne_fill_mode_printed") },
+              { value: "empty", label: t("cloisonne_fill_mode_empty") },
+            ]}
+            onChange={(v) => setCloisonneFillMode(v as CloisonneFillMode)}
+          />
+
+          {cloisonne_fill_mode === "printed" && (
+            <RadioGroup
+              label={t("cloisonne_enamel_mode")}
+              tooltip={t("cloisonne_enamel_mode_hint")}
+              wikiPath={WIKI_DOCS.cloisonne}
+              value={cloisonne_enamel_mode}
+              columns={2}
+              options={[
+                { value: "auto", label: t("cloisonne_enamel_mode_auto") },
+                { value: "optical", label: t("cloisonne_enamel_mode_optical") },
+                { value: "flat", label: t("cloisonne_enamel_mode_flat") },
+              ]}
+              onChange={(v) => setCloisonneEnamelMode(v as CloisonneEnamelMode)}
+            />
+          )}
+
+          <RadioGroup
+            label={t("cloisonne_wire_profile")}
+            tooltip={t("cloisonne_wire_profile_hint")}
+            wikiPath={WIKI_DOCS.cloisonne}
+            value={cloisonne_wire_profile}
+            columns={2}
+            options={[
+              { value: "bevel", label: t("cloisonne_wire_profile_bevel") },
+              { value: "flat", label: t("cloisonne_wire_profile_flat") },
+            ]}
+            onChange={(v) => setCloisonneWireProfile(v as CloisonneWireProfile)}
+          />
+
+          <div className={cardDividerClass} />
+
+          <div className="flex flex-col gap-2">
+            <Slider
+              label={t("cloisonne_wire_width")}
+              tooltip={t("cloisonne_wire_width_hint")}
+              wikiPath={WIKI_DOCS.cloisonne}
+              value={wire_width_mm}
+              min={0.2}
+              max={1.2}
+              step={0.04}
+              displayDecimals={2}
+              unit="mm"
+              onChange={setWireWidthMm}
+            />
+            {wireWidthViolation && (
+              <StatusBanner tone="warning" role="status">
+                {t("cloisonne_wire_width_too_narrow")
+                  .replace("{nozzle}", String(wireWidthViolation.nozzleMm))
+                  .replace("{min}", wireWidthViolation.minRequiredMm.toFixed(2))}
+              </StatusBanner>
+            )}
+          </div>
+
+          <Slider
+            label={t("cloisonne_wire_height")}
+            tooltip={t("cloisonne_wire_height_hint")}
+            wikiPath={WIKI_DOCS.cloisonne}
+            value={wire_height_mm}
+            min={0.04}
+            max={1.0}
+            step={0.04}
+            displayDecimals={2}
+            unit="mm"
+            onChange={setWireHeightMm}
+          />
+
+          <p className="text-xs leading-5 text-slate-500 dark:text-slate-400">
+            {t("cloisonne_preview_note")}
+          </p>
+        </div>
       )}
     </div>
   );

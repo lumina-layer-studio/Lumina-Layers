@@ -714,6 +714,12 @@ export function restoreConverterRecipe(
 
     // Cloisonne
     enable_cloisonne: conv.cloisonne.enable_cloisonne,
+    cloisonne_wire_source:
+      conv.cloisonne.cloisonne_wire_source ??
+      (conv.cloisonne.enable_cloisonne ? "palette" : "structural"),
+    cloisonne_fill_mode: conv.cloisonne.cloisonne_fill_mode ?? "printed",
+    cloisonne_enamel_mode: conv.cloisonne.cloisonne_enamel_mode ?? "auto",
+    cloisonne_wire_profile: conv.cloisonne.cloisonne_wire_profile ?? "bevel",
     wire_width_mm: conv.cloisonne.wire_width_mm,
     wire_height_mm: conv.cloisonne.wire_height_mm,
 

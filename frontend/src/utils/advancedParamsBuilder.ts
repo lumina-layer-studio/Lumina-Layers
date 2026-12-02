@@ -207,12 +207,20 @@ function buildCloisonne(state: ConverterState): AdvancedParamsCloisonne {
   if (!state.enable_cloisonne) {
     return {
       enable_cloisonne: false,
+      cloisonne_wire_source: null,
+      cloisonne_fill_mode: null,
+      cloisonne_enamel_mode: null,
+      cloisonne_wire_profile: null,
       wire_width_mm: null,
       wire_height_mm: null,
     };
   }
   return {
     enable_cloisonne: true,
+    cloisonne_wire_source: state.cloisonne_wire_source,
+    cloisonne_fill_mode: state.cloisonne_fill_mode,
+    cloisonne_enamel_mode: state.cloisonne_enamel_mode,
+    cloisonne_wire_profile: state.cloisonne_wire_profile,
     wire_width_mm: state.wire_width_mm,
     wire_height_mm: state.wire_height_mm,
   };

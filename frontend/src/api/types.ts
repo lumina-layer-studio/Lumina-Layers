@@ -154,6 +154,11 @@ export interface CoatingMaterialReference {
 
 export type BackingOutput = "same_project" | "separate_project";
 
+export type CloisonneWireSource = "structural" | "lineart" | "svg" | "palette";
+export type CloisonneFillMode = "printed" | "empty";
+export type CloisonneEnamelMode = "auto" | "optical" | "flat";
+export type CloisonneWireProfile = "bevel" | "flat";
+
 export type ConvertGenerateRequest = ConvertPreviewRequest & {
   project_revision_file_id?: string;
   spacer_thick: number;
@@ -177,6 +182,10 @@ export type ConvertGenerateRequest = ConvertPreviewRequest & {
   enable_outline: boolean;
   outline_width: number;
   enable_cloisonne: boolean;
+  cloisonne_wire_source?: CloisonneWireSource;
+  cloisonne_fill_mode?: CloisonneFillMode;
+  cloisonne_enamel_mode?: CloisonneEnamelMode;
+  cloisonne_wire_profile?: CloisonneWireProfile;
   wire_width_mm: number;
   wire_height_mm: number;
   enable_coating: boolean;

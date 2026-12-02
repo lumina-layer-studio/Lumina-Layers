@@ -29,6 +29,7 @@ export const TAB_WIDGET_MAP: Record<TabId, WidgetId[]> = {
     "advanced-settings",
     "relief-settings",
     "outline-settings",
+    "cloisonne-settings",
     "coating-settings",
     "keychain-loop",
     "fridge-magnet-settings",
@@ -58,7 +59,7 @@ export const TAB_WIDGET_MAP: Record<TabId, WidgetId[]> = {
 // ===== Converter sub-tab → Widget 映射 =====
 // 核心设置：只有基础设置、操作栏、高级设置 3 个面板，专注于 3MF 生成所需的主要参数。
 // 颜色调整：dock 中不显示任何 widget；改由 Color2DOverlay 全屏接管。
-// 高级功能：仅列出向用户开放的面板；掐丝珐琅保留数据兼容，但不提供 UI 入口。
+// 高级功能：开放全部进阶工艺面板（含已升级的掐丝珐琅设置）。
 export const CONVERTER_SUB_TAB_WIDGET_MAP: Record<ConverterSubTabId, readonly WidgetId[]> = {
   core: ["basic-settings", "action-bar", "advanced-settings"],
   color: [],
@@ -68,6 +69,7 @@ export const CONVERTER_SUB_TAB_WIDGET_MAP: Record<ConverterSubTabId, readonly Wi
     "advanced-settings",
     "relief-settings",
     "outline-settings",
+    "cloisonne-settings",
     "coating-settings",
     "keychain-loop",
     "fridge-magnet-settings",
@@ -152,7 +154,7 @@ export const DEFAULT_LAYOUT: Record<WidgetId, WidgetLayoutState> = {
     id: "cloisonne-settings",
     position: { x: 0, y: 0 },
     collapsed: true,
-    visible: false,
+    visible: true,
     snapEdge: "right",
     stackOrder: 5,
     expandedHeight: EXPANDED_HEIGHT,
@@ -737,9 +739,10 @@ export const useWidgetStore = create<WidgetStore>()(
     {
       name: "lumina-widget-layout",
       // v9: model-surface-settings promoted to the TOP of the left dock;
-      // migration relocates its persisted entry before basic-settings.
-      // v9：模型贴图面板升至左坞顶部；迁移会把已存在的条目前移到基础设置之前。
-      version: 9,
+      // v10: restore the upgraded cloisonne-settings panel to the right dock
+      // in advanced converter mode (previous versions kept it hidden).
+      // v10：在创意中心右侧坞重新开放已升级的掐丝珐琅面板（旧版本此前默认隐藏）。
+      version: 10,
       // Sanitize on EVERY hydration, not only when the stored version is
       // older than ``version``. Zustand skips ``migrate`` entirely when the
       // stored version matches, so a stale SAME-version payload written
@@ -791,6 +794,9 @@ export const useWidgetStore = create<WidgetStore>()(
               ...DEFAULT_LAYOUT["puzzle-settings"],
             };
           }
+          widgets["cloisonne-settings"] = {
+            ...DEFAULT_LAYOUT["cloisonne-settings"],
+          };
           // Recalculate stackOrder for converter widgets on both dock edges.
           const converterIds = TAB_WIDGET_MAP.converter;
           const reorderConverterEdge = (edge: "left" | "right") => {
@@ -821,22 +827,27 @@ export const useWidgetStore = create<WidgetStore>()(
           void _drop;
           return _sanitizePersistedState({ ...rest, widgets });
         }
-        // v7 → v9 keeps the defensive sanitizer; v8 → v9 additionally
-        // relocates an existing ``model-surface-settings`` entry before
-        // ``basic-settings`` (the panel shipped today under v8, so no user
-        // could have customized its position yet). Material/LUT widgets are
-        // part of DEFAULT_LAYOUT, so old localStorage is backfilled instead
-        // of being coerced away.
-        // v7 → v9 保留防御性清洗；v8 → v9 额外把已存在的 ``model-surface-settings``
-        // 条目前移到 ``basic-settings`` 之前（该面板今日才随 v8 上线，尚无用户
-        // 自定义其位置）。耗材/LUT widget 已恢复到 DEFAULT_LAYOUT，因此旧
-        // localStorage 会被补齐，而不是被归位到 converter。
+        // v7 → v10 keeps the defensive sanitizer, promotes model-surface-settings
+        // ahead of basic-settings, and resets cloisonne-settings to its restored
+        // right-dock default (it was hidden prior to v10, so no user could have
+        // customized its layout).
         const state =
           typeof persistedState === "object" && persistedState !== null
             ? (persistedState as PersistedWidgetState)
             : {};
+        const migratedWidgets =
+          version < 10 && state.widgets
+            ? {
+                ...state.widgets,
+                "cloisonne-settings": {
+                  ...DEFAULT_LAYOUT["cloisonne-settings"],
+                },
+              }
+            : state.widgets;
         return _sanitizePersistedState(
-          _promoteModelSurfaceEntry(state),
+          _promoteModelSurfaceEntry(
+            migratedWidgets ? { ...state, widgets: migratedWidgets } : state,
+          ),
         );
       },
       partialize: (state) => ({

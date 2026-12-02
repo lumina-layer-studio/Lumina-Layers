@@ -55,6 +55,10 @@ import { uploadImagePreview } from "../../api/system";
 import { closeSession } from "../../api/session";
 import type {
   AutoHeightMode,
+  CloisonneEnamelMode,
+  CloisonneFillMode,
+  CloisonneWireProfile,
+  CloisonneWireSource,
   ColorMode,
   DynamicMaterialResultResponse,
   FridgeMagnetItem,
@@ -1644,7 +1648,11 @@ export function hasOnlySvgInputs(state: ConverterState): boolean {
 
 /** Whether the current source can use 2D compensation. 当前素材是否支持二维补洞。 */
 export function isSvgHoleCompensationAvailable(state: ConverterState): boolean {
-  return state.modeling_mode === ModelingModeEnum.VECTOR && hasOnlySvgInputs(state);
+  return (
+    state.modeling_mode === ModelingModeEnum.VECTOR &&
+    hasOnlySvgInputs(state) &&
+    !state.enable_cloisonne
+  );
 }
 
 function persistSvgHoleCompensationSettings(options: SvgHoleCompensationOptions): void {
@@ -2030,6 +2038,10 @@ export const DEFAULT_STATE: ConverterState = {
   enable_outline: false,
   outline_width: 2.0,
   enable_cloisonne: false,
+  cloisonne_wire_source: "structural",
+  cloisonne_fill_mode: "printed",
+  cloisonne_enamel_mode: "auto",
+  cloisonne_wire_profile: "bevel",
   wire_width_mm: 0.4,
   wire_height_mm: 0.4,
   enable_coating: false,
@@ -4067,16 +4079,66 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
 
     // --- 掐丝珐琅（互斥） ---
     setEnableCloisonne: documentCommand((enabled: boolean) =>
-      set((state) => ({
-        enable_cloisonne: enabled,
-        enable_relief: enabled ? false : state.enable_relief,
+      set((state) => {
+        const isSvg = hasOnlySvgInputs(state);
+        let nextWireSource = state.cloisonne_wire_source;
+        if (enabled) {
+          if (isSvg && state.cloisonne_wire_source === "structural") {
+            nextWireSource = "svg";
+          } else if (!isSvg && state.cloisonne_wire_source === "svg") {
+            nextWireSource = "structural";
+          }
+        }
+        return {
+          enable_cloisonne: enabled,
+          enable_relief: enabled ? false : state.enable_relief,
+          svg_hole_compensation_enabled: enabled ? false : state.svg_hole_compensation_enabled,
+          cloisonne_wire_source: nextWireSource,
+          threemfDiskPath: null,
+          downloadUrl: null,
+        };
+      })),
+    setCloisonneWireSource: documentCommand((source: CloisonneWireSource) =>
+      set((state) => {
+        if (source === "svg" && !hasOnlySvgInputs(state)) {
+          return {};
+        }
+        return {
+          cloisonne_wire_source: source,
+          threemfDiskPath: null,
+          downloadUrl: null,
+        };
+      })),
+    setCloisonneFillMode: documentCommand((mode: CloisonneFillMode) =>
+      set({
+        cloisonne_fill_mode: mode,
         threemfDiskPath: null,
         downloadUrl: null,
-      }))),
+      })),
+    setCloisonneEnamelMode: documentCommand((mode: CloisonneEnamelMode) =>
+      set({
+        cloisonne_enamel_mode: mode,
+        threemfDiskPath: null,
+        downloadUrl: null,
+      })),
+    setCloisonneWireProfile: documentCommand((profile: CloisonneWireProfile) =>
+      set({
+        cloisonne_wire_profile: profile,
+        threemfDiskPath: null,
+        downloadUrl: null,
+      })),
     setWireWidthMm: documentCommand((width: number) =>
-      set({ wire_width_mm: clampValue(width, 0.2, 1.2) })),
+      set({
+        wire_width_mm: clampValue(width, 0.2, 1.2),
+        threemfDiskPath: null,
+        downloadUrl: null,
+      })),
     setWireHeightMm: documentCommand((height: number) =>
-      set({ wire_height_mm: clampValue(height, 0.04, 1.0) })),
+      set({
+        wire_height_mm: clampValue(height, 0.04, 1.0),
+        threemfDiskPath: null,
+        downloadUrl: null,
+      })),
 
     // --- 涂层 ---
     setEnableCoating: documentCommand((enabled: boolean) => {
@@ -8359,6 +8421,18 @@ useConverterStore.subscribe(
     useConverterStore.setState(buildSvgHoleCompensationChangeState(current, {
       svg_hole_compensation_enabled: false,
     }, Boolean(current.sessionId || current.isLoading || current.hasManualPreview)));
+  },
+);
+
+useConverterStore.subscribe(
+  (state) => state.cloisonne_wire_source === "svg" && !hasOnlySvgInputs(state),
+  (invalid) => {
+    if (!invalid) return;
+    useConverterStore.setState({
+      cloisonne_wire_source: "structural",
+      threemfDiskPath: null,
+      downloadUrl: null,
+    });
   },
 );
 

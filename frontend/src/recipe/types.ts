@@ -15,6 +15,10 @@
  */
 
 import type {
+  CloisonneEnamelMode,
+  CloisonneFillMode,
+  CloisonneWireProfile,
+  CloisonneWireSource,
   CoatingMaterialReference,
   BackingOutput,
   DynamicMaterialRecipe,
@@ -104,6 +108,10 @@ export interface ConverterRecipeOutline {
 
 export interface ConverterRecipeCloisonne {
   enable_cloisonne: boolean;
+  cloisonne_wire_source?: CloisonneWireSource;
+  cloisonne_fill_mode?: CloisonneFillMode;
+  cloisonne_enamel_mode?: CloisonneEnamelMode;
+  cloisonne_wire_profile?: CloisonneWireProfile;
   wire_width_mm: number;
   wire_height_mm: number;
 }

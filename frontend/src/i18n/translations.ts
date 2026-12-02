@@ -6949,24 +6949,124 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     en: "Enable Cloisonné",
   },
   cloisonne_enable_hint: {
-    zh: "沿色块边界生成凸起线条，形成类似掐丝珐琅的分隔效果。",
-    en: "Raises lines along color boundaries to create a cloisonné-style separated look.",
+    zh: "将主轮廓、线稿或 SVG 路径立成直插底板的凸起金丝，支持多色直打填釉或留空槽手工滴胶（启用后会关闭浮雕与 SVG 补洞）。",
+    en: "Raises structural contours, line art, or SVG paths into full-depth gold walls for multi-color printed enamel or hollow resin filling (disables relief and SVG hole compensation).",
+  },
+  cloisonne_wire_source: {
+    zh: "金丝来源",
+    en: "Wire Source",
+  },
+  cloisonne_wire_source_hint: {
+    zh: "决定金丝按什么规律走线。普通插画和照片推荐「结构轮廓」，黑白线稿选「线稿中心」，上传 SVG 时可选「原生 SVG」。",
+    en: "Controls how gold wire paths are extracted. Use Structural for illustrations and photos, Line Art for ink drawings, or Native SVG for uploaded SVG files.",
+  },
+  cloisonne_wire_source_structural: {
+    zh: "结构轮廓",
+    en: "Structural",
+  },
+  cloisonne_wire_source_lineart: {
+    zh: "线稿中心",
+    en: "Line Art",
+  },
+  cloisonne_wire_source_svg: {
+    zh: "原生 SVG",
+    en: "Native SVG",
+  },
+  cloisonne_wire_source_palette: {
+    zh: "传统色区",
+    en: "Color Regions",
+  },
+  cloisonne_wire_source_desc_structural: {
+    zh: "仅沿主结构大轮廓起金丝，保留脸部和渐变内部平滑过渡。",
+    en: "Places gold wire along major structural outlines while keeping faces and gradients unbroken.",
+  },
+  cloisonne_wire_source_desc_lineart: {
+    zh: "提取白底或彩底暗墨笔画中心线起丝，避免双边套描。",
+    en: "Traces dark ink stroke centerlines on white or colored drawings without double walls.",
+  },
+  cloisonne_wire_source_desc_svg: {
+    zh: "直接按上传的 SVG 闭合边界与开放描边起丝。",
+    en: "Builds gold walls directly from the uploaded SVG's shapes, holes, and open strokes.",
+  },
+  cloisonne_wire_source_desc_palette: {
+    zh: "沿全部量化色块共享边起丝，适合平涂徽章或传统色块画。",
+    en: "Traces every shared quantized color boundary; best for flat badges and poster art.",
+  },
+  cloisonne_fill_mode: {
+    zh: "填釉工艺",
+    en: "Fill Craft",
+  },
+  cloisonne_fill_mode_hint: {
+    zh: "「多色直打」连同彩色釉面一次打完；「空槽滴胶」只打底板与高金丝空槽，适合手工点彩砂或滴胶。",
+    en: "Printed builds full multi-color enamel alongside the gold walls; Hollow prints only the base and raised gold cells for resin or sand inlay.",
+  },
+  cloisonne_fill_mode_printed: {
+    zh: "多色直打",
+    en: "Printed",
+  },
+  cloisonne_fill_mode_empty: {
+    zh: "空槽滴胶",
+    en: "Hollow",
+  },
+  cloisonne_enamel_mode: {
+    zh: "釉面着色",
+    en: "Enamel Shading",
+  },
+  cloisonne_enamel_mode_hint: {
+    zh: "「自动匹配」在结构/线稿/SVG 模式下保留釉室内多色光学混色，在传统色区下用单室平涂；也可手动指定。",
+    en: "Auto keeps multi-layer optical mixing inside cells for Structural, Line Art, and SVG modes, and uses flat fills for Color Regions.",
+  },
+  cloisonne_enamel_mode_auto: {
+    zh: "自动匹配",
+    en: "Auto",
+  },
+  cloisonne_enamel_mode_optical: {
+    zh: "光学混色",
+    en: "Optical",
+  },
+  cloisonne_enamel_mode_flat: {
+    zh: "单室平涂",
+    en: "Flat Fill",
+  },
+  cloisonne_wire_profile: {
+    zh: "金丝截面",
+    en: "Wire Profile",
+  },
+  cloisonne_wire_profile_hint: {
+    zh: "「斜肩光带」在丝冠做双斜角以增强丝绸金反光；「平顶丝壁」保留等宽平顶截面。",
+    en: "Beveled shapes a dual-chamfered crown to catch light on silk gold filament; Flat Top keeps a uniform rectangular wall.",
+  },
+  cloisonne_wire_profile_bevel: {
+    zh: "斜肩光带",
+    en: "Beveled",
+  },
+  cloisonne_wire_profile_flat: {
+    zh: "平顶丝壁",
+    en: "Flat Top",
   },
   cloisonne_wire_width: {
     zh: "金属丝宽度",
     en: "Wire Width",
   },
   cloisonne_wire_width_hint: {
-    zh: "掐丝珐琅金属丝的水平宽度（毫米）。值越大金属丝越粗，掐丝效果越明显。",
-    en: "Horizontal width of the cloisonné wire (in mm). Larger values produce thicker wires with more pronounced cloisonné effect.",
+    zh: "金丝设计宽度（mm）。实际最小可打印壁宽不低于当前喷嘴的 1.125 倍（0.4 mm 喷嘴下至少 0.45 mm），推荐 0.48–0.64 mm。",
+    en: "Target gold wire width (mm). Printable wall width is at least 1.125× the active nozzle (0.45 mm for a 0.4 mm nozzle); 0.48–0.64 mm works well for most prints.",
+  },
+  cloisonne_wire_width_too_narrow: {
+    zh: "当前 {nozzle} mm 喷嘴下丝宽过细，至少需调至 {min} mm 或换用更小喷嘴。",
+    en: "Too narrow for a {nozzle} mm nozzle. Increase wire width to at least {min} mm or switch to a smaller nozzle.",
   },
   cloisonne_wire_height: {
-    zh: "金属丝高度",
+    zh: "凸丝高度",
     en: "Wire Height",
   },
   cloisonne_wire_height_hint: {
-    zh: "掐丝珐琅金属丝的垂直高度（毫米）。值越大金属丝凸起越高，立体感越强。",
-    en: "Vertical height of the cloisonné wire (in mm). Larger values produce taller wire protrusion with stronger three-dimensional appearance.",
+    zh: "高出釉面或底板的凸起高度（mm），导出时会自动取整到最近的打印层高。",
+    en: "Gold wire protrusion above the enamel or base (mm), snapped to the nearest print layer height on export.",
+  },
+  cloisonne_preview_note: {
+    zh: "3D 视图仅示意金丝位置；精确金丝、光学混色与空槽效果以导出 3MF 为准。",
+    en: "3D preview approximates wire positions; exact gold paths, optical enamel, and hollow cells are built on 3MF export.",
   },
   cloisonne_wip: {
     zh: "此功能正在施工中，部分效果可能不完整",

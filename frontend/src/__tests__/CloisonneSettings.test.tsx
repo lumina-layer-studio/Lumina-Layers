@@ -1,0 +1,152 @@
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it } from "vitest";
+import CloisonneSettings from "../components/sections/CloisonneSettings";
+import { getCloisonneMinWireWidthMm } from "../utils/cloisonneLimits";
+import { I18nProvider } from "../i18n/context";
+import { useConverterStore } from "../stores/converter";
+import { buildGenerateParams } from "../stores/converter/requests";
+import { useSettingsStore } from "../stores/settingsStore";
+import { ModelingMode } from "../api/types";
+
+function renderCloisonne() {
+  return render(
+    <I18nProvider>
+      <CloisonneSettings />
+    </I18nProvider>,
+  );
+}
+
+describe("CloisonneSettings R4 UI & store contract", () => {
+  beforeEach(() => {
+    useSettingsStore.setState({ language: "zh", nozzleSize: "0.4" });
+    useConverterStore.setState({
+      imageFile: new File(["png"], "photo.png", { type: "image/png" }),
+      batchMode: false,
+      batchFiles: [],
+      modeling_mode: ModelingMode.HIGH_FIDELITY,
+      svg_hole_compensation_enabled: false,
+      enable_relief: false,
+      enable_cloisonne: false,
+      cloisonne_wire_source: "structural",
+      cloisonne_fill_mode: "printed",
+      cloisonne_enamel_mode: "auto",
+      cloisonne_wire_profile: "bevel",
+      wire_width_mm: 0.4,
+      wire_height_mm: 0.4,
+    });
+  });
+
+  it("reveals R4 controls when enabled on raster images and disables Native SVG option", () => {
+    renderCloisonne();
+
+    const toggle = screen.getByRole("switch", { name: /启用掐丝珐琅/ });
+    expect(toggle).not.toBeChecked();
+    expect(screen.queryByText("金丝来源")).not.toBeInTheDocument();
+
+    fireEvent.click(toggle);
+
+    expect(useConverterStore.getState().enable_cloisonne).toBe(true);
+    expect(useConverterStore.getState().cloisonne_wire_source).toBe("structural");
+    expect(screen.getByText("金丝来源")).toBeInTheDocument();
+    expect(screen.getByText("填釉工艺")).toBeInTheDocument();
+    expect(screen.getByText("釉面着色")).toBeInTheDocument();
+    expect(screen.getByText("金丝截面")).toBeInTheDocument();
+
+    const svgRadio = screen.getByRole("radio", { name: "原生 SVG" });
+    expect(svgRadio).toBeDisabled();
+  });
+
+  it("hides enamel shading controls when switching to hollow resin cells", () => {
+    useConverterStore.setState({ enable_cloisonne: true });
+    renderCloisonne();
+
+    expect(screen.getByText("釉面着色")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "空槽滴胶" }));
+
+    expect(useConverterStore.getState().cloisonne_fill_mode).toBe("empty");
+    expect(screen.queryByText("釉面着色")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("radio", { name: "多色直打" }));
+    expect(screen.getByText("釉面着色")).toBeInTheDocument();
+  });
+
+  it("allows enabling on SVG inputs in VECTOR mode, auto-selects Native SVG, clears hole compensation, and falls back when switching back to raster", () => {
+    useConverterStore.setState({
+      imageFile: new File(["<svg/>"], "badge.svg", { type: "image/svg+xml" }),
+      modeling_mode: ModelingMode.VECTOR,
+      svg_hole_compensation_enabled: true,
+    });
+    renderCloisonne();
+
+    const toggle = screen.getByRole("switch", { name: /启用掐丝珐琅/ });
+    expect(toggle).not.toBeDisabled();
+
+    fireEvent.click(toggle);
+
+    const afterEnable = useConverterStore.getState();
+    expect(afterEnable.enable_cloisonne).toBe(true);
+    expect(afterEnable.cloisonne_wire_source).toBe("svg");
+    expect(afterEnable.svg_hole_compensation_enabled).toBe(false);
+    expect(screen.getByRole("radio", { name: "原生 SVG" })).toBeChecked();
+
+    // Replacing with a raster image safely falls back from svg to structural.
+    act(() => {
+      useConverterStore.setState({
+        imageFile: new File(["jpg"], "cat.jpg", { type: "image/jpeg" }),
+        modeling_mode: ModelingMode.HIGH_FIDELITY,
+      });
+    });
+
+    expect(useConverterStore.getState().cloisonne_wire_source).toBe("structural");
+  });
+
+  it("shows an actionable nozzle warning when wire width is below printable limit", () => {
+    expect(getCloisonneMinWireWidthMm(0.4, "0.4")).toBeNull();
+    expect(getCloisonneMinWireWidthMm(0.2, "0.4")).toEqual({
+      nozzleMm: 0.4,
+      minRequiredMm: 0.24,
+    });
+
+    useConverterStore.setState({
+      enable_cloisonne: true,
+      wire_width_mm: 0.2,
+    });
+    renderCloisonne();
+
+    expect(screen.getByRole("status")).toHaveTextContent(/0\.4 mm/);
+    expect(screen.getByRole("status")).toHaveTextContent(/0\.24 mm/);
+
+    act(() => {
+      useConverterStore.getState().setWireWidthMm(0.48);
+    });
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("forwards all four R4 cloisonne fields in buildGenerateParams", () => {
+    useConverterStore.setState({
+      enable_cloisonne: true,
+      cloisonne_wire_source: "lineart",
+      cloisonne_fill_mode: "empty",
+      cloisonne_enamel_mode: "optical",
+      cloisonne_wire_profile: "flat",
+      wire_width_mm: 0.64,
+      wire_height_mm: 0.56,
+    });
+
+    const params = buildGenerateParams(
+      useConverterStore.getState(),
+      useSettingsStore.getState(),
+      { source_kind: "legacy_single", lut_name: "demo" },
+      undefined,
+      undefined,
+    );
+
+    expect(params.enable_cloisonne).toBe(true);
+    expect(params.cloisonne_wire_source).toBe("lineart");
+    expect(params.cloisonne_fill_mode).toBe("empty");
+    expect(params.cloisonne_enamel_mode).toBe("optical");
+    expect(params.cloisonne_wire_profile).toBe("flat");
+    expect(params.wire_width_mm).toBe(0.64);
+    expect(params.wire_height_mm).toBe(0.56);
+  });
+});

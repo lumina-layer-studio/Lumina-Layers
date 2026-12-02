@@ -10,6 +10,7 @@ from typing import Any, Callable, Literal, TypeVar
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
+from pydantic import model_validator
 from starlette.responses import FileResponse, JSONResponse
 
 from api.backed_gradient_jobs import (
@@ -21,7 +22,7 @@ from api.errors import ConflictDomainError, NotFoundDomainError, to_http_excepti
 from api.file_registry import FileRegistry
 from api.local_origin_guard import require_local_app_origin
 from api.schemas.backed_gradient import (
-    GradientCaptureRequest, GradientDatasetCreate, GradientFitRequest, GradientSelectionRequest,
+    GradientCaptureRequest as CaptureReading, GradientDatasetCreate, GradientFitRequest, GradientSelectionRequest,
     MaterialDatasetCreate, BackingDatasetCreate, MaterialFitRequest, MaterialArchiveSaveRequest,
     BackingMaterialDatasetCreate, BlackWhitePairCreate,
 )
@@ -39,6 +40,22 @@ router = APIRouter(prefix="/lumina-box/backed-gradient", tags=["Lumina Box"],
                    dependencies=[Depends(require_local_app_origin)])
 log = get_logger(__name__)
 _Result = TypeVar("_Result")
+_SELECTION_FIELDS = {"check_selected_record", "expected_selected_record_id"}
+
+
+class GradientCaptureRequest(CaptureReading):
+    """Optionally require the previous selection before making a new reading active."""
+
+    check_selected_record: bool = False
+    expected_selected_record_id: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def validate_capture(cls, value: Any) -> Any:
+        reading = ({k: v for k, v in value.items() if k not in _SELECTION_FIELDS}
+                   if isinstance(value, dict) else value)
+        super().validate_capture(reading)
+        return value
 
 
 def get_gradient_store() -> BackedGradientStore:
@@ -335,10 +352,17 @@ def save_capture(dataset_id: UUID, payload: GradientCaptureRequest, store: Backe
     Returns:
         Capture, duplicate status and updated experiment.（采集、重复状态及更新实验。）
     """
-    record, duplicate, dataset = _perform("capture", lambda: store.save_capture(str(dataset_id), payload.model_dump(exclude_none=True)))
+    reading = payload.model_dump(exclude_none=True, exclude=_SELECTION_FIELDS)
+    record, duplicate, dataset = _perform("capture", lambda: store.save_capture(
+        str(dataset_id), reading, check_selected_record=payload.check_selected_record,
+        expected_selected_record_id=payload.expected_selected_record_id,
+    ))
     log.info("Backed-gradient reading saved", extra={"event": "backed_gradient_capture_save_done", "dataset_id": str(dataset_id),
                                                    "record_id": record["record_id"], "deduplicated": duplicate})
-    return {"record": record, "deduplicated": duplicate, "dataset": dataset}
+    response = {"record": record, "deduplicated": duplicate, "dataset": dataset}
+    if payload.check_selected_record and not record["selected"]:
+        response["selection_conflict"] = True
+    return response
 
 
 @router.post("/datasets/{dataset_id}/selection")

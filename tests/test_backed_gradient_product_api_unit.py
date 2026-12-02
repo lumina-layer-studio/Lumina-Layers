@@ -36,6 +36,7 @@ def reference_fixture():
 class ProductPool:
     def __init__(self):
         self.requests = []
+        self.coefficient_offset = 0.0
 
     async def submit(self, fn, input_path, directory, fit_mode):
         await asyncio.sleep(.001)
@@ -47,9 +48,11 @@ class ProductPool:
         if fit_mode == "material":
             from core.backed_gradient_material import BackedGradientComponent
 
+            coefficients = _initial(("R",), 0)
+            coefficients[0] += self.coefficient_offset
             result.update(optical_model_id="backed_gradient_spectral_four_flux_smooth/v3",
                           material_symbol=snapshot["material_symbol"],
-                          component=BackedGradientComponent("color", tuple(_initial(("R",), 0))).to_dict())
+                          component=BackedGradientComponent("color", tuple(coefficients)).to_dict())
         (Path(directory) / "result.json").write_text(json.dumps(result), encoding="utf-8")
 
 
@@ -280,4 +283,40 @@ def test_save_archive_keeps_frozen_readings_after_capture_changes(context):
     assert len(measurements["capture_history"]) == 14
     assert all(row["reflectance_percent_xyz"] == [101., 20., 0.] for row in measurements["samples"])
     assert fit["reference"]["reference_id"] == reference["reference_id"]
-    assert client.post(path, json=payload).status_code == 409
+    assert client.post(path, json=payload).json()["material"] == material
+    assert client.post(path, json={**payload, "notes": "New archive notes"}).status_code == 409
+
+
+def test_archive_http_replays_exact_result_and_conflicts_for_another_fit_on_the_same_inputs(context):
+    from core.backed_gradient_archive import load_backed_gradient_archive
+    client, store, reference, pool = context
+    dataset_id = make_material(client, reference)["dataset_id"]
+    fill_material(store, dataset_id)
+    payload = {"name": "Red", "brand": "Example", "overwrite": False}
+
+    def fit_url(offset):
+        pool.coefficient_offset = offset
+        response = client.post(f"{URL}/material-datasets/{dataset_id}/fit-runs", json={})
+        assert response.status_code == 200
+        run = completed(client, response.json()["run"]["fit_id"])
+        return f"{URL}/material-fit-runs/{run['fit_id']}/archive"
+
+    first, second = fit_url(0), fit_url(.35)
+    assert first != second
+    saved = client.post(first, json=payload)
+    assert saved.status_code == 200
+    directory = store.root / saved.json()["material"]["directory_name"]
+    old = load_backed_gradient_archive(directory)[2]
+    files = list(directory.glob("*.json"))
+    original = [(p.read_bytes(), p.stat().st_mtime_ns) for p in files]
+    assert client.post(first, json=payload).status_code == 200
+    assert client.post(second, json=payload).status_code == 409
+    assert [(p.read_bytes(), p.stat().st_mtime_ns) for p in files] == original
+    assert not (directory / ".history").exists()
+    assert client.post(second, json={**payload, "overwrite": True}).status_code == 200
+    new = load_backed_gradient_archive(directory)[2]
+    for field in ("dataset_id", "dataset_revision", "input_hash", "material_symbol", "reference"):
+        assert new[field] == old[field]
+    assert new["component"]["coefficients"][0] == pytest.approx(old["component"]["coefficients"][0] + .35)
+    assert new["estimated_xyz"] != old["estimated_xyz"]
+    assert len(list((directory / ".history").iterdir())) == 1

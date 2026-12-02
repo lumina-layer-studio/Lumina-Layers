@@ -162,3 +162,9 @@ the firmware's number formatting or field names.
 ### Panel protocol and serial selection
 
 Guided capture discovers authorized official USB devices and verifies the panel protocol before enabling hardware controls. Detailed measurement and stack capture retain the full manual port picker. A panel command carries an unsigned 32-bit request ID. Key commands also bind the current boot ID and screen revision. The desktop bridge remembers a verified USB serial number, or its port path when no serial number is available.
+
+### Guided measurements and recovery
+
+Each slot uses five distinct, stable reflection samples spanning at least 1.8 seconds of device time. Manual alignment still compares the formal measurement with the live plateau. Older firmware without live readings accepts explicit alignment. The first backing pair freezes both creation dataset IDs. History actions target the selected dataset alone.
+
+The browser journals the capture ID, slot, formal measurement and run cursor together before submitting a reading. On resume it checks the selected server record and replays an uncommitted request with its original identity. A legacy pending-only record can be resumed or discarded. Profile fitting and saving the material archive are separate from committing the readings.

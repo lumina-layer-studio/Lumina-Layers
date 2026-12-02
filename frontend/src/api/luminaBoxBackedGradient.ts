@@ -12,6 +12,8 @@ export const BACKED_GRADIENT_CAPTURE_SYMBOLS: BackedGradientSymbol[] = [...BACKE
 export const BACKED_GRADIENT_PRIORITY_SYMBOLS: BackedGradientSymbol[] = ["R", "Y", "B", "W", "K"];
 
 export interface BackedGradientCaptureRequest {
+  check_selected_record?: boolean;
+  expected_selected_record_id?: string | null;
   capture_id: string;
   material_symbol: BackedGradientSymbol;
   backing: BackedGradientBacking;
@@ -233,7 +235,7 @@ export async function loadBackedGradientDataset(id: string): Promise<BackedGradi
 
 /** Save one stable capture without altering its raw device frame. / 保存单条采集并保留设备原帧。 */
 export async function saveBackedGradientCapture(id: string, data: BackedGradientCaptureRequest) {
-  return (await apiClient.post<{ record: BackedGradientCapture; deduplicated: boolean; dataset: BackedGradientDataset }>(
+  return (await apiClient.post<{ record: BackedGradientCapture; deduplicated: boolean; selection_conflict?: boolean; dataset: BackedGradientDataset }>(
     `${datasetUrl(id)}/captures`, data, options,
   )).data;
 }

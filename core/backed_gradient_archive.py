@@ -87,6 +87,15 @@ def load_backed_gradient_archive(material_dir: Path | str, main: Mapping[str, An
         raise CoreValidationError(f"Invalid backed-gradient material archive: {error}") from error
 
 
+def _saved_result(root: Path, target: Path, main: dict[str, Any]) -> archive.LuminaBoxMaterialArchiveSaveResult:
+    summary = {**deepcopy(main), "directory_name": archive._relative_directory_name(root, target),
+               "optical_model_id": SPECTRAL_SMOOTH_MODEL_ID}
+    return archive.LuminaBoxMaterialArchiveSaveResult(
+        str(target / "material.json"), str(target / BACKED_GRADIENT_MEASUREMENTS_FILENAME),
+        str(target / BACKED_GRADIENT_PARAMETERS_FILENAME), summary,
+    )
+
+
 def save_backed_gradient_material_archive(
     *, material_name: str, measurement_payload: Mapping[str, Any], fit_payload: Mapping[str, Any],
     brand: str | None = None, material_type: str | None = None, notes: str | None = None,
@@ -123,8 +132,6 @@ def save_backed_gradient_material_archive(
     with archive._ARCHIVE_WRITE_LOCK:
         root.mkdir(parents=True, exist_ok=True)
         existing = archive._find_same_identity_archive(root, material_name=name, brand=brand, material_type=material_type)
-        if existing is not None and not overwrite:
-            raise MaterialArchiveConflictError("A material with this brand and name is already saved")
         parent = root / archive._sanitize_directory_name(brand) if brand else root
         target = existing[0].parent if existing is not None else parent / archive._sanitize_directory_name(name)
         if not target.resolve().is_relative_to(root) or target.resolve() == root:
@@ -132,6 +139,24 @@ def save_backed_gradient_material_archive(
         if target.exists() and existing is None:
             raise MaterialArchiveConflictError("This material directory is already occupied")
         old = existing[1] if existing is not None else {}
+        if existing is not None and not overwrite:
+            if old.get("acquisition_source") == "lumina_box_backed_gradient" and old.get("notes") == notes:
+                try:
+                    saved_main, saved_measurements, saved_fit = load_backed_gradient_archive(target)
+                except CoreValidationError:
+                    pass  # A damaged archive remains protected by the name conflict.
+                else:
+                    identity_fields = ("dataset_id", "dataset_revision", "input_hash", "material_symbol")
+                    same_source = all(fit.get(key) is not None and fit[key] == saved_fit.get(key) for key in identity_fields)
+                    # Both component and reference have passed the same canonical model validation.
+                    optical_fields = ("component", "reference", "optical_model_id", "optical_model",
+                                      "estimated_xyz", "estimated_rgb", "rmse_pp", "status")
+                    same_result = all(saved_fit.get(key) == fit.get(key) for key in optical_fields)
+                    same_input = all(saved_measurements.get(key) == measurements.get(key)
+                                     for key in ("dataset_id", "dataset_revision", "input_hash"))
+                    if same_source and same_input and same_result and saved_main["reference_id"] == reference.reference_id:
+                        return _saved_result(root, target, saved_main)
+            raise MaterialArchiveConflictError("A material with this brand and name is already saved")
         consistency = {
             "schema_version": "1.0", "archive_id": old.get("archive_consistency", {}).get("archive_id", str(uuid4())),
             "revision_id": str(uuid4()), "profile_kind": "lumina_box", "acquisition_source": "lumina_box_backed_gradient",
@@ -190,9 +215,4 @@ def save_backed_gradient_material_archive(
         finally:
             if staged.exists():
                 shutil.rmtree(staged)
-        summary = {**deepcopy(main), "directory_name": archive._relative_directory_name(root, target),
-                   "optical_model_id": SPECTRAL_SMOOTH_MODEL_ID}
-        return archive.LuminaBoxMaterialArchiveSaveResult(
-            str(target / "material.json"), str(target / BACKED_GRADIENT_MEASUREMENTS_FILENAME),
-            str(target / BACKED_GRADIENT_PARAMETERS_FILENAME), summary,
-        )
+        return _saved_result(root, target, main)

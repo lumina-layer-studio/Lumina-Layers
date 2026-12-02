@@ -34,6 +34,8 @@ export interface LuminaBoxBackingMaterial {
   opposite_material_id?: string;
   status: "draft" | "measured" | "ready";
   reference_id?: string;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export type LuminaBoxDatasetWorkflow = {
@@ -49,6 +51,7 @@ export type LuminaBoxDatasetWorkflow = {
   backing_material_id: string;
   opposite_material_id: string;
   opposite_name?: string;
+  opposite_version_id?: string;
 };
 
 export interface LuminaBoxMaterialDataset extends BackedGradientDataset {

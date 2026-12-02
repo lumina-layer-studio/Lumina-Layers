@@ -324,7 +324,10 @@ class BackedGradientStore:
             ids = connection.execute("SELECT dataset_id FROM gradient_datasets ORDER BY rowid DESC").fetchall()
             return [self._read_dataset(connection, row[0]) for row in ids]
 
-    def save_capture(self, dataset_id: str, payload: dict[str, Any]) -> tuple[dict[str, Any], bool, dict[str, Any]]:
+    def save_capture(
+        self, dataset_id: str, payload: dict[str, Any], *, check_selected_record: bool = False,
+        expected_selected_record_id: str | None = None,
+    ) -> tuple[dict[str, Any], bool, dict[str, Any]]:
         """Append a reading, retaining history and durable idempotence.
         追加读数，保留历史及持久幂等性。
 
@@ -369,9 +372,15 @@ class BackedGradientStore:
             record["capture_context"].update(dataset_revision=dataset["revision"], original_received_at=normalized["received_at"])
             connection.execute("INSERT INTO gradient_captures VALUES (?,?,?,?,?,?,NULL)",
                                (record["record_id"], identity, record["capture_id"], record["measurement_id"], digest, _json(record)))
-            connection.execute("INSERT OR REPLACE INTO gradient_selections VALUES (?,?,?)", (identity, capture_slot(record), record["record_id"]))
+            slot = capture_slot(record)
+            conflict = check_selected_record and dataset["selected_capture_ids"].get(slot) != expected_selected_record_id
+            if not conflict:
+                connection.execute("INSERT OR REPLACE INTO gradient_selections VALUES (?,?,?)", (identity, slot, record["record_id"]))
             self._bump(connection, identity)
-            return {**record, "selected": True}, False, self._read_dataset(connection, identity)
+            receipt = {**record, "selected": not conflict}
+            if conflict:
+                receipt["selection_conflict"] = True
+            return receipt, False, self._read_dataset(connection, identity)
 
     def select(self, dataset_id: str, record_id: str) -> dict[str, Any]:
         """Choose an existing reading without altering it. / 选择历史读数，不修改原值。

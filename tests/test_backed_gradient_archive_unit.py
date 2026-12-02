@@ -48,8 +48,19 @@ def test_overwrite_keeps_previous_archive_and_changes_revision(tmp_path):
     first = save_backed_gradient_material_archive(**options)
     directory = Path(first.archive_path).parent
     old, _, _ = load_backed_gradient_archive(directory)
+    assert save_backed_gradient_material_archive(**options) == first
+    receipts = {path.name: (path.read_bytes(), path.stat().st_mtime_ns) for path in directory.iterdir() if path.is_file()}
+    retry = save_backed_gradient_material_archive(**{**options, "fit_payload": {**fit, "elapsed_ms": 123}})
+    assert retry == first
+    assert {path.name: (path.read_bytes(), path.stat().st_mtime_ns) for path in directory.iterdir() if path.is_file()} == receipts
+    assert not (directory / ".history").exists()
+    assert list(tmp_path.rglob("material.json")) == [directory / "material.json"]
+    for field, different in (("dataset_id", "other"), ("dataset_revision", 16), ("input_hash", "refit")):
+        with pytest.raises(MaterialArchiveConflictError):
+            save_backed_gradient_material_archive(**{**options, "fit_payload": {**fit, field: different},
+                                                    "measurement_payload": {**measurement, field: different}})
     with pytest.raises(MaterialArchiveConflictError):
-        save_backed_gradient_material_archive(**options)
+        save_backed_gradient_material_archive(**options, notes="Different notes")
     save_backed_gradient_material_archive(**options, overwrite=True)
     current, _, _ = load_backed_gradient_archive(directory)
     assert current["archive_consistency"]["archive_id"] == old["archive_consistency"]["archive_id"]
@@ -57,6 +68,31 @@ def test_overwrite_keeps_previous_archive_and_changes_revision(tmp_path):
     historical = directory / ".history" / old["archive_consistency"]["revision_id"]
     assert load_backed_gradient_archive(historical, old)[1] == measurement
     assert list(directory.rglob("material.json")) == [directory / "material.json"]
+
+
+def test_same_input_with_different_optical_result_requires_explicit_overwrite(tmp_path):
+    fit, measurement = _inputs()
+    options = dict(material_name="Red", measurement_payload=measurement, materials_dir=str(tmp_path))
+    saved = save_backed_gradient_material_archive(**options, fit_payload=fit)
+    directory = Path(saved.archive_path).parent
+    original = load_backed_gradient_archive(directory)[2]
+    files = list(directory.glob("*.json"))
+    before = [(p.read_bytes(), p.stat().st_mtime_ns) for p in files]
+    shifted = deepcopy(fit)
+    shifted["component"]["coefficients"][0] += .35
+    model = BackedGradientMaterialModel(BackedGradientReference.from_dict(shifted["reference"]))
+    predicted = model.predict_backed(BackedGradientComponent.from_dict(shifted["component"]), "W", 3.) / 100.
+    assert not np.allclose(original["estimated_xyz"], predicted)
+    for differing in (shifted, {**fit, "rmse_pp": 2.0}, {**fit, "status": "converged"}):
+        with pytest.raises(MaterialArchiveConflictError):
+            save_backed_gradient_material_archive(**options, fit_payload=differing)
+    assert save_backed_gradient_material_archive(**options, fit_payload=fit) == saved
+    assert [(p.read_bytes(), p.stat().st_mtime_ns) for p in files] == before
+    assert not (directory / ".history").exists()
+    save_backed_gradient_material_archive(**options, fit_payload=shifted, overwrite=True)
+    updated = load_backed_gradient_archive(directory)[2]
+    assert updated["component"] == shifted["component"]
+    np.testing.assert_allclose(updated["estimated_xyz"], predicted)
 
 
 def test_archive_rejects_mixed_input_revision_and_detects_changed_sidecar(tmp_path):

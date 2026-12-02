@@ -1,0 +1,24 @@
+services:
+  lumina:
+    build:
+      context: .
+    platform: linux/amd64
+    init: true
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "${LUMINA_BIND_IP:-127.0.0.1}:${LUMINA_PORT:-8000}:8000"
+    volumes:
+      - lumina-data:/data
+      - lumina-output:/app/output
+    healthcheck:
+      test: ["CMD", "/app/.venv/bin/python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/health', timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+volumes:
+  lumina-data:
+  lumina-output:

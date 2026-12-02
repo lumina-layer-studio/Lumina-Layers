@@ -655,7 +655,7 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   },
   bug_report_modal_description_placeholder: {
     zh: "请详细描述发生了什么、你期望发生什么、复现步骤……",
-    en: "What happened, what did you expect, and how can we reproduce it?",
+    en: "What happened, what did you expect, and how can I reproduce it?",
   },
   bug_report_modal_needs_reply: {
     zh: "需要人工回复 / 修复后通知我",
@@ -1099,7 +1099,7 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   },
   bug_report_toast_success: {
     zh: "已收到，谢谢。工单号：{{ticket}}",
-    en: "Thanks, we got it. Ticket: {{ticket}}",
+    en: "Thanks, I got it. Ticket: {{ticket}}",
   },
   bug_report_toast_error: {
     zh: "提交失败，请稍后再试。",

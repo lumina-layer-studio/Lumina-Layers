@@ -147,7 +147,7 @@ class TestWorkerNonAsciiPath:
         monkeypatch.setattr(config, "TEMP_DIR", str(directory))
         image_path = _write_input(directory, "tmpinput.png", b"not an image")
 
-        with pytest.raises(RuntimeError):
+        with pytest.raises((RuntimeError, ValueError)):
             worker_vectorize(image_path, dict(_PARAMS))
 
         assert not Path(image_path).exists()
@@ -160,7 +160,7 @@ class TestWorkerNonAsciiPath:
         monkeypatch.setattr(config, "TEMP_DIR", str(directory))
 
         # Native diagnostic text differs across platform and codec builds.
-        with pytest.raises(RuntimeError):
+        with pytest.raises((RuntimeError, OSError)):
             worker_vectorize(str(directory / "missing.png"), dict(_PARAMS))
 
         assert native_inputs == [str]

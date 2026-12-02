@@ -8,6 +8,7 @@ the neroued_vectorizer library.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import uuid
 from typing import Any
@@ -20,11 +21,13 @@ from api.file_bridge import ensure_png_tempfile
 from api.file_registry import FileRegistry
 from api.schemas.vectorizer import (
     VectorizeDefaultsResponse,
-    VectorizeParams,
+    VectorizeMetadata,
+    VectorizeRequest,
     VectorizeResponse,
 )
 from api.worker_pool import WorkerPoolManager
-from api.workers.vectorizer_workers import worker_vectorize
+from api.workers.vectorizer_compat import UnsupportedVectorizerOptions
+from api.workers.vectorizer_workers import PENDING_CLEANUP_PATHS, worker_vectorize
 from api.structured_logging import get_logger
 
 router = APIRouter(prefix="/api/vectorize", tags=["Vectorizer"])
@@ -94,6 +97,37 @@ def _cleanup_vectorize_temp_paths(*paths: str | None) -> None:
             )
 
 
+def _take_pending_cleanup_paths(payload: object) -> tuple[str, ...]:
+    if isinstance(payload, dict):
+        paths = payload.pop(PENDING_CLEANUP_PATHS, ())
+    else:
+        paths = getattr(payload, PENDING_CLEANUP_PATHS, ())
+    if not isinstance(paths, (list, tuple)):
+        return ()
+    return tuple(path for path in paths if isinstance(path, str))
+
+
+def _cleanup_abandoned_vectorization(
+    submission: asyncio.Future[dict[str, Any]], image_path: str,
+) -> None:
+    """Reclaim files when a submitted worker no longer has a caller."""
+    svg_path = None
+    pending: tuple[str, ...] = ()
+    try:
+        if not submission.cancelled():
+            failure = submission.exception()
+            if failure is None:
+                result = submission.result()
+                pending = _take_pending_cleanup_paths(result)
+                svg_path_value = result.get("svg_path") if isinstance(result, dict) else None
+                if isinstance(svg_path_value, str):
+                    svg_path = svg_path_value
+            else:
+                pending = _take_pending_cleanup_paths(failure)
+    finally:
+        _cleanup_vectorize_temp_paths(image_path, svg_path, *pending)
+
+
 def _palette_for_response(palette: object) -> list[str]:
     """Normalize worker palette entries to response hex strings."""
 
@@ -132,7 +166,7 @@ def vectorize_defaults() -> VectorizeDefaultsResponse:
     return VectorizeDefaultsResponse()
 
 
-@router.post("")
+@router.post("", response_model_exclude_none=True)
 async def vectorize_image(
     image: UploadFile = File(...),
     params: str = Form("{}"),
@@ -150,7 +184,7 @@ async def vectorize_image(
 
     Args:
         image: Uploaded image file. (上传的图像文件)
-        params: JSON-encoded VectorizeParams. (JSON 编码的矢量化参数)
+        params: JSON-encoded VectorizeRequest. (JSON 编码的矢量化参数)
         pool: Worker pool dependency. (工作进程池)
         registry: File registry dependency. (文件注册表)
 
@@ -167,13 +201,13 @@ async def vectorize_image(
         raise HTTPException(status_code=422, detail="params must be a JSON object")
 
     try:
-        validated = VectorizeParams(**params_dict)
+        validated = VectorizeRequest(**params_dict)
     except ValidationError as e:
         raise HTTPException(
             status_code=422,
             detail=_sanitize_vectorizer_validation_errors(e),
         ) from e
-    params_clean = validated.model_dump()
+    params_clean = validated.model_dump(exclude_none=True)
 
     content_type = (image.content_type or "").partition(";")[0].strip().lower()
     if (image.filename or "").lower().endswith(".svg") or content_type == "image/svg+xml":
@@ -188,20 +222,37 @@ async def vectorize_image(
     image_path: str | None = None
     svg_path: str | None = None
     svg_registered = False
+    pending: tuple[str, ...] = ()
     try:
         image_path = await ensure_png_tempfile(image)
 
         try:
-            result = await pool.submit(
+            submission = asyncio.ensure_future(pool.submit(
                 worker_vectorize, image_path, params_clean, macos_runtime="neroued_vectorizer",
-            )
-        except _VECTORIZER_BOUNDARY_ERRORS as e:
+            ))
+            try:
+                result = await asyncio.shield(submission)
+            except asyncio.CancelledError:
+                # Keep receiving the result and retain the upload until the
+                # worker has finished using it.
+                submission.add_done_callback(
+                    lambda done, upload_path=image_path: _cleanup_abandoned_vectorization(done, upload_path)
+                )
+                image_path = None
+                raise
+        except Exception as e:
+            pending = _take_pending_cleanup_paths(e)
+            if isinstance(e, UnsupportedVectorizerOptions):
+                raise HTTPException(status_code=422, detail=str(e)) from e
+            if not isinstance(e, _VECTORIZER_BOUNDARY_ERRORS):
+                raise
             _log_vectorize_failure("worker", e)
             raise HTTPException(
                 status_code=500,
                 detail=VECTORIZER_FAILURE_DETAIL,
             ) from e
 
+        pending = _take_pending_cleanup_paths(result)
         try:
             svg_path_value = result["svg_path"]
             if not isinstance(svg_path_value, str) or not svg_path_value:
@@ -212,6 +263,9 @@ async def vectorize_image(
             width = int(result["width"])
             height = int(result["height"])
             palette = result["palette"]
+            metadata = result.get("metadata")
+            if metadata is not None:
+                metadata = VectorizeMetadata.model_validate(metadata)
         except _VECTORIZER_BOUNDARY_ERRORS as exc:
             _log_vectorize_failure("worker_result", exc)
             raise HTTPException(
@@ -257,9 +311,11 @@ async def vectorize_image(
             num_shapes=num_shapes,
             num_colors=num_colors,
             palette=_palette_for_response(palette),
+            metadata=metadata,
         )
     finally:
         _cleanup_vectorize_temp_paths(
             image_path,
             None if svg_registered else svg_path,
+            *pending,
         )

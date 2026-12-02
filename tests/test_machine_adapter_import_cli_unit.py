@@ -748,6 +748,27 @@ def test_run_import_filters_by_machine_name(tmp_path):
     assert registry["slicers"][0]["machines"][0]["display_name"] == "Bambu Lab H2D"
 
 
+def test_orca_import_accepts_active_next_filament_id_toolchanges(tmp_path):
+    root = tmp_path / "profiles"
+    commands = {
+        "Bambu Lab A2L": "M620 S[next_filament_id]A\nM621 S[next_filament_id]A",
+        "Bambu Lab P2S": "T[next_filament_id]",
+        "Single material": "; M620 S[next_filament_id]A\nM117 [next_filament_id]",
+    }
+    for name, command in commands.items():
+        profile = f"{name} 0.4 nozzle"
+        _write_machine_profile(root / "BBL/machine", profile + ".json", {
+            "type": "machine", "name": profile, "instantiation": "true", "printer_model": name,
+            "nozzle_diameter": ["0.4"], "change_filament_gcode": command,
+            "printable_area": ["0x0", "256x0", "256x256", "0x256"], "printable_height": "256",
+        })
+    output = tmp_path / "registry"
+    run_import(slicer_id="OrcaSlicer", source_root=root, source_version="02.08.00.16",
+               vendor_keys=("BBL",), output_root=output)
+    group, = json.loads((output / "registry.json").read_bytes())["slicers"]
+    assert {m["display_name"] for m in group["machines"]} == {"Bambu Lab A2L", "Bambu Lab P2S"}
+
+
 def test_run_import_filters_orca_to_multicolor_non_bambu_profiles(tmp_path):
     source_root = tmp_path / "profiles"
     machine_dir = source_root / "Snapmaker" / "machine"
@@ -1292,6 +1313,7 @@ def test_run_import_qidi_studio_uses_sample_models_and_native_nozzles(tmp_path):
         },
         "X 5 Series": {
             "X-Plus 5": ("0.4", "0.6", "0.8"),
+            "X-Smart 5": ("0.2", "0.4", "0.6", "0.8", "1.0"),
         },
     }
     for vendor_key, models in vendor_models.items():
@@ -1339,7 +1361,7 @@ def test_run_import_qidi_studio_uses_sample_models_and_native_nozzles(tmp_path):
         (source_root / f"{vendor_key}.json").write_text(
             json.dumps(
                 {
-                    "version": "02.07.02.60",
+                    "version": "02.07.02.73",
                     "machine_list": manifest_entries,
                 }
             ),
@@ -1350,12 +1372,12 @@ def test_run_import_qidi_studio_uses_sample_models_and_native_nozzles(tmp_path):
     result = run_import(
         slicer_id="QIDIStudio",
         source_root=source_root,
-        source_version="02.07.02.60",
+        source_version="02.07.02.73",
         vendor_keys=("Q Series", "X 4 Series", "X 5 Series"),
         output_root=output_root,
     )
 
-    assert result.device_count == 7
+    assert result.device_count == 11
     registry = json.loads((output_root / "registry.json").read_text(encoding="utf-8"))
     slicer = registry["slicers"][0]
     assert {
@@ -1366,6 +1388,7 @@ def test_run_import_qidi_studio_uses_sample_models_and_native_nozzles(tmp_path):
         "Q2C": ["0.2", "0.4"],
         "X-Max 4": ["0.2", "0.4"],
         "X-Plus 5": ["0.4"],
+        "X-Smart 5": ["0.2", "0.4", "0.6", "0.8"],
     }
     q2 = next(machine for machine in slicer["machines"] if machine["display_name"] == "Q2")
     assert q2["machine_profile_id"] == "QIDIStudio:qidi:q2"

@@ -473,7 +473,7 @@ def _encode_png(image: "Image.Image") -> bytes:
     """
 
     buffer = io.BytesIO()
-    image.save(buffer, format="PNG", optimize=True)
+    image.save(buffer, format="PNG", compress_level=3)
     payload = buffer.getvalue()
 
     try:
@@ -582,52 +582,20 @@ def _build_cover_bundle_uncached(source: _CoverSource) -> CoverPngBundle:
         return _build_placeholder_bundle(decode_warning)
 
     try:
+        by_size: dict[tuple[int, int], bytes] = {}
+
+        def encoded(spec: CoverSpec) -> bytes:
+            size = (spec.width, spec.height)
+            if size not in by_size:
+                by_size[size] = _encode_png(_letterbox_fit(image, size))
+            return by_size[size]
+
         return CoverPngBundle(
-            thumbnail_3mf=_encode_png(
-                _letterbox_fit(
-                    image,
-                    (
-                        COVER_THUMBNAIL_SPECS[0].width,
-                        COVER_THUMBNAIL_SPECS[0].height,
-                    ),
-                )
-            ),
-            thumbnail_middle=_encode_png(
-                _letterbox_fit(
-                    image,
-                    (
-                        COVER_THUMBNAIL_SPECS[1].width,
-                        COVER_THUMBNAIL_SPECS[1].height,
-                    ),
-                )
-            ),
-            thumbnail_small=_encode_png(
-                _letterbox_fit(
-                    image,
-                    (
-                        COVER_THUMBNAIL_SPECS[2].width,
-                        COVER_THUMBNAIL_SPECS[2].height,
-                    ),
-                )
-            ),
-            plate_main=_encode_png(
-                _letterbox_fit(
-                    image,
-                    (
-                        COVER_PLATE_SPECS[0].width,
-                        COVER_PLATE_SPECS[0].height,
-                    ),
-                )
-            ),
-            plate_no_light=_encode_png(
-                _letterbox_fit(
-                    image,
-                    (
-                        COVER_PLATE_SPECS[1].width,
-                        COVER_PLATE_SPECS[1].height,
-                    ),
-                )
-            ),
+            thumbnail_3mf=encoded(COVER_THUMBNAIL_SPECS[0]),
+            thumbnail_middle=encoded(COVER_THUMBNAIL_SPECS[1]),
+            thumbnail_small=encoded(COVER_THUMBNAIL_SPECS[2]),
+            plate_main=encoded(COVER_PLATE_SPECS[0]),
+            plate_no_light=encoded(COVER_PLATE_SPECS[1]),
             is_placeholder=False,
             warning=None,
         )

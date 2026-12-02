@@ -18,7 +18,7 @@ import time
 import uuid
 
 from api.structured_logging import get_logger
-from api.runtime_limits import configure_blas_thread_limits
+from api.runtime_limits import configure_blas_thread_limits, configure_worker_opencv_threads
 from api.worker_diagnostics import (
     WORKER_PROGRESS_BYTES,
     bind_worker_progress,
@@ -110,6 +110,7 @@ def _worker_init(progress: Any = None) -> None:
     """
     if sys.platform == "darwin":
         configure_blas_thread_limits()
+    configure_worker_opencv_threads()
     if sys.platform == "win32":
         sys.stdout = _normalize_windows_output_stream(sys.stdout)
         sys.stderr = _normalize_windows_output_stream(sys.stderr)

@@ -468,7 +468,7 @@ def _polygon_edges(polygon: Sequence[Point2D]) -> Iterable[tuple[Point2D, Point2
 
 
 def _rect_inside_polygon(rect: Rect, polygon: Sequence[Point2D]) -> bool:
-    if not _polygon_has_area(polygon) or not all(
+    if not all(
         _point_in_polygon(point, polygon) for point in rect.sample_points()
     ):
         return False
@@ -489,8 +489,6 @@ def _rect_inside_polygon(rect: Rect, polygon: Sequence[Point2D]) -> bool:
 
 
 def _rect_intersects_polygon(rect: Rect, polygon: Sequence[Point2D]) -> bool:
-    if not _polygon_has_area(polygon):
-        return False
     if any(rect.contains_point(point) for point in polygon):
         return True
     if any(_point_in_polygon(point, polygon) for point in rect.sample_points()[:4]):
@@ -502,35 +500,45 @@ def _rect_intersects_polygon(rect: Rect, polygon: Sequence[Point2D]) -> bool:
     )
 
 
-def _effective_bed_bounds(request: WipeTowerPlacementRequest) -> Rect | None:
-    bounds = _polygon_bounds(request.printable_area)
-    if bounds is None:
-        return None
-    left, bottom, right, top = bounds.left, bounds.bottom, bounds.right, bounds.top
-    for polygon in request.extruder_printable_areas:
-        extruder_bounds = _polygon_bounds(polygon)
-        if extruder_bounds is None:
-            continue
-        left = max(left, extruder_bounds.left)
-        bottom = max(bottom, extruder_bounds.bottom)
-        right = min(right, extruder_bounds.right)
-        top = min(top, extruder_bounds.top)
-    if right <= left or top <= bottom:
-        return None
-    return Rect(left, bottom, right, top)
+@dataclass(frozen=True)
+class _BedGeometry:
+    bounds: Rect | None
+    printable: tuple[Polygon2D, ...]
+    exclusions: tuple[Polygon2D, ...]
+    exclusion_bounds: tuple[Rect, ...]
+
+    @classmethod
+    def from_request(cls, request: WipeTowerPlacementRequest) -> _BedGeometry:
+        extruder_areas = tuple(
+            polygon for polygon in request.extruder_printable_areas if len(polygon) >= 3
+        )
+        printable = (request.printable_area, *extruder_areas)
+        areas = [_polygon_bounds(polygon) for polygon in printable]
+        bed = areas[0]
+        if bed is not None:
+            valid = [area for area in areas if area is not None]
+            left = max(area.left for area in valid)
+            bottom = max(area.bottom for area in valid)
+            right = min(area.right for area in valid)
+            top = min(area.top for area in valid)
+            bed = None if right <= left or top <= bottom else Rect(left, bottom, right, top)
+        exclusions = [
+            (polygon, bounds) for polygon in request.bed_exclusions
+            if (bounds := _polygon_bounds(polygon)) is not None
+        ]
+        # A degenerate tool area forbids placement but contributes no bed bounds.
+        return cls(
+            bounds=bed,
+            printable=printable if all(area is not None for area in areas) else (),
+            exclusions=tuple(polygon for polygon, _ in exclusions),
+            exclusion_bounds=tuple(bounds for _, bounds in exclusions),
+        )
 
 
-def _rect_allowed(rect: Rect, request: WipeTowerPlacementRequest) -> bool:
-    if not _rect_inside_polygon(rect, request.printable_area):
-        return False
-    for polygon in request.extruder_printable_areas:
-        if len(polygon) >= 3 and not _rect_inside_polygon(rect, polygon):
-            return False
-    return not any(
-        _rect_intersects_polygon(rect, polygon)
-        for polygon in request.bed_exclusions
-        if len(polygon) >= 3
-    )
+def _rect_allowed(rect: Rect, geometry: _BedGeometry) -> bool:
+    return bool(geometry.printable) and all(
+        _rect_inside_polygon(rect, polygon) for polygon in geometry.printable
+    ) and not any(_rect_intersects_polygon(rect, polygon) for polygon in geometry.exclusions)
 
 
 def _rotated_tower_bounds(
@@ -599,6 +607,7 @@ def _model_position_candidates(
     bed: Rect,
     model_margin: float,
     tower_outer: Rect,
+    exclusion_bounds: tuple[Rect, ...],
 ) -> list[tuple[float, float]]:
     model = request.model_bounds
     min_x = bed.left + model_margin - model.left
@@ -622,10 +631,7 @@ def _model_position_candidates(
             tower_outer.top + model_margin - model.bottom,
         )
     )
-    for polygon in request.bed_exclusions:
-        exclusion = _polygon_bounds(polygon)
-        if exclusion is None:
-            continue
+    for exclusion in exclusion_bounds:
         x_values.extend(
             (
                 exclusion.left - model_margin - model.right,
@@ -681,7 +687,7 @@ def _tower_bounds_at_side(
 
 
 def _tower_along_offsets(
-    request: WipeTowerPlacementRequest,
+    exclusion_bounds: tuple[Rect, ...],
     bed: Rect,
     footprint_width: float,
     footprint_height: float,
@@ -689,10 +695,7 @@ def _tower_along_offsets(
     side: str,
 ) -> list[float]:
     offsets = [0.0]
-    for polygon in request.bed_exclusions:
-        exclusion = _polygon_bounds(polygon)
-        if exclusion is None:
-            continue
+    for exclusion in exclusion_bounds:
         if side in {"top", "bottom"}:
             centered_left = bed.center[0] - footprint_width / 2.0
             offsets.extend(
@@ -768,6 +771,7 @@ def _width_can_still_win(
 
 def _build_result(
     request: WipeTowerPlacementRequest,
+    bed: Rect | None,
     *,
     translation: Point2D,
     tower_x: float,
@@ -818,7 +822,7 @@ def _build_result(
             else None
         ),
         reason=reason,
-        bed_bounds=_effective_bed_bounds(request),
+        bed_bounds=bed,
     )
 
 
@@ -829,14 +833,14 @@ class _RectAllowanceCache:
     times, and the polygon containment test is the solver's hot path.
     """
 
-    def __init__(self, request: WipeTowerPlacementRequest) -> None:
-        self._request = request
+    def __init__(self, geometry: _BedGeometry) -> None:
+        self._geometry = geometry
         self._results: dict[Rect, bool] = {}
 
     def __call__(self, rect: Rect) -> bool:
         allowed = self._results.get(rect)
         if allowed is None:
-            allowed = _rect_allowed(rect, self._request)
+            allowed = _rect_allowed(rect, self._geometry)
             self._results[rect] = allowed
         return allowed
 
@@ -847,9 +851,12 @@ def _layout_is_safe(
     rect_allowed: Callable[[Rect], bool] | None = None,
 ) -> bool:
     if rect_allowed is None:
-        rect_allowed = _RectAllowanceCache(request)
+        geometry = _BedGeometry.from_request(request)
+        rect_allowed = _RectAllowanceCache(geometry)
+        bed = geometry.bounds
+    else:
+        bed = result.bed_bounds
     edge_clearance = max(0.0, float(request.edge_clearance))
-    bed = _effective_bed_bounds(request)
     preview_guard_enabled = bool(request.tower_preview_x_guard_enabled)
     preview_guard_margin = max(0.0, float(request.tower_preview_x_guard_margin))
     collision_expansion = max(
@@ -883,6 +890,7 @@ def _layout_is_safe(
 
 def _solve_tower_body_placement(
     request: WipeTowerPlacementRequest,
+    geometry: _BedGeometry,
 ) -> WipeTowerPlacementResult:
     """Find an automatic horizontal/vertical tower layout for the current model.
 
@@ -891,7 +899,7 @@ def _solve_tower_body_placement(
     可导出的尽力布局及明确的手动调整标记。
     """
 
-    bed = _effective_bed_bounds(request)
+    bed = geometry.bounds
     edge_clearance = max(0.0, float(request.edge_clearance))
     original_depth = _estimate_request_tower_depth(
         request,
@@ -907,7 +915,7 @@ def _solve_tower_body_placement(
         centered_translation = (0.0, 0.0)
 
     original = _build_result(
-        request,
+        request, bed,
         translation=centered_translation,
         tower_x=request.tower_x,
         tower_y=request.tower_y,
@@ -918,7 +926,7 @@ def _solve_tower_body_placement(
         requires_manual_adjustment=False,
         reason="template_layout_safe",
     )
-    rect_allowed = _RectAllowanceCache(request)
+    rect_allowed = _RectAllowanceCache(geometry)
     original_is_safe = bed is not None and _layout_is_safe(original, request, rect_allowed)
 
     if (
@@ -930,7 +938,7 @@ def _solve_tower_body_placement(
         )
     ):
         return _build_result(
-            request,
+            request, bed,
             translation=(0.0, 0.0),
             tower_x=original.tower_x,
             tower_y=original.tower_y,
@@ -958,7 +966,7 @@ def _solve_tower_body_placement(
         )
         if abs(adjusted_preview_guarded_x - original.tower_x) > _EPSILON:
             guarded_original = _build_result(
-                request,
+                request, bed,
                 translation=centered_translation,
                 tower_x=adjusted_preview_guarded_x,
                 tower_y=original.tower_y,
@@ -1071,7 +1079,7 @@ def _solve_tower_body_placement(
                         ):
                             continue
                         offsets = _tower_along_offsets(
-                            request,
+                            geometry.exclusion_bounds,
                             bed=bed,
                             footprint_width=footprint_width,
                             footprint_height=footprint_height,
@@ -1112,7 +1120,7 @@ def _solve_tower_body_placement(
                                         "adapted_native_preview_x_guard"
                                     )
                             placeholder = _build_result(
-                                request,
+                                request, bed,
                                 translation=centered_translation,
                                 tower_x=tower_x,
                                 tower_y=tower_y,
@@ -1143,11 +1151,12 @@ def _solve_tower_body_placement(
                                     bed,
                                     model_margin,
                                     collision_tower_outer,
+                                    geometry.exclusion_bounds,
                                 )
                             )
                             for translation in translations:
                                 candidate = _build_result(
-                                    request,
+                                    request, bed,
                                     translation=translation,
                                     tower_x=tower_x,
                                     tower_y=tower_y,
@@ -1215,7 +1224,7 @@ def _solve_tower_body_placement(
 
     fallback = fallback_candidates[0] if fallback_candidates else original
     return _build_result(
-        request,
+        request, bed,
         translation=fallback.model_translation,
         tower_x=fallback.tower_x,
         tower_y=fallback.tower_y,
@@ -1230,8 +1239,9 @@ def _solve_tower_body_placement(
 
 def _solve_supported_tower_shapes(
     request: WipeTowerPlacementRequest,
+    geometry: _BedGeometry,
 ) -> WipeTowerPlacementResult:
-    current = _solve_tower_body_placement(request)
+    current = _solve_tower_body_placement(request, geometry)
     if (
         not current.requires_manual_adjustment
         or not request.tower_square_rib_body
@@ -1241,7 +1251,7 @@ def _solve_supported_tower_shapes(
 
     rectangular = _solve_tower_body_placement(replace(
         request, tower_square_rib_body=False, tower_rib_width=0.0,
-    ))
+    ), geometry)
     if rectangular.requires_manual_adjustment:
         return current
     return replace(
@@ -1259,7 +1269,8 @@ def solve_wipe_tower_placement(
     两者之间的完整底边间距，继续求解侧边布局并提示原生切片确认底边。
     不缩放模型、不减少冲刷量，也不更改底边设置。
     """
-    current = _solve_supported_tower_shapes(request)
+    geometry = _BedGeometry.from_request(request)
+    current = _solve_supported_tower_shapes(request, geometry)
     if not current.requires_manual_adjustment:
         return current
     if request.model_brim > 0 and request.reserve_model_brim_at_bed_edge:
@@ -1269,7 +1280,7 @@ def solve_wipe_tower_placement(
         # bed edge. Explicit brims also retain a warning until native review.
         body_layout = _solve_supported_tower_shapes(replace(
             request, reserve_model_brim_at_bed_edge=False,
-        ))
+        ), geometry)
         if not body_layout.requires_manual_adjustment:
             return replace(
                 body_layout, model_brim_requires_review=True,

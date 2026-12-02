@@ -199,7 +199,7 @@ class TestSuccessfulBuild:
     def test_build_decodes_source_only_once(
         self, red_rgb_image: Image.Image, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # Property 9 (decoded once, encoded five times). Wraps the module-level
+        # Property 9 (one decode shared by every image size). Wraps the module-level
         # helpers via monkeypatch to count invocations.
         decode_calls = []
         original_decode = cover_module._decode_source
@@ -212,7 +212,7 @@ class TestSuccessfulBuild:
         CoverThumbnailBuilder().build(red_rgb_image)
         assert len(decode_calls) == 1
 
-    def test_build_calls_letterbox_and_encode_five_times_each(
+    def test_build_resizes_and_encodes_each_distinct_size_once(
         self, red_rgb_image: Image.Image, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         encode_calls: list = []
@@ -232,8 +232,8 @@ class TestSuccessfulBuild:
         monkeypatch.setattr(cover_module, "_encode_png", counting_encode)
 
         CoverThumbnailBuilder().build(red_rgb_image)
-        assert len(letterbox_calls) == 5
-        assert len(encode_calls) == 5
+        assert len(letterbox_calls) == 4
+        assert encode_calls == letterbox_calls
         assert set(letterbox_calls) == {
             (240, 180),
             (680, 510),
@@ -550,3 +550,17 @@ class TestEncodedPngsAreRgbWithoutAlpha:
         for spec in _ALL_SPECS:
             decoded = _decode_png(_bundle_field(bundle, spec))
             assert decoded.mode == "RGB"
+
+
+def test_encoded_roles_preserve_direct_lanczos_pixels_on_translucent_edges():
+    source = Image.new("RGBA", (23, 31), (51, 220, 149, 0))
+    source.paste((110, 57, 251, 127), (2, 1, 20, 29))
+    opaque = Image.alpha_composite(Image.new("RGBA", source.size, "white"), source).convert("RGB")
+    bundle = CoverThumbnailBuilder().build(source)
+    for spec in _ALL_SPECS:
+        scale = min(spec.width / source.width, spec.height / source.height)
+        size = (round(scale * source.width), round(scale * source.height))
+        expected = Image.new("RGB", (spec.width, spec.height), "white")
+        expected.paste(opaque.resize(size, Image.Resampling.LANCZOS),
+                       ((spec.width - size[0]) // 2, (spec.height - size[1]) // 2))
+        assert _decode_png(_bundle_field(bundle, spec)).tobytes() == expected.tobytes()

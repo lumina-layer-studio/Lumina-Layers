@@ -7,6 +7,24 @@ import pytest
 from api import runtime_limits
 
 
+@pytest.mark.parametrize(("raw", "expected"), [
+    (None, []), ("", []), ("invalid", []), ("0", []), ("-1", []),
+    ("1", [1]), ("4", [4]), ("999", [8]),
+])
+def test_worker_applies_only_explicit_opencv_parallelism(monkeypatch, raw, expected):
+    import cv2
+
+    if raw is None:
+        monkeypatch.delenv("LUMINA_WORKER_OPENCV_THREADS", raising=False)
+    else:
+        monkeypatch.setenv("LUMINA_WORKER_OPENCV_THREADS", raw)
+    calls = []
+    monkeypatch.setattr(runtime_limits.os, "cpu_count", lambda: 8)
+    monkeypatch.setattr(cv2, "setNumThreads", calls.append)
+    runtime_limits.configure_worker_opencv_threads()
+    assert calls == expected
+
+
 def test_configure_blas_thread_limits_sets_missing_defaults(monkeypatch) -> None:
     for env_name in runtime_limits.BLAS_THREAD_ENV_VARS:
         monkeypatch.delenv(env_name, raising=False)

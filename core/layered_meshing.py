@@ -359,13 +359,8 @@ def _greedy_rectangles_numba(mask: np.ndarray) -> np.ndarray:
     """Run the exact greedy partition without per-cell Python dispatch."""
 
     rows, columns = mask.shape
-    true_count = 0
-    for row in range(rows):
-        for column in range(columns):
-            if mask[row, column]:
-                true_count += 1
-
-    rectangles = np.empty((true_count, 4), dtype=np.int32)
+    # Long solid scanlines often collapse millions of faces into one rectangle.
+    rectangles = np.empty((16, 4), dtype=np.int32)
     used = np.zeros(mask.shape, dtype=np.uint8)
     rectangle_count = 0
 
@@ -402,6 +397,10 @@ def _greedy_rectangles_numba(mask: np.ndarray) -> np.ndarray:
                 for mark_column in range(column, column_end):
                     used[mark_row, mark_column] = 1
 
+            if rectangle_count == len(rectangles):
+                larger = np.empty((2 * rectangle_count, 4), dtype=np.int32)
+                larger[:rectangle_count] = rectangles
+                rectangles = larger
             rectangles[rectangle_count, 0] = column
             rectangles[rectangle_count, 1] = row
             rectangles[rectangle_count, 2] = column_end
@@ -474,14 +473,6 @@ def _append_plane_patch_arrays(
 ) -> None:
     """Append one plane as compact arrays, bounding Python objects per plane."""
 
-    normal_by_direction = {
-        "-x": (-1, 0, 0),
-        "+x": (1, 0, 0),
-        "-y": (0, -1, 0),
-        "+y": (0, 1, 0),
-        "-z": (0, 0, -1),
-        "+z": (0, 0, 1),
-    }
     rectangle_array = merge_boolean_rectangles(mask)
     if len(rectangle_array) == 0:
         return
@@ -489,32 +480,67 @@ def _append_plane_patch_arrays(
     count = len(rectangle_array)
     corners = np.empty((count, 4, 3), dtype=np.int32)
 
-    if direction in {"-x", "+x"}:
-        corners[:, :, 0] = plane
-        corners[:, :, 1] = np.column_stack((u0, u1, u1, u0))
-        corners[:, :, 2] = np.column_stack((v0, v0, v1, v1))
-        reverse = direction == "-x"
-    elif direction in {"-y", "+y"}:
-        corners[:, :, 0] = np.column_stack((u0, u1, u1, u0))
-        corners[:, :, 1] = plane
-        corners[:, :, 2] = np.column_stack((v0, v0, v1, v1))
-        reverse = direction == "+y"
-    elif direction in {"-z", "+z"}:
-        corners[:, :, 0] = np.column_stack((u0, u1, u1, u0))
-        corners[:, :, 1] = np.column_stack((v0, v0, v1, v1))
-        corners[:, :, 2] = plane
-        reverse = direction == "-z"
-    else:
-        raise ValueError(f"Unsupported face direction: {direction}")
-
-    if reverse:
-        corners = np.ascontiguousarray(corners[:, ::-1])
+    axis = "xyz".index(direction[1])
+    u_axis, v_axis = ((1, 2), (0, 2), (0, 1))[axis]
+    corners[:, :, axis] = plane
+    target = corners[:, ::-1] if direction in {"-x", "+y", "-z"} else corners
+    target[:, 0, u_axis] = target[:, 3, u_axis] = u0
+    target[:, 1, u_axis] = target[:, 2, u_axis] = u1
+    target[:, 0, v_axis] = target[:, 1, v_axis] = v0
+    target[:, 2, v_axis] = target[:, 3, v_axis] = v1
     corners += np.asarray(origin, dtype=np.int32)
     shell_chunks.append(np.full(count, shell_id, dtype=np.int32))
-    normal_chunks.append(
-        np.tile(np.asarray(normal_by_direction[direction], dtype=np.int8), (count, 1))
-    )
+    normals = np.zeros((count, 3), dtype=np.int8)
+    normals[:, axis] = -1 if direction[0] == "-" else 1
+    normal_chunks.append(normals)
     corner_chunks.append(corners)
+
+
+@njit(cache=True, fastmath=False, nogil=True)
+def _merged_family_corners(
+    planes: np.ndarray, axis: int, sign: int, origin: tuple[int, int, int],
+) -> tuple[np.ndarray, int]:
+    """Merge each exposed plane in traversal order, then fill one corner buffer."""
+    plane_count, rows, columns = planes.shape
+    mask = np.empty((rows, columns), dtype=np.bool_)
+    active_planes = []
+    partitions = []
+    rectangle_count = 0
+    exposed_count = 0
+    for plane in range(plane_count):
+        neighbor = plane + sign
+        on_boundary = neighbor < 0 or neighbor >= plane_count
+        count = 0
+        for row in range(rows):
+            for column in range(columns):
+                visible = planes[plane, row, column] and (
+                    on_boundary or not planes[neighbor, row, column]
+                )
+                mask[row, column] = visible
+                count += visible
+        if count:
+            rectangles = _greedy_rectangles_numba(mask)
+            active_planes.append(plane)
+            partitions.append(rectangles)
+            exposed_count += count
+            rectangle_count += len(rectangles)
+
+    corners = np.empty((rectangle_count, 4, 3), dtype=np.int32)
+    u_axis = 1 if axis == 0 else 0
+    v_axis = 1 if axis == 2 else 2
+    reverse = (sign < 0) != (axis == 1)
+    cursor = 0
+    for i in range(len(active_planes)):
+        fixed = origin[axis] + active_planes[i] + int(sign > 0)
+        for rectangle in partitions[i]:
+            u0, v0, u1, v1 = rectangle
+            for corner in range(4):
+                j = 3 - corner if reverse else corner
+                corners[cursor, j, axis] = fixed
+                corners[cursor, j, u_axis] = origin[u_axis] + (u1 if corner in (1, 2) else u0)
+                corners[cursor, j, v_axis] = origin[v_axis] + (v1 if corner >= 2 else v0)
+            cursor += 1
+    return corners, exposed_count
 
 
 def _component_patches(
@@ -530,118 +556,32 @@ def _component_patches(
     corner_chunks: list[np.ndarray] = []
     exposed_count = 0
 
-    negative_x = np.empty_like(component)
-    negative_x[:, :, 0] = component[:, :, 0]
-    negative_x[:, :, 1:] = component[:, :, 1:] & ~component[:, :, :-1]
-    negative_x_counts = np.count_nonzero(negative_x, axis=(0, 1))
-    exposed_count += int(negative_x_counts.sum())
-    for x_value in np.flatnonzero(negative_x_counts):
-        x = int(x_value)
-        _append_plane_patch_arrays(
-            shell_chunks,
-            normal_chunks,
-            corner_chunks,
-            shell_id=shell_id,
-            direction="-x",
-            plane=x,
-            mask=negative_x[:, :, x],
-            origin=origin,
-        )
-    del negative_x
+    for axis in range(3):
+        planes = np.moveaxis(component, 2 - axis, 0)
+        for sign in (-1, 1):
+            if _NUMBA_AVAILABLE:
+                corners, count = _merged_family_corners(planes, axis, sign, origin)
+                if len(corners):
+                    corner_chunks.append(corners)
+                    normals = np.zeros((len(corners), 3), dtype=np.int8)
+                    normals[:, axis] = sign
+                    normal_chunks.append(normals)
+                    shell_chunks.append(np.full(len(corners), shell_id, dtype=np.int32))
+                    exposed_count += count
+                continue
 
-    positive_x = np.empty_like(component)
-    positive_x[:, :, -1] = component[:, :, -1]
-    positive_x[:, :, :-1] = component[:, :, :-1] & ~component[:, :, 1:]
-    positive_x_counts = np.count_nonzero(positive_x, axis=(0, 1))
-    exposed_count += int(positive_x_counts.sum())
-    for x_value in np.flatnonzero(positive_x_counts):
-        x = int(x_value)
-        _append_plane_patch_arrays(
-            shell_chunks,
-            normal_chunks,
-            corner_chunks,
-            shell_id=shell_id,
-            direction="+x",
-            plane=x + 1,
-            mask=positive_x[:, :, x],
-            origin=origin,
-        )
-    del positive_x
-
-    negative_y = np.empty_like(component)
-    negative_y[:, 0, :] = component[:, 0, :]
-    negative_y[:, 1:, :] = component[:, 1:, :] & ~component[:, :-1, :]
-    negative_y_counts = np.count_nonzero(negative_y, axis=(0, 2))
-    exposed_count += int(negative_y_counts.sum())
-    for y_value in np.flatnonzero(negative_y_counts):
-        y = int(y_value)
-        _append_plane_patch_arrays(
-            shell_chunks,
-            normal_chunks,
-            corner_chunks,
-            shell_id=shell_id,
-            direction="-y",
-            plane=y,
-            mask=negative_y[:, y, :],
-            origin=origin,
-        )
-    del negative_y
-
-    positive_y = np.empty_like(component)
-    positive_y[:, -1, :] = component[:, -1, :]
-    positive_y[:, :-1, :] = component[:, :-1, :] & ~component[:, 1:, :]
-    positive_y_counts = np.count_nonzero(positive_y, axis=(0, 2))
-    exposed_count += int(positive_y_counts.sum())
-    for y_value in np.flatnonzero(positive_y_counts):
-        y = int(y_value)
-        _append_plane_patch_arrays(
-            shell_chunks,
-            normal_chunks,
-            corner_chunks,
-            shell_id=shell_id,
-            direction="+y",
-            plane=y + 1,
-            mask=positive_y[:, y, :],
-            origin=origin,
-        )
-    del positive_y
-
-    negative_z = np.empty_like(component)
-    negative_z[0, :, :] = component[0, :, :]
-    negative_z[1:, :, :] = component[1:, :, :] & ~component[:-1, :, :]
-    negative_z_counts = np.count_nonzero(negative_z, axis=(1, 2))
-    exposed_count += int(negative_z_counts.sum())
-    for z_value in np.flatnonzero(negative_z_counts):
-        z = int(z_value)
-        _append_plane_patch_arrays(
-            shell_chunks,
-            normal_chunks,
-            corner_chunks,
-            shell_id=shell_id,
-            direction="-z",
-            plane=z,
-            mask=negative_z[z, :, :],
-            origin=origin,
-        )
-    del negative_z
-
-    positive_z = np.empty_like(component)
-    positive_z[-1, :, :] = component[-1, :, :]
-    positive_z[:-1, :, :] = component[:-1, :, :] & ~component[1:, :, :]
-    positive_z_counts = np.count_nonzero(positive_z, axis=(1, 2))
-    exposed_count += int(positive_z_counts.sum())
-    for z_value in np.flatnonzero(positive_z_counts):
-        z = int(z_value)
-        _append_plane_patch_arrays(
-            shell_chunks,
-            normal_chunks,
-            corner_chunks,
-            shell_id=shell_id,
-            direction="+z",
-            plane=z + 1,
-            mask=positive_z[z, :, :],
-            origin=origin,
-        )
+            direction = ("-" if sign < 0 else "+") + "xyz"[axis]
+            for plane_index, plane in enumerate(planes):
+                neighbor = plane_index + sign
+                mask = plane if not 0 <= neighbor < len(planes) else plane & ~planes[neighbor]
+                count = np.count_nonzero(mask)
+                if count:
+                    _append_plane_patch_arrays(
+                        shell_chunks, normal_chunks, corner_chunks, shell_id=shell_id,
+                        direction=direction, plane=plane_index + int(sign > 0), mask=mask,
+                        origin=origin,
+                    )
+                    exposed_count += count
     if not shell_chunks:
         raise ValueError("Layered surface component produced no exposed patches")
     return (
@@ -1147,6 +1087,7 @@ def _mesh_arrays_from_patches(
     shell_id: int,
     lattice_audit: _LatticeFloat32Audit | None = None,
     normalize_diagonal_contacts: bool = True,
+    material_origin: tuple[int, int, int] = (0, 0, 0),
 ) -> tuple[np.ndarray, np.ndarray]:
     patch_count = len(patches)
     if patch_count == 0:
@@ -1164,10 +1105,6 @@ def _mesh_arrays_from_patches(
         edge_axis,
     )
 
-    patch_base_counts = base_counts_by_edge.reshape((patch_count, 4)).sum(axis=1)
-    patch_base_offsets = np.empty(patch_count + 1, dtype=np.int64)
-    patch_base_offsets[0] = 0
-    np.cumsum(patch_base_counts, out=patch_base_offsets[1:])
     if normalize_diagonal_contacts:
         base_nonmanifold = _diagonal_edge_contact_mask(
             base_start,
@@ -1220,119 +1157,60 @@ def _mesh_arrays_from_patches(
     patch_face_offsets[0] = 0
     np.cumsum(ring_lengths - 2, out=patch_face_offsets[1:])
 
-    if not bool(np.any(base_nonmanifold)):
-        np.multiply(base_start, 2, out=token_coordinates, dtype=coordinate_dtype)
-        segment_start[:] = np.arange(boundary_token_count, dtype=np.uint32)
-        segment_end[:] = segment_start + np.uint32(1)
-        segment_end[patch_token_offsets[1:] - 1] = patch_token_offsets[
-            :-1
-        ].astype(np.uint32)
-        segment_normal[:] = np.repeat(
-            patches.normals,
-            ring_lengths,
-            axis=0,
+    if bool(np.any(base_nonmanifold)):
+        # Insert a midpoint immediately after each diagonally shared segment.
+        # Every boundary retains the original traversal and token order.
+        starts = np.arange(len(base_start), dtype=np.int64)
+        starts[1:] += np.cumsum(base_nonmanifold[:-1])
+        token_coordinates[starts] = np.multiply(base_start, 2, dtype=coordinate_dtype)
+        token_coordinates[starts[base_nonmanifold] + 1] = np.add(
+            base_start[base_nonmanifold], base_end[base_nonmanifold], dtype=coordinate_dtype,
         )
-
-        four_patch_indices = np.flatnonzero(ring_lengths == 4)
-        if len(four_patch_indices) > 0:
-            ring_begins = patch_token_offsets[four_patch_indices].astype(np.uint32)
-            face_begins = patch_face_offsets[four_patch_indices]
-            faces_by_token[face_begins] = np.column_stack(
-                (ring_begins, ring_begins + 2, ring_begins + 1)
-            )
-            faces_by_token[face_begins + 1] = np.column_stack(
-                (ring_begins, ring_begins + 3, ring_begins + 2)
-            )
-        non_four_patch_indices = np.flatnonzero(ring_lengths != 4)
-        for patch_index in non_four_patch_indices:
-            ring_begin = int(patch_token_offsets[patch_index])
-            face_begin = int(patch_face_offsets[patch_index])
-            triangle_offsets = _rectangle_ring_triangle_offsets(
-                ring_counts_by_edge[patch_index * 4 : (patch_index + 1) * 4]
-            )
-            np.add(
-                triangle_offsets,
-                np.uint32(ring_begin),
-                out=faces_by_token[
-                    face_begin : face_begin + len(triangle_offsets)
-                ],
-            )
-    else:
-        token_cursor = 0
-        for patch_index in range(patch_count):
-            base_begin = int(patch_base_offsets[patch_index])
-            base_finish = int(patch_base_offsets[patch_index + 1])
-            ring_length = int(ring_lengths[patch_index])
-            ring_begin = token_cursor
-            ring_position = 0
-            for base_index in range(base_begin, base_finish):
-                np.multiply(
-                    base_start[base_index],
-                    2,
-                    out=token_coordinates[ring_begin + ring_position],
-                    dtype=coordinate_dtype,
-                )
-                ring_position += 1
-                if base_nonmanifold[base_index]:
-                    np.add(
-                        base_start[base_index],
-                        base_end[base_index],
-                        out=token_coordinates[ring_begin + ring_position],
-                        dtype=coordinate_dtype,
-                    )
-                    ring_position += 1
-            if ring_position != ring_length:
-                raise ValueError("Layered mesh compact ring count mismatch")
-
-            ring_indices = np.arange(
-                ring_begin,
-                ring_begin + ring_length,
-                dtype=np.uint32,
-            )
-            segment_start[ring_begin : ring_begin + ring_length] = ring_indices
-            segment_end[ring_begin : ring_begin + ring_length] = np.roll(
-                ring_indices,
-                -1,
-            )
-            segment_normal[ring_begin : ring_begin + ring_length] = (
-                patches.normals[patch_index]
-            )
-
-            face_begin = int(patch_face_offsets[patch_index])
-            if ring_length == 4:
-                faces_by_token[face_begin] = (
-                    ring_indices[0],
-                    ring_indices[2],
-                    ring_indices[1],
-                )
-                faces_by_token[face_begin + 1] = (
-                    ring_indices[0],
-                    ring_indices[3],
-                    ring_indices[2],
-                )
-            else:
-                triangle_offsets = _rectangle_ring_triangle_offsets(
-                    ring_counts_by_edge[patch_index * 4 : (patch_index + 1) * 4]
-                )
-                np.add(
-                    triangle_offsets,
-                    np.uint32(ring_begin),
-                    out=faces_by_token[
-                        face_begin : face_begin + len(triangle_offsets)
-                    ],
-                )
-            token_cursor += ring_length
-
-        if token_cursor != token_count:
+        if starts[-1] + 1 + int(base_nonmanifold[-1]) != token_count:
             raise ValueError("Layered mesh compact allocation count mismatch")
+    else:
+        np.multiply(base_start, 2, out=token_coordinates, dtype=coordinate_dtype)
+    segment_start[:] = np.arange(boundary_token_count, dtype=np.uint32)
+    segment_end[:] = segment_start + np.uint32(1)
+    segment_end[patch_token_offsets[1:] - 1] = patch_token_offsets[
+        :-1
+    ].astype(np.uint32)
+    segment_normal[:] = np.repeat(
+        patches.normals,
+        ring_lengths,
+        axis=0,
+    )
+
+    four_patch_indices = np.flatnonzero(ring_lengths == 4)
+    if len(four_patch_indices) > 0:
+        ring_begins = patch_token_offsets[four_patch_indices].astype(np.uint32)
+        face_begins = patch_face_offsets[four_patch_indices]
+        faces_by_token[face_begins] = np.column_stack(
+            (ring_begins, ring_begins + 2, ring_begins + 1)
+        )
+        faces_by_token[face_begins + 1] = np.column_stack(
+            (ring_begins, ring_begins + 3, ring_begins + 2)
+        )
+    non_four_patch_indices = np.flatnonzero(ring_lengths != 4)
+    for patch_index in non_four_patch_indices:
+        ring_begin = int(patch_token_offsets[patch_index])
+        face_begin = int(patch_face_offsets[patch_index])
+        triangle_offsets = _rectangle_ring_triangle_offsets(
+            ring_counts_by_edge[patch_index * 4 : (patch_index + 1) * 4]
+        )
+        np.add(
+            triangle_offsets,
+            np.uint32(ring_begin),
+            out=faces_by_token[
+                face_begin : face_begin + len(triangle_offsets)
+            ],
+        )
     del (
         edge_first,
         edge_second,
         base_counts_by_edge,
         base_start,
         base_end,
-        patch_base_counts,
-        patch_base_offsets,
         base_nonmanifold,
         edge_base_offsets,
         extra_by_edge,
@@ -1406,6 +1284,9 @@ def _mesh_arrays_from_patches(
         faces_by_token,
     )
 
+    if material_origin != (0, 0, 0):
+        exact_world_doubled = exact_world_doubled.astype(np.int64)
+        exact_world_doubled += 2 * np.asarray(material_origin, dtype=np.int64)
     exact_world_doubled[:, 1] = int(height_px) * 2 - exact_world_doubled[:, 1]
     vertices = exact_world_doubled.astype(np.float32) * np.float32(0.5)
     if lattice_audit is not None:
@@ -1614,6 +1495,7 @@ def _validated_component_arrays(
     height_px: int,
     component_labels: np.ndarray,
     shell_id: int,
+    material_origin: tuple[int, int, int] = (0, 0, 0),
     expected_volume: int,
     validate_output: bool,
     lattice_audit: _LatticeFloat32Audit,
@@ -1625,6 +1507,7 @@ def _validated_component_arrays(
             return _mesh_arrays_from_patches(
                 patches,
                 height_px=height_px,
+                material_origin=material_origin,
                 component_labels=component_labels,
                 shell_id=shell_id,
                 lattice_audit=lattice_audit,
@@ -1634,6 +1517,7 @@ def _validated_component_arrays(
             return _mesh_arrays_from_patches(
                 patches,
                 height_px=height_px,
+                material_origin=material_origin,
                 component_labels=component_labels,
                 shell_id=shell_id,
                 lattice_audit=lattice_audit,
@@ -1645,6 +1529,7 @@ def _validated_component_arrays(
         vertices, faces = _mesh_arrays_from_patches(
             patches,
             height_px=height_px,
+            material_origin=material_origin,
             component_labels=component_labels,
             shell_id=shell_id,
             lattice_audit=first_audit,
@@ -1656,11 +1541,11 @@ def _validated_component_arrays(
             expected_volume=expected_volume,
         )
     except _DiagonalContactNormalizationRequired:
-        del vertices, faces
         retry_audit = _LatticeFloat32Audit()
         vertices, faces = _mesh_arrays_from_patches(
             patches,
             height_px=height_px,
+            material_origin=material_origin,
             component_labels=component_labels,
             shell_id=shell_id,
             lattice_audit=retry_audit,
@@ -1801,6 +1686,25 @@ def _weighted_exposed_face_count(selected: np.ndarray, widths: np.ndarray) -> in
     )
 
 
+def _component_label_dtype(selected: np.ndarray) -> type[np.integer]:
+    """Bound the number of six-connected components before allocating their IDs."""
+    if selected.size < _COMPONENT_COUNT_BLOCK_VOXELS:
+        return np.int32
+    upper_bound = 0
+    starts = np.empty_like(selected[0])
+    for z, plane in enumerate(selected):
+        # The first voxel of a component cannot have an earlier face neighbor.
+        starts[:] = plane
+        if z:
+            starts &= ~selected[z - 1]
+        starts[1:] &= ~plane[:-1]
+        starts[:, 1:] &= ~plane[:, :-1]
+        upper_bound += int(np.count_nonzero(starts))
+        if upper_bound > 65535:
+            return np.int32 if selected.size < 2**31 - 2 else np.int64
+    return np.uint8 if upper_bound < 256 else np.uint16
+
+
 def build_labeled_surface_mesh(
     labels: np.ndarray,
     *,
@@ -1841,6 +1745,15 @@ def build_labeled_surface_mesh(
     voxel_count = int(np.count_nonzero(selected))
     if voxel_count == 0:
         return None
+    # Axis projections avoid allocating coordinates for each foreground voxel.
+    occupied_z = np.flatnonzero(selected.any(axis=(1, 2)))
+    occupied_y = np.flatnonzero(selected.any(axis=(0, 2)))
+    occupied_x = np.flatnonzero(selected.any(axis=(0, 1)))
+    crop = tuple(slice(int(a[0]), int(a[-1]) + 1) for a in (occupied_z, occupied_y, occupied_x))
+    material_origin = (crop[2].start, crop[1].start, crop[0].start)
+    selected = np.ascontiguousarray(selected[crop])
+    if layer_widths is not None:
+        layer_widths = layer_widths[crop[0]]
     logical_voxel_count = (
         sum(int(count) * int(width) for count, width in zip(
             np.count_nonzero(selected, axis=(1, 2)), layer_widths,
@@ -1852,12 +1765,13 @@ def build_labeled_surface_mesh(
     component_labels, component_count = ndimage.label(
         selected,
         structure=ndimage.generate_binary_structure(3, 1),
+        output=_component_label_dtype(selected),
     )
-    source_edge_contacts, source_point_contacts = _count_source_contacts(
-        selected,
-        component_labels,
-        layer_widths,
-    )
+    source_edge_contacts = source_point_contacts = 0
+    if component_count > 1:
+        source_edge_contacts, source_point_contacts = _count_source_contacts(
+            selected, component_labels, layer_widths,
+        )
     del selected
     effective_policy = policy or LayeredMeshPolicy()
     lattice_audit = _LatticeFloat32Audit()
@@ -1874,6 +1788,8 @@ def build_labeled_surface_mesh(
     export_part_ranges: list[MeshExportPartRange] = []
     component_bounds = ndimage.find_objects(component_labels)
     component_origins, component_ends = _component_bound_arrays(component_bounds)
+    component_origins += np.asarray(material_origin, dtype=np.int32)
+    component_ends += np.asarray(material_origin, dtype=np.int32)
     component_sizes = np.zeros(int(component_count) + 1, dtype=np.int64)
     flat_component_labels = component_labels.reshape(-1)
     # bincount promotes its input to native intp. Bound that hidden copy rather
@@ -2105,6 +2021,7 @@ def build_labeled_surface_mesh(
         component_vertices, component_faces = _validated_component_arrays(
             compact_patches,
             height_px=int(height_px),
+            material_origin=material_origin,
             component_labels=component_labels,
             shell_id=shell_id,
             expected_volume=component_voxel_count,

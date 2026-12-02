@@ -296,6 +296,26 @@ def _rgb_to_lab_quantize(rgb_flat: np.ndarray) -> np.ndarray:
     return lab.reshape(-1, 3)
 
 
+def _map_to_rgb_centers(pixels: np.ndarray, centers: np.ndarray) -> np.ndarray:
+    """Query the same tree on bounded tiles, reusing exact RGB matches."""
+    tree = KDTree(centers)
+    palette = centers.astype(np.uint8)
+    result = np.empty((len(pixels), 3), dtype=np.uint8)
+    for start in range(0, len(pixels), RGB_LOOKUP_BLOCK_PIXELS):
+        block = pixels[start : start + RGB_LOOKUP_BLOCK_PIXELS]
+        if block.dtype == np.uint8:
+            _, first, inverse = np.unique(
+                pack_rgb24(block), return_index=True, return_inverse=True,
+            )
+            _, labels = tree.query(block[first])
+            result[start : start + len(block)] = palette[labels][inverse]
+        else:
+            # Preserve the historical float32 conversion for non-byte callers.
+            _, labels = tree.query(block.astype(np.float32))
+            result[start : start + len(block)] = palette[labels]
+    return result
+
+
 def quantize_colors(
     rgb: np.ndarray,
     n_colors: int,
@@ -460,21 +480,10 @@ def quantize_colors(
         # 用得到的 centers 直接映射原图（不再迭代，只做最近邻查找）
         t_map = time.time()
         _log.debug(f"Mapping centers to full image...")
-        centers = centers.astype(np.float32)
-        pixels_full = (
-            rgb.reshape(-1, 3).astype(np.float32)
-            if selected_rgb is None
-            else selected_rgb.astype(np.float32)
-        )
-
-        # 批量计算每个像素到所有 centers 的距离，找最近的
-        # 使用 KDTree 加速
-        centers_tree = KDTree(centers)
-        _, labels = centers_tree.query(pixels_full)
+        pixels_full = rgb.reshape(-1, 3) if selected_rgb is None else selected_rgb
+        quantized_pixels = _map_to_rgb_centers(pixels_full, centers.astype(np.float32))
         _log.debug(f"⏱️ KDTree query: {time.time() - t_map:.2f}s")
 
-        centers = centers.astype(np.uint8)
-        quantized_pixels = centers[labels]
         if mask_arr is None:
             quantized_image = quantized_pixels.reshape(h, w, 3)
         else:

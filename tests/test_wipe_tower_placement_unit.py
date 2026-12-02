@@ -677,3 +677,18 @@ def test_vertical_strip_search_stops_after_the_preferred_safe_width() -> None:
 
     # Guard the export hot path: every Bambu 3MF export runs this solver.
     assert containment_checks["pruned"] * 10 <= containment_checks["exhaustive"]
+
+
+def test_degenerate_tool_area_blocks_placement_but_preserves_bed_bounds():
+    collinear = ((0.0, 0.0), (10.0, 10.0), (15.0, 15.0))
+    request = _request(extruder_areas=(collinear,), exclusions=(collinear,))
+    placement = solve_wipe_tower_placement(request)
+    assert placement.bed_bounds == Rect(0, 0, 180, 180)
+    assert placement.requires_manual_adjustment
+
+
+def test_disjoint_tool_area_returns_manual_layout_without_effective_bed():
+    outside = ((181., 0.), (200., 0.), (200., 20.), (181., 20.))
+    result = solve_wipe_tower_placement(_request(extruder_areas=(outside,)))
+    assert result.bed_bounds is None
+    assert result.requires_manual_adjustment

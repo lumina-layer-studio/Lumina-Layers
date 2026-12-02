@@ -16,7 +16,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Tuple
 
-from sqlalchemy import Boolean, CheckConstraint, Column, DateTime, Integer, MetaData, Table, Text, delete, insert, or_, select, update
+from sqlalchemy import Boolean, CheckConstraint, Column, DateTime, Index, Integer, JSON, MetaData, Table, Text, delete, func, insert, or_, select, update
 from sqlalchemy.dialects import postgresql
 
 from api.file_registry import FileRegistry
@@ -35,6 +35,11 @@ _FILES = Table(
     Column("owner_id", Text, nullable=True),
     Column("storage_kind", Text, nullable=False),
     Column("storage_key", Text, nullable=False),
+    Column("physical_path", Text),
+    Column("physical_key", Text),
+    Index("idx_files_physical_key", "physical_key"),
+    Column("pending_unlinks", JSON),
+    Index("idx_files_physical_path", "physical_path"),
     Column("filename", Text, nullable=False),
     Column("lifecycle", Text, nullable=False),
     Column("delete_on_cleanup", Boolean, nullable=False),
@@ -100,6 +105,9 @@ class PostgresFileRegistryBackend(FileRegistry):
         delete_on_cleanup = self._should_delete_path(path)
         lifecycle = "ephemeral" if ttl_seconds is not None else "session_bound"
         with self._engine.begin() as conn:
+            key = self._path_key(path)
+            self._lock_path(conn, key)
+            self._require_current_file(path, key)
             if not self._session_exists(conn, session_uuid):
                 session_uuid_for_fk = None
             else:
@@ -111,6 +119,8 @@ class PostgresFileRegistryBackend(FileRegistry):
                     owner_id=session_id,
                     storage_kind="local",
                     storage_key=path,
+                    physical_path=os.path.normcase(os.path.realpath(path)),
+                    physical_key=key,
                     filename=filename,
                     lifecycle=lifecycle,
                     delete_on_cleanup=delete_on_cleanup,
@@ -138,18 +148,13 @@ class PostgresFileRegistryBackend(FileRegistry):
         filename = entry["filename"]
         expires_at = entry.get("expires_at")
         ttl_seconds = entry.get("ttl_seconds")
-        delete_on_cleanup = bool(entry.get("delete_on_cleanup", True))
 
         if expires_at is not None and self._timestamp(now) >= float(expires_at):
-            cleaned = True if not delete_on_cleanup else self._delete_path(path)
-            if cleaned:
-                with self._engine.begin() as conn:
-                    conn.execute(delete(_FILES).where(_FILES.c.id == file_uuid).where(_FILES.c.storage_key == path))
+            self._cleanup_entries([file_id], expired_only=True)
             return None
 
-        if not os.path.exists(path):
-            with self._engine.begin() as conn:
-                conn.execute(delete(_FILES).where(_FILES.c.id == file_uuid).where(_FILES.c.storage_key == path))
+        if not os.path.exists(path) or (row.physical_key or self._path_key(path)) != self._path_key(path):
+            self._cleanup_entries([file_id])
             return None
 
         if ttl_seconds is not None:
@@ -226,7 +231,7 @@ class PostgresFileRegistryBackend(FileRegistry):
         with self._engine.begin() as conn:
             rows = conn.execute(select(_FILES.c.id).where(_FILES.c.expires_at.is_not(None)).where(_FILES.c.expires_at <= now)).all()
             file_ids = [str(row._mapping["id"]) for row in rows]
-        return self._cleanup_entries(file_ids)
+        return self._cleanup_entries(file_ids, expired_only=True)
 
     def cleanup_session(self, session_id: str) -> int:
         """Clean up all registered files for a session and delete from disk.
@@ -286,43 +291,80 @@ class PostgresFileRegistryBackend(FileRegistry):
                 },
             )
 
-    def _cleanup_entries(
-        self,
-        file_ids: list[str],
-        expire_failed_session_bound: bool = False,
-    ) -> int:
-        snapshots: list[tuple[uuid.UUID, str, bool, str]] = []
+    @staticmethod
+    def _lock_path(conn: Any, path: str) -> None:
+        if conn.dialect.name == "postgresql":
+            conn.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(path, 0))))
+
+    def _reference_rows(self, conn: Any, keys: set[str], exclude: uuid.UUID | None = None):
+        if not keys:
+            return
+        query = select(_FILES.c.id, _FILES.c.storage_key, _FILES.c.physical_key, _FILES.c.pending_unlinks).where(
+            _FILES.c.storage_kind == "local",
+            or_(_FILES.c.physical_key.in_(keys), _FILES.c.physical_key.is_(None)),
+        )
+        if exclude is not None:
+            query = query.where(_FILES.c.id != exclude)
+        for row in conn.execute(query):
+            key = row.physical_key or self._path_key(row.storage_key)
+            if key in keys:
+                yield key, row
+
+    def unlink_if_unreferenced(self, path: str) -> bool:
+        key = self._path_key(path)
         with self._engine.begin() as conn:
-            for file_id in file_ids:
-                file_uuid = self._file_uuid_or_none(file_id)
-                if file_uuid is None:
-                    continue
+            self._lock_path(conn, key)
+            sibling = next(self._reference_rows(conn, {key}), None)
+            if sibling:
+                owner = sibling[1]
+                pending = set(owner.pending_unlinks or ())
+                if path not in pending:
+                    conn.execute(update(_FILES).where(_FILES.c.id == owner.id).values(
+                        pending_unlinks=sorted(pending | {path}),
+                    ))
+                return True
+            return self._unlink_registered_names({path}, key)
+
+    def referenced_paths(self, candidates: set[str]) -> set[str]:
+        by_path = {path: self._path_key(path) for path in candidates}
+        with self._engine.begin() as conn:
+            referenced = {key for key, _ in self._reference_rows(conn, set(by_path.values()))}
+        return {path for path, key in by_path.items() if key in referenced}
+
+    def _cleanup_entries(
+        self, file_ids: list[str], expire_failed_session_bound: bool = False, expired_only: bool = False,
+    ) -> int:
+        removed = 0
+        for file_id in file_ids:
+            file_uuid = self._file_uuid_or_none(file_id)
+            if file_uuid is None:
+                continue
+            with self._engine.begin() as conn:
                 row = self._select_file(conn, file_uuid)
                 if row is None:
                     continue
-                mapping = row._mapping
-                path = str(mapping["storage_key"])
-                if not path:
-                    conn.execute(delete(_FILES).where(_FILES.c.id == file_uuid))
+                path = str(row._mapping["storage_key"])
+                key = row.physical_key or self._path_key(path)
+                self._lock_path(conn, key)
+                row = self._select_file(conn, file_uuid)
+                if row is None:
                     continue
-                snapshots.append((file_uuid, path, bool(mapping["delete_on_cleanup"]), str(mapping["lifecycle"])))
-
-        outcomes = [
-            (file_uuid, path, True if not delete_on_cleanup else self._delete_path(path), lifecycle)
-            for file_uuid, path, delete_on_cleanup, lifecycle in snapshots
-        ]
-
-        removed = 0
-        with self._engine.begin() as conn:
-            for file_uuid, path, cleaned, lifecycle in outcomes:
-                current = self._select_file(conn, file_uuid)
-                if current is None or str(current._mapping["storage_key"]) != path:
+                entry = self._entry_from_row(row)
+                if expired_only and (entry["expires_at"] is None or entry["expires_at"] > self._timestamp(self._now())):
                     continue
-                if cleaned:
+                owned = set(row._mapping["pending_unlinks"] or ())
+                if entry["delete_on_cleanup"]:
+                    owned.add(path)
+                sibling = next(self._reference_rows(conn, {key}, exclude=file_uuid), None)
+                if sibling and owned:
+                    other = sibling[1]
+                    conn.execute(update(_FILES).where(_FILES.c.id == other.id).values(
+                        pending_unlinks=sorted(owned.union(other.pending_unlinks or ())),
+                    ))
+                if sibling or self._unlink_registered_names(owned, key):
                     conn.execute(delete(_FILES).where(_FILES.c.id == file_uuid))
                     removed += 1
-                    continue
-                if expire_failed_session_bound and lifecycle == "session_bound":
+                elif expire_failed_session_bound and entry["lifecycle"] == "session_bound":
                     conn.execute(update(_FILES).where(_FILES.c.id == file_uuid).values(expires_at=self._now()))
         return removed
 

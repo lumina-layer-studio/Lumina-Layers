@@ -377,7 +377,11 @@ def test_array_write_failure_distinguishes_disk_full_short_write_and_other_io(
         if expected_code == "preview_cache_short_write":
             assert "配额" in response.detail["message"] and "quota" in response.detail["message"]
     else:
-        assert response.status_code == 500
+        if isinstance(failure, PermissionError):
+            assert response.status_code == 403
+            assert response.detail["code"] == "file_permission_denied"
+        else:
+            assert response.status_code == 500
         assert caught.value is failure
     record, = (r for r in caplog.records if getattr(r, "event", "") == "preview_cache_artifact_write_failed")
     assert record.field == "preview_rgba" and record.requested_bytes == rgba.nbytes

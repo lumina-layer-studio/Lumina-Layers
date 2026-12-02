@@ -10,6 +10,19 @@ from pathlib import Path
 import pytest
 from hypothesis import HealthCheck, settings
 
+@pytest.fixture(scope="module")
+def calibration_artifacts(tmp_path_factory):
+    """Supply on-disk writer outputs to routing tests, including Hypothesis examples."""
+    from zipfile import ZipFile
+
+    root = tmp_path_factory.mktemp("calibration")
+    paths = {suffix: str(root / f"board.{suffix}") for suffix in ("zip", "3mf")}
+    for path in paths.values():
+        with ZipFile(path, "w"):
+            pass
+    return paths
+
+
 SMOKE_TEST_FILES = {
     "test_api_app_unit.py",
     "test_api_errors_unit.py",
@@ -49,9 +62,6 @@ REFERENCE_ASSET_TESTS = {
         "test_reference_colordb_preview_uses_palette_colors_and_in_range_layer_indices",
         "test_native_model_package_preview_preserves_palette_order_colors",
         "test_native_model_package_preview_uses_bundle_exact_lookup_instead_of_monochrome_blue",
-    },
-    "test_reference_layer_images_unit.py": {
-        "test_reference_colordb_layer_images_are_available",
     },
 }
 

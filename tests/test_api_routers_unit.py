@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from api.app import create_app
 from api.dependencies import get_session_store
 from api.session_store import SessionStore
+from tests.structured_error_assertions import assert_internal_error
 
 # ---------------------------------------------------------------------------
 # Shared fixtures
@@ -98,8 +99,8 @@ class TestConverterEndpoints:
         assert resp.status_code == 422
         detail = resp.json()["detail"]
         assert "不支持的图像文件类型" in detail
-        assert "cannot identify image file" not in detail
-        assert str(tmp_path) not in detail
+        assert "cannot identify image file" not in str(detail)
+        assert str(tmp_path) not in str(detail)
         assert upload_spy.await_count == 0
         assert list(tmp_path.iterdir()) == []
 
@@ -109,14 +110,15 @@ class TestConverterEndpoints:
         resp = client.post("/api/convert/generate", json=payload)
         assert resp.status_code == 422
 
-    def test_post_generate_unknown_session_returns_404(self, client: TestClient) -> None:
-        """POST /api/convert/generate with unknown session returns 404."""
+    def test_post_generate_unknown_session_requires_preview(self, client: TestClient) -> None:
+        """POST /api/convert/generate with unknown session returns 409."""
         payload = {
             "session_id": "nonexistent-session-id",
             "params": {"lut_name": "test_lut"},
         }
         resp = client.post("/api/convert/generate", json=payload)
-        assert resp.status_code == 404
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["code"] == "preview_session_expired"
 
     def test_post_batch(self, client: TestClient) -> None:
         """POST /api/convert/batch without required files returns 422."""
@@ -125,20 +127,22 @@ class TestConverterEndpoints:
         assert resp.status_code == 422
 
     def test_post_replace_color(self, client: TestClient) -> None:
-        """POST /api/convert/replace-color with unknown session returns 404."""
+        """POST /api/convert/replace-color with unknown session returns 409."""
         payload = {
             "session_id": "abc123",
             "selected_color": "#ff0000",
             "replacement_color": "#00ff00",
         }
         resp = client.post("/api/convert/replace-color", json=payload)
-        assert resp.status_code == 404
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["code"] == "preview_session_expired"
 
     def test_post_merge_colors(self, client: TestClient) -> None:
-        """POST /api/convert/merge-colors with unknown session returns 404."""
+        """POST /api/convert/merge-colors with unknown session returns 409."""
         payload = {"session_id": "abc123"}
         resp = client.post("/api/convert/merge-colors", json=payload)
-        assert resp.status_code == 404
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["code"] == "preview_session_expired"
 
 
 class TestExtractorEndpoints:
@@ -406,7 +410,7 @@ class TestExtractorEndpoints:
             resp = client.post("/api/extractor/manual-fix", json=payload)
 
         assert resp.status_code == 500
-        assert resp.json()["detail"] == "Manual fix failed"
+        assert_internal_error(resp.json()["detail"], "extractor")
         assert "unexpected manual fix failure" not in resp.text
 
     def test_post_manual_fix_accepts_session_lut_path(self, tmp_path: Path) -> None:

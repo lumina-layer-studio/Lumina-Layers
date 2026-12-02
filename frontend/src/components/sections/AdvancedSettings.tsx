@@ -1,5 +1,6 @@
 import {
   isDynamicMaterialActive,
+  effectiveConverterColorMode,
   useConverterStore,
 } from "../../stores/converter";
 import { useI18n } from "../../i18n/context";
@@ -22,7 +23,7 @@ export default function AdvancedSettings() {
   const backingOutput = useConverterStore((s) => s.backingOutput);
   const setBackingOutput = useConverterStore((s) => s.setBackingOutput);
   const canSeparateProjects = useConverterStore((s) => s.structure_mode === StructureMode.SINGLE_SIDED
-    && !s.enable_relief && s.color_mode !== ColorMode.FIVE_COLOR_EXT
+    && !s.enable_relief && effectiveConverterColorMode(s) !== ColorMode.FIVE_COLOR_EXT
     && !s.batchMode && !s.puzzleEnabled && !s.largeFormatEnabled && !s.modelSurfaceEnabled);
   const hue_enable = useConverterStore((s) => s.hue_enable);
   const use_lut_constrained = useConverterStore((s) => s.use_lut_constrained);

@@ -1322,19 +1322,21 @@ def run(ctx: dict) -> dict:
             ctx.get("quantized_image"),
             mask_solid,
         )
-        if api_format_replacements:
-            effective_color_replacements.extend(api_format_replacements)
-            # Remove API-format items (no mask) from replacement_regions to avoid
-            # _apply_regions_to_raster_outputs skipping them silently
-            replacement_regions = [r for r in replacement_regions if r.get("mask") is not None]
+        effective_color_replacements.extend(api_format_replacements)
+        # Portable records have now been resolved, including empty/no-op selections.
+        replacement_regions = [r for r in replacement_regions if r.get("mask") is not None]
+        if ctx.get("material_source") == "material_archive":
+            for region in replacement_regions:
+                if region.get("replacement"):
+                    effective_color_replacements.append(
+                        (region["replacement"], np.asarray(region["mask"], dtype=bool) & mask_solid)
+                    )
+            replacement_regions = []
 
-    is_material_archive = (
-        ctx.get("material_source") == "material_archive"
-        and ctx.get("_material_params")
-    )
+    is_material_archive = ctx.get("material_source") == "material_archive"
     if effective_color_replacements and processor is None and not is_material_archive:
         _log.warning(
-            "%d color replacements skipped (no LUT processor in material-archive mode)",
+            "%d color replacements skipped because the color source is unavailable",
             len(effective_color_replacements),
         )
         effective_color_replacements = []
@@ -1344,7 +1346,13 @@ def run(ctx: dict) -> dict:
         # both matched_rgb and material_matrix stay internally consistent.
         # 材料档案模式：优先走持久化缓存，缓存未命中时 MITM 求解，保持 RGB
         # 与 material_matrix 同步。
-        mats = ctx.get("_material_params") or []
+        mats = ctx.get("_material_params")
+        if not mats:
+            from core.material_lut_provider import load_materials
+
+            params = {"materials_dir": ctx["materials_dir"]} if ctx.get("materials_dir") else {}
+            mats = load_materials(ctx["selected_materials"], **params)
+            ctx["_material_params"] = mats
         layer_count_mat = int(ctx.get("color_layers") or material_matrix.shape[2])
         layer_height_mat = float(ctx.get("layer_height_mm") or 0.08)
         substrate_mat = str(ctx.get("material_substrate") or "white")

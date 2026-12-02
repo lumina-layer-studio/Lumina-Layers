@@ -69,6 +69,86 @@ describe("ErrorTicketPrompt", () => {
     expect(text.length).toBeLessThan(200);
     expect(text.endsWith("…")).toBe(true);
   });
+
+  it("snaps long multi-word messages to word boundaries and restores focus off BODY on Escape", () => {
+    const onDismiss = vi.fn();
+    const longWords = Array.from({ length: 30 }, (_, idx) => `segment${idx}`).join(" ");
+    render(
+      <div id="root">
+        <div data-tutorial="preview-button">
+          <button type="button">预览</button>
+        </div>
+        <ErrorTicketPrompt
+          info={{ ...API_ERROR, statusCode: undefined, message: longWords }}
+          onReport={vi.fn()}
+          onDismiss={onDismiss}
+          onSuppress={vi.fn()}
+        />
+      </div>,
+    );
+
+    const text = screen.getByTestId("error-ticket-prompt-message").textContent ?? "";
+    expect(text.endsWith("…")).toBe(true);
+    expect(text).toMatch(/segment\d+…$/);
+    expect(screen.getByText(/req-42/)).toBeInTheDocument();
+
+    screen.getByRole("button", { name: "暂不" }).focus();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "预览" }));
+  });
+
+  it("dismisses on the first Escape from inside the card even if a document listener stops propagation", () => {
+    const onDismiss = vi.fn();
+    const blockOnDocument = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+      }
+    };
+    document.addEventListener("keydown", blockOnDocument);
+    try {
+      render(
+        <div id="root">
+          <div data-tutorial="preview-button">
+            <button type="button">预览</button>
+          </div>
+          <ErrorTicketPrompt
+            info={API_ERROR}
+            onReport={vi.fn()}
+            onDismiss={onDismiss}
+            onSuppress={vi.fn()}
+          />
+        </div>,
+      );
+
+      const closeBtn = screen.getByTestId("error-ticket-prompt-close");
+      closeBtn.focus();
+      fireEvent.keyDown(closeBtn, { key: "Escape" });
+      expect(onDismiss).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "预览" }));
+    } finally {
+      document.removeEventListener("keydown", blockOnDocument);
+    }
+  });
+
+  it("renders the standalone request ID when message truncation cuts off the trailing ID", () => {
+    const requestId = "req-998877665544";
+    const longEnglishMessage =
+      "Model surface processing failed unexpectedly while building the recessed preview mesh for this model. Try again, or submit a ticket with the details below. " +
+      `(Request ID: ${requestId})`;
+    render(
+      <ErrorTicketPrompt
+        info={{ ...API_ERROR, message: longEnglishMessage, requestId }}
+        onReport={vi.fn()}
+        onDismiss={vi.fn()}
+        onSuppress={vi.fn()}
+      />,
+    );
+
+    const displayedMessage = screen.getByTestId("error-ticket-prompt-message").textContent ?? "";
+    expect(displayedMessage).not.toContain(requestId);
+    expect(screen.getByTestId("error-ticket-prompt-request-id")).toHaveTextContent(requestId);
+  });
 });
 
 describe("buildErrorTicketDescription", () => {

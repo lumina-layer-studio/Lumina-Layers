@@ -385,6 +385,8 @@ def _assert_structural_fingerprint(result: dict, N: int, out_path: Path) -> None
     assert result["content_type_overrides"] == {
         "/3D/3dmodel.model", *("/" + path for path in metadata_parts),
         *(f"/3D/Objects/object_{idx}.model" for idx in range(1, N + 1)),
+        *(f"/Metadata/{name}_1.png" for name in ("plate", "plate_no_light", "top", "pick")),
+        *(f"/Auxiliaries/.thumbnails/thumbnail_{name}.png" for name in ("3mf", "middle", "small")),
     }
     assert result["project_settings"].get("filament_colour")
     assert result["has_plate"]

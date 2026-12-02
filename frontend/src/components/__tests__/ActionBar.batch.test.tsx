@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useConverterStore } from "../../stores/converter";
 import { buildLayerImagesSourceKey } from "../../stores/converter/store";
+import * as converterApi from "../../api/converter";
 import ActionBar from "../sections/ActionBar";
 import { translations } from "../../i18n/translations";
 import { useSettingsStore } from "../../stores/settingsStore";
@@ -58,6 +59,7 @@ describe("ActionBar — auto batch mode", () => {
       layerImages: [],
       layerImagesLoading: false,
       layerImagesSourceKey: null,
+      layerImagesExpiredSourceKey: null,
       fetchLayerImages: vi.fn(),
       modelUrl: null,
       threemfDiskPath: null,
@@ -515,6 +517,55 @@ describe("ActionBar — auto batch mode", () => {
     });
   });
 
+  it("replaces broken images with a rerun-preview hint after a 404, and recovers with a new preview", async () => {
+    const request = vi.spyOn(converterApi, "fetchLayerImages")
+      .mockRejectedValueOnce({ isAxiosError: true, response: { status: 404 } })
+      .mockResolvedValueOnce({ session_id: "fresh-session", layers: [{ layer_index: 0, name: "New layer", url: "/api/files/new" }] });
+    useConverterStore.setState({
+      imageFile: makeFile("preview.png"), lut_name: "colors", sessionId: "old-session",
+      previewImageUrl: "/api/files/base", previewBaseImageUrl: "/api/files/base",
+      layerImagesOpen: true, fetchLayerImages: useConverterStore.getInitialState().fetchLayerImages,
+      layerImages: [{ layer_index: 0, name: "Layer 1", url: "/api/files/stale" }],
+    });
+    useConverterStore.setState({ layerImagesSourceKey: buildLayerImagesSourceKey(useConverterStore.getState()) });
+    render(<ActionBar />);
+    const thumbnail = screen.getByRole("img");
+    fireEvent.error(thumbnail);
+    fireEvent.error(thumbnail);
+    expect(await screen.findByText(translations.action_layer_session_expired.zh)).toBeVisible();
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(request).toHaveBeenCalledExactlyOnceWith("old-session");
+    act(() => useConverterStore.setState({ sessionId: "fresh-session" }));
+    await waitFor(() => expect(screen.getByRole("img")).toHaveAttribute("src", "/api/files/new"));
+    expect(screen.queryByText(translations.action_layer_session_expired.zh)).toBeNull();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("recovers concurrent missing thumbnails once and can recover again after a successful refresh", async () => {
+    const fetchLayerImages = vi.fn();
+    useConverterStore.setState({
+      batchMode: false, imageFile: makeFile("preview.png"), lut_name: "test_lut",
+      sessionId: "session-file-expired", previewBaseImageUrl: "/api/files/base",
+      previewImageUrl: "/api/files/base", layerImagesOpen: true,
+      layerImages: [{ layer_index: 0, name: "Optical layer 1", url: "/api/files/expired" }],
+      fetchLayerImages,
+    });
+    const key = buildLayerImagesSourceKey(useConverterStore.getState());
+    useConverterStore.setState({ layerImagesSourceKey: key });
+    render(<ActionBar />);
+    const thumbnail = screen.getByRole("img");
+    fireEvent.error(thumbnail);
+    fireEvent.error(thumbnail);
+    expect(fetchLayerImages).toHaveBeenCalledExactlyOnceWith(key);
+    act(() => useConverterStore.setState({
+      layerImages: [{ layer_index: 0, name: "Optical layer 1", url: "/api/files/replacement" }],
+    }));
+    const replacement = screen.getByRole("img");
+    fireEvent.load(replacement);
+    fireEvent.error(replacement);
+    expect(fetchLayerImages).toHaveBeenCalledTimes(2);
+  });
+
   it("does not refetch layer images for highlight-only preview churn when the base preview is unchanged", async () => {
     const fetchLayerImages = vi.fn();
 
@@ -547,5 +598,102 @@ describe("ActionBar — auto batch mode", () => {
     });
 
     expect(fetchLayerImages).not.toHaveBeenCalled();
+  });
+
+  it("renders a warning StatusBanner with one-click rerun preview when errorMeta requests rerun_preview, and clears on dismiss", () => {
+    const submitPreview = vi.fn();
+    useConverterStore.setState({
+      batchMode: false,
+      imageFile: makeFile("art.png"),
+      lut_name: "test_lut",
+      submitPreview,
+      error: translations.api_error_preview_expired.zh,
+      errorMeta: {
+        code: "preview_session_expired",
+        statusCode: 409,
+        recoverable: true,
+        action: "rerun_preview",
+        stage: "preview",
+        requestId: "req-rerun-1",
+      },
+    });
+
+    render(<ActionBar />);
+
+    const banner = screen.getByTestId("converter-diagnostic-banner");
+    expect(banner).toHaveAttribute("data-tone", "warning");
+    expect(banner).toHaveAttribute("role", "status");
+    expect(screen.getByText(translations.api_error_preview_expired.zh)).toBeInTheDocument();
+
+    const rerunBtn = screen.getByTestId("converter-diagnostic-rerun");
+    fireEvent.click(rerunBtn);
+    expect(submitPreview).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByTestId("converter-diagnostic-dismiss"));
+    expect(useConverterStore.getState().error).toBeNull();
+    expect(useConverterStore.getState().errorMeta).toBeNull();
+  });
+
+  it("renders an error alert StatusBanner without rerun button for non-preview errors", () => {
+    useConverterStore.setState({
+      batchMode: false,
+      imageFile: makeFile("art.png"),
+      lut_name: "test_lut",
+      error: translations.api_error_out_of_memory.zh,
+      errorMeta: {
+        code: "processing_out_of_memory",
+        statusCode: 507,
+        recoverable: true,
+        action: null,
+        stage: "export",
+        requestId: "req-oom-1",
+      },
+    });
+
+    render(<ActionBar />);
+
+    const banner = screen.getByTestId("converter-diagnostic-banner");
+    expect(banner).toHaveAttribute("data-tone", "error");
+    expect(banner).toHaveAttribute("role", "alert");
+    expect(screen.queryByTestId("converter-diagnostic-rerun")).toBeNull();
+  });
+
+  it("preserves a 507 error banner when a previous preview session already exists", async () => {
+    const fetchLayerImagesSpy = vi
+      .spyOn(converterApi, "fetchLayerImages")
+      .mockResolvedValue({
+        session_id: "existing-session",
+        layers: [{ layer_index: 0, name: "Layer 1", url: "/api/files/layer-1" }],
+      });
+
+    useConverterStore.setState({
+      batchMode: false,
+      imageFile: makeFile("art.png"),
+      lut_name: "test_lut",
+      sessionId: "existing-session",
+      previewImageUrl: "/api/files/existing-preview.png",
+      previewBaseImageUrl: "/api/files/existing-preview.png",
+      layerImages: [],
+      isLoading: false,
+      error: translations.api_error_out_of_memory.zh,
+      errorMeta: {
+        code: "processing_out_of_memory",
+        statusCode: 507,
+        recoverable: true,
+        action: null,
+        stage: "preview",
+        requestId: "req-oom-existing",
+      },
+      fetchLayerImages: useConverterStore.getInitialState().fetchLayerImages,
+    });
+
+    render(<ActionBar />);
+
+    await waitFor(() => {
+      expect(fetchLayerImagesSpy).toHaveBeenCalledOnce();
+      expect(screen.getByRole("img")).toHaveAttribute("src", "/api/files/layer-1");
+    });
+    expect(useConverterStore.getState().error).toBe(translations.api_error_out_of_memory.zh);
+    expect(screen.getByTestId("converter-diagnostic-banner")).toBeVisible();
   });
 });

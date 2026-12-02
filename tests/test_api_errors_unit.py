@@ -17,27 +17,32 @@ def test_unknown_exception_maps_to_500_without_leaking_exception_detail() -> Non
         "vectorize",
     )
     assert exc.status_code == 500
-    assert exc.detail == "vectorize failed. Check the server log for details."
-    assert "boom" not in exc.detail
-    assert "/Users/min" not in exc.detail
+    assert exc.detail["code"] == "internal_processing_error"
+    assert exc.detail["stage"] == "vectorize"
+    assert exc.detail["recoverable"] is False
+    assert "boom" not in str(exc.detail)
+    assert "/Users/min" not in str(exc.detail)
 
 
 def test_core_validation_error_maps_to_422() -> None:
     exc = to_http_exception(CoreValidationError("invalid"), "converter")
     assert exc.status_code == 422
-    assert exc.detail == "invalid"
+    assert exc.detail == {"code": "core_validation_error", "message": "invalid", "recoverable": True}
 
 
 def test_core_dependency_error_maps_to_502() -> None:
     exc = to_http_exception(CoreDependencyError("missing optional dependency"), "converter")
     assert exc.status_code == 502
-    assert exc.detail == "missing optional dependency"
+    assert exc.detail["code"] == "core_dependency_error"
+    assert exc.detail["recoverable"] is True
+    assert "missing optional dependency" not in exc.detail["message"]
 
 
 def test_core_processing_error_maps_to_500() -> None:
     exc = to_http_exception(CoreProcessingError("processing failed"), "converter")
     assert exc.status_code == 500
-    assert exc.detail == "processing failed"
+    assert exc.detail["code"] == "internal_processing_error"
+    assert exc.detail["stage"] == "converter"
 
 
 def test_workshop_backend_error_keeps_code_and_message_contract() -> None:

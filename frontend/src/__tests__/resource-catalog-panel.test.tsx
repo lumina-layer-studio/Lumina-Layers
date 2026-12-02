@@ -91,7 +91,8 @@ describe("continuing a resource search between catalogs", () => {
     expect(notice).not.toHaveTextContent("LUMINA_MATERIAL_REGISTRY_URL");
     expect(screen.queryByText("共 0 项")).not.toBeInTheDocument();
     fireEvent.click(within(notice).getByRole("button", { name: "来源设置" }));
-    expect(await screen.findByRole("dialog", { name: "来源设置" })).toBeVisible();
+    const settings = await screen.findByRole("dialog", { name: "来源设置" });
+    await waitFor(() => expect(settings).toBeVisible());
   });
 
   it.each<ResourceKind>(["materials", "luts"])("preserves the %s search in both directions without installing", async (kind) => {

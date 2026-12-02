@@ -346,8 +346,9 @@ def test_invalid_manual_placement_returns_422_without_a_file(ring_export_source,
     })
     assert response.status_code == 422, response.text
     message = response.json()["detail"]
-    assert detail in message
-    assert "Adjust" in message
+    assert message["code"] == "core_validation_error"
+    assert detail in message["message"]
+    assert "Adjust" in message["message"]
     assert not list(source.parent.glob("*.3mf"))
 
 

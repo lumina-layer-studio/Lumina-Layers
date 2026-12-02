@@ -422,7 +422,8 @@ def test_generate_request_allows_dynamic_native_svg_derived_flow() -> None:
     ) == (True, 5, 10, 0.5)
 
 
-def test_dynamic_relief_depth_ignores_legacy_fixed_layer_count() -> None:
+@pytest.mark.parametrize(("override", "expected"), [(0, 6), (8, 8)])
+def test_dynamic_relief_depth_ignores_legacy_fixed_layer_count(override, expected) -> None:
     from api.routers.converter.common import (
         _resolve_material_archive_optical_layer_count,
     )
@@ -435,9 +436,10 @@ def test_dynamic_relief_depth_ignores_legacy_fixed_layer_count() -> None:
             "material_layer_count": 10,
         },
         material_layer_count=10,
+        recipe_overrides=[{"recipe": [0] * override}],
     )
 
-    assert resolved == 6
+    assert resolved == expected
 
 
 @pytest.mark.parametrize(
@@ -469,6 +471,7 @@ def test_dynamic_candidate_error_maps_to_structured_http_detail(
     assert mapped.status_code == expected_status
     assert mapped.detail == {
         "code": expected_code,
+        "recoverable": True,
         "message": (
             "No exact dynamic material candidate is available for this target."
             if expected_status == 409

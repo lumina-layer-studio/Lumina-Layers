@@ -12,6 +12,7 @@ LUM-20250519-001 Issue 2 regression tests.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import tempfile
@@ -23,6 +24,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import trimesh
+from PIL import Image
 
 from config import TEMP_DIR
 from utils.bambu_3mf_writer import (
@@ -37,6 +39,48 @@ from utils.merged_bambu_3mf_writer import (
 
 _NS_CORE = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 _NS_PROD = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06"
+
+
+@pytest.mark.parametrize("area", [None, [], ["invalid"]])
+def test_merged_missing_printable_area_exports_with_manual_warning(tmp_path: Path, area) -> None:
+    from utils.bambu_3mf_cover import CoverThumbnailBuilder
+
+    source = _make_source_3mf(enable_wipe_tower_auto_placement=False)
+    missing_bed_source = tmp_path / "missing-bed-source.3mf"
+    try:
+        with zipfile.ZipFile(source) as original, zipfile.ZipFile(missing_bed_source, "w") as rewritten:
+            project = json.loads(original.read("Metadata/project_settings.config"))
+            if area is None:
+                project.pop("printable_area", None)
+            else:
+                project["printable_area"] = area
+            for name in original.namelist():
+                rewritten.writestr(name, json.dumps(project) if name == "Metadata/project_settings.config"
+                                   else original.read(name))
+        item = MergedItem(source_filename="missing-bed.png", source_3mf_path=missing_bed_source,
+                          slots=(MaterialSlot(0, "Black", "#101010", "GFL00"),), tx_mm=30, ty_mm=40)
+        output = tmp_path / "missing-bed-merged.3mf"
+        MergedBambu3MFWriter().write([item], output, plate_width_mm=256, plate_depth_mm=256)
+        assert read_wipe_tower_placement_warnings(output) == ["wipe_tower_manual_adjustment_required"]
+        with zipfile.ZipFile(output) as archive:
+            assert archive.testzip() is None
+            for name in ("top_1", "pick_1"):
+                image = Image.open(io.BytesIO(archive.read(f"Metadata/{name}.png")))
+                assert image.size == (512, 512)
+                assert image.mode == "RGBA"
+                assert not np.asarray(image).any()
+            cover = CoverThumbnailBuilder().build(None)
+            assert archive.read("Metadata/plate_1.png") == cover.plate_main
+            assert archive.read("Metadata/plate_no_light_1.png") == cover.plate_no_light
+            root = ET.fromstring(archive.read("3D/3dmodel.model"))
+            metadata = {n.get("name"): n.text for n in root.findall("{*}metadata")}
+            assert metadata["Title"] == "missing-bed-merged"
+            assert metadata["CreationDate"]
+            assert metadata["Thumbnail_Middle"].lstrip("/") in archive.namelist()
+            settings = ET.fromstring(archive.read("Metadata/model_settings.config"))
+            assert settings.find("assemble/assemble_item") is not None
+    finally:
+        source.unlink(missing_ok=True)
 
 
 def test_batch_footprint_reads_geometry_with_bounded_python_memory() -> None:
@@ -315,6 +359,10 @@ class TestMergedWriterBambuCompatibility:
                     "/Metadata/cut_information.xml": "text/xml",
                     "/Metadata/filament_sequence.json": "application/json",
                     "/Metadata/lumina_wipe_tower_placement.json": "application/json",
+                    **{f"/Metadata/{name}_1.png": "image/png"
+                       for name in ("plate", "plate_no_light", "top", "pick")},
+                    **{f"/Auxiliaries/.thumbnails/thumbnail_{name}.png": "image/png"
+                       for name in ("3mf", "middle", "small")},
                 }
 
                 # 10. These sidecars use model indexes in Bambu reference

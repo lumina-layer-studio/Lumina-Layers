@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator, Mapping, Sequence
 
 import numpy as np
+from utils.bambu_3mf_cover import PlatePreviewRenderer
+from utils.slicer_3mf_metadata import complete_native_metadata
 from utils.fatcat_metadata import (
     MetadataTarget,
     MergedModelInput,
@@ -26,6 +28,7 @@ from utils.fatcat_metadata import (
     build_merged_model_metadata_request,
     build_merged_project_settings_request,
     compose_model_metadata,
+    apply_p3c_hotend_mapping,
     external_spool_filament_map,
     compose_project_settings,
     metadata_resource_specs,
@@ -582,7 +585,8 @@ def _parse_source_assembly(
             )
     except MergedWriteError:
         raise
-    except (zipfile.BadZipFile, OSError) as exc:
+    # Preserve OS failure types when the reader runs in a process pool.
+    except zipfile.BadZipFile as exc:
         raise MergedWriteError(
             f"MergedItem[{item_idx}].source_3mf_path could not be opened as zip: {exc}"
         ) from exc
@@ -1108,8 +1112,6 @@ class MergedSlicer3MFWriter:
             resource_overrides={
                 "plate_main": overview_png_bytes,
                 "plate_no_light": overview_png_bytes,
-                "top_preview": overview_png_bytes,
-                "pick_preview": overview_png_bytes,
             } if overview_png_bytes is not None else None,
         )
 
@@ -1140,7 +1142,14 @@ class MergedSlicer3MFWriter:
             build_transforms=build_transforms,
         )
         builder = self._create_document_builder(core_layout=project.core_layout)
-        geometry = self._queue_merged_geometry(builder, assemblies, project, source_materials)
+        renderer = None
+        if "top_preview" in metadata_resource_specs(metadata_target.slicer_id):
+            try:
+                renderer = PlatePreviewRenderer(project.layout.get("printable_area", []))
+            except (TypeError, ValueError):
+                # Preserve export without inventing a bed for picking coordinates.
+                pass
+        geometry = self._queue_merged_geometry(builder, assemblies, project, source_materials, renderer)
         metadata_request = self._build_merged_metadata_request(
             metadata_target, assemblies, output_path, project, geometry,
             enable_wipe_tower_auto_placement=enable_wipe_tower_auto_placement,
@@ -1151,9 +1160,11 @@ class MergedSlicer3MFWriter:
                 external_spool_material, [slot["slot_name"] for slot in slots],
                 slicer_id=metadata_target.slicer_id, machine_uid=metadata_target.machine_uid,
             )
-        resource_bytes = self._build_resource_bytes(metadata_target, resource_overrides)
+        resource_bytes = self._build_resource_bytes(metadata_target, resource_overrides, renderer)
         metadata_request["resource_roles"] = list(resource_bytes)
+        apply_p3c_hotend_mapping(metadata_request, project.settings)
         metadata_result = compose_model_metadata(project.settings, metadata_request)
+        complete_native_metadata(metadata_result, metadata_request, resource_bytes, output_path=str(output_path))
         apply_root_model_metadata(builder, metadata_result["root_model"])
         apply_metadata_components(builder, metadata_result, resource_bytes)
         self._add_build_items(builder, metadata_result, geometry, assemblies, project.core_layout)
@@ -1306,6 +1317,7 @@ class MergedSlicer3MFWriter:
     def _queue_merged_geometry(
         self, builder: n3mf.DocumentBuilder, assemblies: Sequence[_SourceAssembly],
         project: _MergedExportProject, source_materials: Sequence[Mapping[str, object]] | None,
+        renderer: PlatePreviewRenderer | None = None,
     ) -> _MergedGeometry:
         """Queue source geometry and keep its IDs paired with model descriptions."""
         material_mappings = self._queue_material_groups(builder, assemblies, source_materials)
@@ -1313,14 +1325,19 @@ class MergedSlicer3MFWriter:
         summary_objects: list[PlateSummaryObject] = []
         assembly_ids: dict[int, int] = {}
         for model_index, (item, assembly) in enumerate(zip(project.items, assemblies), start=1):
-            mesh_ids, face_count = self._queue_source_meshes(
-                builder, item, assembly, material_mappings[model_index - 1], project.core_layout,
-            )
             source_transform = (
                 project.build_transforms[model_index - 1]
                 if project.build_transforms is not None else None
             )
             build_transform = self._source_build_transform(item, assembly, source_transform)
+            slot_colors = {
+                int(source): str(project.composition["merged_slots"][target]["preview_color"])
+                for source, target in project.source_slot_mappings[str(model_index - 1)].items()
+            }
+            mesh_ids, face_count = self._queue_source_meshes(
+                builder, item, assembly, material_mappings[model_index - 1], project.core_layout,
+                renderer, build_transform, model_index, slot_colors,
+            )
             group_id = self._add_source_group(
                 builder, item, assembly, mesh_ids, model_index, project.core_layout,
             )
@@ -1388,6 +1405,9 @@ class MergedSlicer3MFWriter:
     def _queue_source_meshes(
         builder: n3mf.DocumentBuilder, item: MergedItem, assembly: _SourceAssembly,
         material_mapping: _BaseMaterialMapping, core_layout: bool,
+        renderer: PlatePreviewRenderer | None = None,
+        build_transform: list[float] | None = None,
+        identify_id: int = 0, slot_colors: Mapping[int, str] | None = None,
     ) -> tuple[list[int], int]:
         """Preserve one source's meshes, material properties and component identity."""
         import neroued_3mf as n3mf
@@ -1400,6 +1420,15 @@ class MergedSlicer3MFWriter:
             mesh = n3mf.Mesh.from_arrays(vertices, faces)
             source_pid = source_object.get("pid")
             source_pindex = source_object.get("pindex")
+            if renderer is not None and build_transform is not None:
+                component = np.asarray(_parse_transform_matrix(assembly.component_transforms[mesh_index]))
+                build = np.asarray(build_transform)
+                rotation = component[:9].reshape(3, 3) @ build[:9].reshape(3, 3)
+                translation = component[9:] @ build[:9].reshape(3, 3) + build[9:]
+                transform = [*rotation.ravel(), *translation]
+                color_hex = (slot_colors or {}).get(int(source_pindex or 0), "#808080")
+                color = tuple(bytes.fromhex(color_hex.lstrip("#"))[:3])
+                renderer.add_mesh(vertices, faces, color, identify_id, transform)
             target_pid = _map_base_material_id(
                 source_pid, material_mapping.group_ids
             )
@@ -1625,14 +1654,26 @@ class MergedSlicer3MFWriter:
     @staticmethod
     def _build_resource_bytes(
         metadata_target: MetadataTarget, resource_overrides: Mapping[str, bytes] | None,
+        renderer: PlatePreviewRenderer | None = None,
     ) -> dict[str, bytes]:
         """Build previews from the final combined geometry rather than old sources."""
-        from utils.bambu_3mf_cover import CoverThumbnailBuilder, build_plate_small_preview
+        from utils.bambu_3mf_cover import (
+            CoverThumbnailBuilder, build_empty_plate_preview, build_plate_small_preview,
+        )
 
         # Source previews describe their old geometry/layout, even for one input.
         resource_bytes: dict[str, bytes] = {}
+        if renderer is not None:
+            top, pick = renderer.png_bytes()
+            resource_bytes.update(plate_main=top, plate_no_light=top, top_preview=top, pick_preview=pick)
+        elif "top_preview" in metadata_resource_specs(metadata_target.slicer_id):
+            cover = CoverThumbnailBuilder().build(None)
+            empty_preview = build_empty_plate_preview()
+            resource_bytes.update(plate_main=cover.plate_main, plate_no_light=cover.plate_no_light,
+                                  top_preview=empty_preview, pick_preview=empty_preview)
         if resource_overrides:
-            resource_bytes.update(resource_overrides)
+            resource_bytes.update({key: value for key, value in resource_overrides.items()
+                                   if key not in {"top_preview", "pick_preview"}})
         if "plate_main" in resource_bytes:
             cover = CoverThumbnailBuilder().build(resource_bytes["plate_main"])
             resource_bytes.update({

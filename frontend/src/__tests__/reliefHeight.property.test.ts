@@ -7,6 +7,22 @@ import {
 import { useConverterStore } from "../stores/converter";
 import type { PaletteEntry } from "../api/types";
 
+it("rebuilds automatic heights after hitting the floor and retains manual identity overrides", () => {
+  const palette = ["000000", "808080", "FFFFFF"].map((hex) => ({
+    matched_hex: hex, quantized_hex: hex, pixel_count: 10, percentage: 33,
+  }));
+  resetReliefState(palette);
+  const actions = useConverterStore.getState();
+  actions.setEnableRelief(true);
+  actions.updateColorHeight("#808080", 1.7);
+  actions.setHeightmapMaxHeight(0.08);
+  actions.setHeightmapMaxHeight(4);
+  const heights = useConverterStore.getState().color_height_map;
+  expect(heights["000000"]).toBeCloseTo(4);
+  expect(heights.ffffff).toBeCloseTo(0.08);
+  expect(heights["808080"]).toBeCloseTo(1.7);
+});
+
 // ========== Generators ==========
 
 /** Generate a valid 6-character hex string (lowercase) */
@@ -49,6 +65,7 @@ function resetReliefState(palette: PaletteEntry[] = []): void {
     enable_relief: false,
     palette,
     color_height_map: {},
+    manualColorHeights: null,
     heightmap_max_height: 5.0,
     enable_cloisonne: false,
   });
@@ -195,6 +212,7 @@ describe("Relief Height Logic — Property-Based Tests", () => {
             enable_relief: false,
             palette,
             color_height_map: existingMap,
+            manualColorHeights: null,
             heightmap_max_height: 5.0,
             enable_cloisonne: false,
           });
@@ -203,9 +221,10 @@ describe("Relief Height Logic — Property-Based Tests", () => {
 
           const state = useConverterStore.getState();
 
-          // Existing map should be preserved (not overwritten)
+          // Preserve the authored value; bound the exported height to the current slider.
           for (const entry of palette) {
-            expect(state.color_height_map[entry.matched_hex]).toBe(99.9);
+            expect(state.manualColorHeights?.[entry.matched_hex]).toBe(99.9);
+            expect(state.color_height_map[entry.matched_hex]).toBe(5);
           }
         }),
         { numRuns: 50 },

@@ -17,7 +17,6 @@ from api.app import app
 from api.dependencies import get_file_registry, get_session_store, get_worker_pool
 from api.file_registry import FileRegistry
 from api.routers.converter.generate import (
-    MODEL_GENERATION_FAILED_DETAIL,
     _prepare_model_surface_overlay_worker_params,
     _should_use_model_surface_overlay,
 )
@@ -26,6 +25,7 @@ from config import ModelingMode as CoreModelingMode, PrinterConfig
 from core.model_surface.assembly import OverlaySceneResult
 from core.model_surface.types import ModelSurfaceError
 from core.pipeline.s06_voxel_building import _build_voxel_matrix
+from tests.structured_error_assertions import assert_internal_error
 
 
 def _mesh_from_3mf_object(
@@ -380,7 +380,7 @@ def test_generate_maps_model_surface_unknown_error_to_generic_500(
     response = _post_model_surface_generate(session_id)
 
     assert response.status_code == 500
-    assert response.json()["detail"] == MODEL_GENERATION_FAILED_DETAIL
+    assert_internal_error(response.json()["detail"], "model_surface")
 
 
 def test_model_surface_vector_request_is_never_silently_downgraded(tmp_path):

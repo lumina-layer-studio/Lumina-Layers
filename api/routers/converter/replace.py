@@ -13,6 +13,7 @@ from typing import Any, NoReturn
 import cv2
 import numpy as np
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
+from api.errors import preview_session_expired
 from api.editor_project import (
     EDITOR_PROJECT_MAX_BYTES, build_editor_project, decode_editor_project,
 )
@@ -226,15 +227,9 @@ def _require_preview_cache_fields(
     """
     cache = session_data.get("preview_cache")
     if cache is None:
-        raise HTTPException(
-            status_code=409,
-            detail=PREVIEW_CACHE_UNAVAILABLE_DETAIL,
-        )
+        raise preview_session_expired(PREVIEW_CACHE_UNAVAILABLE_DETAIL)
     if not isinstance(cache, dict):
-        raise HTTPException(
-            status_code=409,
-            detail=PREVIEW_CACHE_INVALID_DETAIL,
-        )
+        raise preview_session_expired(PREVIEW_CACHE_INVALID_DETAIL)
     if not is_preview_cache_artifact_ref(cache):
         return cache
     loaded = get_preview_cache_metadata(cache)
@@ -247,13 +242,7 @@ def _require_preview_cache_fields(
             )
         )
     except (OSError, ValueError, TypeError, KeyError, EOFError) as exc:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "Preview cache is unavailable. "
-                "Re-run preview before using replacement tools."
-            ),
-        ) from exc
+        raise preview_session_expired('Preview cache is unavailable. Re-run preview before using replacement tools.') from exc
     return loaded
 
 
@@ -273,6 +262,8 @@ def _raise_region_requantize_error(
     session_id: str,
     stage: str,
 ) -> None:
+    if detail == REGION_REQUANTIZE_SOURCE_IMAGE_UNAVAILABLE_DETAIL:
+        status_code = 409
     log_method = log.error if status_code >= 500 else log.warning
     log_method(
         "Region re-quantisation failed",
@@ -285,6 +276,8 @@ def _raise_region_requantize_error(
             "error_message": str(exc),
         },
     )
+    if detail == REGION_REQUANTIZE_SOURCE_IMAGE_UNAVAILABLE_DETAIL:
+        raise preview_session_expired(detail) from exc
     raise HTTPException(status_code=status_code, detail=detail) from exc
 
 
@@ -376,15 +369,9 @@ def _preview_cache_transaction(
 ):
     cache = session_data.get("preview_cache")
     if cache is None:
-        raise HTTPException(
-            status_code=409,
-            detail=PREVIEW_CACHE_UNAVAILABLE_DETAIL,
-        )
+        raise preview_session_expired(PREVIEW_CACHE_UNAVAILABLE_DETAIL)
     if not isinstance(cache, dict):
-        raise HTTPException(
-            status_code=409,
-            detail=PREVIEW_CACHE_INVALID_DETAIL,
-        )
+        raise preview_session_expired(PREVIEW_CACHE_INVALID_DETAIL)
     # The field-level preview-cache CAS protects individual arrays, but the
     # surrounding session fields (replacement records, history, selection
     # summary, and the unified editor receipt) must publish in the same
@@ -398,10 +385,7 @@ def _preview_cache_transaction(
         try:
             cache_view = inner.__enter__()
         except _PREVIEW_CACHE_TRANSACTION_ENTER_ERRORS as exc:
-            raise HTTPException(
-                status_code=409,
-                detail=_PREVIEW_CACHE_TRANSACTION_UNAVAILABLE_DETAIL,
-            ) from exc
+            raise preview_session_expired(_PREVIEW_CACHE_TRANSACTION_UNAVAILABLE_DETAIL) from exc
 
         rollback_fields = set(fields) | {
             "color_palette",
@@ -783,16 +767,10 @@ def _get_visible_region_source_rgb(cache: dict) -> np.ndarray:
     """
     matched_rgb = cache.get("matched_rgb")
     if matched_rgb is None:
-        raise HTTPException(
-            status_code=409,
-            detail="Preview cache missing matched_rgb.",
-        )
+        raise preview_session_expired("Preview cache missing matched_rgb.")
     matched_arr = np.asarray(matched_rgb)
     if matched_arr.ndim != 3 or matched_arr.shape[2] < 3:
-        raise HTTPException(
-            status_code=409,
-            detail="Preview cache matched_rgb has invalid shape.",
-        )
+        raise preview_session_expired("Preview cache matched_rgb has invalid shape.")
     visible_rgb = matched_arr[:, :, :3]
     if visible_rgb.dtype != np.uint8:
         return np.asarray(visible_rgb, dtype=np.uint8)
@@ -2077,10 +2055,7 @@ def replacement_history(
             ) as cache:
                 matched_rgb = cache.get("matched_rgb")
                 if matched_rgb is None:
-                    raise HTTPException(
-                        status_code=409,
-                        detail="Preview cache missing matched_rgb.",
-                    )
+                    raise preview_session_expired("Preview cache missing matched_rgb.")
                 preview_bytes = _render_styled_preview_bytes(
                     np.asarray(matched_rgb, dtype=np.uint8),
                     cache,
@@ -2228,37 +2203,22 @@ def source_color_pick(
         quantized_image = cache.get("quantized_image")
         mask_solid = cache.get("mask_solid")
         if source_rgb is None or quantized_image is None or mask_solid is None:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "Preview cache missing matched_rgb, "
-                    "quantized_image, or mask_solid."
-                ),
-            )
+            raise preview_session_expired('Preview cache missing matched_rgb, quantized_image, or mask_solid.')
 
         source_arr = np.asarray(source_rgb)
         quantized_arr = np.asarray(quantized_image)
         mask_arr = np.asarray(mask_solid, dtype=bool)
         if source_arr.ndim != 3 or source_arr.shape[2] < 3:
-            raise HTTPException(
-                status_code=409,
-                detail="Preview source matched RGB cache has invalid shape.",
-            )
+            raise preview_session_expired("Preview source matched RGB cache has invalid shape.")
         if quantized_arr.ndim != 3 or quantized_arr.shape[2] < 3:
-            raise HTTPException(
-                status_code=409,
-                detail="Preview quantized image cache has invalid shape.",
-            )
+            raise preview_session_expired("Preview quantized image cache has invalid shape.")
 
         height, width = source_arr.shape[:2]
         if quantized_arr.shape[:2] != (height, width) or mask_arr.shape != (
             height,
             width,
         ):
-            raise HTTPException(
-                status_code=409,
-                detail="Preview cache dimensions are inconsistent.",
-            )
+            raise preview_session_expired("Preview cache dimensions are inconsistent.")
 
         x, y = request.x, request.y
         if not (0 <= x < width and 0 <= y < height):
@@ -2329,10 +2289,7 @@ def color_highlight(
         mask_solid: np.ndarray | None = cache.get("mask_solid")
 
         if matched_rgb is None or mask_solid is None:
-            raise HTTPException(
-                status_code=409,
-                detail="Preview cache missing matched_rgb or mask_solid.",
-            )
+            raise preview_session_expired("Preview cache missing matched_rgb or mask_solid.")
 
         # Parse color hex strings → RGB tuples
         target_rgbs: list[np.ndarray] = []
@@ -2396,16 +2353,10 @@ def color_highlight(
             # 与 preview_cache 分离。
             region_id_map = session_data.get("gradient_region_id_map")
             if region_id_map is None:
-                raise HTTPException(
-                    status_code=409,
-                    detail=GRADIENT_REGION_METADATA_UNAVAILABLE_DETAIL,
-                )
+                raise preview_session_expired(GRADIENT_REGION_METADATA_UNAVAILABLE_DETAIL)
             region_id_arr = np.asarray(region_id_map)
             if region_id_arr.shape != (img_h, img_w):
-                raise HTTPException(
-                    status_code=409,
-                    detail=GRADIENT_REGION_METADATA_STALE_DETAIL,
-                )
+                raise preview_session_expired(GRADIENT_REGION_METADATA_STALE_DETAIL)
             encoded_id = (
                 int(group_idx) * REGION_ID_ENCODING_MULTIPLIER + int(region_idx)
             )
@@ -2744,10 +2695,10 @@ def _gradient_region_mask(
     """Resolve the exact gradient footprint shared by selection and replacement."""
     region_id_map = session_data.get("gradient_region_id_map")
     if region_id_map is None:
-        raise HTTPException(status_code=409, detail=GRADIENT_REGION_METADATA_UNAVAILABLE_DETAIL)
+        raise preview_session_expired(GRADIENT_REGION_METADATA_UNAVAILABLE_DETAIL)
     region_ids = np.asarray(region_id_map)
     if region_ids.shape != shape:
-        raise HTTPException(status_code=409, detail=GRADIENT_REGION_METADATA_STALE_DETAIL)
+        raise preview_session_expired(GRADIENT_REGION_METADATA_STALE_DETAIL)
     if group_index < 1 or (region_index is not None and not 1 <= region_index < REGION_ID_ENCODING_MULTIPLIER):
         raise HTTPException(status_code=400, detail="Gradient group and region indices are invalid.")
     encoded_id = group_index * REGION_ID_ENCODING_MULTIPLIER + (region_index or 0)
@@ -3217,10 +3168,7 @@ def region_replace(
     try:
         matched_rgb: np.ndarray | None = cache.get("matched_rgb")
         if matched_rgb is None:
-            raise HTTPException(
-                status_code=409,
-                detail="Preview cache missing matched_rgb.",
-            )
+            raise preview_session_expired("Preview cache missing matched_rgb.")
 
         # Two mask sources are supported. When the Gradient Groups panel
         # routes a "replace inside this banded region only" click, the
@@ -3552,10 +3500,7 @@ def region_requantize(
     try:
         matched_rgb: np.ndarray | None = cache.get("matched_rgb")
         if matched_rgb is None:
-            raise HTTPException(
-                status_code=409,
-                detail=MATCHED_COLORS_UNAVAILABLE_DETAIL,
-            )
+            raise preview_session_expired(MATCHED_COLORS_UNAVAILABLE_DETAIL)
 
         material_source = str(session_data.get("material_source") or "lut")
         if material_source != "material_archive":
@@ -3570,25 +3515,16 @@ def region_requantize(
 
         region_id_map = session_data.get("gradient_region_id_map")
         if region_id_map is None:
-            raise HTTPException(
-                status_code=409,
-                detail=GRADIENT_REGION_METADATA_UNAVAILABLE_DETAIL,
-            )
+            raise preview_session_expired(GRADIENT_REGION_METADATA_UNAVAILABLE_DETAIL)
         region_id_arr = np.asarray(region_id_map)
         img_h, img_w = matched_rgb.shape[:2]
         if region_id_arr.shape != (img_h, img_w):
-            raise HTTPException(
-                status_code=409,
-                detail=GRADIENT_REGION_METADATA_STALE_DETAIL,
-            )
+            raise preview_session_expired(GRADIENT_REGION_METADATA_STALE_DETAIL)
 
         # Materials list → MaterialParams → solver cache.
         selected_materials = session_data.get("selected_materials") or []
         if not isinstance(selected_materials, list) or not selected_materials:
-            raise HTTPException(
-                status_code=409,
-                detail="Session has no selected materials for material-archive mode.",
-            )
+            raise preview_session_expired("Session has no selected materials for material-archive mode.")
         try:
             materials = load_multiple_materials(list(selected_materials), **({"materials_dir": session_data["project_materials_dir"]} if session_data.get("project_materials_dir") else {}))
         except (FileNotFoundError, OSError, TypeError, ValueError) as exc:
@@ -3628,10 +3564,7 @@ def region_requantize(
             grid_resolution=grid_resolution,
         )
         if solver_cache is None:
-            raise HTTPException(
-                status_code=409,
-                detail=MATERIAL_SOLVER_CACHE_UNAVAILABLE_DETAIL,
-            )
+            raise preview_session_expired(MATERIAL_SOLVER_CACHE_UNAVAILABLE_DETAIL)
 
         # Load the ORIGINAL source image and resize to preview resolution so
         # the region_mask indexes the right pixels. The preview pipeline
@@ -3640,10 +3573,7 @@ def region_requantize(
         # 原图加载并缩放至预览分辨率，mask 索引才能对齐。
         image_path = session_data.get("image_path")
         if not image_path or not os.path.exists(image_path):
-            raise HTTPException(
-                status_code=409,
-                detail="Session has no original image_path on disk; re-upload.",
-            )
+            raise preview_session_expired("Session has no original image_path on disk; re-upload.")
         try:
             original_pil = Image.open(image_path).convert("RGB")
             if original_pil.size != (img_w, img_h):
@@ -4147,25 +4077,14 @@ def replace_colors_batch(
                 else None
             )
         if source_rgb.shape != matched_rgb.shape:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "Global replacement base shape does not match matched_rgb; "
-                    "re-run preview before replacing colours."
-                ),
-            )
+            raise preview_session_expired('Global replacement base shape does not match matched_rgb; re-run preview before replacing colours.')
         if (
             source_material_matrix is not None
             and material_matrix is not None
             and source_material_matrix.shape != np.asarray(material_matrix).shape
         ):
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "Global replacement material base shape does not match "
-                    "material_matrix; re-run preview before replacing colours."
-                ),
-            )
+            raise preview_session_expired("Global replacement material base shape does not match "
+                    "material_matrix; re-run preview before replacing colours.")
         if request.replacements and not current_regions:
             store.put(
                 request.session_id,
@@ -4401,10 +4320,7 @@ def region_replace_batch(
     try:
         matched_rgb: np.ndarray | None = cache.get("matched_rgb")
         if matched_rgb is None:
-            raise HTTPException(
-                status_code=409,
-                detail="Preview cache missing matched_rgb.",
-            )
+            raise preview_session_expired("Preview cache missing matched_rgb.")
 
         img_h, img_w = matched_rgb.shape[:2]
         previous_rgb = matched_rgb.copy()
@@ -4622,10 +4538,7 @@ def _resolve_recipe_source_metadata(
     if material_source == "material_archive":
         selected_materials = session_data.get("selected_materials") or []
         if not isinstance(selected_materials, list) or not selected_materials:
-            raise HTTPException(
-                status_code=409,
-                detail="Material-archive session missing selected_materials. Preview again first.",
-            )
+            raise preview_session_expired("Material-archive session missing selected_materials. Preview again first.")
         # Stub palette: one ``PaletteEntry`` per selected material. The
         # ``color`` attribute is only consumed by
         # ``_canonical_apply_rgb(palette[idx].color)`` in the existing apply
@@ -4657,10 +4570,7 @@ def _resolve_recipe_source_metadata(
                 session_data.get("material_layer_height_mm") or 0.08
             )
         except (TypeError, ValueError) as exc:
-            raise HTTPException(
-                status_code=409,
-                detail=f"Material-archive layer metadata invalid: {exc}",
-            ) from exc
+            raise preview_session_expired() from exc
         metadata = LUTMetadata(
             palette=palette_entries,
             max_color_layers=layer_count,
@@ -4674,10 +4584,7 @@ def _resolve_recipe_source_metadata(
     # LUT 会话：lut_path 必须是真实存在的文件。
     lut_path = session_data.get("lut_path")
     if not isinstance(lut_path, str) or not lut_path or not os.path.exists(lut_path):
-        raise HTTPException(
-            status_code=409,
-            detail="LUT/source file missing. Preview again first.",
-        )
+        raise preview_session_expired("LUT/source file missing. Preview again first.")
     lut_rgb, lut_stacks, metadata = LUTManager.load_lut_with_metadata(lut_path)
     return metadata, lut_rgb, lut_stacks
 
@@ -5149,7 +5056,7 @@ def _resolve_dynamic_region_actual_recipe(
             / 元数据缺失或不一致时返回 409。
     """
     def metadata_conflict(detail: str) -> NoReturn:
-        raise HTTPException(status_code=409, detail=detail)
+        raise preview_session_expired(detail)
 
     try:
         minimum = int(session_data.get("material_min_layer_count") or 5)
@@ -5243,10 +5150,7 @@ def _resolve_dynamic_region_actual_recipe(
         ]:
             continue
         return validate_entry(item)
-    raise HTTPException(
-        status_code=409,
-        detail="Dynamic actual recipe metadata is unavailable. Re-run preview.",
-    )
+    raise preview_session_expired("Dynamic actual recipe metadata is unavailable. Re-run preview.")
 
 
 def _pure_stack_rgb(
@@ -5371,10 +5275,7 @@ def apply_recipe_override(
     material_matrix: np.ndarray | None = cache.get("material_matrix")
     if matched_rgb is None or material_matrix is None:
         abort_before_recipe_commit(
-            HTTPException(
-                status_code=409,
-                detail="Preview cache missing matched_rgb or material_matrix.",
-            )
+            preview_session_expired("Preview cache missing matched_rgb or material_matrix.")
         )
 
     region_mask_items = _get_region_mask_items_for_ids(session_data, request.region_ids)
@@ -5674,13 +5575,7 @@ def apply_recipe_override(
                 session_data.get("material_max_layer_count") or 10
             )
             if current_layers != configured_maximum:
-                raise HTTPException(
-                    status_code=409,
-                    detail=(
-                        "Dynamic material matrix width does not match the "
-                        "preview maximum. Re-run preview."
-                    ),
-                )
+                raise preview_session_expired('Dynamic material matrix width does not match the preview maximum. Re-run preview.')
             target_layers = configured_maximum
         if target_layers > current_layers:
             pad_count = target_layers - current_layers
@@ -5717,19 +5612,10 @@ def apply_recipe_override(
             # 来几行再把 override 区域覆盖成用户配方。
             mask_solid: np.ndarray | None = cache.get("mask_solid")
             if mask_solid is None:
-                raise HTTPException(
-                    status_code=409,
-                    detail="Preview cache missing mask_solid; re-run preview before applying recipe override.",
-                )
+                raise preview_session_expired("Preview cache missing mask_solid; re-run preview before applying recipe override.")
             mask_solid_arr = np.asarray(mask_solid, dtype=bool)
             if mask_solid_arr.shape != material_matrix.shape[:2]:
-                raise HTTPException(
-                    status_code=409,
-                    detail=(
-                        "mask_solid shape does not match material_matrix; "
-                        "re-run preview before applying recipe override."
-                    ),
-                )
+                raise preview_session_expired('mask_solid shape does not match material_matrix; re-run preview before applying recipe override.')
             material_matrix = _ensure_material_matrix_signed_capacity(
                 material_matrix,
                 -1,
@@ -5829,13 +5715,7 @@ def apply_recipe_override(
                 not isinstance(target_rgb_map, np.ndarray)
                 or target_rgb_map.shape != updated_rgb.shape
             ):
-                raise HTTPException(
-                    status_code=409,
-                    detail=(
-                        "Dynamic target RGB map is unavailable. "
-                        "Re-run preview."
-                    ),
-                )
+                raise preview_session_expired('Dynamic target RGB map is unavailable. Re-run preview.')
             updated_target_map = np.asarray(
                 target_rgb_map,
                 dtype=np.uint8,
@@ -5848,13 +5728,7 @@ def apply_recipe_override(
                 colors = dynamic_info.get("colors")
                 solid_mask = np.asarray(cache.get("mask_solid"), dtype=bool)
                 if solid_mask.shape != updated_target_map.shape[:2]:
-                    raise HTTPException(
-                        status_code=409,
-                        detail=(
-                            "Dynamic printable mask is inconsistent. "
-                        "Re-run preview."
-                        ),
-                    )
+                    raise preview_session_expired('Dynamic printable mask is inconsistent. Re-run preview.')
                 manual_mask = np.zeros(solid_mask.shape, dtype=bool)
                 resolver_session_data = dict(session_data)
                 resolver_session_data[RECIPE_OVERRIDE_APPLIED_MASKS_KEY] = (
@@ -6194,10 +6068,7 @@ def region_recipe(
 
     material_matrix: np.ndarray | None = cache.get("material_matrix")
     if material_matrix is None:
-        raise HTTPException(
-            status_code=409,
-            detail="Preview cache missing material_matrix. Preview again first.",
-        )
+        raise preview_session_expired("Preview cache missing material_matrix. Preview again first.")
 
     region_mask_items = _get_region_mask_items_for_ids(
         session_data, list(request.region_ids)
@@ -6228,13 +6099,7 @@ def region_recipe(
         recipe_t2b = _sample_region_recipe_top2bottom(material_matrix, region_mask)
         if recipe_t2b is None:
             if dynamic_enabled:
-                raise HTTPException(
-                    status_code=409,
-                    detail=(
-                        "Dynamic region print recipe is unavailable. "
-                        "Re-run preview."
-                    ),
-                )
+                raise preview_session_expired('Dynamic region print recipe is unavailable. Re-run preview.')
             entries.append(
                 RegionRecipeEntry(
                     region_id=region_id,

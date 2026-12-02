@@ -6,6 +6,7 @@
 
 import { useEffect } from "react";
 
+import { isApiTransportFailure } from "../api/errorDetails";
 import { useErrorTicketPromptStore } from "../stores/errorTicketPromptStore";
 import { isHandledSceneError } from "../utils/handledSceneErrors";
 
@@ -23,14 +24,10 @@ export function describeThrownValue(value: unknown, fallback = ""): string {
   return fallback;
 }
 
-function isInlineDocumentFetchFailure(error: unknown): boolean {
-  if (!(error instanceof TypeError) || error.message !== "Failed to fetch") return false;
-
-  // Lumina runs as modules. A Fetch failure from an inline page script stays
-  // in the global diagnostic log.
-  const firstFrame = error.stack?.split("\n", 2)[1]?.trim();
-  const source = firstFrame?.match(/^at (?:.+? \()?(.+?):\d+:\d+\)?$/)?.[1];
-  return source === window.location.href;
+function isNativeFetchFailure(error: unknown): boolean {
+  if (error instanceof DOMException && error.name === "NetworkError") return true;
+  return error instanceof TypeError &&
+    /^(?:Failed to fetch|Load failed|NetworkError(?: when attempting to fetch resource\.?)?)$/i.test(error.message.trim());
 }
 
 export function useErrorTicketPromptCapture(enabled: boolean): void {
@@ -39,11 +36,11 @@ export function useErrorTicketPromptCapture(enabled: boolean): void {
     const { reportClientError } = useErrorTicketPromptStore.getState();
 
     const handleError = (event: ErrorEvent) => {
-      if (isHandledSceneError(event.error)) return;
+      if (isHandledSceneError(event.error) || isApiTransportFailure(event.error) || isNativeFetchFailure(event.error)) return;
       reportClientError(describeThrownValue(event.error, event.message ?? ""));
     };
     const handleUnhandledRejection = (event: PromiseRejectionEvent) => {
-      if (isInlineDocumentFetchFailure(event.reason)) return;
+      if (isApiTransportFailure(event.reason) || isNativeFetchFailure(event.reason)) return;
       reportClientError(describeThrownValue(event.reason));
     };
 

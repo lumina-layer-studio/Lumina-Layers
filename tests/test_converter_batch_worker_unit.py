@@ -93,9 +93,12 @@ def test_two_svg_batch_exports_keep_coating(tmp_path, monkeypatch, mode, enabled
     monkeypatch.setattr(s11_glb_preview, "OUTPUT_DIR", str(tmp_path))
     lut_path = tmp_path / "colors.npy"
     np.save(lut_path, np.tile(np.array([[255, 255, 255]], dtype=np.uint8), (1024, 1)))
+    monkeypatch.setattr("core.naming._get_timestamp", lambda: "20010101_020304")
     items = []
     for index in range(2):
-        svg_path = tmp_path / f"shape-{index}.svg"
+        directory = tmp_path / str(index)
+        directory.mkdir()
+        svg_path = directory / "shape.svg"
         svg_path.write_text(
             '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">'
             '<path fill="white" fill-rule="evenodd" '
@@ -115,6 +118,7 @@ def test_two_svg_batch_exports_keep_coating(tmp_path, monkeypatch, mode, enabled
             source_filename=svg_path.name, source_3mf_path=Path(result["threemf_path"]),
             slots=slots, tx_mm=40 + index * 15, ty_mm=40,
         ))
+    assert len({item.source_3mf_path for item in items}) == 2
     merged = tmp_path / "merged.3mf"
     MergedBambu3MFWriter().write(items, merged, plate_width_mm=256, plate_depth_mm=256)
     with zipfile.ZipFile(merged) as archive:

@@ -22,9 +22,9 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Reques
 from starlette.requests import ClientDisconnect
 
 from config import MATERIALS_DIR, TEMP_DIR
+from api.errors import internal_processing_error, preview_session_expired, to_http_exception
 from api.colorchecker_artifacts import load_colorchecker_full_rgb, scale_corner_points
 from api.dependencies import get_file_registry, get_session_store, get_worker_pool
-from api.errors import to_http_exception
 from api.export_device_validation import validate_export_device_selection
 from api.file_bridge import ndarray_to_png_bytes, upload_to_ndarray, upload_to_tempfile
 from api.file_registry import FileRegistry
@@ -188,22 +188,11 @@ SINGLE_STAGE_DATASET_MISSING_LABELME_PREFIX = (
 SINGLE_STAGE_DATASET_MISSING_LABELME_DETAIL = (
     "Dataset ZIP is missing LabelMe JSON files."
 )
-MATERIAL_SOLVER_CACHE_LIST_FAILED_DETAIL = (
-    "Material solver caches could not be listed. "
-    "Check cache storage and try again."
-)
-GRADIENT_CARD_MATERIAL_LIBRARY_LIST_FAILED_DETAIL = (
-    "Gradient-card material library could not be loaded. "
-    "Check saved material storage and try again."
-)
 GRADIENT_CARD_MATERIAL_LIBRARY_FORBIDDEN_DETAIL = (
     "Material library management is only available from the Lumina Studio local app."
 )
 GRADIENT_CARD_MATERIAL_IMPORT_UNSAFE_PATH_DETAIL = (
     "Material import ZIP contains an unsafe file path."
-)
-GRADIENT_CARD_MATERIAL_IMPORT_FAILED_DETAIL = (
-    "Material import failed. Check the server log for details."
 )
 GRADIENT_CARD_MATERIAL_SAVE_FAILED_DETAIL = (
     "Gradient card material save failed. Check the server log for details."
@@ -213,18 +202,6 @@ _MATERIAL_LIBRARY_ALLOWED_LOCAL_PORTS_ENV = (
     "LUMINA_MATERIAL_LIBRARY_ALLOWED_LOCAL_PORTS"
 )
 _MATERIAL_LIBRARY_ALLOWED_ORIGINS_ENV = "LUMINA_MATERIAL_LIBRARY_ALLOWED_ORIGINS"
-MATERIAL_SOLVER_CACHE_BUILD_FAILED_DETAIL = (
-    "Material solver cache could not be built. "
-    "Check material inputs and cache storage, then try again."
-)
-MATERIAL_SOLVER_RUNTIME_BUILD_FAILED_DETAIL = (
-    "Material solver runtime could not be built. "
-    "Check material inputs and cache storage, then try again."
-)
-MATERIAL_SWATCH_EXPORT_FAILED_DETAIL = (
-    "Material swatch export failed. Check the selected material recipes and "
-    "export settings, then try again."
-)
 _RUNTIME_BUILD_LOCKS_GUARD = threading.Lock()
 _RUNTIME_BUILD_LOCKS: dict[tuple[str, int, str, str, int], threading.Lock] = {}
 _RUNTIME_BUILD_GLOBAL_SEMAPHORE = threading.BoundedSemaphore(1)
@@ -895,11 +872,11 @@ def _register_stage_a_params_download(
         raise
 
 
-def _close_session_safely(store: SessionStore, session_id: str | None) -> None:
+def _close_session_safely(store: SessionStore, registry: FileRegistry, session_id: str | None) -> None:
     if not session_id:
         return
     try:
-        store.close(session_id)
+        store.close(session_id, registry=registry)
     except (ValueError, TypeError, OSError, RuntimeError):
         pass
 
@@ -932,10 +909,7 @@ def _raise_internal_route_error(
     if session_id:
         extra["session_id"] = session_id
     log.exception("Single-stage workflow failed", extra=extra)
-    raise HTTPException(
-        status_code=500,
-        detail=f"{context} failed. Check the server log for details.",
-    ) from exc
+    raise to_http_exception(exc, "calibration") from exc
 
 
 def _raise_file_registration_error(
@@ -954,10 +928,7 @@ def _raise_file_registration_error(
     if session_id:
         extra["session_id"] = session_id
     log.exception("Single-stage file registration failed", extra=extra)
-    raise HTTPException(
-        status_code=500,
-        detail=f"{context} failed. Check the server log for details.",
-    ) from exc
+    raise to_http_exception(exc, "calibration") from exc
 
 
 @router.post("/extract-single-stage")
@@ -1024,7 +995,7 @@ async def extractor_extract_single_stage(
         stage_json_id = registry.register_path(session_id, result.stage_json_path)
     except Exception as exc:
         _cleanup_registry_session_safely(registry, session_id)
-        _close_session_safely(store, session_id)
+        _close_session_safely(store, registry, session_id)
         _raise_file_registration_error(
             exc,
             context="Single-stage dataset file registration",
@@ -1102,7 +1073,7 @@ async def extractor_fit_stage_a(
         if source_mode == "session" and _is_missing_stage_json_path(stage_json_path):
             raise _expired_stage_json_exception() from e
         if created_session_for_upload:
-            _close_session_safely(store, sid_for_registry)
+            _close_session_safely(store, registry, sid_for_registry)
         _raise_internal_route_error(
             e,
             context="Stage A fitting",
@@ -1111,7 +1082,7 @@ async def extractor_fit_stage_a(
         )
     except (ValueError, TypeError, OSError, RuntimeError) as e:
         if created_session_for_upload:
-            _close_session_safely(store, sid_for_registry)
+            _close_session_safely(store, registry, sid_for_registry)
         _raise_internal_route_error(
             e,
             context="Stage A fitting",
@@ -1125,7 +1096,7 @@ async def extractor_fit_stage_a(
         _remove_path_safely(result.params_path)
         if created_session_for_upload:
             _cleanup_registry_session_safely(registry, sid_for_registry)
-            _close_session_safely(store, sid_for_registry)
+            _close_session_safely(store, registry, sid_for_registry)
         _raise_file_registration_error(
             exc,
             context="Stage A parameter file registration",
@@ -1327,7 +1298,7 @@ async def extractor_extract_gradient_card_stage_a(
         stage_a_id = _register_stage_a_params_download(registry, result.params_path)
     except Exception as exc:
         _cleanup_registry_session_safely(registry, session_id)
-        _close_session_safely(store, session_id)
+        _close_session_safely(store, registry, session_id)
         _raise_file_registration_error(
             exc,
             context="Gradient card Stage A file registration",
@@ -1809,10 +1780,7 @@ async def extractor_import_gradient_card_materials(
                 "imported_directory_names_count": len(imported_directory_names),
             },
         )
-        raise HTTPException(
-            status_code=500,
-            detail=GRADIENT_CARD_MATERIAL_IMPORT_FAILED_DETAIL,
-        ) from exc
+        raise to_http_exception(exc, "calibration") from exc
     finally:
         for archive_path in uploaded_archive_paths:
             try:
@@ -1864,10 +1832,7 @@ async def extractor_list_gradient_card_materials(
                 "error_message": str(exc),
             },
         )
-        raise HTTPException(
-            status_code=500,
-            detail=GRADIENT_CARD_MATERIAL_LIBRARY_LIST_FAILED_DETAIL,
-        ) from exc
+        raise to_http_exception(exc, "calibration") from exc
 
     persistent_registry_session = (
         f"material-library:{uuid.uuid4().hex}"
@@ -1918,10 +1883,7 @@ async def extractor_list_gradient_card_materials(
                 "error_message": str(exc),
             },
         )
-        raise HTTPException(
-            status_code=500,
-            detail=GRADIENT_CARD_MATERIAL_LIBRARY_LIST_FAILED_DETAIL,
-        ) from exc
+        raise to_http_exception(exc, "calibration") from exc
 
     return GradientCardMaterialLibraryResponse(
         status="ok",
@@ -2178,10 +2140,7 @@ async def generate_material_swatch(
                 "error_message": status_msg or "Material swatch generation failed",
             },
         )
-        raise HTTPException(
-            status_code=500,
-            detail=MATERIAL_SWATCH_EXPORT_FAILED_DETAIL,
-        )
+        raise internal_processing_error("calibration")
 
     request_id = get_request_id()
     unique_suffix = uuid.uuid4().hex
@@ -2389,10 +2348,7 @@ async def material_solver_cache_list() -> MaterialSolverCacheListResponse:
                 "error_message": str(exc),
             },
         )
-        raise HTTPException(
-            status_code=500,
-            detail=MATERIAL_SOLVER_CACHE_LIST_FAILED_DETAIL,
-        ) from exc
+        raise to_http_exception(exc, "calibration") from exc
     entries = [
         _cache_entry_from_metadata(
             entry,
@@ -2532,7 +2488,7 @@ async def material_solver_cache_build(
                     "error_message": str(exc), "material_count": len(dir_names),
                     "layer_count": layer_count, "grid_resolution": grid_resolution,
                 })
-                raise HTTPException(status_code=500, detail=MATERIAL_SOLVER_CACHE_BUILD_FAILED_DETAIL) from exc
+                raise to_http_exception(exc, "calibration") from exc
             # Return metadata only. Release all recipe arrays before admitting
             # another build, including while NPZ compression owns the buffers.
             metadata = dict(cache.metadata)
@@ -2569,10 +2525,7 @@ async def material_solver_cache_build(
                 "grid_resolution": grid_resolution,
             },
         )
-        raise HTTPException(
-            status_code=500,
-            detail=MATERIAL_SOLVER_CACHE_BUILD_FAILED_DETAIL,
-        ) from exc
+        raise to_http_exception(exc, "calibration") from exc
 
     try:
         file_size = npz_path.stat().st_size
@@ -2830,10 +2783,7 @@ async def material_solver_runtime_build(
                 "candidate_budget": candidate_budget,
             },
         )
-        raise HTTPException(
-            status_code=500,
-            detail=MATERIAL_SOLVER_RUNTIME_BUILD_FAILED_DETAIL,
-        ) from exc
+        raise to_http_exception(exc, "calibration") from exc
 
     entry = _runtime_entry_from_metadata_record(metadata_record)
     log.info(
@@ -3326,7 +3276,7 @@ async def material_solver_cache_suggest_colors(
     if isinstance(session_id, str) and session_id:
         session = store.get(session_id)
         if session is None:
-            raise HTTPException(404, "Project preview session expired")
+            raise preview_session_expired()
         if session.get("selected_materials") != dir_names:
             raise HTTPException(422, "Material selection differs from the project preview")
         materials = load_multiple_materials(dir_names, materials_dir=session.get("project_materials_dir"))

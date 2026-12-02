@@ -16,6 +16,43 @@ export interface AnnouncementEntry {
 
 export const ANNOUNCEMENTS: ReadonlyArray<AnnouncementEntry> = [
   {
+    version: "2026-12-02",
+    title: { zh: "Lumina Layers — 12 月更新速览", en: "Lumina Layers — December updates" },
+    sections: [
+      {
+        category: { zh: "新功能", en: "New" },
+        items: [
+          {
+            zh: "新增 Bambu Lab P3C（支持 0.2、0.4、0.6、0.8 mm 喷嘴与 7 把物理热端），同时新增 QIDI X-Smart 5、OrcaSlicer 下的 Bambu A2L 与 H2C，并刷新了全部八款切片软件的机型配置与封面图（Prusa 使用 3.0.0-alpha15 预览版）。",
+            en: "Added Bambu Lab P3C (0.2, 0.4, 0.6 and 0.8 mm nozzles with 7 physical hotends), along with QIDI X-Smart 5 and Bambu A2L and H2C for OrcaSlicer. Refreshed printer profiles and artwork across all eight slicers, including PrusaSlicer 3.0.0-alpha15.",
+          },
+        ],
+      },
+      {
+        category: { zh: "导出 & 切片", en: "Export & Slicing" },
+        items: [
+          {
+            zh: "导出的 3MF 文件已补齐盘面俯视图、拾取预览图、文件日期标题及单模型摆放信息，可直接上传 MakerWorld 解析配置，原有切片工艺与打印参数保持不变。",
+            en: "Exported 3MF files now include plate top and pick previews, project metadata and single-model assembly placement so they upload cleanly to MakerWorld without changing slicing or print settings.",
+          },
+          {
+            zh: "使用 OrcaSlicer 2.5.1/2.5.3 自定义多色 3MF 模板导出时，保留所选耗材槽位、PETG 预设修改项与打印机兼容列表，避免切片时因参数不匹配报错。",
+            en: "Exporting with custom OrcaSlicer 2.5.1/2.5.3 multi-material 3MF templates now preserves the selected filament slots, PETG profile overrides and compatible printer lists so slicing completes without profile mismatches.",
+          },
+        ],
+      },
+      {
+        category: { zh: "稳定性", en: "Stability" },
+        items: [
+          {
+            zh: "完善了导出、耗材检查和任务执行失败时的报错说明，遇到文件损坏、环境缺少依赖或服务暂时不可用时，会直接给出可读原因和下一步处理建议，不再只显示笼统的服务器错误。",
+            en: "Failure notices during export, material checks and generation now explain the cause and next step when a file is unreadable, a runtime dependency is missing or a worker is busy, instead of showing a generic server error.",
+          },
+        ],
+      },
+    ],
+  },
+  {
     version: "2026-11-11",
     title: { zh: "Lumina Layers — 11 月更新速览", en: "Lumina Layers — November updates" },
     sections: [

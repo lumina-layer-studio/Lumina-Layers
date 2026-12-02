@@ -1,4 +1,4 @@
-import { create } from "zustand";
+import { create, type StateCreator } from "zustand";
 import { invalidatePreviewRequest } from "../previewRequestCoordinator";
 import { boundProjectResources, captureProjectSettings, resolveConverterSettings, withCurrentConverterCatalogs } from "./project";
 import { previewResultState } from "./previewResult";
@@ -9,8 +9,11 @@ import { subscribeWithSelector } from "zustand/middleware";
 import { trackLuminaEvent } from "../../analytics/umami";
 import {
   apiErrorToVisibleMessage,
-  downloadResourceBlob,
-} from "../../api/client";
+  converterFailure,
+  extractApiErrorMeta,
+  previewRequiredError,
+} from "../../api/errorDetails";
+import { downloadResourceBlob } from "../../api/client";
 import {
   applyRecipeOverride as apiApplyRecipeOverride,
   autoDetectColors as apiAutoDetectColors,
@@ -95,7 +98,7 @@ import {
 } from "../../utils/clientLog";
 import {
   colorRemapToReplacementRegions,
-  computeAutoHeightMap
+  computeAutoHeightMap, normalizeReliefHeightMap, reliefHeightKey,
 } from "../../utils/colorUtils";
 import { rememberDerivedImageSource, resolveSourceFile } from "../../utils/sourceFileOrigins";
 import {
@@ -149,7 +152,8 @@ import {
 } from "./previewCommitGuard";
 import { buildMissingAutoReliefHeightMap,buildPreviewParams } from "./requests";
 import {
-  buildConversionSourceParams,buildNativeModelDefaults,buildNativeModelState,clampValue,filterNativeBrandGroups,getMaterialArchiveReliefMinimumExtraHeight,getNativeBrandGroupByKey,getNativeDbNamesForGroup,getNativeDbOptionNames,getSelectedNativeBrandGroup,getSupportedModeByPair,inferDefaultMaterialBackingDirName,isDynamicMaterialActive,MATERIAL_DYNAMIC_LAYER_COUNT_DEFAULT_MAX,MATERIAL_DYNAMIC_LAYER_COUNT_MIN,materialLayerCountLimit,MATERIAL_LAYER_COUNT_LOCKED_MAX,normalizeDynamicMaterialLayerCount,normalizeLegacyLutNames,normalizeLutColorMode,normalizeLutDrivenReliefState,normalizeLutGroups,normalizeNativeBrandGroups,normalizePublicColorMode,normalizeStringArray,RELIEF_MAX_EXTRA_HEIGHT_MM,resolveConverterSourceSelection,resolveMaterialPrintLayerCount,resolveNativeBrandSelection,resolveNativeSupportedModeForBrand,resolvePreferredSupportedMode,
+  effectiveConverterLayerHeight,
+  buildConversionSourceParams,buildNativeModelDefaults,buildNativeModelState,clampValue,filterNativeBrandGroups,getMaterialArchiveReliefMinimumExtraHeight,getNativeBrandGroupByKey,getNativeDbNamesForGroup,getNativeDbOptionNames,getSelectedNativeBrandGroup,getSupportedModeByPair,inferDefaultMaterialBackingDirName,isDynamicMaterialActive,MATERIAL_DYNAMIC_LAYER_COUNT_DEFAULT_MAX,MATERIAL_DYNAMIC_LAYER_COUNT_MIN,materialLayerCountLimit,MATERIAL_LAYER_COUNT_LOCKED_MAX,normalizeDynamicMaterialLayerCount,normalizeLegacyLutNames,normalizeLutColorMode,normalizeLutDrivenReliefState,normalizeLutGroups,normalizeNativeBrandGroups,normalizePublicColorMode,effectiveConverterColorMode,normalizeStringArray,RELIEF_MAX_EXTRA_HEIGHT_MM,resolveConverterSourceSelection,resolveMaterialPrintLayerCount,resolveNativeBrandSelection,resolveNativeSupportedModeForBrand,resolvePreferredSupportedMode,
 } from "./sources";
 import type {
   ConverterActions,ConverterState,ModelSurfaceModelRotation,ModelSurfacePlacement,PendingReplacement,RegionData,SelectionMode,SelectionTool,SourceVersion,
@@ -157,7 +161,7 @@ import type {
 export { CONVERTER_ERROR_KEYS } from "./generationActions";
 export { buildLayerImagesSourceKey } from "./previewArtifacts";
 export {
-  clampValue,getMaterialArchiveReliefMinimumExtraHeight,getMaterialArchiveReliefMinimumTotalHeight,inferDefaultMaterialBackingDirName,isDynamicMaterialActive,MATERIAL_DYNAMIC_LAYER_COUNT_DEFAULT_MAX,MATERIAL_DYNAMIC_LAYER_COUNT_MAX,MATERIAL_DYNAMIC_LAYER_COUNT_MIN,MATERIAL_LAYER_COUNT_MAX,MATERIAL_LAYER_COUNT_LOCKED_MAX,materialLayerCountLimit,resolveConverterSourceSelection,
+  effectiveConverterColorMode,clampValue,getMaterialArchiveReliefMinimumExtraHeight,getMaterialArchiveReliefMinimumTotalHeight,inferDefaultMaterialBackingDirName,isDynamicMaterialActive,MATERIAL_DYNAMIC_LAYER_COUNT_DEFAULT_MAX,MATERIAL_DYNAMIC_LAYER_COUNT_MAX,MATERIAL_DYNAMIC_LAYER_COUNT_MIN,MATERIAL_LAYER_COUNT_MAX,MATERIAL_LAYER_COUNT_LOCKED_MAX,materialLayerCountLimit,resolveConverterSourceSelection,
 } from "./sources";
 export type {
   ContentCommitStatus,ConverterActions,ConverterState,ModelSurfaceModelRotation,ModelSurfacePlacement,ModelSurfacePlacementMode,PendingReplacement,RegionData,SelectionDocument,SelectionMode,SelectionTool,SourceVersion,WorkshopConverterImageInput,
@@ -349,6 +353,7 @@ async function recoverBrowserImagePreview(file: File, failedUrl: string): Promis
       error: tRuntime("converter_image_preview_failed", {
         error: visibleConverterError(error, tRuntime("api_error_http_default")),
       }),
+      errorMeta: extractApiErrorMeta(error),
     });
   }
   if (failedUrl.startsWith("blob:")) URL.revokeObjectURL(failedUrl);
@@ -453,12 +458,7 @@ function buildHistoryRestoreState(
     colorRemapMap: colorRemapFromReplacementRegions(response.replacement_regions ?? []),
     historyCanUndo: response.can_undo,
     historyCanRedo: response.can_redo,
-    // color_height_map 由用户在浮雕面板本地编辑（updateColorHeight），从未随预览
-    // 会话上传/持久化到服务端；历史响应不再携带该字段，撤销/重做时必须保留当前
-    // 本地值，避免把用户已配置的逐色高度清空。
-    // color_height_map is edited locally in the relief panel and never persisted
-    // to the preview session; history responses no longer carry it, so undo/redo
-    // must preserve the current local map.
+    // The local relief state owns manual heights and derives automatic ones from this remap.
     free_color_set: new Set(response.free_color_set ?? []),
     selectedGradientRegions: [],
     gradientSelection: null,
@@ -583,6 +583,9 @@ function buildFridgeMagnetState(
     | "base_spacer_thick"
     | "enable_fridge_magnet"
     | "fridge_magnets"
+    | "source_version"
+    | "layer_height_mm"
+    | "materialLayerHeightMm"
   >,
   overrides?: Partial<
     Pick<
@@ -614,6 +617,7 @@ function buildFridgeMagnetState(
       baseSpacerThick,
       enableFridgeMagnet,
       fridgeMagnets,
+      effectiveConverterLayerHeight(state),
     ),
   };
 }
@@ -1209,7 +1213,7 @@ async function settleReplacementPreviewError(
     contentCommitOperationId: guard.operationId,
     replacePreviewLoading: false,
     historyBusy: false,
-    error: visibleConverterError(error, fallback),
+    ...converterFailure(error, fallback),
   });
   return reconcileContentCommitStatus(
     current,
@@ -2021,6 +2025,7 @@ export const DEFAULT_STATE: ConverterState = {
   base_spacer_thick: loadBackingThickness(),
   enable_relief: false,
   color_height_map: {},
+  manualColorHeights: null,
   heightmap_max_height: 3.0,
   enable_outline: false,
   outline_width: 2.0,
@@ -2097,6 +2102,7 @@ export const DEFAULT_STATE: ConverterState = {
   nativeMaterialSelectionLoading: false,
   nativeMaterialSelectionError: null,
   error: null,
+  errorMeta: null,
   previewImageUrl: null,
   modelUrl: null,
   lutList: [],
@@ -2325,7 +2331,7 @@ async function commitColorRemap(
       getState(), previewCommit, getState, setState, err, failureMessage,
     );
     if (!settlement.active || settlement.committed || settlement.unknown) return;
-    setState({ replacePreviewLoading: false, error: visibleConverterError(err, failureMessage) });
+    setState({ replacePreviewLoading: false, ...converterFailure(err, failureMessage) });
   }
 }
 
@@ -2395,7 +2401,7 @@ async function navigateEditorHistory(
     setState({
       historyBusy: false,
       replacePreviewLoading: false,
-      error: apiErrorToVisibleMessage(err, failureMessage),
+      ...converterFailure(err, failureMessage),
     });
   }
 }
@@ -2403,8 +2409,43 @@ async function navigateEditorHistory(
 const documentCommand = createDocumentCommandWrapper((action, blocked, options) =>
   converterDocumentHistory.run(action, blocked, options));
 
-export const useConverterStore = create<ConverterState & ConverterActions>()(
-  subscribeWithSelector((set, _get) => ({
+type ConverterStore = ConverterState & ConverterActions;
+
+function normalizeErrorPatch<T extends Partial<ConverterStore>>(patch: T): T {
+  if (!("error" in patch)) return patch;
+  if (patch.error && patch.errorMeta) return patch;
+  return { ...patch, errorMeta: patch.error ? {
+    code: null, statusCode: null, recoverable: true, action: null, stage: null, requestId: null,
+  } : null };
+}
+
+const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) => {
+  // External project restores and imperative updates use the same error contract as actions.
+  api.setState = (update, replace?: boolean) => {
+    const apply = (state: ConverterStore) => {
+      const patch = typeof update === "function" ? update(state) : update;
+      return patch === state ? state : normalizeErrorPatch(patch);
+    };
+    if (replace === true) publish((state) => apply(state) as ConverterStore, true);
+    else publish(apply);
+  };
+  // Recompute derived relief values in the same state change as edits, restores and undo.
+  const set = (update: Partial<ConverterStore> | ((state: ConverterStore) => Partial<ConverterStore>)) =>
+    publish((state) => {
+      const result = typeof update === "function" ? update(state) : update;
+      if (result === state) return state;
+      const patch = normalizeErrorPatch(result);
+      if (!(patch.enable_relief ?? state.enable_relief) || patch === state) return patch;
+      const changed = (patch.spacer_thick !== undefined && patch.spacer_thick !== state.spacer_thick)
+        || (patch.recipe_overrides !== undefined && patch.recipe_overrides !== state.recipe_overrides)
+        || (patch.colorRemapMap !== undefined && patch.colorRemapMap !== state.colorRemapMap);
+      if (!changed) return patch;
+      const next = { ...state, ...patch };
+      const maximum = Math.max(next.heightmap_max_height, getMaterialArchiveReliefMinimumExtraHeight(next));
+      const heights = buildMissingAutoReliefHeightMap({ ...next, heightmap_max_height: maximum });
+      return { ...patch, heightmap_max_height: maximum, ...(heights && { color_height_map: heights }) };
+    });
+  return {
     ...DEFAULT_STATE,
     ...createGenerationActions(set, _get, {
       waitForSelectionMutation,
@@ -2458,7 +2499,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         gradientGroupsSessionId: null,
         gradientSelection: null,
         selectedGradientRegions: [],
-        error: tRuntime("converter_session_expired"),
+        ...previewRequiredError(),
       });
     },
 
@@ -2542,7 +2583,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
             if (_get().imageFile !== file || _get().imagePreviewUrl !== null) {
               return;
             }
-            set({ error: rawPreviewFailureMessage(err) });
+            set({ error: rawPreviewFailureMessage(err), errorMeta: extractApiErrorMeta(err) });
           });
         return;
       }
@@ -2620,7 +2661,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         }
       } catch (err) {
         set({
-          error: visibleConverterError(err, tRuntime("basic_image_rotation_failed")),
+          ...converterFailure(err, tRuntime("basic_image_rotation_failed")),
         });
       } finally {
         if (_get().isLoading) {
@@ -2768,6 +2809,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
       const previewUrl = URL.createObjectURL(file);
       set({
         modelSurfaceEnabled: true,
+        error: null,
         backing_infill_density_percent:
           BACKING_INFILL_DENSITY_DEFAULT_PERCENT,
         structure_mode: StructureModeEnum.SINGLE_SIDED,
@@ -2804,13 +2846,13 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         if (_get().modelSurfaceFile !== file) {
           return;
         }
+        const message = visibleConverterError(err, tRuntime("model_surface_upload_failed"));
         set({
           modelSurfaceLoading: false,
           modelSurfaceModelFileId: null,
-          modelSurfaceError: visibleConverterError(
-            err,
-            tRuntime("model_surface_upload_failed"),
-          ),
+          modelSurfaceError: message,
+          error: message,
+          errorMeta: extractApiErrorMeta(err),
         });
       }
     }, { blocked: () => Promise.resolve() }),
@@ -2847,13 +2889,15 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         return;
       }
       if (!state.modelSurfaceModelFileId || !Number.isFinite(faceIndex)) {
-        set({ modelSurfaceError: tRuntime("model_surface_error_upload_first") });
+        const message = tRuntime("model_surface_error_upload_first");
+        set({ modelSurfaceError: message, error: message });
         return;
       }
       const modelFileId = state.modelSurfaceModelFileId;
       set({
         modelSurfaceSelecting: true,
         modelSurfaceError: null,
+        error: null,
       });
       try {
         const response: ModelSurfaceSelectResponse = await apiSelectModelSurface(
@@ -2887,12 +2931,12 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         if (_get().modelSurfaceModelFileId !== modelFileId) {
           return;
         }
+        const message = visibleConverterError(err, tRuntime("model_surface_select_failed"));
         set({
           modelSurfaceSelecting: false,
-          modelSurfaceError: visibleConverterError(
-            err,
-            tRuntime("model_surface_select_failed"),
-          ),
+          modelSurfaceError: message,
+          error: message,
+          errorMeta: extractApiErrorMeta(err),
         });
       }
     }, { blocked: () => Promise.resolve() }),
@@ -3152,6 +3196,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         if (version === "legacy") {
           return {
             source_version: "legacy",
+            ...normalizeLutDrivenReliefState(state, { source_version: "legacy" }),
             color_layers: null,
             layer_height_mm: null,
             selectedNativeBrandKey: "",
@@ -3190,6 +3235,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
           : null;
         return {
           source_version: "native",
+          ...normalizeLutDrivenReliefState(state, { source_version: "native" }),
           selectedNativeBrandKey: selectedBrand?.brand_key ?? "",
           selectedNativeDbNames: getNativeDbNamesForGroup(selectedBrand),
           color_layers: preferredMode?.color_layers ?? null,
@@ -3338,6 +3384,8 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
       const materialSuggestionReset = _cancelMaterialSuggestionWork();
       set((state) => ({
         materialLayerHeightMm: height,
+        ...(state.enable_relief ? { heightmap_max_height: Math.max(state.heightmap_max_height,
+          getMaterialArchiveReliefMinimumExtraHeight({ ...state, materialLayerHeightMm: height })) } : {}),
         ...materialSuggestionReset,
         ...buildPreviewSessionResetState(state, true),
       }));
@@ -3549,7 +3597,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
           !state.enable_fridge_magnet &&
           !state.modelSurfaceEnabled &&
           !state.enable_relief &&
-          state.color_mode !== ColorModeEnum.FIVE_COLOR_EXT
+          effectiveConverterColorMode(state) !== ColorModeEnum.FIVE_COLOR_EXT
         ) {
           try {
             localStorage.setItem(STRUCTURE_MODE_STORAGE_KEY, mode);
@@ -3575,7 +3623,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         color_mode: mode,
         enable_relief:
           state.modeling_mode === ModelingModeEnum.VECTOR &&
-          mode === ColorModeEnum.FIVE_COLOR_EXT
+          effectiveConverterColorMode({ ...state, color_mode: mode }) === ColorModeEnum.FIVE_COLOR_EXT
             ? false
             : state.enable_relief,
         threemfDiskPath: null,
@@ -3598,7 +3646,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         modeling_mode: mode,
         enable_relief:
           mode === ModelingModeEnum.VECTOR &&
-          (state.color_mode === ColorModeEnum.FIVE_COLOR_EXT ||
+          (effectiveConverterColorMode(state) === ColorModeEnum.FIVE_COLOR_EXT ||
             state.structure_mode !== StructureModeEnum.SINGLE_SIDED)
             ? false
             : state.enable_relief,
@@ -3953,7 +4001,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         if (
           enabled &&
           state.modeling_mode === ModelingModeEnum.VECTOR &&
-          (state.color_mode === ColorModeEnum.FIVE_COLOR_EXT ||
+          (effectiveConverterColorMode(state) === ColorModeEnum.FIVE_COLOR_EXT ||
             state.structure_mode !== StructureModeEnum.SINGLE_SIDED)
         ) {
           return state;
@@ -3980,31 +4028,18 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
           threemfDiskPath: null,
           downloadUrl: null,
         };
-        // Requirement 6.5: When switching enable_relief from false to true,
-        // auto-initialize color_height_map ONLY if it is currently empty.
-        // Use computeAutoHeightMap to assign different heights based on
-        // luminance, so the relief effect is visible immediately.
-        if (
-          enabled &&
-          !state.enable_relief &&
-          state.palette.length > 0 &&
-          Object.keys(state.color_height_map).length === 0
-        ) {
-          const mode =
-            state.autoHeightMode === "use-heightmap"
-              ? "darker-higher"
-              : (state.autoHeightMode as "darker-higher" | "lighter-higher");
-          updates.color_height_map = computeAutoHeightMap(
-            state.palette,
-            mode,
-            reliefMaxHeight,
-          );
+        const heights = buildMissingAutoReliefHeightMap({ ...state, ...updates });
+        if (heights) {
+          updates.color_height_map = heights;
+          updates.manualColorHeights = state.manualColorHeights ?? state.color_height_map;
         }
         return updates;
       });
     }),
-    setColorHeightMap: documentCommand((map: Record<string, number>) =>
-      set({ color_height_map: map })),
+    setColorHeightMap: documentCommand((map: Record<string, number>) => {
+      const manual = normalizeReliefHeightMap(map);
+      set({ color_height_map: manual, manualColorHeights: manual });
+    }),
     setHeightmapMaxHeight: documentCommand((height: number) => {
       const state = _get();
       const minimumReliefExtraHeight = getMaterialArchiveReliefMinimumExtraHeight(state);
@@ -4013,18 +4048,9 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         minimumReliefExtraHeight,
         RELIEF_MAX_EXTRA_HEIGHT_MM,
       );
-      const oldMax = state.heightmap_max_height;
-      // Proportionally rescale all existing color heights
-      if (oldMax > 0 && Object.keys(state.color_height_map).length > 0) {
-        const ratio = newMax / oldMax;
-        const scaled: Record<string, number> = {};
-        for (const [hex, h] of Object.entries(state.color_height_map)) {
-          scaled[hex] = clampValue(h * ratio, minimumReliefExtraHeight, newMax);
-        }
-        set({ heightmap_max_height: newMax, color_height_map: scaled });
-      } else {
-        set({ heightmap_max_height: newMax });
-      }
+      const heights = buildMissingAutoReliefHeightMap({ ...state, heightmap_max_height: newMax });
+      set({ heightmap_max_height: newMax, ...(heights ? { color_height_map: heights,
+        manualColorHeights: state.manualColorHeights ?? state.color_height_map } : {}) });
     }),
 
     // --- 描边 ---
@@ -4247,7 +4273,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         }
         set({
           ...DEFAULT_PUZZLE_PREVIEW_STATE,
-          error: visibleConverterError(err, "Puzzle preview failed"),
+          ...converterFailure(err, "Puzzle preview failed"),
         });
         return false;
       }
@@ -4267,7 +4293,11 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
 
     // --- 调色板与选择 ---
     setSelectedColor: (hex: string | null) => set({ selectedColor: hex }),
-    setPalette: (entries: PaletteEntry[]) => set({ palette: entries }),
+    setPalette: (palette: PaletteEntry[]) => set((state) => {
+      const heights = buildMissingAutoReliefHeightMap(state, palette);
+      return { palette, ...(heights ? { color_height_map: heights,
+        manualColorHeights: state.manualColorHeights ?? state.color_height_map } : {}) };
+    }),
 
     clearSelection: async () => {
       const state = _get();
@@ -4349,7 +4379,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
     applySelectionMutation: async (input) => {
       const initial = _get();
       if (!initial.sessionId) {
-        set({ error: "请先预览图片" });
+        set(previewRequiredError());
         return false;
       }
       const requestedSessionId = initial.sessionId;
@@ -4524,7 +4554,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
     detectRegion: async (x: number, y: number) => {
       const state = _get();
       if (!state.sessionId) {
-        set({ error: "请先预览图片" });
+        set(previewRequiredError());
         return;
       }
       const sessionIdAtRequest = state.sessionId;
@@ -4578,7 +4608,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         });
       } catch (err) {
         set({
-          error: visibleConverterError(err, "Region detect failed"),
+          ...converterFailure(err, "Region detect failed"),
         });
       }
     },
@@ -4587,7 +4617,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
     detectAndAccumulateRegion: async (x: number, y: number) => {
       const state = _get();
       if (!state.sessionId) {
-        set({ error: "请先预览图片" });
+        set(previewRequiredError());
         return;
       }
       const sessionIdAtRequest = state.sessionId;
@@ -4648,7 +4678,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         }
       } catch (err) {
         set({
-          error: visibleConverterError(err, "Region detect failed"),
+          ...converterFailure(err, "Region detect failed"),
         });
       }
     },
@@ -4800,7 +4830,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
       const initialState = _get();
       const sid = initialState.sessionId;
       if (!sid) {
-        set({ error: "请先预览图片" });
+        set(previewRequiredError());
         return;
       }
       const pendingSelection = waitForSelectionMutation(sid);
@@ -4895,7 +4925,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         }
         set({
           replacePreviewLoading: false,
-          error: visibleConverterError(err, "区域颜色替换失败"),
+          ...converterFailure(err, "区域颜色替换失败"),
         });
       }
     },
@@ -4908,7 +4938,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
       const initialState = _get();
       const sid = initialState.sessionId;
       if (!sid) {
-        set({ error: "请先预览图片" });
+        set(previewRequiredError());
         return;
       }
       const pendingSelection = waitForSelectionMutation(sid);
@@ -4999,7 +5029,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         if (_get().sessionId !== sid) return;
         set({
           replacePreviewLoading: false,
-          error: visibleConverterError(err, "区域颜色替换失败"),
+          ...converterFailure(err, "区域颜色替换失败"),
         });
       }
     },
@@ -5224,7 +5254,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         if (_get().sessionId !== sid) return;
         set({
           replacePreviewLoading: false,
-          error: visibleConverterError(err, "合并去海带纹失败"),
+          ...converterFailure(err, "合并去海带纹失败"),
         });
       }
     },
@@ -5363,7 +5393,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         if (_get().sessionId !== sid) return;
         set({
           replacePreviewLoading: false,
-          error: visibleConverterError(err, "区域二次量化失败"),
+          ...converterFailure(err, "区域二次量化失败"),
         });
       }
     },
@@ -5460,7 +5490,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         if (_get().sessionId !== sid) return;
         set({
           replacePreviewLoading: false,
-          error: visibleConverterError(err, "合并换色失败"),
+          ...converterFailure(err, "合并换色失败"),
         });
       }
     },
@@ -5473,7 +5503,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
     ) => {
       const state = _get();
       if (!state.sessionId) {
-        set({ error: "请先预览图片" });
+        set(previewRequiredError());
         return;
       }
       await _get().commitRecipeOverride({
@@ -5497,7 +5527,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
       const virtualMaterials = request.virtual_materials;
       const initialState = _get();
       if (!initialState.sessionId || initialState.sessionId !== request.session_id) {
-        set({ error: "请先预览图片" });
+        set(previewRequiredError());
         return;
       }
       const sessionId = initialState.sessionId;
@@ -5620,7 +5650,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
               if (!settlement.active || settlement.committed || settlement.unknown) return;
         set({
           replacePreviewLoading: false,
-          error: visibleConverterError(err, "自定义配方应用失败"),
+          ...converterFailure(err, "自定义配方应用失败"),
         });
       }
     },
@@ -5714,7 +5744,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
           if (!settlement.active || settlement.committed || settlement.unknown) return true;
           set({
             replacePreviewLoading: false,
-            error: visibleConverterError(err, "Selection color replacement failed"),
+            ...converterFailure(err, "Selection color replacement failed"),
           });
         }
         return true;
@@ -5883,7 +5913,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
             if (_get().sessionId !== sid) return;
             set({
               replacePreviewLoading: false,
-              error: visibleConverterError(
+              ...converterFailure(
                 err,
                 "Multi-region color replacement failed",
               ),
@@ -6106,7 +6136,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
               previewBaseImageUrl:
                 clearRollbackState.previewBaseImageUrl ?? fallback,
               replacePreviewLoading: false,
-              error: visibleConverterError(err, "清空颜色调整失败"),
+              ...converterFailure(err, "清空颜色调整失败"),
             });
           });
       } else {
@@ -6126,8 +6156,10 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
 
     // --- 浮雕高度 ---
     updateColorHeight: documentCommand((hex: string, heightMm: number) => {
+      const key = reliefHeightKey(hex);
       set((state) => ({
-        color_height_map: { ...state.color_height_map, [hex]: heightMm },
+        manualColorHeights: { ...(state.manualColorHeights ?? state.color_height_map), [key]: heightMm },
+        color_height_map: { ...state.color_height_map, [key]: heightMm },
       }));
     }),
 
@@ -6137,8 +6169,10 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         state.palette,
         mode,
         state.heightmap_max_height,
+        getMaterialArchiveReliefMinimumExtraHeight(state),
+        state.colorRemapMap,
       );
-      set({ color_height_map: heightMap });
+      set({ autoHeightMode: mode, color_height_map: heightMap, manualColorHeights: {} });
     }),
 
     setAutoHeightMode: documentCommand((mode: AutoHeightMode) =>
@@ -6199,7 +6233,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         set({
           ...clearedHeightmapUploadState(),
           isLoading: false,
-          error: visibleConverterError(err, "Heightmap upload failed"),
+          ...converterFailure(err, "Heightmap upload failed"),
         });
       }
     },
@@ -6241,7 +6275,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
       } catch (err) {
         set({
           bedSizesLoading: false,
-          error: visibleConverterError(err, "热床尺寸列表加载失败"),
+          ...converterFailure(err, "热床尺寸列表加载失败"),
         });
       }
     },
@@ -6256,7 +6290,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         await _get().refreshResourceCatalog();
       } catch (err) {
         set({
-          error: visibleConverterError(err, "LUT 上传失败"),
+          ...converterFailure(err, "LUT 上传失败"),
         });
         throw err;
       }
@@ -6330,7 +6364,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
       } catch (err) {
         set({
           lutListLoading: false,
-          error: visibleConverterError(err, "LUT 列表加载失败"),
+          ...converterFailure(err, "LUT 列表加载失败"),
           lutListError: visibleConverterError(err, "LUT 列表加载失败"),
         });
       }
@@ -6441,7 +6475,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         }
         set({
           nativeBrandGroupsLoading: false,
-          error: visibleConverterError(err, "品牌目录加载失败"),
+          ...converterFailure(err, "品牌目录加载失败"),
         });
       }
     },
@@ -6474,7 +6508,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         });
       } catch (err) {
         set({ legacyCatalogLoading: false, legacyCatalogError: visibleConverterError(err, "LUT 详情目录加载失败") });
-        _get().setError(visibleConverterError(err, "LUT 详情目录加载失败"));
+        set(converterFailure(err, "LUT 详情目录加载失败"));
       }
     },
 
@@ -6537,6 +6571,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         set({
           lutColorsLoading: false,
           error: lutErrorToVisibleMessage(err, "LUT 颜色加载失败"),
+          errorMeta: extractApiErrorMeta(err),
         });
       }
     },
@@ -6887,7 +6922,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         if (!settlement.active || settlement.committed || settlement.unknown) return;
         set({
           replacePreviewLoading: false,
-          error: visibleConverterError(err, "去海带纹替换失败"),
+          ...converterFailure(err, "去海带纹替换失败"),
         });
       }
     },
@@ -7049,7 +7084,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
           ...remapReplacementRegions,
         ];
         const shouldReplayGlobalReplacements = previewReplacementRegions.length > 0;
-        const colorMode = normalizePublicColorMode(state.color_mode);
+        const colorMode = effectiveConverterColorMode(state);
         const sourceParams =
           buildConversionSourceParams(state);
         if (!sourceParams) {
@@ -7123,10 +7158,6 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
           : null;
         const publishedPreview = previewResultState(state, response);
         const normalizedPalette = publishedPreview.palette ?? [];
-        const autoReliefHeightMap = buildMissingAutoReliefHeightMap(
-          state,
-          normalizedPalette,
-        );
         const resolvedColorLayers = sourceSelection.isMaterial
           ? resolveMaterialPrintLayerCount(state)
           : sourceSelection.source_kind === "native_bundle"
@@ -7159,11 +7190,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
           previewBaseImageUrl:
             normalizeResourceUrl(response.dimensions?.preview_raw_url) ??
             sourcePreviewUrl,
-          ...(shouldResetHeightmapMapping
-            ? clearedHeightmapUploadState()
-            : autoReliefHeightMap
-              ? { color_height_map: autoReliefHeightMap }
-              : {}),
+          ...(shouldResetHeightmapMapping ? clearedHeightmapUploadState() : {}),
           previewGlbUrl: glbUrl,
           generatePerformanceTiming: null,
           colorRemapMap: shouldReplayGlobalReplacements
@@ -7237,7 +7264,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
             if (isStalePreviewRequest()) return;
             if (_get().sessionId !== freeColorRestoreSessionId) return;
             set({
-              error: visibleConverterError(
+              ...converterFailure(
                 err,
                 "Free color restore failed",
               ),
@@ -7335,7 +7362,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
         }
         set({
           isLoading: false,
-          error: visibleConverterError(err, "预览失败"),
+          ...converterFailure(err, "预览失败"),
         });
         trackLuminaEvent("lumina_converter_preview_failed", {
           source_version: state.source_version,
@@ -7436,7 +7463,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
       } catch (err) {
         set({
           isCropping: false,
-          error: visibleConverterError(err, "Crop failed"),
+          ...converterFailure(err, "Crop failed"),
         });
       }
     }, { blocked: () => Promise.resolve() }),
@@ -7467,7 +7494,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
       } catch (err) {
         set({
           autoDetectColorsLoading: false,
-          error: visibleConverterError(err, "Auto color detection failed"),
+          ...converterFailure(err, "Auto color detection failed"),
         });
       }
     }, { blocked: () => Promise.resolve() }),
@@ -7519,7 +7546,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
               if (_get().imageFile !== lastFile || _get().imagePreviewUrl !== null) {
                 return;
               }
-              set({ error: rawPreviewFailureMessage(err) });
+              set({ error: rawPreviewFailureMessage(err), errorMeta: extractApiErrorMeta(err) });
             });
         } else {
           const previewUrl = URL.createObjectURL(lastFile);
@@ -7751,7 +7778,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
               if (_get().imageFile !== singleFile || _get().imagePreviewUrl !== null) {
                 return;
               }
-              set({ error: rawPreviewFailureMessage(err) });
+              set({ error: rawPreviewFailureMessage(err), errorMeta: extractApiErrorMeta(err) });
             });
           return;
         }
@@ -7930,12 +7957,12 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
             colorRemapMap: previousMap,
             remapHistory: currentHistory.slice(0, -1),
             replacePreviewLoading: false,
-            error: visibleConverterError(err, "颜色替换失败"),
+            ...converterFailure(err, "颜色替换失败"),
           });
         } else {
           set({
             replacePreviewLoading: false,
-            error: visibleConverterError(err, "颜色替换失败"),
+            ...converterFailure(err, "颜色替换失败"),
           });
         }
       }
@@ -8041,7 +8068,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
             "Free color update failed",
           );
           if (settlement.unknown || settlement.committed || !settlement.active) return;
-          set({ error: visibleConverterError(err, "Free color update failed") });
+          set({ ...converterFailure(err, "Free color update failed") });
         }
       });
     }, { localEditor: true }),
@@ -8100,7 +8127,7 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
             "Free color clear failed",
           );
           if (settlement.unknown || settlement.committed || !settlement.active) return;
-          set({ error: visibleConverterError(err, "Free color clear failed") });
+          set({ ...converterFailure(err, "Free color clear failed") });
         }
       });
     }, { localEditor: true }),
@@ -8214,8 +8241,15 @@ export const useConverterStore = create<ConverterState & ConverterActions>()(
       apiCleanupSessionFiles(state.sessionId, keepIds);
       set({ isLoading: false });
     },
-  })),
-);
+  };
+};
+
+export const useConverterStore = create<ConverterStore>()(subscribeWithSelector(createConverterState));
+
+useConverterStore.subscribe(effectiveConverterLayerHeight, () => {
+  const state = useConverterStore.getState();
+  if (state.enable_fridge_magnet) useConverterStore.setState(buildFridgeMagnetState(state));
+});
 
 export const converterDocumentHistory = installConverterDocumentHistory(useConverterStore, (document, editor, sources) => {
   const current = useConverterStore.getState();
@@ -8246,7 +8280,7 @@ export const converterDocumentHistory = installConverterDocumentHistory(useConve
     };
     if (isRawFileConverter(file) && !previewUrl) {
       void uploadImagePreview(file).then(result => publishDimensions(result.width, result.height, result.preview_url)).catch(error => {
-        if (useConverterStore.getState().imageFile === file) useConverterStore.setState({ error: rawPreviewFailureMessage(error) });
+        if (useConverterStore.getState().imageFile === file) useConverterStore.setState({ error: rawPreviewFailureMessage(error), errorMeta: extractApiErrorMeta(error) });
       });
     } else if (previewUrl) {
       const image = new Image();

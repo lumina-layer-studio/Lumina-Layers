@@ -16,7 +16,7 @@ import time
 import numpy as np
 
 from config import PrinterConfig, get_source_kind
-from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm
+from core.print_layers import magnet_layer_counts, resolve_export_plan
 
 _log = get_logger(__name__)
 
@@ -45,33 +45,12 @@ def _update_bambu_base_layer_ctx_from_voxels(
         thickness_mm (float): Requested or quantized backing thickness in millimetres.
             （请求值或量化后的底板厚度，单位毫米）
     """
-    layer_h = resolve_layer_height_mm(ctx)
-    backing_layer_count = max(1, int(round(float(thickness_mm) / layer_h)))
-    base_height_mm = backing_layer_count * layer_h
-    color_height_mm = max(0, int(num_layers)) * layer_h
-    if ctx.get("enable_coating"):
-        color_height_mm += resolve_coating_height_mm(ctx.get("coating_height_mm"))
-
-    structure_mode_text = str(structure_mode or "")
-    color_mode_text = str(color_mode or "")
-    is_double = "双面" in structure_mode_text or "Double" in structure_mode_text
-    is_5color = "5-Color Extended" in color_mode_text
-
-    if face_orientation_override in {"up", "down", "double"}:
-        face_orientation = face_orientation_override
-    elif is_double:
-        face_orientation = "double"
-    elif is_5color:
-        face_orientation = "up"
-    else:
-        face_orientation = "down"
-
-    ctx["bambu_base_height_mm"] = float(base_height_mm)
-    ctx["bambu_color_height_mm"] = float(color_height_mm)
-    ctx["bambu_face_orientation"] = face_orientation
-    ctx["enable_base_layer_height_modifier"] = bool(
-        ctx.get("enable_base_layer_height_modifier", True)
-    ) and not bool(ctx.get("enable_relief", False))
+    plan = resolve_export_plan({
+        **ctx, "structure_mode": structure_mode, "color_mode": color_mode,
+        "color_layers": num_layers, "spacer_thick": thickness_mm,
+        "bambu_face_orientation": face_orientation_override,
+    })
+    ctx.update(plan.mesh_metadata())
 
 
 def _normalize_color_height_map(color_height_map: dict[str, float]) -> dict[str, float]:
@@ -208,27 +187,6 @@ def _resolve_fridge_cavity_z_range(
     return (cavity_z_start, cavity_z_end)
 
 
-def _resolve_min_fridge_spacer_thick(
-    fridge_magnets: list[dict] | None,
-    *,
-    layer_height_mm: float = PrinterConfig.LAYER_HEIGHT,
-) -> float:
-    """Return the minimum backing thickness required after layer quantization."""
-    if not fridge_magnets:
-        return 0.0
-
-    shell_layers = max(1, int(round(0.4 / layer_height_mm)))
-    required_layers = shell_layers
-    for magnet in fridge_magnets:
-        thickness_mm = float(magnet.get("thickness_mm") or 0.0)
-        if thickness_mm <= 0:
-            continue
-        cavity_layers = max(1, int(round(thickness_mm / layer_height_mm)))
-        required_layers = max(required_layers, shell_layers + cavity_layers)
-
-    return required_layers * layer_height_mm
-
-
 def _build_uniform_backing_z_maps(
     mask_solid: np.ndarray,
     backing_z_start: int,
@@ -258,7 +216,6 @@ def _carve_fridge_magnet_cavities(
     if not fridge_magnets:
         return full_matrix
 
-    shell_layers = max(1, int(round(0.4 / layer_height_mm)))
     backing_z_min_map = backing_metadata.get("backing_z_min_map")
     backing_z_max_map = backing_metadata.get("backing_z_max_map")
     if backing_z_min_map is None or backing_z_max_map is None:
@@ -271,7 +228,7 @@ def _carve_fridge_magnet_cavities(
     cuts: list[tuple[int, int, dict]] = []
     for magnet in fridge_magnets:
         thickness_mm = float(magnet.get("thickness_mm") or 0.0)
-        cavity_layers = max(1, int(round(thickness_mm / layer_height_mm)))
+        shell_layers, cavity_layers = magnet_layer_counts(thickness_mm, layer_height_mm)
         cavity_z_range = _resolve_fridge_cavity_z_range(
             backing_metadata["backing_z_range"],
             shell_layers,
@@ -596,6 +553,7 @@ def _build_relief_voxel_matrix(
     global_max_height=None,
     height_identity_rgb=None,
     *,
+    minimum_backing_layers: int = 0,
     backing_mask: np.ndarray | None = None,
     layer_height_mm: float = PrinterConfig.LAYER_HEIGHT,
 ):
@@ -690,7 +648,7 @@ def _build_relief_voxel_matrix(
     # Painted columns reserve space for the optical recipe above their backing.
     # A backing-only column has no recipe to subtract from its physical height.
     requested_layers = np.ceil(np.round(np.maximum(layer_height, pixel_heights) / layer_height, 12)).astype(int)
-    optical_start_z = np.clip(requested_layers, OPTICAL_LAYERS, max_z_layers) - OPTICAL_LAYERS
+    optical_start_z = np.clip(requested_layers, OPTICAL_LAYERS + minimum_backing_layers, max_z_layers) - OPTICAL_LAYERS
     backing_z_max_map = np.where(footprint, optical_start_z - 1, -1)
     if backing_mask is not None:
         bare = footprint & ~mask_solid
@@ -863,14 +821,15 @@ def run(ctx: dict) -> dict:
 
     material_matrix = ctx["material_matrix"]
     mask_solid = ctx["mask_solid"]
-    spacer_thick = ctx["spacer_thick"]
-    layer_height_mm = resolve_layer_height_mm(ctx)
+    plan = resolve_export_plan(ctx)
+    spacer_thick = plan.spacer_thickness_mm
+    layer_height_mm = plan.layer_height_mm
     ctx["layer_height_mm"] = layer_height_mm
-    structure_mode = ctx.get("structure_mode", "单面")
+    structure_mode = plan.structure.mode
     backing_color_id = ctx.get("backing_color_id", 0)
     color_mode = ctx.get("color_mode", "4-Color")
     enable_cloisonne = ctx.get("enable_cloisonne", False)
-    enable_relief = ctx.get("enable_relief", False)
+    enable_relief = plan.relief
     color_height_map = ctx.get("color_height_map")
     height_mode = ctx.get("height_mode", "color")
     heightmap_path = ctx.get("heightmap_path")
@@ -883,28 +842,11 @@ def run(ctx: dict) -> dict:
     fridge_magnets = ctx.get("fridge_magnets") or []
     lut_metadata = ctx.get("lut_metadata")
     effective_backing_color_id = _resolve_generation_backing_color_id(backing_color_id, lut_metadata)
-    if enable_fridge_magnet and fridge_magnets:
-        min_fridge_spacer_thick = _resolve_min_fridge_spacer_thick(
-            fridge_magnets, layer_height_mm=layer_height_mm,
-        )
-        if spacer_thick + 1e-9 < min_fridge_spacer_thick:
-            _log.debug(
-                "Raising spacer_thick from %.3fmm to %.3fmm so fridge cavity fits after layer quantization",
-                spacer_thick,
-                min_fridge_spacer_thick,
-            )
-            spacer_thick = min_fridge_spacer_thick
-
     heightmap_stats = None
-
     try:
         # ========== 5-Color Extended: force single-sided face-up ==========
-        if "5-Color Extended" in color_mode:
+        if plan.five_color:
             _log.debug(f"5-Color Extended: forcing single-sided face-up")
-            structure_mode = "单面"
-            if enable_relief:
-                _log.debug(f"5-Color Extended: 2.5D relief mode disabled (incompatible)")
-                enable_relief = False
             full_matrix, backing_metadata = _build_voxel_matrix_faceup(
                 material_matrix, mask_solid, spacer_thick, effective_backing_color_id,
                 backing_mask=ctx.get("backing_mask"),
@@ -918,9 +860,6 @@ def run(ctx: dict) -> dict:
             wire_width_mm = ctx.get("wire_width_mm", 0.4)
             wire_height_mm = ctx.get("wire_height_mm", 0.4)
             _log.debug(f"Wire: width={wire_width_mm}mm, height={wire_height_mm}mm")
-
-            # Force single-sided (face-up)
-            structure_mode = "单面"
 
             # Extract wireframe mask from matched colours
             processor = ctx.get("processor")
@@ -996,6 +935,7 @@ def run(ctx: dict) -> dict:
                     height_matrix=heightmap_height_matrix,
                     global_max_height=relief_global_max_height,
                     height_identity_rgb=height_identity_rgb,
+                    minimum_backing_layers=int(ctx.get("material_source") == "material_archive"),
                     layer_height_mm=layer_height_mm,
                 )
             else:

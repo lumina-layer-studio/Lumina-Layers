@@ -9,6 +9,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 import trimesh
 
+from utils.threemf_io import export_storage_error
+
 
 def export_separate_backing_projects(
     scene: trimesh.Scene,
@@ -40,28 +42,35 @@ def export_separate_backing_projects(
     if not groups[True] or not groups[False]:
         raise ValueError("Independent backing output requires both a model and an explicit backing part")
     target = Path(output_path).with_suffix(".zip")
-    with TemporaryDirectory(prefix="lumina-plates-", dir=target.parent) as staging:
-        projects: list[Path] = []
-        for is_backing, name in [(False, "plate_1_model.3mf"), (True, "plate_2_backing.3mf")]:
-            part = trimesh.Scene()
-            used: set[str] = set()
-            for geometry_name, mesh in groups[is_backing]:
-                part.add_geometry(mesh.copy(), geom_name=geometry_name)
-                used.add(str(mesh.metadata.get("bambu_material_name") or geometry_name))
-            palette = [name for name in project_slot_names if name in used]
-            palette.extend(sorted(used.difference(palette)))
-            path = str(Path(staging) / name)
-            exporter(
-                scene=part, output_path=path, slot_names=list(part.geometry),
-                project_slot_names=palette, preserve_template_filament_slots=False,
-                base_height_mm=base_height_mm if is_backing else 0.0,
-                color_height_mm=0.0 if is_backing else color_height_mm,
-            )
-            projects.append(Path(path))
-        # Finish both native projects before exposing the final download.
-        staged_zip = Path(staging) / target.name
-        with ZipFile(staged_zip, "w", compression=ZIP_DEFLATED) as archive:
-            for project in projects:
-                archive.write(project, project.name)
-        staged_zip.replace(target)
+    stage = "mkdir"
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix="lumina-plates-", dir=target.parent) as staging:
+            stage = "write"
+            projects: list[Path] = []
+            for is_backing, name in [(False, "plate_1_model.3mf"), (True, "plate_2_backing.3mf")]:
+                part = trimesh.Scene()
+                used: set[str] = set()
+                for geometry_name, mesh in groups[is_backing]:
+                    part.add_geometry(mesh.copy(), geom_name=geometry_name)
+                    used.add(str(mesh.metadata.get("bambu_material_name") or geometry_name))
+                palette = [name for name in project_slot_names if name in used]
+                palette.extend(sorted(used.difference(palette)))
+                path = str(Path(staging) / name)
+                exporter(
+                    scene=part, output_path=path, slot_names=list(part.geometry),
+                    project_slot_names=palette, preserve_template_filament_slots=False,
+                    base_height_mm=base_height_mm if is_backing else 0.0,
+                    color_height_mm=0.0 if is_backing else color_height_mm,
+                )
+                projects.append(Path(path))
+            # Finish both native projects before exposing the final download.
+            staged_zip = Path(staging) / target.name
+            with ZipFile(staged_zip, "w", compression=ZIP_DEFLATED) as archive:
+                for project in projects:
+                    archive.write(project, project.name)
+            stage = "replace"
+            staged_zip.replace(target)
+    except OSError as exc:
+        raise export_storage_error(target, stage, exc) from exc
     return str(target)

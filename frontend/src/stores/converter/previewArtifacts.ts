@@ -6,6 +6,7 @@ import {
   rebuildVectorPreviewRenderer as apiRebuildVectorPreviewRenderer,
 } from "../../api/converter";
 import axios from "axios";
+import { converterFailure, extractApiErrorMeta } from "../../api/errorDetails";
 import { postClientLog, summarizeErrorForLog } from "../../utils/clientLog";
 import { normalizeResourceUrl } from "../../utils/resourceUrl";
 import { resolveVectorPreviewRenderer } from "../../utils/vectorPreviewRenderer";
@@ -60,6 +61,7 @@ export const DEFAULT_LAYER_IMAGES_STATE = {
   layerImagesLoading: false,
   layerImagesOpen: false,
   layerImagesSourceKey: null as string | null,
+  layerImagesExpiredSourceKey: null as string | null,
 };
 
 export const DEFAULT_PUZZLE_PREVIEW_STATE = {
@@ -154,6 +156,7 @@ function _startGlbStatusPolling(
     status: GlbStatusResponse,
   ) => void,
   getCurrentSessionId: () => string | null,
+  onFailure: (error: unknown) => void,
   expectedJobToken?: string,
 ): void {
   _glbPollSequence += 1;
@@ -169,7 +172,10 @@ function _startGlbStatusPolling(
     if (getCurrentSessionId() !== sessionId) return;
 
     try {
-      const status = await apiGetGlbStatus(sessionId);
+      const status = await apiGetGlbStatus(sessionId, {
+        expectedJobToken,
+        isCurrent: () => _glbPollSequence === mySeq && getCurrentSessionId() === sessionId,
+      });
       // Re-check all guards after the awaited round-trip: another replace
       // may have scheduled a newer build while we waited, and its token
       // will surface via the next poll started by that replace — we must
@@ -206,7 +212,18 @@ function _startGlbStatusPolling(
       }, GLB_POLL_INTERVAL_MS);
     } catch (err) {
       if (_glbPollSequence !== mySeq || getCurrentSessionId() !== sessionId) return;
+      const token = axios.isAxiosError(err) ? err.response?.data?.detail?.job_token : null;
+      if (expectedJobToken && token && token !== expectedJobToken) {
+        window.setTimeout(() => { void tick(); }, GLB_POLL_INTERVAL_MS);
+        return;
+      }
+      const meta = extractApiErrorMeta(err);
+      const transientRead = !token && [502, 503, 504].includes(meta.statusCode ?? 0);
       const delay = glbPollRetryDelay(err, retryDelayMs);
+      if (!transientRead && (meta.code || (meta.statusCode != null && (token || delay === null)))) {
+        onFailure(err);
+        return;
+      }
       if (!retrying) {
         postClientLog("converter: glb poll network error", {
           scope: "converter",
@@ -220,6 +237,8 @@ function _startGlbStatusPolling(
         retrying = true;
         retryDelayMs = Math.min(retryDelayMs * 2, GLB_STATUS_TIMEOUT_MS);
         window.setTimeout(() => { void tick(); }, delay);
+      } else if (extractApiErrorMeta(err).code) {
+        onFailure(err);
       }
     }
   };
@@ -248,6 +267,7 @@ export function createDerivedPreviewActions(
   set: (partial: Partial<ConverterState>) => void,
   _get: () => ConverterState & ConverterActions,
 ): Pick<ConverterActions, "setPreviewGlbUrl" | "_pollAsyncGlb" | "rebuildVectorPreviewRenderer" | "fetchLayerImages" | "resetLayerImages" | "setLayerImagesOpen"> {
+  let layerRequest = 0;
   return {
     // --- GLB 预览 ---
     setPreviewGlbUrl: (url: string | null) => set({ previewGlbUrl: url }),
@@ -266,6 +286,7 @@ export function createDerivedPreviewActions(
             ...(status.color_contours ? { colorContours: status.color_contours } : {}),
           }),
         () => _get().sessionId,
+        (error) => set(converterFailure(error)),
         expectedJobToken,
       );
     },
@@ -339,16 +360,22 @@ export function createDerivedPreviewActions(
         previewSourceKey ?? buildLayerImagesSourceKey(currentState);
       if (!currentState.sessionId || !requestedSourceKey) return;
       const requestedSessionId = currentState.sessionId;
+      const request = ++layerRequest;
       const shouldClearStaleLayers =
         currentState.layerImages.length > 0 &&
         currentState.layerImagesSourceKey !== requestedSourceKey;
+      const shouldClearLayerError =
+        currentState.layerImagesExpiredSourceKey !== null ||
+        currentState.errorMeta?.stage === "layer_images";
 
       set({
         ...(shouldClearStaleLayers ? DEFAULT_LAYER_IMAGES_STATE : {}),
         layerImagesLoading: true,
+        ...(shouldClearLayerError ? { error: null } : {}),
       });
       try {
         const res = await apiFetchLayerImages(requestedSessionId);
+        if (request !== layerRequest) return;
         const latestState = _get();
         if (
           latestState.sessionId !== requestedSessionId ||
@@ -358,21 +385,36 @@ export function createDerivedPreviewActions(
           set({ layerImagesLoading: false });
           return;
         }
+        const clearResolvedLayerError =
+          latestState.layerImagesExpiredSourceKey !== null ||
+          latestState.errorMeta?.stage === "layer_images";
         set({
           layerImages: res.layers,
           layerImagesLoading: false,
           layerImagesOpen: true,
           layerImagesSourceKey: requestedSourceKey,
+          layerImagesExpiredSourceKey: null,
+          ...(clearResolvedLayerError ? { error: null } : {}),
         });
       } catch (e) {
-        console.error("fetchLayerImages failed:", e);
-        set({ layerImagesLoading: false });
+        if (request !== layerRequest) return;
+        if (buildLayerImagesSourceKey(_get()) !== requestedSourceKey) {
+          set({ layerImagesLoading: false });
+          return;
+        }
+        const failure = converterFailure(e);
+        if (failure.errorMeta.action === "rerun_preview" || failure.errorMeta.statusCode === 404) {
+          set({ ...DEFAULT_LAYER_IMAGES_STATE, layerImagesExpiredSourceKey: requestedSourceKey, ...failure });
+        } else {
+          console.error("fetchLayerImages failed:", e);
+          set({ layerImagesLoading: false, ...failure });
+        }
       }
     },
-    resetLayerImages: () =>
-      set({
-        ...DEFAULT_LAYER_IMAGES_STATE,
-      }),
+    resetLayerImages: () => {
+      ++layerRequest;
+      set({ ...DEFAULT_LAYER_IMAGES_STATE });
+    },
     setLayerImagesOpen: (open: boolean) => set({ layerImagesOpen: open }),
   };
 }

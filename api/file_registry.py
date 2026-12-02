@@ -2,7 +2,10 @@ import os
 import threading
 import time
 import uuid
+from pathlib import Path
 from typing import Optional, Tuple
+
+from api.file_paths import physical_file_key
 from config import MATERIALS_DIR, TEMP_DIR
 
 
@@ -28,7 +31,10 @@ class FileRegistry:
     def __init__(self) -> None:
         self._registry: dict[str, dict] = {}
         # {file_id: {path, filename, session_id, created_at, expires_at, lifecycle}}
+        self._path_references: dict[str, int] = {}
+        self._pending_unlinks: dict[str, set[str]] = {}
         self._lock = threading.Lock()
+        self._path_locks = [threading.Lock() for _ in range(64)]
 
     def register_path(
         self,
@@ -46,9 +52,13 @@ class FileRegistry:
         now = time.time()
         expires_at = (now + ttl_seconds) if ttl_seconds is not None else None
         delete_on_cleanup = self._should_delete_path(path)
-        with self._lock:
+        key = self._path_key(path)
+        with self._path_lock(key), self._lock:
+            self._require_current_file(path, key)
+            self._path_references[key] = self._path_references.get(key, 0) + 1
             self._registry[file_id] = {
                 "path": path,
+                "_path_key": key,
                 "filename": filename,
                 "session_id": session_id,
                 "created_at": now,
@@ -123,24 +133,15 @@ class FileRegistry:
             if entry is None:
                 return None
             path = entry["path"]
-            filename = entry["filename"]
+            key = entry["_path_key"]
             expires_at = entry.get("expires_at")
-            ttl_seconds = entry.get("ttl_seconds")
-            delete_on_cleanup = bool(entry.get("delete_on_cleanup", True))
 
         if expires_at is not None and now >= expires_at:
-            cleaned = True if not delete_on_cleanup else self._delete_path(path)
-            with self._lock:
-                current = self._registry.get(file_id)
-                if current is not None and current.get("path") == path and cleaned:
-                    self._registry.pop(file_id, None)
+            self._cleanup_entries([file_id], expired_only=True)
             return None
 
-        if not os.path.exists(path):
-            with self._lock:
-                current = self._registry.get(file_id)
-                if current is not None and current.get("path") == path:
-                    self._registry.pop(file_id, None)
+        if not os.path.exists(path) or key != self._path_key(path):
+            self._cleanup_entries([file_id])
             return None
 
         with self._lock:
@@ -214,7 +215,7 @@ class FileRegistry:
                 for fid, entry in self._registry.items()
                 if entry.get("expires_at") is not None and now >= entry["expires_at"]
             ]
-        return self._cleanup_entries(expired_ids)
+        return self._cleanup_entries(expired_ids, expired_only=True)
 
     def cleanup_session(self, session_id: str) -> int:
         """Clean up all registered files for a session and delete from disk.
@@ -252,51 +253,91 @@ class FileRegistry:
             file_ids = list(self._registry.keys())
         return self._cleanup_entries(file_ids)
 
+    _path_key = staticmethod(physical_file_key)
+
+    @staticmethod
+    def _require_current_file(path: str, key: str) -> None:
+        if not os.path.exists(path) or physical_file_key(path) != key:
+            raise FileNotFoundError(path)
+
+    def unlink_if_unreferenced(self, path: str) -> bool:
+        """Release a session-owned name now, or defer it to the last live registration."""
+        key = self._path_key(path)
+        with self._path_lock(key):
+            with self._lock:
+                if key in self._path_references:
+                    self._pending_unlinks.setdefault(key, set()).add(path)
+                    return True
+            return self._unlink_registered_names({path}, key)
+
+    def _unlink_registered_names(self, paths: set[str], key: str) -> bool:
+        # Delete only explicitly owned names. Never follow a link to unlink its target.
+        for path in sorted(paths, key=lambda name: not os.path.islink(name)):
+            if not self._should_delete_path(path):
+                continue
+            if os.path.exists(path) and self._path_key(path) != key:
+                continue  # A different file has since taken this name.
+            if not self._delete_path(path):
+                return False
+        return True
+
+    def _path_lock(self, key: str) -> threading.Lock:
+        return self._path_locks[hash(key) % len(self._path_locks)]
+
+    def _forget_locked(self, file_id: str, key: str) -> None:
+        del self._registry[file_id]
+        self._path_references[key] -= 1
+        if self._path_references[key] == 0:
+            del self._path_references[key]
+
+    def referenced_paths(self, candidates: set[str]) -> set[str]:
+        with self._lock:
+            return {path for path in candidates if self._path_key(path) in self._path_references}
+
     def _cleanup_entries(
-        self,
-        file_ids: list[str],
-        expire_failed_session_bound: bool = False,
+        self, file_ids: list[str], expire_failed_session_bound: bool = False, expired_only: bool = False,
     ) -> int:
-        """Delete registry entries in two phases so filesystem I/O stays outside the lock.
-        两阶段删除 registry 条目，将文件系统 I/O 移到锁外。
-        """
-        snapshots: list[tuple[str, str, bool]] = []
-        with self._lock:
-            for file_id in file_ids:
-                entry = self._registry.get(file_id)
-                if entry is None:
-                    continue
-                path = entry.get("path")
-                if not path:
-                    self._registry.pop(file_id, None)
-                    continue
-                delete_on_cleanup = bool(entry.get("delete_on_cleanup", True))
-                snapshots.append((file_id, path, delete_on_cleanup))
-
-        outcomes = [
-            (file_id, path, True if not delete_on_cleanup else self._delete_path(path))
-            for file_id, path, delete_on_cleanup in snapshots
-        ]
-
         removed = 0
-        with self._lock:
-            for file_id, path, cleaned in outcomes:
-                current = self._registry.get(file_id)
-                if current is None or current.get("path") != path:
-                    continue
-                if cleaned:
-                    self._registry.pop(file_id, None)
-                    removed += 1
-                    continue
-                if expire_failed_session_bound and current.get("lifecycle") == "session_bound":
-                    current["expires_at"] = time.time()
+        for file_id in file_ids:
+            entry = self.get_entry(file_id)
+            if entry is None:
+                continue
+            path = entry["path"]
+            key = entry["_path_key"]
+            with self._path_lock(key):
+                with self._lock:
+                    current = self._registry.get(file_id)
+                    if current is None or (expired_only and (
+                        current["expires_at"] is None or current["expires_at"] > time.time()
+                    )):
+                        continue
+                    shared = self._path_references[key] > 1
+                    owned = self._pending_unlinks.setdefault(key, set())
+                    if current["delete_on_cleanup"]:
+                        owned.add(path)
+                cleaned = shared or self._unlink_registered_names(owned, key)
+                with self._lock:
+                    if cleaned:
+                        self._forget_locked(file_id, key)
+                        if not shared:
+                            self._pending_unlinks.pop(key, None)
+                        removed += 1
+                    elif expire_failed_session_bound and current["lifecycle"] == "session_bound":
+                        current["expires_at"] = time.time()
         return removed
 
     def _should_delete_path(self, path: str) -> bool:
         try:
-            resolved_path = os.path.realpath(path)
-            materials_root = os.path.realpath(MATERIALS_DIR)
-            return os.path.commonpath([resolved_path, materials_root]) != materials_root
+            # Unlink removes the directory entry itself, including when it is a symlink.
+            name = Path(path).absolute()
+            entry = name.parent.resolve() / name.name
+            root = Path(MATERIALS_DIR).resolve()
+            if entry.is_relative_to(root):
+                return False
+            if len(entry.parts) < len(root.parts):
+                return True
+            # Match case aliases on APFS/NTFS without folding distinct case-sensitive names.
+            return not Path(*entry.parts[:len(root.parts)]).samefile(root)
         except (ValueError, OSError):
             return True
 
@@ -304,7 +345,7 @@ class FileRegistry:
         """Delete one path outside the registry lock.
         在 registry 锁外删除单个路径。
         """
-        if not os.path.exists(path):
+        if not os.path.lexists(path):
             return True
 
         try:
@@ -313,4 +354,4 @@ class FileRegistry:
         except FileNotFoundError:
             return True
         except (PermissionError, OSError):
-            return not os.path.exists(path)
+            return not os.path.lexists(path)

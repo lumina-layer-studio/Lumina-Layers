@@ -3,6 +3,7 @@
  * 配方导出适配器：从 converter store 状态中提取稳定参数。
  */
 
+import { normalizeReliefHeightMap } from "../utils/colorUtils";
 import type {
   ConverterRecipe,
   LuminaRecipe,
@@ -141,10 +142,7 @@ export function exportConverterRecipe(
   const normalizedFreeColors = Array.from(state.free_color_set).map(ensureHash);
 
   // Normalize color_height_map keys to '#' prefix
-  const normalizedHeightMap: Record<string, number> = {};
-  for (const [hex, height] of Object.entries(state.color_height_map)) {
-    normalizedHeightMap[ensureHash(hex)] = height;
-  }
+  const normalizedHeightMap = normalizeReliefHeightMap(state.color_height_map, true);
   const selectedLegacyLutNames = normalizeLegacyLutNames(state);
   const isMaterialSource = state.source_version === "material";
   const nativeFilamentProfiles = scopedNativeFilamentProfiles(state, settings);
@@ -243,6 +241,7 @@ export function exportConverterRecipe(
       enable_relief: state.enable_relief,
       auto_height_mode: state.autoHeightMode,
       color_height_map: normalizedHeightMap,
+      manual_color_heights: normalizeReliefHeightMap(state.manualColorHeights ?? state.color_height_map, true),
       heightmap_max_height: state.heightmap_max_height,
     },
     outline: {

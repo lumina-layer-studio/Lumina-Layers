@@ -1,12 +1,57 @@
 """Magnet cavities must retain their physical cuts with one plane per label run."""
 
 from types import SimpleNamespace
+import json
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 from config import ModelingMode
 from core.pipeline import s06_voxel_building as s06, s07_mesh_generation, s08_auxiliary_meshes
+
+
+MAGNET_LAYER_CASES = json.loads((Path(__file__).parent / "fixtures/magnet_layer_contract.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("case", MAGNET_LAYER_CASES)
+@pytest.mark.parametrize("structure", [None, "Double-sided", "Single-sided"])
+@pytest.mark.parametrize("height_field", ["layer_height_mm", "material_layer_height_mm"])
+def test_custom_magnet_request_and_voxels_share_physical_layers(case, structure, height_field):
+    from api.schemas.converter import ConvertGenerateRequest
+    from api.routers.converter.generation_params import build_generation_worker_params
+    from core.print_layers import resolve_export_plan
+
+    height, thickness, layers = case["layer_height_mm"], case["backing_mm"], case["backing_layers"]
+    params = {
+        "session_id": "test", "lut_name": "test", "spacer_thick": 1.2, height_field: height,
+        "color_layers": 3, "enable_fridge_magnet": True, "fridge_magnets": [{
+            "id": "magnet", "shape": "round", "preset_key": "custom", "diameter_mm": 2,
+            "thickness_mm": case["magnet_thickness_mm"], "center_x_mm": 0, "center_y_mm": 0,
+        }],
+    }
+    if structure is not None:
+        params["structure_mode"] = structure
+    request = ConvertGenerateRequest.model_validate(params)
+    assert request.structure_mode.value == "Single-sided"
+    assert request.spacer_thick == pytest.approx(thickness)
+    worker_params = build_generation_worker_params(request)
+    plan = resolve_export_plan(worker_params)
+    assert plan.structure.face == "down"
+    assert plan.base_height_mm == pytest.approx(thickness)
+    solid = np.ones((4, 4), dtype=bool)
+    result = s06.run({
+        **worker_params, "material_matrix": np.ones((4, 4, 3), dtype=np.int16),
+        "mask_solid": solid, "matched_rgb": np.full((4, 4, 3), 255, dtype=np.uint8),
+        "pixel_scale": 1.0, "backing_color_id": 0,
+    })
+    assert not result.get("error")
+    assert result["total_layers"] == layers + 3
+    assert result["backing_metadata"]["backing_z_range"] == (3, layers + 2)
+    assert resolve_export_plan(result).structure.face == "down"
+    dense = np.repeat(result["full_matrix"], np.diff(result["voxel_z_edges"]), axis=0)
+    np.testing.assert_array_equal(dense[:, 1, 1], [1] * 3 + [-1] * case["cavity_layers"] + [0] * case["shell_layers"])
+    np.testing.assert_array_equal(dense[:, 0, 0], [1] * 3 + [0] * layers)
 
 
 @pytest.mark.parametrize("layout", ["face_down", "double", "face_up", "relief", "cloisonne"])
@@ -27,7 +72,7 @@ def test_overlapping_cavities_store_exact_runs_at_original_depths(layout: str) -
         "enable_cloisonne": layout == "cloisonne", "wire_height_mm": 0.3,
         "processor": SimpleNamespace(_extract_wireframe_mask=lambda *_: rgb[..., 0] == 255),
     }
-    plain = s06.run(dict(ctx))
+    plain = s06.run(dict(ctx, enable_fridge_magnet=True))
     dense = plain["full_matrix"]
     if plain["voxel_z_edges"] is not None:
         dense = np.repeat(dense, np.diff(plain["voxel_z_edges"]), axis=0)

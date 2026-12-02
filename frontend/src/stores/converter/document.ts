@@ -66,6 +66,7 @@ const fields: Record<keyof ConverterDocumentState, true> = {
   base_spacer_thick: true,
   enable_relief: true,
   color_height_map: true,
+  manualColorHeights: true,
   heightmap_max_height: true,
   enable_outline: true,
   outline_width: true,

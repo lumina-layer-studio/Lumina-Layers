@@ -20,6 +20,26 @@ if TYPE_CHECKING:
 # Preserve the established logger for the existing placement event contract.
 log = get_logger("utils.bambu_3mf_writer")
 
+def export_process_settings(slicer: str, defaults: dict, overrides: dict | None, density: int) -> dict:
+    """Resolve aliases and the printable top skin identically for preflight and export."""
+    from core.machine_process_overlay import merge_lumina_process_settings
+    from utils.fatcat_metadata import process_setting_aliases
+
+    aliases = process_setting_aliases(slicer)
+    defaults = dict(defaults)
+    if slicer == "PrusaSlicer":
+        defaults["brim_type"] = "outer_only"
+    settings = merge_lumina_process_settings(defaults, overrides, aliases=aliases)
+    settings = merge_lumina_process_settings(settings, {"sparse_infill_density": f"{density}%"}, aliases=aliases)
+    if density < 100:
+        field = aliases.get("top_shell_layers", "top_shell_layers")
+        values = {str(v) for k, v in settings.items() if aliases.get(k, k) == field and v is not None}
+        if len(values) <= 1:
+            top = str(max(1, int(next(iter(values), "0"))))
+            settings = merge_lumina_process_settings(settings, {"top_shell_layers": top}, aliases=aliases)
+    return settings
+
+
 DEFAULT_EXPORT_SETTINGS = {
     "layer_height": "0.08",
     "initial_layer_height": "0.08",

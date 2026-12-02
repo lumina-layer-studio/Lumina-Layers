@@ -369,6 +369,7 @@ def convert_image_to_3d(
     external_spool_material: str | None = None,
     materials_dir: Optional[str] = None,
     cached_raster_pixel_scale: float | None = None,
+    managed_download: dict[str, str] | None = None,
 ):
     """Main conversion function: Convert image to 3D model.
     主要转换函数：将图像转换为 3D 模型。
@@ -396,6 +397,7 @@ def convert_image_to_3d(
         export_transform_metadata: Optional mutable result populated with the
             effective export transform. (可选的可变结果容器，用于返回实际导出
             变换。)
+        managed_download: When provided, receive the display filename for an independently stored download.
         export_only_3mf_path: Internal output path for a raster 3MF without preview artifacts.
         material_backing_material_index: Optional selected-material index used
             as the backing color when ``material_source`` is
@@ -557,6 +559,7 @@ def convert_image_to_3d(
         "cover_source_path": cover_source_path,
         "export_transform_metadata": export_transform_metadata,
         "export_only_3mf_path": export_only_3mf_path,
+        "managed_download": managed_download,
         "material_dynamic_layer_count_enabled": material_dynamic_layer_count_enabled,
         "material_min_layer_count": material_min_layer_count,
         "material_max_layer_count": material_max_layer_count,
@@ -829,6 +832,7 @@ def generate_final_model(
     external_spool_material: str | None = None,
     materials_dir: Optional[str] = None,
     cached_raster_pixel_scale: float | None = None,
+    managed_download: dict[str, str] | None = None,
 ):
     """Wrapper function for generating final model.
     包装函数，用于生成最终模型。
@@ -856,6 +860,7 @@ def generate_final_model(
             (可选的封面缩略图源路径，最终透传到 staged pipeline ctx)
         export_transform_metadata: Optional mutable result populated by the
             export stage. (由导出阶段写入实际变换信息的可选可变结果容器。)
+        managed_download: When provided, receive the display filename for an independently stored download.
         export_only_3mf_path: Internal output path for a raster 3MF without preview artifacts.
         device_profile_id: Optional generated machine registry device profile
             selection forwarded to ``convert_image_to_3d`` and 3MF export.
@@ -1056,6 +1061,7 @@ def generate_final_model(
         cover_source_path=cover_source_path,
         export_transform_metadata=export_transform_metadata,
         export_only_3mf_path=export_only_3mf_path,
+        managed_download=managed_download,
     )
 
 

@@ -119,6 +119,7 @@
   --warning-border: rgba(245, 158, 11, 0.28);
   --error-soft: rgba(239, 68, 68, 0.12);
   --error-border: rgba(239, 68, 68, 0.28);
+  --error-fg: rgb(185, 28, 28);
   /* Image comparison overlay. The wipe divider and its handle sit on top of
    * artwork rather than a page surface, so they keep contrast from the image
    * itself instead of following the card palette.
@@ -216,6 +217,7 @@
   --warning-border: rgba(251, 191, 36, 0.32);
   --error-soft: rgba(239, 68, 68, 0.14);
   --error-border: rgba(248, 113, 113, 0.32);
+  --error-fg: rgb(252, 165, 165);
   --image-compare-line: rgba(255, 255, 255, 0.92);
   --image-compare-line-outline: rgba(2, 6, 23, 0.62);
   --image-compare-handle-surface: rgba(2, 6, 23, 0.86);

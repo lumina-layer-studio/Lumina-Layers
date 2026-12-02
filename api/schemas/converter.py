@@ -10,14 +10,15 @@ including preview, generate, batch, color replacement, and color merging.
 from __future__ import annotations
 
 from enum import Enum
-from math import ceil
 from typing import Dict, List, Literal, Optional, Set, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from api.dynamic_material_settings import normalize_dynamic_material_settings
 from api.schemas.dynamic_material import DynamicMaterialResultResponse
 from api.schemas.lut import LutSourceSelection
+from core.color_modes import is_five_color_extended_mode
+from core.print_layers import FRIDGE_MAGNET_SHELL_THICKNESS_MM, minimum_magnet_backing_mm, resolve_layer_height_mm
 from config import (
     PrinterConfig,
     SVG_PIXELS_PER_MM_DEFAULT,
@@ -27,7 +28,6 @@ from config import (
 )
 
 MAX_BACKING_THICKNESS_MM = PrinterConfig.MAX_BACKING_THICKNESS_MM
-FRIDGE_MAGNET_SHELL_THICKNESS_MM = 0.4
 MAX_FRIDGE_MAGNET_THICKNESS_MM = (
     MAX_BACKING_THICKNESS_MM - FRIDGE_MAGNET_SHELL_THICKNESS_MM
 )
@@ -98,6 +98,8 @@ class ColorMode(str, Enum):
 
 
 def _normalize_color_mode_alias(value: object) -> object:
+    if isinstance(value, str) and is_five_color_extended_mode(value):
+        return ColorMode.FIVE_COLOR_EXT.value
     if isinstance(value, str) and value.strip() == "8-Color":
         return ColorMode.EIGHT_COLOR.value
     return value
@@ -557,7 +559,10 @@ class ConvertGenerateRequest(LutSourceSelection, SvgHoleCompensationOptions):
     color_mode: ColorMode = Field(ColorMode.FOUR_COLOR_RYBW, description="颜色模式")
     modeling_mode: ModelingMode = Field(ModelingMode.HIGH_FIDELITY, description="建模模式")
     color_layers: Optional[int] = Field(None, ge=1, le=30, description="叠色层数")
-    layer_height_mm: Optional[float] = Field(None, gt=0.0, le=1.0, description="叠色层高 (mm)")
+    layer_height_mm: Optional[float] = Field(
+        None, gt=0.0, le=1.0, validation_alias=AliasChoices("layer_height_mm", "material_layer_height_mm"),
+        description="叠色层高 (mm)",
+    )
     model_enable: bool = Field(False, description="启用模型辅助匹配")
     model_only: bool = Field(False, description="仅使用模型匹配，跳过 DB 匹配")
     model_threshold: float | None = Field(None, description="模型回退阈值；空值或负数表示使用运行时默认值")
@@ -689,14 +694,20 @@ class ConvertGenerateRequest(LutSourceSelection, SvgHoleCompensationOptions):
     def validate_svg_pixels_per_mm(cls, value: float) -> float:
         return normalize_svg_pixels_per_mm(value)
 
+    material_source: Literal["lut", "material_archive"] = "lut"
+
     @model_validator(mode="after")
     def validate_sparse_backing_contract(self) -> "ConvertGenerateRequest":
         """Reject geometry whose variable surface cannot use one safe Z range.
         拒绝无法用统一 Z 区间保护观赏面的可变高度几何。
         """
+        if self.enable_fridge_magnet:
+            self.structure_mode = StructureMode.SINGLE_SIDED
         if self.backing_output == "separate_project" and (
             not self.separate_backing or self.structure_mode != StructureMode.SINGLE_SIDED
-            or self.enable_relief or self.color_mode == ColorMode.FIVE_COLOR_EXT
+            or self.enable_relief or is_five_color_extended_mode(
+                self.color_mode, "material_archive" if self.lut_name == "__material_archive__" else self.material_source,
+            )
         ):
             raise ValueError("Independent backing projects require a single-sided model with separated backing and no relief or 5-color extended structure")
         if self.enable_relief and self.backing_infill_density_percent < 100:
@@ -705,20 +716,9 @@ class ConvertGenerateRequest(LutSourceSelection, SvgHoleCompensationOptions):
                 "use 100% backing infill."
             )
         if self.enable_fridge_magnet and self.fridge_magnets:
-            deepest_cavity_mm = max(
-                magnet.thickness_mm for magnet in self.fridge_magnets
-            )
-            required_backing_mm = round(
-                ceil(
-                    (
-                        deepest_cavity_mm
-                        + FRIDGE_MAGNET_SHELL_THICKNESS_MM
-                    )
-                    / PrinterConfig.LAYER_HEIGHT
-                    - 1e-9
-                )
-                * PrinterConfig.LAYER_HEIGHT,
-                10,
+            layer_height_mm = resolve_layer_height_mm({"layer_height_mm": self.layer_height_mm})
+            required_backing_mm = minimum_magnet_backing_mm(
+                [magnet.model_dump() for magnet in self.fridge_magnets], layer_height_mm=layer_height_mm,
             )
             self.spacer_thick = max(self.spacer_thick, required_backing_mm)
         return self

@@ -12,33 +12,45 @@ export function hexToLuminance(hex: string): number {
   return 0.299 * r + 0.587 * g + 0.114 * b;
 }
 
-/**
- * 根据调色板颜色亮度自动分配浮雕高度。
- * @param palette - 调色板条目列表
- * @param mode - 自动高度模式 ('darker-higher' or 'lighter-higher')
- * @param maxHeight - 最大高度 (mm)
- * @param minHeight - 最小高度 (mm)，默认 0.08
- * @returns color_height_map { hex: heightMm }
- */
+/** Stable palette identity shared by project files, preview and relief controls. */
+export function reliefHeightKey(hex: string): string {
+  return hex.trim().replace(/^#/, "").toLowerCase();
+}
+
+export function normalizeReliefHeightMap(map: Record<string, number>, withHash = false) {
+  return Object.fromEntries(Object.entries(map).map(([key, value]) => [
+    (withHash ? "#" : "") + reliefHeightKey(key), value,
+  ]));
+}
+
+/** A visible colour can represent multiple original relief identities. */
+export function reliefHeightKeys(entry: PaletteEntry): string[] {
+  const keys = entry.height_keys?.length ? entry.height_keys : [entry.matched_hex];
+  return [...new Set(keys.map(reliefHeightKey))];
+}
+
+/** Compute printable heights from displayed brightness, keyed by original identity. */
 export function computeAutoHeightMap(
   palette: PaletteEntry[],
   mode: 'darker-higher' | 'lighter-higher',
   maxHeight: number,
   minHeight: number = 0.08,
+  displayRemaps: Record<string, string> = {},
 ): Record<string, number> {
   const result: Record<string, number> = {};
-  const range = maxHeight - minHeight;
+  const remaps = new Map(Object.entries(displayRemaps).map(([key, value]) => [reliefHeightKey(key), reliefHeightKey(value)]));
+  const range = Math.max(0, maxHeight - minHeight);
 
+  const dominant = new Map<string, { pixels: number; display: string }>();
   for (const entry of palette) {
-    const lum = hexToLuminance(entry.matched_hex);
-    const ratio = lum / 255;
-
-    if (mode === 'darker-higher') {
-      // luminance 0 → maxHeight, luminance 255 → minHeight
-      result[entry.matched_hex] = maxHeight - ratio * range;
-    } else {
-      // luminance 0 → minHeight, luminance 255 → maxHeight
-      result[entry.matched_hex] = minHeight + ratio * range;
+    const display = reliefHeightKey(entry.matched_hex);
+    const ratio = hexToLuminance(remaps.get(display) ?? display) / 255;
+    for (const key of reliefHeightKeys(entry)) {
+      const pixels = entry.height_key_counts?.[key] ?? entry.pixel_count;
+      const previous = dominant.get(key);
+      if (previous && (previous.pixels > pixels || (previous.pixels === pixels && previous.display <= display))) continue;
+      dominant.set(key, { pixels, display });
+      result[key] = minHeight + (mode === "darker-higher" ? 1 - ratio : ratio) * range;
     }
   }
 

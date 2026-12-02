@@ -1,6 +1,7 @@
 import { ColorMode, StructureMode } from "../api/types";
 import {
   resolveConverterSourceSelection,
+  effectiveConverterColorMode,
   useConverterStore,
 } from "../stores/converter";
 import { useWidgetStore } from "../stores/widgetStore";
@@ -279,7 +280,7 @@ function recommendedBackingThicknessMm(
     BACKING_LAYER_HEIGHT_MM;
   const colorPasses =
     converter.structure_mode === StructureMode.DOUBLE_SIDED &&
-    converter.color_mode !== ColorMode.FIVE_COLOR_EXT
+    effectiveConverterColorMode(converter) !== ColorMode.FIVE_COLOR_EXT
       ? 2
       : 1;
   const unquantizedBacking =

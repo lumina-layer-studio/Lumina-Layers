@@ -32,7 +32,7 @@ dependencies = [
     "uv==0.13.7",
     "neroued-vectorizer>=0.1.1",
     "neroued-3mf==0.4.2",
-    "fatcat-metadata==0.1.11",
+    "fatcat-metadata==0.1.12",
 ]
 
 [dependency-groups]

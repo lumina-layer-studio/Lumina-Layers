@@ -242,6 +242,25 @@ describe("converter store cleanup behavior", () => {
     expect(state.layerImagesOpen).toBe(false);
   });
 
+  it("an older 404 cannot expire or finish the current preview's pending request", async () => {
+    const { useConverterStore } = await import("../stores/converter");
+    let rejectOld!: (reason: unknown) => void;
+    let resolveNew!: (response: LayerImagesPayload) => void;
+    fetchLayerImagesMock.mockImplementationOnce(() => new Promise((_, reject) => { rejectOld = reject; }))
+      .mockImplementationOnce(() => new Promise(resolve => { resolveNew = resolve; }));
+    useConverterStore.setState({ sessionId: "old", previewBaseImageUrl: "/api/files/first" });
+    const first = useConverterStore.getState().fetchLayerImages();
+    useConverterStore.setState({ sessionId: "new", previewBaseImageUrl: "/api/files/second" });
+    const second = useConverterStore.getState().fetchLayerImages();
+    rejectOld({ isAxiosError: true, response: { status: 404 } });
+    await first;
+    expect(useConverterStore.getState().layerImagesLoading).toBe(true);
+    expect(useConverterStore.getState().layerImagesExpiredSourceKey).toBeNull();
+    resolveNew({ session_id: "new", layers: [{ layer_index: 0, name: "New", url: "/api/files/new-layer" }] });
+    await second;
+    expect(useConverterStore.getState().layerImages[0].url).toBe("/api/files/new-layer");
+  });
+
   it("ignores stale layer image responses after the preview source changes within the same session", async () => {
     const { buildLayerImagesSourceKey, useConverterStore } = await import("../stores/converter");
     let resolveFetch: ((value: LayerImagesPayload) => void) | undefined;

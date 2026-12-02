@@ -5,8 +5,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 
+from api.errors import preview_session_expired
 from api.dependencies import get_session_store
 from api.schemas.converter import GradientGroupsResponse
 from api.session_store import SessionStore
@@ -63,7 +64,4 @@ def get_gradient_groups(
                 "error_message": str(exc),
             },
         )
-        raise HTTPException(
-            status_code=500,
-            detail="Cached gradient group payload is corrupted",
-        ) from exc
+        raise preview_session_expired("Cached gradient group payload is corrupted") from exc

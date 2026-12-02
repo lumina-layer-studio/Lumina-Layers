@@ -19,7 +19,7 @@ import cv2
 
 from api.structured_logging import get_logger
 from api.worker_diagnostics import report_worker_stage
-from core.errors import CachedPreviewAnalysisError
+from core.errors import CoreError, is_allocation_error
 from core.svg_hole_compensation import validate_svg_compensation_scope
 from core.pipeline import (
     s01_input_validation,
@@ -163,7 +163,11 @@ def run_raster_pipeline(ctx: dict) -> dict:
             modeling_mode=ctx.get("modeling_mode"),
         )
         ctx = s01_input_validation.run(ctx)
+    except CoreError:
+        raise
     except COORDINATOR_HANDLED_ERRORS as exc:
+        if is_allocation_error(exc):
+            raise MemoryError("Allocation failed during conversion.") from exc
         ctx["error"] = f"[S01] {exc}"
         return ctx
     step_timings["S01"] = time.perf_counter() - t0
@@ -190,9 +194,11 @@ def run_raster_pipeline(ctx: dict) -> dict:
         t0 = time.perf_counter()
         try:
             ctx = module.run(ctx)
-        except CachedPreviewAnalysisError:
+        except CoreError:
             raise
         except COORDINATOR_HANDLED_ERRORS as exc:
+            if is_allocation_error(exc):
+                raise MemoryError("Allocation failed during conversion.") from exc
             if optional:
                 log.warning(
                     "Optional step %s failed: %s",
@@ -282,7 +288,11 @@ def run_preview_pipeline(ctx: dict) -> dict:
             modeling_mode=ctx.get("modeling_mode"),
         )
         ctx = p01_preview_validation.run(ctx)
+    except CoreError:
+        raise
     except COORDINATOR_HANDLED_ERRORS as exc:
+        if is_allocation_error(exc):
+            raise MemoryError("Allocation failed during conversion.") from exc
         ctx["error"] = f"[P01] {exc}"
         return ctx
     step_timings["P01"] = time.perf_counter() - t0
@@ -336,7 +346,11 @@ def run_preview_pipeline(ctx: dict) -> dict:
         t0 = time.perf_counter()
         try:
             ctx = module.run(ctx)
+        except CoreError:
+            raise
         except COORDINATOR_HANDLED_ERRORS as exc:
+            if is_allocation_error(exc):
+                raise MemoryError("Allocation failed during conversion.") from exc
             if optional:
                 log.warning(
                     "Optional step %s failed: %s",

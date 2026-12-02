@@ -266,11 +266,11 @@ def test_cancellation_drains_publication_before_rolling_back(
     if cancel_during_rollback:
         close = store.close
 
-        def blocked_close(session_id: str) -> int:
+        def blocked_close(session_id: str, *, registry: FileRegistry | None = None) -> int:
             rollback_entered.set()
             if not release_rollback.wait(timeout=10):
                 raise RuntimeError("Test did not release rollback")
-            return close(session_id)
+            return close(session_id, registry=registry)
 
         monkeypatch.setattr(store, "close", blocked_close)
 

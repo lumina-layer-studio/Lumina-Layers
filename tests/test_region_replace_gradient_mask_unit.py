@@ -21,6 +21,7 @@ from api.dependencies import get_file_registry, get_session_store
 from api.file_registry import FileRegistry
 from api.session_store import SessionStore
 from core.gradient_group_analyzer import REGION_ID_ENCODING_MULTIPLIER
+from tests.structured_error_assertions import expired_preview_message
 
 
 # ---------------------------------------------------------------------------
@@ -214,7 +215,7 @@ def test_gradient_region_replace_without_cached_map_returns_409(
         },
     )
     assert response.status_code == 409, response.text
-    assert "gradient_region_id_map" in response.json()["detail"]
+    assert "gradient_region_id_map" in expired_preview_message(response.json()["detail"])
 
 
 def test_gradient_region_replace_unknown_region_returns_404(

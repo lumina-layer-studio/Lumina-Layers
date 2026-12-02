@@ -185,7 +185,10 @@ def test_generate_rejects_incomplete_manual_mapping_before_worker(native_project
         detail = response.json()["detail"]
         assert detail["code"] == "template_material_mapping"
         assert detail["field"] == "filament_nozzle_map"
-        assert detail["material_count"] == 8
+        assert detail["source_slots"] == detail["material_count"] == 8
+        assert detail["target_slots"] == 4
+        assert detail["source_slicer"] == "BambuStudio"
+        assert detail["source_version"] == H2C_SOURCE_VERSION
         assert detail["value_count"] == size
         assert "Bambu Studio" in detail["message"]
         assert "import" in detail["message"]

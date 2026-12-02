@@ -134,7 +134,7 @@ def test_source_color_pick_rejects_background_click(
     assert "background" in response.json()["detail"].lower()
 
 
-def test_source_color_pick_unknown_session_returns_404(
+def test_source_color_pick_unknown_session_requires_preview(
     client_with_store: tuple[TestClient, SessionStore],
 ) -> None:
     client, _store = client_with_store
@@ -144,7 +144,8 @@ def test_source_color_pick_unknown_session_returns_404(
         json={"session_id": "missing", "x": 0, "y": 0},
     )
 
-    assert response.status_code == 404
+    assert response.status_code == 409
+    assert response.json()["detail"]["action"] == "rerun_preview"
 
 
 def test_source_color_pick_missing_cache_returns_409(

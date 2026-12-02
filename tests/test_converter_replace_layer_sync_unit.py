@@ -19,6 +19,7 @@ from api.routers.converter import replace as replace_router
 from api.routers.converter.preview import get_layer_images
 from api.session_store import SessionStore
 from api.structured_logging import bind_session_id, set_request_id
+from tests.structured_error_assertions import expired_preview_message
 
 _test_store: SessionStore = SessionStore(ttl=1800)
 _test_registry: FileRegistry = FileRegistry()
@@ -267,8 +268,8 @@ class TestReplaceColorLayerSync:
 
         assert response.status_code == 409
         detail = response.json()["detail"]
-        assert "Re-run preview" in detail
-        assert str(stale_path) not in detail
+        assert "Re-run preview" in expired_preview_message(detail)
+        assert str(stale_path) not in str(detail)
         assert _test_store.get(sid)["replacement_regions"] == []
         assert is_preview_cache_artifact_ref(_test_store.get(sid)["preview_cache"])
 
@@ -492,7 +493,7 @@ class TestLayerImagesCache:
         assert payload["session_id"] == sid
         assert len(payload["layers"]) == 1
         assert payload["layers"][0]["layer_index"] == 0
-        assert payload["layers"][0]["name"] == "Layer 0"
+        assert payload["layers"][0]["name"] == "Optical layer 1"
         assert payload["layers"][0]["url"].startswith("/api/files/")
         layer = _decode_layer_png(payload["layers"][0]["url"])
         np.testing.assert_array_equal(
@@ -520,6 +521,7 @@ class TestLayerImagesCache:
         assert [e["name"] for e in first["layers"]] == [
             e["name"] for e in second["layers"]
         ]
+        assert [e["url"] for e in first["layers"]] == [e["url"] for e in second["layers"]]
         assert first_bytes == second_bytes, (
             "cache hit must reuse encoded PNG bytes byte-for-byte"
         )
@@ -563,7 +565,7 @@ class TestLayerImagesCache:
         first_bytes = [_read_bytes(entry["url"]) for entry in first["layers"]]
 
         cached_entry = _test_store.get(sid)["layer_images_cache"]
-        tracked_paths = set(_test_store.get_temp_file_paths(sid))
+        tracked_paths = {e["path"] for e in _test_registry.get_session_entries(sid).values()}
         assert cached_entry["layers"]
         for item in cached_entry["layers"]:
             assert "png_bytes" not in item
@@ -603,8 +605,8 @@ class TestLayerImagesCache:
 
         assert response.status_code == 409
         detail = response.json()["detail"]
-        assert "Re-run preview" in detail
-        assert stale_path not in detail
+        assert "Re-run preview" in expired_preview_message(detail)
+        assert stale_path not in str(detail)
 
     def test_artifact_cache_hit_survives_stale_source_fields(
         self,

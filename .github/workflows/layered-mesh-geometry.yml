@@ -164,6 +164,7 @@ jobs:
           tests/test_svg_viewport_dimensions_unit.py
           tests/test_3mf_native_dependency_unit.py
           tests/test_source_dependencies_unit.py
+          tests/test_uv_dependency_manifest_unit.py
           tests/test_start_all_dependencies_unit.py
           tests/test_source_install_verifier_unit.py -q
 
@@ -248,5 +249,6 @@ jobs:
           tests/test_svg_viewport_dimensions_unit.py
           tests/test_3mf_native_dependency_unit.py
           tests/test_source_dependencies_unit.py
+          tests/test_uv_dependency_manifest_unit.py
           tests/test_start_all_dependencies_unit.py
           tests/test_source_install_verifier_unit.py -q

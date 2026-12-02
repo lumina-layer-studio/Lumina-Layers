@@ -374,7 +374,8 @@ function resolveGradientCardPreviewError(err: unknown): string {
 }
 
 function resolveGradientCardSaveError(err: unknown): string {
-  const detail = extractErrorDetail(err);
+  const rawDetail = (err as ErrorWithResponseDetail | null)?.response?.data?.detail;
+  const detail = typeof rawDetail === "string" ? rawDetail.trim() : extractErrorDetail(err);
   if (detail) {
     if (matchesAnyPattern(detail, GRADIENT_CARD_SAVE_SESSION_DETAIL_PATTERNS)) {
       return tRuntime("mat_gradient_save_session_expired_error");

@@ -400,6 +400,8 @@ def _point_on_segment(point: Point2D, start: Point2D, end: Point2D) -> bool:
     px, py = point
     ax, ay = start
     bx, by = end
+    if start == end:
+        return abs(px - ax) <= _EPSILON and abs(py - ay) <= _EPSILON
     cross = (px - ax) * (by - ay) - (py - ay) * (bx - ax)
     if abs(cross) > _EPSILON:
         return False
@@ -460,7 +462,9 @@ def _rect_edges(rect: Rect) -> tuple[tuple[Point2D, Point2D], ...]:
 
 def _polygon_edges(polygon: Sequence[Point2D]) -> Iterable[tuple[Point2D, Point2D]]:
     for index, point in enumerate(polygon):
-        yield point, polygon[(index + 1) % len(polygon)]
+        end = polygon[(index + 1) % len(polygon)]
+        if point != end:
+            yield point, end
 
 
 def _rect_inside_polygon(rect: Rect, polygon: Sequence[Point2D]) -> bool:

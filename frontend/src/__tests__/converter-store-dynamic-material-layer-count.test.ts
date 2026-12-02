@@ -157,7 +157,7 @@ describe("converter store dynamic material layer count", () => {
         materialMaxLayerCount: 9,
         spacer_thick: 0.2,
       }),
-    ).toBeCloseTo(0.72, 10);
+    ).toBeCloseTo(0.8, 10);
     expect(
       getMaterialArchiveReliefMinimumTotalHeight({
         source_version: "material",
@@ -166,7 +166,7 @@ describe("converter store dynamic material layer count", () => {
         materialMaxLayerCount: 9,
         spacer_thick: 0.2,
       }),
-    ).toBeCloseTo(0.4, 10);
+    ).toBeCloseTo(0.48, 10);
   });
 
   it("invalidates an active dynamic preview when tolerance changes", () => {

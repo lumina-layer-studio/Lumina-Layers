@@ -18,6 +18,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from api.errors import internal_processing_error, preview_session_expired, to_http_exception
 from api.dependencies import get_file_registry, get_session_store, get_worker_pool
 from api.export_device_validation import validate_export_device_selection
 from api.file_registry import FileRegistry
@@ -52,10 +53,6 @@ from .common import (
 
 router = APIRouter()
 log = get_logger(__name__)
-_COLOR_CARD_GENERATION_FAILED_DETAIL = (
-    "Color card 3MF generation failed. Re-run preview and try "
-    "generating the color card again."
-)
 
 
 def _remove_temp_path(path: str | None) -> None:
@@ -75,15 +72,9 @@ def _require_color_card_cache_metadata(session_data: dict) -> dict:
     """
     cache = session_data.get("preview_cache")
     if cache is None:
-        raise HTTPException(
-            status_code=409,
-            detail=PREVIEW_CACHE_UNAVAILABLE_DETAIL,
-        )
+        raise preview_session_expired(PREVIEW_CACHE_UNAVAILABLE_DETAIL)
     if not isinstance(cache, dict):
-        raise HTTPException(
-            status_code=409,
-            detail=PREVIEW_CACHE_INVALID_DETAIL,
-        )
+        raise preview_session_expired(PREVIEW_CACHE_INVALID_DETAIL)
     if is_preview_cache_artifact_ref(cache):
         return get_preview_cache_metadata(cache)
     return cache
@@ -160,10 +151,7 @@ async def generate_color_card(
     session_material_source = session_data.get("material_source", "lut")
     if session_material_source != "material_archive":
         if not lut_path or not os.path.exists(lut_path):
-            raise HTTPException(
-                status_code=409,
-                detail=LUT_DATA_UNAVAILABLE_DETAIL,
-            )
+            raise preview_session_expired(LUT_DATA_UNAVAILABLE_DETAIL)
     else:
         lut_path = "__material_archive__"
 
@@ -185,17 +173,11 @@ async def generate_color_card(
     # 2. Extract unique colours from preview cache
     color_palette = cache.get("color_palette")
     if not color_palette:
-        raise HTTPException(
-            status_code=409,
-            detail=PREVIEW_COLOR_PALETTE_UNAVAILABLE_DETAIL,
-        )
+        raise preview_session_expired(PREVIEW_COLOR_PALETTE_UNAVAILABLE_DETAIL)
 
     hex_colors = [entry["hex"] for entry in color_palette if "hex" in entry]
     if not hex_colors:
-        raise HTTPException(
-            status_code=409,
-            detail="color_palette contains no hex entries.",
-        )
+        raise preview_session_expired("color_palette contains no hex entries.")
 
     log.info(
         "Color card generation started",
@@ -302,10 +284,7 @@ async def generate_color_card(
             params,
         )
     except ROUTER_HANDLED_ERRORS:
-        raise HTTPException(
-            status_code=500,
-            detail=_COLOR_CARD_GENERATION_FAILED_DETAIL,
-        )
+        raise internal_processing_error("export")
     worker_elapsed = time.perf_counter() - worker_t0
 
     # 6. Register result files
@@ -314,10 +293,7 @@ async def generate_color_card(
     status_msg: str = result.get("status_msg", "")
 
     if not threemf_path or not os.path.exists(threemf_path):
-        raise HTTPException(
-            status_code=500,
-            detail=_COLOR_CARD_GENERATION_FAILED_DETAIL,
-        )
+        raise internal_processing_error("export")
 
     placement_warnings = read_wipe_tower_placement_warnings(threemf_path)
 
@@ -344,10 +320,7 @@ async def generate_color_card(
                     "path": threemf_path,
                 },
             )
-            raise HTTPException(
-                status_code=500,
-                detail=_COLOR_CARD_GENERATION_FAILED_DETAIL,
-            ) from exc
+            raise to_http_exception(exc, "export") from exc
 
         if glb_path and os.path.exists(glb_path):
             try:

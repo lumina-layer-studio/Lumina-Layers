@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReplacementHistoryResponse, SelectionDocumentResponse } from "../api/types";
 import { getEditorSelection, mutateEditorSelection, replacementHistory } from "../api/converter";
@@ -85,6 +85,32 @@ beforeEach(() => {
 });
 
 describe("palette shared selection and history", () => {
+  it("keeps split colors selectable, counts merged coverage once, and hides per-color edits for grayscale", async () => {
+    vi.mocked(getEditorSelection).mockResolvedValueOnce(selection(0, [], false));
+    await useConverterStore.getState().hydrateSelectionDocument();
+    vi.mocked(mutateEditorSelection).mockResolvedValueOnce(selection(1, ["2244dd"]));
+    useConverterStore.setState({
+      enable_relief: true, autoHeightMode: "darker-higher", heightmap_max_height: 2,
+      palette: [
+        { quantized_hex: "cc2222", matched_hex: "cc2222", height_keys: ["aa0000", "bb0000"],
+          height_key_counts: { aa0000: 2, bb0000: 1 }, pixel_count: 3, percentage: 75 },
+        { quantized_hex: "2244dd", matched_hex: "2244dd", height_keys: [], pixel_count: 1, percentage: 25 },
+      ],
+    });
+    render(<PalettePanel />);
+    const swatches = within(screen.getByRole("listbox"));
+    expect(swatches.getAllByRole("button")).toHaveLength(2);
+    expect(swatches.getByText("75.0%")).toBeVisible();
+    expect(swatches.getByText("25.0%")).toBeVisible();
+    expect(swatches.getAllByRole("slider")).toHaveLength(3);
+    fireEvent.change(swatches.getByRole("slider", { name: "#bb0000" }), { target: { value: "1.2" } });
+    expect(useConverterStore.getState().manualColorHeights?.bb0000).toBeCloseTo(1.2);
+    act(() => useConverterStore.getState().setAutoHeightMode("use-heightmap"));
+    expect(swatches.queryByRole("slider")).toBeNull();
+    fireEvent.click(swatches.getByRole("button", { name: /颜色 2244dd/ }));
+    await waitFor(() => expect(swatches.getByRole("button", { name: /颜色 2244dd/ })).toHaveAttribute("aria-pressed", "true"));
+  });
+
   it("records palette selection and chip removal in the shared selection history", async () => {
     vi.mocked(getEditorSelection).mockResolvedValueOnce(selection(0, [], false));
     await useConverterStore.getState().hydrateSelectionDocument();

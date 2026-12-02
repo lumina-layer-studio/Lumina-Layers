@@ -213,13 +213,18 @@ describe("useVectorPreviewRenderer", () => {
     const oldStatus = deferred<object>();
     const newAck = deferred<object>();
     getGlbStatus.mockReturnValueOnce(oldStatus.promise);
-    rebuildRendererMock.mockReturnValueOnce(newAck.promise);
     seedEligibleSession();
     useConverterStore.setState({ _pollAsyncGlb: realPollAsyncGlb });
     useConverterStore.getState()._pollAsyncGlb();
     await vi.advanceTimersByTimeAsync(500);
-    expect(getGlbStatus).toHaveBeenCalledWith("vector-session");
+    expect(getGlbStatus).toHaveBeenCalledExactlyOnceWith("vector-session", expect.objectContaining({
+      expectedJobToken: undefined,
+      isCurrent: expect.any(Function),
+    }));
+    const { isCurrent } = getGlbStatus.mock.calls[0][1];
+    expect(isCurrent()).toBe(true);
 
+    rebuildRendererMock.mockReturnValueOnce(newAck.promise);
     const rebuild = useConverterStore.getState().rebuildVectorPreviewRenderer(true);
     await Promise.resolve();
     oldStatus.resolve({
@@ -235,6 +240,11 @@ describe("useVectorPreviewRenderer", () => {
     newAck.resolve({ session_id: "vector-session", status: "pending", job_token: "new" });
     await rebuild;
     await vi.advanceTimersByTimeAsync(500);
+    expect(isCurrent()).toBe(false);
+    expect(getGlbStatus).toHaveBeenLastCalledWith("vector-session", expect.objectContaining({
+      expectedJobToken: "new",
+      isCurrent: expect.any(Function),
+    }));
     expect(displayedBeforeAck).toBe("/api/files/current.glb");
     expect(useConverterStore.getState().previewGlbUrl).toBe("/api/files/new.glb");
   });

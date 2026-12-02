@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from fastapi.params import Form as FormParameter
 from PIL import Image
 
-from api.errors import to_http_exception
+from api.errors import preview_session_expired, resource_error, to_http_exception
 from api.dynamic_material_settings import normalize_dynamic_material_settings
 from api.file_bridge import ndarray_to_png_bytes, pil_to_png_bytes
 from api.gradient_group_payload import compute_gradient_group_payload
@@ -24,7 +24,7 @@ from api.preview_cache_artifacts import (
 from api.selection_state import RECIPE_OVERRIDE_APPLIED_MASKS_KEY
 from api.session_store import SessionStore
 from api.structured_logging import bind_session_id, get_logger
-from config import PrinterConfig
+from core.print_layers import resolve_layer_height_mm
 from core.material_lut_synthesis import infer_material_archive_base_channel_idx
 from core.model_surface.types import MODEL_SURFACE_ARTWORK_NO_OVERLAP
 from core.model_surface.validation import (
@@ -469,6 +469,7 @@ def _resolve_session_dynamic_material_settings(
             status_code=409,
             detail={
                 "code": "dynamic_material_preview_mismatch",
+                "action": "rerun_preview", "recoverable": True,
                 "message": (
                     "Dynamic material settings differ from the preview. "
                     "Re-run preview before generating."
@@ -567,7 +568,8 @@ def _resolve_material_archive_optical_layer_count(
         dynamic_maximum = _positive_int(
             session_data.get("material_max_layer_count", 10)
         )
-        return dynamic_maximum if dynamic_maximum is not None else 10
+        # Ignore the dormant fixed-layer setting but retain any longer custom recipe.
+        return max(dynamic_maximum or 10, _recipe_override_layer_count(recipe_overrides) or 0)
 
     candidates: list[int] = []
 
@@ -612,6 +614,7 @@ def _validate_material_archive_relief_minimum_height(
     cache: dict | None = None,
     cache_ref: dict | None = None,
     material_layer_count: object | None = None,
+    layer_height_mm: float | None = None,
     requested_color_layers: object | None = None,
     recipe_overrides: list[dict[str, object]] | None = None,
 ) -> None:
@@ -631,7 +634,14 @@ def _validate_material_archive_relief_minimum_height(
     if optical_layers is None:
         return
 
-    min_height_mm = optical_layers * float(PrinterConfig.LAYER_HEIGHT)
+    metadata = (cache_ref or {}).get("metadata") or {}
+    stored = {**metadata, **(cache or {}), **(session_data or {})}
+    layer_height = resolve_layer_height_mm({
+        "material_source": material_source,
+        "layer_height_mm": layer_height_mm or stored.get("layer_height_mm"),
+        "material_layer_height_mm": stored.get("material_layer_height_mm"),
+    })
+    min_height_mm = (optical_layers + 1) * layer_height
     mode = height_mode or "color"
     if mode == "heightmap":
         requested = float(heightmap_max_height or 0.0)
@@ -640,7 +650,7 @@ def _validate_material_archive_relief_minimum_height(
                 status_code=422,
                 detail=(
                     "Material-archive relief heightmap_max_height must be at least "
-                    f"{_format_mm(min_height_mm)} for {optical_layers} optical layers; "
+                    f"{_format_mm(min_height_mm)} for {optical_layers} optical layers and one backing layer; "
                     f"received {_format_mm(requested)}."
                 ),
             )
@@ -658,7 +668,7 @@ def _validate_material_archive_relief_minimum_height(
             status_code=422,
             detail=(
                 "Material-archive relief color heights must be at least "
-                f"{_format_mm(min_height_mm)} for {optical_layers} optical layers; "
+                f"{_format_mm(min_height_mm)} for {optical_layers} optical layers and one backing layer; "
                 f"received minimum {_format_mm(min_color_height)}."
             ),
         )
@@ -686,7 +696,7 @@ def _require_session(store: SessionStore, session_id: str) -> dict:
     bind_session_id(session_id)
     data = store.get(session_id)
     if data is None:
-        raise HTTPException(status_code=404, detail=f"Session {session_id} not found")
+        raise preview_session_expired()
     return data
 
 
@@ -792,11 +802,13 @@ def _require_preview_cache(
     """
     cache = session_data.get("preview_cache")
     if cache is None:
-        raise HTTPException(status_code=409, detail=PREVIEW_CACHE_UNAVAILABLE_DETAIL)
+        raise preview_session_expired(PREVIEW_CACHE_UNAVAILABLE_DETAIL)
     if is_preview_cache_artifact_ref(cache):
         try:
             return hydrate_preview_cache(cache, fields=None if fields is None else set(fields))
-        except (OSError, EOFError, ValueError) as exc:
+        except (OSError, EOFError, ValueError, MemoryError) as exc:
+            if mapped := resource_error(exc, "preview"):
+                raise mapped from exc
             log.warning(
                 "Preview cache artifact unavailable",
                 extra={
@@ -806,7 +818,7 @@ def _require_preview_cache(
                     "error_message": str(exc),
                 },
             )
-            raise HTTPException(status_code=409, detail=PREVIEW_CACHE_UNAVAILABLE_DETAIL) from exc
+            raise preview_session_expired(PREVIEW_CACHE_UNAVAILABLE_DETAIL) from exc
     return cache
 
 

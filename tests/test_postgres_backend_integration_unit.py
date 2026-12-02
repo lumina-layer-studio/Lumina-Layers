@@ -135,6 +135,61 @@ def test_postgres_file_registry_register_resolve_and_cleanup(postgres_engine: ob
     assert os.path.exists(path) is False
 
 
+def test_concurrent_cleanup_keeps_final_file_until_last_postgres_owner(postgres_engine, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from api.file_registry_postgres import PostgresFileRegistryBackend
+
+    registry = PostgresFileRegistryBackend(postgres_engine)
+    path = tmp_path / "layer.png"
+    path.write_bytes(b"layer")
+    alias = tmp_path / "alternative.png"
+    alias.symlink_to(path)
+    ids = [registry.register_path(f"session-{i}", str(alias if i % 2 else path)) for i in range(7)]
+    ids.append(registry.register_path("last", str(path)))
+    # A row from a previous server keeps its original spelling during a rolling upgrade.
+    from sqlalchemy import text
+    with postgres_engine.begin() as conn:
+        conn.execute(text("UPDATE files SET physical_key=NULL WHERE owner_id=:owner"), {"owner": "last"})
+    assert registry.referenced_paths({str(path), str(alias)}) == {str(path), str(alias)}
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(registry.cleanup_file, ids[:-1]))
+    assert registry.resolve(ids[-1]) == (str(path), "layer.png")
+    registry.cleanup_file(ids[-1])
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("previous_revision", ["003", "004"])
+def test_file_path_migration_preserves_legacy_downloads(postgres_engine, tmp_path, previous_revision):
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import text
+    from api.file_registry_postgres import PostgresFileRegistryBackend
+
+    path = tmp_path / "cached.png"
+    path.write_bytes(b"preview")
+    alias = tmp_path / "old-spelling.png"
+    alias.symlink_to(path)
+    registry = PostgresFileRegistryBackend(postgres_engine)
+    old = registry.register_path("old", str(alias))
+    kept = registry.register_path("kept", str(path))
+    unavailable = tmp_path / "offline.png"
+    unavailable.touch()
+    absent = registry.register_path("offline", str(unavailable))
+    unavailable.unlink()
+    config = Config(str(ALEMBIC_INI))
+    command.downgrade(config, previous_revision)
+    command.upgrade(config, "head")
+    with postgres_engine.begin() as conn:
+        keys = conn.execute(text("SELECT DISTINCT physical_key FROM files")).scalars().all()
+        original = conn.execute(text("SELECT storage_key FROM files WHERE owner_id=\'old\'")).scalar_one()
+        assert original == str(alias)
+    stat = path.stat()
+    assert set(keys) == {f"inode:{stat.st_dev}:{stat.st_ino}", None}
+    assert registry.resolve(absent) is None
+    registry.cleanup_file(old)
+    assert registry.resolve(kept) == (str(path), path.name)
+
+
 def test_postgres_file_registry_preserves_non_uuid_owner_ids(postgres_engine: object) -> None:
     """Postgres registry should retain arbitrary FileRegistry owner IDs.
     Postgres registry 应保留任意 FileRegistry owner ID。
@@ -156,3 +211,140 @@ def test_postgres_file_registry_preserves_non_uuid_owner_ids(postgres_engine: ob
     assert registry.cleanup_session(owner_id) == 1
     assert registry.resolve(file_id) is None
     assert os.path.exists(path) is False
+
+
+@pytest.fixture(params=["memory", "postgres"])
+def file_stores(request):
+    from api.file_registry import FileRegistry
+    from api.session_store import SessionStore
+    if request.param == "memory":
+        return SessionStore(), FileRegistry()
+    from api.file_registry_postgres import PostgresFileRegistryBackend
+    from api.session_store_postgres import PostgresSessionBackend
+    engine = request.getfixturevalue("postgres_engine")
+    return PostgresSessionBackend(engine=engine), PostgresFileRegistryBackend(engine)
+
+
+def test_shared_file_survives_periodic_session_directory_cleanup(file_stores, tmp_path, monkeypatch):
+    import time
+    from api.app import _run_cleanup_pass
+    store, registry = file_stores
+    wall = time.time()
+    monkeypatch.setattr(time, "time", lambda: wall)
+    old = store.create()
+    folder = tmp_path / "session"
+    folder.mkdir()
+    kept = folder / "shared.bin"
+    kept.write_bytes(b"download")
+    unused = folder / "unused.bin"
+    unused.touch()
+    store.register_temp_file(old, str(folder))
+    registry.register_path(old, str(kept))
+    wall += 1200
+    active = store.create()
+    download = registry.register_path(active, str(kept))
+    wall += 700
+    _run_cleanup_pass(active_session_store=store, active_file_registry=registry)
+    assert not store.exists(old) and store.exists(active)
+    assert Path(registry.resolve(download)[0]).read_bytes() == b"download"
+    assert not unused.exists()
+
+
+def test_directory_release_keeps_target_until_last_link_download_closes(file_stores, tmp_path):
+    store, registry = file_stores
+    session = store.create()
+    owned = tmp_path / "session"
+    owned.mkdir()
+    target = owned / "registered-by-directory"
+    target.write_bytes(b"retained")
+    store.register_temp_file(session, str(owned))
+    alias = tmp_path / "link"
+    alias.symlink_to(target)
+    download = registry.register_path("other", str(alias))
+    store.close(session, registry=registry)
+    assert Path(registry.resolve(download)[0]).read_bytes() == b"retained"
+    registry.cleanup_file(download)
+    assert not target.exists() and not os.path.lexists(alias)
+
+
+def test_case_aliases_and_distinct_case_sensitive_names(file_stores, tmp_path):
+    _, registry = file_stores
+    first, second = tmp_path / "CAP.bin", tmp_path / "cap.bin"
+    first.write_bytes(b"one")
+    if not second.exists():
+        second.write_bytes(b"two")
+    shared = first.samefile(second)
+    a = registry.register_path("one", str(first))
+    b = registry.register_path("two", str(second))
+    assert registry.cleanup_file(a) == 1
+    assert Path(registry.resolve(b)[0]).read_bytes() == (b"one" if shared else b"two")
+    assert registry.cleanup_file(b) == 1 and not second.exists()
+
+
+@pytest.mark.parametrize("last_expires", [False, True])
+def test_last_symlink_releases_registered_names_only(file_stores, tmp_path, last_expires, monkeypatch):
+    _, registry = file_stores
+    target, alias = tmp_path/"owned.bin", tmp_path/"registered-link"
+    target.write_bytes(b"owned")
+    alias.symlink_to(target)
+    first = registry.register_path("first", str(target))
+    last = registry.register_path("last", str(alias), ttl_seconds=0 if last_expires else None)
+    assert registry.cleanup_file(first) == 1 and alias.read_bytes() == b"owned"
+    assert (registry.cleanup_expired() if last_expires else registry.cleanup_file(last)) == 1
+    assert not target.exists() and not os.path.lexists(alias)
+    outside = tmp_path/"unmanaged"
+    outside.mkdir()
+    monkeypatch.setattr("api.file_registry.MATERIALS_DIR", str(outside))
+    external = outside/"external.bin"
+    external.write_bytes(b"keep")
+    alias.symlink_to(external)
+    registry.cleanup_file(registry.register_path("link-only", str(alias)))
+    assert external.read_bytes() == b"keep" and not os.path.lexists(alias)
+    protected_alias = tmp_path / outside.name.upper() / external.name
+    if protected_alias.exists():
+        registry.cleanup_file(registry.register_path("catalog", str(protected_alias)))
+        assert external.read_bytes() == b"keep"
+
+
+def test_replaced_path_preserves_new_file_and_expires_the_old_download(file_stores, tmp_path):
+    _, registry = file_stores
+    path, fresh = tmp_path / "result", tmp_path / "new-result"
+    path.write_bytes(b"old")
+    first = registry.register_path("old", str(path))
+    fresh.write_bytes(b"new")
+    fresh.replace(path)
+    second = registry.register_path("new", str(path))
+    assert registry.resolve(first) is None
+    assert Path(registry.resolve(second)[0]).read_bytes() == b"new"
+    assert registry.cleanup_file(second) == 1 and not path.exists()
+
+
+def test_registration_fails_after_last_cleanup_wins_the_path_lock(file_stores, tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    _, registry = file_stores
+    path = tmp_path/"result.bin"
+    path.touch()
+    first = registry.register_path("first", str(path))
+    deleting, registering, release = Event(), Event(), Event()
+    original = registry._delete_path
+
+    def delete(p):
+        deleting.set()
+        assert release.wait(5)
+        return original(p)
+
+    def register():
+        registering.set()
+        return registry.register_path("second", str(path))
+
+    monkeypatch.setattr(registry, "_delete_path", delete)
+    with ThreadPoolExecutor(2) as pool:
+        cleaned = pool.submit(registry.cleanup_file, first)
+        assert deleting.wait(5)
+        new = pool.submit(register)
+        assert registering.wait(5)
+        release.set()
+        assert cleaned.result(timeout=5) == 1
+        with pytest.raises(FileNotFoundError):
+            new.result(timeout=5)

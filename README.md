@@ -217,7 +217,7 @@ Open the frontend address printed by the launcher, normally `http://localhost:41
 
 Source installs do not connect to an online material library by default. Local material profiles work offline. To connect a Registry you host or are authorized to use, configure its service URL separately; see the [Registry connection guide](docs/material-registry-connection.md).
 
-Installing `requirements.txt` downloads the PyPI wheels for `fatcat-metadata==0.1.11`, `neroued-3mf==0.4.2` and `lumina-svg-core==0.3.5`. See [the native dependency guide](docs/desktop-electron.md) for supported platforms.
+Installing `requirements.txt` downloads the PyPI wheels for `fatcat-metadata==0.1.12`, `neroued-3mf==0.4.2` and `lumina-svg-core==0.3.5`. See [the native dependency guide](docs/desktop-electron.md) for supported platforms.
 
 Startup checks the selected Python environment and frontend dependencies before starting services. Missing packages, incompatible versions and native-module load failures include a repair command for that interpreter. Run `python start_all.py --check-dependencies` to check without starting, or `python api_server.py --check-dependencies` for the backend alone. After updating the source, rerun the Python and pnpm installation commands above in the same virtual environment.
 
@@ -249,7 +249,7 @@ The desktop window starts its own Python backend and frontend, so do not also ru
 - Check that the materials and layer height match your profile or preset. Transparent coating follows the model's material type; mixed or unknown types default to PLA. Confirm the actual transparent filament, temperatures, and compatibility warnings in the slicer before printing.
 - Model surface overlay currently cannot be exported together with large-format tiling; choose one of the two workflows.
 - If a large model's wipe tower or brim will not fit, Lumina keeps the warning and lets you download the project. You still need to arrange it in the slicer; a downloaded file has not necessarily been placed or sliced successfully.
-- Prusa export currently uses the **PrusaSlicer 3.0.0-alpha13** preview format. Check compatibility before using another version. Details are in [3MF export](docs/3mf-metadata-export.md).
+- Prusa export currently uses the **PrusaSlicer 3.0.0-alpha15** preview format. Check compatibility before using another version. Details are in [3MF export](docs/3mf-metadata-export.md).
 - Save a JSON project or PNG share card to continue editing later, and keep the original image, presets, and material profiles for important projects.
 
 ## Documentation, community, and support

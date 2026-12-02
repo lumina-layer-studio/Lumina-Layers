@@ -96,7 +96,9 @@ def test_generate_preflight_rejects_invalid_choice_as_http_422(monkeypatch, devi
     with pytest.raises(HTTPException) as error:
         require_material_selection({"lut_name": "example", "external_spool_material": "Red"})
     assert error.value.status_code == 422
-    assert message in error.value.detail
+    assert error.value.detail["code"] == "core_validation_error"
+    assert error.value.detail["recoverable"] is True
+    assert message in error.value.detail["message"]
 
 
 def test_final_export_rejects_material_dropped_after_preflight(tmp_path):

@@ -18,7 +18,6 @@ import pytest
 from PIL import Image, UnidentifiedImageError
 
 from helpers_threemf_manifest import cleanup_paths, export_fixture_3mf
-from utils.bambu_3mf_writer import BambuStudio3MFWriter
 
 
 SLICER_COVERAGE: list[tuple[str, str, str]] = [
@@ -54,21 +53,21 @@ def _assert_png_is_decodable(data: bytes, context: str) -> None:
         pytest.fail(f"{context}: PNG pixel decode failed: {exc}")
 
 
-class TestPlaceholderPngHelper:
-    """Direct contract tests on the placeholder factory itself."""
+class TestProjectedPngIntegrity:
+    """Picking PNGs must retain valid CRCs and exact unblended IDs."""
 
-    def test_placeholder_starts_with_png_signature(self) -> None:
-        data = BambuStudio3MFWriter._build_preview_placeholder_png_bytes()
-        assert data[:8] == b"\x89PNG\r\n\x1a\n", "Placeholder does not start with PNG signature"
+    def test_top_and_pick_pass_full_png_decode(self) -> None:
+        import numpy as np
+        from utils.bambu_3mf_cover import PlatePreviewRenderer
 
-    def test_placeholder_passes_pil_verify(self) -> None:
-        data = BambuStudio3MFWriter._build_preview_placeholder_png_bytes()
-        _assert_png_is_decodable(data, context="placeholder factory")
-
-    def test_placeholder_is_cached_across_calls(self) -> None:
-        a = BambuStudio3MFWriter._build_preview_placeholder_png_bytes()
-        b = BambuStudio3MFWriter._build_preview_placeholder_png_bytes()
-        assert a is b, "Placeholder PNG bytes should be memoized at module level"
+        renderer = PlatePreviewRenderer([[0, 0], [20, 0], [20, 20], [0, 20]])
+        renderer.add_mesh(np.array([[1, 1, 0], [19, 1, 0], [1, 19, 0]]),
+                          np.array([[0, 1, 2]]), (200, 30, 40), 257)
+        for data in renderer.png_bytes():
+            _assert_png_is_decodable(data, context="native projection")
+            with Image.open(io.BytesIO(data)) as image:
+                assert image.size == (512, 512)
+                assert image.mode == "RGBA"
 
 
 class TestExportedPreviewPngsAreValid:

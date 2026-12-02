@@ -38,11 +38,9 @@ from shapely.geometry.base import BaseGeometry
 import trimesh
 
 from api.structured_logging import get_logger
-from config import BedManager, normalize_nozzle_size
-from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm
-from core.errors import (
-    CachedPreviewAnalysisError,
-)
+from config import BedManager
+from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm, resolve_export_plan, resolve_vector_line_width_mm
+from core.errors import CachedPreviewAnalysisError, CoreError
 from core.color_similarity import parse_hex_color, rgb_to_hex
 from core.geometry_utils import create_keychain_loop
 from core.keychain_attachment import (
@@ -58,7 +56,7 @@ from core.material_dynamic_solver import (
 from core.pipeline import p06_bed_rendering, s09_export_3mf
 from core.pipeline.material_dynamic_layers import _record_dynamic_material_error
 from core.pipeline.pipeline_utils import extract_color_palette
-from core.pipeline.processing_ops.svg_rasterizer import rasterize_svg
+from utils.bambu_3mf_cover import render_svg_cover
 from core.pipeline.s08_auxiliary_meshes import (
     _coerce_preview_rgba,
 )
@@ -69,6 +67,7 @@ from core.vector_layer_geometry import (
     build_vector_layered_volume,
     resolve_vector_writer_grid_mm,
 )
+from core.color_modes import is_five_color_extended_mode
 from core.svg_coordinate_domain import (
     SvgCoordinateDomain,
     prepare_print_slabs,
@@ -436,16 +435,6 @@ def _log_vector_preview_timings(
     )
 
 
-def _resolve_vector_line_width_mm(nozzle_size: object) -> str:
-    normalized = normalize_nozzle_size(nozzle_size) or "0.4"
-    try:
-        nozzle_mm = float(normalized)
-    except (TypeError, ValueError):
-        nozzle_mm = 0.4
-    line_width = 0.22 if nozzle_mm <= 0.25 else 0.42
-    return f"{line_width:.2f}"
-
-
 def _coerce_finite_float(value: object, default: float) -> float:
     try:
         result = float(value)
@@ -729,7 +718,7 @@ def _resolve_vector_outline_z_span(
         else ctx.get("color_mode", "")
     )
     is_double = "双面" in structure_mode_text or "Double" in structure_mode_text
-    is_5color = "5-Color Extended" in color_mode_text
+    is_5color = is_five_color_extended_mode(color_mode_text, ctx.get("material_source"))
 
     # build_mesh places 5-Color optical layers above the backing even when
     # structure_mode says double; the current double helper overlaps that
@@ -812,6 +801,7 @@ def _apply_vector_outline_export_transform(
     if should_mirror_vector_export(
         structure_mode_text,
         color_mode_text,
+        material_source=ctx.get("material_source"),
         enable_relief=bool(ctx.get("enable_relief", False)),
     ):
         mirror_x = np.eye(4)
@@ -946,33 +936,11 @@ def _update_bambu_base_layer_ctx_for_vector(
             preserves the historical printer default.\uff08\u5b9e\u9645\u77e2\u91cf\u5c42\u9ad8\uff1b``None``
             \u65f6\u6cbf\u7528\u5386\u53f2\u6253\u5370\u673a\u9ed8\u8ba4\u503c\u3002\uff09
     """
-    layer_h = resolve_layer_height_mm(ctx if layer_height_mm is None else {"layer_height_mm": layer_height_mm})
-    backing_layer_count = max(1, int(round(float(thickness_mm) / layer_h)))
-    base_height_mm = backing_layer_count * layer_h
-    color_height_mm = max(0, int(num_layers)) * layer_h
-    if ctx.get("enable_coating"):
-        color_height_mm += resolve_coating_height_mm(ctx.get("coating_height_mm"))
-
-    structure_mode_text = str(structure_mode or "")
-    color_mode_text = str(color_mode or "")
-    is_double = "\u53cc\u9762" in structure_mode_text or "Double" in structure_mode_text
-    is_5color = "5-Color Extended" in color_mode_text
-
-    if is_5color:
-        face_orientation = "up"
-    elif is_double:
-        face_orientation = "double"
-    elif ctx.get("enable_relief"):
-        face_orientation = "up"
-    else:
-        face_orientation = "down"
-
-    ctx["bambu_base_height_mm"] = float(base_height_mm)
-    ctx["bambu_color_height_mm"] = float(color_height_mm)
-    ctx["bambu_face_orientation"] = face_orientation
-    ctx["enable_base_layer_height_modifier"] = bool(
-        ctx.get("enable_base_layer_height_modifier", True)
-    ) and not bool(ctx.get("enable_relief", False))
+    facts = {**ctx, "structure_mode": structure_mode, "color_mode": color_mode,
+             "color_layers": num_layers, "spacer_thick": thickness_mm}
+    if layer_height_mm is not None:
+        facts["layer_height_mm"] = layer_height_mm
+    ctx.update(resolve_export_plan(facts).mesh_metadata())
 
 
 # ===================================================================
@@ -1654,7 +1622,7 @@ def _run_vector_branch(ctx: dict) -> dict:
         ColorSystem,
         MODELS_DIR,
     )
-    from core.naming import generate_model_filename
+    from core.naming import generate_model_filename, model_storage_filename
     from utils.bambu_3mf_writer import export_scene_with_bambu_metadata
     from utils import Stats
 
@@ -2297,7 +2265,8 @@ def _run_vector_branch(ctx: dict) -> dict:
             _inject_vector_keychain_loop(
                 ctx, scene, vec_preview_colors, list(vec_slot_list), vector_keychain_body(analysis),
                 x_mirrored=should_mirror_vector_export(
-                    structure_mode, vec_color_mode, enable_relief=bool(ctx.get("enable_relief", False)),
+                    structure_mode, vec_color_mode, material_source=ctx.get("material_source"),
+                    enable_relief=bool(ctx.get("enable_relief", False)),
                 ),
             )
 
@@ -2387,7 +2356,8 @@ def _run_vector_branch(ctx: dict) -> dict:
         # 2. Export 3MF
         _report_progress(ctx, 0.72, "\u5bfc\u51fa 3MF \u4e2d... | Exporting 3MF...")
         base_name = os.path.splitext(os.path.basename(image_path))[0]
-        out_path = os.path.join(MODELS_DIR, generate_model_filename(base_name, modeling_mode, color_mode))
+        filename = generate_model_filename(base_name, modeling_mode, color_mode)
+        out_path = os.path.join(MODELS_DIR, model_storage_filename(filename, ctx.get("managed_download")))
 
         vec_slot_names = []
         for geom_name, geom in scene.geometry.items():
@@ -2422,42 +2392,19 @@ def _run_vector_branch(ctx: dict) -> dict:
             )
             return ctx
 
-        _lw = _resolve_vector_line_width_mm(ctx.get("nozzle_size", "0.4"))
-        layer_height_setting = f"{_resolve_vector_layer_height_mm(ctx):g}"
-        vec_print_settings = {
-            "layer_height": layer_height_setting,
-            "initial_layer_height": layer_height_setting,
-            "line_width": _lw,
-            "initial_layer_line_width": _lw,
-        }
+        plan = resolve_export_plan(ctx)
+        vec_print_settings = plan.layer_settings(vector_line_width=resolve_vector_line_width_mm(ctx.get("nozzle_size")))
 
         # ------------------------------------------------------------------
-        # Vector cover thumbnail: rasterize the source SVG itself and
-        # PNG-encode it in-memory. File managers and slicers should show
-        # the original artwork appearance, not the material-layer preview.
-        # The encoded PNG still avoids forwarding the raw .svg path because
-        # Pillow cannot decode SVG in CoverThumbnailBuilder.
-        # 矢量分支封面：直接光栅化源 SVG 并写成内存 PNG。文件管理器和切片
-        # 软件里的封面应展示原图外观，而不是匹配后的耗材分层预览。仍然不把
-        # raw .svg 传给 CoverThumbnailBuilder，因为 Pillow 不能解码 SVG。
+        # Keep the source artwork appearance in the native package and 2D preview.
         if not ctx.get("svg_raster_preview_bytes"):
             cover_render_t0 = time.perf_counter()
             try:
-                cover_rgba = rasterize_svg(
-                    image_path,
-                    target_width_mm,
-                    pixels_per_mm=2.0,
-                    crop_to_content=False,
-                    _min_quality_px=1,
-                    _max_longest_px=512,
-                    _cache_result=False,
-                )
-                from io import BytesIO as _CoverBytesIO
-                from PIL import Image as _CoverImage
+                from io import BytesIO
 
-                cover_pil = _CoverImage.fromarray(cover_rgba, mode="RGBA")
-                cover_buffer = _CoverBytesIO()
-                cover_pil.save(cover_buffer, format="PNG", optimize=False)
+                cover_buffer = BytesIO()
+                cover_image = render_svg_cover(image_path, target_width_mm)
+                cover_image.save(cover_buffer, format="PNG", optimize=False)
                 ctx["svg_raster_preview_bytes"] = cover_buffer.getvalue()
                 log.debug(
                     "Vector cover thumbnail rendered from source SVG",
@@ -2467,10 +2414,10 @@ def _run_vector_branch(ctx: dict) -> dict:
                             (time.perf_counter() - cover_render_t0) * 1000, 3
                         ),
                         "bytes": len(ctx["svg_raster_preview_bytes"]),
-                        "rgba_shape": [int(s) for s in cover_rgba.shape],
+                        "rgba_shape": [cover_image.height, cover_image.width, len(cover_image.getbands())],
                     },
                 )
-                del cover_buffer, cover_pil, cover_rgba
+                del cover_buffer, cover_image
             except (*COORDINATOR_HANDLED_ERRORS, ImportError) as cover_exc:
                 log.warning(
                     "Vector cover thumbnail render failed; will fall back to "
@@ -2483,7 +2430,7 @@ def _run_vector_branch(ctx: dict) -> dict:
                 )
 
         if ctx.get("add_loop"):
-            validate_keychain_export(scene, separate_backing=ctx.get("backing_output") == "separate_project")
+            validate_keychain_export(scene, separate_backing=plan.split_backing)
         export_t0 = time.perf_counter()
         # Cover thumbnail source resolution priority:
         # 1. ``ctx['svg_raster_preview_bytes']`` (rasterized SVG preview bytes
@@ -2512,23 +2459,18 @@ def _run_vector_branch(ctx: dict) -> dict:
             nozzle_size=ctx.get("nozzle_size", "0.4"),
             project_slot_names=vec_slot_list,
             material_types=ctx.get("material_types"),
-            backing_output=ctx.get("backing_output", "same_project"),
+            backing_output="separate_project" if plan.split_backing else "same_project",
             external_spool_material=ctx.get("external_spool_material"),
             native_filament_profiles=ctx.get("native_filament_profiles"),
-            enable_base_layer_height_modifier=(
-                bool(ctx.get("enable_base_layer_height_modifier", True))
-                and not bool(ctx.get("enable_relief", False))
-            ),
+            enable_base_layer_height_modifier=plan.backing.layer_modifier,
             enable_wipe_tower_auto_placement=bool(
                 ctx.get("enable_wipe_tower_auto_placement", True)
             ),
-            enable_relief=bool(ctx.get("enable_relief", False)),
-            base_height_mm=float(ctx.get("bambu_base_height_mm", 0.0)),
-            color_height_mm=float(ctx.get("bambu_color_height_mm", 0.0)),
-            face_orientation=str(ctx.get("bambu_face_orientation", "down")),
-            backing_infill_density_percent=int(
-                ctx.get("backing_infill_density_percent", 100)
-            ),
+            enable_relief=plan.relief,
+            base_height_mm=plan.base_height_mm,
+            color_height_mm=plan.color_height_mm,
+            face_orientation=plan.structure.face,
+            backing_infill_density_percent=plan.backing.requested_density,
             cover_source=vector_cover_source,
             coating_height_mm=coating_height_mm,
             device_profile_id=ctx.get("device_profile_id") or None,
@@ -2540,7 +2482,7 @@ def _run_vector_branch(ctx: dict) -> dict:
                 else None
             ),
         )
-        if ctx.get("backing_output") == "separate_project":
+        if plan.split_backing:
             out_path = exported_path
         vector_timing["export_3mf_s"] = time.perf_counter() - export_t0
         log.info(
@@ -2660,6 +2602,8 @@ def _run_vector_branch(ctx: dict) -> dict:
         ctx["error"] = error_msg
         return ctx
 
+    except CoreError:
+        raise
     except COORDINATOR_HANDLED_ERRORS as e:
         error_msg = (
             f"Vector processing failed: {e}\n\n"

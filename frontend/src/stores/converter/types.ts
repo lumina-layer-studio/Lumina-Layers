@@ -1,6 +1,7 @@
 import type { PresetNameError, SavePresetResult, PresetOptions } from "../conversionPreferences";
 import type { PreviewGlbRender } from "../../utils/vectorPreviewRenderer";
-import type { ApiRequestOptions } from "../../api/client";
+import type { ApiRequestOptions, ConverterErrorMeta } from "../../api/client";
+export type { ConverterErrorMeta } from "../../api/client";
 import type {
   AutoHeightMode,
   BatchPreviewItem,
@@ -213,6 +214,7 @@ export interface ConverterDocumentState {
   base_spacer_thick: number;
   enable_relief: boolean;
   color_height_map: Record<string, number>;
+  manualColorHeights: Record<string, number> | null;
   heightmap_max_height: number;
   enable_outline: boolean;
   outline_width: number;
@@ -393,6 +395,7 @@ export interface ConverterRuntimeState {
   isLoading: boolean;
   isGenerating: boolean;
   error: string | null;
+  errorMeta: ConverterErrorMeta | null;
   previewImageUrl: string | null;
   modelUrl: string | null;
 
@@ -478,6 +481,7 @@ export interface ConverterRuntimeState {
   layerImages: { layer_index: number; name: string; url: string }[];
   layerImagesLoading: boolean;
   layerImagesSourceKey: string | null;
+  layerImagesExpiredSourceKey: string | null;
 
   // 选择工具与统一选区。Legacy fields remain during migration so existing
   // gradient/custom-recipe consumers can be moved without a flag day.

@@ -200,7 +200,9 @@ def test_orca_puzzle_places_tower_using_native_default_or_selected_prime_volume(
         with zipfile.ZipFile(output) as archive:
             placement = json.loads(archive.read("Metadata/lumina_wipe_tower_placement.json"))
         assert placement["placement_applied"]
-        assert _project(output).get("prime_volume") == prime_volume
+        assert _project(output).get("prime_volume") == _project(source).get("prime_volume")
+        if prime_volume is not None:
+            assert _project(output)["prime_volume"] == prime_volume
         tower_depths[prime_volume] = placement["tower"]["estimated_depth_mm"]
 
     assert tower_depths[None] == tower_depths["45"] > tower_depths["30"]

@@ -194,13 +194,13 @@ def test_bundled_machine_registry_keeps_upgraded_ac_and_elegoo_versions() -> Non
     slicers = _slicers_by_id(_load_registry())
 
     anycubic = slicers["AnycubicSlicerNext"][0]
-    assert anycubic["source_version"] == "1.3.2605.22"
+    assert anycubic["source_version"] == "1.3.2611.15"
 
     elegoo = slicers["ElegooSlicer"][0]
-    assert elegoo["source_version"] == "01.05.01.06"
+    assert elegoo["source_version"] == "01.05.03.08"
 
     flash_studio = slicers["FlashStudio"][0]
-    assert flash_studio["source_version"] == "02.01.01.00"
+    assert flash_studio["source_version"] == "02.04.00.10"
     assert {
         machine["display_name"]: [nozzle["nozzle_size"] for nozzle in machine["nozzles"]]
         for machine in flash_studio["machines"]
@@ -214,7 +214,7 @@ def test_bundled_machine_registry_keeps_upgraded_ac_and_elegoo_versions() -> Non
     }
 
     qidi_studio = slicers["QIDIStudio"][0]
-    assert qidi_studio["source_version"] == "02.07.02.60"
+    assert qidi_studio["source_version"] == "02.07.02.73"
     assert {
         machine["display_name"]: [nozzle["nozzle_size"] for nozzle in machine["nozzles"]]
         for machine in qidi_studio["machines"]
@@ -223,6 +223,7 @@ def test_bundled_machine_registry_keeps_upgraded_ac_and_elegoo_versions() -> Non
         "Q2C": ["0.2", "0.4"],
         "X-Max 4": ["0.2", "0.4"],
         "X-Plus 5": ["0.4"],
+        "X-Smart 5": ["0.2", "0.4", "0.6", "0.8"],
     }
 
 
@@ -251,3 +252,34 @@ def test_bundled_machine_registry_contains_acceptance_profiles() -> None:
         "QIDIStudio:qidi:x-max-4:0.4",
         "QIDIStudio:qidi:x-plus-5:0.4",
     } <= ids
+
+
+def test_static_revisions_rebuild_from_vendor_profile_bytes(tmp_path: Path) -> None:
+    import fatcat_metadata
+    from tools.machine_adapter.emitter import build_device_registry_entry
+    from tools.machine_adapter.providers import get_provider
+    from tools.machine_adapter.resolver import resolve_machine_profiles
+
+    book = json.loads((_repo_root() / "machine_registry/registry.json").read_bytes())
+    profiles = Path(fatcat_metadata.__file__).with_name("fatcat_metadata_data") / "native_project_sources/profiles"
+    for snapshot in book["slicers"]:
+        slicer = snapshot["slicer_id"]
+        root = profiles / slicer
+        if slicer == "ElegooSlicer":
+            # The 01.05.03.08 vendor archive uses CRLF for these machine files.
+            # The pinned wheel ships identical JSON with LF. Recreate the vendor bytes for hashing.
+            for file in (root / "Elegoo/machine").rglob("*.json"):
+                target = tmp_path / file.relative_to(root)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(file.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+            root = tmp_path
+        for vendor in {machine["vendor_key"] for machine in snapshot["machines"]}:
+            resolved = {p.name: p for p in resolve_machine_profiles(root=root, vendor_key=vendor)}
+            for machine in snapshot["machines"]:
+                if machine["vendor_key"] != vendor:
+                    continue
+                for nozzle in machine["nozzles"]:
+                    entry = build_device_registry_entry(provider=get_provider(slicer),
+                                                        source_version=snapshot["source_version"],
+                                                        profile=resolved[nozzle["source_profile_name"]])
+                    assert entry["revision"] == nozzle["revision"], nozzle["device_profile_id"]

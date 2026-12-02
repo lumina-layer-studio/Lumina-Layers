@@ -84,7 +84,11 @@ def test_runtime_candidate_does_not_share_a_full_canvas_oracle() -> None:
 def _attach_caplog(caplog: pytest.LogCaptureFixture, logger_name: str, level: int) -> logging.Logger:
     """Attach pytest's capture handler to a non-propagating Lumina logger."""
     logger = logging.getLogger(logger_name)
-    logger.addHandler(caplog.handler)
+    ancestor: logging.Logger | None = logger
+    while ancestor is not None and caplog.handler not in ancestor.handlers:
+        ancestor = ancestor.parent if ancestor.propagate else None
+    if ancestor is None:
+        logger.addHandler(caplog.handler)
     caplog.set_level(level, logger=logger_name)
     return logger
 
@@ -196,6 +200,28 @@ def _make_two_shape_analysis() -> "VectorAnalysis":
             3: [0, 0, 255, 255],
         },
     )
+
+
+def test_component_projects_one_observed_combination_of_identity_color_and_recipe():
+    analysis = _make_two_shape_analysis()
+    analysis.matched_shapes = [{**analysis.matched_shapes[0], "geometry": box(0, 0, 10, 10)}]
+    red, green, blue = (255, 0, 0), (0, 255, 0), (0, 0, 255)
+    identity = np.full((100, 100, 3), red, dtype=np.uint8)
+    identity[:, 40:75] = green
+    identity[:, 75:] = blue
+    display = identity.copy()
+    display[:, 40:] = green
+    material = np.ones((100, 100, 5), dtype=np.int32)
+    material[:, 40:] = 2
+    apply_matched_rgb_overrides_to_analysis(
+        analysis, matched_rgb=display, height_identity_rgb=identity, material_matrix=material,
+        mask_solid=np.ones((100, 100), dtype=bool), img_processor=_build_fake_img_processor(),
+        prefer_cached_material_state=True, strict=True,
+    )
+    shape = analysis.matched_shapes[0]
+    assert tuple(shape["height_identity_rgb"]) == red
+    assert tuple(shape["matched_rgb"]) == red
+    assert shape["recipe"] == [1] * 5
 
 
 def _build_grid_arrays(
@@ -621,7 +647,8 @@ def test_roi_rasterizer_explicit_fully_outside_and_one_pixel_cases() -> None:
                     "f16c4675c94f499284775b2ad6b58d50fef14815b413bfd5b055776572c57e12",
                     "0681b0aa801f7641a8520a4e2dcccaff9cd0a70f2681b25c4195288fc8538c0f",
                     "72e8a0f88bf8a7c8c0b8c8aa922ab57f50d3a246290dd3956afd83cfd72c9b52",
-                    "3450b13c1917927aa279b2ed488a02fd6b6a6f972b6d2e23ab5011046afea13b",
+                    # This polygon spans mixed identities; its winner is an observed joint state.
+                    "d9184c8ac6089d952f2d00fae91112a46579291bc1de84ec62cd4bdda99fab93",
                     "37a81835872dfe1958661546a5cea103ae25e557e3928f87db1f564ec66f8d5b",
                     "7d7bb8171b7e959890ad1af340338dd7acb3ee2ecefc9ab53ff0d8e10957d6e1",
                     "8edbc7805e3114c1d1a12e8ec717f61b1a77d11bbfc5cd87963f1bee7cb04b69",
@@ -636,7 +663,7 @@ def test_roi_projection_matches_independent_base_shape_record_golden(
     expected_changed: int,
     expected_sha256: str,
 ) -> None:
-    """ROI records must match golden output captured from base SHA 8d26399b."""
+    """Preserve the base ROI records except for the mixed polygon corrected by joint voting."""
 
     candidate_analysis = _make_projection_reference_analysis(geometry)
     (

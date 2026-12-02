@@ -38,6 +38,9 @@ import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Literal, NamedTuple, NoReturn, TypedDict
 
+from fastapi import HTTPException
+
+from api.errors import internal_processing_error, preview_session_expired, resource_error, to_http_exception
 from api.file_registry import FileRegistry
 from api.preview_mesh_cache import RecentPreviewMesh, mesh_input_digest
 from api.preview_cache_artifacts import (
@@ -67,7 +70,7 @@ from .common import NON_FATAL_GLB_ERRORS
 log = get_logger(__name__)
 _RECENT_MESH = RecentPreviewMesh()
 atexit.register(_RECENT_MESH.clear)
-_GLB_BUILD_ERRORS = NON_FATAL_GLB_ERRORS + (CoreError,)
+_GLB_BUILD_ERRORS = NON_FATAL_GLB_ERRORS + (CoreError, MemoryError)
 _GLB_CACHE_UNAVAILABLE_MESSAGE = (
     "3D preview cache is unavailable. Re-run preview before updating the 3D preview."
 )
@@ -145,15 +148,31 @@ def _hydrate_cache_for_glb_worker(cache: dict) -> dict:
     try:
         return hydrate_preview_cache_for_worker(cache)
     except (OSError, ValueError, TypeError, KeyError, EOFError) as exc:
+        if resource_error(exc, "preview_3d") is not None:
+            raise
         raise _GlbPreviewCacheUnavailableError(
             _GLB_CACHE_UNAVAILABLE_MESSAGE
         ) from exc
 
 
-def _glb_status_error_text(exc: Exception) -> str:
-    if isinstance(exc, _GlbPreviewCacheUnavailableError):
-        return str(exc)
-    return _GLB_BUILD_FAILED_MESSAGE
+def _glb_failure(exc: Exception, request_id: str | None = None) -> dict:
+    mapped = (preview_session_expired(_GLB_CACHE_UNAVAILABLE_MESSAGE)
+              if isinstance(exc, _GlbPreviewCacheUnavailableError) else to_http_exception(exc, "preview_3d"))
+    legacy_message = _GLB_BUILD_FAILED_MESSAGE if mapped.status_code == 500 else mapped.detail["message"]
+    return {"glb_error": legacy_message, "glb_failure": {
+        "status": mapped.status_code, "detail": {**mapped.detail, "request_id": request_id or uuid.uuid4().hex},
+    }}
+
+
+def glb_status_exception(cache: dict, job_token: str | None) -> HTTPException:
+    state = _cache_state(cache)
+    failure = state.get("glb_failure")
+    if isinstance(failure, dict):
+        return HTTPException(failure["status"], detail={**failure["detail"], "job_token": job_token})
+    # Sessions created before structured GLB errors stored only a public message.
+    mapped = (preview_session_expired() if state.get("glb_error") == _GLB_CACHE_UNAVAILABLE_MESSAGE
+              else internal_processing_error("preview_3d"))
+    return HTTPException(mapped.status_code, detail={**mapped.detail, "job_token": job_token})
 
 
 def _cleanup_unregistered_glb(
@@ -317,6 +336,8 @@ def _build_preview_glb(
             if analytic_path:
                 return _GlbBuildResult(analytic_path, "vector_analytic")
             fallback_reason = "empty_geometry"
+        except MemoryError:
+            raise
         except _AnalyticPreviewUnavailable as exc:
             fallback_reason = str(exc)
         except _GLB_BUILD_ERRORS as exc:
@@ -465,6 +486,7 @@ def schedule_glb_build(
                 # 清空旧结果让状态查询立即返回 pending。
                 "glb_url": None,
                 "glb_error": None,
+                "glb_failure": None,
                 "glb_renderer": None,
                 "glb_fallback_reason": None,
                 "glb_started_at": time.time(),
@@ -535,7 +557,7 @@ def schedule_glb_build(
                 latest_cache,
                 {
                     "glb_url": None,
-                    "glb_error": _glb_status_error_text(exc),
+                    **_glb_failure(exc),
                     "glb_completed_at": time.time(),
                 },
             )
@@ -710,6 +732,7 @@ def _run_glb_build_job(
             latest_cache = registered_cache
             cache_updates["glb_url"] = f"/api/files/{registered_glb_id}"
             cache_updates["glb_error"] = None
+            cache_updates["glb_failure"] = None
             cache_updates["glb_renderer"] = result.renderer
             cache_updates["glb_fallback_reason"] = result.fallback_reason
             # color_contours is populated as a side effect of
@@ -721,7 +744,7 @@ def _run_glb_build_job(
                 cache_updates["color_contours"] = build_cache["color_contours"]
         else:
             cache_updates["glb_url"] = None
-            cache_updates["glb_error"] = _GLB_BUILD_FAILED_MESSAGE
+            cache_updates.update(_glb_failure(RuntimeError(_GLB_BUILD_FAILED_MESSAGE)))
             log.warning(
                 "GLB build produced no output path",
                 extra={
@@ -798,18 +821,20 @@ def _run_glb_build_job(
         log.debug("Superseded GLB build stopped", extra={
             "event": "converter_glb_cancelled", "session_id": session_id, "job_token": job_token,
         })
-    except _GLB_BUILD_ERRORS as exc:
+    except Exception as exc:
         # Record the error so the status endpoint can surface it and the
         # frontend can stop polling. Do NOT re-raise — this is a detached
         # worker thread; propagation would only log at the ThreadPoolExecutor.
         # 记录到 cache 让前端 polling 得到 error 态并停止轮询；不重抛以免
         # 线程池打印无法关联的 Traceback。
+        failure = _glb_failure(exc)
         log.warning(
             "GLB build failed",
             extra={
                 "event": "converter_glb_build_failed",
                 "session_id": session_id,
                 "job_token": job_token,
+                "request_id": failure["glb_failure"]["detail"]["request_id"],
                 "error_type": type(exc).__name__,
                 "error_message": str(exc),
             },
@@ -829,7 +854,7 @@ def _run_glb_build_job(
             latest_cache,
             {
                 "glb_url": None,
-                "glb_error": _glb_status_error_text(exc),
+                **failure,
                 "glb_completed_at": time.time(),
             },
         )

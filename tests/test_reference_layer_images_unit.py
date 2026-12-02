@@ -15,7 +15,8 @@ from core.converter import generate_preview_cached
 def test_reference_colordb_layer_images_are_available() -> None:
     """ReferenceDB previews should expose per-layer preview images through the layer-images route."""
     lut_path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "dbs",
@@ -57,7 +58,7 @@ def test_reference_colordb_layer_images_are_available() -> None:
     response = get_layer_images(session_id=session_id, store=store, registry=registry)
 
     assert response["session_id"] == session_id
-    assert len(response["layers"]) == 5
-    assert response["layers"][0]["name"] == "White"
-    assert response["layers"][-1]["name"] == "Layer 4"
+    assert [(layer["layer_index"], layer["name"]) for layer in response["layers"]] == [
+        (index, f"Optical layer {index + 1}") for index in range(5)
+    ]
     assert all(layer["url"].startswith("/api/files/") for layer in response["layers"])

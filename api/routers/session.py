@@ -78,11 +78,11 @@ def close_session(
         valid_keep_file_ids,
         ttl_seconds=SESSION_CLOSE_KEEP_FILE_TTL_SECONDS,
     )
-    store.close_except(body.session_id, keep_paths=keep_paths or None)
     registry.cleanup_session_except(
         body.session_id,
         keep_file_ids=valid_keep_file_ids or None,
     )
+    store.close_except(body.session_id, keep_paths=keep_paths, registry=registry)
 
     cleaned_files = sum(1 for path in existing_paths if not os.path.exists(path))
     return SessionCloseResponse(

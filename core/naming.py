@@ -133,6 +133,14 @@ def generate_model_filename(
     return f"{base}_Lumina_{mode_tag}_{color_tag}_{ts}{extension}"
 
 
+def model_storage_filename(download_filename: str, managed_download: dict[str, str] | None) -> str:
+    """Give each registered model its own file while retaining its public download name."""
+    if managed_download is None:
+        return download_filename
+    managed_download["filename"] = download_filename
+    return f"model-{uuid.uuid4().hex}.3mf"
+
+
 def generate_preview_filename(
     base_name: str,
     extension: str = ".glb",

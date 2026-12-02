@@ -1,8 +1,12 @@
 import type { ColorMode, LutSupportedMode, NativeBrandGroup } from "../../api/types";
-import { ColorMode as ColorModeEnum, ModelingMode as ModelingModeEnum } from "../../api/types";
-import { useSettingsStore } from "../settingsStore";
+import { ColorMode as ColorModeEnum, ModelingMode as ModelingModeEnum, StructureMode } from "../../api/types";
+import { useSettingsStore, type SettingsState } from "../settingsStore";
 import type { ConverterState, SourceVersion } from "./types";
 import { resolveConverterSettings } from "./project";
+import { normalizePublicColorMode } from "./legacyLutSelection";
+import { FRIDGE_MAGNET_LAYER_HEIGHT_MM, resolveFridgeMagnetSpacerThick } from "../../constants/fridgeMagnets";
+
+export { normalizePublicColorMode };
 
 function looksLikeWhiteMaterialLabel(label: string | null | undefined): boolean {
   const text = String(label ?? "").trim().toLowerCase();
@@ -30,8 +34,6 @@ export function clampValue(value: number, min: number, max: number): number {
 const RELIEF_MIN_EXTRA_HEIGHT_MM = 0.08;
 
 export const RELIEF_MAX_EXTRA_HEIGHT_MM = 15.0;
-
-const MATERIAL_ARCHIVE_RELIEF_LAYER_HEIGHT_MM = 0.08;
 
 export const MATERIAL_DYNAMIC_LAYER_COUNT_MIN = 5;
 
@@ -66,6 +68,9 @@ export function normalizeDynamicMaterialLayerCount(
 }
 
 type MaterialArchiveReliefMinimumState = {
+  batchMode?: boolean;
+  recipe_overrides?: ConverterState["recipe_overrides"];
+  materialLayerHeightMm?: number;
   source_version: SourceVersion;
   materialLayerCount: number;
   materialDynamicLayerCountEnabled?: boolean;
@@ -104,10 +109,11 @@ export function resolveMaterialPrintLayerCount(
 }
 
 export function resolveRecipeAwareLayerCount(
-  state: ConverterState,
+  state: { recipe_overrides?: ConverterState["recipe_overrides"]; batchMode?: boolean },
   baseLayerCount: number | undefined,
 ): number | undefined {
-  const overrideLayerCount = state.recipe_overrides.reduce(
+  if (state.batchMode) return baseLayerCount;
+  const overrideLayerCount = (state.recipe_overrides ?? []).reduce(
     (maximum, override) => Math.max(maximum, override.recipe.length),
     0,
   );
@@ -139,12 +145,9 @@ export function getMaterialArchiveReliefMinimumTotalHeight(
   if (state.source_version !== "material") {
     return RELIEF_MIN_EXTRA_HEIGHT_MM;
   }
-  const layerCount = state.materialDynamicLayerCountEnabled
-    ? (state.materialMaxLayerCount ?? state.materialLayerCount)
-    : state.materialLayerCount;
+  const layerCount = resolveRecipeAwareLayerCount(state, resolveMaterialPrintLayerCount(state)) ?? 1;
   return (
-    Math.max(1, Math.round(layerCount)) *
-    MATERIAL_ARCHIVE_RELIEF_LAYER_HEIGHT_MM
+    (1 + Math.max(1, Math.round(layerCount))) * (state.materialLayerHeightMm ?? 0.08)
   );
 }
 
@@ -154,7 +157,7 @@ export function getMaterialArchiveReliefMinimumExtraHeight(
   const minimumTotalHeight = getMaterialArchiveReliefMinimumTotalHeight(state);
   return clampValue(
     minimumTotalHeight - state.spacer_thick,
-    RELIEF_MIN_EXTRA_HEIGHT_MM,
+    state.source_version === "material" ? (state.materialLayerHeightMm ?? 0.08) : RELIEF_MIN_EXTRA_HEIGHT_MM,
     RELIEF_MAX_EXTRA_HEIGHT_MM,
   );
 }
@@ -187,8 +190,13 @@ export function normalizeStringArray(values: string[]): string[] {
   return normalized;
 }
 
-export function normalizePublicColorMode(value: string): ColorMode {
-  return value === "8-Color" ? ColorModeEnum.EIGHT_COLOR : (value as ColorMode);
+
+export function effectiveConverterColorMode(
+  state: Pick<ConverterState, "source_version" | "color_mode">,
+): ColorMode {
+  const mode = normalizePublicColorMode(state.color_mode);
+  return state.source_version === "material" && mode === ColorModeEnum.FIVE_COLOR_EXT
+    ? ColorModeEnum.FOUR_COLOR_RYBW : mode;
 }
 
 export function normalizeLutColorMode<T extends { color_mode?: string }>(info: T): T {
@@ -204,11 +212,11 @@ export function normalizeLutColorMode<T extends { color_mode?: string }>(info: T
 export function normalizeLutDrivenReliefState(
   state: Pick<
     ConverterState,
-    "color_mode" | "enable_relief" | "modeling_mode"
+    "source_version" | "color_mode" | "enable_relief" | "modeling_mode"
   >,
   updates: Partial<ConverterState>,
 ): Partial<ConverterState> {
-  const nextColorMode = updates.color_mode ?? state.color_mode;
+  const nextColorMode = effectiveConverterColorMode({ ...state, ...updates });
   const nextModelingMode = updates.modeling_mode ?? state.modeling_mode;
   if (
     nextModelingMode === ModelingModeEnum.VECTOR &&
@@ -584,8 +592,9 @@ export function buildMaterialSourceParams(
     | "materialMinLayerCount"
     | "materialMaxLayerCount"
   > & Partial<Pick<ConverterState, "projectSettings">>,
+  settings: SettingsState = useSettingsStore.getState(),
 ) {
-  const settingsState = resolveConverterSettings(state, useSettingsStore.getState());
+  const settingsState = resolveConverterSettings(state, settings);
   const materialGridResolution = settingsState.enableSolverCacheGridSelection
     ? settingsState.solverCacheGridResolution
     : undefined;
@@ -664,10 +673,49 @@ export function normalizeLegacyLutNames(
   });
 }
 
-export function buildConversionSourceParams(state: ConverterState) {
+export function buildConversionSourceParams(state: ConverterState, settings?: SettingsState) {
   return state.source_version === "material"
-    ? buildMaterialSourceParams(state)
+    ? buildMaterialSourceParams(state, settings)
     : state.source_version === "native"
       ? buildNativeSourceParams(resolveConverterSourceSelection(state), state)
       : buildLegacySourceParams(state);
+}
+
+export type EffectiveConverterSpec = ReturnType<typeof resolveEffectiveConverterSpec>;
+
+export function effectiveConverterLayerHeight(state: Pick<ConverterState, "source_version" | "materialLayerHeightMm" | "layer_height_mm">): number {
+  const height = state.source_version === "material" ? state.materialLayerHeightMm : state.layer_height_mm;
+  return height != null && Number.isFinite(height) && height > 0 ? height : FRIDGE_MAGNET_LAYER_HEIGHT_MM;
+}
+
+export function resolveEffectiveConverterSpec(
+  state: ConverterState,
+  settings: SettingsState,
+  selectedSource?: ReturnType<typeof buildConversionSourceParams>,
+) {
+  const source = state.source_version === "material" ? buildMaterialSourceParams(state, settings)
+    : selectedSource ?? buildConversionSourceParams(state, settings);
+  if (!source) throw new Error("Select a material brand and database before conversion.");
+  const colorMode = effectiveConverterColorMode(state);
+  const material = state.source_version === "material";
+  const layers = material ? resolveMaterialPrintLayerCount(state)
+    : source.source_kind === "native_bundle" ? source.color_layers : state.color_layers;
+  const layerHeight = material ? state.materialLayerHeightMm
+    : source.source_kind === "native_bundle" ? source.layer_height_mm : state.layer_height_mm;
+  const fiveColor = colorMode === ColorModeEnum.FIVE_COLOR_EXT;
+  const relief = state.enable_relief && !fiveColor && !state.modelSurfaceEnabled && !state.enable_cloisonne;
+  const structure = fiveColor || state.modelSurfaceEnabled || state.enable_fridge_magnet ||
+    state.enable_cloisonne || (relief && state.modeling_mode === ModelingModeEnum.VECTOR)
+    ? StructureMode.SINGLE_SIDED : state.structure_mode;
+  return {
+    source, settings: resolveConverterSettings(state, settings), colorMode,
+    spacerThickness: resolveFridgeMagnetSpacerThick(state.spacer_thick, state.enable_fridge_magnet,
+      state.fridge_magnets, layerHeight ?? effectiveConverterLayerHeight(state)),
+    colorLayers: resolveRecipeAwareLayerCount(state, layers ?? undefined), layerHeight: layerHeight ?? undefined,
+    reliefMinimum: getMaterialArchiveReliefMinimumTotalHeight(state), relief, structure,
+    separateProject: state.separate_backing && state.backingOutput === "separate_project" &&
+      state.structure_mode === StructureMode.SINGLE_SIDED && !fiveColor && !state.enable_relief &&
+      !state.batchMode && !state.puzzleEnabled && !state.largeFormatEnabled && !state.modelSurfaceEnabled,
+    backingDensity: relief || state.modelSurfaceEnabled ? 100 : state.backing_infill_density_percent,
+  };
 }

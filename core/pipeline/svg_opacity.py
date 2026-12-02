@@ -8,6 +8,8 @@ import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from core.color_modes import is_five_color_extended_mode
+
 
 _OPACITY_PROPERTIES = frozenset({"opacity", "fill-opacity", "stroke-opacity"})
 _COLOR_PROPERTIES = frozenset({"fill", "stroke"})
@@ -41,7 +43,7 @@ def _parse_alpha_value(value: object) -> float | None:
 
 def _is_partial_alpha(value: object) -> bool:
     alpha = _parse_alpha_value(value)
-    return alpha is not None and 0.0 <= alpha < 1.0
+    return alpha is not None and 0.0 < alpha < 1.0
 
 
 def _color_has_partial_alpha(value: object) -> bool:
@@ -54,12 +56,12 @@ def _color_has_partial_alpha(value: object) -> bool:
         hex_digits = lowered[1:]
         if len(hex_digits) == 4:
             try:
-                return int(hex_digits[3], 16) < 15
+                return 0 < int(hex_digits[3], 16) < 15
             except ValueError:
                 return False
         if len(hex_digits) == 8:
             try:
-                return int(hex_digits[6:8], 16) < 255
+                return 0 < int(hex_digits[6:8], 16) < 255
             except ValueError:
                 return False
 
@@ -187,28 +189,20 @@ def svg_uses_partial_opacity(svg_path: str) -> bool:
     return any(_element_uses_partial_opacity(element) for element in root.iter())
 
 
-def is_five_color_extended_mode(color_mode: object) -> bool:
-    """Return whether a color mode value denotes 5-Color Extended.
-    判断颜色模式值是否表示 5 色扩展模式。
-    """
-    text = str(getattr(color_mode, "value", color_mode) or "").lower()
-    return "5" in text and "color" in text and "extended" in text
-
-
 def should_use_opacity_safe_svg_raster_fallback(
     *,
     image_path: object,
     color_mode: object,
     modeling_mode: object,
+    material_source: object = "lut",
 ) -> bool:
-    """Return whether a 5-Color vector SVG should route through raster compositing.
-    判断 5 色矢量 SVG 是否应改走保留透明合成的光栅路径。
+    """Preserve partial opacity for material archives and extended five-color LUTs.
     """
     mode_value = str(getattr(modeling_mode, "value", modeling_mode) or "")
     if mode_value != "vector":
         return False
     if not isinstance(image_path, str) or not image_path.lower().endswith(".svg"):
         return False
-    if not is_five_color_extended_mode(color_mode):
+    if material_source != "material_archive" and not is_five_color_extended_mode(color_mode):
         return False
     return svg_uses_partial_opacity(str(Path(image_path)))

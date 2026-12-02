@@ -4,7 +4,7 @@ Validates:
 - Valid image upload returns 200 with color_height_map and thumbnail_url (Requirement 8.1, 8.2)
 - Invalid file format returns 422 (Requirement 8.3)
 - Aspect ratio mismatch produces warnings (Requirement 8.3)
-- Missing session returns 404
+- Missing session requires a new preview (409)
 - Missing preview_cache returns 409
 """
 
@@ -149,8 +149,11 @@ def _delete_externalized_preview_cache_field(
 class TestValidHeightmapUpload:
     """Verify valid heightmap upload returns 200 with expected fields."""
 
-    def test_transparent_pixels_and_absent_colors_do_not_raise_relief(self) -> None:
+    @pytest.mark.parametrize("step", [0.04, 0.08])
+    def test_transparent_pixels_and_absent_colors_do_not_raise_relief(self, step: float) -> None:
         session_id = _setup_session_with_preview(_test_store, 2, 2)
+        _test_store.put(session_id, "material_source", "material_archive")
+        _test_store.put(session_id, "material_layer_height_mm", step)
         cache = _test_store.get(session_id)["preview_cache"]
         cache["mask_solid"][0, 1] = False
         cache["color_palette"].append({"hex": "#FFFFFF", "color": (255, 255, 255)})
@@ -166,7 +169,7 @@ class TestValidHeightmapUpload:
 
         assert response.status_code == 200, response.text
         assert response.json()["color_height_map"] == {
-            "ff0000": 0.08, "00ff00": 2.0, "ffffff": 0.08,
+            "ff0000": step, "00ff00": 2.0, "ffffff": step,
         }
         assert _test_store.get(session_id)["heightmap_color_height_map"] == (
             response.json()["color_height_map"]
@@ -297,8 +300,9 @@ class TestValidHeightmapUpload:
 
         assert response.status_code == 409
         detail = response.json()["detail"]
-        assert "Re-run preview" in detail
-        assert str(stale_path) not in detail
+        assert detail["action"] == "rerun_preview"
+        assert "Re-run preview" in detail["message"]
+        assert str(stale_path) not in str(detail)
         session_data = _test_store.get(session_id)
         assert "heightmap_grayscale" not in session_data
         assert "heightmap_original_size" not in session_data
@@ -371,14 +375,14 @@ class TestAspectRatioWarning:
 
 
 # =========================================================================
-# 4. Missing session returns 404
+# 4. Missing session requires a new preview (409)
 # =========================================================================
 
 
-class TestMissingSessionReturns404:
-    """Verify non-existent session_id returns HTTP 404."""
+class TestExpiredPreviewSession:
+    """An unknown session requires a fresh preview."""
 
-    def test_unknown_session_returns_404(self) -> None:
+    def test_unknown_session_requires_preview(self) -> None:
         buf = _make_grayscale_png()
 
         response = client.post(
@@ -387,8 +391,9 @@ class TestMissingSessionReturns404:
             data={"session_id": "nonexistent-session-id"},
         )
 
-        assert response.status_code == 404
-        assert "Session" in response.json()["detail"]
+        assert response.status_code == 409
+        assert response.json()["detail"]["code"] == "preview_session_expired"
+        assert response.json()["detail"]["action"] == "rerun_preview"
 
 
 # =========================================================================
@@ -411,7 +416,7 @@ class TestMissingPreviewCacheReturns409:
         )
 
         assert response.status_code == 409
-        assert "preview" in response.json()["detail"].lower()
+        assert response.json()["detail"]["code"] == "preview_session_expired"
 
 
 class TestDependencyOverrideIsolation:

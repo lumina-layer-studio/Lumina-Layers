@@ -778,6 +778,16 @@ def test_convert_generate_request_raises_backing_to_fit_fridge_cavity(
     assert request.spacer_thick == expected_spacer_thick
 
 
+def test_magnet_floor_uses_the_selected_material_layer_height() -> None:
+    request = ConvertGenerateRequest.model_validate({
+        "lut_name": "__material_archive__", "material_source": "material_archive", "spacer_thick": 0.4,
+        "material_layer_height_mm": 0.04, "enable_fridge_magnet": True,
+        "fridge_magnets": [{"id": "small", "preset_key": "custom", "shape": "rect", "width_mm": 6, "height_mm": 6,
+                           "thickness_mm": 0.44, "center_x_mm": 1, "center_y_mm": 1}],
+    })
+    assert request.spacer_thick == pytest.approx(0.84)
+
+
 def test_convert_generate_request_rejects_more_than_20_fridge_magnets() -> None:
     """API capacity matches the frontend and bug-report contract."""
 

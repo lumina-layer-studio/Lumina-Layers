@@ -18,6 +18,7 @@ vi.mock("../api/converter", () => ({
 import { CONVERTER_ERROR_KEYS, useConverterStore } from "../stores/converter";
 import { useSettingsStore } from "../stores/settingsStore";
 import { convertBatch, fetchExportMaterialSelection } from "../api/converter";
+import * as notifications from "../utils/browserNotifications";
 
 const mockedConvertBatch = vi.mocked(convertBatch);
 
@@ -68,6 +69,21 @@ function resetStore(overrides: Record<string, unknown> = {}): void {
 }
 
 describe("submitBatch modelUrl 与 batchResult 状态管理", () => {
+  it.each([[507, "insufficient_storage"], [403, "file_permission_denied"], [504, "processing_timeout"], [500, "internal_processing_error"]])(
+    "shows the structured batch %s error without a completion notification", async (status, code) => {
+      const notify = vi.spyOn(notifications, "showBrowserCompletionNotification").mockReturnValue(false);
+      useSettingsStore.setState({ enableCompletionNotifications: true });
+      mockedConvertBatch.mockRejectedValueOnce({ isAxiosError: true, response: {
+        status, headers: { "X-Request-ID": "batch-failure" }, data: { detail: { code, recoverable: status !== 500 } },
+      } });
+      await useConverterStore.getState().submitBatch();
+      expect(useConverterStore.getState()).toMatchObject({ batchLoading: false, batchResult: null,
+        errorMeta: { code, requestId: "batch-failure", statusCode: status } });
+      expect(useConverterStore.getState().error).toBeTruthy();
+      expect(notify).not.toHaveBeenCalled();
+      notify.mockRestore();
+    },
+  );
   beforeEach(() => {
     resetStore();
     useSettingsStore.setState({ custom3mfTemplateId: null });

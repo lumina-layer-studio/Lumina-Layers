@@ -32,6 +32,7 @@ from core.native_reference import (
     SOURCE_KIND_COLORD_DB,
     SOURCE_KIND_PACKAGE,
 )
+from tests.structured_error_assertions import assert_internal_error
 
 client: TestClient = TestClient(app)
 _PRIVATE_ERROR_PATH = "/Users/min/private/lut-secret.json"
@@ -71,7 +72,10 @@ def _records_for_event(
 
 
 def _assert_safe_error_detail(response, expected_detail: str) -> None:
-    assert response.json()["detail"] == expected_detail
+    if response.status_code == 500:
+        assert_internal_error(response.json()["detail"], "lut")
+    else:
+        assert response.json()["detail"] == expected_detail
     for fragment in _UNSAFE_ERROR_FRAGMENTS:
         assert fragment not in response.text
 
@@ -370,11 +374,10 @@ class TestLutErrorBoundary:
         finally:
             target_logger.removeHandler(caplog.handler)
 
-        assert response.status_code == 500
-        _assert_safe_error_detail(
-            response,
-            "Unable to save the LUT upload. Check server storage permissions and try again.",
-        )
+        assert response.status_code == 403
+        assert response.json()["detail"]["code"] == "file_permission_denied"
+        assert response.json()["detail"]["recoverable"] is True
+        assert all(part not in response.text for part in _UNSAFE_ERROR_FRAGMENTS)
         records = _records_for_event(caplog, "lut_upload_failed")
         assert len(records) == 1
         assert records[0].error_type == "PermissionError"
@@ -1362,7 +1365,7 @@ class TestPredictRecipeColor:
             "Unable to predict the recipe color. Check that the LUT supports "
             "recipe prediction and the recipe parameters are valid."
         )
-        assert "exact prediction unavailable" not in detail
+        assert "exact prediction unavailable" not in str(detail)
 
 
 class TestSourceKindFallback:
@@ -1898,12 +1901,9 @@ class TestMergeFailureLanguage:
 
         assert response.status_code == 500
         detail = response.json()["detail"]
-        assert detail == (
-            "Unable to merge the selected LUTs. Check that each LUT uses a "
-            "supported format and compatible color mode."
-        )
-        assert "/Users/min/private/primary.json" not in detail
-        assert "corrupt stack data" not in detail
+        assert_internal_error(detail, "lut")
+        assert "/Users/min/private/primary.json" not in str(detail)
+        assert "corrupt stack data" not in str(detail)
 
 
 # =========================================================================
@@ -2109,12 +2109,9 @@ class TestCompareFailureLanguage:
 
         assert response.status_code == 500
         detail = response.json()["detail"]
-        assert detail == (
-            "Unable to compare the selected LUTs. Check that both LUTs use "
-            "supported formats with comparable recipes."
-        )
-        assert "/Users/min/private/a.json" not in detail
-        assert "invalid JSON" not in detail
+        assert_internal_error(detail, "lut")
+        assert "/Users/min/private/a.json" not in str(detail)
+        assert "invalid JSON" not in str(detail)
 
 
 # =========================================================================

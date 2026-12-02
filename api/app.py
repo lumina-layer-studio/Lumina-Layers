@@ -75,7 +75,7 @@ from api.dependencies import (
     worker_pool,
 )
 from api.file_bridge import file_to_response
-from api.errors import to_http_exception
+from api.errors import internal_processing_error, processing_stage, resource_error, to_http_exception
 from api.material_sync_scheduler import (
     cancel_material_sync_auto_refresh_tasks,
     start_material_sync_auto_refresh_tasks,
@@ -109,7 +109,9 @@ from api.workshop_runtime_service import (
     start_existing_backend_runtime,
 )
 from core.workshop import WorkshopError
-from core.errors import PreviewCacheStorageError
+from core.errors import CoreError
+from core.material_dynamic_solver import DynamicMaterialCandidateError, DynamicMaterialSolverError
+from core.workshop.errors import WorkshopBackendError
 from api.routers.projects import router as projects_router
 
 log = get_logger(__name__)
@@ -381,7 +383,7 @@ def _run_cleanup_pass(
     store = session_store if active_session_store is None else active_session_store
     registry = file_registry if active_file_registry is None else active_file_registry
 
-    expired_sids = store.cleanup_expired()
+    expired_sids = store.cleanup_expired(registry=registry)
     registry_cleanup_sids = list(
         dict.fromkeys([*expired_sids, *store.get_registry_cleanup_candidate_session_ids()])
     )
@@ -557,15 +559,6 @@ def create_app() -> FastAPI:
     # 长请求转为可轮询任务，避免反向代理超时 504。
     app.add_middleware(AsyncJobMiddleware)
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-        expose_headers=["X-Request-ID", "X-Lumina-Job"],
-    )
-
     @app.middleware("http")
     async def request_context_middleware(request: Request, call_next):
         request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
@@ -576,6 +569,7 @@ def create_app() -> FastAPI:
         try:
             response = await call_next(request)
         except Exception as exc:
+            mapped = to_http_exception(exc, processing_stage(request.url.path))
             duration_ms = round((time.perf_counter() - started) * 1000, 3)
             log.exception(
                 "Unhandled API exception",
@@ -584,7 +578,7 @@ def create_app() -> FastAPI:
                     "request_id": request_id,
                     "path": request.url.path,
                     "method": request.method,
-                    "status_code": 500,
+                    "status_code": mapped.status_code,
                     "duration_ms": duration_ms,
                     "error_type": type(exc).__name__,
                     "error_message": _truncate_log_message(
@@ -596,8 +590,8 @@ def create_app() -> FastAPI:
             reset_request_id(request_token)
             reset_session_id(session_token)
             return JSONResponse(
-                status_code=500,
-                content={"detail": "Internal server error"},
+                status_code=mapped.status_code,
+                content={"detail": mapped.detail},
                 headers={"X-Request-ID": request_id},
             )
 
@@ -606,6 +600,16 @@ def create_app() -> FastAPI:
         reset_request_id(request_token)
         reset_session_id(session_token)
         return response
+
+    # Wrap the request boundary so both handled and unexpected failures carry CORS headers.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=["X-Request-ID", "X-Lumina-Job"],
+    )
 
     @app.exception_handler(StarletteHTTPException)
     async def _log_http_exception(
@@ -620,8 +624,27 @@ def create_app() -> FastAPI:
             "request_id",
             request.headers.get("X-Request-ID"),
         )
+        headers = exc.headers
+        original_detail = exc.detail
+        stage = processing_stage(request.url.path)
+        # Local route guards may wrap an allocator, storage or domain error.
+        cause = exc.__cause__ or exc.__context__
+        mapped = resource_error(cause, stage) if cause is not None else None
+        if mapped is not None and (not isinstance(exc.detail, dict) or exc.detail.get("code") == "internal_processing_error"):
+            exc = mapped
+        elif exc.status_code == 500:
+            if isinstance(cause, (CoreError, WorkshopBackendError, DynamicMaterialCandidateError, DynamicMaterialSolverError)):
+                exc = to_http_exception(cause, stage)
+            elif not isinstance(exc.detail, dict):
+                exc = internal_processing_error(stage)
+            elif exc.detail.get("code") == "internal_processing_error":
+                # The mesh worker can identify a surface failure inside a generic export request.
+                if exc.detail.get("stage") not in {stage, "model_surface"}:
+                    exc = HTTPException(500, detail={**exc.detail, "stage": stage})
+            elif exc.detail.get("code") != "export_write_failed":
+                exc = internal_processing_error(stage)
         error_message = _truncate_log_message(
-            _format_error_detail(exc.detail),
+            _format_error_detail(original_detail),
             _VALIDATION_LOG_MESSAGE_LIMIT,
         )
         log_method = log.error if exc.status_code >= 500 else log.warning
@@ -640,12 +663,16 @@ def create_app() -> FastAPI:
         return JSONResponse(
             status_code=exc.status_code,
             content={"detail": jsonable_encoder(exc.detail)},
-            headers=exc.headers,
+            headers=headers,
         )
 
-    @app.exception_handler(PreviewCacheStorageError)
-    async def _preview_cache_storage_error(request: Request, exc: PreviewCacheStorageError) -> JSONResponse:
-        return await _log_http_exception(request, to_http_exception(exc, "preview cache"))
+    @app.exception_handler(CoreError)
+    @app.exception_handler(WorkshopBackendError)
+    @app.exception_handler(DynamicMaterialCandidateError)
+    @app.exception_handler(DynamicMaterialSolverError)
+    @app.exception_handler(MemoryError)  # NumPy array allocation errors inherit MemoryError.
+    async def _domain_error(request: Request, exc: Exception) -> JSONResponse:
+        return await _log_http_exception(request, to_http_exception(exc, processing_stage(request.url.path)))
 
     @app.exception_handler(RequestValidationError)
     async def _log_request_validation_error(

@@ -16,6 +16,7 @@ const VALID_PRINTER_IDS = [
   "bambu-h2d-pro",
   "bambu-h2s",
   "bambu-p2s",
+  "bambu-p3c",
   "bambu-h2c",
   "bambu-h3c",
 ] as const;

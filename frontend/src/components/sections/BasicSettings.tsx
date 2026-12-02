@@ -1076,7 +1076,7 @@ export default function BasicSettings() {
   const lutFileRef = useRef<HTMLInputElement>(null);
 
   // 5-Color Extended and model-surface workflows only support one viewing side.
-  const isFiveColorExt = color_mode === ColorMode.FIVE_COLOR_EXT;
+  const isFiveColorExt = source_version !== "material" && color_mode === ColorMode.FIVE_COLOR_EXT;
   const supportsDynamicLayers = !!selectedLutInfo?.supports_dynamic_layer_count;
   const supportedModes = useMemo(
     () => selectedLutInfo?.supported_modes ?? [],

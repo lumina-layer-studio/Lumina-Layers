@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from api.errors import processing_stage, to_http_exception
 from api.structured_logging import get_logger, reset_request_id, set_request_id
 
 log = get_logger(__name__)
@@ -174,9 +175,10 @@ class AsyncJobMiddleware:
                     "error_type": type(exc).__name__,
                 },
             )
-            job.status = 500
+            mapped = to_http_exception(exc, processing_stage(scope["path"]))
+            job.status = mapped.status_code
             job.headers = [(b"content-type", b"application/json")]
-            job.body = [b'{"detail":"Internal server error"}']
+            job.body = [json.dumps({"detail": mapped.detail}).encode("utf-8")]
         finally:
             reset_request_id(request_token)
             job.finished_at = time.monotonic()

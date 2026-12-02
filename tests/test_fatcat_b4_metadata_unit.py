@@ -52,7 +52,7 @@ def test_root_external_metadata_uses_fatcat_explicit_scope_not_name_suffix() -> 
     assert builder.external_metadata == [("Application", "BambuStudio-test")]
 
 
-@pytest.mark.parametrize("slicer,version", [("BambuStudio", "02.09.01.70"), ("OrcaSlicer", "2.4.2")])
+@pytest.mark.parametrize("slicer,version", [("BambuStudio", "02.09.02.62"), ("OrcaSlicer", "2.5.3")])
 def test_target_selection_uses_exact_runtime_profile(slicer: str, version: str) -> None:
     common = {
         "slicer": slicer,
@@ -88,8 +88,8 @@ def test_target_selection_uses_exact_runtime_profile(slicer: str, version: str) 
 
 
 @pytest.mark.parametrize("target", [
-    MetadataTarget("BambuStudio", "02.09.01.70", "bambu-lab:a1-mini", "nozzle:0.4mm", "plate:textured-pei"),
-    MetadataTarget("OrcaSlicer", "2.4.2", "bambu-lab:p1s", "nozzle:0.6mm", "plate:textured-pei"),
+    MetadataTarget("BambuStudio", "02.09.02.62", "bambu-lab:a1-mini", "nozzle:0.4mm", "plate:textured-pei"),
+    MetadataTarget("OrcaSlicer", "2.5.3", "bambu-lab:p1s", "nozzle:0.6mm", "plate:textured-pei"),
 ])
 def test_project_request_preserves_template_materials_and_explicit_process_fields(target: MetadataTarget) -> None:
     settings = {
@@ -148,7 +148,7 @@ def test_model_request_uses_writer_ids_and_current_geometry_descriptors() -> Non
         ),
     ]
     request = build_model_metadata_request(
-        target=MetadataTarget("OrcaSlicer", "2.4.2", "bambu-lab:a1-mini", "nozzle:0.4mm", "plate:textured-pei"),
+        target=MetadataTarget("OrcaSlicer", "2.5.3", "bambu-lab:a1-mini", "nozzle:0.4mm", "plate:textured-pei"),
         assembly_id=9,
         object_ids=[4, 7],
         entries=entries,
@@ -159,7 +159,7 @@ def test_model_request_uses_writer_ids_and_current_geometry_descriptors() -> Non
 
     assert request["assembly_id"] == 9
     assert request["slicer_id"] == "OrcaSlicer"
-    assert request["application_version"] == "2.4.2"
+    assert request["application_version"] == "2.5.3"
     assert request["source_file"] == "exported.3mf"
     assert [part["part_id"] for part in request["parts"]] == [4, 7]
     assert request["parts"][0]["material_index"] == 1

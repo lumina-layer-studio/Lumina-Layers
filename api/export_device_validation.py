@@ -46,8 +46,8 @@ def validate_export_device_selection(
     Raises:
         HTTPException: 422 for invalid combinations or 503 when the registry
             cannot be loaded. 组合非法时返回 422，注册表不可用时返回 503。
-            Custom templates return 400 when unsupported or mismatched, and
-            404 when missing. 自定义模板不支持或不匹配返回 400，缺失返回 404。
+            Unsupported workflows return 400, missing templates 404 and native
+            hardware/layout mismatches 422.
     """
     if custom_3mf_template_id:
         if not supports_custom_template:
@@ -64,6 +64,7 @@ def validate_export_device_selection(
                 nozzle_size,
                 device_profile_id,
                 custom_3mf_template_id=custom_3mf_template_id,
+                prepare_materials=False,
             )
         except CoreValidationError as exc:
             raise to_http_exception(exc, "Custom 3MF template") from exc

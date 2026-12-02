@@ -34,6 +34,7 @@ from api.worker_pool import WorkerPoolManager
 from core.errors import CoatingLayerHeightError
 from core.material_dynamic_solver import DynamicMaterialSolverError
 from core.puzzle import PuzzlePiece
+from tests.structured_error_assertions import expired_preview_message
 
 
 @pytest.fixture()
@@ -652,8 +653,8 @@ class TestPuzzleLayoutPreviewCanary:
 
         assert response.status_code == 409
         detail = response.json()["detail"]
-        assert "Re-run preview" in detail
-        assert str(stale_path) not in detail
+        assert "Re-run preview" in expired_preview_message(detail)
+        assert str(stale_path) not in str(detail)
 
     def test_puzzle_layout_preview_emits_renamed_contract_canary(
         self,
@@ -730,8 +731,8 @@ class TestGeneratePuzzleCanary:
 
         assert response.status_code == 409
         detail = response.json()["detail"]
-        assert "Re-run preview" in detail
-        assert str(stale_path) not in detail
+        assert "Re-run preview" in expired_preview_message(detail)
+        assert str(stale_path) not in str(detail)
         pool.submit.assert_not_called()
 
     def test_generate_puzzle_emits_extended_contract_canary(
@@ -987,7 +988,7 @@ def test_puzzle_reports_unsupported_coating_as_input_error(puzzle_harness, tmp_p
     )
 
     assert response.status_code == 422, response.text
-    assert response.json()["detail"] == message
+    assert response.json()["detail"]["message"] == message
 
 
 @pytest.mark.asyncio
@@ -1343,7 +1344,7 @@ class TestMaterialPuzzlePreviewReuse:
         )
 
         assert response.status_code == 409
-        assert "Re-run preview" in response.json()["detail"]
+        assert "Re-run preview" in expired_preview_message(response.json()["detail"])
         pool.submit.assert_not_called()
 
     @pytest.mark.parametrize("dynamic", [False, True])
@@ -1360,7 +1361,7 @@ class TestMaterialPuzzlePreviewReuse:
         response = puzzle_harness["client"].post("/api/convert/generate-puzzle", json=body)
 
         assert response.status_code == 409, response.text
-        assert "preview" in response.json()["detail"].lower()
+        assert "preview" in expired_preview_message(response.json()["detail"]).lower()
         puzzle_harness["pool"].submit.assert_not_called()
 
     @pytest.mark.parametrize("dynamic", [False, True])
@@ -1515,7 +1516,7 @@ class TestMaterialPuzzlePreviewReuse:
             )
 
         assert response.status_code == 409
-        assert "Re-run preview" in response.json()["detail"]
+        assert "Re-run preview" in expired_preview_message(response.json()["detail"])
         pool.submit.assert_not_called()
 
     def test_dynamic_puzzle_rejects_backing_override_mismatch(

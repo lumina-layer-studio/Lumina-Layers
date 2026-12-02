@@ -4,7 +4,7 @@ Converter Generate 端点集成单元测试。
 Validates:
 - Generate endpoint offloads CPU work to worker pool (Requirement 1.2, 2.1)
 - Worker receives only file paths and scalar params dict (Requirement 2.4)
-- Session not found returns 404
+- Missing or expired preview session returns 409
 - No preview_cache returns 409
 - Missing image_path returns 409
 - asyncio.TimeoutError → HTTP 504
@@ -36,13 +36,11 @@ from api.app import app
 from api.dependencies import get_file_registry, get_session_store, get_worker_pool
 from api.file_registry import FileRegistry
 from api.preview_cache_artifacts import externalize_preview_cache
-from api.routers.converter.color_card import _COLOR_CARD_GENERATION_FAILED_DETAIL
 from api.routers.converter.generate import _generate_large_format_raster
 from api.routers.converter.generate import _generate_large_format_svg_native
 from api.routers.converter.generate import _rasterize_svg_fallback_tile
 from api.routers.converter.generate import LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL
 from api.routers.converter.generate import LARGE_FORMAT_GENERATION_FAILED_DETAIL
-from api.routers.converter.generate import MODEL_GENERATION_FAILED_DETAIL
 from api.routers.converter.generate import _recover_virtual_materials_from_preview_cache
 from api.routers.converter.generate import _normalize_recipe_overrides
 from api.routers.converter.generate import _resolve_large_format_shared_params
@@ -66,6 +64,7 @@ from core.converter import (
     convert_image_to_3d,
 )
 from core.pipeline.processing_ops.svg_rasterizer import rasterize_svg
+from tests.structured_error_assertions import assert_internal_error, expired_preview_message
 
 _test_store: SessionStore = SessionStore(ttl=1800)
 _test_registry: FileRegistry = FileRegistry()
@@ -973,16 +972,16 @@ def _large_format_payload(
 
 
 class TestGenerateSessionNotFound:
-    """Verify unknown session_id returns HTTP 404."""
+    """An unknown session requires a new preview."""
 
-    def test_generate_unknown_session_returns_404(self) -> None:
+    def test_generate_unknown_session_requires_preview(self) -> None:
         payload = {
             "session_id": "nonexistent-session-id",
             "params": {"lut_name": "test_lut"},
         }
         response = client.post("/api/convert/generate", json=payload)
-        assert response.status_code == 404
-        assert "Session" in response.json()["detail"]
+        assert response.status_code == 409
+        assert "preview" in expired_preview_message(response.json()["detail"]).lower()
 
 
 # =========================================================================
@@ -1001,7 +1000,7 @@ class TestGenerateNoPreviewCache:
         }
         response = client.post("/api/convert/generate", json=payload)
         assert response.status_code == 409
-        assert "preview" in response.json()["detail"].lower()
+        assert "preview" in expired_preview_message(response.json()["detail"]).lower()
 
 
 # =========================================================================
@@ -1021,7 +1020,7 @@ class TestGenerateMissingImagePath:
         }
         response = client.post("/api/convert/generate", json=payload)
         assert response.status_code == 409
-        assert response.json()["detail"] == (
+        assert expired_preview_message(response.json()["detail"]) == (
             "Source image is unavailable. Re-upload the image, run preview, and try again."
         )
 
@@ -1559,10 +1558,7 @@ class TestGenerateParameterCompleteness:
                 )
 
             assert response.status_code == 500
-            assert response.json()["detail"] == (
-                "Color card 3MF generation failed. Re-run preview and try "
-                "generating the color card again."
-            )
+            assert_internal_error(response.json()["detail"], "export")
             assert private_path not in response.text
             assert "invalid vector" not in response.text
         finally:
@@ -1611,10 +1607,7 @@ class TestGenerateParameterCompleteness:
                 )
 
             assert response.status_code == 500
-            assert response.json()["detail"] == (
-                "Color card 3MF generation failed. Re-run preview and try "
-                "generating the color card again."
-            )
+            assert_internal_error(response.json()["detail"], "export")
             assert private_path not in response.text
             assert "permission denied" not in response.text
         finally:
@@ -1854,7 +1847,7 @@ class TestGenerateParameterCompleteness:
         )
 
         assert response.status_code == 422, response.text
-        assert "0.80 mm" in response.json()["detail"]
+        assert "0.88 mm" in response.json()["detail"]
         _mock_pool.submit.assert_not_called()
 
     def test_generate_reuses_artifact_preview_analysis_when_params_match(
@@ -2687,7 +2680,7 @@ class TestNativeVectorPreviewGlbReuse:
         )
 
         assert response.status_code == 500
-        assert response.json()["detail"] == MODEL_GENERATION_FAILED_DETAIL
+        assert_internal_error(response.json()["detail"], "export")
         assert os.path.exists(preview_path)
         assert set(_test_registry.get_session_entries(sid)) == {preview_id}
 
@@ -3132,7 +3125,7 @@ def test_s06_failure_reaches_api_without_export_or_replacing_previous_download(
             step.assert_not_called()
         register.assert_not_called()
         assert response.status_code == 500, response.text
-        assert response.json()["detail"] == MODEL_GENERATION_FAILED_DETAIL
+        assert_internal_error(response.json()["detail"], "export")
         assert "internal relief failure" not in response.text
         assert "download_url" not in response.json()
         assert _test_store.get(sid)["preview_cache"] is original_cache
@@ -3160,7 +3153,7 @@ class TestGenerateWorkerException:
             response = client.post("/api/convert/generate", json=payload)
 
         assert response.status_code == 500
-        assert response.json()["detail"] == MODEL_GENERATION_FAILED_DETAIL
+        assert_internal_error(response.json()["detail"], "export")
         assert "Worker crashed" not in response.text
 
     def test_generate_broken_worker_pool_returns_retryable_503(self) -> None:
@@ -3177,7 +3170,7 @@ class TestGenerateWorkerException:
             response = client.post("/api/convert/generate", json=payload)
 
         assert response.status_code == 503
-        assert response.json()["detail"] == MODEL_GENERATION_FAILED_DETAIL
+        assert response.json()["detail"]["code"] == "processing_worker_unavailable"
         assert "worker was killed" not in response.text
 
 
@@ -3221,7 +3214,7 @@ class TestGenerateRegistryFailureCleanup:
             )
 
             assert response.status_code == 500
-            assert response.json()["detail"] == MODEL_GENERATION_FAILED_DETAIL
+            assert_internal_error(response.json()["detail"], "export")
             assert not glb_path.exists()
             assert _test_registry.get_session_entries(sid) == {}
         finally:
@@ -3271,7 +3264,7 @@ class TestGenerateRegistryFailureCleanup:
             )
 
             assert response.status_code == 500
-            assert response.json()["detail"] == MODEL_GENERATION_FAILED_DETAIL
+            assert_internal_error(response.json()["detail"], "export")
             assert "registry unavailable" not in response.text
             assert not os.path.exists(threemf_path)
             assert not os.path.exists(glb_path)
@@ -3335,7 +3328,7 @@ class TestGenerateRegistryFailureCleanup:
                 )
 
             assert response.status_code == 500
-            assert response.json()["detail"] == _COLOR_CARD_GENERATION_FAILED_DETAIL
+            assert_internal_error(response.json()["detail"], "export")
             assert "registry unavailable" not in response.text
             assert not threemf_path.exists()
             assert not glb_path.exists()
@@ -3623,7 +3616,7 @@ class TestGenerateRegistryFailureCleanup:
             )
 
         assert exc_info.value.status_code == 500
-        assert exc_info.value.detail == LARGE_FORMAT_GENERATION_FAILED_DETAIL
+        assert_internal_error(exc_info.value.detail, "large_format")
         assert "registry unavailable" not in str(exc_info.value.detail)
         assert not zip_path.exists()
 
@@ -3813,7 +3806,7 @@ class TestGenerateRegistryFailureCleanup:
             )
 
         assert exc_info.value.status_code == 500
-        assert exc_info.value.detail == LARGE_FORMAT_GENERATION_FAILED_DETAIL
+        assert_internal_error(exc_info.value.detail, "large_format")
         assert "registry unavailable" not in str(exc_info.value.detail)
         assert not (tmp_path / "tile.3mf").exists()
 
@@ -3861,7 +3854,7 @@ class TestGenerateRegistryFailureCleanup:
             )
 
         assert exc_info.value.status_code == 503
-        assert exc_info.value.detail == LARGE_FORMAT_GENERATION_FAILED_DETAIL
+        assert exc_info.value.detail["code"] == "processing_worker_unavailable"
         assert mock_pool.submit.call_count == 2
         assert mock_pool.submit.await_count == 1
 
@@ -4253,7 +4246,7 @@ class TestStandardCachedAnalysisRouting:
             response = client.post("/api/convert/generate", json=payload)
 
             assert response.status_code == 409, response.text
-            assert response.json()["detail"] == self._INVALID_DETAIL
+            assert expired_preview_message(response.json()["detail"]) == self._INVALID_DETAIL
             _mock_pool.submit.assert_not_called()
         finally:
             _test_store.close(sid)
@@ -4297,7 +4290,7 @@ class TestStandardCachedAnalysisRouting:
             response = client.post("/api/convert/generate", json=payload)
 
             assert response.status_code == 409, response.text
-            assert response.json()["detail"] == self._INVALID_DETAIL
+            assert expired_preview_message(response.json()["detail"]) == self._INVALID_DETAIL
             _mock_pool.submit.assert_not_called()
         finally:
             _test_store.close(sid)
@@ -4317,7 +4310,7 @@ class TestStandardCachedAnalysisRouting:
             response = client.post("/api/convert/generate", json=payload)
 
             assert response.status_code == 409, response.text
-            assert response.json()["detail"] == self._INVALID_DETAIL
+            assert expired_preview_message(response.json()["detail"]) == self._INVALID_DETAIL
             _mock_pool.submit.assert_not_called()
         finally:
             _test_store.close(sid)
@@ -4389,7 +4382,7 @@ class TestStandardCachedAnalysisRouting:
             response = client.post("/api/convert/generate", json=payload)
 
             assert response.status_code == 409, response.text
-            assert response.json()["detail"] == self._INVALID_DETAIL
+            assert expired_preview_message(response.json()["detail"]) == self._INVALID_DETAIL
             _mock_pool.submit.assert_not_called()
         finally:
             _test_store.close(sid)
@@ -4608,7 +4601,7 @@ class TestStandardCachedAnalysisRouting:
             response = client.post("/api/convert/generate", json=payload)
 
             assert response.status_code == 409, response.text
-            assert response.json()["detail"] == self._INVALID_DETAIL
+            assert expired_preview_message(response.json()["detail"]) == self._INVALID_DETAIL
             _mock_pool.submit.assert_not_called()
         finally:
             _test_store.close(sid)
@@ -4635,7 +4628,7 @@ class TestStandardCachedAnalysisRouting:
             response = client.post("/api/convert/generate", json=payload)
 
             assert response.status_code == 409, response.text
-            assert response.json()["detail"] == self._INVALID_DETAIL
+            assert expired_preview_message(response.json()["detail"]) == self._INVALID_DETAIL
             assert private_path not in response.text
         finally:
             _test_store.close(sid)
@@ -4882,7 +4875,7 @@ class TestLargeFormatCachedAnalysisRouting:
                 )
 
             assert response.status_code == 409, response.text
-            assert response.json()["detail"] == LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL
+            assert expired_preview_message(response.json()["detail"]) == LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL
             native_helper.assert_not_called()
         finally:
             _test_store.close(sid)
@@ -4925,7 +4918,7 @@ class TestLargeFormatCachedAnalysisRouting:
 
             assert response.status_code == 409, response.text
             assert (
-                response.json()["detail"]
+                expired_preview_message(response.json()["detail"])
                 == LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL
             )
             assert private_path not in response.text
@@ -5157,7 +5150,7 @@ class TestLargeFormatCachedAnalysisRouting:
 
             assert response.status_code == 409, response.text
             assert (
-                response.json()["detail"]
+                expired_preview_message(response.json()["detail"])
                 == LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL
             )
             raster_helper.assert_not_called()
@@ -5267,7 +5260,7 @@ class TestLargeFormatCachedAnalysisRouting:
                 )
 
             assert response.status_code == 409, response.text
-            assert response.json()["detail"] == LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL
+            assert expired_preview_message(response.json()["detail"]) == LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL
             raster_helper.assert_not_called()
             _mock_pool.submit.assert_not_called()
         finally:
@@ -5306,7 +5299,7 @@ class TestLargeFormatCachedAnalysisRouting:
                 )
 
             assert response.status_code == 409, response.text
-            assert response.json()["detail"] == LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL
+            assert expired_preview_message(response.json()["detail"]) == LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL
             raster_helper.assert_not_called()
             _mock_pool.submit.assert_not_called()
         finally:
@@ -5348,7 +5341,7 @@ class TestLargeFormatCachedAnalysisRouting:
                 )
 
             assert response.status_code == 409, response.text
-            assert response.json()["detail"] == LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL
+            assert expired_preview_message(response.json()["detail"]) == LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL
             raster_helper.assert_not_called()
         finally:
             _test_store.close(sid)
@@ -5596,10 +5589,10 @@ class TestLargeFormatCachedAnalysisRouting:
 
             assert response.status_code == 409, response.text
             detail = response.json()["detail"]
-            assert detail == LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL
-            assert "re-run preview" in detail.lower()
+            assert expired_preview_message(detail) == LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL
+            assert "re-run preview" in expired_preview_message(detail).lower()
             if local_secret_path is not None:
-                assert local_secret_path not in detail
+                assert local_secret_path not in str(detail)
             native_helper.assert_not_called()
         finally:
             _test_store.close(sid)
@@ -6582,7 +6575,7 @@ class TestLargeFormatDimensionsAndRouting:
             )
 
         assert response.status_code == 422, response.text
-        assert "0.80 mm" in response.json()["detail"]
+        assert "0.88 mm" in response.json()["detail"]
         raster_helper.assert_not_called()
 
     def test_large_format_rejects_relief_height_below_override_depth(
@@ -6649,7 +6642,7 @@ class TestLargeFormatDimensionsAndRouting:
             )
 
         assert response.status_code == 422, response.text
-        assert "0.80 mm" in response.json()["detail"]
+        assert "0.88 mm" in response.json()["detail"]
         raster_helper.assert_not_called()
 
     def test_large_format_heightmap_mode_rejects_missing_session_heightmap(self) -> None:
@@ -6958,7 +6951,7 @@ class TestLargeFormatDimensionsAndRouting:
                 )
 
             assert response.status_code == 500
-            assert response.json()["detail"] == LARGE_FORMAT_GENERATION_FAILED_DETAIL
+            assert_internal_error(response.json()["detail"], "large_format")
             native_helper.assert_called_once()
             raster_helper.assert_called_once()
             failure_log.assert_called_once_with(
@@ -7114,9 +7107,7 @@ class TestLargeFormatDimensionsAndRouting:
             response = client.post("/api/convert/generate-large-format", json=payload)
 
         assert response.status_code == 500
-        assert response.json()["detail"] == (
-            "Large-format generation failed. Try again or check the server log for details."
-        )
+        assert_internal_error(response.json()["detail"], "large_format")
         assert private_path not in response.text
         assert "Permission denied" not in response.text
         assert "Large-format SVG generation failed" not in response.text
@@ -7142,9 +7133,7 @@ class TestLargeFormatDimensionsAndRouting:
         assert fallback_level == "error"
         assert fallback_fields["session_id"] == sid
         assert fallback_fields["error_type"] == "HTTPException"
-        assert fallback_fields["error_message"] == (
-            LARGE_FORMAT_GENERATION_FAILED_DETAIL
-        )
+        assert fallback_fields["error_message"] == response.json()["detail"]["message"]
 
     def test_large_format_raster_helper_writes_sanitized_zip_entry_names(self) -> None:
         fd_img, image_path = tempfile.mkstemp(suffix=".png")
@@ -7378,7 +7367,7 @@ class TestLargeFormatDimensionsAndRouting:
 
             assert exc_info.value.status_code == 409
             assert (
-                exc_info.value.detail
+                expired_preview_message(exc_info.value.detail)
                 == LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL
             )
             mock_pool.submit.assert_not_called()
@@ -7905,7 +7894,7 @@ class TestLargeFormatDimensionsAndRouting:
 
             assert exc_info.value.status_code == 409
             assert (
-                exc_info.value.detail
+                expired_preview_message(exc_info.value.detail)
                 == LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL
             )
             pool.submit.assert_not_called()
@@ -8387,13 +8376,11 @@ class TestLargeFormatDimensionsAndRouting:
                 )
 
             assert exc_info.value.status_code == 500
-            assert exc_info.value.detail == (
-                "Large-format generation failed. Try again or check the server log for details."
-            )
+            assert_internal_error(exc_info.value.detail, "large_format")
             detail = str(exc_info.value.detail)
-            assert private_path not in detail
-            assert "Permission denied" not in detail
-            assert "All tiles failed" not in detail
+            assert private_path not in str(detail)
+            assert "Permission denied" not in str(detail)
+            assert "All tiles failed" not in str(detail)
             failure_logs = [
                 (level, fields)
                 for level, event, fields in log_calls
@@ -8472,13 +8459,13 @@ class TestLargeFormatDimensionsAndRouting:
                     )
                 )
 
-            assert exc_info.value.status_code == 500
-            assert exc_info.value.detail == (
+            assert exc_info.value.status_code == 409
+            assert expired_preview_message(exc_info.value.detail) == (
                 "Large-format recipe override data could not be loaded. Re-run preview and try again."
             )
             detail = str(exc_info.value.detail)
-            assert private_path not in detail
-            assert "Permission denied" not in detail
+            assert private_path not in str(detail)
+            assert "Permission denied" not in str(detail)
             failure_logs = [
                 (level, fields)
                 for level, event, fields in log_calls
@@ -8565,13 +8552,13 @@ class TestLargeFormatDimensionsAndRouting:
                     )
                 )
 
-            assert exc_info.value.status_code == 500
-            assert exc_info.value.detail == (
+            assert exc_info.value.status_code == 409
+            assert expired_preview_message(exc_info.value.detail) == (
                 "Large-format recipe override data could not be loaded. Re-run preview and try again."
             )
             detail = str(exc_info.value.detail)
-            assert private_path not in detail
-            assert "Permission denied" not in detail
+            assert private_path not in str(detail)
+            assert "Permission denied" not in str(detail)
             failure_logs = [
                 (level, fields)
                 for level, event, fields in log_calls
@@ -9276,7 +9263,7 @@ def test_generate_route_rejects_material_archive_relief_color_height_below_optic
     )
 
     assert response.status_code == 422, response.text
-    assert "0.80 mm" in response.json()["detail"]
+    assert "0.88 mm" in response.json()["detail"]
     _mock_pool.submit.assert_not_called()
 
 
@@ -9332,7 +9319,7 @@ def test_generate_route_rejects_material_archive_relief_height_below_override_de
     )
 
     assert response.status_code == 422, response.text
-    assert "0.80 mm" in response.json()["detail"]
+    assert "0.88 mm" in response.json()["detail"]
     _mock_pool.submit.assert_not_called()
 
 
@@ -9380,7 +9367,7 @@ def test_generate_route_rejects_material_archive_heightmap_below_optical_depth(t
 
     assert response.status_code == 422, response.text
     assert "heightmap_max_height" in response.json()["detail"]
-    assert "0.80 mm" in response.json()["detail"]
+    assert "0.88 mm" in response.json()["detail"]
     _mock_pool.submit.assert_not_called()
 
 
@@ -9621,8 +9608,8 @@ def test_generate_route_rejects_material_archive_missing_artifact_field(tmp_path
     )
 
     assert response.status_code == 409
-    assert "mask_solid" in response.json()["detail"]
-    assert "Re-run preview" in response.json()["detail"]
+    assert "mask_solid" in expired_preview_message(response.json()["detail"])
+    assert "Re-run preview" in expired_preview_message(response.json()["detail"])
     _mock_pool.submit.assert_not_called()
 
 
@@ -9649,8 +9636,8 @@ def test_generate_route_rejects_material_archive_missing_artifact_file(tmp_path)
     )
 
     assert response.status_code == 409
-    assert "matched_rgb artifact" in response.json()["detail"]
-    assert "Re-run preview" in response.json()["detail"]
+    assert "matched_rgb artifact" in expired_preview_message(response.json()["detail"])
+    assert "Re-run preview" in expired_preview_message(response.json()["detail"])
     _mock_pool.submit.assert_not_called()
 
 
@@ -9678,8 +9665,8 @@ def test_generate_route_rejects_material_archive_corrupt_artifact_file(tmp_path)
     )
 
     assert response.status_code == 409
-    assert "material_matrix artifact" in response.json()["detail"]
-    assert "Re-run preview" in response.json()["detail"]
+    assert "material_matrix artifact" in expired_preview_message(response.json()["detail"])
+    assert "Re-run preview" in expired_preview_message(response.json()["detail"])
     _mock_pool.submit.assert_not_called()
 
 
@@ -10036,9 +10023,9 @@ def test_generate_route_rejects_stale_recipe_override_artifact_cache(tmp_path) -
 
     assert response.status_code == 409
     detail = response.json()["detail"]
-    assert "material_matrix artifact" in detail
-    assert "Re-run preview" in detail
-    assert stale_material_matrix_path not in detail
+    assert "material_matrix artifact" in expired_preview_message(detail)
+    assert "Re-run preview" in expired_preview_message(detail)
+    assert stale_material_matrix_path not in str(detail)
     _mock_pool.submit.assert_not_called()
 
 
@@ -10281,7 +10268,7 @@ class TestUserSettingsBaseLayerModifierCompatibility:
 
         assert settings.enable_base_layer_height_modifier is True
 
-    def test_user_settings_roundtrip_preserves_base_layer_modifier_false(self) -> None:
+    def test_user_settings_roundtrip_preserves_base_layer_modifier_false(self, tmp_path) -> None:
         payload = {
             "last_lut": "",
             "last_modeling_mode": "high-fidelity",
@@ -10294,16 +10281,14 @@ class TestUserSettingsBaseLayerModifierCompatibility:
             "nozzle_size": "0.4",
             "enable_base_layer_height_modifier": False,
         }
-        mock_file = MagicMock()
-        mock_file.exists.return_value = True
-        mock_file.read_text.return_value = json.dumps(payload)
-
-        with patch("api.routers.system.SETTINGS_FILE", mock_file):
+        settings_file = tmp_path / "user_settings.json"
+        settings_file.write_text(json.dumps(payload), encoding="utf-8")
+        with patch("api.routers.system.SETTINGS_FILE", settings_file):
             post_response = client.post("/api/system/settings", json=payload)
             get_response = client.get("/api/system/settings")
 
         assert post_response.status_code == 200
-        written_payload = json.loads(mock_file.write_text.call_args.args[0])
+        written_payload = json.loads(settings_file.read_text(encoding="utf-8"))
         assert written_payload["enable_base_layer_height_modifier"] is False
         assert get_response.status_code == 200
         assert get_response.json()["settings"]["enable_base_layer_height_modifier"] is False

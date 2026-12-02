@@ -132,7 +132,7 @@ def _auto_placement_profile_slicer_cases() -> tuple[
         ("bambu-a1-mini", "BambuStudio", 45.0),
         ("bambu-a1-mini", "OrcaSlicer", 45.0),
         ("bambu-p1s", "OrcaSlicer", 45.0),
-        ("snapmaker-u1", "OrcaSlicer", 18.0),
+        ("snapmaker-u1", "OrcaSlicer", 45.0),
         ("flashforge-creator-5", "FlashStudio", 30.0),
         ("anycubic-kobra-3-v2", "AnycubicSlicerNext", 20.0),
     ),
@@ -162,7 +162,7 @@ def test_snapmaker_u1_mixed_materials_reserve_ramming_and_separate_tower_bands()
         material_types={"Material 4": "PETG"},
         native_filament_profiles={
             "Material 1": glow,
-            "Material 2": "Snapmaker PLA Basic @U1",
+            "Material 2": "Snapmaker PLA Basic @U1 0.4 nozzle",
             "Material 3": glow,
             "Material 4": "Snapmaker PETG Translucent @U1 0.4 nozzle",
         },
@@ -686,8 +686,8 @@ def test_orca_multicolor_project_collapses_dual_variant_filament_arrays(
         "filament_self_index",
     ):
         assert len(settings[key]) == material_count
-    assert "flush_volumes_vector" not in source
-    assert "flush_volumes_vector" not in settings
+    assert source["flush_volumes_vector"] == ["140", "140"] * material_count
+    assert settings["flush_volumes_vector"] == source["flush_volumes_vector"]
 
 
 def test_profile_model_brim_is_reserved_unless_explicitly_disabled() -> None:

@@ -1,0 +1,5 @@
+[
+  {"layer_height_mm": 0.04, "magnet_thickness_mm": 2.10, "backing_mm": 2.52, "backing_layers": 63, "cavity_layers": 53, "shell_layers": 10},
+  {"layer_height_mm": 0.08, "magnet_thickness_mm": 2.10, "backing_mm": 2.56, "backing_layers": 32, "cavity_layers": 27, "shell_layers": 5},
+  {"layer_height_mm": 0.10, "magnet_thickness_mm": 2.10, "backing_mm": 2.50, "backing_layers": 25, "cavity_layers": 21, "shell_layers": 4}
+]

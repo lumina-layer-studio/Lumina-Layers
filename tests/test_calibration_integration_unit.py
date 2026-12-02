@@ -21,11 +21,8 @@ from PIL import Image
 from api.app import create_app
 from api.dependencies import get_file_registry
 from api.file_registry import FileRegistry
-from api.routers.calibration import (
-    CALIBRATION_GENERATION_FAILED_DETAIL,
-    CALIBRATION_OUTPUT_PREPARATION_FAILED_DETAIL,
-)
 from config import DEFAULT_PRINTER_ID, DEFAULT_SLICER_ID
+from tests.structured_error_assertions import assert_internal_error
 
 client: TestClient = TestClient(create_app())
 
@@ -33,7 +30,7 @@ client: TestClient = TestClient(create_app())
 _mock_preview: Image.Image = Image.fromarray(
     np.zeros((10, 10, 3), dtype=np.uint8)
 )
-_mock_return = ("/tmp/fake.3mf", _mock_preview, "OK")
+
 
 class _RegisterPathFailingRegistry(FileRegistry):
     """Registry stub that records the generated path before failing."""
@@ -245,10 +242,10 @@ class TestColorModeRouting:
         assert failing_client.get(body["download_url"]).status_code == 200
         assert output_path.exists()
 
-    def test_bw_mode_routes_to_generate_bw(self) -> None:
+    def test_bw_mode_routes_to_generate_bw(self, calibration_artifacts) -> None:
         with patch(
             "api.routers.calibration.generate_bw_calibration_board",
-            return_value=_mock_return,
+            return_value=(calibration_artifacts["3mf"], _mock_preview, "OK"),
         ) as mock_fn:
             response = client.post(
                 "/api/calibration/generate",
@@ -267,10 +264,10 @@ class TestColorModeRouting:
             assert mock_fn.call_args.kwargs["backing_thickness_mm"] == 1.6
             _assert_default_device_kwargs(mock_fn.call_args.kwargs)
 
-    def test_four_color_mode_routes_to_generate_calibration_board(self) -> None:
+    def test_four_color_mode_routes_to_generate_calibration_board(self, calibration_artifacts) -> None:
         with patch(
             "api.routers.calibration.generate_calibration_board",
-            return_value=_mock_return,
+            return_value=(calibration_artifacts["3mf"], _mock_preview, "OK"),
         ) as mock_fn:
             response = client.post(
                 "/api/calibration/generate",
@@ -290,10 +287,10 @@ class TestColorModeRouting:
             assert mock_fn.call_args.kwargs["backing_thickness_mm"] == 1.6
             _assert_default_device_kwargs(mock_fn.call_args.kwargs)
 
-    def test_six_color_mode_routes_to_generate_smart_board(self) -> None:
+    def test_six_color_mode_routes_to_generate_smart_board(self, calibration_artifacts) -> None:
         with patch(
             "api.routers.calibration.generate_smart_board",
-            return_value=_mock_return,
+            return_value=(calibration_artifacts["3mf"], _mock_preview, "OK"),
         ) as mock_fn:
             response = client.post(
                 "/api/calibration/generate",
@@ -311,10 +308,10 @@ class TestColorModeRouting:
             assert mock_fn.call_args.kwargs["backing_thickness_mm"] == 1.6
             _assert_default_device_kwargs(mock_fn.call_args.kwargs)
 
-    def test_eight_color_full_export_routes_to_generate_8color_full_batch_zip(self) -> None:
+    def test_eight_color_full_export_routes_to_generate_8color_full_batch_zip(self, calibration_artifacts) -> None:
         with patch(
             "api.routers.calibration.generate_8color_full_batch_zip",
-            return_value=("/tmp/fake_full.zip", _mock_preview, "OK"),
+            return_value=(calibration_artifacts["zip"], _mock_preview, "OK"),
         ) as mock_fn:
             response = client.post(
                 "/api/calibration/generate",
@@ -333,10 +330,10 @@ class TestColorModeRouting:
             assert mock_fn.call_args.kwargs["backing_thickness_mm"] == 1.6
             _assert_default_device_kwargs(mock_fn.call_args.kwargs)
 
-    def test_eight_color_mode_routes_to_generate_8color_batch_zip(self) -> None:
+    def test_eight_color_mode_routes_to_generate_8color_batch_zip(self, calibration_artifacts) -> None:
         with patch(
             "api.routers.calibration.generate_8color_batch_zip",
-            return_value=("/tmp/fake.zip", _mock_preview, "OK"),
+            return_value=(calibration_artifacts["zip"], _mock_preview, "OK"),
         ) as mock_fn:
             response = client.post(
                 "/api/calibration/generate",
@@ -363,10 +360,10 @@ class TestColorModeRouting:
 class TestParameterMapping:
     """Verify Pydantic request fields map correctly to core function args."""
 
-    def test_block_size_and_gap_mapped_correctly(self) -> None:
+    def test_block_size_and_gap_mapped_correctly(self, calibration_artifacts) -> None:
         with patch(
             "api.routers.calibration.generate_bw_calibration_board",
-            return_value=_mock_return,
+            return_value=(calibration_artifacts["3mf"], _mock_preview, "OK"),
         ) as mock_fn:
             response = client.post(
                 "/api/calibration/generate",
@@ -389,10 +386,10 @@ class TestParameterMapping:
             assert isinstance(call_kwargs["block_size_mm"], float)
             assert call_kwargs["backing_color"] == "White"
 
-    def test_fractional_block_size_is_accepted(self) -> None:
+    def test_fractional_block_size_is_accepted(self, calibration_artifacts) -> None:
         with patch(
             "api.routers.calibration.generate_calibration_board",
-            return_value=_mock_return,
+            return_value=(calibration_artifacts["3mf"], _mock_preview, "OK"),
         ) as mock_fn:
             response = client.post(
                 "/api/calibration/generate",
@@ -412,11 +409,11 @@ class TestParameterMapping:
             assert mock_fn.call_args.kwargs["backing_thickness_mm"] == 1.2
             _assert_default_device_kwargs(mock_fn.call_args.kwargs)
 
-    def test_backing_thickness_defaults_when_omitted(self) -> None:
+    def test_backing_thickness_defaults_when_omitted(self, calibration_artifacts) -> None:
         """Omitting backing_thickness in the payload should fall back to the schema default (1.2 mm)."""
         with patch(
             "api.routers.calibration.generate_calibration_board",
-            return_value=_mock_return,
+            return_value=(calibration_artifacts["3mf"], _mock_preview, "OK"),
         ) as mock_fn:
             response = client.post(
                 "/api/calibration/generate",
@@ -435,10 +432,10 @@ class TestParameterMapping:
             assert mock_fn.call_args.kwargs["backing_thickness_mm"] == 1.2
             _assert_default_device_kwargs(mock_fn.call_args.kwargs)
 
-    def test_device_settings_are_forwarded_to_core_generator(self) -> None:
+    def test_device_settings_are_forwarded_to_core_generator(self, calibration_artifacts) -> None:
         with patch(
             "api.routers.calibration.generate_calibration_board",
-            return_value=_mock_return,
+            return_value=(calibration_artifacts["3mf"], _mock_preview, "OK"),
         ) as mock_fn:
             response = client.post(
                 "/api/calibration/generate",
@@ -455,7 +452,7 @@ class TestParameterMapping:
 
         assert response.status_code == 200
         assert response.json()["threemf_disk_path"] is None
-        assert "/tmp/fake.3mf" not in response.text
+        assert calibration_artifacts["3mf"] not in response.text
         mock_fn.assert_called_once()
         kwargs = mock_fn.call_args.kwargs
         assert kwargs["printer_id"] == "bambu-p1s"
@@ -580,9 +577,7 @@ class TestErrorHandling:
             target_logger.removeHandler(caplog.handler)
 
         assert response.status_code == 500
-        assert response.json() == {
-            "detail": CALIBRATION_OUTPUT_PREPARATION_FAILED_DETAIL,
-        }
+        assert_internal_error(response.json()["detail"], "calibration")
         events = {getattr(record, "event", None) for record in caplog.records}
         assert "calibration_output_preparation_failed" in events
         assert "api_unhandled_exception" not in events
@@ -604,7 +599,7 @@ class TestErrorHandling:
                 },
             )
             assert response.status_code == 500
-            assert response.json()["detail"] == CALIBRATION_GENERATION_FAILED_DETAIL
+            assert_internal_error(response.json()["detail"], "calibration")
             assert "disk full" not in response.text
             assert private_path not in response.text
 
@@ -715,11 +710,11 @@ class TestErrorHandling:
                     "substrate_display_name": "White",
                     "material_default": "PLA Basic",
                     "layer_height_mm": 0.08,
-                    "printer_id": "bambu-x1c",
-                    "slicer": "BambuStudio",
+                    "printer_id": "bambu-h2c",
+                    "slicer": "OrcaSlicer",
                     "nozzle_size": "0.4",
-                    "device_profile_id": "BambuStudio:bbl:bambu-lab-x1-carbon:0.4",
-                    "build_plate_id": "engineering-plate",
+                    "device_profile_id": "OrcaSlicer:bbl:bambu-lab-h2c:0.4",
+                    "build_plate_id": "textured-cool-plate",
                 },
             )
         finally:
@@ -729,7 +724,8 @@ class TestErrorHandling:
         assert response.status_code == 422, response.text
         detail = response.json()["detail"]
         assert detail["error"] == "native_material_selection_required"
-        assert "Engineering Plate" in detail["message"]
+        assert "Textured Cool Plate" in detail["message"]
+        assert detail["material_selection"]["issues"][0]["code"] == "native_material_plate_incompatible"
         events = {getattr(record, "event", None) for record in caplog.records}
         assert "api_unhandled_exception" not in events
         assert "calibration_core_operation_failed" not in events
@@ -750,11 +746,11 @@ class TestErrorHandling:
                     "block_size": 5,
                     "gap": 0.84,
                     "backing_thickness": 1.2,
-                    "printer_id": "bambu-x1c",
-                    "slicer": "BambuStudio",
+                    "printer_id": "bambu-h2c",
+                    "slicer": "OrcaSlicer",
                     "nozzle_size": "0.4",
-                    "device_profile_id": "BambuStudio:bbl:bambu-lab-x1-carbon:0.4",
-                    "build_plate_id": "engineering-plate",
+                    "device_profile_id": "OrcaSlicer:bbl:bambu-lab-h2c:0.4",
+                    "build_plate_id": "textured-cool-plate",
                 },
             )
         finally:
@@ -764,7 +760,8 @@ class TestErrorHandling:
         assert response.status_code == 422, response.text
         detail = response.json()["detail"]
         assert detail["error"] == "native_material_selection_required"
-        assert "Engineering Plate" in detail["message"]
+        assert "Textured Cool Plate" in detail["message"]
+        assert detail["material_selection"]["issues"][0]["code"] == "native_material_plate_incompatible"
         events = {getattr(record, "event", None) for record in caplog.records}
         assert "api_unhandled_exception" not in events
 

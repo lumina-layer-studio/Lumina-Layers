@@ -69,6 +69,7 @@ class TestCleanupSessionFilesCanary:
         cleanup_harness,
         tmp_path,
         caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         store: SessionStore = cleanup_harness["store"]
         registry: FileRegistry = cleanup_harness["registry"]
@@ -76,6 +77,7 @@ class TestCleanupSessionFilesCanary:
         session_id, candidate_path = _seed_cleanup_session(store, registry, tmp_path)
 
         target_logger = _capture_cleanup_logger(caplog)
+        monkeypatch.setattr(target_logger, "propagate", False)
         try:
             response = client.post(
                 "/api/convert/cleanup-session-files",

@@ -67,10 +67,8 @@ class TestVectorCoverThumbnailFromGeometry:
         assert len(bundle.thumbnail_3mf) > 0
         assert len(bundle.plate_main) > 0
 
-    def test_cover_builder_rejects_raw_svg_path(self, tmp_path):
-        """CoverThumbnailBuilder.build(str) with .svg file yields placeholder.
-        This confirms the bug scenario before the fix.
-        """
+    def test_cover_builder_rasterizes_raw_svg_path(self, tmp_path):
+        """A vector source can supply the native package cover directly."""
         from utils.bambu_3mf_cover import CoverThumbnailBuilder
 
         svg_file = tmp_path / "test.svg"
@@ -81,10 +79,12 @@ class TestVectorCoverThumbnailFromGeometry:
 
         bundle = CoverThumbnailBuilder().build(str(svg_file))
 
-        # PIL cannot decode SVG → falls back to placeholder
-        assert bundle.is_placeholder is True
-        assert bundle.warning is not None
-        assert bundle.warning["error_type"] == "source_decode_error"
+        assert not bundle.is_placeholder
+        assert bundle.warning is None
+        from io import BytesIO
+        from PIL import Image
+        thumbnail = Image.open(BytesIO(bundle.plate_main)).convert("RGB")
+        assert thumbnail.getpixel((thumbnail.width // 2, thumbnail.height // 2)) == (255, 0, 0)
 
     def test_render_preview_does_not_mutate_analysis(self):
         """VectorProcessor.render_preview must be read-only on analysis."""
@@ -244,7 +244,7 @@ class TestVectorCoverThumbnailFromGeometry:
         )
 
         with patch("core.vector_engine.VectorProcessor", _FakeVectorProcessor), patch(
-            "core.pipeline.vector_branch.rasterize_svg",
+            "core.pipeline.processing_ops.svg_rasterizer.rasterize_svg",
             return_value=source_rgba,
         ) as rasterize_mock, patch(
             "utils.bambu_3mf_writer.export_scene_with_bambu_metadata",
@@ -345,7 +345,7 @@ class TestVectorCoverThumbnailFromGeometry:
         )
 
         with patch("core.vector_engine.VectorProcessor", _FakeVectorProcessor), patch(
-            "core.pipeline.vector_branch.rasterize_svg",
+            "core.pipeline.processing_ops.svg_rasterizer.rasterize_svg",
             side_effect=ImportError("missing resvg-py"),
         ), patch(
             "utils.bambu_3mf_writer.export_scene_with_bambu_metadata",

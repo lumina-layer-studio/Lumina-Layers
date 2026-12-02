@@ -12,9 +12,142 @@ import numpy as np
 
 from core import custom_3mf_templates
 import utils.bambu_3mf_writer as writer_module
+from utils.fatcat_metadata import compose_builtin_project_settings
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "fatcat"
 SOURCE = FIXTURES / "bambu-p1s-02-user-tuned-native-template.3mf"
+
+
+@pytest.mark.parametrize("case", [
+    "system", "two-systems", "stock-printer", "unrestricted", "stale-parent", "wrong-nozzle",
+    "mixed-types", "integer", "blank-name", "bambu-import", "bambu-unrestricted",
+])
+def test_orca_251_seven_slot_export_preserves_scoped_rows_and_system_printer(tmp_path, monkeypatch, case):
+    from utils.merged_bambu_3mf_writer import MaterialSlot, MergedBambu3MFWriter, MergedItem, read_merge_source_info
+
+    monkeypatch.setattr(custom_3mf_templates, "_root", lambda: tmp_path / "templates")
+    colours = [(i * 21, 110, 170) for i in range(9)]
+    materials = [{"name": f"Slot {i}", "colour": "#%02X%02X%02X" % rgb, "material_type": "PLA"}
+                 for i, rgb in enumerate(colours)]
+    request = {"project_source": "fatcat_native", "slicer_id": "OrcaSlicer",
+               "application_version": "2.5.3", "machine_uid": "bambu-lab:p1s",
+               "nozzle_uid": "nozzle:0.4mm", "source_materials": materials}
+    native = json.loads(compose_builtin_project_settings(request)["project_settings_json"])
+    # Fields shared by the saved 2.5.1 project format and the current P1S preset.
+    fields = (
+        "version", "printer_model", "printer_settings_id", "print_settings_id",
+        "print_compatible_printers", "nozzle_diameter", "printable_area", "printable_height",
+        "filament_settings_id", "filament_type", "filament_colour", "filament_multi_colour",
+        "filament_self_index", "filament_extruder_variant", "different_settings_to_system",
+    )
+    source = {key: native[key] for key in fields}
+    system_printer = source["printer_settings_id"]
+    source["printer_settings_id"] = f"{system_printer} - custom"
+    source["filament_settings_id"] = [f"Saved PLA {i}" for i in range(9)]
+    source["inherits_group"] = ["", *[f"Parent {i}" for i in range(9)], system_printer]
+    foreign = "Bambu Lab A1 0.4 nozzle"
+    wrong_nozzle = "Bambu Lab P1S 0.6 nozzle"
+    source["print_compatible_printers"] = {
+        "system": [system_printer], "two-systems": [system_printer, foreign],
+        "stock-printer": [system_printer, foreign], "unrestricted": [],
+        "stale-parent": [foreign], "wrong-nozzle": [wrong_nozzle], "mixed-types": [system_printer, 7],
+        "integer": [7], "blank-name": [system_printer, "  "],
+        "bambu-import": [system_printer, foreign], "bambu-unrestricted": [],
+    }[case]
+    if case in {"stale-parent", "wrong-nozzle"}:
+        source["inherits_group"][-1] = source["print_compatible_printers"][0]
+    if case == "stock-printer":
+        source["printer_settings_id"] = system_printer
+        source["inherits_group"][-1] = ""
+    source["flush_volumes_matrix"] = [str(0 if i == j else 100 + 9*i + j)
+                                      for i in range(9) for j in range(9)]
+    payload = BytesIO()
+    with ZipFile(payload, "w") as package:
+        package.writestr("Metadata/project_settings.config", json.dumps(source))
+        producer = ('<metadata name="BambuStudio:3mfVersion">1</metadata><metadata name="Application">BambuStudio-02.09.02.62</metadata>'
+                    if case.startswith("bambu-") else '<metadata name="OrcaSlicer">2.5.1</metadata>')
+        package.writestr("3D/3dmodel.model", f'<model>{producer}</model>')
+    record = custom_3mf_templates.import_template(payload.getvalue(), "Seven-slot selection", slicer_hint="OrcaSlicer")
+    assert record["source_slicer"] == ("BambuStudio" if case.startswith("bambu-") else "OrcaSlicer")
+    output = tmp_path / "seven.3mf"
+    writer = writer_module.BambuStudio3MFWriter(
+        str(output), printer_id="bambu-p1s", slicer="OrcaSlicer", nozzle_size="0.4",
+        custom_3mf_template_id=record["id"], preserve_template_filament_slots=False,
+    )
+    for i in range(7):
+        mesh = trimesh.creation.box((3, 3, 0.6))
+        mesh.apply_translation((4*i, 0, 0.3))
+        writer.add_mesh(mesh, materials[i]["name"], colours[i])
+    writer.export()
+    with ZipFile(output) as package:
+        final = json.loads(package.read("Metadata/project_settings.config"))
+    assert final["filament_settings_id"] == source["filament_settings_id"][:7]
+    assert final["inherits_group"] == [*source["inherits_group"][:8], source["inherits_group"][-1]]
+    assert len(final["different_settings_to_system"]) == 9
+    assert final["filament_extruder_variant"] == source["filament_extruder_variant"][:14]
+    assert final["flush_volumes_matrix"] == [source["flush_volumes_matrix"][9*i + j]
+                                              for i in range(7) for j in range(7)]
+    assert final["printer_settings_id"] == source["printer_settings_id"]
+    expected = (source["print_compatible_printers"] if case in {"system", "two-systems", "stock-printer", "unrestricted"}
+                else [source["printer_settings_id"]])
+    assert final["print_compatible_printers"] == expected
+    if not case.startswith("bambu-"):
+        # Feed the original whitelist to the batch path independently of single-export cleanup.
+        merge_source = tmp_path / "merge-input.3mf"
+        with ZipFile(output) as original, ZipFile(merge_source, "w") as rewritten:
+            for member in original.infolist():
+                data = original.read(member)
+                if member.filename == "Metadata/project_settings.config":
+                    data = json.dumps({**final, "print_compatible_printers": source["print_compatible_printers"]}).encode()
+                rewritten.writestr(member, data)
+        _, raw_slots = read_merge_source_info(merge_source)
+        slots = tuple(MaterialSlot(**slot) for slot in raw_slots)
+        items = [MergedItem(f"piece-{i}", merge_source, slots, 50 + 80*i, 70) for i in range(2)]
+        merged = tmp_path / "merged.3mf"
+        MergedBambu3MFWriter().write(items, merged, plate_width_mm=256, plate_depth_mm=256,
+                                     printer_id="bambu-p1s", enable_wipe_tower_auto_placement=False)
+        with ZipFile(merged) as package:
+            assert json.loads(package.read("Metadata/project_settings.config"))["print_compatible_printers"] == expected
+
+
+def test_cross_slicer_merge_keeps_native_eligibility_and_source_identity_check(tmp_path):
+    from unittest.mock import patch
+    import utils.merged_bambu_3mf_writer as merger
+    from utils.fatcat_metadata import select_metadata_target
+    from utils.merged_bambu_3mf_writer import MaterialSlot, MergedBambu3MFWriter, MergedItem, read_merge_source_info
+
+    original = tmp_path / "bambu.3mf"
+    writer = writer_module.BambuStudio3MFWriter(str(original), printer_id="bambu-p1s", slicer="BambuStudio")
+    writer.add_mesh(trimesh.creation.box((5, 5, 1)), "Red", (200, 30, 20))
+    writer.export()
+    source = tmp_path / "saved-bambu.3mf"
+    with ZipFile(original) as before, ZipFile(source, "w") as after:
+        for member in before.infolist():
+            data = before.read(member)
+            if member.filename == "Metadata/project_settings.config":
+                native = json.loads(data)
+                shared = {key: native[key] for key in (
+                    "version", "printer_model", "printer_settings_id", "print_settings_id",
+                    "nozzle_diameter", "printable_area", "printable_height", "filament_settings_id",
+                    "filament_type", "filament_colour", "filament_self_index",
+                )}
+                system = shared["printer_settings_id"]
+                derived = system + " - custom"
+                shared.update(printer_settings_id=derived, inherits_group=["", "", system],
+                              print_compatible_printers=[system, "Bambu Lab A1 0.4 nozzle"])
+                data = json.dumps(shared).encode()
+            after.writestr(member, data)
+    target = select_metadata_target(slicer="OrcaSlicer", printer_id="bambu-p1s", nozzle_size="0.4",
+                                    device_profile_id=None, build_plate_id=None)
+    _, raw_slots = read_merge_source_info(source)
+    item = MergedItem("Bambu piece", source, tuple(MaterialSlot(**s) for s in raw_slots), 50, 50)
+    output = tmp_path / "orca.3mf"
+    with patch.object(merger, "compose_model_metadata", wraps=merger.compose_model_metadata) as native:
+        with pytest.raises(ValueError, match="source identity does not match target OrcaSlicer"):
+            MergedBambu3MFWriter().write([item], output, metadata_target=target, printer_id="bambu-p1s",
+                                         plate_width_mm=256, plate_depth_mm=256, enable_wipe_tower_auto_placement=False)
+    assert native.call_args.args[0]["print_compatible_printers"] == [derived]
+    assert not output.exists()
 
 
 @pytest.fixture(autouse=True)
@@ -46,8 +179,10 @@ def test_material_preflight_rejects_palette_larger_than_imported_template(tmp_pa
     assert response.status_code == 422, response.text
     detail = response.json()["detail"]
     assert detail["code"] == "template_slot_capacity"
-    assert detail["required_slots"] == 4
-    assert detail["available_slots"] == 2
+    assert detail["required_slots"] == detail["target_slots"] == 4
+    assert detail["available_slots"] == detail["source_slots"] == 2
+    assert detail["field"] == "filament_settings_id"
+    assert detail["source_slicer"] == "BambuStudio"
 
 
 def test_direct_template_export_reports_capacity_before_queuing_meshes(tmp_path, monkeypatch):
@@ -71,6 +206,54 @@ def test_direct_template_export_reports_capacity_before_queuing_meshes(tmp_path,
     assert error.value.required_slots == 3
     assert error.value.available_slots == 2
     assert not (tmp_path / "output.3mf").exists()
+
+
+@pytest.mark.parametrize("operation", ["compose_project_settings", "compose_model_metadata"])
+def test_late_native_template_contract_error_preserves_source_and_palette(tmp_path, monkeypatch, operation):
+    import fatcat_metadata as sdk
+    from api.errors import to_http_exception
+    from core.errors import TemplateLayoutError
+
+    monkeypatch.setattr(custom_3mf_templates, "_root", lambda: tmp_path / "templates")
+    record = custom_3mf_templates.import_template(SOURCE.read_bytes(), "Two slots")
+    writer = writer_module.BambuStudio3MFWriter(
+        str(tmp_path / "output.3mf"), printer_id="bambu-p1s", slicer="BambuStudio",
+        nozzle_size="0.2", custom_3mf_template_id=record["id"], enable_wipe_tower_auto_placement=False,
+    )
+    writer.add_mesh(trimesh.creation.box(), "White", (255, 255, 255))
+
+    def invalid_native_field(*_):
+        raise ValueError("invalid filament_colour projection")
+
+    monkeypatch.setattr(sdk, operation, invalid_native_field)
+    with pytest.raises(TemplateLayoutError) as failure:
+        writer.export()
+    response = to_http_exception(failure.value, "template")
+    assert response.status_code == 422
+    assert response.detail["field"] == "filament_colour"
+    assert response.detail["source_slicer"] == record["source_slicer"]
+    assert response.detail["source_version"] == record["source_version"]
+    assert (response.detail["source_slots"], response.detail["target_slots"]) == (2, 1)
+    assert not (tmp_path / "output.3mf").exists()
+
+
+def test_native_template_hardware_mismatch_is_a_structured_422(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from api.app import app
+
+    monkeypatch.setattr(custom_3mf_templates, "_root", lambda: tmp_path / "templates")
+    record = custom_3mf_templates.import_template(SOURCE.read_bytes(), "P1S 0.2")
+    with TestClient(app) as client:
+        response = client.post("/api/convert/export-materials", json={"params": {
+            "printer_id": "bambu-p1s", "slicer": "BambuStudio", "nozzle_size": "0.4",
+            "custom_3mf_template_id": record["id"], "lut_name": "bambulab - bambulab_pla_basic_rybw",
+        }})
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "template_hardware_mismatch"
+    assert detail["field"] == "nozzle_diameter"
+    assert detail["source_slicer"] == record["source_slicer"]
+    assert detail["source_version"] == record["source_version"]
 
 
 def test_material_preflight_counts_actual_preview_slots_instead_of_ui_color_mode(tmp_path, monkeypatch):

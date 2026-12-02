@@ -83,6 +83,7 @@ interface CanvasPreviewSurfaceProps {
   onStrokeEnd?: (sample: CanvasPreviewHoverSample | null, event: PointerEvent<HTMLDivElement>) => void
   onStrokeCancel?: () => void
   onScaleChange?: (scale: number) => void
+  onImageError?: () => void
   onSurfaceReady?: (payload: CanvasPreviewSurfaceReadyPayload | null) => void
   canStartDrag?: (
     event: PointerEvent<HTMLDivElement>,
@@ -127,6 +128,7 @@ export default function CanvasPreviewSurface({
   onStrokeCancel,
   onScaleChange,
   onSurfaceReady,
+  onImageError,
   canStartDrag,
   allowOutOfImageHover = false,
 }: CanvasPreviewSurfaceProps) {
@@ -135,6 +137,8 @@ export default function CanvasPreviewSurface({
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const imageRef = useRef<HTMLImageElement | null>(null)
   const hoverSampleCallbackRef = useRef(onHoverSample)
+  const imageErrorCallback = useRef(onImageError)
+  imageErrorCallback.current = onImageError
   const surfaceReadyCallbackRef = useRef(onSurfaceReady)
   const clickSampleCallbackRef = useRef(onClickSample)
   const allowOutOfImageHoverRef = useRef(allowOutOfImageHover)
@@ -417,6 +421,7 @@ export default function CanvasPreviewSurface({
 
       imageRef.current = null
       setFailedSrc(src)
+      imageErrorCallback.current?.()
       setNaturalSize({ width: 0, height: 0 })
       lastPointerClientRef.current = null
       emitHoverSample(null)

@@ -24,6 +24,7 @@ from api.file_registry import FileRegistry
 from api.routers.converter import replace as replace_router
 from api.session_store import SessionStore
 from core.gradient_group_analyzer import REGION_ID_ENCODING_MULTIPLIER
+from tests.structured_error_assertions import expired_preview_message
 
 
 # ---------------------------------------------------------------------------
@@ -506,7 +507,7 @@ class TestReplaceColorsBatch:
              "source_scope": store.get(sid)["replacement_regions"][0]["source_scope"]}
         ]
 
-    def test_batch_unknown_session_returns_404(
+    def test_batch_unknown_session_requires_preview(
         self, red_green_canvas: tuple[np.ndarray, np.ndarray, np.ndarray]
     ) -> None:
         matched, *_ = red_green_canvas
@@ -520,7 +521,8 @@ class TestReplaceColorsBatch:
                 ],
             },
         )
-        assert response.status_code == 404
+        assert response.status_code == 409
+        assert expired_preview_message(response.json()["detail"])
 
     def test_batch_no_preview_cache_returns_409(self) -> None:
         app = create_app()
@@ -744,7 +746,7 @@ class TestRegionReplaceBatch:
         )
         assert response.status_code == 409
         # 409 文案已改为用户友好提示，不再暴露内部字段名。
-        assert "Gradient region data is unavailable" in response.json()["detail"]
+        assert "Gradient region data is unavailable" in expired_preview_message(response.json()["detail"])
 
     def test_batch_unknown_gradient_region_returns_404(
         self,

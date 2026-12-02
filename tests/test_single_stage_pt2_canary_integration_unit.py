@@ -20,10 +20,9 @@ from api.dependencies import get_file_registry, get_session_store
 from api.file_registry import FileRegistry
 from api.session_store import SessionStore
 from api.routers.single_stage import (
-    MATERIAL_SOLVER_CACHE_BUILD_FAILED_DETAIL,
-    MATERIAL_SOLVER_RUNTIME_BUILD_FAILED_DETAIL,
     _validate_candidate_budget,
 )
+from tests.structured_error_assertions import assert_internal_error
 
 
 def _client_with_state() -> tuple[TestClient, SessionStore, FileRegistry]:
@@ -801,7 +800,7 @@ class TestMaterialSolverCacheBuildCanary:
         )
 
         assert response.status_code == 500
-        assert response.json()["detail"] == MATERIAL_SOLVER_CACHE_BUILD_FAILED_DETAIL
+        assert_internal_error(response.json()["detail"], "extractor")
         assert private_path not in response.text
         assert "permission denied" not in response.text
 
@@ -1090,7 +1089,7 @@ class TestMaterialSolverRuntimeCanary:
         )
 
         assert response.status_code == 500
-        assert response.json()["detail"] == MATERIAL_SOLVER_RUNTIME_BUILD_FAILED_DETAIL
+        assert_internal_error(response.json()["detail"], "extractor")
         assert private_path not in response.text
         assert "permission denied" not in response.text
 

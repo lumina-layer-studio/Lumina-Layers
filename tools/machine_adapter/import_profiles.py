@@ -12,7 +12,7 @@ from typing import Any
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from config import format_native_nozzle_size
+from config import PRINTER_PROFILES, format_native_nozzle_size
 from tools.machine_adapter.build_plates import (
     copy_native_build_plate_assets,
     intersect_machine_build_plate_scopes,
@@ -36,13 +36,10 @@ _ELEGOO_CENTAURI_MODELS = {
 _SNAPMAKER_U1_MODEL = "snapmaker u1"
 _MAX_THUMBNAIL_DIMENSION = 1000
 _FLASHSTUDIO_MAX_SUPPORTED_NOZZLE_MM = 0.4
-_QIDI_STUDIO_SUPPORTED_MODELS = {
-    "q2",
-    "q2c",
-    "x-max 4",
-    "x-plus 5",
+_QIDI_STUDIO_NOZZLES = {
+    profile.display_name.casefold(): profile.supported_nozzle_sizes
+    for profile in PRINTER_PROFILES.values() if profile.brand == "QIDI"
 }
-_QIDI_STUDIO_MAX_SUPPORTED_NOZZLE_MM = 0.4
 
 
 @dataclass(frozen=True)
@@ -133,6 +130,8 @@ def _has_multiple_physical_tools(settings: dict[str, Any]) -> bool:
 
 def _has_automatic_single_nozzle_toolchange(settings: dict[str, Any]) -> bool:
     gcode = str(settings.get("change_filament_gcode") or "").casefold()
+    if re.search(r"(?m)^[ \t]*(?:m62[01][ \t]+s\[next_filament_id\]a?|t\[next_filament_id\])(?:\s|;|$)", gcode):
+        return True
     if "next_extruder" not in gcode:
         return False
     return "t[next_extruder]" in gcode or "m620" in gcode or "m621" in gcode
@@ -270,12 +269,7 @@ def _select_qidi_studio_profiles(
     source_root: Path,
     vendor_key: str,
 ) -> list[ResolvedMachineProfile]:
-    """Select QIDI Box-capable models and their native <=0.4 mm presets.
-
-    以 QIDI Studio 02.07.02.60 的正式 ``machine_list`` 为边界，只导入
-    用户提供原生 3MF 样例覆盖的 Q2、Q2C、X-Max 4 与 X-Plus 5。喷嘴口径
-    继续以软件清单为准，并遵守 Lumina 不支持大于 0.4 mm 的边界。
-    """
+    """Select registered QIDI presets supported by the matching Lumina printer."""
 
     registered_names = _registered_machine_profile_names(
         source_root=source_root,
@@ -289,10 +283,8 @@ def _select_qidi_studio_profiles(
         if profile.name.strip().casefold() not in registered_names:
             continue
         model_key = _profile_model_key(profile.name, profile.settings)
-        if model_key not in _QIDI_STUDIO_SUPPORTED_MODELS:
-            continue
         nozzle_size = _profile_nozzle_size(profile)
-        if float(nozzle_size) > _QIDI_STUDIO_MAX_SUPPORTED_NOZZLE_MM:
+        if nozzle_size not in _QIDI_STUDIO_NOZZLES.get(model_key, ()):
             continue
         selected.append(profile)
     return sorted(

@@ -1,7 +1,7 @@
 """Unit tests for Converter merge-colors endpoint integration.
 
 Validates:
-- Session not found returns HTTP 404 (Requirement 7.1)
+- An expired session requires a new preview (HTTP 409) (Requirement 7.1)
 - No preview_cache returns HTTP 409 (Requirement 7.3)
 - merge_enable=False returns empty merge_map with quality=100 (Requirement 7.2)
 - Successful merge returns merge_map, quality_metric, colors_before, colors_after (Requirement 7.2)
@@ -61,14 +61,14 @@ def _create_session_with_preview() -> str:
 
 
 # =========================================================================
-# 1. Session not found returns 404
+# 1. An expired session requires a new preview
 # =========================================================================
 
 
 class TestMergeSessionNotFound:
-    """Verify unknown session_id returns HTTP 404."""
+    """An unknown preview session requires a fresh preview."""
 
-    def test_merge_colors_unknown_session_returns_404(self) -> None:
+    def test_merge_colors_unknown_session_requires_preview(self) -> None:
         response = client.post(
             "/api/convert/merge-colors",
             json={
@@ -78,7 +78,8 @@ class TestMergeSessionNotFound:
                 "merge_max_distance": 20,
             },
         )
-        assert response.status_code == 404
+        assert response.status_code == 409
+        assert response.json()["detail"]["action"] == "rerun_preview"
 
 
 # =========================================================================
@@ -102,7 +103,7 @@ class TestMergeNoPreviewCacheReturns409:
             },
         )
         assert response.status_code == 409
-        assert "preview" in response.json()["detail"].lower()
+        assert response.json()["detail"]["code"] == "preview_session_expired"
 
 
 # =========================================================================

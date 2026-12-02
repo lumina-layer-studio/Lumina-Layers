@@ -1,3 +1,5 @@
+import { renderHook } from "@testing-library/react";
+import { useErrorTicketPromptCapture } from "../../hooks/useErrorTicketPromptCapture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -28,7 +30,7 @@ describe("errorTicketPromptStore", () => {
     vi.useRealTimers();
   });
 
-  it("prompts for a 5xx API failure with its details", () => {
+  it("prompts for an internal API failure with its details", () => {
     report500();
 
     expect(store().pending).toMatchObject({
@@ -92,8 +94,30 @@ describe("errorTicketPromptStore", () => {
     });
   });
 
+  it("keeps rejected HTTP requests out of the uncaught client-error channel", () => {
+    const { unmount } = renderHook(() => useErrorTicketPromptCapture(true));
+    try {
+      for (const facts of [
+        { isAxiosError: true }, { response: { status: null } }, { response: { status: 507 } },
+        { response: { status: 500, data: { detail: { recoverable: true } } } },
+      ]) {
+        const error = Object.assign(new Error("network failure"), facts);
+        window.dispatchEvent(new ErrorEvent("error", { error }));
+        window.dispatchEvent(Object.assign(new Event("unhandledrejection"), { reason: error }));
+      }
+      expect(store().pending).toBeNull();
+      window.dispatchEvent(new ErrorEvent("error", { error: new TypeError("bad renderer") }));
+      expect(store().pending).toMatchObject({ kind: "client", message: "bad renderer" });
+    } finally {
+      unmount();
+    }
+  });
+
   it("exposes pure classifiers for API and client errors", () => {
-    expect(isTicketWorthyApiError(503, "/api/generate")).toBe(true);
+    for (const status of [502, 503, 504, 507]) {
+      expect(isTicketWorthyApiError(status, "/api/generate")).toBe(false);
+    }
+    expect(isTicketWorthyApiError(500, "/api/generate", true)).toBe(false);
     expect(isTicketWorthyApiError(404, "/api/generate")).toBe(false);
     expect(isTicketWorthyApiError(500, null)).toBe(true);
     expect(isTicketWorthyClientError("TypeError: boom")).toBe(true);

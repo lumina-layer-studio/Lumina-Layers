@@ -12,6 +12,7 @@ from PIL import Image
 from api.app import create_app
 from api.dependencies import get_file_registry
 from api.file_registry import FileRegistry
+from tests.structured_error_assertions import assert_internal_error
 
 
 @pytest.mark.parametrize("filename", ["photo.jfif", "photo.JFIF"])
@@ -82,7 +83,7 @@ def test_jfif_preview_preparation_failure_removes_owned_files(
                 files={"file": ("photo.jfif", buffer.getvalue(), "image/jpeg")},
             )
     assert response.status_code == 500
-    assert response.json()["detail"] == "Image preview could not be prepared. Please try again."
+    assert_internal_error(response.json()["detail"], "preview")
     assert list(tmp_path.iterdir()) == []
 
 

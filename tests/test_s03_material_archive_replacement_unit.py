@@ -899,6 +899,22 @@ class TestS03RunMaterialArchiveBranch:
             "Material-archive color replacements should no longer be silently dropped"
         )
 
+    def test_cached_material_mask_reloads_palette_and_updates_only_selected_recipes(self):
+        ctx = _make_material_archive_ctx()
+        ctx.pop("_material_params")
+        ctx["selected_materials"] = ["fixture"]
+        mask = np.zeros_like(ctx["mask_solid"])
+        mask[1, 1] = True
+        ctx["replacement_regions"] = [{"mask": mask, "replacement": "#14c814"}]
+        before_rgb, before_matrix = ctx["matched_rgb"].copy(), ctx["material_matrix"].copy()
+        with patch("core.material_lut_provider.load_materials", return_value=_SMALL_PALETTE) as load:
+            result = run(ctx)
+        load.assert_called_once_with(["fixture"])
+        assert np.any(result["matched_rgb"][mask] != before_rgb[mask])
+        assert np.any(result["material_matrix"][mask] != before_matrix[mask])
+        np.testing.assert_array_equal(result["matched_rgb"][~mask], before_rgb[~mask])
+        np.testing.assert_array_equal(result["material_matrix"][~mask], before_matrix[~mask])
+
     def test_empty_replacements_in_material_archive_does_not_solve(self):
         """No replacement → no solver call, matched_rgb/material_matrix intact."""
         ctx = _make_material_archive_ctx(None)

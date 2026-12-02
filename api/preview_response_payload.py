@@ -60,13 +60,30 @@ def build_preview_response_palette(
             q_hex = f"#{(qk >> 16) & 0xFF:02x}{(qk >> 8) & 0xFF:02x}{qk & 0xFF:02x}"
             matched_to_quantized[m_hex] = q_hex
 
+    identity_rgb = cache_data.get("height_identity_rgb")
+    height_counts: dict[str, dict[str, int]] | None = None
+    if identity_rgb is not None and not np.array_equal(identity_rgb, matched_rgb_arr):
+        # Preserve every observed display/identity pair, including partial replacements.
+        pairs = np.concatenate((identity_rgb[mask_solid_arr], matched_rgb_arr[mask_solid_arr]), axis=1)
+        codes = np.zeros(len(pairs), dtype=np.uint64)
+        for channel in pairs.T:
+            codes = codes * 256 + channel
+        unique, counts = np.unique(codes, return_counts=True)
+        identities, displays = unique // 16777216, unique % 16777216
+        height_counts = {}
+        for identity, display, count in zip(identities, displays, counts):
+            height_counts.setdefault(f"#{display:06x}", {})[f"{identity:06x}"] = int(count)
+
     for entry in raw_palette:
         m_hex = entry["hex"]
         q_hex = matched_to_quantized.get(m_hex, m_hex)
+        counts_by_identity = (height_counts or {}).get(m_hex.lower())
         palette.append(
             {
                 "quantized_hex": q_hex,
                 "matched_hex": m_hex,
+                **({"height_keys": list(counts_by_identity), "height_key_counts": counts_by_identity}
+                   if counts_by_identity else {}),
                 "pixel_count": entry["count"],
                 "percentage": entry["percentage"],
             }

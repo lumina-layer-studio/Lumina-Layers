@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
+  effectiveConverterColorMode,
   getMaterialArchiveReliefMinimumExtraHeight,
   useConverterStore,
 } from "../../stores/converter";
@@ -36,8 +37,10 @@ export default function ReliefSettings() {
     heightmapThumbnailUrl,
     source_version,
     materialLayerCount,
+    materialLayerHeightMm,
     materialDynamicLayerCountEnabled,
     materialMaxLayerCount,
+    recipe_overrides,
     spacer_thick,
     color_mode,
     modeling_mode,
@@ -50,10 +53,12 @@ export default function ReliefSettings() {
     heightmapThumbnailUrl: s.heightmapThumbnailUrl,
     source_version: s.source_version,
     materialLayerCount: s.materialLayerCount,
+    materialLayerHeightMm: s.materialLayerHeightMm,
     materialDynamicLayerCountEnabled: s.materialDynamicLayerCountEnabled,
     materialMaxLayerCount: s.materialMaxLayerCount,
+    recipe_overrides: s.recipe_overrides,
     spacer_thick: s.spacer_thick,
-    color_mode: s.color_mode,
+    color_mode: effectiveConverterColorMode(s),
     modeling_mode: s.modeling_mode,
     structure_mode: s.structure_mode,
   })));
@@ -66,8 +71,10 @@ export default function ReliefSettings() {
   const minimumReliefHeight = getMaterialArchiveReliefMinimumExtraHeight({
     source_version,
     materialLayerCount,
+    materialLayerHeightMm,
     materialDynamicLayerCountEnabled,
     materialMaxLayerCount,
+    recipe_overrides,
     spacer_thick,
   });
 
@@ -82,10 +89,8 @@ export default function ReliefSettings() {
   const handleModeChange = useCallback(
     (value: string) => {
       const mode = value as AutoHeightMode;
-      setAutoHeightMode(mode);
-      if (mode !== "use-heightmap") {
-        applyAutoHeight(mode);
-      }
+      if (mode === "use-heightmap") setAutoHeightMode(mode);
+      else applyAutoHeight(mode);
     },
     [setAutoHeightMode, applyAutoHeight],
   );

@@ -76,12 +76,13 @@ def run(ctx: dict) -> dict:
         image_path=image_path,
         color_mode=color_mode,
         modeling_mode=modeling_mode,
+        material_source=material_source,
     ):
         modeling_mode = ModelingMode.HIGH_FIDELITY
         ctx["modeling_mode"] = modeling_mode
         ctx["svg_vector_opacity_fallback"] = True
         _log.debug(
-            "5-Color Extended SVG vector input uses opacity; routing through raster compositing",
+            "SVG vector input uses opacity; routing through raster compositing",
             extra={
                 "event": "svg_vector_opacity_fallback",
                 "stage": "s01",

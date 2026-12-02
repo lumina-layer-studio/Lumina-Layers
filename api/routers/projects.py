@@ -112,8 +112,9 @@ async def restore_workflow(kind: str, checkpoint: UploadFile = File(...), store:
             registry.cleanup_file(file_id)
         if session_id:
             registry.cleanup_session(session_id)
-            store.close(session_id)
-        shutil.rmtree(root, ignore_errors=True)
+            store.close(session_id, registry=registry)
+        else:
+            shutil.rmtree(root, ignore_errors=True)
         raise
 
 

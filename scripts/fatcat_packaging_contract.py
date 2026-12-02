@@ -15,9 +15,9 @@ from typing import Any
 FATCAT_DISTRIBUTION = "fatcat-metadata"
 FATCAT_MODULE = "fatcat_metadata"
 FATCAT_ADAPTER_MODULE = "fatcat_metadata_neroued"
-FATCAT_VERSION = "0.1.11"
+FATCAT_VERSION = "0.1.12"
 FATCAT_REPOSITORY = "https://github.com/MOVIBALE/fatcat-metadata"
-FATCAT_SOURCE_COMMIT = "08cf5302a73326df0748c15ae265127a4d295798"
+FATCAT_SOURCE_COMMIT = "d8f00680d3bdf0006ea329bcf81add49059f3757"
 FATCAT_LEGACY_DISTRIBUTION = "lumina-3mf-metadata-cpp"
 FATCAT_WRITER_DISTRIBUTION = "neroued-3mf"
 FATCAT_WRITER_VERSION = "0.4.2"
@@ -47,14 +47,14 @@ FATCAT_REQUIRED_ENTRY_POINTS = (
 )
 FATCAT_REQUIRED_DATA_FILES = (
     Path("translations/canonical.json"),
-    Path("translations/targets/bambu-studio-02.09.01.70.json"),
-    Path("translations/targets/orca-slicer-2.4.2.json"),
+    Path("translations/targets/bambu-studio-02.09.02.62.json"),
+    Path("translations/targets/orca-slicer-2.5.3.json"),
     Path("translations/targets/qidi-studio-02.07.02.73.json"),
     Path("translations/targets/elegoo-slicer-1.5.3.5.json"),
-    Path("translations/targets/anycubic-slicer-next-2.0.0.6.json"),
-    Path("translations/targets/flash-studio-1.7.19.json"),
-    Path("translations/targets/snapmaker-orca-2.4.1.json"),
-    Path("translations/targets/prusa-slicer-3.0.0-alpha13.json"),
+    Path("translations/targets/anycubic-slicer-next-2.0.0.7.json"),
+    Path("translations/targets/flash-studio-1.7.23.json"),
+    Path("translations/targets/snapmaker-orca-2.4.2.json"),
+    Path("translations/targets/prusa-slicer-3.0.0-alpha15.json"),
     Path("native_project_sources/source-index.json"),
     Path("native_project_sources/prusa-3/catalog.json"),
     Path("native_project_sources/prusa-3/schema.json"),

@@ -5,8 +5,18 @@ Core modules should raise these exceptions instead of API-specific errors.
 
 from __future__ import annotations
 
+import errno
 from dataclasses import dataclass
 from typing import Any, Mapping
+
+
+def is_allocation_error(exc: BaseException) -> bool:
+    if isinstance(exc, MemoryError) or (isinstance(exc, OSError) and exc.errno == errno.ENOMEM):
+        return True
+    if getattr(exc, "code", None) == -4:
+        import cv2
+        return isinstance(exc, cv2.error)  # cv::Error::StsNoMem
+    return False
 
 
 @dataclass
@@ -18,6 +28,28 @@ class CoreError(Exception):
 
     def __str__(self) -> str:
         return self.detail
+
+    def __reduce__(self) -> tuple:
+        # Keyword construction leaves BaseException.args empty in a worker.
+        return type(self), (self.detail,), vars(self)
+
+
+class ExportStorageError(CoreError):
+    """Filesystem facts preserved across the export worker boundary."""
+
+    def __init__(self, code: str, output_path: str, stage: str, volume: str,
+                 available_bytes: int | None, os_errno: int | None, winerror: int | None) -> None:
+        super().__init__(f"Could not save the 3MF on {volume} ({stage}).", code)
+        self.output_path = output_path
+        self.stage = stage
+        self.volume = volume
+        self.available_bytes = available_bytes
+        self.errno = os_errno
+        self.winerror = winerror
+
+    def __reduce__(self) -> tuple[type[ExportStorageError], tuple]:
+        return type(self), (self.error_type, self.output_path, self.stage, self.volume,
+                            self.available_bytes, self.errno, self.winerror)
 
 
 class CoreValidationError(CoreError):
@@ -82,7 +114,8 @@ class MaterialArchiveUnavailableError(CoreValidationError):
 class TemplateSlotCapacityError(CoreValidationError):
     """The imported template cannot hold every material used by the model."""
 
-    def __init__(self, required_slots: int, available_slots: int):
+    def __init__(self, required_slots: int, available_slots: int, source: Mapping[str, str] | None = None):
+        self.source = dict(source or {})
         self.required_slots = required_slots
         self.available_slots = available_slots
         super().__init__(
@@ -92,11 +125,18 @@ class TemplateSlotCapacityError(CoreValidationError):
         )
         self.error_type = "template_slot_capacity"
 
+    def __reduce__(self) -> tuple:
+        return type(self), (self.required_slots, self.available_slots, self.source)
+
 
 class TemplateMaterialMappingError(CoreValidationError):
     """An imported template has unresolved material-to-nozzle assignments."""
 
-    def __init__(self, field: str, material_count: int, value_count: int, mapping_mode: str) -> None:
+    def __init__(
+        self, field: str, material_count: int, value_count: int, mapping_mode: str,
+        projection: Mapping[str, Any] | None = None,
+    ) -> None:
+        self.projection = dict(projection or {})
         self.field = field
         self.material_count = material_count
         self.value_count = value_count
@@ -110,8 +150,8 @@ class TemplateMaterialMappingError(CoreValidationError):
         )
         self.error_type = "template_material_mapping"
 
-    def __reduce__(self) -> tuple[type[TemplateMaterialMappingError], tuple[str, int, int, str]]:
-        return type(self), (self.field, self.material_count, self.value_count, self.mapping_mode)
+    def __reduce__(self) -> tuple:
+        return type(self), (self.field, self.material_count, self.value_count, self.mapping_mode, self.projection)
 
 
 class TemplateLayoutError(CoreValidationError):
@@ -121,20 +161,39 @@ class TemplateLayoutError(CoreValidationError):
         self.layout = {
             key: layout[key] for key in (
                 "field", "domain", "source_slots", "target_slots", "actual_length",
-                "source_slicer", "source_version", "reason",
+                "source_slicer", "source_version", "material_position", "reason",
             ) if key in layout
         }
         field = self.layout.get("field", "settings")
-        super().__init__(
-            f"自定义 3MF 模板的 {field} 无法对应到本次导出的耗材槽位。"
-            "请在原切片软件中检查耗材与喷头配置，重新保存并导入模板。 / "
-            f"The custom 3MF template field {field} cannot be mapped to the exported material slots. "
-            "Check the material and nozzle settings in the original slicer, then save and import the template again."
-        )
+        source = " ".join(str(self.layout[key]) for key in ("source_slicer", "source_version") if self.layout.get(key))
+        if self.layout.get("domain") == "hardware":
+            super().__init__(
+                f"模板 {source} 的 {field} 与所选设备不匹配。请选择对应的切片软件、打印机或喷嘴。 / "
+                f"Template {source} has incompatible {field}. Select its slicer, printer and nozzle."
+            )
+            self.error_type = "template_hardware_mismatch"
+            return
+        if position := self.layout.get("material_position"):
+            message = (
+                f"模板 {source} 的 {field} 在第 {position} 种耗材处有无效值，请检查该槽位的喷头编号。 / "
+                f"Template {source} has an invalid nozzle index for material {position} in {field}."
+            )
+        else:
+            message = (
+                f"自定义 3MF 模板的 {field} 无法对应到本次导出的耗材槽位。"
+                "请在原切片软件中检查耗材与喷头配置，重新保存并导入模板。 / "
+                f"The custom 3MF template field {field} cannot be mapped to the exported material slots. "
+                "Check the material and nozzle settings in the original slicer, then save and import the template again."
+            )
+        super().__init__(message)
         self.error_type = "template_layout_error"
 
     def __reduce__(self) -> tuple[type[TemplateLayoutError], tuple[dict[str, Any]]]:
         return type(self), (self.layout,)
+
+
+class TemplateHardwareMismatchError(TemplateLayoutError, ValueError):
+    """Expose native hardware mismatches to both legacy and structured callers."""
 
 
 class NativeMaterialSelectionError(CoreValidationError):
@@ -149,6 +208,9 @@ class NativeMaterialSelectionError(CoreValidationError):
         message = str(issues[0]["message"]) if issues else "Resolve native material selections."
         super().__init__(message)
         self.error_type = "native_material_selection_required"
+
+    def __reduce__(self) -> tuple:
+        return type(self), (self.material_selection,)
 
 
 class ExternalSpoolSelectionError(CoreValidationError):
@@ -225,6 +287,11 @@ class NativeSvgInvalidError(CoreValidationError):
         self.reason_code = str(reason_code)
         super().__init__(detail)
 
+    def __reduce__(self) -> tuple:
+        from functools import partial
+
+        return partial(type(self), reason_code=self.reason_code), (self.detail,)
+
 
 class NativeSvgInternalError(CoreProcessingError):
     """Report a native SVG ABI or processing failure without legacy retry.
@@ -235,6 +302,11 @@ class NativeSvgInternalError(CoreProcessingError):
     def __init__(self, detail: str, *, reason_code: str):
         self.reason_code = str(reason_code)
         super().__init__(detail)
+
+    def __reduce__(self) -> tuple:
+        from functools import partial
+
+        return partial(type(self), reason_code=self.reason_code), (self.detail,)
 
 
 class CachedPreviewAnalysisError(CoreError):

@@ -24,6 +24,7 @@ from api.dependencies import get_file_registry, get_session_store
 from api.file_registry import FileRegistry
 from api.session_store import SessionStore
 from utils.lut_manager import LUTManager
+from tests.structured_error_assertions import assert_internal_error
 
 client: TestClient = TestClient(app)
 
@@ -254,12 +255,8 @@ class TestSessionStatePersistence:
             extractor_logger.removeHandler(caplog.handler)
             app_logger.removeHandler(caplog.handler)
 
-        public_detail = (
-            "Color extraction failed. Recheck the source image or calibration "
-            "corners and try again."
-        )
         assert response.status_code == 500
-        assert response.json()["detail"] == public_detail
+        assert_internal_error(response.json()["detail"], "extractor")
         assert raw_status not in response.text
         assert "/Users/min/private" not in response.text
         assert "Request failed with status code 500" not in response.text
@@ -292,7 +289,7 @@ class TestSessionStatePersistence:
             if getattr(record, "event", None) == "api_http_error"
         ]
         assert len(http_records) == 1
-        assert http_records[0].error_message == public_detail
+        assert "internal_processing_error" in http_records[0].error_message
         assert "/Users/min/private" not in http_records[0].error_message
 
     def test_extract_lut_download_registration_failure_is_bounded(
@@ -343,9 +340,7 @@ class TestSessionStatePersistence:
             app_logger.removeHandler(caplog.handler)
 
         assert response.status_code == 500
-        assert response.json()["detail"] == (
-            "Extractor LUT download could not be prepared. Try the extraction again."
-        )
+        assert_internal_error(response.json()["detail"], "extractor")
         assert "/Users/min/private" not in response.text
         assert registry.registered_paths
         assert list(tmp_path.glob("extractor_lut_*")) == []
@@ -370,7 +365,7 @@ class TestSessionStatePersistence:
             if getattr(record, "event", None) == "api_http_error"
         ]
         assert len(http_records) == 1
-        assert http_records[0].error_message == response.json()["detail"]
+        assert "internal_processing_error" in http_records[0].error_message
         assert "/Users/min/private" not in http_records[0].error_message
         assert [
             record

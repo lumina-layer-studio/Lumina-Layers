@@ -186,18 +186,19 @@ export function resolveFridgeMagnetSpacerThick(
   baseSpacerThick: number,
   enableFridgeMagnet: boolean,
   fridgeMagnets: FridgeMagnetItem[],
+  layerHeightMm = FRIDGE_MAGNET_LAYER_HEIGHT_MM,
 ): number {
+  const layer = Number.isFinite(layerHeightMm) && layerHeightMm > 0 ? layerHeightMm : FRIDGE_MAGNET_LAYER_HEIGHT_MM;
   const shellLayers = Math.max(
     1,
-    Math.round(FRIDGE_MAGNET_SPACER_CLEARANCE_MM / FRIDGE_MAGNET_LAYER_HEIGHT_MM),
+    Math.ceil(FRIDGE_MAGNET_SPACER_CLEARANCE_MM / layer - 1e-9),
   );
   const requiredSpacerThick = enableFridgeMagnet
     ? fridgeMagnets.reduce(
         (maxThickness, item) =>
           Math.max(
             maxThickness,
-            (shellLayers + Math.max(1, Math.round(item.thickness_mm / FRIDGE_MAGNET_LAYER_HEIGHT_MM)))
-              * FRIDGE_MAGNET_LAYER_HEIGHT_MM,
+            (shellLayers + Math.max(1, Math.ceil(item.thickness_mm / layer - 1e-9))) * layer,
           ),
         0,
       )

@@ -15,6 +15,9 @@ Validates:
 from __future__ import annotations
 
 import asyncio
+import errno
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 import io
 import inspect
@@ -273,7 +276,7 @@ class TestBatchPartialFailure:
             nonlocal call_count
             call_count += 1
             if call_count == 1:
-                raise RuntimeError(raw_error_message)
+                raise ValueError(raw_error_message)
             return _make_worker_result("ok.png", 30.0, 20.0)
 
         def _capturing_safe_log(level: str, event: str, **fields: object) -> None:
@@ -331,7 +334,7 @@ class TestBatchPartialFailure:
         assert level == "warning"
         assert fields["filename"] == "fail.png"
         assert fields["failure_kind"] == "worker_exception"
-        assert fields["error_type"] == "RuntimeError"
+        assert fields["error_type"] == "ValueError"
         assert private_path in str(fields["error_message"])
         assert "Permission denied" in str(fields["error_message"])
 
@@ -398,7 +401,7 @@ def test_batch_parallelism_preserves_upload_order_and_partial_success(
             assert Path(image_path).exists()
             completed.append(filename)
             if index == 1:
-                raise RuntimeError("one image cannot be converted")
+                raise ValueError("one image cannot be converted")
             return _make_worker_result(filename)
         finally:
             active -= 1
@@ -651,7 +654,7 @@ class TestBatchAllFailed:
     def test_batch_all_fail(self) -> None:
         private_path = "/Users/min/private/batch-input/bad.png"
         _mock_pool.submit = AsyncMock(
-            side_effect=RuntimeError(f"cannot read {private_path}: Permission denied"),
+            side_effect=ValueError(f"cannot read {private_path}: invalid image"),
         )
 
         with (
@@ -780,6 +783,195 @@ class TestBatchAllFailed:
 
 class TestBatchTimeout:
     """Verify asyncio.TimeoutError from pool.submit is handled per-item."""
+
+
+def _injected_batch_worker(kind, footprint, fn, args):
+    """Inject a fault inside a spawned process, including artifact inspection."""
+    failures = {
+        "disk": OSError(errno.ENOSPC, "private disk path"),
+        "permission": PermissionError(errno.EACCES, "private input path"),
+        "eperm": OSError(errno.EPERM, "private input path"),
+        "memory": MemoryError("private allocation"),
+        "enomem": OSError(errno.ENOMEM, "private allocation"),
+        "timeout": TimeoutError("private timeout"),
+        "unknown": RuntimeError("private runtime failure"),
+        "input": ValueError("private invalid image"),
+    }
+    if kind == "success":
+        return _make_worker_result("ok.png", 30.0, 20.0)
+    if not footprint:
+        with patch("core.converter.convert_image_to_3d", side_effect=failures[kind]):
+            return fn(*args)
+    path = _make_fake_3mf()
+    with (
+        patch("core.converter.convert_image_to_3d", return_value=(path, None, None, "ok", None)),
+        patch("utils.merged_bambu_3mf_writer.read_merge_source_info", side_effect=failures[kind]),
+    ):
+        return fn(*args)
+
+
+@pytest.fixture(scope="module")
+def batch_process_executor():
+    with ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn")) as executor:
+        yield executor
+
+
+@pytest.mark.parametrize("footprint", [False, True])
+@pytest.mark.parametrize(("kind", "status", "code"), [
+    ("disk", 507, "insufficient_storage"),
+    ("permission", 403, "file_permission_denied"),
+    ("eperm", 403, "file_permission_denied"),
+    ("memory", 507, "processing_out_of_memory"),
+    ("enomem", 507, "processing_out_of_memory"),
+    ("timeout", 504, "processing_timeout"),
+    ("unknown", 500, "internal_processing_error"),
+])
+def test_batch_spawned_system_failure_is_terminal(batch_process_executor, kind, status, code, footprint):
+    async def submit(fn, *args, **kwargs):
+        return await asyncio.wrap_future(batch_process_executor.submit(_injected_batch_worker, kind, footprint, fn, args))
+
+    _mock_pool.submit = AsyncMock(side_effect=submit)
+    with patch("api.routers.converter.generate.LUTManager.get_lut_path", return_value="/tmp/fake.npy"):
+        response = client.post("/api/convert/batch", files=[("images", _make_test_image_buf())], data={"lut_name": "test"})
+    assert response.status_code == status, response.text
+    assert response.headers["X-Request-ID"]
+    assert response.json()["detail"]["code"] == code
+    assert "private" not in response.text
+
+
+def _real_3mf_reader_failure(kind, fn, args):
+    """Exercise the actual footprint reader after exporting a valid 3MF."""
+    import trimesh
+    from utils.bambu_3mf_writer import export_scene_with_bambu_metadata
+    from utils.merged_bambu_3mf_writer import read_merge_source_info
+
+    with tempfile.TemporaryDirectory(prefix="batch-reader-") as directory:
+        path = Path(directory) / "source.3mf"
+        box = trimesh.creation.box(extents=[10.0, 8.0, 2.0])
+        box.metadata["bambu_material_name"] = "Bambu PLA Black"
+        scene = trimesh.Scene()
+        scene.add_geometry(box, geom_name="Bambu PLA Black")
+        export_scene_with_bambu_metadata(
+            scene=scene, output_path=str(path), slot_names=["Bambu PLA Black"],
+            preview_colors={"Bambu PLA Black": (16, 16, 16, 255)},
+            settings={}, color_mode="4-Color",
+        )
+        footprint, slots = read_merge_source_info(path)
+        assert footprint == pytest.approx((10.0, 8.0))
+        assert slots
+        failures = {
+            "enomem": OSError(errno.ENOMEM, "private ZIP allocation"),
+            "enospc": OSError(errno.ENOSPC, "private ZIP storage"),
+            "memory": MemoryError("private ZIP allocation"),
+            "timeout": TimeoutError("private ZIP timeout"),
+            "unknown": RuntimeError("private ZIP failure"),
+        }
+        original_mode = path.stat().st_mode
+        try:
+            with patch("core.converter.convert_image_to_3d", return_value=(str(path), None, None, "ok", None)):
+                if kind == "permission":
+                    path.chmod(0)
+                    return fn(*args)
+                with patch.object(ZipFile, "open", side_effect=failures[kind]):
+                    return fn(*args)
+        finally:
+            if path.exists():
+                path.chmod(original_mode)
+
+
+@pytest.mark.parametrize(("kind", "status", "code"), [
+    ("permission", 403, "file_permission_denied"),
+    ("enomem", 507, "processing_out_of_memory"),
+    ("enospc", 507, "insufficient_storage"),
+    ("memory", 507, "processing_out_of_memory"),
+    ("timeout", 504, "processing_timeout"),
+    ("unknown", 500, "internal_processing_error"),
+])
+def test_batch_real_3mf_read_failure_preserves_status(batch_process_executor, kind, status, code):
+    if kind == "permission" and (os.name == "nt" or os.geteuid() == 0):
+        pytest.skip("chmod denial requires an unprivileged POSIX account")
+
+    async def submit(fn, *args, **kwargs):
+        return await asyncio.wrap_future(batch_process_executor.submit(_real_3mf_reader_failure, kind, fn, args))
+
+    _mock_pool.submit = AsyncMock(side_effect=submit)
+    with patch("api.routers.converter.generate.LUTManager.get_lut_path", return_value="/tmp/fake.npy"):
+        response = client.post("/api/convert/batch", files=[("images", _make_test_image_buf())], data={"lut_name": "test"})
+    assert response.status_code == status, response.text
+    assert response.json()["detail"]["code"] == code
+    assert response.headers["X-Request-ID"]
+    assert "private" not in response.text
+
+
+def test_batch_spawned_invalid_image_preserves_partial_success(batch_process_executor):
+    kinds = iter(["input", "success"])
+
+    async def submit(fn, *args, **kwargs):
+        return await asyncio.wrap_future(batch_process_executor.submit(_injected_batch_worker, next(kinds), False, fn, args))
+
+    _mock_pool.submit = AsyncMock(side_effect=submit)
+    with (
+        patch("api.routers.converter.generate.LUTManager.get_lut_path", return_value="/tmp/fake.npy"),
+        patch("utils.merged_bambu_3mf_writer.MergedBambu3MFWriter.write", _noop_3mf_write),
+    ):
+        response = client.post("/api/convert/batch", files=[
+            ("images", _make_test_image_buf("bad.png")), ("images", _make_test_image_buf("ok.png")),
+        ], data={"lut_name": "test"})
+    assert response.status_code == 200, response.text
+    assert [item["status"] for item in response.json()["results"]] == ["failed", "success"]
+    assert "private" not in response.text
+
+
+def test_batch_unreadable_image_remains_a_file_failure(batch_process_executor):
+    async def submit(fn, *args, **kwargs):
+        return await asyncio.wrap_future(batch_process_executor.submit(_decode_batch_image, fn, args))
+
+    _mock_pool.submit = AsyncMock(side_effect=submit)
+    with (
+        patch("api.routers.converter.generate.LUTManager.get_lut_path", return_value="/tmp/fake.npy"),
+        patch("utils.merged_bambu_3mf_writer.MergedBambu3MFWriter.write", _noop_3mf_write),
+    ):
+        response = client.post("/api/convert/batch", files=[
+            ("images", ("bad.png", b"invalid image bytes", "image/png")),
+            ("images", _make_test_image_buf("ok.png")),
+        ], data={"lut_name": "test"})
+    assert response.status_code == 200, response.text
+    assert [item["status"] for item in response.json()["results"]] == ["failed", "success"]
+
+
+def _decode_batch_image(fn, args):
+    with Image.open(args[0]) as image:
+        image.load()
+    return _make_worker_result("ok.png", 30.0, 20.0)
+
+
+def test_batch_wrapped_storage_failure_is_terminal():
+    from fastapi import HTTPException
+    async def fail(upload):
+        try:
+            raise OSError(errno.ENOSPC, "private image destination")
+        except OSError as exc:
+            raise HTTPException(422, "Image unreadable") from exc
+    with (
+        patch("api.routers.converter.generate.LUTManager.get_lut_path", return_value="/tmp/fake.npy"),
+        patch("api.routers.converter.generate.ensure_png_tempfile", fail),
+    ):
+        response = client.post("/api/convert/batch", files=[("images", _make_test_image_buf())], data={"lut_name": "test"})
+    assert response.status_code == 507
+    assert response.json()["detail"]["code"] == "insufficient_storage"
+
+
+@pytest.mark.parametrize("height_field", ["material_layer_height_mm", "layer_height_mm"])
+def test_batch_relief_normalizes_height_alias_before_preflight(height_field):
+    _mock_pool.submit = AsyncMock(return_value={"threemf_path": None, "status_msg": "fixture"})
+    response = client.post("/api/convert/batch", files=[("images", _make_test_image_buf())], data={
+        "material_source": "material_archive", "selected_materials": '["white"]',
+        "material_layer_count": "4", height_field: "0.04", "enable_relief": "true",
+        "height_mode": "color", "color_height_map": '{"#ffffff":0.20}', "heightmap_max_height": "0.20",
+        "structure_mode": "Single-sided",
+    })
+    assert response.status_code == 200, response.text
+    _mock_pool.submit.assert_awaited_once()
 
 
 
@@ -988,7 +1180,7 @@ class TestBatchWorkerPoolSubmit:
         assert worker_args["materials_dir"] == (resources.materials_dir if resources else None)
         assert worker_args["external_spool_material"] == ("Red" if portable else None)
         assert worker_args["color_layers"] is None
-        assert worker_args["layer_height_mm"] is None
+        assert worker_args["layer_height_mm"] == 0.06
         assert worker_args["material_source"] == "material_archive"
         assert worker_args["selected_materials"] == ["brand/red", "brand/white"]
         assert worker_args["material_layer_count"] == 7
@@ -1254,7 +1446,7 @@ class TestBatchCleanup:
             call_count += 1
             if call_count == 1:
                 return _make_worker_result("ok.png", 30.0, 20.0)
-            raise RuntimeError("boom")
+            raise ValueError("invalid image")
 
         _mock_pool.submit = AsyncMock(side_effect=_mock_submit)
 
@@ -2056,7 +2248,7 @@ class TestBatchMergeFlow:
             nonlocal call_count
             call_count += 1
             if call_count == 2:
-                raise RuntimeError("Simulated conversion failure")
+                raise ValueError("Invalid image data")
             filenames = ["ok1.png", "fail.png", "ok2.png", "ok3.png"]
             return _make_worker_result(filenames[call_count - 1], 30.0, 20.0)
 
@@ -2142,7 +2334,7 @@ class TestBatchMergeFlow:
         warnings == [], all results are failed.
         """
         _mock_pool.submit = AsyncMock(
-            side_effect=RuntimeError("All items fail"),
+            side_effect=ValueError("Invalid image data"),
         )
 
         with (

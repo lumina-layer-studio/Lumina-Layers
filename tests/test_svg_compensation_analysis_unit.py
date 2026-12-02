@@ -118,4 +118,7 @@ def test_missing_compensation_binary_explains_how_to_recover(source_analysis, mo
         processor.analyze_svg(str(path), 10.0)
     response = to_http_exception(failure.value, context="SVG preview")
     assert response.status_code == 502
-    assert "Install or rebuild lumina-svg-core" in response.detail
+    assert response.detail["code"] == "core_dependency_error"
+    assert response.detail["recoverable"] is True
+    assert "_lumina_svg_compensation" not in response.detail["message"]
+    assert "_lumina_svg_compensation" in failure.value.detail

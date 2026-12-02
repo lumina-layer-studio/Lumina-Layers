@@ -81,6 +81,7 @@ def test_independent_projects_keep_colours_when_compacting_numbered_palette(tmp_
 
 
 def test_second_plate_failure_leaves_no_partial_download(tmp_path):
+    from core.errors import ExportStorageError
     from core.export_plates import export_separate_backing_projects
 
     def export(**options):
@@ -89,11 +90,15 @@ def test_second_plate_failure_leaves_no_partial_download(tmp_path):
         Path(options["output_path"]).write_bytes(b"temporary first plate")
         return options["output_path"]
 
-    with pytest.raises(OSError, match="backing writer failed"):
+    with pytest.raises(ExportStorageError) as caught:
         export_separate_backing_projects(
             _scene(), str(tmp_path / "scene.3mf"), project_slot_names=["White"],
             exporter=export, base_height_mm=1.2, color_height_mm=0.8,
         )
+    assert caught.value.error_type == "export_write_failed"
+    assert caught.value.stage == "write"
+    assert caught.value.output_path == str(tmp_path / "scene.zip")
+    assert str(caught.value.__cause__) == "backing writer failed"
     assert not list(tmp_path.iterdir())
 
 

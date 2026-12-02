@@ -626,8 +626,8 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   },
   error_ticket_prompt_title: { zh: "出现了一个错误", en: "Something went wrong" },
   error_ticket_prompt_body: {
-    zh: "是否提交问题工单？工单会附带这条错误信息和最近的操作记录，帮助开发者定位原因。",
-    en: "Submit a bug ticket? It includes this error and your recent actions to help developers find the cause.",
+    zh: "是否提交问题工单？工单会附带这条错误信息和最近的操作记录，便于定位原因。",
+    en: "Submit a bug ticket? It includes this error and your recent actions to help the developer find the cause.",
   },
   error_ticket_prompt_submit: { zh: "提交工单", en: "Submit ticket" },
   error_ticket_prompt_dismiss: { zh: "暂不", en: "Not now" },
@@ -655,7 +655,7 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   },
   bug_report_modal_description_placeholder: {
     zh: "请详细描述发生了什么、你期望发生什么、复现步骤……",
-    en: "What happened, what did you expect, and how can we reproduce it?",
+    en: "What happened, what did you expect, and how can I reproduce it?",
   },
   bug_report_modal_needs_reply: {
     zh: "需要人工回复 / 修复后通知我",
@@ -769,6 +769,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "矢量建模模式仅支持 SVG 文件。请上传 SVG，或切换到“高保真”或“像素艺术”模式。",
     en: "Vector Native mode requires an SVG file. Upload an SVG, or switch to High-Fidelity or Pixel Art mode.",
   },
+  api_error_template_layout: {
+    zh: "{slicer} 模板字段 {field} 无法从 {source} 个源槽映射到所需的 {target} 个槽。请在原切片器中检查耗材配置，重新保存并导入模板。",
+    en: "The {slicer} template field {field} cannot map {source} source slots to {target} requested slots. Check the filament settings in the original slicer, then save and import the template again.",
+  },
   api_error_template_slot_capacity: {
     zh: "当前模型需要 {requiredSlots} 个耗材槽，但所选 3MF 模板只有 {availableSlots} 个。请换用至少 {requiredSlots} 槽的模板，或减少模型使用的耗材。",
     en: "This model needs {requiredSlots} material slots, but the selected 3MF template has {availableSlots}. Choose a template with at least {requiredSlots} slots or use fewer materials.",
@@ -776,6 +780,193 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   api_error_template_material_mapping: {
     zh: "所选 3MF 模板的喷头分配不完整。请在 Bambu Studio 中为每种耗材指定喷头，或选择自动耗材分组，然后保存并重新导入模板。",
     en: "The selected 3MF template has incomplete nozzle assignments. In Bambu Studio, assign every material to a nozzle or choose automatic material grouping, then save and import the template again.",
+  },
+  api_error_preview_expired: {
+    zh: "当前预览已过期（图片与参数均已保留），请重新运行预览。",
+    en: "The current preview has expired (your image and settings are intact). Run preview again.",
+  },
+  api_error_registry_catalog_missing: {
+    zh: "未找到云端耗材目录（HTTP 404）。请在「来源设置」中检查目录地址后重试。",
+    en: "Could not find the material catalog (HTTP 404). Check the catalog address in Source Settings and retry.",
+  },
+  api_error_registry_unavailable: {
+    zh: "耗材服务暂不可用，请检查网络连接或来源地址后重试。",
+    en: "The material catalog service is temporarily unavailable. Check your connection or source address and retry.",
+  },
+  api_error_out_of_memory: {
+    zh: "当前任务所需内存超出可用上限。请适当调小目标尺寸、降低像素密度，或关闭其他占内存的程序后重试。",
+    en: "Not enough available memory for this task. Reduce the target size or pixel density, or close memory-heavy apps and retry.",
+  },
+  api_error_internal_stage: {
+    zh: "{stage}遇到意外错误。若重试后仍然出现，可附上请求 ID 提交问题工单。",
+    en: "{stage} ran into an unexpected error. If retrying still fails, submit a bug ticket with the request ID.",
+  },
+  api_error_storage_full: {
+    zh: "目标磁盘空间已满，请清理可用空间后重试。",
+    en: "The destination drive is full. Free up disk space and retry.",
+  },
+  api_error_file_in_use: {
+    zh: "目标文件正被其他程序占用，请先关闭相关程序（如切片软件）后重试。",
+    en: "The file is currently open in another app (such as a slicer). Close it and retry.",
+  },
+  api_error_file_permission: {
+    zh: "目标目录没有写入权限，请更换保存位置或检查文件夹权限后重试。",
+    en: "No write access to the destination folder. Choose another location or check folder permissions, then retry.",
+  },
+  api_error_http_507: {
+    zh: "系统可用内存或磁盘空间不足，请释放资源后重试。",
+    en: "Available memory or disk space is insufficient. Free up system resources and retry.",
+  },
+  action_rerun_preview: {
+    zh: "重新运行预览",
+    en: "Run preview again",
+  },
+  action_dismiss_diagnostic: {
+    zh: "关闭提示",
+    en: "Dismiss notice",
+  },
+  api_field_preview_session: { zh: "预览会话", en: "the preview session" },
+  api_field_parameters: { zh: "转换参数", en: "conversion settings" },
+  api_validation_field: {
+    zh: "此项",
+    en: "This field",
+  },
+  api_validation_required: {
+    zh: "请填写{field}。",
+    en: "Enter a value for {field}.",
+  },
+  api_validation_number: {
+    zh: "{field}需填写有效数字。",
+    en: "Enter a valid number for {field}.",
+  },
+  api_validation_integer: {
+    zh: "{field}需填写整数。",
+    en: "Enter a whole number for {field}.",
+  },
+  api_validation_choice: {
+    zh: "请为{field}选择有效选项。",
+    en: "Select a valid option for {field}.",
+  },
+  api_validation_greater_than: {
+    zh: "{field}必须大于 {limit}。",
+    en: "{field} must be greater than {limit}.",
+  },
+  api_validation_greater_than_equal: {
+    zh: "{field}不能小于 {limit}。",
+    en: "{field} must be at least {limit}.",
+  },
+  api_validation_less_than: {
+    zh: "{field}必须小于 {limit}。",
+    en: "{field} must be less than {limit}.",
+  },
+  api_validation_less_than_equal: {
+    zh: "{field}不能超过 {limit}。",
+    en: "{field} must be at most {limit}.",
+  },
+  api_validation_invalid: {
+    zh: "请检查{field}的输入值。",
+    en: "Check the value entered for {field}.",
+  },
+  api_error_source_reupload: {
+    zh: "原图缓存已失效，请重新选择图片并运行预览。",
+    en: "The source image cache expired. Select the image again and run preview.",
+  },
+  api_error_lut_reselect: {
+    zh: "所选颜色数据已失效，请重新选择 LUT 或耗材后运行预览。",
+    en: "The selected color data expired. Reselect the LUT or materials and run preview.",
+  },
+  api_error_surface_source: {
+    zh: "覆面模型缓存已失效，请重新导入模型并选择贴合表面。",
+    en: "The surface model cache expired. Re-upload the model and select a target surface.",
+  },
+  api_error_surface_selection: {
+    zh: "模型贴合面状态已失效，请重新选择目标表面后运行预览。",
+    en: "The selected model surface expired. Select the target surface again and run preview.",
+  },
+  api_error_colorchecker_unavailable: {
+    zh: "色卡校正组件当前不可用，请检查运行环境安装后重试。",
+    en: "The ColorChecker component is unavailable. Check the runtime installation and retry.",
+  },
+  api_stage_preview: {
+    zh: "图片预览",
+    en: "Image preview",
+  },
+  api_stage_export: {
+    zh: "3MF 导出",
+    en: "3MF export",
+  },
+  api_stage_crop: {
+    zh: "图片裁剪",
+    en: "Image cropping",
+  },
+  api_stage_bed_preview: {
+    zh: "热床预览",
+    en: "Print bed preview",
+  },
+  api_stage_large_format: {
+    zh: "大幅面分块导出",
+    en: "Tiled export",
+  },
+  api_stage_puzzle: {
+    zh: "拼图处理",
+    en: "Puzzle processing",
+  },
+  api_stage_model_surface: {
+    zh: "模型覆面",
+    en: "Model surface processing",
+  },
+  api_stage_batch: {
+    zh: "批量转换",
+    en: "Batch conversion",
+  },
+  api_stage_layer_images: {
+    zh: "分层预览",
+    en: "Layer preview",
+  },
+  api_stage_preview_3d: {
+    zh: "3D 预览",
+    en: "3D preview",
+  },
+  api_stage_preflight: {
+    zh: "导出预检",
+    en: "Export preflight",
+  },
+  api_stage_settings: {
+    zh: "保存设置",
+    en: "Saving settings",
+  },
+  api_stage_material_sync: {
+    zh: "耗材同步",
+    en: "Material sync",
+  },
+  api_stage_system: {
+    zh: "系统操作",
+    en: "System operation",
+  },
+  api_stage_extractor: { zh: "色卡提取", en: "Color extraction" },
+  api_stage_calibration: { zh: "耗材校准", en: "Material calibration" },
+  api_stage_lut: { zh: "色表处理", en: "LUT processing" },
+  api_stage_vectorizer: { zh: "图像转矢量", en: "Vectorization" },
+  api_stage_five_color: { zh: "五色扩展", en: "Five-color processing" },
+  api_stage_slicer: { zh: "打开切片软件", en: "Opening slicer" },
+  api_stage_feedback: { zh: "提交问题工单", en: "Ticket submission" },
+  api_stage_project: { zh: "工程读写", en: "Project processing" },
+  api_error_processing_timeout: {
+    zh: "处理耗时过长已超时。请重试，或适当调小目标尺寸与分辨率。",
+    en: "Processing timed out. Retry, or reduce the target size and resolution.",
+  },
+  api_error_worker_unavailable: {
+    zh: "处理服务意外中断，请重新执行当前操作。",
+    en: "Processing stopped unexpectedly. Run the operation again.",
+  },
+  api_error_core_dependency: {
+    zh: "当前功能所需的本地计算组件不可用。请重启应用、检查安装是否完整，或关闭该高级选项后重试。",
+    en: "A required local processing component is unavailable. Restart the app, verify the installation, or turn off this advanced option and try again.",
+  },
+  api_stage_workshop: { zh: "创意工坊", en: "Workshop" },
+  api_stage_api: {
+    zh: "请求处理",
+    en: "Request processing",
   },
   api_error_preview_cache_insufficient_storage: {
     zh: "预览缓存所在磁盘空间不足。请在该磁盘释放空间后重试。",
@@ -857,6 +1048,23 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "服务器等待依赖服务时超时。",
     en: "The server timed out waiting for a dependency.",
   },
+  export_insufficient_storage: {
+    zh: "数据盘 {volume} 空间不足。请清理空间或在启动器迁移数据目录，然后在当前会话重新导出。",
+    en: "Data volume {volume} has insufficient space. Free space or move the data directory in Launcher, then retry this export in the current session.",
+  },
+  export_permission_denied: {
+    zh: "无法写入数据盘 {volume}。请检查写入权限或在启动器迁移数据目录，然后重新导出。",
+    en: "Cannot write to data volume {volume}. Check write permissions or move the data directory in Launcher, then retry this export.",
+  },
+  export_file_in_use: {
+    zh: "数据盘 {volume} 上的输出文件正被占用。请关闭占用文件的程序，然后重新导出。",
+    en: "The output file on {volume} is in use. Close the application using it, then retry this export.",
+  },
+  export_write_failed: {
+    zh: "写入数据盘 {volume} 失败。请检查磁盘连接和输出目录，然后重新导出。",
+    en: "Writing to {volume} failed. Check the disk connection and output directory, then retry this export.",
+  },
+  export_storage_available: { zh: "当前可用 {mib} MiB。", en: "{mib} MiB available." },
   api_error_http_default: {
     zh: "接口请求失败。请重试；如果问题持续，请提交反馈。",
     en: "The API request failed. Try again, or submit feedback if it keeps happening.",
@@ -891,7 +1099,7 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   },
   bug_report_toast_success: {
     zh: "已收到，谢谢。工单号：{{ticket}}",
-    en: "Thanks, we got it. Ticket: {{ticket}}",
+    en: "Thanks, I got it. Ticket: {{ticket}}",
   },
   bug_report_toast_error: {
     zh: "提交失败，请稍后再试。",
@@ -6783,6 +6991,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "透明镀层高度",
     en: "Transparent Coating Height",
   },
+  coating_face_up_hint: {
+    zh: "观看面朝上打印。切片器用浅灰色表示透明涂层槽，请装入透明耗材。",
+    en: "The viewing face prints upwards. The slicer shows the clear coating slot in light gray. Load transparent filament.",
+  },
   coating_height_hint: {
     zh: "透明镀层覆盖层的高度（毫米）。值越大镀层凸起越高，表面越光滑。",
     en: "Height of the transparent coating layer (in mm). Larger values produce taller coating protrusion and a smoother surface.",
@@ -7134,6 +7346,15 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   action_layers_title: {
     zh: "分层预览",
     en: "Layer Preview",
+  },
+  action_optical_layer_number: { zh: "光学层 {layer}", en: "Optical layer {layer}" },
+  action_layer_session_expired: {
+    zh: "分层图会话已过期。请重新运行预览以生成新的分层图。",
+    en: "The layer preview session has expired. Run the preview again to rebuild the layer images.",
+  },
+  action_optical_layer_direction: {
+    zh: "光学层从观看面向底板编号。观看面朝下时按此顺序打印，朝上时反序打印。",
+    en: "Optical layers are numbered from the viewing face towards the backing. They print in this order face down, and in reverse order face up.",
   },
   action_layer_nth: {
     zh: "第",

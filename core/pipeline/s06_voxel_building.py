@@ -844,8 +844,27 @@ def run(ctx: dict) -> dict:
     effective_backing_color_id = _resolve_generation_backing_color_id(backing_color_id, lut_metadata)
     heightmap_stats = None
     try:
+        backing_only = False
+        if enable_cloisonne:
+            from core.cloisonne import printable_silhouette
+
+            nozzle = float(ctx.get("nozzle_size") or 0.4)
+            mask_solid = printable_silhouette(mask_solid, pixel_scale, nozzle)
+            ctx["mask_solid"] = mask_solid
+            if ctx.get("backing_mask") is not None:
+                ctx["backing_mask"] = printable_silhouette(ctx["backing_mask"], pixel_scale, nozzle)
+                backing_only = not mask_solid.any() and ctx["backing_mask"].any()
+
+        # A cropped piece can contain just the explicitly selected backing.
+        if backing_only:
+            structure_mode = "单面"
+            full_matrix, backing_metadata = _build_voxel_matrix_faceup(
+                material_matrix[:, :, :0], mask_solid, spacer_thick, effective_backing_color_id,
+                backing_mask=ctx["backing_mask"], compact_backing=True, layer_height_mm=layer_height_mm,
+            )
+
         # ========== 5-Color Extended: force single-sided face-up ==========
-        if plan.five_color and not enable_cloisonne:
+        elif plan.five_color and not enable_cloisonne:
             _log.debug(f"5-Color Extended: forcing single-sided face-up")
             full_matrix, backing_metadata = _build_voxel_matrix_faceup(
                 material_matrix, mask_solid, spacer_thick, effective_backing_color_id,
@@ -865,14 +884,9 @@ def run(ctx: dict) -> dict:
             structure_mode = "单面"
 
             from shapely import affinity
-            from core.cloisonne import build_design, printable_silhouette, source_guide
+            from core.cloisonne import build_design, source_guide
             from core.pipeline.pipeline_utils import load_piece_boundary
 
-            nozzle = float(ctx.get("nozzle_size") or 0.4)
-            mask_solid = printable_silhouette(mask_solid, pixel_scale, nozzle)
-            ctx["mask_solid"] = mask_solid
-            if ctx.get("backing_mask") is not None:
-                ctx["backing_mask"] = printable_silhouette(ctx["backing_mask"], pixel_scale, nozzle)
             boundary = load_piece_boundary(ctx.get("piece_boundary_geometry_path"))
             ctx["boundary_geometry"] = boundary
             clip = (affinity.affine_transform(boundary, [pixel_scale, 0, 0, -pixel_scale,
@@ -1015,14 +1029,14 @@ def run(ctx: dict) -> dict:
     ctx["spacer_thick"] = spacer_thick
     face_orientation_override = (
         "up"
-        if backing_metadata.get("is_relief") or backing_metadata.get("is_cloisonne")
+        if backing_metadata.get("is_relief") or enable_cloisonne
         else None
     )
     _update_bambu_base_layer_ctx_from_voxels(
         ctx,
         color_mode=color_mode,
         structure_mode=structure_mode,
-        num_layers=(0 if backing_metadata.get("is_cloisonne") and ctx.get("cloisonne_fill_mode") == "empty"
+        num_layers=(0 if backing_only or (enable_cloisonne and ctx.get("cloisonne_fill_mode") == "empty")
                     else material_matrix.shape[2]),
         thickness_mm=spacer_thick,
         face_orientation_override=face_orientation_override,

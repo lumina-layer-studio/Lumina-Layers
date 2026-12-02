@@ -519,6 +519,14 @@ def test_puzzle_3mf_preserves_backing_only_regions_and_through_holes(
     elif case in {"five_color", "cloisonne"}:
         unpainted_limits = bare_piece_limits = [0, 1.2]
         painted_limits = [0, 1.2, 1.2 + optical_depth]
+        if case == "cloisonne":
+            with ZipFile(path) as model:
+                settings = ElementTree.fromstring(model.read("Metadata/model_settings.config"))
+                project = json.loads(model.read("Metadata/project_settings.config"))
+            assert project["filament_colour"] == ["#FFFFFF", "#FF0000", "#DAA520", "#DAA520"]
+            used = [{int(m.attrib["value"]) for m in obj.findall("part/metadata[@key='extruder']")}
+                    for obj in settings.findall("object")]
+            assert used == [{1, 2, 4}, {1}]
     else:
         unpainted_limits = bare_piece_limits = [optical_depth, optical_depth + 1.2]
         painted_limits = [0, *unpainted_limits, 2 * optical_depth + 1.2]

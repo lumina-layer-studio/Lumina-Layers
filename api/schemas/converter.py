@@ -10,9 +10,10 @@ including preview, generate, batch, color replacement, and color merging.
 from __future__ import annotations
 
 from enum import Enum
+from math import ceil, isfinite
 from typing import Dict, List, Literal, Optional, Set, Tuple
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from api.dynamic_material_settings import normalize_dynamic_material_settings
 from api.schemas.dynamic_material import DynamicMaterialResultResponse
@@ -639,8 +640,11 @@ class ConvertGenerateRequest(LutSourceSelection, SvgHoleCompensationOptions):
     cloisonne_wire_profile: Literal["bevel", "flat"] = Field(
         "bevel", description="金丝的倒角或平顶截面",
     )
-    wire_width_mm: float = Field(0.4, ge=0.2, le=1.2, description="金属丝宽度 (mm)")
-    wire_height_mm: float = Field(0.4, ge=0.04, le=1.0, description="金属丝高度 (mm)")
+    wire_width_mm: float = Field(0.4, ge=0.2, le=1.2, description=(
+        "金丝设计宽度 (mm)。名义壁宽至少为喷嘴的 1.125 倍。全域最大局部厚度上限为"
+        "设计宽度与喷嘴直径中较大者的 2.2 倍。"
+    ))
+    wire_height_mm: float = Field(0.4, ge=0.04, le=1.0, description="釉面以上的凸丝高度 (mm)，取最近的整层，至少一层")
     enable_coating: bool = Field(False, description="启用涂层")
     coating_height_mm: float = Field(0.08, ge=0.04, le=0.12, description="涂层高度 (mm)")
     coating_material: CoatingMaterialReference | None = Field(
@@ -689,6 +693,20 @@ class ConvertGenerateRequest(LutSourceSelection, SvgHoleCompensationOptions):
         ge=0,
         description="前端提交的已确认共享选区版本",
     )
+
+    @field_validator("nozzle_size")
+    @classmethod
+    def validate_cloisonne_nozzle(cls, value: str, info: ValidationInfo) -> str:
+        if not info.data.get("enable_cloisonne"):
+            return value
+        message = "Cloisonné nozzle_size must be a finite positive diameter in mm"
+        try:
+            diameter = float(value.strip().lower().removesuffix("mm"))
+        except ValueError as exc:
+            raise ValueError(message) from exc
+        if not isfinite(diameter) or diameter <= 0:
+            raise ValueError(message)
+        return str(diameter)
 
     @field_validator("color_mode", mode="before")
     @classmethod

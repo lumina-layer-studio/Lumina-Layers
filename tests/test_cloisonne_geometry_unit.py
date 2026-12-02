@@ -88,11 +88,14 @@ def test_empty_cells_keep_the_same_continuous_floor_and_perforations():
 
 
 @pytest.mark.parametrize("slicer", ["OrcaSlicer", "BambuStudio"])
-def test_native_project_has_dedicated_gold_slot_and_preserves_backing(slicer: str, tmp_path: Path):
-    ctx = _scene()
+@pytest.mark.parametrize(("width", "nozzle"), [(.4, "0.2"), (.4, "0.4"), (.64, "0.4"), (.8, "0.4")])
+def test_native_project_has_dedicated_gold_slot_and_preserves_backing(
+    slicer: str, width: float, nozzle: str, tmp_path: Path,
+):
+    ctx = _scene(wire_width_mm=width, nozzle_size=nozzle)
     dest = tmp_path / "wire.3mf"
     ctx.update(lut_path="", image_path="fixture.png", printer_id="bambu-x1c", slicer=slicer,
-               nozzle_size="0.4", export_only_3mf_path=str(dest))
+               export_only_3mf_path=str(dest))
     result = s09_export_3mf.run(ctx)
     assert not result.get("error"), result.get("error")
     with ZipFile(dest) as package:
@@ -103,6 +106,7 @@ def test_native_project_has_dedicated_gold_slot_and_preserves_backing(slicer: st
             metadata = {m.get("key"): m.get("value") for m in part.findall("metadata")}
             assignments[metadata["name"]] = int(metadata["extruder"])
         palette = settings["filament_colour"]
+        assert settings["nozzle_diameter"] == [nozzle]
         assert palette[assignments["Wire"] - 1].upper() == "#DAA520"
         assert assignments["Backing"] == assignments["Blue"]
         assert len(set(assignments[n] for n in ["Red", "Green", "Blue", "Wire"])) == 4
@@ -367,3 +371,112 @@ def test_keychain_loop_seats_against_the_backing_wire_and_outline_with_an_open_b
         assert section.distance(solids) < .001
         assert not section.covers(Point(8, 16.6))
         assert section.covers(Point(9.4, 16.6))
+
+
+@pytest.mark.parametrize(("highlight", "visible"), [(125, True), (93, False)])
+def test_compact_eye_mark_survives_local_contrast_but_soft_shading_merges(highlight, visible):
+    from core.cloisonne import build_design
+
+    y, x = np.indices((80, 120))
+    labels = (x // 40).astype(np.int16)
+    labels[(x - 20) ** 2 + (y - 40) ** 2 <= 10 ** 2] = 3
+    colors = np.uint8([[85, 85, 85], [60, 128, 140], [180, 135, 60], [highlight] * 3])
+    design = build_design(colors[labels], np.ones(labels.shape, bool), labels[..., None],
+                          .1, .4, .2)
+    marking = [cell for cell in design.cells if cell.footprint.covers(Point(2.05, 3.95))]
+    assert len(marking) == 1
+    assert (marking[0].recipe == (3,)) == visible
+
+
+@pytest.mark.parametrize("field", ["solid", "stacks", "source_rgb", "recipe_mask", "rgb"])
+def test_mismatched_or_empty_input_planes_explain_the_bad_field(field):
+    from core.cloisonne import build_design
+
+    args = dict(rgb=np.zeros((12, 18, 3), np.uint8), solid=np.ones((12, 18), bool),
+                stacks=np.zeros((12, 18, 2), np.int16), pitch=.1, requested_width=.4, nozzle=.2)
+    args[field] = {"solid": np.ones((12, 17), bool), "stacks": np.zeros((12, 18, 0), np.int16),
+                   "source_rgb": np.zeros((12, 16, 3), np.uint8), "recipe_mask": np.ones((12, 15), bool),
+                   "rgb": np.zeros((12, 18, 4), np.uint8)}[field]
+    with pytest.raises(ValueError, match=field):
+        build_design(**args)
+
+
+@pytest.mark.parametrize("nozzle", ["NaN", "inf", "0", "-0.2", "fine"])
+def test_cloisonne_api_rejects_unusable_nozzle_before_dispatch(nozzle):
+    from api.schemas.converter import ConvertGenerateRequest
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="nozzle_size"):
+        ConvertGenerateRequest(session_id="s", lut_name="lut", enable_cloisonne=True,
+                               nozzle_size=nozzle)
+
+
+@pytest.mark.parametrize("width", [.40, .64, .80])
+@pytest.mark.parametrize("nozzle", [.2, .4])
+def test_requested_diameter_cap_on_multiway_junction(width, nozzle):
+    y, x = np.indices((60, 80))
+    labels = (x >= 40).astype(np.int16) + 2 * (y >= 30)
+    colors = np.uint8([[255, 20, 0], [0, 195, 50], [30, 50, 225], [225, 211, 20]])
+    ctx = _scene(matched_rgb=colors[labels], material_matrix=(labels % 3)[..., None],
+                 wire_width_mm=width, nozzle_size=str(nozzle))
+    assert len(ctx["cloisonne_design"].cells) == 4
+    assert ctx["cloisonne_design"].max_wire_thickness_mm <= 2.2 * width
+
+
+def test_transparent_banner_keeps_disconnected_backings_and_their_frames_registered():
+    from core.cloisonne import build_design
+
+    solid = np.zeros((26, 160), bool)
+    solid[1:-1, 2:126] = True
+    solid[4:-4, 135:156] = True
+    y, x = np.indices(solid.shape)
+    labels = ((x // 24 + y // 11) % 3).astype(np.int16)
+    palette = np.uint8([[211, 186, 152], [45, 115, 121], [179, 192, 151]])
+    rgb = palette[labels]
+    args = dict(solid=solid, stacks=labels[..., None], pitch=.2, requested_width=.4, nozzle=.2)
+    before = build_design(rgb, **args)
+    rgb[~solid] = np.random.default_rng(17).integers(256, size=(int((~solid).sum()), 3))
+    after = build_design(rgb, **args)
+    assert before.wire.equals(after.wire)
+    ctx = _scene(mask_solid=solid, target_w=160, target_h=26, matched_rgb=rgb,
+                 material_matrix=labels[..., None], nozzle_size="0.2", wire_width_mm=.4)
+    parts = ctx["scene"].geometry
+    backing = _section(parts["Backing"], .6)
+    wire = _section(parts["Wire"], 1.3)
+    assert len(backing.geoms) == 2
+    assert wire.difference(backing).area < 1e-6
+    assert all(piece.intersection(wire).area > 0 for piece in backing.geoms)
+
+
+def test_all_transparent_input_gives_an_actionable_error():
+    from core.cloisonne import build_design
+
+    with pytest.raises(ValueError, match="solid pixels"):
+        build_design(np.zeros((8, 20, 3), np.uint8), np.zeros((8, 20), bool),
+                     np.zeros((8, 20, 2), np.int16), .1, .4, .2)
+
+
+def test_single_bead_branch_widens_only_as_it_joins_the_trunk():
+    ctx = _scene(wire_width_mm=.4, nozzle_size="0.4")
+    wire = _section(ctx["scene"].geometry["Wire"], 1.79)
+    straight = wire.intersection(LineString([(7, 8), (9, 8)])).length
+    landing = wire.intersection(LineString([(7, 6.2), (9, 6.2)])).length
+    assert straight == pytest.approx(.45, abs=.01)
+    assert 1.3 * .4 < landing < 2.2 * .4
+
+
+def test_flat_generate_contract_exposes_bounds_defaults_and_round_trips():
+    from api.routers.converter.generation_params import build_generation_worker_params
+    from api.schemas.converter import ConvertGenerateRequest
+
+    schema = ConvertGenerateRequest.model_json_schema()["properties"]
+    for key, default, low, high in [("wire_width_mm", .4, .2, 1.2),
+                                    ("wire_height_mm", .4, .04, 1.)]:
+        assert (schema[key]["default"], schema[key]["minimum"], schema[key]["maximum"]) == (default, low, high)
+    values = dict(enable_cloisonne=True, wire_width_mm=.8, wire_height_mm=.64,
+                  cloisonne_fill_mode="empty", cloisonne_wire_profile="flat")
+    request = ConvertGenerateRequest(session_id="s", lut_name="lut", nozzle_size="0.2 mm", **values)
+    restored = ConvertGenerateRequest.model_validate_json(request.model_dump_json())
+    params = build_generation_worker_params(restored)
+    assert params["nozzle_size"] == "0.2"
+    assert {k: params[k] for k in values} == values

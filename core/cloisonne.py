@@ -184,13 +184,31 @@ def build_design(rgb: np.ndarray, solid: np.ndarray, stacks: np.ndarray, pitch: 
     """Build the wire from the image and the flush enamel from actual print recipes."""
     if not np.isfinite([pitch, requested_width, nozzle]).all() or min(pitch, requested_width, nozzle) <= 0:
         raise ValueError("Cloisonné requires positive pixel scale, nozzle and wire width")
+    if rgb.ndim != 3 or rgb.shape[2] != 3:
+        raise ValueError("Cloisonné rgb must be an H × W × 3 colour image")
+    if solid.shape != rgb.shape[:2]:
+        raise ValueError("Cloisonné solid mask must match the rgb image size")
+    if stacks.ndim != 3 or stacks.shape[:2] != solid.shape or stacks.shape[2] == 0:
+        raise ValueError("Cloisonné stacks must give at least one material layer per pixel")
+    if source_rgb is not None and source_rgb.shape != rgb.shape:
+        raise ValueError("Cloisonné source_rgb must match the rgb image shape")
+    if recipe_mask is not None and recipe_mask.shape != solid.shape:
+        raise ValueError("Cloisonné recipe_mask must match the solid mask")
+    solid = np.asarray(solid, dtype=bool)
+    if recipe_mask is not None:
+        recipe_mask = np.asarray(recipe_mask, dtype=bool)
     if not np.any(solid):
         raise ValueError("Cloisonné needs solid pixels to form a backing and rim")
     width = max(float(requested_width), 1.125 * nozzle)
+    # Hidden RGB must not consume palette entries during marker growth.
+    if not np.all(solid):
+        rgb = rgb.copy()
+        rgb[~solid] = rgb.reshape(-1, 3)[solid.argmax()]
     labels = _palette_regions(rgb if source_rgb is None else source_rgb, solid, pitch, width, nozzle, colors)
     faces, protected = _source_faces(labels, rgb, solid, stacks, pitch, width, clip, recipe_mask,
                                      guide=source_rgb)
-    design = _make_partition(faces, width, nozzle, pitch, protected, rgb)
+    design = _make_partition(faces, width, nozzle, pitch, protected, rgb,
+                             2.2 * max(requested_width, nozzle))
     if printed_fill and source_rgb is not None:
         codes = _print_palette(rgb, solid, colors, .25 * nozzle / pitch)
         ink_labels = _connected_regions(codes, solid)
@@ -300,7 +318,14 @@ def _merge_faces(faces: list[EnamelCell], interior: BaseGeometry, width: float, 
             if choices:
                 target = min(choices, key=lambda n: (_difference(faces[index].tone, faces[n].tone),
                                                      -graph[index][n], n))
-                if _difference(faces[index].tone, faces[target].tone) < shade_threshold:
+                contrast = _difference(faces[index].tone, faces[target].tone)
+                # A small enclosed mark (pupil or highlight) has a local surround.
+                # Its contrast matters even when the wider picture is continuous-tone.
+                shape = shapes[index]
+                enclosed_mark = (len(graph[index]) == 1 and shape.area <= (4 * (width + nozzle))**2
+                                 and graph[index][target] >= .98 * shape.length)
+                threshold = min(shade_threshold, 12.) if enclosed_mark else shade_threshold
+                if contrast < threshold:
                     absorb(index, target)
 
     def panes_for(index: int) -> list[Polygon]:
@@ -446,7 +471,8 @@ def _repartition(body: Polygon, seeds: list[EnamelCell], width: float, nozzle: f
 
 
 def _bounded_wire(footprint: BaseGeometry, cells: list[EnamelCell], width: float, nozzle: float,
-                  pitch: float, nodes: np.ndarray, rgb: np.ndarray) -> tuple[BaseGeometry, float, float]:
+                  pitch: float, nodes: np.ndarray, rgb: np.ndarray,
+                  diameter_limit: float) -> tuple[BaseGeometry, float, float]:
     """Return unused space to adjacent enamel while keeping a full wall between panes."""
     interior = _frame_interior(footprint, width, nozzle)
     tolerance = width / 80
@@ -457,11 +483,14 @@ def _bounded_wire(footprint: BaseGeometry, cells: list[EnamelCell], width: float
         return shapely.set_precision(footprint.difference(shapely.union_all(shapes)), .0001)
 
     wire = remainder()
-    for _ in range(max(16, 2*len(shapes))):
+    # A single chamber may wrap a many-pointed motif. Each acute corner can
+    # need a separate repair even though they all belong to the same chamber.
+    repair_budget = max(16, 2 * len(shapes), int(np.ceil(wire.length / (8 * width))))
+    for _ in range(repair_budget):
         circle = shapely.maximum_inscribed_circle(wire, tolerance=tolerance)
-        if 2*(circle.length+tolerance) <= 2.03*width:
+        if 2*(circle.length+tolerance) <= diameter_limit * (2.03 / 2.2):
             maximum, junction = _wire_measure(wire, width, nodes)
-            if maximum <= 2.2*width:
+            if maximum <= diameter_limit:
                 return wire, maximum, junction
         center = Point(circle.coords[0])
         x,y = center.coords[0]
@@ -496,9 +525,9 @@ def _bounded_wire(footprint: BaseGeometry, cells: list[EnamelCell], width: float
             grown = True
             break
         if not grown:
-            if 2 * (circle.length + tolerance) <= 2.2 * width:
+            if 2 * (circle.length + tolerance) <= diameter_limit:
                 maximum, junction = _wire_measure(wire, width, nodes)
-                if maximum <= 2.2 * width:
+                if maximum <= diameter_limit:
                     return wire, maximum, junction
             raise ValueError("Cloisonné cannot fit a printable enamel cell at this feature; enlarge the artwork or reduce wire width")
         wire = remainder()
@@ -506,7 +535,7 @@ def _bounded_wire(footprint: BaseGeometry, cells: list[EnamelCell], width: float
 
 
 def _make_partition(faces: list[EnamelCell], width: float, nozzle: float, pitch: float,
-                    protected: set, rgb: np.ndarray) -> CloisonneDesign:
+                    protected: set, rgb: np.ndarray, diameter_limit: float) -> CloisonneDesign:
     if not faces:
         raise ValueError("Cloisonné needs a printable area inside the supplied outline")
     footprint = shapely.union_all([c.footprint for c in faces])
@@ -527,7 +556,15 @@ def _make_partition(faces: list[EnamelCell], width: float, nozzle: float, pitch:
             cells.extend(group)
             continue
         regions, nodes = _repartition(body, group, width, nozzle, pitch, rgb, width * (.85 - .40*complexity))
-        cells.extend(_merge_faces(regions, inner, width, nozzle, pitch, protected, 0.))
+        room = inner
+        if nodes.size and width < 1.3 * nozzle:
+            # Give the single-bead branches a printable landing at a junction.
+            # Arachne can terminate a narrow branch short of its trunk.
+            junctions = shapely.union_all(shapely.points(nodes)).buffer(width)
+            branches = shapely.union_all([r.footprint.boundary.intersection(junctions) for r in regions])
+            room = inner.difference(branches.buffer(.85 * nozzle))
+        cells.extend(_merge_faces(regions, room, width, nozzle, pitch, protected, 0.))
         vertices.extend(nodes)
-    wire, maximum, max_node = _bounded_wire(footprint, cells, width, nozzle, pitch, np.asarray(vertices), rgb)
+    wire, maximum, max_node = _bounded_wire(footprint, cells, width, nozzle, pitch, np.asarray(vertices),
+                                            rgb, diameter_limit)
     return CloisonneDesign(cells, wire, width, nozzle, maximum, max_node, cells)

@@ -9,6 +9,7 @@ from scipy.spatial import cKDTree
 from shapely.geometry.base import BaseGeometry
 
 from core.cloisonne import CloisonneDesign
+from core.export_materials import cloisonne_wire_material_name
 from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm
 
 
@@ -182,11 +183,7 @@ def make_print_parts(ctx: dict, mesher, transform: np.ndarray) -> dict[str, trim
     # Arachne. Reserve a 1.3-nozzle land on a bevel; narrower wires stay flat.
     bevel = max(0., min(.16, (design.width - 1.3 * nozzle) / 2, protrusion / 3)) if profile == "bevel" else 0.
     wire = _wire_solid(design.wire, depth + protrusion, bevel).translate((0, 0, base_z))
-    wire_name = "Wire" if "Wire" not in slots else "Cloisonne Wire"
-    suffix = 2
-    while wire_name in slots:
-        wire_name = f"Cloisonne Wire ({suffix})"
-        suffix += 1
+    wire_name = cloisonne_wire_material_name(slots)
     parts[wire_name].append(wire)
     colors[wire_name] = [218, 165, 32, 255]
     if coat_height:

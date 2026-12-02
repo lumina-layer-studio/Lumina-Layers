@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import shutil
 import tempfile
 import zipfile
+from contextlib import ExitStack
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -207,17 +209,45 @@ def _display_payload_from_material_archive(
     return display
 
 
+def _capture_bundle_member(
+    file_path: Path,
+    zip_path: str,
+    archive: zipfile.ZipFile | None,
+    contents: bytes | None,
+) -> tuple[str, int]:
+    """Hash and count the very same chunks that go into the backup."""
+    digest = hashlib.sha256()
+    size = 0
+    with ExitStack() as stack:
+        source = stack.enter_context(file_path.open("rb") if contents is None else io.BytesIO(contents))
+        destination = None
+        if archive is not None:
+            info = zipfile.ZipInfo.from_file(file_path, zip_path)
+            info.compress_type = archive.compression
+            destination = stack.enter_context(archive.open(info, "w"))
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+            size += len(chunk)
+            if destination is not None:
+                destination.write(chunk)
+    return digest.hexdigest(), size
+
+
 def _build_material_bundle_package_manifest(
     *,
     target_root: Path,
     material_dir: Path,
+    archive: zipfile.ZipFile | None = None,
 ) -> tuple[dict[str, Any], list[tuple[Path, str]]]:
     relative_directory_name = material_files._relative_directory_name(target_root, material_dir)
     material_archive_path = material_dir / "material.json"
-    archive_payload = material_files._load_json_object(
-        material_archive_path,
-        "Saved material archive is not valid UTF-8 JSON",
-    )
+    try:
+        archive_contents = material_archive_path.read_bytes()
+        archive_payload = json.loads(archive_contents.decode("utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ValueError("Saved material archive is not valid UTF-8 JSON") from exc
+    if not isinstance(archive_payload, dict):
+        raise ValueError("Saved material archive is not valid UTF-8 JSON")
     stage_a_params_path = material_files._resolve_stage_a_params_path(material_dir, archive_payload)
     stage_a_relative_path = stage_a_params_path.relative_to(material_dir)
     file_records: list[dict[str, Any]] = []
@@ -234,12 +264,16 @@ def _build_material_bundle_package_manifest(
             .as_posix()
         )
         role = _material_bundle_file_role(material_relative_path, stage_a_relative_path)
+        sha256, size = _capture_bundle_member(
+            file_path, zip_path, archive,
+            archive_contents if file_path == material_archive_path else None,
+        )
         file_records.append(
             {
                 "path": zip_path,
                 "role": role,
-                "sha256": _sha256_file(file_path),
-                "bytes": int(file_path.stat().st_size),
+                "sha256": sha256,
+                "bytes": size,
                 "required": role in {"material_archive", "stage_a_parameters"},
             }
         )

@@ -13,10 +13,11 @@ import tempfile
 import uuid
 import zipfile
 from dataclasses import dataclass
-from functools import partial
-from typing import Any, Callable
+from functools import partial, wraps
+from typing import Any, Callable, TypeVar
 from urllib.parse import urlparse
 from collections.abc import AsyncIterator
+from contextlib import ExitStack
 
 import anyio
 import numpy as np
@@ -174,7 +175,7 @@ from core.single_stage import (
     update_saved_stage_a_material_archive_metadata,
 )
 from core.single_stage import processing
-from core.single_stage.material_library import material_import_transaction
+from core.single_stage.material_library import material_import_transaction, material_library_lock
 from core.zip_budget import ZipBudgetError, check_zip_archive_size
 
 router = APIRouter(prefix="/api/extractor", tags=["Extractor"])
@@ -602,6 +603,31 @@ def _material_library_write_lock(request: Request) -> asyncio.Lock:
 async def _serialize_material_library_writes(request: Request) -> AsyncIterator[None]:
     async with _material_library_write_lock(request):
         yield
+
+
+_MaterialWriteResponse = TypeVar("_MaterialWriteResponse")
+
+
+def _material_write_transaction(
+    endpoint: Callable[..., _MaterialWriteResponse],
+) -> Callable[..., _MaterialWriteResponse]:
+    """Hold the file lock across backup, mutation, registration, and rollback."""
+    @wraps(endpoint)
+    def run(request: Request, **kwargs: Any) -> _MaterialWriteResponse:
+        _enforce_material_library_request(request)
+        # FastAPI runs the synchronous endpoint on one worker thread. The
+        # nested core writer can reenter the lock on that same thread.
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(material_library_lock())
+            except (OSError, RuntimeError) as exc:
+                _raise_internal_route_error(
+                    exc, context="Gradient card material write",
+                    event="extractor_gradient_card_material_lock_failed",
+                )
+            return endpoint(request=request, **kwargs)
+
+    return run
 
 
 MaterialDirectoryBackup = tuple[Path, Path, Path]
@@ -1384,7 +1410,8 @@ async def extractor_extract_gradient_card_stage_a(
 
 
 @router.post("/save-gradient-card-material", dependencies=[Depends(_serialize_material_library_writes)])
-async def extractor_save_gradient_card_material(
+@_material_write_transaction
+def extractor_save_gradient_card_material(
     request: Request,
     session_id: str = Form(...),
     material_name: str = Form(...),
@@ -1395,7 +1422,6 @@ async def extractor_save_gradient_card_material(
     registry: FileRegistry = Depends(get_file_registry),
 ) -> GradientCardMaterialSaveResponse:
     """Persist a computed gradient-card Stage A material archive."""
-    _enforce_material_library_request(request)
     bind_session_id(session_id)
     session_data = store.get(session_id)
     if session_data is None:
@@ -1546,14 +1572,14 @@ async def extractor_save_gradient_card_material(
 
 
 @router.delete("/gradient-card-materials/{directory_name:path}", dependencies=[Depends(_serialize_material_library_writes)])
-async def extractor_delete_gradient_card_material(
+@_material_write_transaction
+def extractor_delete_gradient_card_material(
     request: Request,
     directory_name: str,
 ) -> GradientCardMaterialDeleteResponse:
     """Delete a saved gradient-card material archive.
     删除已保存的梯度卡耗材档案。
     """
-    _enforce_material_library_request(request)
     try:
         result = delete_saved_stage_a_material_archive(directory_name=directory_name)
     except FileNotFoundError as exc:
@@ -1584,7 +1610,8 @@ async def extractor_delete_gradient_card_material(
 
 
 @router.patch("/gradient-card-materials/{directory_name:path}", dependencies=[Depends(_serialize_material_library_writes)])
-async def extractor_update_gradient_card_material(
+@_material_write_transaction
+def extractor_update_gradient_card_material(
     request: Request,
     directory_name: str,
     payload: GradientCardMaterialUpdateRequest,
@@ -1593,7 +1620,6 @@ async def extractor_update_gradient_card_material(
     """Update saved gradient-card material metadata.
     更新已保存的梯度卡耗材元数据。
     """
-    _enforce_material_library_request(request)
     update_kwargs: dict[str, Any] = {
         "directory_name": directory_name,
         "material_name": payload.material_name,

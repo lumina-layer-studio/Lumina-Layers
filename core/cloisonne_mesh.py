@@ -10,11 +10,12 @@ from shapely.geometry.base import BaseGeometry
 
 from core.cloisonne import CloisonneDesign
 from core.export_materials import cloisonne_wire_material_name
+from core.vector_layer_geometry import _printable_polygon_parts
 from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm
 
 
 def _section(shape: BaseGeometry) -> m3d.CrossSection:
-    rings = [np.asarray(ring.coords)[:-1] for poly in shapely.get_parts(shape)
+    rings = [np.asarray(ring.coords)[:-1] for poly in _printable_polygon_parts(shape)
              for ring in (poly.exterior, *poly.interiors)]
     return m3d.CrossSection(rings, m3d.FillRule.EvenOdd)
 
@@ -86,17 +87,34 @@ def coat_external_frame(coating: trimesh.Trimesh, outline: trimesh.Trimesh,
 def fit_keychain_loop(scene: trimesh.Scene) -> trimesh.Trimesh:
     """Trim the attachment foot to the actual wall, backing and optional frame."""
     loop = scene.geometry["Keychain_Loop"]
-    pieces = [_from_mesh(loop)]
+    ring = _from_mesh(loop)
+    bottom, top = loop.bounds[:, 2]
+    foot = ring.slice((bottom + top) / 2)
+    obstacles = []
+    levels = {bottom, top}
     for name, mesh in scene.geometry.items():
         if name == "Keychain_Loop":
             continue
         if np.all(loop.bounds[1] > mesh.bounds[0]) and np.all(mesh.bounds[1] > loop.bounds[0]):
-            pieces.append(_from_mesh(mesh))
-    trimmed = m3d.Manifold.batch_boolean(pieces, m3d.OpType.Subtract)
+            obstacles.append(_from_mesh(mesh))
+            levels.update(float(z) for z in np.unique(mesh.vertices[:, 2]) if bottom < z < top)
+    # A separate footprint for each Z interval seats the foot against the
+    # backing, frame and wire. The lower section bounds inward-sloping crowns.
+    slabs = []
+    levels = sorted(levels)
+    for lower, upper in zip(levels, levels[1:]):
+        if upper - lower < 1e-6:
+            continue
+        cut = lower + min(.00001, (upper - lower) / 2)
+        occupied = m3d.CrossSection.batch_boolean([part.slice(cut) for part in obstacles], m3d.OpType.Add)
+        section = (foot - occupied).simplify(.00005)
+        if not section.is_empty():
+            slabs.append(section.extrude(upper - lower).translate((0, 0, lower)))
+    trimmed = m3d.Manifold.batch_boolean(slabs, m3d.OpType.Add).simplify(.0001)
     if trimmed.is_empty():
         raise ValueError("The keychain loop is inside the cloisonné body; move the attachment outside its rim")
     result = _mesh(trimmed)
-    result.metadata.update(loop.metadata)
+    result.metadata.update(loop.metadata, lumina_print_role="fitted_keychain_loop")
     result.visual.face_colors = loop.visual.face_colors[0]
     return result
 
@@ -180,16 +198,18 @@ def make_print_parts(ctx: dict, mesher, transform: np.ndarray) -> dict[str, trim
         pigment = m3d.Manifold.batch_boolean(slabs, m3d.OpType.Add)
         parts[name].append(pigment.scale((1, 1, layer)).translate((0, 0, base_z)))
     backing_id = meta["backing_color_id"]
+    separate_optical_floor = design.pixel_recipes and not ctx.get("separate_backing")
+    floor = None
     if design.vector_backing is not None:
         floor = _section(design.vector_backing).extrude(base_z)
         if ctx.get("separate_backing"):
             ctx["cloisonne_vector_backing_mesh"] = _mesh(floor)
-        else:
+        elif not separate_optical_floor:
             parts[slots[backing_id]].append(floor)
     elif not ctx.get("separate_backing"):
-        backing = _backing_solid(ctx, mesher, transform, backing_id, base_layers)
-        if not backing.is_empty():
-            parts[slots[backing_id]].append(backing)
+        floor = _backing_solid(ctx, mesher, transform, backing_id, base_layers)
+        if not separate_optical_floor and not floor.is_empty():
+            parts[slots[backing_id]].append(floor)
     # A single nominal bead on the crown can be dropped at tight turns by
     # Arachne. Reserve a 1.3-nozzle land on a bevel; narrower wires stay flat.
     bevel = max(0., min(.16, (design.width - 1.3 * nozzle) / 2, protrusion / 3)) if profile == "bevel" else 0.
@@ -211,6 +231,14 @@ def make_print_parts(ctx: dict, mesher, transform: np.ndarray) -> dict[str, trim
         coat.append(wire.translate((0, 0, coat_height)) - wire)
         ctx["cloisonne_coating_mesh"] = _mesh(m3d.Manifold.batch_boolean(coat, m3d.OpType.Add))
     meshes = {}
+    if separate_optical_floor and floor is not None and not floor.is_empty():
+        floor_name = "Backing"
+        while floor_name in parts:
+            floor_name += "_base"
+        mesh = _mesh(floor.simplify(.00005))
+        mesh.metadata.update(name=floor_name, bambu_material_name=slots[backing_id], lumina_print_role="backing")
+        mesh.visual.face_colors = colors[backing_id]
+        meshes[floor_name] = mesh
     for name, pieces in parts.items():
         solid = m3d.Manifold.batch_boolean(pieces, m3d.OpType.Add)
         # Remove sub-micron intersection slivers before native 3MF float
@@ -224,12 +252,16 @@ def make_print_parts(ctx: dict, mesher, transform: np.ndarray) -> dict[str, trim
         else:
             mesh = _mesh(solid.simplify(.0002 if name == wire_name else .00005))
         mesh.metadata["name"] = name
-        if design.pixel_recipes and name in runs and (ctx.get("separate_backing") or name != slots[backing_id]):
+        if design.pixel_recipes and name in runs:
             mesh.metadata["lumina_print_role"] = "optical_enamel"
             if ctx.get("cloisonne_wire_source") == "structural" and design.width >= 1.3 * nozzle:
                 mesh.metadata["optical_slice_resolution_mm"] = .0005
         if name == wire_name:
             mesh.metadata["bambu_material_name"] = wire_name
+            mesh.metadata["lumina_print_role"] = (
+                "empty_lineart_wire" if mode == "empty" and ctx.get("cloisonne_wire_source") == "lineart"
+                else "wire"
+            )
         mesh.visual.face_colors = colors[name] if name in colors else colors[slots.index(name)]
         meshes[name] = mesh
     return meshes

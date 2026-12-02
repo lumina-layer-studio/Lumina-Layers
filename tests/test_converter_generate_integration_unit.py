@@ -268,3 +268,38 @@ def test_cloisonne_native_svg_wire_requires_uploaded_svg(generate_harness, tmp_p
     assert response.status_code == 422
     assert "requires an SVG" in response.json()["detail"]
     generate_harness["pool"].submit.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["vector", "high-fidelity"])
+@pytest.mark.parametrize("route", ["generate-puzzle", "generate-large-format"])
+def test_native_wire_tiling_fails_before_work_is_queued(generate_harness, route, mode):
+    from api.routers.converter import puzzle
+
+    app = generate_harness["client"].app
+    app.include_router(puzzle.router, prefix="/api/convert")
+    params = {"lut_name": "test_lut", "enable_cloisonne": True, "cloisonne_wire_source": "svg",
+              "modeling_mode": mode, "target_width_mm": 40}
+    tiling = ({"rows": 1, "cols": 2, "sizing_mode": "grid"} if route == "generate-puzzle"
+              else {"tile_width_mm": 20, "tile_height_mm": 40})
+    response = generate_harness["client"].post(f"/api/convert/{route}", json={
+        "session_id": "not-queued", "params": {"params": params, "target_height_mm": 40, **tiling},
+    })
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "cloisonne_svg_tiling_unsupported"
+    generate_harness["pool"].submit.assert_not_awaited()
+
+
+def test_cloisonne_worker_budget_error_reaches_the_generate_response(generate_harness, tmp_path):
+    import pickle
+    from core.errors import CloisonneBudgetError
+
+    session_id = _seed_large_format_session(generate_harness["store"], tmp_path)
+    failure = CloisonneBudgetError("Reduce the dimensions of the SVG guide.")
+    generate_harness["pool"].submit_timed = AsyncMock(side_effect=pickle.loads(pickle.dumps(failure)))
+    response = generate_harness["client"].post("/api/convert/generate", json={
+        "session_id": session_id, "params": {"lut_name": "test_lut", "enable_cloisonne": True},
+    })
+    assert response.status_code == 422
+    assert response.json()["detail"] == {
+        "code": "cloisonne_geometry_budget_exceeded", "message": failure.detail, "recoverable": True,
+    }

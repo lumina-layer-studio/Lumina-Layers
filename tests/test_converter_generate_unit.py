@@ -2712,7 +2712,6 @@ class TestNativeVectorPreviewGlbReuse:
                 ],
             },
             {"enable_outline": True, "outline_width": 2.0},
-            {"enable_cloisonne": True},
         ],
         ids=[
             "relief",
@@ -2720,7 +2719,6 @@ class TestNativeVectorPreviewGlbReuse:
             "keychain-loop",
             "fridge-magnet",
             "outline",
-            "cloisonne",
         ],
     )
     def test_native_vector_generate_reuses_preview_glb_for_live_settings(
@@ -2749,6 +2747,22 @@ class TestNativeVectorPreviewGlbReuse:
         assert submitted_params["preview_glb_path"] == preview_path
         assert response.json()["preview_3d_url"] == f"/api/files/{preview_id}"
         assert set(_test_registry.get_session_entries(sid)) == {preview_id}
+
+    def test_generated_cloisonne_preview_survives_source_close(self, tmp_path):
+        sid, out_path, quick_path, preview_id, _ = self._seed_ready_vector_preview(tmp_path)
+        generated = tmp_path / "generated.glb"
+        generated.write_bytes(b"new wire preview")
+        _mock_pool.submit = AsyncMock(return_value={
+            "threemf_path": out_path, "glb_path": str(generated), "status_msg": "OK",
+        })
+        response = client.post("/api/convert/generate", json=self._payload(sid, enable_cloisonne=True))
+        assert response.status_code == 200
+        assert _mock_pool.submit.call_args.args[3]["preview_glb_path"] is None
+        url = response.json()["preview_3d_url"]
+        assert url != f"/api/files/{preview_id}"
+        assert client.post("/api/session/close", json={"session_id": sid}).status_code == 200
+        assert client.get(url).content == generated.read_bytes()
+        assert client.get(response.json()["download_url"]).status_code == 200
 
     def test_native_vector_generate_rejects_parameter_mismatch_for_preview_glb(
         self,

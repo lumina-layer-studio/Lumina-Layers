@@ -34,6 +34,9 @@ def _separate_ring_contacts(shape: BaseGeometry, grid: float) -> BaseGeometry:
         radius = 4 * grid
         relief = shapely.union_all(shapely.box(x-radius, y-radius, x+radius, y+radius))
         shape = shape.difference(relief)
+    if shape.geom_type not in {"Polygon", "MultiPolygon"}:
+        from core.vector_layer_geometry import _printable_polygon_parts
+        return shapely.multipolygons(_printable_polygon_parts(shape))
     return shape
 
 

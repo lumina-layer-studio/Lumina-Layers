@@ -6,6 +6,7 @@ from scipy import ndimage
 from shapely.geometry import LineString
 from shapely.geometry.base import BaseGeometry
 
+from core.errors import CloisonneBudgetError
 from core.cloisonne_geometry import _edge_runs, _smooth_chain
 
 
@@ -116,8 +117,11 @@ def lineart_lines(rgb: np.ndarray, solid: np.ndarray, pitch: float, width: float
                               if line.length >= .55 * width]) if segments else LineString()
 
 
-def _stroke_path(command, factor: float, tolerance: float) -> BaseGeometry:
+def _stroke_path(command, factor: float, tolerance: float, remaining: int) -> tuple[BaseGeometry, int]:
     """Flatten recorded, transformed cubic segments within the physical tolerance."""
+    if len(command.path_verbs) > remaining:
+        raise CloisonneBudgetError("Simplify the SVG paths before generating metal wire.")
+    used = len(command.path_verbs)
     a, b, c, d, tx, ty = command.matrix
     pts = np.array(command.path_points) @ np.array([[a, b], [c, d]]) + [tx, ty]
     points = iter(pts / factor)
@@ -134,7 +138,11 @@ def _stroke_path(command, factor: float, tolerance: float) -> BaseGeometry:
             p0 = path[-1]
             p1, p2, p3 = next(points), next(points), next(points)
             curvature = max(np.linalg.norm(p2 - 2*p1 + p0), np.linalg.norm(p3 - 2*p2 + p1))
-            count = max(1, int(np.ceil(np.sqrt(.75 * curvature / tolerance))))
+            segments = np.sqrt(.75 * curvature / tolerance)
+            if not np.isfinite(segments) or used + np.ceil(segments) - 1 > remaining:
+                raise CloisonneBudgetError("The flattened SVG exceeds the curve-segment budget. Simplify the paths.")
+            count = max(1, int(np.ceil(segments)))
+            used += count - 1
             t = (np.arange(1, count+1) / count)[:, None]
             path.extend((1-t)**3*p0 + 3*(1-t)**2*t*p1 + 3*(1-t)*t*t*p2 + t**3*p3)
         elif verb == "close":
@@ -143,7 +151,7 @@ def _stroke_path(command, factor: float, tolerance: float) -> BaseGeometry:
             raise ValueError(f"Unsupported native SVG path verb: {verb}")
     if len(path) > 1:
         chains.append(LineString(path))
-    return shapely.union_all(chains)
+    return shapely.union_all(chains), used
 
 
 def native_lines(path: str, size_mm: float, height_mm: float, width: float
@@ -168,13 +176,18 @@ def native_lines(path: str, size_mm: float, height_mm: float, width: float
     strokes = {i: cmd for i, cmd in enumerate(record_paint_commands(path).commands)
                if cmd.kind == "stroke"}
     paths = []
+    remaining = 250_000
     for record in native.shape_data:
         index = record["native_draw_order"]
         if index not in visible:
             continue
         if record["source_kind"] == "stroke_only":
-            center = _stroke_path(strokes[index], domain.source_units_per_unit, tolerance / max(sx, sy))
+            center, used = _stroke_path(strokes[index], domain.source_units_per_unit, tolerance / max(sx, sy), remaining)
+            remaining -= used
         else:
+            remaining -= int(shapely.get_num_coordinates(record["poly"]))
+            if remaining < 0:
+                raise CloisonneBudgetError("Simplify the SVG boundaries before generating metal wire.")
             center = record["poly"].boundary
         paths.append(center.intersection(shapely.union_all(visible[index])))
     return (affine_transform(shapely.union_all(paths), transform),

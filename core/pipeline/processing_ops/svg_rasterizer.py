@@ -116,6 +116,10 @@ def _svg_canvas_height_width_ratio(svg_path: str) -> float | None:
     return None
 
 
+class SvgRasterBudgetError(ValueError):
+    """The SVG viewport cannot be sampled within the caller's limits."""
+
+
 def rasterize_svg(
     svg_path: str,
     target_width_mm: float,
@@ -126,6 +130,7 @@ def rasterize_svg(
     _max_longest_px: int | None = None,
     _max_total_pixels: int | None = None,
     _cache_result: bool = True,
+    _strict_target_budget: bool = False,
 ) -> np.ndarray:
     """Rasterize an SVG file to an RGBA numpy array via resvg.
     通过 resvg 将 SVG 文件光栅化为 RGBA numpy 数组。
@@ -151,6 +156,7 @@ def rasterize_svg(
             thumbnail callers may lower it after bounding the longest edge.
         _max_longest_px: Internal hard cap for thumbnail canvas dimensions.
         _max_total_pixels: Internal hard cap for full-canvas pixel count.
+        _strict_target_budget: Reject a requested output grid that exceeds the limits.
         _cache_result: Internal switch for one-shot child processes where a
             process-local cache would only duplicate the returned canvas.
 
@@ -185,6 +191,7 @@ def rasterize_svg(
                 min_quality_px,
                 max_longest_px,
                 max_total_pixels,
+                _strict_target_budget,
             )
             cached = _SVG_RASTER_CACHE.get(cache_key)
             if cached is not None:
@@ -201,7 +208,7 @@ def rasterize_svg(
     if max_longest_px is not None or max_total_pixels is not None:
         canvas_ratio = _svg_canvas_height_width_ratio(svg_path)
         if canvas_ratio is None:
-            raise ValueError(
+            raise SvgRasterBudgetError(
                 "SVG canvas ratio is required for bounded raster rendering"
             )
         if max_longest_px is not None:
@@ -209,7 +216,7 @@ def rasterize_svg(
                 math.floor(max_longest_px / max(1.0, canvas_ratio))
             )
             if longest_bounded_width_px < 1:
-                raise ValueError(
+                raise SvgRasterBudgetError(
                     "SVG canvas is too narrow to render safely as a thumbnail"
                 )
             render_width_px = min(render_width_px, longest_bounded_width_px)
@@ -218,10 +225,12 @@ def rasterize_svg(
                 math.floor(math.sqrt(max_total_pixels / canvas_ratio))
             )
             if pixel_bounded_width_px < 1:
-                raise ValueError(
+                raise SvgRasterBudgetError(
                     "SVG canvas aspect ratio exceeds the raster pixel budget"
                 )
             render_width_px = min(render_width_px, pixel_bounded_width_px)
+        if _strict_target_budget and render_width_px < target_width_px:
+            raise SvgRasterBudgetError("Requested SVG output dimensions exceed the raster budget")
 
     _t0 = time.perf_counter()
     png_bytes = resvg_py.svg_to_bytes(
@@ -238,7 +247,7 @@ def rasterize_svg(
         max_total_pixels is not None
         and int(img_pil.width) * int(img_pil.height) > max_total_pixels
     ):
-        raise ValueError("SVG renderer exceeded the declared pixel budget")
+        raise SvgRasterBudgetError("SVG renderer exceeded the declared pixel budget")
     img_final = np.array(img_pil.convert("RGBA"))
     if (
         max_longest_px is not None

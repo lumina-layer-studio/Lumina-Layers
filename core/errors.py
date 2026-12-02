@@ -59,6 +59,18 @@ class CoreValidationError(CoreError):
         super().__init__(detail=detail, error_type="core_validation_error")
 
 
+class CloisonneChamberError(CoreValidationError, ValueError):
+    def __init__(self, detail: str):
+        super().__init__(detail)
+        self.error_type = "cloisonne_no_printable_chamber"
+
+
+class CloisonneBudgetError(CoreValidationError):
+    def __init__(self, detail: str):
+        super().__init__(detail)
+        self.error_type = "cloisonne_geometry_budget_exceeded"
+
+
 class InvalidSavedTemplateError(CoreValidationError, ValueError):
     """A saved template could be read but its document is damaged."""
 

@@ -1978,6 +1978,19 @@ def run(ctx: dict) -> dict:
     """
     _t0 = time.perf_counter()
 
+    if ctx.get("cloisonne_parts_built"):
+        from uuid import uuid4
+        path = os.path.join(OUTPUT_DIR, f"cloisonne_{uuid4().hex}.glb")
+        try:
+            ctx["scene"].export(path, file_type="glb")
+        except (OSError, ValueError, RuntimeError, TypeError):
+            if os.path.isfile(path):
+                os.unlink(path)
+            raise
+        ctx["glb_path"] = path
+        ctx.setdefault("_hifi_timings", {})["glb_preview_s"] = time.perf_counter() - _t0
+        return ctx
+
     reusable_glb_path = ctx.get("preview_glb_path")
     if (
         isinstance(reusable_glb_path, str)

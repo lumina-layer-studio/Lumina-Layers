@@ -637,3 +637,112 @@ def test_bambu_separates_enamel_infill_from_arachne_wire(tmp_path, source, width
             assert "wall_loops" not in fields
         else:
             assert fields["wall_loops"] == "0"
+
+
+def test_optical_enamel_and_floor_share_a_slot_with_independent_wall_settings(tmp_path):
+    ctx = _scene(cloisonne_wire_source="structural", separate_backing=False, backing_color_id=0)
+    dest = tmp_path / "merged.3mf"
+    ctx.update(lut_path="", image_path="fixture.png", printer_id="bambu-x1c", slicer="BambuStudio",
+               export_only_3mf_path=str(dest))
+    assert not s09_export_3mf.run(ctx).get("error")
+    with ZipFile(dest) as package:
+        fields = [{m.get("key"): m.get("value") for m in part.findall("metadata")}
+                  for part in ET.fromstring(package.read("Metadata/model_settings.config")).findall(".//part")]
+    parts = {f["name"]: f for f in fields}
+    assert parts["Backing"]["extruder"] == parts["Red"]["extruder"]
+    assert parts["Red"]["wall_loops"] == "0"
+    assert "wall_loops" not in parts["Backing"]
+    assert "wall_loops" not in parts["Wire"]
+
+
+@pytest.mark.parametrize(("slicer", "style"), [("BambuStudio", "classic"), ("OrcaSlicer", "arachne")])
+def test_empty_lineart_selects_slicer_wall_strategy(tmp_path, slicer, style):
+    ctx = _scene(cloisonne_wire_source="lineart", cloisonne_fill_mode="empty")
+    dest = tmp_path / "empty.3mf"
+    ctx.update(lut_path="", image_path="fixture.png", printer_id="bambu-x1c", slicer=slicer,
+               export_only_3mf_path=str(dest))
+    assert not s09_export_3mf.run(ctx).get("error")
+    with ZipFile(dest) as package:
+        assert json.loads(package.read("Metadata/project_settings.config"))["wall_generator"] == style
+
+
+def test_optical_section_ignores_lower_dimensional_piece_contacts():
+    from core.cloisonne_mesh import _section as section
+    from shapely.geometry import GeometryCollection, box
+
+    lines = GeometryCollection([Point(5, 8), LineString([(1, 1), (2, 3)])])
+    assert section(lines).is_empty()
+    mixed = GeometryCollection([lines, GeometryCollection([box(0, 0, 2, 3), Point(4, 4)])])
+    assert section(mixed).extrude(1.).volume() == pytest.approx(6.)
+
+
+def test_legacy_mask_accepts_too_small_artwork_while_print_export_reports_the_field():
+    import pickle
+    from core.cloisonne import build_design
+    from core.errors import CloisonneChamberError
+    from core.pipeline.processing_ops.wireframe_extractor import extract_wireframe_mask
+
+    rgb = np.zeros((3, 3, 3), dtype=np.uint8)
+    mask = extract_wireframe_mask(rgb, .1, .64)
+    assert mask.dtype == bool and mask.shape == (3, 3) and not mask.any()
+    with pytest.raises(CloisonneChamberError) as caught:
+        build_design(rgb, np.ones(rgb.shape[:2], bool), rgb[..., :1], .1, .64, .4)
+    restored = pickle.loads(pickle.dumps(caught.value))
+    assert restored.error_type == "cloisonne_no_printable_chamber"
+
+
+def test_generation_limits_grid_and_curve_work_before_allocating(monkeypatch):
+    from types import SimpleNamespace
+    from core import cloisonne
+    from core.cloisonne_structure import _stroke_path
+    from core.errors import CloisonneBudgetError
+    from shapely.geometry import box
+
+    monkeypatch.setattr(cloisonne, "_MAX_GUIDE_PIXELS", 99)
+    with pytest.raises(CloisonneBudgetError):
+        cloisonne._check_image_budget((10, 10))
+    monkeypatch.setattr(cloisonne, "_MAX_PARTITION_BYTES", 63)
+    with pytest.raises(CloisonneBudgetError):
+        cloisonne._repartition(box(0, 0, 1, 1), [], .64, .4, .1, np.zeros((1, 1, 3)), 0.)
+    curve = SimpleNamespace(matrix=(1, 0, 0, 1, 0, 0), path_verbs=["move_to", "cubic_to", "line_to"],
+                            path_points=[(0, 0), (1, 1), (1, 2), (2, 1), (3, 2)])
+    with pytest.raises(CloisonneBudgetError):
+        _stroke_path(curve, 1., .02, remaining=5)
+
+
+def test_svg_generation_guide_obeys_the_render_budget(tmp_path, monkeypatch):
+    from core import cloisonne
+    from core.errors import CloisonneBudgetError
+
+    path = tmp_path / "test.svg"
+    path.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 8"><rect width="2" height="8"/></svg>')
+    monkeypatch.setattr(cloisonne, "_MAX_GUIDE_EDGE", 2)
+    with pytest.raises(CloisonneBudgetError, match="viewBox"):
+        cloisonne.source_guide({"image_path": str(path), "target_width_mm": 10}, (1, 1))
+
+
+def test_fitted_empty_loop_keeps_an_open_bore_and_watertight_serialized_faces(tmp_path):
+    ctx = _scene(cloisonne_wire_source="lineart", cloisonne_fill_mode="empty",
+                 separate_backing=False, backing_color_id=0, add_loop=True,
+                 loop_info=dict(width_mm=6, length_mm=8, hole_dia_mm=2.5,
+                                attach_x_mm=8, attach_y_mm=11.6, angle_deg=0, color_id=0))
+    dest = tmp_path / "loop.3mf"
+    ctx.update(lut_path="", image_path="fixture.png", printer_id="bambu-x1c", slicer="BambuStudio",
+               export_only_3mf_path=str(dest))
+    assert not s09_export_3mf.run(ctx).get("error")
+    with ZipFile(dest) as package:
+        config = ET.fromstring(package.read("Metadata/model_settings.config"))
+        part = next(p for p in config.findall(".//part")
+                    if p.find("metadata[@key='name']").get("value") == "Keychain_Loop")
+        mesh = next(obj.find("{*}mesh") for name in package.namelist() if "/Objects/" in name
+                    for obj in ET.fromstring(package.read(name)).findall(".//{*}object")
+                    if obj.get("id") == part.get("id"))
+        v = np.asarray([[a.get(k) for k in ("x", "y", "z")] for a in mesh.findall(".//{*}vertex")], float)
+        f = np.asarray([[a.get(k) for k in ("v1", "v2", "v3")] for a in mesh.findall(".//{*}triangle")], int)
+    import trimesh
+    exported = trimesh.Trimesh(v, f, process=False)
+    assert exported.is_volume
+    section = _section(exported, float(exported.bounds[:, 2].mean()))
+    assert len(section.interiors) == 1
+    predicates = pytest.importorskip("igl.predicates", reason="optional exact mesh audit")
+    assert not len(predicates.find_self_intersections(v, f)[1])

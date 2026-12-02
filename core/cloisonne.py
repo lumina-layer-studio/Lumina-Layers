@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from functools import lru_cache
 from itertools import combinations
+from math import ceil
 from pathlib import Path
 
 import cv2
@@ -13,6 +14,7 @@ from shapely.geometry import Point, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.affinity import translate
 
+from core.errors import CloisonneBudgetError, CloisonneChamberError
 from config import cloisonne_wire_width_limits
 from core.cloisonne_geometry import _frame_interior, _paint_poly, _shared_faces, _wire_measure
 from core.colorchecker.color_metrics import delta_e_2000
@@ -66,21 +68,39 @@ def printable_silhouette(mask: np.ndarray, pitch: float, nozzle: float) -> np.nd
     return np.r_[False, keep][labels]
 
 
+_MAX_GUIDE_EDGE = 8192
+_MAX_GUIDE_PIXELS = 8_000_000
+_MAX_PARTITION_BYTES = 256 * 1024**2
+
+
+def _check_image_budget(shape: tuple[int, int]) -> None:
+    if max(shape) > _MAX_GUIDE_EDGE or int(shape[0]) * int(shape[1]) > _MAX_GUIDE_PIXELS:
+        raise CloisonneBudgetError("Reduce the artwork dimensions or sampling density before generating cloisonné.")
+
+
 def source_guide(ctx: dict, shape: tuple[int, int]) -> np.ndarray | None:
     """Register the original artwork to the confirmed grid, including cached generation."""
     path = ctx.get("image_path")
     if not path or not Path(path).is_file():
         return None
+    _check_image_budget(shape)
     size = (shape[1], shape[0])
     if Path(path).suffix.lower() == ".svg":
         from config import ModelingMode, SVG_PIXELS_PER_MM_DEFAULT, normalize_svg_pixels_per_mm
-        from core.pipeline.processing_ops.svg_rasterizer import rasterize_svg
+        from core.pipeline.processing_ops.svg_rasterizer import SvgRasterBudgetError, rasterize_svg
 
         mode = ctx.get("modeling_mode")
         density = (normalize_svg_pixels_per_mm(ctx.get("svg_pixels_per_mm"))
                    if getattr(mode, "value", mode) == ModelingMode.HIGH_FIDELITY.value
                    else SVG_PIXELS_PER_MM_DEFAULT)
-        rgba = rasterize_svg(str(path), ctx["target_width_mm"], density)
+        try:
+            rgba = rasterize_svg(str(path), ctx["target_width_mm"], density,
+                                 _max_longest_px=_MAX_GUIDE_EDGE, _max_total_pixels=_MAX_GUIDE_PIXELS,
+                                 _cache_result=False, _strict_target_budget=True)
+        except SvgRasterBudgetError as exc:
+            raise CloisonneBudgetError(
+                f"Cannot render the SVG guide within its canvas limits. Check its viewBox and dimensions. {exc}"
+            ) from exc
         img = Image.fromarray(rgba)
     else:
         with Image.open(path) as original:
@@ -199,11 +219,12 @@ def build_design(rgb: np.ndarray, solid: np.ndarray, stacks: np.ndarray, pitch: 
         raise ValueError("Cloisonné source_rgb must match the rgb image shape")
     if recipe_mask is not None and recipe_mask.shape != solid.shape:
         raise ValueError("Cloisonné recipe_mask must match the solid mask")
+    _check_image_budget(solid.shape)
     solid = np.asarray(solid, dtype=bool)
     if recipe_mask is not None:
         recipe_mask = np.asarray(recipe_mask, dtype=bool)
     if not np.any(solid):
-        raise ValueError("Cloisonné needs solid pixels to form a backing and rim")
+        raise CloisonneChamberError("Cloisonné needs solid pixels to form a backing and rim. Enlarge the printable artwork or reduce the wire width.")
     width, diameter_limit = cloisonne_wire_width_limits(requested_width, nozzle)
     # Hidden RGB must not consume palette entries during marker growth.
     if not np.all(solid):
@@ -288,7 +309,7 @@ def _direct_design(lines: BaseGeometry, body: BaseGeometry | None, solid: np.nda
     cells = [sample(pane) for part in shapely.get_parts(inner.difference(walls))
              for pane in _printable_panes(part, width, nozzle, pitch)]
     if not cells:
-        raise ValueError("Cloisonné silhouette is too narrow for a printable chamber")
+        raise CloisonneChamberError("Cloisonné silhouette is too narrow for a printable chamber. Enlarge the printable artwork or reduce the wire width.")
     wire, peak, junction = _bounded_wire(footprint, cells, width, nozzle, pitch, junctions, None, limit)
     if closed_partition:
         # Peak-diameter repair can leave a thin metal tip in a re-entrant
@@ -512,7 +533,10 @@ def _repartition(body: Polygon, seeds: list[EnamelCell], width: float, nozzle: f
     """Grow surviving enamel markers into unclaimed limbs before placing any wire."""
     x0, y0, x1, y1 = body.bounds
     step = min(pitch, width / 8)
-    cols, rows = np.maximum(1, np.ceil(np.array([x1-x0, y1-y0]) / step).astype(int))
+    cols, rows = max(1, ceil((x1-x0) / step)), max(1, ceil((y1-y0) / step))
+    # Concurrent EDT distances, two index planes, votes, labels and temporary buffers.
+    if rows * cols * 64 > _MAX_PARTITION_BYTES:
+        raise CloisonneBudgetError("The enamel partition exceeds its working-memory budget. Reduce the size or widen the wire.")
     origin = (x0, y0 + rows*step)
     grid = np.zeros((rows, cols), np.int32)
     for i, seed in enumerate(seeds, 1):
@@ -624,15 +648,15 @@ def _bounded_wire(footprint: BaseGeometry, cells: list[EnamelCell], width: float
                 maximum, junction = _wire_measure(wire, width, nodes)
                 if maximum <= diameter_limit:
                     return wire, maximum, junction
-            raise ValueError("Cloisonné cannot fit a printable enamel cell at this feature; enlarge the artwork or reduce wire width")
+            raise CloisonneChamberError("Cloisonné cannot fit a printable enamel cell at this feature. Enlarge the printable artwork or reduce the wire width.")
         wire = remainder()
-    raise ValueError("Cloisonné wire thickness exceeded the 2.2-width print limit")
+    raise CloisonneChamberError("Cloisonné wire thickness exceeded the 2.2-width print limit. Enlarge the printable artwork or reduce the wire width.")
 
 
 def _make_partition(faces: list[EnamelCell], width: float, nozzle: float, pitch: float,
                     protected: set, rgb: np.ndarray, diameter_limit: float) -> CloisonneDesign:
     if not faces:
-        raise ValueError("Cloisonné needs a printable area inside the supplied outline")
+        raise CloisonneChamberError("Cloisonné needs a printable area inside the supplied outline. Enlarge the printable artwork or reduce the wire width.")
     footprint = shapely.union_all([c.footprint for c in faces])
     inner = _frame_interior(footprint, width, nozzle)
     areas = {}
@@ -646,7 +670,7 @@ def _make_partition(faces: list[EnamelCell], width: float, nozzle: float, pitch:
     for body in shapely.get_parts(footprint):
         group = [seeds[i] for i in sorted(tree.query(body, predicate="covers"))]
         if not group:
-            raise ValueError("Cloisonné silhouette is too narrow for a wire frame and an enamel cell")
+            raise CloisonneChamberError("Cloisonné silhouette is too narrow for a wire frame and an enamel cell. Enlarge the printable artwork or reduce the wire width.")
         if len(group) == 1:
             cells.extend(group)
             continue

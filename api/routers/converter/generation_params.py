@@ -1,6 +1,18 @@
 """Translate generation requests into the existing worker parameter contract."""
 
+from fastapi import HTTPException
+
 from api.schemas.converter import ConvertGenerateRequest
+
+
+def validate_tiled_wire_source(request: ConvertGenerateRequest) -> None:
+    if request.enable_cloisonne and request.cloisonne_wire_source == "svg":
+        raise HTTPException(status_code=422, detail={
+            "code": "cloisonne_svg_tiling_unsupported",
+            "message": "原生 SVG 金丝请使用单件生成，分块请改选结构线。 / "
+                       "Generate a single piece for native SVG wire or select structural wire for tiles.",
+            "recoverable": True,
+        })
 
 
 def build_common_generation_params(request: ConvertGenerateRequest) -> dict:

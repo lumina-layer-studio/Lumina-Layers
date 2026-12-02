@@ -1331,6 +1331,10 @@ class Slicer3MFWriter:
             str(part_id) for part_id, entry in zip(geometry.object_ids, self.objects)
             if self.slicer == "BambuStudio" and entry.mesh.metadata.get("lumina_print_role") == "optical_enamel"
         }
+        if self.slicer == "BambuStudio" and any(
+            entry.mesh.metadata.get("lumina_print_role") == "empty_lineart_wire" for entry in self.objects
+        ):
+            project.settings["wall_generator"] = "classic"
         if enamel_ids:
             # Every optical layer is supported by the preceding layer. Bambu's
             # floating-shell heuristic misclassifies sub-nozzle pigment islands.

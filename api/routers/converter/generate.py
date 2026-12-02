@@ -122,7 +122,7 @@ from core.material_dynamic_solver import (
 from core.single_stage import record_material_usage
 from utils.bambu_3mf_writer import read_wipe_tower_placement_warnings
 from utils.lut_manager import LUTManager
-from .generation_params import build_generation_worker_params
+from .generation_params import build_generation_worker_params, validate_tiled_wire_source
 from api.recipe_override_resolution import (
     _backfill_recipe_override_virtual_materials,
     _native_palette_length_for_virtual_recovery,
@@ -1257,15 +1257,10 @@ def _can_reuse_planar_vector_preview_glb(
 ) -> tuple[bool, str]:
     """Decide whether a native Vector generate may reuse its quick GLB.
 
-    The segmented asset owns browser geometry while relief, coating,
-    attachments, outlines, and cloisonne remain live viewer state. Reuse still
-    fails closed for a different source, preview provenance/edit identity, or
-    model-surface workflow.
-
-    分段资产负责浏览器几何；浮雕、涂层、附件、描边和景泰蓝继续由前端
-    实时表达。源文件、预览来源/编辑身份不一致或模型覆面流程仍安全拒绝。
+    A generated cloisonné assembly owns its metal, floor and enamel geometry.
     """
-
+    if request.enable_cloisonne:
+        return False, "cloisonne_enabled"
     if core_modeling_mode != CoreModelingMode.VECTOR:
         return False, "modeling_mode_not_vector"
     if not is_native_svg:
@@ -2668,6 +2663,7 @@ async def convert_generate(
     sid = body.session_id
     preview_3d_url: str | None = None
     download_id: str | None = None
+    generated_glb_id = None
     registration_complete = False
     try:
         try:
@@ -2729,6 +2725,11 @@ async def convert_generate(
                     "preview_url_current": preview_3d_url is not None,
                 },
             )
+        elif request.enable_cloisonne and glb_path and os.path.isfile(glb_path):
+            generated_glb_id = registry.register_path(
+                str(uuid.uuid4()), glb_path, ttl_seconds=BATCH_DOWNLOAD_TTL_SECONDS,
+            )
+            preview_3d_url = f"/api/files/{generated_glb_id}"
         registration_complete = True
     finally:
         if download_id is None:
@@ -2736,7 +2737,7 @@ async def convert_generate(
         elif not registration_complete:
             with suppress(Exception):
                 registry.cleanup_file(download_id)
-        if glb_path and not glb_reuses_preview_path:
+        if glb_path and not glb_reuses_preview_path and generated_glb_id is None:
             _remove_temp_path(glb_path)
 
     api_total = time.perf_counter() - api_t0
@@ -3864,6 +3865,7 @@ async def convert_generate_large_format(
     """
     lf = body.params
     request = lf.params
+    validate_tiled_wire_source(request)
     if request.add_loop:
         raise HTTPException(
             status_code=422,

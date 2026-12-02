@@ -14,6 +14,7 @@ S06 — 体素矩阵构建（5 种模式）。
 from api.structured_logging import get_logger
 import time
 import numpy as np
+from core.errors import CloisonneChamberError
 
 from config import PrinterConfig, get_source_kind
 from core.print_layers import magnet_layer_counts, resolve_export_plan
@@ -1008,6 +1009,8 @@ def run(ctx: dict) -> dict:
             f"color_id={backing_metadata['backing_color_id']}"
         )
 
+    except CloisonneChamberError:
+        raise
     except (ValueError, TypeError, KeyError, RuntimeError, OSError) as e:
         # A flat retry would discard the requested relief, wire or cavities.
         # 平面重试会丢掉请求中的浮雕、掐丝或磁铁孔槽，不能作为成功结果。

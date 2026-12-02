@@ -83,7 +83,7 @@ from core.material_dynamic_solver import (
 from utils.bambu_3mf_writer import read_wipe_tower_placement_warnings
 from utils.fatcat_metadata import select_metadata_target
 from utils.merged_bambu_3mf_writer import MaterialSlot as WriterMaterialSlot, MergedWriteError
-from .generation_params import build_common_generation_params
+from .generation_params import build_common_generation_params, validate_tiled_wire_source
 
 from .common import (
     BATCH_DOWNLOAD_TTL_SECONDS,
@@ -876,6 +876,7 @@ async def _generate_puzzle_in_workspace(
 ) -> PuzzleGenerateResponse:
     request = body.params
     generate_params = request.params
+    validate_tiled_wire_source(generate_params)
     project_revision = revision_bytes(generate_params.project_revision_file_id, registry)
     (
         session_data,

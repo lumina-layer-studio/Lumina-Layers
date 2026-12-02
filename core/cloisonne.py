@@ -13,6 +13,7 @@ from shapely.geometry import Point, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.affinity import translate
 
+from config import cloisonne_wire_width_limits
 from core.cloisonne_geometry import _frame_interior, _paint_poly, _shared_faces, _wire_measure
 from core.colorchecker.color_metrics import delta_e_2000
 
@@ -199,7 +200,7 @@ def build_design(rgb: np.ndarray, solid: np.ndarray, stacks: np.ndarray, pitch: 
         recipe_mask = np.asarray(recipe_mask, dtype=bool)
     if not np.any(solid):
         raise ValueError("Cloisonné needs solid pixels to form a backing and rim")
-    width = max(float(requested_width), 1.125 * nozzle)
+    width, diameter_limit = cloisonne_wire_width_limits(requested_width, nozzle)
     # Hidden RGB must not consume palette entries during marker growth.
     if not np.all(solid):
         rgb = rgb.copy()
@@ -207,8 +208,7 @@ def build_design(rgb: np.ndarray, solid: np.ndarray, stacks: np.ndarray, pitch: 
     labels = _palette_regions(rgb if source_rgb is None else source_rgb, solid, pitch, width, nozzle, colors)
     faces, protected = _source_faces(labels, rgb, solid, stacks, pitch, width, clip, recipe_mask,
                                      guide=source_rgb)
-    design = _make_partition(faces, width, nozzle, pitch, protected, rgb,
-                             2.2 * max(requested_width, nozzle))
+    design = _make_partition(faces, width, nozzle, pitch, protected, rgb, diameter_limit)
     if printed_fill and source_rgb is not None:
         codes = _print_palette(rgb, solid, colors, .25 * nozzle / pitch)
         ink_labels = _connected_regions(codes, solid)

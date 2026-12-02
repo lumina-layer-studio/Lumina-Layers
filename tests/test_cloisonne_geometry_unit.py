@@ -50,9 +50,10 @@ def _section(mesh, z: float):
     return result
 
 
-@pytest.mark.parametrize(("nozzle", "width", "expected"), [("0.4", 0.2, 0.45), ("0.2", 0.30, 0.30), ("0.4", 0.64, 0.64)])
+@pytest.mark.parametrize(("nozzle", "width", "expected"), [("0.4", 0.39, 0.45), ("0.2", 0.30, 0.30), ("0.4", 0.64, 0.64)])
 def test_wire_is_printable_on_equal_luminance_seam_and_perimeter(nozzle, width, expected):
     ctx = _scene(nozzle_size=nozzle, wire_width_mm=width)
+    assert ctx["cloisonne_design"].max_wire_thickness_mm <= 2.2 * width
     wire = _section(ctx["scene"].geometry["Wire"], 1.65)
     assert wire.intersection(LineString([(6, 9), (10, 9)])).length == pytest.approx(expected, abs=0.02)
     assert wire.intersection(LineString([(0, 9), (2, 9)])).length == pytest.approx(expected, abs=0.02)
@@ -409,6 +410,19 @@ def test_cloisonne_api_rejects_unusable_nozzle_before_dispatch(nozzle):
     with pytest.raises(ValidationError, match="nozzle_size"):
         ConvertGenerateRequest(session_id="s", lut_name="lut", enable_cloisonne=True,
                                nozzle_size=nozzle)
+
+
+def test_bead_wider_than_requested_thickness_cap_is_rejected_at_both_entry_points():
+    from api.schemas.converter import ConvertGenerateRequest
+    from core.cloisonne import build_design
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="wire_width_mm.*smaller nozzle"):
+        ConvertGenerateRequest(session_id="s", lut_name="lut", enable_cloisonne=True,
+                               wire_width_mm=.2)  # default 0.4 mm nozzle
+    with pytest.raises(ValueError, match="wire_width_mm.*smaller nozzle"):
+        build_design(np.zeros((40, 40, 3), np.uint8), np.ones((40, 40), bool),
+                     np.zeros((40, 40, 1), np.int16), .2, .2, .4)
 
 
 @pytest.mark.parametrize("width", [.40, .64, .80])

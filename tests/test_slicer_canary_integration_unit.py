@@ -29,8 +29,9 @@ def _client_with_registry() -> tuple[TestClient, FileRegistry]:
     return TestClient(app), registry
 
 
-def _capture_slicer_logger(caplog: pytest.LogCaptureFixture) -> logging.Logger:
+def _capture_slicer_logger(caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> logging.Logger:
     target_logger = logging.getLogger("lumina.api.routers.slicer")
+    monkeypatch.setattr(target_logger, "propagate", False)
     target_logger.addHandler(caplog.handler)
     caplog.set_level(logging.INFO, logger=target_logger.name)
     return target_logger
@@ -103,7 +104,7 @@ class TestSlicerLaunchCanary:
             exe_path="C:/fake/BambuStudio.exe",
         )
         client, registry = _client_with_registry()
-        target_logger = _capture_slicer_logger(caplog)
+        target_logger = _capture_slicer_logger(caplog, monkeypatch)
         try:
             with patch(
                 "api.routers.slicer.detect_installed_slicers",
@@ -165,7 +166,7 @@ class TestSlicerLaunchCanary:
             exe_path="C:/fake/BambuStudio.exe",
         )
         client, registry = _client_with_registry()
-        target_logger = _capture_slicer_logger(caplog)
+        target_logger = _capture_slicer_logger(caplog, monkeypatch)
         try:
             with patch(
                 "api.routers.slicer.detect_installed_slicers",
@@ -226,7 +227,7 @@ class TestSlicerLaunchCanary:
             exe_path="C:/fake/BambuStudio.exe",
         )
         client, registry = _client_with_registry()
-        target_logger = _capture_slicer_logger(caplog)
+        target_logger = _capture_slicer_logger(caplog, monkeypatch)
         try:
             with patch(
                 "api.routers.slicer.detect_installed_slicers",
@@ -290,7 +291,7 @@ class TestSlicerLaunchCanary:
             exe_path="C:/fake/BambuStudio.exe",
         )
         client, registry = _client_with_registry()
-        target_logger = _capture_slicer_logger(caplog)
+        target_logger = _capture_slicer_logger(caplog, monkeypatch)
         try:
             with patch(
                 "api.routers.slicer.detect_installed_slicers",

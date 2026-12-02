@@ -471,6 +471,7 @@ def test_dynamic_candidate_error_maps_to_structured_http_detail(
     assert mapped.status_code == expected_status
     assert mapped.detail == {
         "code": expected_code,
+        "recoverable": True,
         "message": (
             "No exact dynamic material candidate is available for this target."
             if expected_status == 409

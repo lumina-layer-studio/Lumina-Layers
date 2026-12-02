@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getBugReportStatus, resubmitBugReport } from "../api/feedback";
 import type {
   BugReportStatusResponse,
@@ -36,12 +36,14 @@ export function useBugReportUploadStatus(
   const [retrying, setRetrying] = useState(false);
   const [retryFailed, setRetryFailed] = useState(false);
   const [pollGeneration, setPollGeneration] = useState(0);
+  const activeRetry = useRef<symbol | null>(null);
 
   useEffect(() => {
     setDetails(null);
     setTimedOut(false);
     setRetrying(false);
     setRetryFailed(false);
+    return () => { activeRetry.current = null; };
   }, [ticketId]);
 
   const status = details?.submission_status ?? initialStatus;
@@ -78,19 +80,25 @@ export function useBugReportUploadStatus(
   }, [ticketId, status, pollGeneration]);
 
   const retry = useCallback(async () => {
-    if (!ticketId) return;
+    if (!ticketId || activeRetry.current !== null) return;
+    const retryRequest = Symbol();
+    activeRetry.current = retryRequest;
     setRetrying(true);
     setRetryFailed(false);
     try {
       const next = await resubmitBugReport(ticketId);
+      if (activeRetry.current !== retryRequest) return;
       setDetails(next);
       setTimedOut(false);
       setPollGeneration((value) => value + 1);
       setRetryFailed(next.submission_status === "failed");
     } catch {
-      setRetryFailed(true);
+      if (activeRetry.current === retryRequest) setRetryFailed(true);
     } finally {
-      setRetrying(false);
+      if (activeRetry.current === retryRequest) {
+        activeRetry.current = null;
+        setRetrying(false);
+      }
     }
   }, [ticketId]);
 

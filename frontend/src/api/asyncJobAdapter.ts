@@ -12,6 +12,7 @@ import axios, {
   AxiosError,
   AxiosHeaders,
   type AxiosAdapter,
+  type AxiosHeaderValue,
   type AxiosResponse,
   type InternalAxiosRequestConfig,
 } from "axios";
@@ -19,6 +20,8 @@ import axios, {
 export const ASYNC_REQUEST_HEADER = "X-Lumina-Async";
 const ASYNC_PATHS = new Set(["/convert/preview", "/convert/generate"]);
 const MAX_CONSECUTIVE_POLL_FAILURES = 5;
+
+type ResponseHeaders = AxiosHeaders | Record<string, AxiosHeaderValue>;
 
 function sleep(ms: number, signal?: AbortSignal | null): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -46,24 +49,30 @@ function wantsAsync(config: InternalAxiosRequestConfig): boolean {
     || (method === "post" && ASYNC_PATHS.has(config.url ?? ""));
 }
 
-function jobIdFrom(response: AxiosResponse): string | null {
+function pendingJobFrom(response: AxiosResponse): { id: string; originRequestId: string | null } | null {
   if (response.status !== 202) return null;
-  const header = response.headers?.["x-lumina-job"];
-  if (typeof header === "string" && header) return header;
-  // The JSON body also carries it (cross-origin callers cannot read the header).
+  const headers = AxiosHeaders.from(response.headers as ResponseHeaders);
+  const idHeader = headers.get("x-lumina-job");
+  const originHeader = headers.get("x-request-id");
+  // The JSON body carries both IDs for clients that cannot read the headers.
   let data: unknown = response.data;
   if (typeof data === "string") {
     try {
       data = JSON.parse(data);
     } catch {
-      return null;
+      data = null;
     }
   }
-  if (data && typeof data === "object" && "job_id" in data) {
-    const id = (data as { job_id?: unknown }).job_id;
-    if (typeof id === "string" && id) return id;
-  }
-  return null;
+  const payload = data && typeof data === "object"
+    ? data as { job_id?: unknown; origin_request_id?: unknown } : null;
+  const id = typeof idHeader === "string" && idHeader ? idHeader : payload?.job_id;
+  if (typeof id !== "string" || !id) return null;
+  const origin = payload?.origin_request_id;
+  return {
+    id,
+    originRequestId: typeof origin === "string" && origin
+      ? origin : typeof originHeader === "string" && originHeader ? originHeader : null,
+  };
 }
 
 function jobConfig(
@@ -119,12 +128,12 @@ export function createAsyncJobAdapter(baseAdapter: AxiosAdapter): AxiosAdapter {
 
     config.headers.set(ASYNC_REQUEST_HEADER, "1");
     const first = await baseAdapter({ ...config, validateStatus: () => true });
-    const jobId = jobIdFrom(first);
-    if (jobId === null) return settle(config, first);
+    const job = pendingJobFrom(first);
+    if (!job) return settle(config, first);
 
     const signal = config.signal as AbortSignal | undefined;
     const cancelJob = () => {
-      void baseAdapter(jobConfig(config, jobId, "delete")).catch(() => undefined);
+      void baseAdapter(jobConfig(config, job.id, "delete")).catch(() => undefined);
     };
     let failures = 0;
     for (;;) {
@@ -134,7 +143,7 @@ export function createAsyncJobAdapter(baseAdapter: AxiosAdapter): AxiosAdapter {
       }
       let poll: AxiosResponse;
       try {
-        poll = await baseAdapter(jobConfig(config, jobId, "get"));
+        poll = await baseAdapter(jobConfig(config, job.id, "get"));
       } catch (error) {
         if (isCancel(error) || signal?.aborted) {
           cancelJob();
@@ -151,11 +160,12 @@ export function createAsyncJobAdapter(baseAdapter: AxiosAdapter): AxiosAdapter {
         }
         continue;
       }
-      if (poll.status === 202 && jobIdFrom(poll) === jobId) {
+      if (pendingJobFrom(poll)?.id === job.id) {
         failures = 0;
         continue; // still running; the server already held this poll open
       }
-      if (poll.status >= 502 && poll.status <= 504) {
+      if (poll.status >= 502 && poll.status <= 504 &&
+          (!job.originRequestId || AxiosHeaders.from(poll.headers as ResponseHeaders).get("x-request-id") !== job.originRequestId)) {
         // Proxy hiccup on the poll itself; try again.
         failures += 1;
         if (failures >= MAX_CONSECUTIVE_POLL_FAILURES) return settle(config, poll);

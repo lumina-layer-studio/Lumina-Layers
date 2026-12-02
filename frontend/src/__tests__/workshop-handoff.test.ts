@@ -155,6 +155,17 @@ describe("sandbox Workshop PNG handoff", () => {
     expect(useWidgetStore.getState().activeTab).toBe("converter");
   });
 
+  it("normalizes a long Workshop project title into a bounded source filename", async () => {
+    const title = "  春日 花园 - " + "a".repeat(120);
+    await expect(
+      handoffWorkshopPngToConverter(sdkHandoff({ projectId: title }), undefined, { decoder: decoder() }),
+    ).resolves.toEqual({ status: "completed" });
+
+    const filename = useConverterStore.getState().imageFile?.name;
+    expect(filename).toMatch(/^fixture\.hello-[\w.-]{96}\.png$/);
+    expect(filename).toContain("a".repeat(90));
+  });
+
   it("prefers a validated native SVG and opens the converter in vector mode", async () => {
     const input = sdkHandoff({ svgBytes: svgPayload(2, 1) });
 

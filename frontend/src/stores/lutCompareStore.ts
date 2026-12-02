@@ -41,6 +41,10 @@ const DEFAULT_STATE: LutCompareState = {
   error: null,
 };
 
+let lutARequest = 0;
+let lutBRequest = 0;
+let compareRequest = 0;
+
 export const useLutCompareStore = create<LutCompareState & LutCompareActions>(
   (set, get) => ({
     ...DEFAULT_STATE,
@@ -59,10 +63,13 @@ export const useLutCompareStore = create<LutCompareState & LutCompareActions>(
     },
 
     selectLutA: async (name: string) => {
+      const request = ++lutARequest;
+      compareRequest += 1;
       set({
         lutAName: name,
         lutAInfo: null,
         lutAInfoLoading: Boolean(name),
+        comparing: false,
         compareResult: null,
         error: null,
       });
@@ -73,7 +80,7 @@ export const useLutCompareStore = create<LutCompareState & LutCompareActions>(
 
       try {
         const info = await fetchLutInfo(name, "lut-compare");
-        if (get().lutAName !== name) {
+        if (request !== lutARequest || get().lutAName !== name) {
           return;
         }
         set({
@@ -81,7 +88,7 @@ export const useLutCompareStore = create<LutCompareState & LutCompareActions>(
           lutAInfoLoading: false,
         });
       } catch (err) {
-        if (get().lutAName !== name) {
+        if (request !== lutARequest || get().lutAName !== name) {
           return;
         }
         set({
@@ -92,10 +99,13 @@ export const useLutCompareStore = create<LutCompareState & LutCompareActions>(
     },
 
     selectLutB: async (name: string) => {
+      const request = ++lutBRequest;
+      compareRequest += 1;
       set({
         lutBName: name,
         lutBInfo: null,
         lutBInfoLoading: Boolean(name),
+        comparing: false,
         compareResult: null,
         error: null,
       });
@@ -106,7 +116,7 @@ export const useLutCompareStore = create<LutCompareState & LutCompareActions>(
 
       try {
         const info = await fetchLutInfo(name, "lut-compare");
-        if (get().lutBName !== name) {
+        if (request !== lutBRequest || get().lutBName !== name) {
           return;
         }
         set({
@@ -114,7 +124,7 @@ export const useLutCompareStore = create<LutCompareState & LutCompareActions>(
           lutBInfoLoading: false,
         });
       } catch (err) {
-        if (get().lutBName !== name) {
+        if (request !== lutBRequest || get().lutBName !== name) {
           return;
         }
         set({
@@ -130,6 +140,9 @@ export const useLutCompareStore = create<LutCompareState & LutCompareActions>(
         return;
       }
 
+      const request = ++compareRequest;
+      const isCurrent = () => request === compareRequest
+        && get().lutAName === lutAName && get().lutBName === lutBName;
       set({
         comparing: true,
         compareResult: null,
@@ -142,11 +155,13 @@ export const useLutCompareStore = create<LutCompareState & LutCompareActions>(
           lut_b_name: lutBName,
           top_n: 10,
         });
+        if (!isCurrent()) return;
         set({
           compareResult: result,
           comparing: false,
         });
       } catch (err) {
+        if (!isCurrent()) return;
         set({
           comparing: false,
           error: lutErrorToVisibleMessage(err),

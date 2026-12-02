@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Iterator, Sequence
 
 from api.structured_logging import get_logger
+from core.errors import MaterialSyncBusyError
 from core.filament_display import filament_display
 from . import (
     material_files,
@@ -659,7 +660,6 @@ def export_saved_stage_a_material_archives(
     """
     normalized_names = material_files._normalize_material_directory_names(directory_names)
     target_root = Path(materials_dir or material_files.MATERIALS_DIR)
-    installed_identities = material_sync._installed_package_identities(target_root)
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     download_filename = f"lumina_materials_{len(normalized_names)}_{timestamp}.zip"
     zip_output_path = (
@@ -683,11 +683,12 @@ def export_saved_stage_a_material_archives(
         "packages": [],
     }
     try:
-        with zipfile.ZipFile(
+        with material_sync._MaterialSyncRefreshFileLock(target_root), zipfile.ZipFile(
             zip_output_path,
             "w",
             compression=zipfile.ZIP_DEFLATED,
         ) as archive:
+            installed_identities = material_sync._installed_package_identities(target_root)
             archive.writestr(
                 material_package._MATERIAL_EXPORT_MANIFEST_FILENAME,
                 json.dumps(manifest, ensure_ascii=False, indent=2),
@@ -723,6 +724,9 @@ def export_saved_stage_a_material_archives(
                 material_package._MATERIAL_BUNDLE_MANIFEST_FILENAME,
                 json.dumps(bundle_manifest, ensure_ascii=False, indent=2),
             )
+    except MaterialSyncBusyError:
+        # Lock acquisition failed before opening the output path.
+        raise
     except Exception:
         try:
             zip_output_path.unlink()
@@ -1000,6 +1004,22 @@ def import_saved_stage_a_material_archives(
                 materials_dir=materials_dir, selected_display=selected_display,
                 selected_channel=selected_channel, preserve_internal_paths=preserve_internal_paths,
             )
+
+
+@contextmanager
+def material_import_transaction(imported_directory_names: list[str]) -> Iterator[None]:
+    """Keep a bulk import and its rollback isolated from other index writers."""
+    target_root = Path(material_files.MATERIALS_DIR)
+    with (
+        material_sync._MaterialSyncRefreshFileLock(target_root),
+        material_sync._restore_material_sync_index_on_error(target_root),
+    ):
+        try:
+            yield
+        except BaseException:
+            for name in reversed(imported_directory_names):
+                delete_saved_stage_a_material_archive(directory_name=name, materials_dir=str(target_root))
+            raise
 
 
 def list_saved_stage_a_material_archives(

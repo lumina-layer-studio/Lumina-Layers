@@ -16,7 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 
 from config import TEMP_DIR
-from core.zip_budget import ZipBudget, check_zip_archive_size
+from core.errors import CoreValidationError
+from core.zip_budget import ZipBudget, check_zip_archive_size, preflight_zip_directory
 
 _IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
 # Leave room for camera images plus LabelMe annotations embedding image data.
@@ -24,6 +25,12 @@ DATASET_MAX_ARCHIVE_BYTES = 1024**3
 DATASET_MAX_ENTRIES = 4096
 DATASET_MAX_ENTRY_BYTES = 256 * 1024**2
 DATASET_MAX_EXPANDED_BYTES = 4 * 1024**3
+
+
+class UnsupportedDatasetCompressionError(CoreValidationError):
+    def __init__(self) -> None:
+        super().__init__("Dataset ZIP supports only Stored or Deflate compression. Recompress the dataset and retry.")
+        self.error_type = "zip_unsupported_compression"
 
 
 @dataclass(frozen=True)
@@ -73,6 +80,7 @@ def _safe_extract_zip(zip_path: str, dest_dir: Path) -> Path:
     try:
         with open(zip_path, "rb") as source:
             check_zip_archive_size(os.fstat(source.fileno()).st_size, DATASET_MAX_ARCHIVE_BYTES)
+            preflight_zip_directory(source, DATASET_MAX_ENTRIES)
             with zipfile.ZipFile(source) as archive:
                 _extract_dataset_members(archive, resolved_dest_dir, budget)
     except (zipfile.BadZipFile, UnicodeDecodeError) as exc:
@@ -89,6 +97,8 @@ def _extract_dataset_members(archive: zipfile.ZipFile, root: Path, budget: ZipBu
     budget.preflight(entries)
     destinations = []
     for member in entries:
+        if member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            raise UnsupportedDatasetCompressionError()
         member_name = Path(member.filename)
         windows_name = PureWindowsPath(member.filename)
         if not member_name.parts or member_name.is_absolute() or windows_name.anchor or ".." in windows_name.parts:
@@ -253,7 +263,7 @@ def extract_single_stage_dataset(
     zip_path: str,
     output_path: str | None = None,
 ) -> SingleStageExtractResult:
-    """Extract a single-stage dataset zip into reference-aligned stage JSON."""
+    """Extract a Stored/Deflate dataset ZIP into reference-aligned stage JSON."""
     extract_dir = Path(tempfile.mkdtemp(prefix="single_stage_dataset_", dir=TEMP_DIR))
     try:
         dataset_root = _safe_extract_zip(zip_path, extract_dir)

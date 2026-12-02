@@ -149,6 +149,36 @@ async def run_file_work(
         raise
 
 
+async def run_file_transaction(work: Callable[[Callable[[], bool]], _FileWorkResult]) -> _FileWorkResult:
+    """Let a worker hold its transaction open until the request accepts publication."""
+    loop = asyncio.get_running_loop()
+    ready = loop.create_future()
+    accepted = loop.create_future()
+
+    async def await_acceptance() -> bool:
+        ready.set_result(None)
+        return await accepted
+
+    def accept() -> bool:
+        return anyio.from_thread.run(await_acceptance)
+
+    operation = asyncio.create_task(anyio.to_thread.run_sync(work, accept))
+    try:
+        await asyncio.wait((ready, operation), return_when=asyncio.FIRST_COMPLETED)
+    except asyncio.CancelledError:
+        accepted.set_result(False)
+        with anyio.CancelScope(shield=True):
+            try:
+                await _finish_file_work(operation)
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                log.exception("Cancelled file transaction failed", extra={"event": "file_transaction_cancel_failed"})
+        raise
+    accepted.set_result(True)
+    return await asyncio.shield(operation)
+
+
 def _write_all(fd: int, data: bytes) -> None:
     """Write every byte to ``fd``, retrying POSIX short writes."""
 

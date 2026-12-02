@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 import zipfile
 
 from core.errors import InvalidSavedTemplateError
-from core.zip_budget import ZipBudget, check_zip_archive_size
+from core.zip_budget import ZipBudget, check_zip_archive_size, preflight_zip_directory
 
 TEMPLATE_MAX_ARCHIVE_BYTES = 512 * 1024**2
 TEMPLATE_MAX_ENTRIES = 4096
@@ -67,6 +67,7 @@ def import_template_stream(stream: BinaryIO, name: str, *, slicer_hint: str | No
     if selected is not None and selected not in slicer_ids:
         raise ValueError("Selected slicer is not supported for custom templates")
     try:
+        preflight_zip_directory(stream, TEMPLATE_MAX_ENTRIES)
         with zipfile.ZipFile(stream) as package:
             paths_by_slicer = {slicer: template_import_parts(slicer) for slicer in slicer_ids}
             budget = ZipBudget(TEMPLATE_MAX_ENTRIES, TEMPLATE_MAX_PART_BYTES, TEMPLATE_MAX_EXPANDED_BYTES)

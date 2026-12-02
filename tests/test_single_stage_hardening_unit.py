@@ -7,7 +7,7 @@ from pathlib import Path
 import threading
 from time import perf_counter
 from types import SimpleNamespace
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZIP_LZMA, ZIP_STORED, ZipFile
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -20,9 +20,9 @@ from api.session_store import SessionStore
 from core.single_stage import processing
 
 
-def _dataset() -> bytes:
+def _dataset(compression: int = ZIP_DEFLATED) -> bytes:
     payload = BytesIO()
-    with ZipFile(payload, "w", ZIP_DEFLATED) as archive:
+    with ZipFile(payload, "w", compression) as archive:
         archive.writestr("dataset/white/Red/sample.json", "{}")
         archive.writestr("dataset/white/Red/sample.png", b"sample")
     return payload.getvalue()
@@ -79,15 +79,16 @@ def test_dataset_budget_rejects_before_opening_members(
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("compression", [ZIP_STORED, ZIP_DEFLATED])
 @pytest.mark.parametrize(("limit", "value", "code"), [
     ("DATASET_MAX_ENTRY_BYTES", 4, "zip_entry_too_large"),
     ("DATASET_MAX_EXPANDED_BYTES", 7, "zip_expanded_too_large"),
 ])
 def test_dataset_lower_declared_size_cannot_hide_stream_bytes(
-    calibration_app, monkeypatch, tmp_path, limit, value, code,
+    calibration_app, monkeypatch, tmp_path, limit, value, code, compression,
 ):
     app, store, _ = calibration_app
-    payload = _dataset()
+    payload = _dataset(compression)
     original_infolist = ZipFile.infolist
 
     def underreported_infolist(archive):
@@ -106,6 +107,37 @@ def test_dataset_lower_declared_size_cannot_hide_stream_bytes(
 
     assert response.status_code == 413
     assert response.json()["detail"]["code"] == code
+    assert not store._store
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("compression", [ZIP_BZIP2, ZIP_LZMA])
+def test_dataset_rejects_unsupported_compression_before_open(calibration_app, monkeypatch, tmp_path, compression):
+    app, store, _ = calibration_app
+    payload = _dataset(compression)
+    opened = []
+    original_open = ZipFile.open
+
+    def run_reference(module, args):
+        Path(args[args.index("--output") + 1]).write_text("{}", encoding="utf-8")
+
+    def track_open(archive, member, *args, **kwargs):
+        opened.append(member)
+        return original_open(archive, member, *args, **kwargs)
+
+    monkeypatch.setattr(ZipFile, "open", track_open)
+    monkeypatch.setattr(processing, "resolve_single_stage_colorchecker_assets", lambda: ("ref.json", None))
+    monkeypatch.setattr(processing, "_run_reference_module", run_reference)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post("/api/extractor/extract-single-stage", files={
+            "dataset_zip": ("dataset.zip", payload),
+        })
+
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["code"] == "zip_unsupported_compression"
+    assert "Stored or Deflate" in detail["message"]
+    assert opened == []
     assert not store._store
     assert not list(tmp_path.iterdir())
 
@@ -161,9 +193,14 @@ def test_dataset_reference_work_keeps_health_responsive(
         assert Path(path).read_text(encoding="utf-8") == "{}"
 
 
-@pytest.mark.parametrize("close_session", [False, True])
-def test_interrupted_fit_discards_its_result(calibration_app, monkeypatch, tmp_path, close_session):
-    app, store, _ = calibration_app
+@pytest.mark.parametrize("closed_seconds", [None, 0, 1801])
+def test_interrupted_fit_discards_its_result(calibration_app, monkeypatch, tmp_path, closed_seconds):
+    from api import session_store
+
+    app, store, registry = calibration_app
+    clock = SimpleNamespace(now=1_000.0)
+    monkeypatch.setattr(session_store, "time", SimpleNamespace(time=lambda: clock.now))
+    close_session = closed_seconds is not None
     source = tmp_path / "source.json"
     source.write_text("{}", encoding="utf-8")
     session_id = store.create()
@@ -191,6 +228,7 @@ def test_interrupted_fit_discards_its_result(calibration_app, monkeypatch, tmp_p
                 if close_session:
                     closed = await client.post("/api/session/close", json={"session_id": session_id})
                     assert closed.status_code == 200
+                    clock.now += closed_seconds
                 else:
                     request.cancel()
             finally:
@@ -205,6 +243,7 @@ def test_interrupted_fit_discards_its_result(calibration_app, monkeypatch, tmp_p
     if close_session:
         assert store.get(session_id) is None
         assert not list(tmp_path.iterdir())
+        assert not registry._registry
     else:
         assert store.get(session_id)["stage_a_fit_summary"] == previous_summary
         assert list(tmp_path.iterdir()) == [source]

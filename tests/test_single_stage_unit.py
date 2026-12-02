@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import json
 import logging
 import shutil
+import threading
 import zipfile
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -21,6 +24,7 @@ import api.file_bridge as file_bridge
 from api.app import create_app
 from api.dependencies import get_file_registry, get_session_store
 from api.file_registry import FileRegistry
+from api.routers import single_stage
 from api.session_store import SessionStore
 from config import PaletteEntry
 from core.single_stage import (
@@ -2174,6 +2178,124 @@ def _write_updatable_material_archive(
         encoding="utf-8",
     )
     return material_dir / "material.json", stage_a_path
+
+
+def test_export_material_backup_remains_valid_during_patch(tmp_path, monkeypatch):
+    client, _, _ = _client_with_state()
+    root = tmp_path / "materials"
+    _write_updatable_material_archive(root, "pla-basic")
+    monkeypatch.setattr(single_stage, "MATERIALS_DIR", str(root))
+    monkeypatch.setattr(material_files, "MATERIALS_DIR", str(root))
+    monkeypatch.setattr(material_files, "TEMP_DIR", str(tmp_path))
+    build_manifest = material_package._build_material_bundle_package_manifest
+    route = "/api/extractor/gradient-card-materials"
+    release_export = threading.Event()
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        manifest_ready = asyncio.Event()
+        patch_waiting = loop.create_future()
+
+        class ObservedLock(asyncio.Lock):
+            async def acquire(self):
+                if self.locked():
+                    patch_waiting.set_result(None)
+                return await super().acquire()
+
+        def pause_after_manifest(**kwargs):
+            result = build_manifest(**kwargs)
+            loop.call_soon_threadsafe(manifest_ready.set)
+            assert release_export.wait(5)
+            return result
+
+        monkeypatch.setattr(material_package, "_build_material_bundle_package_manifest", pause_after_manifest)
+        client.app.state.gradient_card_library_write_lock = ObservedLock()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=client.app), base_url=str(client.base_url)) as web:
+            exporting = asyncio.create_task(web.post(f"{route}/export", json={"directory_names": ["pla-basic"]}))
+            try:
+                await asyncio.wait_for(manifest_ready.wait(), 3)
+                editing = asyncio.create_task(web.patch(f"{route}/pla-basic", json={"material_name": "PLA Changed While Exporting"}))
+                done, _ = await asyncio.wait((editing, patch_waiting), timeout=3, return_when=asyncio.FIRST_COMPLETED)
+                assert done, "PATCH must finish or block on the export lock"
+            finally:
+                release_export.set()
+                exported = await exporting
+            edited = await editing
+            assert edited.status_code == 200, edited.text
+            assert exported.status_code == 200, exported.text
+            return await web.get(exported.json()["download_url"])
+
+    downloaded = asyncio.run(exercise())
+    assert downloaded.status_code == 200
+    archive_path = tmp_path / "downloaded.zip"
+    archive_path.write_bytes(downloaded.content)
+    manifest = validate_material_bundle_archive(archive_path=str(archive_path))
+    assert len(manifest["packages"]) == 1
+    assert manifest["packages"][0]["display"]["material_name"] == "PLA Basic"
+
+
+@pytest.mark.parametrize("existing_revision", [False, True])
+def test_cancelled_material_import_restores_files_and_sync_index(tmp_path, monkeypatch, existing_revision):
+    client, _, _ = _client_with_state()
+    root = tmp_path / "library"
+    source_root = tmp_path / "source"
+    _, params_path = _write_updatable_material_archive(source_root, "pla-basic")
+
+    def export_fixture(directory, filename):
+        return export_saved_stage_a_material_archives(
+            directory_names=[directory], materials_dir=str(source_root),
+            output_path=str(tmp_path / filename),
+        ).archive_path
+
+    if existing_revision:
+        _write_updatable_material_archive(source_root, "unrelated", material_name="Other PLA")
+        for name in ("pla-basic", "unrelated"):
+            archive_path = export_fixture(name, f"{name}-old.zip")
+            import_saved_stage_a_material_archives(archive_path=archive_path, materials_dir=str(root))
+        params = json.loads(params_path.read_text(encoding="utf-8"))
+        params["parameters"]["channels"][0]["E"][0] = 0.2
+        params_path.write_text(json.dumps(params), encoding="utf-8")
+
+    payload = Path(export_fixture("pla-basic", "incoming.zip")).read_bytes()
+    index_path = root / "_sync" / "index.json"
+    old_index = index_path.read_bytes() if index_path.exists() else None
+    old_status = material_sync.get_material_sync_status(materials_dir=str(root))
+    old_files = {path: path.read_bytes() for path in root.rglob("*.json")}
+    monkeypatch.setattr(material_files, "MATERIALS_DIR", str(root))
+    original_install = material_library.PreparedMaterialArchive.install
+    release_install = threading.Event()
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        installed = asyncio.Event()
+
+        def pause_after_install(prepared, **kwargs):
+            result = original_install(prepared, **kwargs)
+            assert len(result.imported_materials) == 1
+            loop.call_soon_threadsafe(installed.set)
+            assert release_install.wait(5)
+            return result
+
+        monkeypatch.setattr(material_library.PreparedMaterialArchive, "install", pause_after_install)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=client.app), base_url=str(client.base_url)) as web:
+            importing = asyncio.create_task(web.post(
+                "/api/extractor/gradient-card-materials/import", files={"archives": ("incoming.zip", payload)},
+            ))
+            try:
+                await asyncio.wait_for(installed.wait(), 3)
+                during = json.loads(index_path.read_text(encoding="utf-8"))
+                assert len(during["installed"]) == (2 if existing_revision else 1)
+                assert sum(map(len, during["revisions"].values())) == (3 if existing_revision else 1)
+                importing.cancel()
+            finally:
+                release_install.set()
+            with pytest.raises(asyncio.CancelledError):
+                await importing
+
+    asyncio.run(exercise())
+    assert (index_path.read_bytes() if index_path.exists() else None) == old_index
+    assert {path: path.read_bytes() for path in root.rglob("*.json")} == old_files
+    assert material_sync.get_material_sync_status(materials_dir=str(root)) == old_status
 
 
 def test_update_saved_stage_a_material_archive_metadata_updates_both_files(

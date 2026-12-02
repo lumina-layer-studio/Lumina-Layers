@@ -5,7 +5,8 @@ from io import BytesIO
 import json
 from pathlib import Path
 from uuid import uuid4
-from zipfile import ZIP_DEFLATED, ZipFile
+import zipfile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -90,6 +91,61 @@ def test_import_budget_preserves_existing_template(template_api, monkeypatch, li
     assert response.json()["detail"]["code"] == code
     assert list(root.iterdir()) == [saved]
     assert saved.read_bytes() == saved_bytes
+
+
+@pytest.mark.parametrize(("limit", "code"), [
+    ("TEMPLATE_MAX_ENTRIES", "zip_too_many_entries"),
+    ("ZIP_MAX_CENTRAL_DIRECTORY_BYTES", "zip_central_directory_too_large"),
+    ("underreported_count", "zip_too_many_entries"),
+])
+def test_native_template_directory_budget_rejects_before_allocating_zipinfo(template_api, monkeypatch, limit, code):
+    from core import zip_budget
+
+    client, root = template_api
+    payload = NATIVE_TEMPLATE.read_bytes()
+    with ZipFile(BytesIO(payload)) as original:
+        assert len(original.infolist()) == 19
+    allocated = []
+    original_init = ZipInfo.__init__
+
+    def track_init(info, *args, **kwargs):
+        allocated.append(info)
+        original_init(info, *args, **kwargs)
+
+    monkeypatch.setattr(ZipInfo, "__init__", track_init)
+    if limit == "underreported_count":
+        read_end_record = zipfile._EndRecData
+
+        def underreported_end_record(stream):
+            end = read_end_record(stream)
+            end[zipfile._ECD_ENTRIES_TOTAL] = 1
+            return end
+
+        monkeypatch.setattr(zipfile, "_EndRecData", underreported_end_record)
+    if limit == "ZIP_MAX_CENTRAL_DIRECTORY_BYTES":
+        monkeypatch.setattr(zip_budget, limit, 1, raising=False)
+    else:
+        monkeypatch.setattr(custom_3mf_templates, "TEMPLATE_MAX_ENTRIES", 1)
+    response = client.post(TEMPLATE_ROUTE, files={"file": ("native.3mf", payload)})
+
+    assert response.status_code == 413
+    assert response.json()["detail"]["code"] == code
+    assert allocated == []
+    assert not root.exists()
+
+
+def test_imports_small_zip64_template(template_api, monkeypatch):
+    client, _ = template_api
+    payload = BytesIO()
+    with monkeypatch.context() as writer_settings:
+        writer_settings.setattr(zipfile, "ZIP64_LIMIT", 64)
+        with ZipFile(NATIVE_TEMPLATE) as source, ZipFile(payload, "w", ZIP_DEFLATED) as target:
+            for name in source.namelist():
+                target.writestr(name, source.read(name))
+
+    assert zipfile.stringEndArchive64 in payload.getvalue()
+    response = client.post(TEMPLATE_ROUTE, files={"file": ("native-zip64.3mf", payload.getvalue())})
+    assert response.status_code == 200, response.text
 
 
 def test_3mf_bounds_part_read_when_declared_size_is_lower(template_api, monkeypatch):

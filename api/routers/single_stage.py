@@ -28,7 +28,14 @@ from api.errors import internal_processing_error, preview_session_expired, to_ht
 from api.colorchecker_artifacts import load_colorchecker_full_rgb, scale_corner_points
 from api.dependencies import get_file_registry, get_session_store, get_worker_pool
 from api.export_device_validation import validate_export_device_selection
-from api.file_bridge import UploadTooLargeError, ndarray_to_png_bytes, run_file_work, upload_to_ndarray, upload_to_tempfile
+from api.file_bridge import (
+    UploadTooLargeError,
+    ndarray_to_png_bytes,
+    run_file_transaction,
+    run_file_work,
+    upload_to_ndarray,
+    upload_to_tempfile,
+)
 from api.file_registry import FileRegistry
 from api.local_origin_guard import require_local_app_origin
 from api.schemas.single_stage import (
@@ -167,6 +174,7 @@ from core.single_stage import (
     update_saved_stage_a_material_archive_metadata,
 )
 from core.single_stage import processing
+from core.single_stage.material_library import material_import_transaction
 from core.zip_budget import ZipBudgetError, check_zip_archive_size
 
 router = APIRouter(prefix="/api/extractor", tags=["Extractor"])
@@ -584,14 +592,6 @@ def _normalize_manual_orientation(raw: str | None) -> str | None:
     return cleaned
 
 
-def _rollback_imported_materials(directory_names: list[str]) -> None:
-    for directory_name in reversed(directory_names):
-        try:
-            delete_saved_stage_a_material_archive(directory_name=directory_name)
-        except (FileNotFoundError, ValueError, TypeError, OSError, RuntimeError):
-            pass
-
-
 def _material_library_write_lock(request: Request) -> asyncio.Lock:
     lock = getattr(request.app.state, "gradient_card_library_write_lock", None)
     if lock is None:
@@ -953,7 +953,7 @@ async def extractor_extract_single_stage(
     store: SessionStore = Depends(get_session_store),
     registry: FileRegistry = Depends(get_file_registry),
 ) -> SingleStageExtractResponse:
-    """Extract a single-stage dataset zip into stage JSON."""
+    """Extract a single-stage dataset ZIP using Stored or Deflate compression into stage JSON."""
     if not (dataset_zip.filename or "").lower().endswith(".zip"):
         raise HTTPException(
             status_code=422,
@@ -980,7 +980,7 @@ async def extractor_extract_single_stage(
     except UploadTooLargeError as exc:
         error = ZipBudgetError(f"ZIP compressed size exceeds {limit} bytes.", "zip_archive_too_large")
         raise to_http_exception(error, "calibration") from exc
-    except ZipBudgetError as exc:
+    except (ZipBudgetError, processing.UnsupportedDatasetCompressionError) as exc:
         raise to_http_exception(exc, "calibration") from exc
     except FileNotFoundError as e:
         _raise_internal_route_error(
@@ -1137,12 +1137,21 @@ async def extractor_fit_stage_a(
             session_id=sid_for_registry,
         )
 
-    store.register_temp_file(sid_for_registry, result.params_path)
-    store.put(sid_for_registry, "stage_a_params_path", result.params_path)
-    store.put(sid_for_registry, "stage_a_fit_summary", result.fit_summary)
-    if source_mode == "session" and not store.exists(sid_for_registry):
-        registry.cleanup_file(params_id)
-        _remove_path_safely(result.params_path)
+    published = False
+    try:
+        published = store.update_active_with_temp_file(sid_for_registry, {
+            "stage_a_params_path": result.params_path,
+            "stage_a_fit_summary": result.fit_summary,
+        }, result.params_path)
+    finally:
+        if not published:
+            try:
+                registry.cleanup_file(params_id)
+            finally:
+                _remove_path_safely(result.params_path)
+                if created_session_for_upload:
+                    _close_session_safely(store, registry, sid_for_registry)
+    if not published:
         raise _expired_stage_json_exception()
 
     log.info(
@@ -1692,10 +1701,11 @@ async def extractor_export_gradient_card_materials(
     """
     _enforce_material_library_request(request)
     try:
-        result = await run_file_work(
-            partial(export_saved_stage_a_material_archives, directory_names=payload.directory_names),
-            discard=lambda exported: _remove_path_safely(exported.archive_path),
-        )
+        async with _material_library_write_lock(request):
+            result = await run_file_work(
+                partial(export_saved_stage_a_material_archives, directory_names=payload.directory_names),
+                discard=lambda exported: _remove_path_safely(exported.archive_path),
+            )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -1766,8 +1776,8 @@ async def extractor_import_gradient_card_materials(
     imported_materials: list[dict[str, object]] = []
     imported_directory_names: list[str] = []
 
-    def install_archives() -> None:
-        try:
+    def install_archives(accept: Callable[[], bool]) -> None:
+        with material_import_transaction(imported_directory_names):
             for archive_path in uploaded_archive_paths:
                 result = import_saved_stage_a_material_archives(archive_path=archive_path)
                 imported_materials.extend(result.imported_materials)
@@ -1775,9 +1785,8 @@ async def extractor_import_gradient_card_materials(
                     name for item in result.imported_materials
                     if isinstance(name := item.get("directory_name"), str) and name.strip()
                 )
-        except Exception:
-            _rollback_imported_materials(imported_directory_names)
-            raise
+            if not accept():
+                raise asyncio.CancelledError
 
     try:
         for archive in archives:
@@ -1790,9 +1799,7 @@ async def extractor_import_gradient_card_materials(
             archive_path = await upload_to_tempfile(archive, suffix=".zip", offload=True)
             uploaded_archive_paths.append(archive_path)
         async with _material_library_write_lock(request):
-            await run_file_work(
-                install_archives, discard=lambda _: _rollback_imported_materials(imported_directory_names),
-            )
+            await run_file_transaction(install_archives)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:

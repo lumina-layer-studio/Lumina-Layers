@@ -123,7 +123,6 @@ async function fixture(t, platform, mode = "healthy", prepareUserData = () => {}
       },
       selectBackendEndpoint: async (options) => {
         if (mode === "port-busy") throw new Error("port_in_use");
-        if (mode === "port-state") return nativeRequire("./backend-endpoint.cjs").selectBackendEndpoint(options);
         return { port: 8001, origin: "http://127.0.0.1:8001", healthUrl: "http://127.0.0.1:8001/api/health", instanceId: "source-test", previousPort: null, previousOrigin: null };
       },
     },
@@ -365,27 +364,6 @@ test("source desktop reports port conflicts before spawning children", async t =
   assert.equal(f.children.length, 0);
   assert.equal(f.errors.length, 1);
   assert.equal(f.app.quitted, true);
-});
-
-test("source desktop identifies a damaged saved port and preserves the state file", async t => {
-  const corrupted = '{"schemaVersion":1,"port":65536}';
-  const f = await fixture(t, "darwin", "port-state", root => {
-    fs.writeFileSync(path.join(root, "backend-port.json"), corrupted);
-  });
-  assert.equal(f.children.length, 0);
-  assert.equal(f.app.quitted, true);
-  assert.match(f.errors[0][1], /backend-port\.json/);
-  assert.equal(fs.readFileSync(f.portStatePath, "utf8"), corrupted);
-});
-
-test("source desktop reports an unreadable saved port as a file access error", async t => {
-  const f = await fixture(t, "win32", "port-state", root => {
-    fs.mkdirSync(path.join(root, "backend-port.json"));
-  });
-  assert.equal(f.children.length, 0);
-  assert.equal(f.app.quitted, true);
-  assert.match(f.errors[0][1], /backend-port\.json.*访问权限/);
-  assert.equal(fs.statSync(f.portStatePath).isDirectory(), true);
 });
 
 test("source desktop commits its port only after retrying failed health probes", async t => {

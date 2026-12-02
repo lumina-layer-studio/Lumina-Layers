@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
@@ -107,6 +108,32 @@ def test_postgres_session_backend_crud_and_close(postgres_engine: object) -> Non
     assert store.exists(session_id) is False
     assert os.path.exists(path) is False
     assert session_id in store.get_registry_cleanup_candidate_session_ids()
+
+
+def test_postgres_fit_result_commit_requires_active_session(postgres_engine, monkeypatch, tmp_path):
+    from api.session_store_postgres import PostgresSessionBackend
+
+    store = PostgresSessionBackend(engine=postgres_engine)
+    now = datetime(2026, 12, 2, tzinfo=timezone.utc)
+    monkeypatch.setattr(store, "_now", lambda: now)
+    session_id = store.create()
+    store.put(session_id, "dataset", "original")
+    path = tmp_path / "stage_A_parameters.json"
+    path.write_text("{}", encoding="utf-8")
+    values = {"stage_a_params_path": str(path), "stage_a_fit_summary": {"colors": ["White"]}}
+
+    assert store.update_active_with_temp_file(session_id, values, str(path))
+    assert store.get_snapshot(session_id) == {"dataset": "original", **values}
+    assert store.get_temp_file_paths(session_id) == [str(path)]
+
+    assert store.close(session_id) == 1
+    assert not path.exists()
+    assert not store.update_active_with_temp_file(session_id, values, str(path))
+    now += timedelta(seconds=1801)
+    assert store.get(session_id) is None  # Also prunes the expired tombstone.
+    assert not store.update_active_with_temp_file(session_id, values, str(path))
+    assert store.get_snapshot(session_id) is None
+    assert store.get_temp_file_paths(session_id) == []
 
 
 def test_postgres_file_registry_register_resolve_and_cleanup(postgres_engine: object) -> None:

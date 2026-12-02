@@ -39,3 +39,18 @@ def configure_blas_thread_limits(default: str = "1") -> None:
         os.environ.setdefault("OMP_THREAD_LIMIT", default)
     for env_name in BLAS_THREAD_ENV_VARS:
         os.environ.setdefault(env_name, default)
+
+
+def configure_worker_opencv_threads() -> None:
+    """Apply an explicit operator preference once, before the worker accepts jobs."""
+    raw = os.environ.get("LUMINA_WORKER_OPENCV_THREADS")
+    if not raw:
+        return
+    try:
+        threads = int(raw)
+    except ValueError:
+        return
+    if threads > 0:
+        import cv2
+
+        cv2.setNumThreads(min(threads, os.cpu_count() or 1))

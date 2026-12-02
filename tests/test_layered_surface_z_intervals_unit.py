@@ -113,3 +113,17 @@ def test_boundary_and_dilation_keep_real_z_intervals(dilation: bool) -> None:
     assert actual.is_watertight
     assert actual.volume == expected.volume
     np.testing.assert_allclose(actual.bounds, expected.bounds)
+
+
+def test_material_crop_preserves_triangle_order_and_diagonal_contacts():
+    source = np.array([[[1, 0, 1], [1, 1, 0], [0, 1, 1]],
+                       [[0, 1, 0], [1, 0, 1], [0, 1, 1]]], dtype=np.uint8)
+    padded = np.pad(source, ((1, 2), (3, 4), (6, 1)))
+    policy = LayeredMeshPolicy(validate_output=True)
+    local = build_labeled_surface_mesh(source, material_id=1, height_px=3,
+                                       z_edges=[0, 3, 5], policy=policy)
+    world = build_labeled_surface_mesh(padded, material_id=1, height_px=10,
+                                       z_edges=[0, 7, 10, 12, 13, 14], policy=policy)
+    np.testing.assert_array_equal(world.vertices, local.vertices + [6, 4, 7])
+    np.testing.assert_array_equal(world.faces, local.faces)
+    assert world.metadata["layered_mesh_stats"] == local.metadata["layered_mesh_stats"]

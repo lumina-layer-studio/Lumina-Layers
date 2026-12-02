@@ -112,6 +112,7 @@ def test_component_patch_extraction_skips_empty_coordinate_planes(
     component = np.ones((1, 64, 64), dtype=bool)
     component[0, 32, 32] = False
     observed_nonempty: list[bool] = []
+    monkeypatch.setattr(layered_meshing, "_NUMBA_AVAILABLE", False)
     real_append = layered_meshing._append_plane_patch_arrays
 
     def recording_append(*args, **kwargs) -> None:
@@ -441,7 +442,8 @@ def test_face_connected_shape_does_not_weld_a_local_diagonal_edge_contact() -> N
     )
 
 
-def test_diagonal_contact_is_normalized_only_when_validation_requires_it() -> None:
+@pytest.mark.parametrize("validate", [False, True])
+def test_diagonal_contact_is_normalized_only_when_validation_requires_it(validate: bool) -> None:
     labels = np.array(
         [
             [[6, -1, 6], [6, 6, 6]],
@@ -450,7 +452,10 @@ def test_diagonal_contact_is_normalized_only_when_validation_requires_it() -> No
         dtype=np.int16,
     )
 
-    mesh = build_labeled_surface_mesh(labels, material_id=6, height_px=2)
+    mesh = build_labeled_surface_mesh(
+        labels, material_id=6, height_px=2,
+        policy=layered_meshing.LayeredMeshPolicy(validate_output=validate),
+    )
 
     assert mesh is not None
     _assert_exact_closed_mesh(mesh, volume=8.0, shell_count=1)
@@ -936,3 +941,14 @@ def test_large_volume_validation_accepts_only_roundoff_scale_drift() -> None:
         "peak_rss_increase": measured["peak_rss_increase"],
     }
     assert measured["peak_rss_increase"] < 1_100 * 1024 * 1024
+
+
+@pytest.mark.parametrize("seed", [2, 9, 17])
+def test_compiled_plane_batches_match_ordered_reference_corners(seed, monkeypatch):
+    component = np.random.default_rng(seed).random((4, 7, 9)) < 0.55
+    actual, exposed = layered_meshing._component_patches(component, shell_id=3, origin=(8, 3, 1))
+    monkeypatch.setattr(layered_meshing, "_NUMBA_AVAILABLE", False)
+    expected, expected_exposed = layered_meshing._component_patches(component, shell_id=3, origin=(8, 3, 1))
+    assert exposed == expected_exposed
+    for field in ("shell_ids", "normals", "corners"):
+        np.testing.assert_array_equal(getattr(actual, field), getattr(expected, field))

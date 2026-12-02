@@ -327,3 +327,26 @@ def test_masked_quantization_cache_hashes_every_selected_pixel() -> None:
     )
 
     np.testing.assert_array_equal(cached_second, recomputed_second)
+
+
+@pytest.mark.parametrize("masked", [False, True])
+def test_tiled_center_mapping_preserves_tree_ties_and_unselected_rgb(monkeypatch, masked):
+    from scipy.spatial import KDTree
+    from core.pipeline.processing_ops import kmeans_quantizer as quantizer
+
+    centers = np.array([[1, 0, 0], [3, 0, 0], [0, 3, 1]], dtype=np.float32)
+    image = np.tile(np.array([[2, 0, 0], [1, 2, 1], [5, 3, 0], [17, 11, 4]],
+                             dtype=np.uint8), (9, 6, 1))
+    mask = np.indices(image.shape[:2]).sum(axis=0) % 3 != 0 if masked else None
+    selected = image[mask] if masked else image.reshape(-1, 3)
+    expected = image.copy()
+    mapped = centers.astype(np.uint8)[KDTree(centers).query(selected.astype(np.float32))[1]]
+    if masked:
+        expected[mask] = mapped
+    else:
+        expected[:] = mapped.reshape(image.shape)
+    monkeypatch.setattr(quantizer, "KMEANS_PIXEL_THRESHOLD", 20)
+    monkeypatch.setattr(quantizer, "RGB_LOOKUP_BLOCK_PIXELS", 7)
+    monkeypatch.setattr(quantizer, "_kmeans_cache", [])
+    monkeypatch.setattr(quantizer.cv2, "kmeans", lambda *_: (0, None, centers))
+    np.testing.assert_array_equal(quantizer.quantize_colors(image, 3, mask=mask), expected)

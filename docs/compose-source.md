@@ -4,15 +4,13 @@
 
 ## 简体中文
 
-此 fork 维护的部署方式面向 Linux x86-64（amd64），包括使用 Intel 或 AMD 处理器的群晖 NAS。需要 Docker Engine、BuildKit 和支持 `docker compose` 命令的 Compose 插件。Windows 上请确认 Docker Desktop 使用 Linux 容器。首次构建需要访问 Docker Hub、GHCR、Debian 软件仓库、npm Registry 和 PyPI 或配置的软件包镜像。
+适用于 Linux x86-64（amd64）。需要 Docker、Compose 和 BuildKit。
 
 ### 构建和启动
 
-在包含 `compose.yaml` 的仓库根目录运行：
-
 ```sh
-docker version
-docker compose version
+git clone https://github.com/lumina-layer-studio/Lumina-Layers.git
+cd Lumina-Layers
 docker compose config -q
 docker compose up -d --build
 docker compose ps
@@ -42,15 +40,13 @@ docker compose ps
 
 ## English
 
-This fork maintains a source deployment for Linux x86-64 (amd64), including Intel and AMD Synology NAS models. It requires Docker Engine, BuildKit, and a Compose plugin that provides the `docker compose` command. On Windows, make sure Docker Desktop uses Linux containers. The first build needs access to Docker Hub, GHCR, the Debian package repositories, npm Registry, and PyPI or your configured package mirrors.
+For Linux x86-64 (amd64). Requires Docker, Compose, and BuildKit.
 
 ### Build and start
 
-Run these commands from the repository root, where `compose.yaml` is located.
-
 ```sh
-docker version
-docker compose version
+git clone https://github.com/lumina-layer-studio/Lumina-Layers.git
+cd Lumina-Layers
 docker compose config -q
 docker compose up -d --build
 docker compose ps

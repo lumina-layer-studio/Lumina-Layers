@@ -400,6 +400,8 @@ def _point_on_segment(point: Point2D, start: Point2D, end: Point2D) -> bool:
     px, py = point
     ax, ay = start
     bx, by = end
+    if start == end:
+        return abs(px - ax) <= _EPSILON and abs(py - ay) <= _EPSILON
     cross = (px - ax) * (by - ay) - (py - ay) * (bx - ax)
     if abs(cross) > _EPSILON:
         return False

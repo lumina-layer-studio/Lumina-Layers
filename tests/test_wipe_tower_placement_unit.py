@@ -451,19 +451,21 @@ def test_common_extruder_area_is_respected_for_edge_limited_machine() -> None:
     _assert_safe(result)
 
 
-def test_bed_exclusion_forces_relayout() -> None:
-    exclusion = (((0.0, 140.0), (180.0, 140.0), (180.0, 180.0), (0.0, 180.0)),)
+@pytest.mark.parametrize("closed", [False, True])
+def test_bed_exclusion_forces_relayout(closed: bool) -> None:
+    polygon = ((0.0, 140.0), (180.0, 140.0), (180.0, 180.0), (0.0, 180.0))
     request = _request(
         model_size=(80.0, 80.0),
         tower_x=5.0,
         tower_y=145.0,
         tower_width=170.0,
-        exclusions=exclusion,
+        exclusions=(polygon + polygon[:1] if closed else polygon,),
     )
 
     result = solve_wipe_tower_placement(request)
 
     assert result.adapted is True
+    assert result.requires_manual_adjustment is False
     assert result.tower_outer_bounds.bottom < 140.0
     _assert_safe(result)
 

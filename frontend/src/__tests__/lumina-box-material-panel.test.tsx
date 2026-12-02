@@ -95,9 +95,9 @@ describe("Lumina Box material workflow", () => {
     const view = render(<LuminaBoxMaterialPanel />);
     expect(await screen.findByTestId("box-material-create-form")).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Lumina Box 耗材采集" })).not.toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "新建耗材档案" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: translations.lumina_box_material_new.zh })).toBeInTheDocument();
     const toolbar = within(screen.getByTestId("box-material-toolbar"));
-    expect(toolbar.getByRole("button", { name: "新建耗材档案" })).toBeInTheDocument();
+    expect(toolbar.getByRole("button", { name: translations.lumina_box_material_new.zh })).toBeInTheDocument();
     expect(toolbar.queryByRole("button", { name: "连接 Lumina Box" })).not.toBeInTheDocument();
     await waitFor(() => expect(captureApi.loadBackedGradientDataset).toHaveBeenCalledWith(dataset.dataset_id));
     expect(screen.getByLabelText("耗材名称")).toHaveValue("");
@@ -167,7 +167,7 @@ describe("Lumina Box material workflow", () => {
     expect(screen.queryByText("内部验证档")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "生成耗材档案" }));
     await screen.findByRole("button", { name: "保存到耗材库" });
-    expect(screen.getByRole("button", { name: "重新生成" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: translations.lumina_box_material_regenerate.zh })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "生成耗材档案" })).not.toBeInTheDocument();
     expect(materialApi.startLuminaBoxMaterialFit).toHaveBeenCalledWith(dataset.dataset_id, false, "R", reference.reference_id);
     fireEvent.click(screen.getByRole("button", { name: "保存到耗材库" }));
@@ -299,7 +299,7 @@ describe("Lumina Box material workflow", () => {
       fitted_reference_id: "reference-2", backing_id: "backing-a" }]);
     render(<LuminaBoxMaterialPanel />);
     await screen.findByRole("button", { name: "保存到耗材库" });
-    expect(screen.getByRole("button", { name: "重新生成" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: translations.lumina_box_material_regenerate.zh })).toBeInTheDocument();
   });
 
   it("keeps the generated material available when completing it publishes a new backing version", async () => {
@@ -372,7 +372,7 @@ describe("Lumina Box material workflow", () => {
     vi.mocked(materialApi.listLuminaBoxBackingMaterials).mockResolvedValue([]);
     render(<LuminaBoxMaterialPanel />);
     await screen.findByText(/新建耗材档案前/);
-    const setup = within(screen.getByTestId("box-material-toolbar")).getByRole("button", { name: "采集背板信息" });
+    const setup = within(screen.getByTestId("box-material-toolbar")).getByRole("button", { name: translations.lumina_box_backing_collect.zh });
     fireEvent.click(setup);
     expect(screen.getAllByLabelText("耗材名称")).toHaveLength(2);
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
@@ -394,7 +394,7 @@ describe("Lumina Box material workflow", () => {
     fireEvent.click(screen.getByRole("combobox", { name: "黑色背板" }));
     expect(screen.queryByRole("option", { name: "Awaiting black" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("option", { name: "KYNIX PETG Black" }));
-    fireEvent.click(screen.getByRole("button", { name: "采集背板信息" }));
+    fireEvent.click(screen.getByRole("button", { name: translations.lumina_box_backing_collect.zh }));
     expect(screen.queryByText("Unmeasured white")).not.toBeInTheDocument();
     expect(screen.queryByText("Awaiting black")).not.toBeInTheDocument();
   });
@@ -410,7 +410,7 @@ describe("Lumina Box material workflow", () => {
     expect(screen.getByTestId("box-material-cell-K:W:0.08")).toBeInTheDocument();
     expect(screen.getByTestId("box-material-cell-bare:K")).toBeInTheDocument();
     expect(screen.queryByTestId("box-material-cell-bare:W")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "新建耗材档案" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: translations.lumina_box_material_new.zh })).not.toBeInTheDocument();
   });
 
   it("creates a subsequent white material against an existing black profile without another creation form", async () => {
@@ -479,7 +479,7 @@ describe("Lumina Box material workflow", () => {
     fireEvent.click(screen.getByRole("combobox", { name: "黑色背板" }));
     fireEvent.click(screen.getByRole("option", { name: "Brand C Black" }));
     expect(screen.getByRole("button", { name: "开始采集" })).not.toBeDisabled();
-    expect(screen.getByRole("button", { name: "新建耗材档案" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: translations.lumina_box_material_new.zh })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "开始采集" }));
     await screen.findByTestId("box-material-measurements");
     expect(materialApi.createLuminaBoxMaterialDataset).toHaveBeenCalledWith(expect.objectContaining({ name: "Orange", white_backing_id: "white-1", black_backing_id: "black-2" }));
@@ -586,7 +586,7 @@ describe("Lumina Box material workflow", () => {
     vi.mocked(materialApi.loadLuminaBoxMaterialFitResult).mockResolvedValue({ status: "awaiting_opposite",
       selected_record_ids: Object.values(dataset.selected_capture_ids) });
     render(<LuminaBoxMaterialPanel />);
-    await screen.findByText(/完成“KYNIX PETG Black”的测量/);
+    await screen.findByText(translations.lumina_box_backing_awaiting.zh.replace("{name}", "KYNIX PETG Black"));
     await waitFor(() => expect(materialApi.listLuminaBoxBackingMaterials).toHaveBeenCalledTimes(2));
     await act(async () => { finishRefresh([{ ...whiteBacking, dataset_id: dataset.dataset_id, dataset_revision: dataset.revision }, blackBacking]); });
     expect(screen.getByText(translations.lumina_box_backing_saved.zh)).toBeInTheDocument();

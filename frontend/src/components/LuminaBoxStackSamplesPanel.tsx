@@ -8,7 +8,7 @@ import LuminaBoxConnectionDiagnostics from "./LuminaBoxConnectionDiagnostics";
 import Button from "./ui/Button";
 import HelpDot from "./ui/HelpDot";
 import {
-  cardClass, cardDividerClass, PanelIntro, resolvePanelSurfaceClass, StatusBanner, wellClass,
+  cardClass, cardDividerClass, PanelIntro, boxPanelSurfaceClass, StatusBanner, wellClass,
 } from "./ui/panelPrimitives";
 
 const inputClass = "min-h-11 w-full rounded-[10px] border border-[var(--surface-card-outline)] bg-[var(--surface-panel-strong)] px-3 py-2 text-sm text-slate-900 outline-none transition focus:ring-4 focus:ring-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-100";
@@ -89,7 +89,7 @@ function SavedRecordDetails({ record }: { record: LuminaBoxStackSampleRecord }) 
   );
 }
 
-export default function LuminaBoxStackSamplesPanel() {
+export default function LuminaBoxStackSamplesPanel({ inWorkspace = false }: { inWorkspace?: boolean } = {}) {
   const { t, lang } = useI18n();
   const workspace = useWorkspaceMode();
   const capture = useLuminaBoxStackSamples();
@@ -107,13 +107,13 @@ export default function LuminaBoxStackSamplesPanel() {
 
   return (
     <motion.section
-      className={resolvePanelSurfaceClass(workspace.mode)}
+      className={boxPanelSurfaceClass(workspace.mode, inWorkspace)}
       data-testid="lumina-box-stack-samples-panel"
       initial={{ opacity: 0, y: 20 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.3, ease: "easeOut" }}
     >
-      <div className="mx-auto flex w-full max-w-[96rem] flex-col gap-5 pb-6 text-slate-900 dark:text-slate-100">
+      <div className={`flex w-full flex-col gap-5 pb-6 text-slate-900 dark:text-slate-100 ${inWorkspace ? "" : "mx-auto max-w-[96rem]"}`}>
         <PanelIntro title={t("lumina_box_stack_title")} description={t("lumina_box_stack_description")} />
 
         <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.2fr)_minmax(21rem,0.8fr)]">

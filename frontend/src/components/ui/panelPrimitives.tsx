@@ -65,19 +65,21 @@ export const workstationFieldLabelClass =
 /** Field shell: filled at rest, boundary appears on hover, blue on focus.
  * 输入框外壳：静止时只有浅灰底，悬停才出现细边框，聚焦转蓝并加焦点环。 */
 const workstationFieldShellClass =
-  "min-h-11 w-full rounded-[10px] border border-transparent bg-[var(--surface-well)] px-3.5 py-2 text-sm text-slate-800 outline-none transition-all duration-200 hover:border-[color:var(--surface-card-outline)] disabled:cursor-not-allowed disabled:opacity-45 dark:text-slate-100";
+  "w-full rounded-[10px] border border-transparent bg-[var(--surface-well)] px-3.5 text-sm text-slate-800 outline-none transition-all duration-200 hover:border-[color:var(--surface-card-outline)] disabled:cursor-not-allowed disabled:opacity-45 dark:text-slate-100";
 
 export const workstationInputClass =
-  `${workstationFieldShellClass} focus:border-blue-400 focus:ring-2 focus:ring-[var(--focus-ring)]`;
+  `${workstationFieldShellClass} min-h-11 py-2 focus:border-blue-400 focus:ring-2 focus:ring-[var(--focus-ring)]`;
 
 /** Picker buttons show a focus ring only for keyboard navigation. */
 export const workstationPickerTriggerClass =
-  `${workstationFieldShellClass} focus-visible:border-blue-400 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]`;
+  `${workstationFieldShellClass} min-h-11 py-2 focus-visible:border-blue-400 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]`;
 
 /** Standalone text input (no min-height, no vertical padding): same field
  *  treatment for compact search / hex rows. 紧凑输入框，沿用同一套字段样式。 */
 export const compactFieldClass =
   "w-full rounded-[10px] border border-transparent bg-[var(--surface-well)] px-3 py-2 text-sm text-slate-800 outline-none transition-all duration-200 hover:border-[color:var(--surface-card-outline)] focus:border-blue-400 focus:ring-2 focus:ring-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-45 dark:text-slate-100";
+
+export const compactBoxInputClass = `${workstationFieldShellClass} min-h-9 py-1.5 focus:border-blue-400 focus:ring-2 focus:ring-[var(--focus-ring)]`;
 
 /** Selectable row (checkbox / radio option): borderless at rest and on hover.
  *  The negative inline margin lets the hover fill extend slightly past the
@@ -119,6 +121,10 @@ export function resolvePanelSurfaceClass(mode: WorkspaceMode) {
     mode === "compact" && "px-3 py-3 sm:px-4 sm:py-4",
     mode === "wide" && "xl:px-7 xl:py-5"
   );
+}
+
+export function boxPanelSurfaceClass(mode: WorkspaceMode, embedded: boolean) {
+  return embedded ? "panel-surface h-full w-full overflow-auto px-3 pt-3 pb-3 sm:px-4 sm:pb-4 lg:px-6 lg:pb-5" : resolvePanelSurfaceClass(mode);
 }
 
 export function resolveSectionCardClass(mode: WorkspaceMode) {

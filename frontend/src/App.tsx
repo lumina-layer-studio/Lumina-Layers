@@ -294,6 +294,7 @@ function AppContent({ connected }: { connected: boolean | null }) {
     ? "px-3 sm:px-4"
     : "px-3 sm:px-4 lg:px-6";
 
+  const [subTabRightSlot, setSubTabRightSlot] = useState<HTMLDivElement | null>(null);
   const [announcementReady, setAnnouncementReady] = useState(false);
   const [bugReportOpen, setBugReportOpen] = useState(false);
   const [infoPage, setInfoPage] = useState<"about" | "credits" | null>(null);
@@ -515,7 +516,7 @@ function AppContent({ connected }: { connected: boolean | null }) {
         {hasSubTabs(activeTab) && (
           <div
             data-testid="sub-tab-row"
-            className={`flex shrink-0 border-b panel-divider bg-slate-200 py-0.5 dark:bg-slate-950 ${headerPaddingXClass} ${subTabRowJustifyClass(headerNavAlignment)}`}
+            className={`flex shrink-0 ${activeTab === 'lumina-box' ? 'flex-wrap items-center gap-x-3 gap-y-1' : ''} border-b panel-divider bg-slate-200 py-0.5 dark:bg-slate-950 ${headerPaddingXClass} ${subTabRowJustifyClass(headerNavAlignment)}`}
             style={
               headerNavAlignment === "left"
                 ? { paddingLeft: headerNavFit.primaryTabsInsetPx }
@@ -532,6 +533,9 @@ function AppContent({ connected }: { connected: boolean | null }) {
                 compact={workspace.isCompact}
               />
             </AlignedNavStrip>
+            {activeTab === 'lumina-box' && (
+              <div ref={setSubTabRightSlot} className="ml-auto flex min-w-0 shrink-0 items-center" data-testid="subtab-bar-right-slot" />
+            )}
           </div>
         )}
 
@@ -559,7 +563,7 @@ function AppContent({ connected }: { connected: boolean | null }) {
         {activeTab === 'gradient-card-generate' && <GradientCardGeneratePanel />}
         {activeTab === 'gradient-card-extract' && <GradientCardExtractPanel />}
         {activeTab === 'material-library' && <MaterialLibraryPanel />}
-        {activeTab === 'lumina-box' && <LuminaBoxWorkspace />}
+        {activeTab === 'lumina-box' && <LuminaBoxWorkspace toolbarHost={subTabRightSlot} useExternalToolbar />}
         {activeTab === 'material-cloud-sync' && <MaterialCloudSyncPanel />}
         {activeTab === 'material-recipe' && <MaterialRecipeQueryPanel />}
 

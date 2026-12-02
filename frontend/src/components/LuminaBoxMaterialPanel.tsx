@@ -14,18 +14,18 @@ import { useI18n } from "../i18n/context";
 import { useLuminaBoxMaterialNavigation } from "../stores/luminaBoxMaterialNavigation";
 import { savedBackedGradientMaterialSymbols } from "../utils/luminaBoxBackedGradientCapture";
 import LuminaBoxMaterialCapture, { boxMaterialInputClass, luminaBoxMaterialProgress } from "./LuminaBoxMaterialCapture";
+import LuminaBoxFirstTimeGuide from "./LuminaBoxFirstTimeGuide";
 import LuminaBoxBackingSetup from "./LuminaBoxBackingSetup";
 import LuminaBoxConnectionDiagnostics from "./LuminaBoxConnectionDiagnostics";
 import LuminaBoxConnectionStatus from "./LuminaBoxConnectionStatus";
-import LuminaBoxFirstTimeGuide from "./LuminaBoxFirstTimeGuide";
 import LuminaBoxProgressBar from "./LuminaBoxProgressBar";
 import Button from "./ui/Button";
 import Dropdown from "./ui/Dropdown";
-import { cardClass, cardDividerClass, resolvePanelSurfaceClass, StatusBanner, wellClass } from "./ui/panelPrimitives";
+import { cardClass, cardDividerClass, boxPanelSurfaceClass, StatusBanner, wellClass } from "./ui/panelPrimitives";
 
 const initialForm = { name: "", brand: "", material_type: "" };
 
-export default function LuminaBoxMaterialPanel() {
+export default function LuminaBoxMaterialPanel({ inWorkspace = false }: { inWorkspace?: boolean } = {}) {
   const { t, lang } = useI18n();
   const workspace = useWorkspaceMode();
   const navigation = useLuminaBoxMaterialNavigation();
@@ -163,22 +163,22 @@ export default function LuminaBoxMaterialPanel() {
   const needsPartner = !!backingWorkflow && oppositeMaterial?.status !== "ready";
 
   return <motion.section
-    className={resolvePanelSurfaceClass(workspace.mode)}
+    className={boxPanelSurfaceClass(workspace.mode, inWorkspace)}
     data-testid="lumina-box-material-panel"
     initial={{ opacity: 0, y: 20 }}
     animate={{ opacity: 1, y: 0 }}
     transition={{ duration: 0.3, ease: "easeOut" }}
   >
-    <div className="mx-auto flex max-w-6xl flex-col gap-5 pb-6 text-slate-900 dark:text-slate-100">
+    <div className={`flex w-full flex-col gap-5 pb-6 text-slate-900 dark:text-slate-100 ${inWorkspace ? "" : "mx-auto max-w-6xl"}`}>
       <section className={`${cardClass} space-y-5 p-5`}>
         <div className="flex flex-wrap items-center justify-between gap-3" data-testid="box-material-toolbar">
-          <div className="flex flex-wrap items-center gap-3">
-            <Button label={t("lumina_box_material_view_library")} variant="secondary" onClick={navigation.showLibrary} />
+          <div className="flex flex-wrap items-center gap-2.5">
             {formMode ? <>
-            <Button label={t("lumina_box_material_new")} variant={formMode === "material" ? "primary" : "secondary"} disabled={selectionLocked || formMode === "material"} onClick={() => beginMaterial()} />
-            <Button label={t("lumina_box_backing_collect")} variant={formMode === "backing" || !formMode && backing ? "primary" : "secondary"}
-              disabled={selectionLocked || formMode === "backing"} onClick={() => beginBacking()} />
+              <Button label={t("lumina_box_material_new")} variant={formMode === "material" ? "primary" : "secondary"} disabled={selectionLocked || formMode === "material"} onClick={() => beginMaterial()} />
+              <Button label={t("lumina_box_backing_collect")} variant={formMode === "backing" || !formMode && backing ? "primary" : "secondary"}
+                disabled={selectionLocked || formMode === "backing"} onClick={() => beginBacking()} />
             </> : null}
+            <Button variant="secondary" size="sm" label={t("lumina_box_material_view_library")} onClick={navigation.showLibrary} />
           </div>
           {dataset && !formMode ? (
             <LuminaBoxConnectionStatus
@@ -186,19 +186,15 @@ export default function LuminaBoxMaterialPanel() {
               onConnect={capture.connect}
               onDisconnect={() => void capture.serial.disconnect()}
               disabled={!getLuminaBoxSerialApi() || locked}
+              hideStatusPill={inWorkspace}
             />
           ) : null}
         </div>
         {formMode && referenceLoading && showLoadingHint ? <p role="status">{t("lumina_box_material_loading")}</p> : null}
-        {formMode && !referenceLoading && !hasBackingPair && !referenceError ? (
-          <LuminaBoxFirstTimeGuide onStartBacking={beginBacking} />
-        ) : null}
         {formMode === "backing" && !referenceLoading && !referenceError ? <LuminaBoxBackingSetup materials={backingMaterials} locked={selectionLocked}
           busy={capture.datasetBusy === "create"} onStart={createBacking} onStartPair={createPair} /> : null}
-        {formMode === "material" && !referenceLoading && !referenceError && !hasBackingPair ? <StatusBanner tone="info"
-          action={<Button label={t("lumina_box_pair_create")} disabled={selectionLocked} onClick={beginBacking} />}>
-          {t("lumina_box_backing_missing")}
-        </StatusBanner> : null}
+        {formMode === "material" && !referenceLoading && !referenceError && !hasBackingPair
+          ? <LuminaBoxFirstTimeGuide onStartBacking={beginBacking} /> : null}
         {formMode === "material" && !referenceLoading && hasBackingPair ? <form className={`${cardDividerClass} space-y-4 pt-4`} onSubmit={(event) => void create(event)} data-testid="box-material-create-form">
           <h3 className="text-base font-semibold">{t("lumina_box_material_new")}</h3>
           <div className="grid gap-4 sm:grid-cols-2">
@@ -260,7 +256,9 @@ export default function LuminaBoxMaterialPanel() {
           <div className={`${cardDividerClass} flex flex-wrap items-end justify-between gap-3 pt-4`}>
             <h3 className="text-base font-semibold">{backing ? dataset.name : materialName}</h3>
           </div>
-          <LuminaBoxProgressBar current={progress.count} total={progress.total} />
+          <div data-testid="box-material-progress">
+            <LuminaBoxProgressBar current={progress.count} total={progress.total} />
+          </div>
           {capture.storageAvailable && progress.count > 0 && progress.count < progress.total ? (
             <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
               <div className="h-1.5 w-1.5 rounded-full bg-green-500" />
@@ -301,9 +299,9 @@ export default function LuminaBoxMaterialPanel() {
           <p className="font-medium">{awaitingOpposite
             ? t("lumina_box_backing_awaiting").replace("{name}", oppositeMaterial?.name ?? backingWorkflow?.opposite_name ?? "")
             : t("lumina_box_backing_saved")}</p>
-          {!awaitingOpposite ? <Button label={t("lumina_box_material_view_library")} variant="secondary" onClick={navigation.showLibrary} /> : null}
           {awaitingOpposite ? <Button label={t(symbol === "W" ? "lumina_box_continue_black" : "lumina_box_continue_white")} disabled={selectionLocked || !oppositeMaterial}
-            onClick={() => oppositeMaterial && void openBacking(oppositeMaterial)} /> : null}
+            onClick={() => oppositeMaterial && void openBacking(oppositeMaterial)} />
+            : <Button variant="secondary" label={t("lumina_box_material_view_library")} onClick={navigation.showLibrary} />}
         </div>
           : <div className="flex flex-wrap items-center gap-4">
             {previewRgb?.length === 3 ? <div className="h-20 w-20 shrink-0 rounded-[10px]" aria-hidden="true" style={{ backgroundColor: `rgb(${previewRgb.map((value) => Math.max(0, Math.min(255, Math.round(value)))).join(",")})` }} /> : null}

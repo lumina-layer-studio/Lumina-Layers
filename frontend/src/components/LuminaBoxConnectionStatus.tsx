@@ -1,47 +1,54 @@
 import { useI18n } from "../i18n/context";
 import Button from "./ui/Button";
 
-export default function LuminaBoxConnectionStatus({ status, onConnect, onDisconnect, disabled, reconnectAttempt, maxReconnectAttempts }: {
+export default function LuminaBoxConnectionStatus({ status, onConnect, onDisconnect, disabled, reconnectAttempt, maxReconnectAttempts, hideStatusPill = false }: {
   status: "connected" | "connecting" | "disconnected" | "disconnecting" | "handshaking" | "recovering";
   onConnect: () => void;
   onDisconnect: () => void;
   disabled?: boolean;
   reconnectAttempt?: number;
   maxReconnectAttempts?: number;
+  hideStatusPill?: boolean;
 }) {
   const { t } = useI18n();
 
-  const statusConfig: Record<string, { color: string; bgColor: string; label: string }> = {
+  const statusConfig: Record<string, { color: string; dot: string; bgColor: string; label: string }> = {
     connected: {
-      color: "text-green-600 dark:text-green-400",
-      bgColor: "bg-green-50 dark:bg-green-900/20",
+      color: "text-emerald-700 dark:text-emerald-300",
+      dot: "bg-emerald-500",
+      bgColor: "bg-emerald-500/12 dark:bg-emerald-500/16",
       label: t("lumina_box_connection_status_good"),
     },
     connecting: {
-      color: "text-blue-600 dark:text-blue-400",
-      bgColor: "bg-blue-50 dark:bg-blue-900/20",
+      color: "text-blue-700 dark:text-blue-300",
+      dot: "bg-blue-500 animate-pulse",
+      bgColor: "bg-blue-500/12 dark:bg-blue-500/16",
       label: reconnectAttempt && maxReconnectAttempts
         ? t("lumina_box_reconnecting_attempt").replace("{attempt}", String(reconnectAttempt)).replace("{max}", String(maxReconnectAttempts))
         : t("lumina_box_material_connecting"),
     },
     handshaking: {
-      color: "text-blue-600 dark:text-blue-400",
-      bgColor: "bg-blue-50 dark:bg-blue-900/20",
+      color: "text-blue-700 dark:text-blue-300",
+      dot: "bg-blue-500 animate-pulse",
+      bgColor: "bg-blue-500/12 dark:bg-blue-500/16",
       label: t("lumina_box_serial_handshaking"),
     },
     recovering: {
-      color: "text-yellow-600 dark:text-yellow-400",
-      bgColor: "bg-yellow-50 dark:bg-yellow-900/20",
+      color: "text-amber-700 dark:text-amber-300",
+      dot: "bg-amber-500 animate-pulse",
+      bgColor: "bg-amber-500/12 dark:bg-amber-500/16",
       label: t("lumina_box_serial_recovering"),
     },
     disconnected: {
-      color: "text-slate-500 dark:text-slate-400",
-      bgColor: "bg-slate-50 dark:bg-slate-800/50",
+      color: "text-slate-600 dark:text-slate-300",
+      dot: "bg-slate-400 dark:bg-slate-500",
+      bgColor: "bg-[var(--surface-well)]",
       label: t("lumina_box_connection_status_disconnected"),
     },
     disconnecting: {
-      color: "text-slate-600 dark:text-slate-400",
-      bgColor: "bg-slate-50 dark:bg-slate-800/50",
+      color: "text-slate-600 dark:text-slate-300",
+      dot: "bg-slate-400 animate-pulse",
+      bgColor: "bg-[var(--surface-well)]",
       label: t("lumina_box_serial_disconnecting"),
     },
   };
@@ -49,13 +56,15 @@ export default function LuminaBoxConnectionStatus({ status, onConnect, onDisconn
   const config = statusConfig[status] || statusConfig.disconnected;
 
   return (
-    <div className="flex flex-wrap items-center gap-3" data-testid="lumina-box-connection-status">
-      <div className={`flex items-center gap-2 rounded-lg px-3 py-2 ${config.bgColor}`}>
-        <div className={`h-2 w-2 rounded-full ${status === "connected" ? "bg-green-500" : status === "disconnected" ? "bg-slate-400" : "bg-blue-500"}`} />
-        <span className={`text-sm font-medium ${config.color}`} role="status">
-          {config.label}
-        </span>
-      </div>
+    <div className="flex flex-wrap items-center gap-2.5" data-testid="lumina-box-connection-status">
+      {!hideStatusPill && (
+        <div className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 ${config.bgColor}`}>
+          <span className={`h-2 w-2 rounded-full ${config.dot}`} aria-hidden="true" />
+          <span className={`text-xs font-medium ${config.color}`} role="status">
+            {config.label}
+          </span>
+        </div>
+      )}
       {status === "disconnected" ? (
         <Button
           label={t("lumina_box_serial_connect")}

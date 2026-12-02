@@ -17,7 +17,7 @@ export default function LuminaBoxFirstTimeGuide({ onStartBacking, onDismiss }: {
         </div>
         <div className="flex flex-wrap gap-2">
           <Button
-            label={t("lumina_box_backing_collect")}
+            label={t("lumina_box_pair_create")}
             size="sm"
             onClick={onStartBacking}
           />

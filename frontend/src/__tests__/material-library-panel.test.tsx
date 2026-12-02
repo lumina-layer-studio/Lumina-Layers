@@ -1,6 +1,10 @@
 ﻿import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
+import LuminaBoxWorkspace from "../components/LuminaBoxWorkspace";
+import * as captureApi from "../api/luminaBoxBackedGradient";
+import * as materialApi from "../api/luminaBoxMaterials";
+import { gradientDataset } from "./fixtures/backedGradient";
 import MaterialLibraryPanel from "../components/MaterialLibraryPanel";
 import {
   deleteGradientCardMaterial,
@@ -43,7 +47,7 @@ describe("MaterialLibraryPanel", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    useLuminaBoxMaterialNavigation.setState({ libraryProfileKind: "stage_a", captureRequest: null, lastCaptureArchive: null });
+    useLuminaBoxMaterialNavigation.setState({ libraryProfileKind: "stage_a", requestedTab: null, creationKind: "material", captureRequest: null, lastCaptureArchive: null });
     localStorage.removeItem("lumina-material-library-pinned-brands");
     localStorage.removeItem("lumina-material-library-brand-order");
     useWidgetStore.setState({ activeTab: "material-library" });
@@ -135,7 +139,14 @@ describe("MaterialLibraryPanel", () => {
     useLuminaBoxMaterialNavigation.setState({ libraryProfileKind: "lumina_box" });
     vi.mocked(listGradientCardMaterials).mockResolvedValue({ status: "ok", message: "Loaded", materials: [item,
       { ...item, material_name: "Old experiment", directory_name: "old", optical_model_id: "box_reference_consistent_feedback/equal_xyz_v1" }] });
-    render(<MaterialLibraryPanel />);
+    const data: materialApi.LuminaBoxMaterialDataset = { ...gradientDataset(), dataset_id: "collection-1", name: "Dataset name",
+      workflow: { kind: "material", material_symbol: "R", reference_id: "reference-1" } };
+    vi.spyOn(captureApi, "listBackedGradientDatasets").mockResolvedValue([data]);
+    const load = vi.spyOn(captureApi, "loadBackedGradientDataset").mockResolvedValue(data);
+    vi.spyOn(materialApi, "listLuminaBoxBackingMaterials").mockResolvedValue([]);
+    vi.spyOn(materialApi, "listLuminaBoxBackingReferences").mockResolvedValue([]);
+    vi.spyOn(materialApi, "listLuminaBoxMaterialFits").mockResolvedValue([]);
+    const library = render(<MaterialLibraryPanel />);
     await screen.findByTestId("material-library-brand-group");
     expandAllMaterialLibraryGroups();
     await screen.findByText("Box Red");
@@ -146,6 +157,13 @@ describe("MaterialLibraryPanel", () => {
       archive: { name: "Box Red", brand: "PETG", material_type: "", directoryName: "box-red" } });
     fireEvent.click(screen.getByRole("button", { name: /编辑信息|edit/i }));
     expect(screen.queryByTestId("material-library-edit-color-picker")).not.toBeInTheDocument();
+    library.unmount();
+    render(<LuminaBoxWorkspace />);
+    await screen.findByRole("heading", { name: "Box Red" });
+    expect(load).toHaveBeenCalledWith("collection-1");
+    expect(screen.getByTestId("lumina-box-workspace-material")).toHaveAttribute("aria-selected", "true");
+    expect(useLuminaBoxMaterialNavigation.getState().captureRequest).toBeNull();
+    vi.restoreAllMocks();
   });
 
   it("groups saved materials by brand without repeating brand tags on cards", async () => {

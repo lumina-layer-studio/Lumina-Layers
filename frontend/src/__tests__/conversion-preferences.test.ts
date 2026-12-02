@@ -73,13 +73,14 @@ describe("conversion preferences", () => {
       spacer_thick: 1.6,
     });
     const saved = useConverterStore.getState().saveConversionPreset("Box print");
+    if ("error" in saved) throw new Error(saved.error);
     expect(saved.id).toBeDefined();
     const stored = localStorage.getItem("lumina-settings")!;
     useSettingsStore.setState({ ...DEFAULT_SETTINGS });
     localStorage.setItem("lumina-settings", stored);
     await useSettingsStore.persist.rehydrate();
     useConverterStore.setState({ ...DEFAULT_STATE });
-    expect(useConverterStore.getState().applyConversionPreset(saved.id!)).toBe(true);
+    expect(useConverterStore.getState().applyConversionPreset(saved.id)).toBe(true);
     expect(useConverterStore.getState()).toMatchObject({
       source_version: "lumina_box",
       selectedMaterialDirNames: ["box-red", "box-white"],

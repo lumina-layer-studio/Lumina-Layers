@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { TUTORIAL_STEPS } from "../data/tutorialSteps";
 import { useTutorialStore } from "../stores/tutorialStore";
-import { useWidgetStore } from "../stores/widgetStore";
 import TutorialTour from "../components/tutorial/TutorialTour";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import BasicSettings from "../components/sections/BasicSettings";

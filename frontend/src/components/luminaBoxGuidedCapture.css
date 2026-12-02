@@ -112,3 +112,14 @@
 @container (max-height: 275px) {
   .box-virtual-fallback .box-virtual-face { zoom: .7; }
 }
+
+@media (min-width: 1024px) and (min-height: 700px) and (max-height: 820px) {
+  [data-fit="true"][data-tracks="4"] .box-progress-scroll {
+    min-height: 0;
+    max-height: clamp(160px, calc(100dvh - 540px), 300px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+
+.status-banner.box-capture-notice { padding: .5rem .75rem; }

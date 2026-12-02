@@ -23,28 +23,28 @@
               "device_profile_id": "BambuStudio:bbl:bambu-lab-a1:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab A1 0.2 nozzle",
-              "revision": "sha256:b46877fe571b5c97ea58439a550e30c67a46d92edf7ddae6da2180d9d7b8b282",
+              "revision": "sha256:c933133b3b9783d255d113af99bc640fab18eb9f629f1c7d622f1f2b43c15993",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-a1:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab A1 0.4 nozzle",
-              "revision": "sha256:03f65c7509a31044367b8d4341b8525e15d19c177a961406a213fdacacb1cdac",
+              "revision": "sha256:fc0ab29d8bb56897cfe1ab18059c04b2d7ac568979987ec985b79a410de95aa4",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-a1:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab A1 0.6 nozzle",
-              "revision": "sha256:91b993a50c05f0fd40b4c6398d73cbbfe8d0a6d058888a545093d4c16fe88a6d",
+              "revision": "sha256:0583aabc6d61942d999f53b8bb5eeb822ed242359bfc35c44b5efe4fb5c19a76",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-a1:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab A1 0.8 nozzle",
-              "revision": "sha256:0f55a42a4b6fc7bc4bb95f2bde6df3f3c5f82ee2620b27d3ee23cc0470525217",
+              "revision": "sha256:b739346ad4b90144549b5e15a81d88ae5beeb34dc6f8e49b984af6809ef0f421",
               "supported": true
             }
           ],
@@ -72,28 +72,28 @@
               "device_profile_id": "BambuStudio:bbl:bambu-lab-a1-mini:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab A1 mini 0.2 nozzle",
-              "revision": "sha256:635f0ca0dc8668139f7efc92bc7a1f5b3ef725eda0c4e2f6e07343eae7552ed2",
+              "revision": "sha256:2d75abda3374ffb8602d27c439bb80fd36602af74259e6a7c73494533cc9840f",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-a1-mini:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab A1 mini 0.4 nozzle",
-              "revision": "sha256:432bd6cabcdefe76b1bdef38e7fe138a72ff88510645c2721ebb8ef25e4aa0a1",
+              "revision": "sha256:5ff399f0fd77cbda53ecf9dd0df7f0c29fb5028507507167373f16fd235cd085",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-a1-mini:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab A1 mini 0.6 nozzle",
-              "revision": "sha256:442a30542dfdf3bb483db7183a5394b7053b6363d8157eb15c14219291b2e60a",
+              "revision": "sha256:ebbf9660320ba1d96f668c0c0254ad5bb98abe192382bad1825d6e9ed3ca8b20",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-a1-mini:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab A1 mini 0.8 nozzle",
-              "revision": "sha256:871f6f03db0209b7317fa030e97abf6a4cc3416c736100f7c04d9fd1c47003c4",
+              "revision": "sha256:7d63cdd9f71ab81acfefdd1c6ee5f263685106aed197c6d1e73ba3aa68e63d5d",
               "supported": true
             }
           ],
@@ -119,28 +119,28 @@
               "device_profile_id": "BambuStudio:bbl:bambu-lab-a2l:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab A2L 0.2 nozzle",
-              "revision": "sha256:1313135e4b928c0ca05d309f57290fd8a2001147485ffdd21ddd78bb6bb6c061",
+              "revision": "sha256:7af8f815707ed274ab66b02a34ed9ec60b85e5332e4783773d6c7279bbefcc18",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-a2l:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab A2L 0.4 nozzle",
-              "revision": "sha256:60e75644c3584adde70233f5ea5cadfd207101855755ef523eac342a51542f19",
+              "revision": "sha256:bb76d7c5f2ab4b98c79126baba677e13906ed3275f24aad9465b57400127d8c8",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-a2l:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab A2L 0.6 nozzle",
-              "revision": "sha256:33c978b872d31b57c988307b92e70fbfa85105a53af8314f68de485e09ed085d",
+              "revision": "sha256:976c24501f2a345db02d7bd3a82ecfd429bc411860cf7fb167ce9f6a12a54dce",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-a2l:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab A2L 0.8 nozzle",
-              "revision": "sha256:a27803cd9b69e80a9d16624be6897648517dba1d3cb33b60f52d1050074f2870",
+              "revision": "sha256:7d29a64c83baa38bb12789857cdbb0c24bc3a10cfb57dc71e7b8dad71c896b92",
               "supported": true
             }
           ],
@@ -167,28 +167,28 @@
               "device_profile_id": "BambuStudio:bbl:bambu-lab-h2c:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab H2C 0.2 nozzle",
-              "revision": "sha256:5c96fa79d8154fc228864089a282f38b7780066e8dc4767ce3b1e33564ff9292",
+              "revision": "sha256:510b8bfc27dc7cbc07168e3debe04b10dd6320d6bb9af7d056109942fd47e12f",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-h2c:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab H2C 0.4 nozzle",
-              "revision": "sha256:f0e2e89ad216e09e0075af0cf88e9d50c40ec063ed4b735d4a3733364cf36875",
+              "revision": "sha256:d5201f5fd07d80af4aa5773eaca1c6ed47ba8e289e4a3ac79a71ae02bd620e04",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-h2c:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab H2C 0.6 nozzle",
-              "revision": "sha256:20032ce60116c40b102068c597550456b172b5c15b61e8461f5a5e9af857a3c3",
+              "revision": "sha256:51ba1a10542975eb1be1ebdbe82e0c5f6d3d2eb8158658bcf7d4320fb171004e",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-h2c:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab H2C 0.8 nozzle",
-              "revision": "sha256:e9be5ed446f8073f2ba16135c1880aa7d56be409202a8839666b9709cd413e45",
+              "revision": "sha256:44d32196c65191b63a03c7c5721be9162f54569017f41dc56da4b463d1727b8e",
               "supported": true
             }
           ],
@@ -214,28 +214,28 @@
               "device_profile_id": "BambuStudio:bbl:bambu-lab-h2d:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab H2D 0.2 nozzle",
-              "revision": "sha256:670fb67feb04a27966f1463bd3b84d89c2c6da19a4936bcea3af3a7b5af91612",
+              "revision": "sha256:fcdb7df14553e955a57af963a3c8342df317304a7c6554743bee74b8a7311ba8",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-h2d:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab H2D 0.4 nozzle",
-              "revision": "sha256:b0411322e5111494a0bca23974b2efe9333ce11c4e33bc1a51824b956944ead3",
+              "revision": "sha256:7e6a0b19cffbb70a5c79631b2134bf3ce8e0448efbf84c178d1ec2f3d313044a",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-h2d:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab H2D 0.6 nozzle",
-              "revision": "sha256:0a32010fe96e12f97f98ad3a4614b02a8f86d8048a62a185b2ff12fbad03e191",
+              "revision": "sha256:3211ae8cab0f90c1dd89c5ebd9c3161f7d218e96b196d00610aec175deeb65b3",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-h2d:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab H2D 0.8 nozzle",
-              "revision": "sha256:256a5b79321a4447c1593c8665209e41e59d2aeac9277563693afafb9cab9280",
+              "revision": "sha256:f493c026c150ec41e282277e69e9015834c2cf8660fab2fba36ed3322b801cb3",
               "supported": true
             }
           ],
@@ -262,28 +262,28 @@
               "device_profile_id": "BambuStudio:bbl:bambu-lab-h2d-pro:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab H2D Pro 0.2 nozzle",
-              "revision": "sha256:299309f04859b6003ac54b32b0e86bf3625bf3c75af86317f1ef80a0ec17169d",
+              "revision": "sha256:4f49ae285239aca7ae036d1f7d67a05599489f24a78643659047c6de3dec5d79",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-h2d-pro:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab H2D Pro 0.4 nozzle",
-              "revision": "sha256:2c7bb7004543cc4cdc12a617e4a027a45659bf772c26ab1c848dba8e375fc529",
+              "revision": "sha256:360f975e0022e64b8bda43ba756da8a73e372555095c5c7130b744426961ff0b",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-h2d-pro:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab H2D Pro 0.6 nozzle",
-              "revision": "sha256:bc977767018a48f1f5664619096d633b716bda4a8dfc3db42522c9624bfc66af",
+              "revision": "sha256:828f1624ca2dd683262c0042258956a0c525209515f03ef60fc1bde380dadc79",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-h2d-pro:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab H2D Pro 0.8 nozzle",
-              "revision": "sha256:f6f176014c0bc628c17ae2927737be18c8cd41ac79375fdd6a316b45286b7e16",
+              "revision": "sha256:859ed1cc7320d210416983d82f326e80b75d67c6aa739731b6ed44cb9b3e9a58",
               "supported": true
             }
           ],
@@ -310,28 +310,28 @@
               "device_profile_id": "BambuStudio:bbl:bambu-lab-h2s:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab H2S 0.2 nozzle",
-              "revision": "sha256:78d7502570f80032de0287b300c5a553830c854b604c2d465d8ae62d0ee49309",
+              "revision": "sha256:a5a6994f45eedc7af4d1b21ebced9de67ad57e2e0467b0cdb138373c96e8f743",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-h2s:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab H2S 0.4 nozzle",
-              "revision": "sha256:2a191672d1d711d05e0977d0ba18491cf099f78e6e2c0847fa4b9e4d36ff3295",
+              "revision": "sha256:87789736f9466376d36accd2665941e9120f825f493c3c118f194e04c7709549",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-h2s:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab H2S 0.6 nozzle",
-              "revision": "sha256:3e48b8dc65500bafd40cd59e20ab0f4323c2590eba0378cb7037c15b8c801e80",
+              "revision": "sha256:06499501f9ae7efd768af513e2c87e9d696b8a9499f9f7e0e08ccd47c0a0da83",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-h2s:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab H2S 0.8 nozzle",
-              "revision": "sha256:cc638233d4856e8e749d0615b37392e867f212d244f7df3890e8bf22a2dbf51c",
+              "revision": "sha256:b491e3730742d38065ce4aab83c9de891f6165aa21101dc54e4e37fe28f1b05a",
               "supported": true
             }
           ],
@@ -365,28 +365,28 @@
               "device_profile_id": "BambuStudio:bbl:bambu-lab-h3c:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab H3C 0.2 nozzle",
-              "revision": "sha256:59fd7f28d96156a6fd794274cf952c839338a998248337ece2825397ea5a45cc",
+              "revision": "sha256:43dc94654df8ecb83176f67a91248f37482b28680890cee18e72a72dbe17c2bf",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-h3c:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab H3C 0.4 nozzle",
-              "revision": "sha256:eff4c2e1447ae2a12e6bbce9810d901bf1f26291344afba647905117cb83034f",
+              "revision": "sha256:f5c105a4ec42b82b7448aeb1f30b96b173525f22351bb61d8593e88f8ed43f30",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-h3c:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab H3C 0.6 nozzle",
-              "revision": "sha256:ba8322bac6944945ad3256eb0c4b7132d05137f7a80004be5cc37e24624c329e",
+              "revision": "sha256:3f645a1d57460fa331fdb3499bb29a140c815a21a3ee6efadb3364d15378737e",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-h3c:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab H3C 0.8 nozzle",
-              "revision": "sha256:a03bbef529e4cc0dd9eea80484956b29a06a4bf967818ad1af8ed01e0be279d7",
+              "revision": "sha256:4fc8d8123373dff3db42f2fa4b5b20fa6a1a9e39b84463c22f0ab433a6aff234",
               "supported": true
             }
           ]
@@ -405,28 +405,28 @@
               "device_profile_id": "BambuStudio:bbl:bambu-lab-p1p:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab P1P 0.2 nozzle",
-              "revision": "sha256:15da04a61197677635d2c55ea7a1297940458c8a976849683ce4d3c28bf61abb",
+              "revision": "sha256:cfca9a4d80047b8f7d0110fb6e7b7f4111b73eb2cd402508d57e31a12775fd5c",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-p1p:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab P1P 0.4 nozzle",
-              "revision": "sha256:1f2d41063943070be82aa39afc1aae39001a942dc08644315b8564f9fa2f69e9",
+              "revision": "sha256:92caf5161c1ce3c9f854b7b7405b7c4f7ce7342626dd9a6a2802a0a4e46a2911",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-p1p:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab P1P 0.6 nozzle",
-              "revision": "sha256:52338cf024b591266c0be691a224bfc2e017220c62f0e2ca8cb89a66f7f87a83",
+              "revision": "sha256:7a5f881308b7f3fbcdb5cbc45cd743441ccf2cd1368f28514c28ba36c5ac37fa",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-p1p:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab P1P 0.8 nozzle",
-              "revision": "sha256:029b26121df742aad46a62d8171a3be0d6d019a112d44699db5931d9158be7ed",
+              "revision": "sha256:41c224fa73915e1ee8298e3f8063c4aafabfb4152f4af9af6e8f46d3e82b57b7",
               "supported": true
             }
           ],
@@ -454,28 +454,28 @@
               "device_profile_id": "BambuStudio:bbl:bambu-lab-p1s:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab P1S 0.2 nozzle",
-              "revision": "sha256:74bfa63ec96c7ed2041be42cb2d0f775ac748f482c358fd5d04b4837dbb5dc73",
+              "revision": "sha256:deb586859719c6ba6d4e57374b71b959c8272a4b0731bf68a388576bba838839",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-p1s:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab P1S 0.4 nozzle",
-              "revision": "sha256:767517a844734f7390bd8cbdfd0fed4df8bd6c8f61c5048227b4368d4239259c",
+              "revision": "sha256:df2128e364b3b360f16341ab721764dfa38d116f12dd3ca9092f9232abfcf437",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-p1s:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab P1S 0.6 nozzle",
-              "revision": "sha256:07fd92c1aef036b0abdefb20f4b46f858d1ebdb12632b649deebe11222df77c8",
+              "revision": "sha256:c62108516c38e917308475a859fe15e9e32bb3113383d43d46bd591a56d34bfa",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-p1s:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab P1S 0.8 nozzle",
-              "revision": "sha256:20c6ca997011592c97d2eafebec039f033712287b1fcb31d9b2fe8ec9d8cbcb9",
+              "revision": "sha256:6739e2324a181a503d6fd520b210485dbf827732120ee2763b5d73ca0dd2a6fa",
               "supported": true
             }
           ],
@@ -503,28 +503,28 @@
               "device_profile_id": "BambuStudio:bbl:bambu-lab-p2s:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab P2S 0.2 nozzle",
-              "revision": "sha256:406827710dc4db605f5a0150d06397d85b1aa7843851e93743f519f3a353fbae",
+              "revision": "sha256:caf340bbf23ef7196cf50ce99543af3700b401631f21236e9db28c934e27fe28",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-p2s:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab P2S 0.4 nozzle",
-              "revision": "sha256:03bef04a40cecd037ae6863c9a74821c3b33a45de892a5cd81b5dfa63aa0d26f",
+              "revision": "sha256:e1d6a9d592dda0921337cb326378656e858f577ed9713a3c978b1a3e850a99ac",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-p2s:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab P2S 0.6 nozzle",
-              "revision": "sha256:6c6b4c9eafbe5bcbe071eb3b592ca779a8641d82c63fcb81a075ee445359eee2",
+              "revision": "sha256:871cc815e2c161ba63ccf27510f9fa1baae36665f1c2565387148ddce430a376",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-p2s:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab P2S 0.8 nozzle",
-              "revision": "sha256:15dd95b379d99c62f5f4ca79cc9aee35307a2a636142227949dd6195f52ac631",
+              "revision": "sha256:e9945267c3acbd4ebd3fd10bfb3955be2415e92f7189bb77e87bd5e8ac21751e",
               "supported": true
             }
           ],
@@ -558,28 +558,28 @@
               "device_profile_id": "BambuStudio:bbl:bambu-lab-p3c:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab P3C 0.2 nozzle",
-              "revision": "sha256:83b9a533972bd18507ab83a238871c0a68426edcb14898789ce501e6e0787bd7",
+              "revision": "sha256:e8bdccae37e27dec16924e7ff53ada8782a725af5ded6094782795e89b143e6d",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-p3c:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab P3C 0.4 nozzle",
-              "revision": "sha256:946ab1f73369390eb8b1f0e719910bed449583539816a5273b57f4fd66d4e3d2",
+              "revision": "sha256:ca8cfc02f0148607dd85c522b8b4fb702b9d68c7fa8640376c734d98a9f85deb",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-p3c:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab P3C 0.6 nozzle",
-              "revision": "sha256:f7a36b97ce14d46b1f7a37c585f0149254b6dbf43bd298cb25d5527574c52a29",
+              "revision": "sha256:f8a4cf78019087accedc51ba614a54a15ed0ae76d64b0bbb3ef8d3d997873397",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-p3c:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab P3C 0.8 nozzle",
-              "revision": "sha256:b77677669fb673daf26bef8ee57ee71612ef5f274fa0bb1732a0e001b48c921d",
+              "revision": "sha256:e49f1f71a420259c82072ec50fed484468e31b65609a5d41dc18f8ca7d544bef",
               "supported": true
             }
           ]
@@ -598,28 +598,28 @@
               "device_profile_id": "BambuStudio:bbl:bambu-lab-x1:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab X1 0.2 nozzle",
-              "revision": "sha256:2f934b2d2e25949127548343aca38135764ddcf45d68777bfd90cfccaa4b0a81",
+              "revision": "sha256:a224e6ed84e250c7e74fe1af6c93165e99be8c39c5e407f346e151aadc2a4753",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-x1:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab X1 0.4 nozzle",
-              "revision": "sha256:c61aadd42c3518230d96e3ddb2ba00227f5d70058516ac56cbe066d445f9f5dd",
+              "revision": "sha256:6f145b4843e352b80005c7c66fa3ed91d9ebda13a20d824fdb6342fc07fed1b5",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-x1:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab X1 0.6 nozzle",
-              "revision": "sha256:ace6b592d62b59715ed30d4df73fae35d64a9bb0c2d852c048e4b1cfae99b8ae",
+              "revision": "sha256:9460cbf38a8562de22762d31224365c2e3d68ce862131d980746fd4b98a220d9",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-x1:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab X1 0.8 nozzle",
-              "revision": "sha256:0fcf2b5aac40818ded29f15c87343d0000aa8d0f5d47a76028f82aa02c2f0b64",
+              "revision": "sha256:4de2e6103d5b36f4834f5307ebedbee793ac63915c1d20d88cfff991139ca521",
               "supported": true
             }
           ],
@@ -647,28 +647,28 @@
               "device_profile_id": "BambuStudio:bbl:bambu-lab-x1-carbon:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab X1 Carbon 0.2 nozzle",
-              "revision": "sha256:7e9a6ba3c31603e1588eb566b60b6b94d553f639adae80243f4a26fa60f97694",
+              "revision": "sha256:1a7b87d96e96dc5b5966671594935976ce3efdd207b39ae96504d747501ef2c5",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-x1-carbon:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab X1 Carbon 0.4 nozzle",
-              "revision": "sha256:95883fbae8c65015a299f3a4b790afdf70be117f2ca21d1deeab27164ad603ee",
+              "revision": "sha256:e8221d7b23ab62e76bf9f3cb56953bb49aa12bc1bd0bebc364bfe3a8a9df2009",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-x1-carbon:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab X1 Carbon 0.6 nozzle",
-              "revision": "sha256:ce281da0de36ff3046cca9e651afde14a4b0813b47938fbf81ebc76243329966",
+              "revision": "sha256:498270e496a9fb29023b1dc1137c38bdd9c1cb27a1ad6fd34285198a4773ace4",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-x1-carbon:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab X1 Carbon 0.8 nozzle",
-              "revision": "sha256:442b4d293a1621784c8d6d2c7ea2de882d758df25c7938506371126c1038c5cf",
+              "revision": "sha256:b404feb8008d53d6ab06aca03e5cf25b799526eac575df5195bd4263a7c3e9ee",
               "supported": true
             }
           ],
@@ -696,28 +696,28 @@
               "device_profile_id": "BambuStudio:bbl:bambu-lab-x1e:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab X1E 0.2 nozzle",
-              "revision": "sha256:abab217e4bd276809897ace2dd57d23aa0c6e24763d6f198c78595ed49d92fda",
+              "revision": "sha256:f7277a9a136397792cdb5a7d195455ffdb73d2bc0ef24cdbd81e4bff430cca96",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-x1e:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab X1E 0.4 nozzle",
-              "revision": "sha256:5d71dbbb23e1ac4b72bb75e77f8875ac32f2729139258ea6c908147abd3ae521",
+              "revision": "sha256:6bc33bc8eb67a915cbf49ecd60b45c711af0050db78849e34a8f081a45e138b7",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-x1e:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab X1E 0.6 nozzle",
-              "revision": "sha256:3f34b18fc7d9de27dfcf9f3ba842074a4d786f3eb9e47b475968fbaa11f1d8e3",
+              "revision": "sha256:56faf5baf052991075a4fac50b47f67b1f9536fdecf098bf9e7c569f727db46c",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-x1e:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab X1E 0.8 nozzle",
-              "revision": "sha256:e7cc33eac2a5bd172f98274c17f5690be6a8cecaab5209db753737d73ff0e657",
+              "revision": "sha256:7ba81d88a418228f31c53ed1db8de895f80800344c4a9af16b81b3a7efd4fb66",
               "supported": true
             }
           ],
@@ -745,28 +745,28 @@
               "device_profile_id": "BambuStudio:bbl:bambu-lab-x2d:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab X2D 0.2 nozzle",
-              "revision": "sha256:ba2bb0f8e730b0819aded364e83dc70314d3630e6620bfacbaf509896f98f637",
+              "revision": "sha256:cbdc560835a09e9643c2e0e5791df54a139b960561b770376c09521140706e4a",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-x2d:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab X2D 0.4 nozzle",
-              "revision": "sha256:ce36f1dce5fc3a6f0b28a00b630903c7014b8551bce86e02e3e7c1f9f3bfe6ad",
+              "revision": "sha256:e62fe5ad7d864e649460ecddc6f21bb8cdb0463b20a0e33f66fd797e9b438bdc",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-x2d:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab X2D 0.6 nozzle",
-              "revision": "sha256:e372da8be5d04a004c7ed43c9f155be37f542fb9c3678595c0503db97288fd50",
+              "revision": "sha256:0a6f9539aa021278e48bbbd1f3ccae76613d49ecd0fc9c9e33ad053525c872d5",
               "supported": true
             },
             {
               "device_profile_id": "BambuStudio:bbl:bambu-lab-x2d:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab X2D 0.8 nozzle",
-              "revision": "sha256:69ae9f6d3b0885b9d139659563dfc3d187fd402781fb81aa4fda7879422c40f6",
+              "revision": "sha256:29e587bb510ac4196b3f11b27eedcac64f8899d5bacc0347b2711cd1c389076f",
               "supported": true
             }
           ],
@@ -849,28 +849,28 @@
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-a1:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab A1 0.2 nozzle",
-              "revision": "sha256:0853cae7a3f1f04ccd5d2b128dd23ab83e914e3338e6705baad7c96e81c34bad",
+              "revision": "sha256:cbf1efa604ab5aed71442614d061638effb7392decbd00399c431f154b54ab1b",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-a1:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab A1 0.4 nozzle",
-              "revision": "sha256:0b00d3c75909746b5a08efefa3ed65c9edfe4dc453e47c0c14fa56255b2130b8",
+              "revision": "sha256:518af0561f8970d7ac684cba0499cc2d40166c0d92ba58a69f4e1cda9e709c83",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-a1:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab A1 0.6 nozzle",
-              "revision": "sha256:41fe6e481713dc77f7c3136edd744961118bb631cdeeafd9b798e51a2c4c22ef",
+              "revision": "sha256:2119fce7aa05e92c8552ea80129d2ced26823449647dbf8eb02bd2efe9d25a5c",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-a1:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab A1 0.8 nozzle",
-              "revision": "sha256:54107ecf7affc6aa0139647e66f9e87556540e8520438f518c2c5fe2d4173b00",
+              "revision": "sha256:f2367e79d2ee0def5c5b30eedcc3b0ea1f178f0cfa6346b0b673b4e197dfe37f",
               "supported": true
             }
           ],
@@ -899,28 +899,28 @@
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-a1-mini:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab A1 mini 0.2 nozzle",
-              "revision": "sha256:7e31d2c12927ab30e2117cd40b3cefd0384ae4318ef854cc1045e8c7b7a1d299",
+              "revision": "sha256:f73edbabb6b51d2f4967a9d508ee0a813b04753977c08177f8b7f9f1d137ba85",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-a1-mini:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab A1 mini 0.4 nozzle",
-              "revision": "sha256:2e3b69f9d4deed278bf897002ffb0ebc00bfff1869ad6fc301de7db34176424a",
+              "revision": "sha256:dce8d403e6492cc90df7db1dc2d3192006c8a8ff2ea7dce9e5db3abe480fa34d",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-a1-mini:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab A1 mini 0.6 nozzle",
-              "revision": "sha256:87fa7360c6ff283b63b91b199e38a6253fe09c689f3a1d7674f5b0cf370ad509",
+              "revision": "sha256:26ca202d1a0900e14dea9c09267143fa2fa7279f21a7ed00857863c894b0f19d",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-a1-mini:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab A1 mini 0.8 nozzle",
-              "revision": "sha256:30df372ed4da6b28a27531b031db62b45e8419b92f0ed9e32350b687f8e81ad0",
+              "revision": "sha256:c6a83716a2cd3d70e3d2f2389cf882f84984307c92450d615b5c9dd239cae3c5",
               "supported": true
             }
           ],
@@ -956,28 +956,28 @@
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-a2l:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab A2L 0.2 nozzle",
-              "revision": "sha256:057d845409cea160eacfa2e5770e334e73541f33c0ad7ee593e9552c98dd7726",
+              "revision": "sha256:f1d3b2d9766f8019ac61f09806e1dbcad81bae2db8a29f28be78ab41d7616c75",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-a2l:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab A2L 0.4 nozzle",
-              "revision": "sha256:dd64f34335cbbf8107422d812f943a60f47c9fbecaf31c98d1538f932b28f762",
+              "revision": "sha256:cb75c461927ef523c2c15dce057a4b4922d37dad35997f46f72ae95719b645e0",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-a2l:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab A2L 0.6 nozzle",
-              "revision": "sha256:ba5ec6289d4052a0ff6462f5420ecefa45857dbe011139bea445441ca10d2770",
+              "revision": "sha256:a7a3c70e6c4d304fffcefa3d46a0881f9c2af85a03d692a0c88ef418d8f93a0c",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-a2l:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab A2L 0.8 nozzle",
-              "revision": "sha256:f5aacf72cd8168144437b8a033bdeafe8aaf3a59151e0f1ecafe1eca42c94ff6",
+              "revision": "sha256:08d7523e7dbc148947f9944deb4a5f4a776651e348c6ecb93123e16ad50de1c0",
               "supported": true
             }
           ]
@@ -1004,28 +1004,28 @@
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-h2c:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab H2C 0.2 nozzle",
-              "revision": "sha256:258c03319636ec72ffdd383f20781a1b7b3ccc8f3d47cb0b4ceb7446d243d419",
+              "revision": "sha256:3ae4df8abfdcdd3e0d31e7d1b02ec3c275364563992d87f6a19f7cdbf2a136c7",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-h2c:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab H2C 0.4 nozzle",
-              "revision": "sha256:28237c73042e01ea791c06560625e7c21d5ce361f494cd1e3bcf5cf77bc69573",
+              "revision": "sha256:bdfa46b295b87bc6d90d4fa399277962c215ced2722bea657aa3a447c4021342",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-h2c:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab H2C 0.6 nozzle",
-              "revision": "sha256:487989d38be0a76cae497d5580d77aebb3bb87e22f7e2ef3da38c70b387f13e7",
+              "revision": "sha256:f1dff9b48e7c52483263b2f807662f3813a62bc5d1b5d5852b06bceb9d0682b7",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-h2c:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab H2C 0.8 nozzle",
-              "revision": "sha256:67d3485990d137e7126a10bf15289c9942b3952350b4d89fd54094336b3bbd3a",
+              "revision": "sha256:896e039d201b8b1b7616f8de2a24841d2847b8b397b5673a9b599b92f7cce95e",
               "supported": true
             }
           ]
@@ -1044,28 +1044,28 @@
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-h2d:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab H2D 0.2 nozzle",
-              "revision": "sha256:c1b318cdbbcb851b92c11c1d1763fdce6a2aa4f7568cd998dcdd7dec36a12fd2",
+              "revision": "sha256:c8e9cded02b9619e9b5c73d861b1493ca48ab9afb1b6db3177d91f4b643d1804",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-h2d:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab H2D 0.4 nozzle",
-              "revision": "sha256:e3209bca2b79ac12ca1be595720dd01e1be01855a846a3001b674b0e443c64b0",
+              "revision": "sha256:f6f277377dbc5d37d3ede4455c8d3abe7070cd85cee35e4dfa408a2d6de95206",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-h2d:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab H2D 0.6 nozzle",
-              "revision": "sha256:91434a527fbaf3100a56bbb6565a129598eb00d05ea66661adabfbcfceee6a6e",
+              "revision": "sha256:8946bb8fc1ad9bcdf4b7cb88a36a2984a4e27ce8157bb42434f2bbeaa47e4222",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-h2d:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab H2D 0.8 nozzle",
-              "revision": "sha256:e12e4a161d1a1f30aab65a6506fab63fbaad467485f48ee72e9bb1d4737966fb",
+              "revision": "sha256:120dc2d259914382dbba77f8e79de6eb94d711632ce00f45c58d7b58b6fe43a1",
               "supported": true
             }
           ],
@@ -1092,28 +1092,28 @@
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-h2d-pro:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab H2D Pro 0.2 nozzle",
-              "revision": "sha256:b8e2f6027ae28a1a3a72daa3a07eba1378d5308b10dccfbd20f825f63dbe4eb9",
+              "revision": "sha256:755791a8c8c5c6ebe2568e0767d8ef94cd958e3e42838127d3f8685cb6cc0810",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-h2d-pro:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab H2D Pro 0.4 nozzle",
-              "revision": "sha256:2a77a3d750674154ce1188b81617cad8ba0d1b62f63d7bb0461a74bdebcff3fd",
+              "revision": "sha256:92187cf2d7ec07b60c7c7aea859f31eff16054915efcdb1e82d575d2b3a4d090",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-h2d-pro:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab H2D Pro 0.6 nozzle",
-              "revision": "sha256:48793a22d11af8b80b56cfa62155d9d54e13158b594994d9c683037e660efc64",
+              "revision": "sha256:dec5217221499540458b7a7b1a43f68f29e28a0c899d267e8072f9133fc55daf",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-h2d-pro:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab H2D Pro 0.8 nozzle",
-              "revision": "sha256:da12ac25949671591038c0f2533cf71a7be9ac468f2e751680eb98503f0125e2",
+              "revision": "sha256:222c1deec5fed1e9428fa2a719491bcd45974ecd9262a8a0b39bcc0b38e5add7",
               "supported": true
             }
           ],
@@ -1140,28 +1140,28 @@
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-h2s:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab H2S 0.2 nozzle",
-              "revision": "sha256:6f1b43a9dfc0fa6cf4685f7fe2d1da631e4bd80b3f5531f7408c732e8717061b",
+              "revision": "sha256:334b1e807d6967265f2fef423b4ec79d227f803c83ca59a2465e95b96406df40",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-h2s:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab H2S 0.4 nozzle",
-              "revision": "sha256:b85e2c0f243e05a95a42ff2889f17dc5554781670b921d2cc8c744a065884ca0",
+              "revision": "sha256:5e402b90fce78497cbde2c74b802bebbe8ca2d09923b3d8d5f204a2cded9cc33",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-h2s:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab H2S 0.6 nozzle",
-              "revision": "sha256:5b0733a220ee2c36b5052e0144c3a346a68846dc689de31803d90d52ca3059a9",
+              "revision": "sha256:0c60eac6ebd9e13fb87900e1006ef2f1dd957df7ddbb6ba5da0b536f31710b46",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-h2s:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab H2S 0.8 nozzle",
-              "revision": "sha256:7b355e3a4f112ebee0dbbbb25c48b7ccb1bf2965c7cbb9ac267c1af6c24d42fd",
+              "revision": "sha256:3fd0cf4de9d601c2178f343c76a97e9daf2a6a4f6675e4f23d5ae3e07344bdad",
               "supported": true
             }
           ],
@@ -1188,28 +1188,28 @@
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-p1p:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab P1P 0.2 nozzle",
-              "revision": "sha256:90d9ae6424f48a7547b2d17aa9c06ba1138b99be2d9fbad9543031dfb2d7aa2c",
+              "revision": "sha256:7a7f439385b05cae67073309171d681ca5c417e6b423971b6f7f7fc9733d978c",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-p1p:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab P1P 0.4 nozzle",
-              "revision": "sha256:4ad6f8afe4dc91a8fea5ed93932b7fe3626816ba0ca785ce2cda91c5b63f0704",
+              "revision": "sha256:c314c7a0977f2a8210d2dc1401978a5d419a908335dca18daadc559be9985eb3",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-p1p:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab P1P 0.6 nozzle",
-              "revision": "sha256:472e3c4d7c27420ada492cc9d31cd3c6fadc24886b0804cca94a358a984d9d47",
+              "revision": "sha256:872a82c671245337c99eff5637f90968086890e766f1ee52f1c938f9293eef18",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-p1p:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab P1P 0.8 nozzle",
-              "revision": "sha256:1c74d47dbbbf51dcede67393a1e2e4f92eb775850bc7920293c2394c928ed760",
+              "revision": "sha256:8f4ac72bcea8ff81e0609f21757d6830a3d2bbea11837d88333971556c449576",
               "supported": true
             }
           ],
@@ -1238,28 +1238,28 @@
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-p1s:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab P1S 0.2 nozzle",
-              "revision": "sha256:58def0251618adcc79b8cb815e32ff58e30feebc8a2aa5af0acd797ddfeb5142",
+              "revision": "sha256:8ed6b653bb24ba44b8bc6057302f6ad2d14110d6a43b6f8aff7e3b3e24459a4e",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-p1s:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab P1S 0.4 nozzle",
-              "revision": "sha256:31914fb9b6928b8088e8157d42025f0f6c6b4903e4c2f4156f8347c1f3410692",
+              "revision": "sha256:d2f2f5c29a816d204064fb5e47262d4f27f26a9de87e036691debb8c14930023",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-p1s:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab P1S 0.6 nozzle",
-              "revision": "sha256:50d5d2b18e253b735f7506ef8af7afeed5612192c93dae38f59cfe57d2569e28",
+              "revision": "sha256:8379243333b2e251af5d926fcc631d5abe9a5371a0e2c2de1d0fd6b4960474dc",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-p1s:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab P1S 0.8 nozzle",
-              "revision": "sha256:33ab5059cf1783b532f83f8c8cce640791eb85f1368964085cb70e1098b88ad5",
+              "revision": "sha256:d8ea5fdf2b6b3a4b2e4e6f1335d8ff126e8caf38dbf36461cd19b2fd5235d30b",
               "supported": true
             }
           ],
@@ -1288,28 +1288,28 @@
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-p2s:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab P2S 0.2 nozzle",
-              "revision": "sha256:7d5830995430414336565ae42fd95569e046a5f175475633cb77c2e761655344",
+              "revision": "sha256:8bfd6692d498b1117de10445c52ea2a6ed016599a35d0c9ee204018ee9f321a6",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-p2s:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab P2S 0.4 nozzle",
-              "revision": "sha256:64821e3730c39354562e0d92d0dec8c2abc5cbf5599d3ef86255a6d131a894be",
+              "revision": "sha256:91e791bade8b5667b04acb5344f6709c71e6f53e1db88f818497059424e9b183",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-p2s:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab P2S 0.6 nozzle",
-              "revision": "sha256:8583e5a40768d7492f3d933b92c81f5fa2f82f2e2546e5fe237be897505368a1",
+              "revision": "sha256:c1b66c139102c56e9e08823311549e21a2e907d74e4f4fb6df95259f5e215952",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-p2s:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab P2S 0.8 nozzle",
-              "revision": "sha256:c976c240d320af469bb56ef1e73ecbefbebeec3bfaea7ba824a71c5220c8424c",
+              "revision": "sha256:e1d9fee3e84a1a717e6b599d7f50e4f8cd1247b2c3be99f60de27b6836065670",
               "supported": true
             }
           ],
@@ -1336,28 +1336,28 @@
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-x1:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab X1 0.2 nozzle",
-              "revision": "sha256:4f9d20781ecb030a86c37a29e258a1bda2f020824c5a3abaee77e025d841b8ae",
+              "revision": "sha256:e1eb1c4e2ec4836c4a2cf0640841c6fc25c44b4b30fc3c3ccfda53919994808a",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-x1:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab X1 0.4 nozzle",
-              "revision": "sha256:348baf471b0790166398bf73846f4bbb4821b4810dd880e6606f353329547112",
+              "revision": "sha256:7b2535d779b9bd19429b37728d6471b6ded104aea95bd3dbb3e05249b970f505",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-x1:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab X1 0.6 nozzle",
-              "revision": "sha256:4bcd898647cd05ec0b0359b9a69d2a60ae2aabeb018958368173ab4a0647e817",
+              "revision": "sha256:fa3ae7fc98238320f98ff610ded1e5bfb084622a0164853b5cf99b0e0214e70e",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-x1:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab X1 0.8 nozzle",
-              "revision": "sha256:b8c1db86fed9999fcaedc57fc089eac4bb8ff938cddcabb4afa4516a586a2016",
+              "revision": "sha256:cf031e325082571dd505db9034cfc9ffb6205a1dfad195395919d847c8b18ab8",
               "supported": true
             }
           ],
@@ -1386,28 +1386,28 @@
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-x1-carbon:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab X1 Carbon 0.2 nozzle",
-              "revision": "sha256:e6a895fb182e1998911a029243f33df5b501cea8689831417b55f468e9aca077",
+              "revision": "sha256:811b136634d9100622c26757ba885e79ed453d6851fa62da522d5e3a23d8b496",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-x1-carbon:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab X1 Carbon 0.4 nozzle",
-              "revision": "sha256:5cb5cfdb033c2fb3477ef7bd0e09ad61d40bc92c65d3a0da063d7ea406a6476d",
+              "revision": "sha256:7c0fe3f984013b0fb08da6aaa78c6bb3b8a500c9196aa65fbbb238084a6a4a47",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-x1-carbon:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab X1 Carbon 0.6 nozzle",
-              "revision": "sha256:bb716f406c7dd33cc6554cffeaaf651d6e9d75c6aca7f478e4790849a8da8513",
+              "revision": "sha256:d254fbc9289e40f1e581d8169bda4cdf16bc1609714c1895368c14ee9b81ded9",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-x1-carbon:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab X1 Carbon 0.8 nozzle",
-              "revision": "sha256:642fd05037367accbcbf1aa4274ba75fe11bf5a3b24d88b17d94121451735ae1",
+              "revision": "sha256:306b5c04b2caa44fc1fa7fb61cc97c7d6fe0597759a5c3b8590281e1bfb9b66b",
               "supported": true
             }
           ],
@@ -1436,28 +1436,28 @@
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-x1e:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab X1E 0.2 nozzle",
-              "revision": "sha256:7260fed318c1f8f810c2064e790d6e20d3dd084a24c903ddb9453065b522609b",
+              "revision": "sha256:2cea8e8ef05d83e57522f9cc8d0a35541ca0294bcc62b0381d4a09546d0fa7fc",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-x1e:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab X1E 0.4 nozzle",
-              "revision": "sha256:e440e9549723fcedfd26a4eff6519f5f958c50afcd1da0f0b94c2361e287f4d5",
+              "revision": "sha256:315d8eedd6c21371b6393dcdfe8e8ce16803e6bf27dec278500219bfb7718c67",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-x1e:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab X1E 0.6 nozzle",
-              "revision": "sha256:a2218306091972f0a585651d195ab3ed4c1432fe1115a29937ac5beb2239a202",
+              "revision": "sha256:ce43f5f72fd6108eec638b0c720f0b6a6a3ac19e3b0d1d02f95cf38c3b744964",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-x1e:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab X1E 0.8 nozzle",
-              "revision": "sha256:b2b5565aed4446088b0c129d32585f4b29e5ca72724769c99794cff331240835",
+              "revision": "sha256:6a7e0a66c3b4d144fcbbbcba43f420006cfd8d2884b062932fc70a61da0fcf15",
               "supported": true
             }
           ],
@@ -1486,28 +1486,28 @@
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-x2d:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Bambu Lab X2D 0.2 nozzle",
-              "revision": "sha256:a25d256e9394e8c473a5a3eb3d24e4470561dd95906a0e9b614099b3bf0a1c6e",
+              "revision": "sha256:a7209115b35375495332ce4fcfbfecd4681a9725f084a47efe716687c8ec06f1",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-x2d:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Bambu Lab X2D 0.4 nozzle",
-              "revision": "sha256:be53a0fe78c90eea816cd10e3087c9594e1cf3f7554af13a92db1d2da00bcf0e",
+              "revision": "sha256:9d374148f4d6cbbe8f1132b8f746dc6ff3f6466535829d06839fd0e9222ca012",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-x2d:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Bambu Lab X2D 0.6 nozzle",
-              "revision": "sha256:7135cea18eb54cba2d1ac77df3c574c978163dd3d278914137f5f96bfe35f44f",
+              "revision": "sha256:73727bbd4d46dd43f89cb08ce539d1f2d9baeb899446b4a5c2696578e3ad5cd1",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:bbl:bambu-lab-x2d:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Bambu Lab X2D 0.8 nozzle",
-              "revision": "sha256:3aa20f834ad2f196e88525fd105ea1ecf2aa3156e59c496f8bc5362e734e5b39",
+              "revision": "sha256:2bfeec19e2d2e7ae84ccd76564dfa53e98fca50978cf7858ef1a2aab42aad8c9",
               "supported": true
             }
           ],
@@ -1600,28 +1600,28 @@
               "device_profile_id": "OrcaSlicer:elegoo:elegoo-centauri:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Elegoo Centauri 0.2 nozzle",
-              "revision": "sha256:a87b0a5abff90cbf0a705168abb071195b2fde3bbaee1ffa20877e537e0585e8",
+              "revision": "sha256:92a0d4de41eb1ce848ad2172627211104619e61a0acd5393cc27778c12737d30",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:elegoo:elegoo-centauri:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Elegoo Centauri 0.4 nozzle",
-              "revision": "sha256:62191dd182037e42c8a4b4c7b4d0485c40ad2b3d0530e631be201e59dcd400db",
+              "revision": "sha256:ee4e2591046db8b2d4baea1151a5c473a390e7437a4cd2dbfc8eb0df2e69e86c",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:elegoo:elegoo-centauri:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Elegoo Centauri 0.6 nozzle",
-              "revision": "sha256:efb4375f5f7f25a1de80add59ced10c13b88c14e8b38b7977d2759c3d3f0a41c",
+              "revision": "sha256:19c976de5a43bc10bdb946eb14582b16761216d2722c54f918b11e58962467a9",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:elegoo:elegoo-centauri:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Elegoo Centauri 0.8 nozzle",
-              "revision": "sha256:a9a3fd0b176ae864047630be97e97a279c01ded4e03c74f9c4b16cdad0481551",
+              "revision": "sha256:72d42066b1094f48cd276b405c01c6139bc90cfa7a4fa29468cd934d572a8606",
               "supported": true
             }
           ],
@@ -1650,28 +1650,28 @@
               "device_profile_id": "OrcaSlicer:elegoo:elegoo-centauri-carbon:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Elegoo Centauri Carbon 0.2 nozzle",
-              "revision": "sha256:3e7e7078acc3d1cb0fd2a3eac2c60d42a98cd1602ad42761e8d350229969460e",
+              "revision": "sha256:9fb3c3656ef4689c7cd498441ab30709951febf5a0ed31fd3104c4f722d512de",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:elegoo:elegoo-centauri-carbon:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Elegoo Centauri Carbon 0.4 nozzle",
-              "revision": "sha256:16080db1396a30f3fa48f61716292721acdf17bcb1b4c3be7a48b469517cda43",
+              "revision": "sha256:e050c26858e8dc51cf6dd3774109b550b6ff2f30e20136139a9fbd06b4fa9119",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:elegoo:elegoo-centauri-carbon:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Elegoo Centauri Carbon 0.6 nozzle",
-              "revision": "sha256:fb33458b42fbb1c789dc9d4b8964bd3588992028c0d8da18d85465985c0c5f86",
+              "revision": "sha256:b5e2d820715fee2ee36bb2f8621acd09ac85cda628e089ec7cafd0ed7f0d31b7",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:elegoo:elegoo-centauri-carbon:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Elegoo Centauri Carbon 0.8 nozzle",
-              "revision": "sha256:72af60d8647a60575c4fb9169a40d281d4366659b8721d1f28ebcf56476c6e80",
+              "revision": "sha256:04e2c19b1b5827793a0fdfda69bf2fc06d8e620f9a2a97c1e1ae65db234c3370",
               "supported": true
             }
           ],
@@ -1700,28 +1700,28 @@
               "device_profile_id": "OrcaSlicer:elegoo:elegoo-centauri-carbon-2:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Elegoo Centauri Carbon 2 0.2 nozzle",
-              "revision": "sha256:b90f2fe0b2b835486741ed9e3082b543725570019215ea5a1d8babcfb8e27d1c",
+              "revision": "sha256:771d5ada4bae423eb650d744380edd09c653524096b4650ad15a22063fb46c27",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:elegoo:elegoo-centauri-carbon-2:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Elegoo Centauri Carbon 2 0.4 nozzle",
-              "revision": "sha256:b53eb220e0cb65f089317582fdeb4c468e774aaeb1a67a6081bbf0579db90f3a",
+              "revision": "sha256:c873f73353ca3a1120cd86fbc53ff3677faa442e5c8491e959ebdd247461bd18",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:elegoo:elegoo-centauri-carbon-2:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Elegoo Centauri Carbon 2 0.6 nozzle",
-              "revision": "sha256:b8de5ca1b742d4d4ae1aff77902fc8ee93ac58dff6b854fcbfc7579e48b28d69",
+              "revision": "sha256:6c1be6af36f8ca46bdf1d84a14da986a76d561051984844e94a1d8ed1e28e0b3",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:elegoo:elegoo-centauri-carbon-2:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Elegoo Centauri Carbon 2 0.8 nozzle",
-              "revision": "sha256:1468917f3d2cdc88834ef49439ccc2591f4813983a80dfa05d8350fb7ce66aa3",
+              "revision": "sha256:f6593a9ebc739f08ced76b6f9796d9477c4c718ad75697dae9f5fa28c9998834",
               "supported": true
             }
           ],
@@ -1815,28 +1815,28 @@
               "device_profile_id": "OrcaSlicer:snapmaker:snapmaker-u1:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Snapmaker U1 (0.2 nozzle)",
-              "revision": "sha256:104d89286abb5f6cacf6a12cb1a0dfbe1d556e59cbb0a6ade87757f7058161a6",
+              "revision": "sha256:ae870483f8e862e6cfc27ef948f4543d649648ae8c0680771f1edf565d594af8",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:snapmaker:snapmaker-u1:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Snapmaker U1 (0.4 nozzle)",
-              "revision": "sha256:dcd30a6a1a51bfe87e8f65adbf4e77d7997329d261dd5629a7f9d4f6a93726b5",
+              "revision": "sha256:5ebb936139374fb8eb0239084c81986c4bc86194066e30821dfb3a370b7db223",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:snapmaker:snapmaker-u1:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Snapmaker U1 (0.6 nozzle)",
-              "revision": "sha256:a6ba21d5ee9e4c4d8692dad828653424329c0aff259ef8af23255ed8fb4fae33",
+              "revision": "sha256:9b59e7000eb1cd12113c802fdd78e403fa2a2db243f70123e56b2fdf7b21f6a3",
               "supported": true
             },
             {
               "device_profile_id": "OrcaSlicer:snapmaker:snapmaker-u1:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Snapmaker U1 (0.8 nozzle)",
-              "revision": "sha256:3a6950eaecb683bc117d5f325d88d34924bbe71b962ea3acc37eeb6179b75fcf",
+              "revision": "sha256:c54f4f9b1fc354168c1bb2fa962903bc9b043f48b56b6de8e8c055259262328f",
               "supported": true
             }
           ],
@@ -1930,28 +1930,28 @@
               "device_profile_id": "SnapmakerOrca:snapmaker:snapmaker-u1:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Snapmaker U1 (0.2 nozzle)",
-              "revision": "sha256:4c05b80e1e2b99336453b0f92a45e932dfda58f94566be6bfbda997c81e63f74",
+              "revision": "sha256:e0d0489212911a9f1f54229194d3782c0b6d64c5ee8a6e943100a1bc51c99e89",
               "supported": true
             },
             {
               "device_profile_id": "SnapmakerOrca:snapmaker:snapmaker-u1:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Snapmaker U1 (0.4 nozzle)",
-              "revision": "sha256:3a1d28f136e687221bf22af9f5b72829e57a28545a15f4e69cf1a7100b8ed614",
+              "revision": "sha256:e27490bfc0931108ba39e7508021db21e278668a565515649abc704a05b8a035",
               "supported": true
             },
             {
               "device_profile_id": "SnapmakerOrca:snapmaker:snapmaker-u1:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Snapmaker U1 (0.6 nozzle)",
-              "revision": "sha256:9636102049f6c9c1311f049f0a1be35849d25933d881612396ec7b375fc23770",
+              "revision": "sha256:790a2de397ea6589d944ec2a7a0b5e25e371b1a45a5891705b1a6a9a939cb03c",
               "supported": true
             },
             {
               "device_profile_id": "SnapmakerOrca:snapmaker:snapmaker-u1:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Snapmaker U1 (0.8 nozzle)",
-              "revision": "sha256:fd7d233295514e71da58866d85cb5959793fca96566efea614e30fe4ac83c061",
+              "revision": "sha256:41efa045550170873e9e6de2bc9ece682afd91f99401d79e5ed6fc6636bf397d",
               "supported": true
             }
           ],
@@ -2040,28 +2040,28 @@
               "device_profile_id": "ElegooSlicer:elegoo:elegoo-centauri:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Elegoo Centauri 0.2 nozzle",
-              "revision": "sha256:ca6cd0ff1a6ed23b0fab3d9be64c9af65fdaf1a57b8b5cf286274f606cf9d5fc",
+              "revision": "sha256:105616d0c33f382f7d319e6f151956496e56eb7a552e89b383368e4e02818410",
               "supported": true
             },
             {
               "device_profile_id": "ElegooSlicer:elegoo:elegoo-centauri:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Elegoo Centauri 0.4 nozzle",
-              "revision": "sha256:ca3a159a36d71ff71661090178e2ae8cdd64a50ade5f16853c2bf5b9d91abca1",
+              "revision": "sha256:3e8e610288bc3b8d81d982509d821ad39950d65d32045a0374edc72311a3b7db",
               "supported": true
             },
             {
               "device_profile_id": "ElegooSlicer:elegoo:elegoo-centauri:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Elegoo Centauri 0.6 nozzle",
-              "revision": "sha256:f4b049b8aa216eda8e0fdef7e685c63ccd6decc92064c29d07c8d7791b524efe",
+              "revision": "sha256:f2cab0b1d14d9c9484ceb68cf3c8e2a1cf04d555d622eb1f945241fe4e170a78",
               "supported": true
             },
             {
               "device_profile_id": "ElegooSlicer:elegoo:elegoo-centauri:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Elegoo Centauri 0.8 nozzle",
-              "revision": "sha256:14324423bb7e75ab5674012ec3a83abfecc836ccbae48a637abbc2f83375e5c1",
+              "revision": "sha256:464a82b14a8340ab7026091046d0a787eb271289890cdf6f8c0153334c2876e4",
               "supported": true
             }
           ],
@@ -2086,28 +2086,28 @@
               "device_profile_id": "ElegooSlicer:elegoo:elegoo-centauri-carbon:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Elegoo Centauri Carbon 0.2 nozzle",
-              "revision": "sha256:17454ffe58861c1c49af5539254ae23eba258cf7638767023a5557601ec7e5f2",
+              "revision": "sha256:395f866609a40d3741312194c269ab07fc09913c458694be243f6fd49dde5146",
               "supported": true
             },
             {
               "device_profile_id": "ElegooSlicer:elegoo:elegoo-centauri-carbon:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Elegoo Centauri Carbon 0.4 nozzle",
-              "revision": "sha256:109af1eb922112b8b9fb6dd82ba50e5a0c71a42291b804af28127dd615584cb1",
+              "revision": "sha256:b683a022d43a103390ba33c046c2431575364934fde727d209a51e953c58d385",
               "supported": true
             },
             {
               "device_profile_id": "ElegooSlicer:elegoo:elegoo-centauri-carbon:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Elegoo Centauri Carbon 0.6 nozzle",
-              "revision": "sha256:fcdcb28d441cee35526999eda5a7928589598fec26466c48928e337c4733b2dc",
+              "revision": "sha256:df730029cc7b8325c602fbcd47448833c06c2c6ed876a02261aae43cb1e6a7ed",
               "supported": true
             },
             {
               "device_profile_id": "ElegooSlicer:elegoo:elegoo-centauri-carbon:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Elegoo Centauri Carbon 0.8 nozzle",
-              "revision": "sha256:d8c395256ccdc257838a3ebff3ea1414a4e3740b0f23e36e7014c698405666f3",
+              "revision": "sha256:74ec990c06101d784c8416b6e2d6c1dd88b04cbe9615b2d30dcf05f226e97d21",
               "supported": true
             }
           ],
@@ -2132,28 +2132,28 @@
               "device_profile_id": "ElegooSlicer:elegoo:elegoo-centauri-carbon-2:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Elegoo Centauri Carbon 2 0.2 nozzle",
-              "revision": "sha256:25293a0c29d5bf46fac487eb5a0db560a736d2a89dad63bc81183af8ec9b18ee",
+              "revision": "sha256:1e17dd41b7d42eed1cd54159546e93ed0c314a22306a63741100ba16158d1832",
               "supported": true
             },
             {
               "device_profile_id": "ElegooSlicer:elegoo:elegoo-centauri-carbon-2:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Elegoo Centauri Carbon 2 0.4 nozzle",
-              "revision": "sha256:e70458b66728f2751b3f5fdade16b0eb6b4324f94abbd8eafd01f056bbffc744",
+              "revision": "sha256:9e1d1a528a7ae5404f199808eceef808736b4f0160cb22478faa6a2122150a4b",
               "supported": true
             },
             {
               "device_profile_id": "ElegooSlicer:elegoo:elegoo-centauri-carbon-2:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Elegoo Centauri Carbon 2 0.6 nozzle",
-              "revision": "sha256:f28a25f826c48d147ec4f12787b8cc91613a4851a444c76ee419c50e6b07d9e5",
+              "revision": "sha256:5c05661f20abf440da8874906d5b33cd135fb52302aa94434d0617fc0e37889b",
               "supported": true
             },
             {
               "device_profile_id": "ElegooSlicer:elegoo:elegoo-centauri-carbon-2:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Elegoo Centauri Carbon 2 0.8 nozzle",
-              "revision": "sha256:06463bb1a536b440d0f24a01a702c460e0d92b77ed45c2685c2b39ef6e7b6883",
+              "revision": "sha256:7c06918babde80b3ab61df6e83147dd053522b72777a52062d59226d69fed55e",
               "supported": true
             }
           ],
@@ -2243,7 +2243,7 @@
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-1:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Anycubic Kobra 1 0.4 nozzle",
-              "revision": "sha256:5a52ab56018236f77ff963fde47c28f3c650f4761100db0113e29b30f9f55447",
+              "revision": "sha256:741ae3e314ef80fc00c50b6ca5a0e921673953c559b7c0ea7e441d7257cf5d3c",
               "supported": true
             }
           ],
@@ -2272,7 +2272,7 @@
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-1-max:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Anycubic Kobra 1 Max 0.4 nozzle",
-              "revision": "sha256:268bd56334e54a5b99db0bbbbb07db400300a092d8a77c23a2e70a5697acb2dd",
+              "revision": "sha256:34143d03f2ce4260a61679a86a0c519030fdc1ed23949e56428167f055ae3ded",
               "supported": true
             }
           ],
@@ -2301,7 +2301,7 @@
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-1-plus:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Anycubic Kobra 1 Plus 0.4 nozzle",
-              "revision": "sha256:044b14b92ccd0db05c414e98ab9d5a0b3cd24cc7168d7602139d7fad4cca4868",
+              "revision": "sha256:9692e31532be6e80063ce164a17c8037f65a6da9ade3347954ad1442f12b70a3",
               "supported": true
             }
           ],
@@ -2330,7 +2330,7 @@
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-2:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Anycubic Kobra 2 0.4 nozzle",
-              "revision": "sha256:04daaa11c3684ded976d00a6fb5d2dfbb04e7dfa8f7bd0b3ca5dd5f12798696e",
+              "revision": "sha256:5d78eba467bf8bff5819b5a1d908a713d96352accb2bb0aab9e145c646b3e13d",
               "supported": true
             }
           ],
@@ -2359,7 +2359,7 @@
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-2-max:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Anycubic Kobra 2 Max 0.4 nozzle",
-              "revision": "sha256:1e3e7b6dc61435d288124324bdc5a3a89cc5bf2b1e6148db616a08503ae15885",
+              "revision": "sha256:23882e87c6503faab22e0facc8d3f37bd78b0f7b20ec63a382748adf4ed403e2",
               "supported": true
             }
           ],
@@ -2388,7 +2388,7 @@
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-2-neo:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Anycubic Kobra 2 Neo 0.4 nozzle",
-              "revision": "sha256:dedc192e090101ff69d85f5cb7f76c9b7500c24cbace29396f1cd36a89937585",
+              "revision": "sha256:3250f2495e259eed62d7ee0f465114fdc445b56159ab62a629fb57ef97b427ab",
               "supported": true
             }
           ],
@@ -2417,7 +2417,7 @@
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-2-plus:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Anycubic Kobra 2 Plus 0.4 nozzle",
-              "revision": "sha256:2cd3dfe5c8feff2bfe98c453c35cf787bcd331701c47eb97a79e99f5ca960eee",
+              "revision": "sha256:8ab891ceb3823d5b7c3e07d94da8412cff530d1831e5aa8c5f5890bd57609594",
               "supported": true
             }
           ],
@@ -2446,7 +2446,7 @@
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-2-pro:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Anycubic Kobra 2 Pro 0.4 nozzle",
-              "revision": "sha256:67bed26064a5231de70abe64a48cb5b570ccadf8500ad869bfc89cc46d7dd509",
+              "revision": "sha256:658bf390367c52d69e53e17d6150af8df35a666ab068345c5fc9247c2abe693c",
               "supported": true
             }
           ],
@@ -2475,28 +2475,28 @@
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-3:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Anycubic Kobra 3 0.2 nozzle",
-              "revision": "sha256:47421374a4bdda4d683c530601af68e06608ef13b9e1f9544ffbb3af08f869bf",
+              "revision": "sha256:608c467d43627261c86e4466a8ac8c362345020b2de6b52e5c487c97f33ca6d1",
               "supported": true
             },
             {
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-3:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Anycubic Kobra 3 0.4 nozzle",
-              "revision": "sha256:babb19f4f7626b6b0f1f5979f76113e73840008d3b13939f759011485e0ad786",
+              "revision": "sha256:b6f8744cb4918ec85b374d286a0a249e73ae1ef32fb3d6a2fecd52ec375ba4bf",
               "supported": true
             },
             {
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-3:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Anycubic Kobra 3 0.6 nozzle",
-              "revision": "sha256:5bae9984b0e53ea7b32863af7332ef2220bcdd3552b7a50b2fd5c5f49cbc1ef5",
+              "revision": "sha256:de8403282b8ee36facf2ea11fde7c89f927d5ab174dcf463030f1122bf08e8e9",
               "supported": true
             },
             {
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-3:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Anycubic Kobra 3 0.8 nozzle",
-              "revision": "sha256:3feeaf738534f58c7cedccf727b94798de26a7e1330fc5fb9db3941cb6c8c5b0",
+              "revision": "sha256:50e6a64f720d4f3baabb7a28a8591d035d40fe9871300c2d07ad635227f18e5e",
               "supported": true
             }
           ],
@@ -2525,21 +2525,21 @@
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-3-max:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Anycubic Kobra 3 Max 0.4 nozzle",
-              "revision": "sha256:206eebe961c1a68702d8130fe9a91517eceb558fdabde503926ec3221bceb7ee",
+              "revision": "sha256:6725d4dc8a8b2c2b714db84985c95a1d2d43c3dd74190f59e221549bb12d92b8",
               "supported": true
             },
             {
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-3-max:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Anycubic Kobra 3 Max 0.6 nozzle",
-              "revision": "sha256:db4f54ddfe4d7a0941c702a0247fd653262037d599377d8e7f5e6acfc4c365f7",
+              "revision": "sha256:9deeda3e921b5ecda515177375798f4a36dd2650d952a789392beeca46f408c4",
               "supported": true
             },
             {
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-3-max:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Anycubic Kobra 3 Max 0.8 nozzle",
-              "revision": "sha256:cb18c4089f429099c9acc95176af4cfd0ac2f782416399b7c2873844a0654583",
+              "revision": "sha256:4370ba19b8cdfd7ba1f651372c99d9a1a01200c270978e64b22d2bb4e304e918",
               "supported": true
             }
           ],
@@ -2568,28 +2568,28 @@
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-3-v2:0.2",
               "nozzle_size": "0.2",
               "source_profile_name": "Anycubic Kobra 3 V2 0.2 nozzle",
-              "revision": "sha256:abae1529bcdbcadf8dfda998399ad5b6a8235956bd6cad838486572f18f44430",
+              "revision": "sha256:a6f5720b6348079d624d662ba6da729fd5eb4e9961444f1a5973c7fca518b67b",
               "supported": true
             },
             {
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-3-v2:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Anycubic Kobra 3 V2 0.4 nozzle",
-              "revision": "sha256:b99167e457f680d16f41b15e870626e3b17e8554255b501be2e3905009ac88d7",
+              "revision": "sha256:177ccbc4edf2566d0d1a78a71096899534577be3693f501843acf498305f8c40",
               "supported": true
             },
             {
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-3-v2:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Anycubic Kobra 3 V2 0.6 nozzle",
-              "revision": "sha256:5595cdfee852f8a102ee90de4efc306cf4f8c73d98ff70ef0afbed95f9705b2b",
+              "revision": "sha256:4d885c8bacbac86efe4d1352a16a8d1ac43850b82f6df82baaf10cde90f169c2",
               "supported": true
             },
             {
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-3-v2:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Anycubic Kobra 3 V2 0.8 nozzle",
-              "revision": "sha256:8c5204ceec51a66774590f5bf28d9e5e5c3f4e9bc5f477369c9bf45dc01e9a84",
+              "revision": "sha256:329814d240c3d075a83ccf58a546c7c78092ccb12fa3eacb0eef3304ca7f6809",
               "supported": true
             }
           ],
@@ -2618,28 +2618,28 @@
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-4:0.25",
               "nozzle_size": "0.25",
               "source_profile_name": "Anycubic Kobra 4 0.25 nozzle",
-              "revision": "sha256:19de74fa7f3ddc1d3797aee5ac9d1438a68680b1308b0516c0cee940ddb06c6b",
+              "revision": "sha256:e0a127090f38f34cdd1aec59b9a24b8ee37073580fe3c2c99f7d35609b10f847",
               "supported": true
             },
             {
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-4:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Anycubic Kobra 4 0.4 nozzle",
-              "revision": "sha256:6c6b42e4dbdd3f53b32d9ff7afecf17576123089cf7b52c05489f12f5067c4b6",
+              "revision": "sha256:48eaf126bf78c00ddea7bde3311d4dfe19bd51fb06bd97152d74f107a5c24beb",
               "supported": true
             },
             {
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-4:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Anycubic Kobra 4 0.6 nozzle",
-              "revision": "sha256:aab078f9efe7ef2fe179b5f21e8315f0416b2b57f05a9ffe1180fc925799d420",
+              "revision": "sha256:5db51c40325401f975489c7e7c692beea885063a3c83ef4c5bdc85fe22cf79fb",
               "supported": true
             },
             {
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-4:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Anycubic Kobra 4 0.8 nozzle",
-              "revision": "sha256:5bba6dae49511bb5d1c800de935366af4ae63ab66adb4fe3ef74b74f8685b578",
+              "revision": "sha256:bb9b7115cb61486c45be61d2c3f42e274ca968fa5fa7dcbd0e033c176e49d098",
               "supported": true
             }
           ],
@@ -2668,28 +2668,28 @@
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-s1:0.25",
               "nozzle_size": "0.25",
               "source_profile_name": "Anycubic Kobra S1 0.25 nozzle",
-              "revision": "sha256:9acd0805796b2e7889afef10c3912d19be98392bb7a01c3ef6aa036b2a1bc305",
+              "revision": "sha256:3a6fdf45ba1da59858486cf9472728139ea6e0db719556389b944647af5828ac",
               "supported": true
             },
             {
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-s1:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Anycubic Kobra S1 0.4 nozzle",
-              "revision": "sha256:f3b5b70fc4aad90f4f4c8258be1e39e578c4f36aa454f2b23a29f7050ee1b4a7",
+              "revision": "sha256:871be791b2729c322c89713dbc2e747732bf8cf2aa98c2221bb28c462ce1b3c6",
               "supported": true
             },
             {
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-s1:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Anycubic Kobra S1 0.6 nozzle",
-              "revision": "sha256:ccf99c5988b3a22699a44fa366c9e4753e329bbf6d9bd133533a55bd123cdcf3",
+              "revision": "sha256:f596501dfdbaec83d03b9ba32264e5fbabc44d1e0b18120b069da9e0bb558ab7",
               "supported": true
             },
             {
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-s1:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Anycubic Kobra S1 0.8 nozzle",
-              "revision": "sha256:43cac838e20d0b6b61f32f2a6ab34b53a477857fd0f451acb1158ab311a56a31",
+              "revision": "sha256:e92e2b000a440744796332f8a34466fc572e4245b975e11fb344e44849065750",
               "supported": true
             }
           ],
@@ -2717,28 +2717,28 @@
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-s1-max:0.25",
               "nozzle_size": "0.25",
               "source_profile_name": "Anycubic Kobra S1 Max 0.25 nozzle",
-              "revision": "sha256:f5e4b63de7b4e6b9412d95113d2db83d34aeede2623f6236f2b1aef154abdfed",
+              "revision": "sha256:ffffd041c14424403f901a7b0869c818b18656b21533ee80cfe4826ad8b1b465",
               "supported": true
             },
             {
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-s1-max:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Anycubic Kobra S1 Max 0.4 nozzle",
-              "revision": "sha256:a4cc841acf1649c5ec280bffbb0bc0f62485a1fa485eacdf4807e8dfda3743e7",
+              "revision": "sha256:68cd80fa3222e3dc05948919d80525211069e34253a466eadaefad56ebe37b78",
               "supported": true
             },
             {
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-s1-max:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Anycubic Kobra S1 Max 0.6 nozzle",
-              "revision": "sha256:d3dd455feaf345f348008a668a50518923a9dcf108cd94dfcd85ecad42f314ea",
+              "revision": "sha256:96ecff1fe917386bb4fcb5696b0d70049d227e8cebfc4082b226bf828818d7e2",
               "supported": true
             },
             {
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-s1-max:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Anycubic Kobra S1 Max 0.8 nozzle",
-              "revision": "sha256:fd95a813d9cc4abaef0ee1ccc6610e071d024e6008dc941fc2b0d22fc172255e",
+              "revision": "sha256:f8b15005bb6222cd8c2882c78105db72d916d2411c9c6f16bfa2e119a7113477",
               "supported": true
             }
           ],
@@ -2767,28 +2767,28 @@
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-x:0.25",
               "nozzle_size": "0.25",
               "source_profile_name": "Anycubic Kobra X 0.25 nozzle",
-              "revision": "sha256:a56c6127c4c05507496895b696f5c3059a05bcf649d415404e91d42419c72d85",
+              "revision": "sha256:d0087d0dfe38bd26da463d844b256a65f69cfa59ce36314114f9bfe022d0b9a8",
               "supported": true
             },
             {
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-x:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Anycubic Kobra X 0.4 nozzle",
-              "revision": "sha256:0484ee2de37f3921820651b742e26b9614225988078d84cb231e1331d21d30ff",
+              "revision": "sha256:d7c9eeee83b74c9f7fd7586cf39f068a2fe6f19ef506edd6f4c6a90b125c4f8d",
               "supported": true
             },
             {
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-x:0.6",
               "nozzle_size": "0.6",
               "source_profile_name": "Anycubic Kobra X 0.6 nozzle",
-              "revision": "sha256:80993a6d830ed3688a2f94f03743ada0d1b9e0a85a5681a9e4ed6c5714aba79b",
+              "revision": "sha256:bd24ae55ce389ff0b8b84087c89091742f98b723a9c71e5b1a8bb14aa95546cb",
               "supported": true
             },
             {
               "device_profile_id": "AnycubicSlicerNext:anycubic:anycubic-kobra-x:0.8",
               "nozzle_size": "0.8",
               "source_profile_name": "Anycubic Kobra X 0.8 nozzle",
-              "revision": "sha256:54e0ed8a72bbcf6e22c476b48c9db75e86db80f1ccf50e04be851d7f8d585b0c",
+              "revision": "sha256:13a28bfa71ac5615643b0f275622cd562ef859cf73844ef2efbd0fda4e9729e9",
               "supported": true
             }
           ],
@@ -2882,14 +2882,14 @@
               "device_profile_id": "FlashStudio:flashforge:flashforge-ad5x:0.25",
               "nozzle_size": "0.25",
               "source_profile_name": "Flashforge AD5X 0.25 nozzle",
-              "revision": "sha256:426878a9040ea25080bdfa748fc826e8bb0a03f0618e03a5e45efdbfbedcab9f",
+              "revision": "sha256:b705c03125f333f56b7e10f1f6cd160cdeb5b3bd5cd62d5c31e6fa52bd8f80df",
               "supported": true
             },
             {
               "device_profile_id": "FlashStudio:flashforge:flashforge-ad5x:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Flashforge AD5X 0.4 nozzle",
-              "revision": "sha256:cdff8516c2b2aa446b56bdbe3beb629b8c3c0c3d0dfb0e782178220045e8c4ea",
+              "revision": "sha256:2c8c612d6460519dc21dcfb794fca903f1ffec2dd3136b9eb36711b63836df2a",
               "supported": true
             }
           ],
@@ -2918,14 +2918,14 @@
               "device_profile_id": "FlashStudio:flashforge:flashforge-creator-5:0.25",
               "nozzle_size": "0.25",
               "source_profile_name": "Flashforge Creator 5 0.25 nozzle",
-              "revision": "sha256:cab642803f85c8765d86f2d7a01b72a17e95ad37216e660e3685cbc3354f2f32",
+              "revision": "sha256:ac8c552324f6beda0a4cca004ae585af3fd498360f05e53ea7e43a6a5100b44b",
               "supported": true
             },
             {
               "device_profile_id": "FlashStudio:flashforge:flashforge-creator-5:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Flashforge Creator 5 0.4 nozzle",
-              "revision": "sha256:08ebe588914990459423384da0151419a24ea7845f589de30d95adc4942a24e9",
+              "revision": "sha256:739e37ff92e2edfb33663187f3128c4bc05827c5c57302860a78a38ec5e8a05d",
               "supported": true
             }
           ],
@@ -2954,14 +2954,14 @@
               "device_profile_id": "FlashStudio:flashforge:flashforge-creator-5-pro:0.25",
               "nozzle_size": "0.25",
               "source_profile_name": "Flashforge Creator 5 Pro 0.25 nozzle",
-              "revision": "sha256:1bb297a6bb9336df6751da42fafc5fa692536c514f405ed50ae0d2326cc2762b",
+              "revision": "sha256:52698bbbb93e1f88f9bf50ee983c57416d5b0e61490db8357c1740e05b99da94",
               "supported": true
             },
             {
               "device_profile_id": "FlashStudio:flashforge:flashforge-creator-5-pro:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Flashforge Creator 5 Pro 0.4 nozzle",
-              "revision": "sha256:268a5895f1b50e62547b85373a668b29a2e03b1c846c1d0cfbdfc2e977edde2a",
+              "revision": "sha256:9ac06f5b2ec4adb1a2dd9cd48d08f80423f49670ab3fc0a7647931d9e540ae35",
               "supported": true
             }
           ],
@@ -2990,7 +2990,7 @@
               "device_profile_id": "FlashStudio:flashforge:flashforge-guider-3-ultra:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Flashforge Guider 3 Ultra 0.4 Nozzle",
-              "revision": "sha256:fbdbe8c82a249abfd50abe25d871eec9f6bd9b1591aaf03e26534a0ca2dbdc20",
+              "revision": "sha256:5ef797a3ae1f5af3d66b3b1460d27ce82a404c8a0cabf5404df261f76ac368c1",
               "supported": true
             }
           ],
@@ -3014,14 +3014,14 @@
               "device_profile_id": "FlashStudio:flashforge:flashforge-guider4:0.25",
               "nozzle_size": "0.25",
               "source_profile_name": "Flashforge Guider4 0.25 nozzle",
-              "revision": "sha256:3a0a3112356ca637fb66c32bc74ec3821895d737c242ff56f64539fa05880f50",
+              "revision": "sha256:f0486b08db68ecc884983ceb712f773c90c0340f80d621d200b74e303680439e",
               "supported": true
             },
             {
               "device_profile_id": "FlashStudio:flashforge:flashforge-guider4:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Flashforge Guider4 0.4 nozzle",
-              "revision": "sha256:189a1ab67400dca6e5371bc1900c1319b4b7ffa7a4d777704235bd1b4425fc09",
+              "revision": "sha256:b944ef6c2b7492481ccf634e1f6d0c8cf5df2a587ce71546139fcd31806d26ab",
               "supported": true
             }
           ],
@@ -3050,14 +3050,14 @@
               "device_profile_id": "FlashStudio:flashforge:flashforge-guider4-pro:0.25",
               "nozzle_size": "0.25",
               "source_profile_name": "Flashforge Guider4 Pro 0.25 nozzle",
-              "revision": "sha256:a1669590c61f4444356d661d47b50927a31e095ac11a0a07bae526cbdbc6e00d",
+              "revision": "sha256:a85f951bc9c7b18693df93e8977b61582fb5b0b7b08d10be39d5bed2c0b05e14",
               "supported": true
             },
             {
               "device_profile_id": "FlashStudio:flashforge:flashforge-guider4-pro:0.4",
               "nozzle_size": "0.4",
               "source_profile_name": "Flashforge Guider4 Pro 0.4 nozzle",
-              "revision": "sha256:b8a03b327d06913dc5f7496b8458d9013936ffbd1ab9c5c9b09b3752ec477a68",
+              "revision": "sha256:ed222a10d0b06ce1dd2355fb6d45ba55d508af0cfa85acb0b6024431c96b877b",
               "supported": true
             }
           ],

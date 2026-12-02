@@ -71,6 +71,15 @@ class CloisonneBudgetError(CoreValidationError):
         self.error_type = "cloisonne_geometry_budget_exceeded"
 
 
+class CloisonneHoleCompensationError(CoreValidationError):
+    def __init__(self, detail: str = (
+        "掐丝生成请关闭 SVG 小洞补偿，或关闭掐丝以使用补偿。 / "
+        "Disable SVG hole compensation to generate cloisonné, or disable cloisonné to compensate holes."
+    )):
+        super().__init__(detail)
+        self.error_type = "cloisonne_svg_hole_compensation_conflict"
+
+
 class InvalidSavedTemplateError(CoreValidationError, ValueError):
     """A saved template could be read but its document is damaged."""
 

@@ -876,6 +876,7 @@ def analyze_native_svg(
     tolerance_mm: float,
     *,
     expand_stroke_to_fill: bool = False,
+    max_coordinates: int | None = None,
 ) -> NativeSvgGeometry | NativeSvgFallback:
     """Analyze one SVG with the native engine or request whole-file fallback.
 
@@ -961,6 +962,11 @@ def analyze_native_svg(
             source_viewport if len(source_viewport) == 4 and np.isfinite(source_viewport).all() else None
         ),
     )
+    if max_coordinates is not None:
+        count = sum(len(collection.coordinates) for collection in (result.raw, result.visible, result.silhouette))
+        if count > max_coordinates:
+            from core.errors import CloisonneBudgetError
+            raise CloisonneBudgetError("Simplify the clipped SVG boundaries before generating wire.")
     raw_geometries = _collection_geometries(result.raw, svg_domain.grid_size)
     visible_geometries = _collection_geometries(
         result.visible, svg_domain.grid_size

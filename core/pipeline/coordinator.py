@@ -159,6 +159,7 @@ def run_raster_pipeline(ctx: dict) -> dict:
     try:
         validate_svg_compensation_scope(
             enabled=ctx.get("svg_hole_compensation_enabled", False),
+            enable_cloisonne=ctx.get("enable_cloisonne", False),
             image_path=ctx.get("image_path", ""),
             modeling_mode=ctx.get("modeling_mode"),
         )

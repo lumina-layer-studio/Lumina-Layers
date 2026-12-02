@@ -209,6 +209,15 @@ export function buildBatchParams(
   return {
     ...buildConversionInputParams(state, spec),
     ...buildOutputParams(state, spec),
+    ...(state.enable_cloisonne && {
+      enable_cloisonne: true,
+      cloisonne_wire_width_mm: state.wire_width_mm,
+      cloisonne_wire_height_mm: state.wire_height_mm,
+      cloisonne_wire_source: state.cloisonne_wire_source,
+      cloisonne_fill_mode: state.cloisonne_fill_mode,
+      cloisonne_enamel_mode: state.cloisonne_enamel_mode,
+      cloisonne_wire_profile: state.cloisonne_wire_profile,
+    }),
     ...(spec.relief
       ? {
         height_mode: "color",

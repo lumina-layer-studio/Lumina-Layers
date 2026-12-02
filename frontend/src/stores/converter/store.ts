@@ -1,3 +1,4 @@
+import { generatedSceneInputsChanged } from "./document";
 import { create, type StateCreator } from "zustand";
 import { invalidatePreviewRequest } from "../previewRequestCoordinator";
 import { boundProjectResources, captureProjectSettings, resolveConverterSettings, withCurrentConverterCatalogs } from "./project";
@@ -2423,7 +2424,14 @@ const documentCommand = createDocumentCommandWrapper((action, blocked, options) 
 
 type ConverterStore = ConverterState & ConverterActions;
 
-function normalizeErrorPatch<T extends Partial<ConverterStore>>(patch: T): T {
+function normalizeStatePatch<T extends Partial<ConverterStore>>(state: ConverterStore, updates: T): T {
+  let patch = updates;
+  if (state.enable_cloisonne && state.modelUrl && (!updates.modelUrl || updates.modelUrl === state.modelUrl)) {
+    if (updates.downloadUrl === null || updates.isLoading || updates.replacePreviewLoading ||
+      generatedSceneInputsChanged(state, updates)) {
+      patch = { ...updates, modelUrl: null };
+    }
+  }
   if (!("error" in patch)) return patch;
   if (patch.error && patch.errorMeta) return patch;
   return { ...patch, errorMeta: patch.error ? {
@@ -2436,7 +2444,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
   api.setState = (update, replace?: boolean) => {
     const apply = (state: ConverterStore) => {
       const patch = typeof update === "function" ? update(state) : update;
-      return patch === state ? state : normalizeErrorPatch(patch);
+      return patch === state ? state : normalizeStatePatch(state, patch);
     };
     if (replace === true) publish((state) => apply(state) as ConverterStore, true);
     else publish(apply);
@@ -2446,7 +2454,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
     publish((state) => {
       const result = typeof update === "function" ? update(state) : update;
       if (result === state) return state;
-      const patch = normalizeErrorPatch(result);
+      const patch = normalizeStatePatch(state, result);
       if (!(patch.enable_relief ?? state.enable_relief) || patch === state) return patch;
       const changed = (patch.spacer_thick !== undefined && patch.spacer_thick !== state.spacer_thick)
         || (patch.recipe_overrides !== undefined && patch.recipe_overrides !== state.recipe_overrides)

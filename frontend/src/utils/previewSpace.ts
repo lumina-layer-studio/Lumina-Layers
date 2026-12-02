@@ -85,3 +85,54 @@ export function createPreviewSpace(
     }),
   };
 }
+
+export interface ScaledPreviewBounds {
+  width: number;
+  height: number;
+  depth: number;
+  radius: number;
+}
+
+export interface PreviewCameraOrbitConfig {
+  near: number;
+  far: number;
+  minDistance: number;
+  maxDistance: number;
+}
+
+export function computeScaledPreviewBounds(
+  modelBounds: PreviewSpaceBounds,
+  scaleX: number,
+  scaleY: number,
+): ScaledPreviewBounds {
+  const displayBounds = createPreviewSpace(
+    modelBounds,
+    scaleX,
+    scaleY,
+  ).displayBounds;
+  const width = Math.max(0, displayBounds.maxX - displayBounds.minX);
+  const height = Math.max(0, displayBounds.maxY - displayBounds.minY);
+  const depth = Math.max(0, modelBounds.maxZ);
+  return {
+    width,
+    height,
+    depth,
+    radius: Math.sqrt(width * width + height * height + depth * depth) / 2,
+  };
+}
+
+export function computePreviewCameraOrbitConfig(
+  modelBounds: PreviewSpaceBounds,
+  scaleX: number,
+  scaleY: number,
+): PreviewCameraOrbitConfig {
+  const bounds = computeScaledPreviewBounds(modelBounds, scaleX, scaleY);
+  const radius = Math.max(bounds.radius, 1);
+  const maxDistance = Math.max(2000, radius * 10);
+  return {
+    near: Math.max(0.1, Math.min(5, radius / 2000)),
+    far: Math.max(2000, maxDistance + radius * 4),
+    minDistance: Math.max(2, Math.min(10, radius / 50)),
+    maxDistance,
+  };
+}

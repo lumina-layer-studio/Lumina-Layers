@@ -963,6 +963,7 @@ def worker_batch_convert_item(
     outline_width: float = 2.0,
     external_spool_material: str | None = None,
     materials_dir: str | None = None,
+    cloisonne_options: dict | None = None,
 ) -> dict:
     """Execute a single batch conversion item in a worker process.
     在工作进程中执行单个批量转换项。
@@ -1119,6 +1120,7 @@ def worker_batch_convert_item(
         coating_material=coating_material,
         enable_outline=enable_outline,
         outline_width=outline_width,
+        **(cloisonne_options or {}),
         batch_preview=True,
         managed_download={},
     )

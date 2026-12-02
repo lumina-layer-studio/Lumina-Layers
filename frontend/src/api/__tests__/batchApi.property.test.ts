@@ -25,6 +25,10 @@ vi.mock("../client", () => ({
 }));
 
 import { convertBatch } from "../converter";
+import { buildBatchParams } from "../../stores/converter/requests";
+import { buildConversionSourceParams } from "../../stores/converter/sources";
+import { useConverterStore } from "../../stores/converter";
+import { useSettingsStore } from "../../stores/settingsStore";
 
 // ========== Generators ==========
 
@@ -114,5 +118,19 @@ describe("Feature: batch-processing-mode, Property 7: FormData 构建完整性",
       }),
       { numRuns: 100 },
     );
+  });
+});
+
+
+it("posts the seven enabled wire settings with the batch uploads", async () => {
+  const state = { ...useConverterStore.getInitialState(), source_version: "legacy" as const, lut_name: "four",
+    enable_cloisonne: true, wire_width_mm: 0.64, wire_height_mm: 0.56, cloisonne_wire_source: "lineart" as const,
+    cloisonne_wire_profile: "flat" as const, cloisonne_fill_mode: "empty" as const, cloisonne_enamel_mode: "optical" as const };
+  const request = buildBatchParams(state, useSettingsStore.getState(), buildConversionSourceParams(state)!);
+  await convertBatch([new File(["lotus"], "lotus.png")], request);
+  expect(Object.fromEntries(capturedFormData!.entries())).toMatchObject({
+    enable_cloisonne: "true", cloisonne_wire_width_mm: "0.64", cloisonne_wire_height_mm: "0.56",
+    cloisonne_wire_source: "lineart", cloisonne_wire_profile: "flat", cloisonne_fill_mode: "empty",
+    cloisonne_enamel_mode: "optical",
   });
 });

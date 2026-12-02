@@ -159,11 +159,17 @@ def native_lines(path: str, size_mm: float, height_mm: float, width: float
     from shapely.affinity import affine_transform
     from core.native_svg_adapter import NativeSvgFallback, analyze_native_svg
 
+    from lumina_svg_core import record_paint_commands
+    from core.cloisonne_svg_budget import MAX_SEGMENTS, check_recorded_curves, check_svg_source
+
     tolerance = min(.025, width / 24)
-    native = analyze_native_svg(path, size_mm, tolerance, expand_stroke_to_fill=True)
+    check_svg_source(path)
+    recording = record_paint_commands(path)
+    check_recorded_curves(recording, size_mm, tolerance)
+    native = analyze_native_svg(path, size_mm, tolerance, expand_stroke_to_fill=True,
+                                max_coordinates=MAX_SEGMENTS)
     if isinstance(native, NativeSvgFallback):
         raise ValueError(f"Native SVG wire geometry unavailable: {native.reason_code}")
-    from lumina_svg_core import record_paint_commands
 
     x0, y0, x1, y1 = native.silhouette.bounds
     sx, sy = size_mm / (x1-x0), height_mm / (y1-y0)
@@ -173,10 +179,10 @@ def native_lines(path: str, size_mm: float, height_mm: float, width: float
     for record in native.clipped_shapes:
         for contributor in record["native_paint_contributors"]:
             visible.setdefault(contributor.native_draw_order, []).append(record["geometry"])
-    strokes = {i: cmd for i, cmd in enumerate(record_paint_commands(path).commands)
+    strokes = {i: cmd for i, cmd in enumerate(recording.commands)
                if cmd.kind == "stroke"}
     paths = []
-    remaining = 250_000
+    remaining = MAX_SEGMENTS
     for record in native.shape_data:
         index = record["native_draw_order"]
         if index not in visible:

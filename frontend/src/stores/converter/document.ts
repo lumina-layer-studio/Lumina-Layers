@@ -118,3 +118,13 @@ export function equalDocumentValue(left: unknown, right: unknown): boolean {
 export function sameConverterDocument(left: ConverterDocumentState, right: ConverterDocumentState): boolean {
   return DOCUMENT_KEYS.every(key => equalDocumentValue(left[key], right[key]));
 }
+
+
+const sceneInputs = [
+  ...DOCUMENT_KEYS, "sessionId", "previewRequestRevision", "previewSubmissionSequence", "previewImageUrl",
+  "recipe_overrides", "colorRemapMap", "replacement_regions", "free_color_set",
+] as const;
+
+export function generatedSceneInputsChanged(state: ConverterState, patch: Partial<ConverterState>): boolean {
+  return sceneInputs.some((key) => Object.hasOwn(patch, key) && !equalDocumentValue(state[key], patch[key]));
+}

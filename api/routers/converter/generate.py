@@ -44,6 +44,7 @@ from api.preview_cache_artifacts import (
 )
 from api.replacement_history import replacement_history_lock
 from api.schemas.converter import (
+    CloisonneOptions,
     CoatingMaterialReference,
     ColorMode,
     ConvertGenerateRequest,
@@ -122,7 +123,10 @@ from core.material_dynamic_solver import (
 from core.single_stage import record_material_usage
 from utils.bambu_3mf_writer import read_wipe_tower_placement_warnings
 from utils.lut_manager import LUTManager
-from .generation_params import build_generation_worker_params, validate_tiled_wire_source
+from .generation_params import (
+    build_cloisonne_options, build_generation_worker_params,
+    validate_cloisonne_options, validate_tiled_wire_source,
+)
 from api.recipe_override_resolution import (
     _backfill_recipe_override_virtual_materials,
     _native_palette_length_for_virtual_recovery,
@@ -1967,6 +1971,7 @@ async def convert_generate(
             "refresh the editor state and try again."
         ),
     )
+    validate_cloisonne_options(request, (str(session_data.get("image_path") or ""),))
     cache, cache_ref = _require_preview_cache_for_generate(session_data)
     validate_export_device_selection(
         printer_id=request.printer_id,
@@ -1986,9 +1991,6 @@ async def convert_generate(
     session_material_source = session_data.get("material_source", "lut")
     if not image_path or not os.path.exists(image_path):
         raise preview_session_expired(SOURCE_IMAGE_UNAVAILABLE_DETAIL)
-    if (request.enable_cloisonne and request.cloisonne_wire_source == "svg"
-            and not str(image_path).lower().endswith(".svg")):
-        raise HTTPException(status_code=422, detail="Native SVG wire source requires an SVG input.")
     _validate_svg_hole_compensation(
         enabled=request.svg_hole_compensation_enabled,
         image_path=image_path,
@@ -3325,13 +3327,20 @@ async def _generate_large_format_raster(
             density = SVG_PIXELS_PER_MM_DEFAULT
             if request.modeling_mode.value == "high-fidelity":
                 density = normalize_svg_pixels_per_mm(request.svg_pixels_per_mm)
-            rgba = await asyncio.to_thread(
-                rasterize_svg,
-                image_path,
-                total_width_mm,
-                pixels_per_mm=density,
-                _cache_result=False,
-            )
+            if request.enable_cloisonne:
+                from core.cloisonne import rasterize_cloisonne_svg
+                try:
+                    rgba = await asyncio.to_thread(rasterize_cloisonne_svg, image_path, total_width_mm, density)
+                except CoreValidationError as exc:
+                    raise to_http_exception(exc, "large-format SVG") from exc
+            else:
+                rgba = await asyncio.to_thread(
+                    rasterize_svg,
+                    image_path,
+                    total_width_mm,
+                    pixels_per_mm=density,
+                    _cache_result=False,
+                )
             full_img = Image.fromarray(rgba)
         else:
             with Image.open(image_path) as img:
@@ -3549,9 +3558,12 @@ async def _generate_large_format_raster(
         final_material_matrix_authority_mask_path=None,
     )
     shared_params["reuse_preview_analysis"] = False
+    if request.enable_cloisonne:
+        # Keep a named floor on every tile, including flat palette enamel.
+        shared_params["separate_backing"] = True
     if (
         (
-            svg_fallback_path is not None
+            request.enable_cloisonne or svg_fallback_path is not None
             or (image_path is not None and str(image_path).lower().endswith(".png"))
         )
         and shared_params["modeling_mode"] == CoreModelingMode.VECTOR
@@ -3925,12 +3937,10 @@ async def convert_generate_large_format(
     elif not lut_path or not os.path.exists(lut_path):
         raise preview_session_expired(LUT_DATA_UNAVAILABLE_DETAIL)
     is_svg_vector = (
-        str(image_path).lower().endswith(".svg")
+        not request.enable_cloisonne
+        and str(image_path).lower().endswith(".svg")
         and request.modeling_mode.value == "vector"
     )
-    if (request.enable_cloisonne and request.cloisonne_wire_source == "svg"
-            and not str(image_path).lower().endswith(".svg")):
-        raise HTTPException(status_code=422, detail="Native SVG wire source requires an SVG input.")
     _validate_svg_hole_compensation(
         enabled=request.svg_hole_compensation_enabled,
         image_path=image_path,
@@ -4626,6 +4636,13 @@ async def convert_batch(
     backing_output: Literal["same_project", "separate_project"] = Form("same_project"),
     enable_outline: bool = Form(False, description="启用外边框"),
     outline_width: float = Form(2.0, ge=0.5, le=10.0, allow_inf_nan=False, description="外边框宽度 (mm)"),
+    enable_cloisonne: Annotated[bool, Form()] = False,
+    cloisonne_wire_width_mm: Annotated[float, Form()] = 0.4,
+    cloisonne_wire_height_mm: Annotated[float, Form()] = 0.4,
+    cloisonne_wire_source: Annotated[str, Form()] = "palette",
+    cloisonne_fill_mode: Annotated[str, Form()] = "printed",
+    cloisonne_enamel_mode: Annotated[str, Form()] = "auto",
+    cloisonne_wire_profile: Annotated[str, Form()] = "bevel",
 ) -> BatchResponse:
     """Batch-convert multiple images via process pool.
     通过进程池批量转换多张图像。
@@ -4643,6 +4660,20 @@ async def convert_batch(
         separate_backing: Emit the backing as a separate mesh object when true.
             (为 true 时将底板作为独立网格对象输出。)
     """
+    cloisonne_options = None
+    if enable_cloisonne:
+        try:
+            wire_request = CloisonneOptions(
+                enable_cloisonne=True, wire_width_mm=cloisonne_wire_width_mm,
+                wire_height_mm=cloisonne_wire_height_mm, nozzle_size=nozzle_size,
+                cloisonne_fill_mode=cloisonne_fill_mode, cloisonne_wire_source=cloisonne_wire_source,
+                cloisonne_wire_profile=cloisonne_wire_profile, cloisonne_enamel_mode=cloisonne_enamel_mode,
+                svg_hole_compensation_enabled=svg_hole_compensation_enabled,
+            )
+        except ValidationError as exc:
+            raise HTTPException(422, detail=exc.errors(include_context=False, include_input=False)) from exc
+        validate_cloisonne_options(wire_request, tuple(upload.filename or "" for upload in images))
+        cloisonne_options = build_cloisonne_options(wire_request)
     revision_bytes(project_revision_file_id, registry)
     if backing_output != "same_project":
         raise HTTPException(status_code=422, detail="Independent backing projects are available for single-model generation, not batch merging.")
@@ -4950,6 +4981,8 @@ async def convert_batch(
         external_spool_material,
         project_resources.materials_dir if project_resources else None,
     )
+    if cloisonne_options:
+        worker_args += (cloisonne_options,)
     batch_size = max(1, int(pool.max_workers))
     workers_completed = False
     try:

@@ -300,6 +300,117 @@ def test_cloisonne_worker_budget_error_reaches_the_generate_response(generate_ha
         "session_id": session_id, "params": {"lut_name": "test_lut", "enable_cloisonne": True},
     })
     assert response.status_code == 422
-    assert response.json()["detail"] == {
-        "code": "cloisonne_geometry_budget_exceeded", "message": failure.detail, "recoverable": True,
-    }
+    detail = response.json()["detail"]
+    assert detail["code"] == "cloisonne_geometry_budget_exceeded" and detail["recoverable"]
+    assert failure.detail in detail["message"] and "采样密度" in detail["message"]
+
+
+
+@pytest.mark.parametrize("source", ["structural", "lineart", "palette"])
+def test_svg_vector_large_format_delivers_gold_wire_on_every_tile(generate_harness, tmp_path, source):
+    from pathlib import Path
+    from zipfile import ZipFile
+    from xml.etree import ElementTree
+
+    store = generate_harness["store"]
+    session_id = _seed_large_format_session(store, tmp_path)
+    svg = tmp_path / "iris.svg"
+    svg.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">'
+                   '<rect width="40" height="40" fill="#f8e996"/>'
+                   '<circle cx="20" cy="20" r="12" fill="#267590" stroke="black"/></svg>')
+    store.put(session_id, "image_path", str(svg))
+    store.put(session_id, "lut_path", str(Path(__file__).parent / "fixtures/lut_regression/bambulab_pla_basic_rybw.npy"))
+    async def run_worker(fn, *args):
+        return fn(*args)
+
+    generate_harness["pool"].submit = run_worker
+    response = generate_harness["client"].post("/api/convert/generate-large-format", json={
+        "session_id": session_id, "params": {"tile_width_mm": 12, "tile_height_mm": 24, "target_height_mm": 24,
+            "params": {"lut_name": "test_lut", "modeling_mode": "vector", "target_width_mm": 24,
+                       "printer_id": "bambu-x1c", "enable_cloisonne": True, "cloisonne_wire_source": source}},
+    })
+    assert response.status_code == 200, response.text
+    file_id = response.json()["download_url"].split("/")[-1]
+    path, _ = generate_harness["registry"].resolve(file_id)
+    with ZipFile(path) as archive:
+        tiles = [name for name in archive.namelist() if name.endswith(".3mf")]
+        assert len(tiles) == 2
+        for name in tiles:
+            with ZipFile(io.BytesIO(archive.read(name))) as tile:
+                settings = json.loads(tile.read("Metadata/project_settings.config"))
+                parts = ElementTree.fromstring(tile.read("Metadata/model_settings.config")).findall(".//part")
+                slots = {part.find("metadata[@key='name']").get("value"):
+                         int(part.find("metadata[@key='extruder']").get("value")) for part in parts}
+                assert {"Backing", "Wire"} < slots.keys()
+                assert settings["filament_colour"][slots["Wire"] - 1] == "#DAA520"
+
+
+@pytest.mark.parametrize("route", ["generate", "batch", "generate-puzzle", "generate-large-format"])
+def test_hole_compensation_conflict_precedes_worker_submission(generate_harness, tmp_path, route):
+    from api.routers.converter import puzzle
+
+    client = generate_harness["client"]
+    client.app.include_router(puzzle.router, prefix="/api/convert")
+    params = {"lut_name": "test_lut", "enable_cloisonne": True, "svg_hole_compensation_enabled": True}
+    sid = _seed_large_format_session(generate_harness["store"], tmp_path)
+    if route == "batch":
+        response = client.post("/api/convert/batch", data=params, files=[("images", _make_png_upload())])
+    else:
+        if route != "generate":
+            tile = ({"sizing_mode": "grid", "rows": 1, "cols": 2} if route == "generate-puzzle"
+                    else {"tile_width_mm": 10, "tile_height_mm": 20})
+            params = {"params": params, "target_height_mm": 20, **tile}
+        response = client.post("/api/convert/" + route, json={"session_id": sid, "params": params})
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "cloisonne_svg_hole_compensation_conflict"
+    assert "关闭" in detail["message"] and "Disable" in detail["message"]
+    generate_harness["pool"].submit.assert_not_called()
+
+
+@pytest.mark.parametrize("invalid", [
+    {"cloisonne_wire_source": "svg"}, {"cloisonne_fill_mode": "unknown"},
+    {"cloisonne_enamel_mode": "unknown"}, {"cloisonne_wire_profile": "unknown"},
+    {"cloisonne_wire_width_mm": 1.3}, {"cloisonne_wire_height_mm": 0},
+    {"cloisonne_wire_width_mm": "nan"}, {"cloisonne_wire_height_mm": "inf"},
+])
+def test_batch_rejects_invalid_wire_request_before_submission(generate_harness, invalid):
+    response = generate_harness["client"].post("/api/convert/batch",
+        data={"enable_cloisonne": True, **invalid},
+        files=[("images", ("first.svg", b"<svg/>", "image/svg+xml")), ("images", _make_png_upload())])
+    assert response.status_code == 422
+    generate_harness["pool"].submit.assert_not_called()
+
+@pytest.mark.parametrize("fill,source", [("empty", "lineart"), ("printed", "structural")])
+def test_batch_preserves_wire_and_optical_roles_per_assembly(generate_harness, monkeypatch, fill, source):
+    from pathlib import Path
+    from xml.etree import ElementTree
+    from zipfile import ZipFile
+
+    lut = Path(__file__).parent / "fixtures/lut_regression/bambulab_pla_basic_rybw.npy"
+    monkeypatch.setattr(generate_router.LUTManager, "get_lut_path", lambda *args, **kw: str(lut))
+    async def run_worker(fn, *args):
+        return fn(*args)
+
+    generate_harness["pool"].submit = run_worker
+    response = generate_harness["client"].post("/api/convert/batch",
+        files=[("images", _make_png_upload(name)) for name in ("a.png", "b.png")],
+        data={"lut_name": "test_lut", "printer_id": "bambu-x1c", "target_width_mm": 16,
+              "enable_cloisonne": True, "cloisonne_wire_source": source, "cloisonne_fill_mode": fill,
+              "cloisonne_enamel_mode": "optical", "cloisonne_wire_width_mm": 0.64})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert len(body["results"]) == 2 and all(item["status"] == "success" for item in body["results"])
+    path, _ = generate_harness["registry"].resolve(body["download_url"].split("/")[-1])
+    with ZipFile(path) as batch:
+        project = json.loads(batch.read("Metadata/project_settings.config"))
+        objects = ElementTree.fromstring(batch.read("Metadata/model_settings.config")).findall("object")
+        assert len(objects) == 2
+        for obj in objects:
+            parts = [{m.get("key"): m.get("value") for m in p.findall("metadata")} for p in obj.findall("part")]
+            wire, = [p for p in parts if p["name"] == "Wire"]
+            assert project["filament_colour"][int(wire["extruder"]) - 1] == "#DAA520"
+            if fill == "empty":
+                assert len(parts) == 2 and project["wall_generator"] == "classic"
+            else:
+                assert any(p.get("wall_loops") == "0" for p in parts)

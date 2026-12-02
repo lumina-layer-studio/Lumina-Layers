@@ -645,6 +645,22 @@ describe("converter store relief generate flow", () => {
     expect(generateParams.heightmap_max_height).toBeCloseTo(4.2, 10);
   });
 
+  it.each(["parameter", "disable", "session", "preview", "recipe"] as const)(
+    "clears the generated cloisonné scene on %s change", async (edit) => {
+      const store = await loadStore();
+      store.setState({ ...baseReadyState(), sessionId: "lotus", enable_cloisonne: true,
+        previewGlbUrl: "/api/files/quick.glb" });
+      await store.getState().submitGenerate();
+      expect(store.getState().modelUrl).toBe("/api/files/model.glb");
+      if (edit === "parameter") store.getState().setWireWidthMm(0.64);
+      if (edit === "disable") store.getState().setEnableCloisonne(false);
+      if (edit === "session") store.setState({ sessionId: "another" });
+      if (edit === "preview") store.setState({ isLoading: true });
+      if (edit === "recipe") store.setState({ recipe_overrides: [{ region_id: "petal", recipe: [0, 1], layer_order: "Top2Bottom" }] });
+      expect(store.getState().modelUrl).toBeNull();
+    },
+  );
+
   it("keeps the lightweight GLB after heightmap relief generation", async () => {
     const useConverterStore = await loadStore();
     useConverterStore.setState({

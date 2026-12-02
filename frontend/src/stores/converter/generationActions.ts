@@ -1,3 +1,4 @@
+import { generatedSceneInputsChanged } from "./document";
 import { trackLuminaEvent } from "../../analytics/umami";
 import { freezeGenerationProject } from "../../project/generationExport";
 import { useProjectSessionStore } from "../projectSessionStore";
@@ -166,7 +167,12 @@ function generationReplacements(state: ConverterState): ColorReplacementItem[] |
 }
 
 function generationSourceIdentity(state: ConverterState): string {
-  return JSON.stringify([buildConversionSourceParams(state), effectiveConverterColorMode(state), state.enable_coating && !state.modelSurfaceEnabled]);
+  return JSON.stringify([
+    buildConversionSourceParams(state), effectiveConverterColorMode(state),
+    state.enable_coating && !state.modelSurfaceEnabled,
+    state.enable_cloisonne && [state.cloisonne_wire_source, state.cloisonne_fill_mode,
+      state.cloisonne_enamel_mode, state.cloisonne_wire_profile, state.wire_width_mm, state.wire_height_mm],
+  ]);
 }
 
 export function createGenerationActions(
@@ -617,6 +623,7 @@ export function createGenerationActions(
           ) &&
           editor.getReplacementEpoch() === generateReplacementEpoch &&
           _get().selectionDocument?.selection_revision === generateSelectionRevision &&
+          (!state.enable_cloisonne || !generatedSceneInputsChanged(state, _get())) &&
           generationSourceIdentity(_get()) === sourceIdentity &&
           isGeneratedArtifactIdentityCurrent(
             generateIdentity,
@@ -818,11 +825,7 @@ export function createGenerationActions(
         );
         const downloadUrl = normalizeStoreResourceUrl(response.download_url);
         set({
-          // Generate owns the exact downloadable 3MF only. Browser geometry
-          // remains preview-owned so async lightweight polling and real-time
-          // Three.js helpers continue without a print-scene GLB takeover.
-          // Generate 只拥有精确 3MF 下载；浏览器几何继续由轻量预览负责。
-          modelUrl: null,
+          modelUrl: state.enable_cloisonne ? responseModelUrl : null,
           batchPreviewItems: [],
           downloadUrl,
           threemfDiskPath: null,
@@ -834,7 +837,7 @@ export function createGenerationActions(
         _logGenerateTimer("download ready");
         _clientLog("generate: download ready", {
           response_model_url: responseModelUrl,
-          selected_model_url: null,
+          selected_model_url: state.enable_cloisonne ? responseModelUrl : null,
           download_url: downloadUrl,
           has_legacy_threemf_disk_path: Boolean(response.threemf_disk_path),
           warning_count: (response.warnings ?? []).length,

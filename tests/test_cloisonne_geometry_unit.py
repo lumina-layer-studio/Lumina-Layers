@@ -746,3 +746,60 @@ def test_fitted_empty_loop_keeps_an_open_bore_and_watertight_serialized_faces(tm
     assert len(section.interiors) == 1
     predicates = pytest.importorskip("igl.predicates", reason="optional exact mesh audit")
     assert not len(predicates.find_self_intersections(v, f)[1])
+
+@pytest.mark.parametrize("limit", [4, 24])
+def test_native_wire_budget_precedes_native_polygon_analysis(tmp_path, monkeypatch, limit):
+    from core import cloisonne_svg_budget, native_svg_adapter
+    from core.cloisonne_structure import native_lines
+    from core.errors import CloisonneBudgetError
+
+    svg = tmp_path / "badge.svg"
+    svg.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">'
+                   '<circle cx="10" cy="10" r="9"/></svg>')
+    monkeypatch.setattr(cloisonne_svg_budget, "MAX_SEGMENTS", limit)
+    monkeypatch.setattr(native_svg_adapter, "analyze_native_svg", lambda *a, **kw: pytest.fail("allocated polygons"))
+    if limit == 4:
+        import lumina_svg_core
+        monkeypatch.setattr(lumina_svg_core, "record_paint_commands", lambda *a: pytest.fail("allocated commands"))
+    with pytest.raises(CloisonneBudgetError):
+        native_lines(str(svg), 20, 20, 0.4)
+
+
+def test_cold_svg_processor_rejects_before_rgba_allocation(tmp_path, monkeypatch):
+    from core import cloisonne
+    from core.errors import CloisonneBudgetError
+    from core.pipeline.processing_ops.svg_rasterizer import resvg_py
+    from core.pipeline import s02_image_processing
+
+    svg = tmp_path / "badge.svg"
+    svg.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><circle r="1"/></svg>')
+    monkeypatch.setattr(cloisonne, "_MAX_GUIDE_EDGE", 5)
+    monkeypatch.setattr(resvg_py, "svg_to_bytes", lambda **kw: pytest.fail("allocated RGBA"))
+    ctx = {"image_path": str(svg), "actual_lut_path": str(Path(__file__).parent / "fixtures/lut_regression/bambulab_pla_basic_rybw.npy"),
+           "color_mode": "4-Color", "modeling_mode": ModelingMode.HIGH_FIDELITY,
+           "target_width_mm": 20, "enable_cloisonne": True}
+    with pytest.raises(CloisonneBudgetError):
+        s02_image_processing.run(ctx)
+
+def test_reused_svg_paths_share_one_command_budget(tmp_path, monkeypatch):
+    from core import cloisonne_svg_budget as budget
+    from core.errors import CloisonneBudgetError
+
+    svg = tmp_path / "pair.svg"
+    svg.write_text('<svg xmlns="http://www.w3.org/2000/svg"><defs><circle id="eye" r="2"/></defs>'
+                   '<use href="#eye" x="4"/><use href="#eye" x="12"/></svg>')
+    monkeypatch.setattr(budget, "MAX_SEGMENTS", 20)
+    with pytest.raises(CloisonneBudgetError):
+        budget.check_svg_source(str(svg))
+
+
+def test_core_rejects_conflicting_wire_and_hole_compensation_before_loading_files():
+    from core.errors import CloisonneHoleCompensationError
+    from core.pipeline import coordinator, s01_input_validation
+
+    ctx = {"image_path": "flower.svg", "lut_path": "palette.npy", "color_mode": "4-Color",
+           "modeling_mode": ModelingMode.VECTOR, "enable_cloisonne": True, "svg_hole_compensation_enabled": True}
+    for validate in (s01_input_validation.run, coordinator.run_raster_pipeline):
+        with pytest.raises(CloisonneHoleCompensationError) as failure:
+            validate(dict(ctx))
+        assert failure.value.error_type == "cloisonne_svg_hole_compensation_conflict"

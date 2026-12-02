@@ -78,6 +78,17 @@ def _check_image_budget(shape: tuple[int, int]) -> None:
         raise CloisonneBudgetError("Reduce the artwork dimensions or sampling density before generating cloisonné.")
 
 
+def rasterize_cloisonne_svg(path: str, width_mm: float, pixels_per_mm: float) -> np.ndarray:
+    from core.pipeline.processing_ops.svg_rasterizer import SvgRasterBudgetError, rasterize_svg
+
+    try:
+        return rasterize_svg(path, width_mm, pixels_per_mm, _cache_result=False,
+                             _max_longest_px=_MAX_GUIDE_EDGE, _max_total_pixels=_MAX_GUIDE_PIXELS,
+                             _strict_target_budget=True)
+    except SvgRasterBudgetError as exc:
+        raise CloisonneBudgetError(f"Check the SVG viewBox and reduce its dimensions or sampling density. {exc}") from exc
+
+
 def source_guide(ctx: dict, shape: tuple[int, int]) -> np.ndarray | None:
     """Register the original artwork to the confirmed grid, including cached generation."""
     path = ctx.get("image_path")
@@ -87,20 +98,12 @@ def source_guide(ctx: dict, shape: tuple[int, int]) -> np.ndarray | None:
     size = (shape[1], shape[0])
     if Path(path).suffix.lower() == ".svg":
         from config import ModelingMode, SVG_PIXELS_PER_MM_DEFAULT, normalize_svg_pixels_per_mm
-        from core.pipeline.processing_ops.svg_rasterizer import SvgRasterBudgetError, rasterize_svg
 
         mode = ctx.get("modeling_mode")
         density = (normalize_svg_pixels_per_mm(ctx.get("svg_pixels_per_mm"))
                    if getattr(mode, "value", mode) == ModelingMode.HIGH_FIDELITY.value
                    else SVG_PIXELS_PER_MM_DEFAULT)
-        try:
-            rgba = rasterize_svg(str(path), ctx["target_width_mm"], density,
-                                 _max_longest_px=_MAX_GUIDE_EDGE, _max_total_pixels=_MAX_GUIDE_PIXELS,
-                                 _cache_result=False, _strict_target_budget=True)
-        except SvgRasterBudgetError as exc:
-            raise CloisonneBudgetError(
-                f"Cannot render the SVG guide within its canvas limits. Check its viewBox and dimensions. {exc}"
-            ) from exc
+        rgba = rasterize_cloisonne_svg(str(path), ctx["target_width_mm"], density)
         img = Image.fromarray(rgba)
     else:
         with Image.open(path) as original:

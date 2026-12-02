@@ -2104,6 +2104,13 @@ export interface BatchPreviewItem {
 }
 
 export interface BatchConvertParams {
+  enable_cloisonne?: boolean;
+  cloisonne_wire_width_mm?: number;
+  cloisonne_wire_height_mm?: number;
+  cloisonne_wire_source?: ConvertGenerateRequest["cloisonne_wire_source"];
+  cloisonne_fill_mode?: ConvertGenerateRequest["cloisonne_fill_mode"];
+  cloisonne_enamel_mode?: ConvertGenerateRequest["cloisonne_enamel_mode"];
+  cloisonne_wire_profile?: ConvertGenerateRequest["cloisonne_wire_profile"];
   project_revision_file_id?: string;
   enable_outline?: boolean;
   outline_width?: number;

@@ -27,13 +27,15 @@ export function computeScaleFactor(
   previewWidth: number | null,
   previewHeight: number | null,
 ): ScaleFactor {
-  if (!previewWidth || !previewHeight || previewWidth <= 0 || previewHeight <= 0) {
+  if (previewWidth === null || previewHeight === null || previewWidth <= 0 || previewHeight <= 0
+      || ![currentWidth, currentHeight, previewWidth, previewHeight].every(Number.isFinite)) {
     return { scaleX: 1, scaleY: 1 };
   }
   const rawScaleX = currentWidth / previewWidth;
   const rawScaleY = currentHeight / previewHeight;
   // Use uniform scale (min of both axes) to preserve aspect ratio
   const uniform = Math.min(rawScaleX, rawScaleY);
+  if (!Number.isFinite(uniform)) return { scaleX: 1, scaleY: 1 };
   return {
     scaleX: uniform,
     scaleY: uniform,
@@ -57,8 +59,9 @@ export function computeThicknessScale(
   currentThickness: number,
   previewThickness: number | null,
 ): number {
-  if (!previewThickness || previewThickness <= 0) {
+  if (previewThickness === null || previewThickness <= 0 || !Number.isFinite(previewThickness)) {
     return 1.0;
   }
-  return currentThickness / previewThickness;
+  const scale = currentThickness / previewThickness;
+  return Number.isFinite(scale) ? scale : 1.0;
 }

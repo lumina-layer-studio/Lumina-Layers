@@ -3271,6 +3271,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       });
     }),
     setMaterialLayerCount: documentCommand((count: number) => {
+      if (!Number.isFinite(count)) return;
       const materialSuggestionReset = _cancelMaterialSuggestionWork();
       set((state) => {
         const materialLayerCount = clampValue(
@@ -3381,6 +3382,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       });
     }),
     setMaterialLayerHeightMm: documentCommand((height: number) => {
+      if (!Number.isFinite(height) || height <= 0) return;
       const materialSuggestionReset = _cancelMaterialSuggestionWork();
       set((state) => ({
         materialLayerHeightMm: height,

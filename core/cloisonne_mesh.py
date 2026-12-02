@@ -1,0 +1,186 @@
+"""Assemble watertight print parts from a single cloisonné cell partition."""
+from collections import defaultdict
+from itertools import groupby
+
+import manifold3d as m3d
+import numpy as np
+import shapely
+import trimesh
+from scipy.spatial import cKDTree
+from shapely.geometry.base import BaseGeometry
+
+from core.cloisonne import CloisonneDesign
+from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm
+
+
+def _section(shape: BaseGeometry) -> m3d.CrossSection:
+    rings = [np.asarray(ring.coords)[:-1] for poly in shapely.get_parts(shape)
+             for ring in (poly.exterior, *poly.interiors)]
+    return m3d.CrossSection(rings, m3d.FillRule.EvenOdd)
+
+
+def _cap_triangles(shape: BaseGeometry) -> np.ndarray:
+    caps = shapely.constrained_delaunay_triangles(shape)
+    coords = shapely.get_coordinates(caps).reshape(-1, 4, 2)[:, :3].copy()
+    a = coords[:, 1] - coords[:, 0]
+    b = coords[:, 2] - coords[:, 0]
+    clockwise = a[:, 0] * b[:, 1] < a[:, 1] * b[:, 0]
+    coords[clockwise] = coords[clockwise, ::-1]
+    return coords
+
+
+def _wire_solid(shape: BaseGeometry, height: float, bevel: float) -> m3d.Manifold:
+    if bevel <= 0:
+        return _section(shape).extrude(height)
+    # One indexed shell. Welding two tangent extrusions can leave coincident
+    # internal walls, which show up as zero-area rings in a slicer's section.
+    shape = shapely.orient_polygons(shape)
+    crown = shapely.set_precision(shape.buffer(-bevel, quad_segs=5), 0.0001)
+    if crown.is_empty:
+        return _section(shape).extrude(height)
+    cheek = shape.difference(crown)
+    def at(xy: np.ndarray, z: np.ndarray | float) -> np.ndarray:
+        return np.dstack((xy, np.broadcast_to(z, xy.shape[:2])))
+    ring_coords = np.vstack([np.asarray(r.coords)[:-1] for p in shapely.get_parts(crown)
+                             for r in (p.exterior, *p.interiors)])
+    band_xy = _cap_triangles(cheek)
+    near_top = cKDTree(ring_coords).query(band_xy.reshape(-1, 2))[0] < 0.00001
+    band_z = np.where(near_top, height, height - bevel).reshape(band_xy.shape[:2])
+    faces = [at(_cap_triangles(shape)[:, ::-1], 0.), at(_cap_triangles(crown), height),
+             at(band_xy, band_z)]
+    for poly in shapely.get_parts(shape):
+        for ring in (poly.exterior, *poly.interiors):
+            xy = np.asarray(ring.coords)
+            a, b = xy[:-1], xy[1:]
+            faces.extend((at(np.stack([a, b, b], axis=1), [0, 0, height-bevel]),
+                          at(np.stack([a, b, a], axis=1), [0, height-bevel, height-bevel])))
+    vertices, indices = np.unique(np.concatenate(faces).reshape(-1, 3), axis=0, return_inverse=True)
+    return m3d.Manifold(m3d.Mesh64(vertices, indices.astype(np.uint64).reshape(-1, 3)))
+
+
+def _mesh(solid: m3d.Manifold) -> trimesh.Trimesh:
+    if solid.status() != m3d.Error.NoError or solid.is_empty():
+        raise ValueError(f"Invalid cloisonné solid ({solid.status()})")
+    data = solid.to_mesh64()
+    return trimesh.Trimesh(vertices=data.vert_properties[:, :3], faces=data.tri_verts,
+                           process=False)
+
+
+def _from_mesh(mesh: trimesh.Trimesh) -> m3d.Manifold:
+    return m3d.Manifold(m3d.Mesh64(np.array(mesh.vertices, dtype=np.float64, order="C", copy=True),
+                                   np.array(mesh.faces, dtype=np.uint64, order="C", copy=True)))
+
+
+def coat_external_frame(coating: trimesh.Trimesh, outline: trimesh.Trimesh,
+                        thickness: float) -> trimesh.Trimesh:
+    """Share the existing outline's real built footprint, including puzzle boundaries."""
+    bottom, top = outline.bounds[:, 2]
+    ring = _from_mesh(outline).slice((bottom + top) / 2)
+    roof = ring.extrude(thickness).translate((0, 0, top))
+    result = _mesh(_from_mesh(coating) + roof)
+    result.metadata.update(coating.metadata)
+    result.visual.face_colors = coating.visual.face_colors[0]
+    return result
+
+
+def fit_keychain_loop(scene: trimesh.Scene) -> trimesh.Trimesh:
+    """Trim the attachment foot to the actual wall, backing and optional frame."""
+    loop = scene.geometry["Keychain_Loop"]
+    pieces = [_from_mesh(loop)]
+    for name, mesh in scene.geometry.items():
+        if name == "Keychain_Loop":
+            continue
+        if np.all(loop.bounds[1] > mesh.bounds[0]) and np.all(mesh.bounds[1] > loop.bounds[0]):
+            pieces.append(_from_mesh(mesh))
+    trimmed = m3d.Manifold.batch_boolean(pieces, m3d.OpType.Subtract)
+    if trimmed.is_empty():
+        raise ValueError("The keychain loop is inside the cloisonné body; move the attachment outside its rim")
+    result = _mesh(trimmed)
+    result.metadata.update(loop.metadata)
+    result.visual.face_colors = loop.visual.face_colors[0]
+    return result
+
+
+def _backing_solid(ctx: dict, mesher, transform: np.ndarray, backing_id: int,
+                   top_layer: int) -> m3d.Manifold:
+    # Reuse S06's actual cavity-carved slabs, including independent backing masks.
+    matrix = ctx["full_matrix"]
+    edges = ctx.get("voxel_z_edges")
+    edges = np.arange(len(matrix) + 1) if edges is None else np.asarray(edges)
+    count = int(np.searchsorted(edges, top_layer))
+    edges = np.minimum(edges[:count + 1], top_layer)
+    backing = mesher.generate_mesh(matrix[:count], backing_id, ctx["target_h"], z_edges=edges)
+    if backing is None:
+        return m3d.Manifold()
+    backing.apply_transform(transform)
+    return _from_mesh(backing)
+
+
+def make_print_parts(ctx: dict, mesher, transform: np.ndarray) -> dict[str, trimesh.Trimesh]:
+    design: CloisonneDesign = ctx["cloisonne_design"]
+    nozzle = design.nozzle
+    mode = ctx.get("cloisonne_fill_mode", "printed")
+    profile = ctx.get("cloisonne_wire_profile", "bevel")
+    if mode not in {"printed", "empty"} or profile not in {"bevel", "flat"}:
+        raise ValueError("Unsupported cloisonné fill mode or wire profile")
+    layer = resolve_layer_height_mm(ctx)
+    meta = ctx["backing_metadata"]
+    base_layers = int(meta["backing_z_range"][1]) + 1
+    base_z = base_layers * layer
+    depth = ctx["material_matrix"].shape[2] * layer if mode == "printed" else 0.
+    protrusion = meta["wire_layers"] * layer
+    slots = ctx["slot_names"]
+    parts = defaultdict(list)
+    colors = ctx["preview_colors"]
+    free_colors = {str(c).lower() for c in ctx.get("free_color_set") or ()}
+    coat_height = resolve_coating_height_mm(ctx.get("coating_height_mm")) if ctx.get("enable_coating") else 0
+    coat = []
+    for cell in design.cells:
+        section = _section(cell.footprint)
+        rgb_hex = "#" + "".join(f"{v:02x}" for v in cell.rgb)
+        roof = base_z
+        if mode == "printed":
+            if rgb_hex in free_colors:
+                name = "Free_" + rgb_hex[1:]
+                colors[name] = [*cell.rgb, 255]
+                parts[name].append(section.extrude(depth).translate((0, 0, base_z)))
+                roof += depth
+            else:
+                # Face-up printing reverses the source optical recipe.
+                start = 0
+                for material, run in groupby(reversed(cell.recipe)):
+                    end = start + sum(1 for _ in run)
+                    if material >= 0:
+                        name = slots[material]
+                        parts[name].append(section.extrude((end-start)*layer).translate((0, 0, base_z + start*layer)))
+                        roof = base_z + end*layer
+                    start = end
+        if coat_height:
+            coat.append(section.extrude(coat_height).translate((0, 0, roof)))
+    if not ctx.get("separate_backing"):
+        backing_id = meta["backing_color_id"]
+        backing = _backing_solid(ctx, mesher, transform, backing_id, base_layers)
+        if not backing.is_empty():
+            parts[slots[backing_id]].append(backing)
+    # Keep a printable land at the top of the bevel even at minimum line width.
+    bevel = min(0.16, (design.width-nozzle)/2, protrusion/3) if profile == "bevel" else 0.
+    wire = _wire_solid(design.wire, depth + protrusion, bevel).translate((0, 0, base_z))
+    wire_name = "Wire" if "Wire" not in slots else "Cloisonne Wire"
+    suffix = 2
+    while wire_name in slots:
+        wire_name = f"Cloisonne Wire ({suffix})"
+        suffix += 1
+    parts[wire_name].append(wire)
+    colors[wire_name] = [218, 165, 32, 255]
+    if coat_height:
+        coat.append(wire.translate((0, 0, coat_height)) - wire)
+        ctx["cloisonne_coating_mesh"] = _mesh(m3d.Manifold.batch_boolean(coat, m3d.OpType.Add))
+    meshes = {}
+    for name, pieces in parts.items():
+        mesh = _mesh(m3d.Manifold.batch_boolean(pieces, m3d.OpType.Add))
+        mesh.metadata["name"] = name
+        if name == wire_name:
+            mesh.metadata["bambu_material_name"] = wire_name
+        mesh.visual.face_colors = colors[name] if name in colors else colors[slots.index(name)]
+        meshes[name] = mesh
+    return meshes

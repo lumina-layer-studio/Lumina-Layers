@@ -72,6 +72,14 @@ def run(ctx: dict) -> dict:
 
     material_source = ctx.get("material_source", "lut")
 
+    if (ctx.get("enable_cloisonne") and modeling_mode == ModelingMode.VECTOR
+            and str(image_path).lower().endswith(".svg")):
+        if ctx.get("svg_hole_compensation_enabled"):
+            ctx["error"] = "SVG hole compensation needs native vector mode; cloisonné uses a sampled colour partition"
+            return ctx
+        modeling_mode = ModelingMode.HIGH_FIDELITY
+        ctx["modeling_mode"] = modeling_mode
+
     if should_use_opacity_safe_svg_raster_fallback(
         image_path=image_path,
         color_mode=color_mode,

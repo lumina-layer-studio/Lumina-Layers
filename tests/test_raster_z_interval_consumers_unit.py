@@ -104,7 +104,6 @@ def test_face_up_coating_covers_the_raised_surface(surface: str, expected: list[
         "color_height_map": {"#0000ff": 1.6, "#ffffff": 0.8},
         "enable_cloisonne": surface == "cloisonne",
         "wire_height_mm": 0.16,
-        "processor": SimpleNamespace(_extract_wireframe_mask=lambda *_: raised),
     })
     context.update(
         scene=trimesh.Scene(),
@@ -120,8 +119,10 @@ def test_face_up_coating_covers_the_raised_surface(surface: str, expected: list[
 
     coating = s08_auxiliary_meshes.run(context)["scene"].geometry["Coating"]
     assert coating.bounds[:, 2] == pytest.approx([expected[0][0], expected[1][1]])
-    sections = sorted(coating.split(), key=lambda mesh: mesh.bounds[0, 2])
-    np.testing.assert_allclose([mesh.bounds[:, 2] for mesh in sections], expected)
+    # The shared wire network may have multiple caps at the same Z (e.g. a rim).
+    intervals = np.unique([mesh.bounds[:, 2] for mesh in coating.split()], axis=0)
+    np.testing.assert_allclose(intervals, expected)
+    assert coating.volume == pytest.approx(mask.sum() * 0.08)
 
 
 @pytest.mark.parametrize("color_mode", ["4-Color", "5-Color Extended"])

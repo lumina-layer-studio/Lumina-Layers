@@ -845,7 +845,7 @@ def run(ctx: dict) -> dict:
     heightmap_stats = None
     try:
         # ========== 5-Color Extended: force single-sided face-up ==========
-        if plan.five_color:
+        if plan.five_color and not enable_cloisonne:
             _log.debug(f"5-Color Extended: forcing single-sided face-up")
             full_matrix, backing_metadata = _build_voxel_matrix_faceup(
                 material_matrix, mask_solid, spacer_thick, effective_backing_color_id,
@@ -861,30 +861,47 @@ def run(ctx: dict) -> dict:
             wire_height_mm = ctx.get("wire_height_mm", 0.4)
             _log.debug(f"Wire: width={wire_width_mm}mm, height={wire_height_mm}mm")
 
-            # Extract wireframe mask from matched colours
-            processor = ctx.get("processor")
-            if processor is not None and hasattr(processor, "_extract_wireframe_mask"):
-                target_w = ctx.get("target_w", matched_rgb.shape[1])
-                mask_wireframe = processor._extract_wireframe_mask(
-                    matched_rgb,
-                    target_w,
-                    pixel_scale,
-                    wire_width_mm,
-                )
-            else:
-                from core.pipeline.processing_ops.wireframe_extractor import extract_wireframe_mask
+            # Force single-sided (face-up)
+            structure_mode = "单面"
 
-                mask_wireframe = extract_wireframe_mask(matched_rgb, pixel_scale, wire_width_mm)
+            from shapely import affinity
+            from core.cloisonne import build_design, printable_silhouette
+            from core.pipeline.pipeline_utils import load_piece_boundary
 
+            nozzle = float(ctx.get("nozzle_size") or 0.4)
+            mask_solid = printable_silhouette(mask_solid, pixel_scale, nozzle)
+            ctx["mask_solid"] = mask_solid
+            if ctx.get("backing_mask") is not None:
+                ctx["backing_mask"] = printable_silhouette(ctx["backing_mask"], pixel_scale, nozzle)
+            boundary = load_piece_boundary(ctx.get("piece_boundary_geometry_path"))
+            ctx["boundary_geometry"] = boundary
+            clip = (affinity.affine_transform(boundary, [pixel_scale, 0, 0, -pixel_scale,
+                                                        0, mask_solid.shape[0] * pixel_scale])
+                    if boundary is not None else None)
+            recipe_mask = ctx.get("cloisonne_recipe_mask")
+            if ctx.get("free_color_set"):
+                from core.pipeline.pipeline_utils import _hex_to_rgb_tuple
+
+                free_mask = np.zeros_like(mask_solid)
+                for color in ctx["free_color_set"]:
+                    free_mask |= np.all(matched_rgb == _hex_to_rgb_tuple(color), axis=2)
+                recipe_mask = free_mask if recipe_mask is None else recipe_mask | free_mask
+            design = build_design(matched_rgb, mask_solid, material_matrix, pixel_scale,
+                                  wire_width_mm, nozzle,
+                                  ctx.get("quantize_colors", 24), clip, recipe_mask)
+            ctx["cloisonne_design"] = design
+            mask_wireframe = design.wire_mask(mask_solid.shape, pixel_scale)
+            optical = (material_matrix[:, :, :0] if ctx.get("cloisonne_fill_mode") == "empty"
+                       else material_matrix)
             full_matrix, backing_metadata = _build_cloisonne_voxel_matrix(
-                material_matrix,
+                optical,
                 mask_solid,
                 mask_wireframe,
                 spacer_thick,
                 wire_height_mm,
                 effective_backing_color_id,
                 backing_mask=ctx.get("backing_mask"),
-                compact_backing=enable_fridge_magnet,
+                compact_backing=True,
                 layer_height_mm=layer_height_mm,
             )
 
@@ -1003,7 +1020,8 @@ def run(ctx: dict) -> dict:
         ctx,
         color_mode=color_mode,
         structure_mode=structure_mode,
-        num_layers=material_matrix.shape[2],
+        num_layers=(0 if backing_metadata.get("is_cloisonne") and ctx.get("cloisonne_fill_mode") == "empty"
+                    else material_matrix.shape[2]),
         thickness_mm=spacer_thick,
         face_orientation_override=face_orientation_override,
     )

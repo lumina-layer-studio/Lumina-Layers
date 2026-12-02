@@ -1,0 +1,281 @@
+"""Printable cloisonné through the production voxel, mesh and export stages."""
+import json
+from pathlib import Path
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
+
+import numpy as np
+import pytest
+from shapely.geometry import LineString, Point, Polygon
+from shapely.ops import unary_union
+
+from config import ModelingMode
+from core.pipeline import s06_voxel_building, s07_mesh_generation, s08_auxiliary_meshes, s09_export_3mf
+
+
+def _scene(**options) -> dict:
+    # These two saturated colors have the same OpenCV luminance (~76).
+    yy, xx = np.indices((60, 80))
+    labels = (xx >= 40).astype(np.int16)
+    labels[(yy > 30) & (xx < 40)] = 2
+    labels[15, 17] = 2
+    material = np.repeat(labels[..., None], 3, axis=2)
+    colors = np.array([[255, 0, 0], [0, 130, 0], [0, 0, 255]], dtype=np.uint8)
+    ctx = dict(material_matrix=material, mask_solid=np.ones_like(labels, dtype=bool),
+               matched_rgb=colors[labels], target_w=80, target_h=60, pixel_scale=0.2,
+               spacer_thick=1.2, layer_height_mm=0.08, structure_mode="Single-sided",
+               color_mode="4-Color", modeling_mode=ModelingMode.HIGH_FIDELITY,
+               backing_color_id=-2, separate_backing=True, separate_backing_color_id=2,
+               slot_names=["Red", "Green", "Blue"], preview_colors={
+                   i: [*map(int, color), 255] for i, color in enumerate(colors)},
+               enable_cloisonne=True, wire_width_mm=0.64, wire_height_mm=0.64)
+    ctx.update(options)
+    for stage in (s06_voxel_building, s07_mesh_generation, s08_auxiliary_meshes):
+        ctx = stage.run(ctx)
+        assert not ctx.get("error"), ctx.get("error")
+    return ctx
+
+
+def _section(mesh, z: float):
+    """Positive-volume cross section, including islands and holes."""
+    path = mesh.section(plane_normal=[0, 0, 1], plane_origin=[0, 0, z])
+    if path is None:
+        from shapely.geometry import Polygon
+        return Polygon()
+    from shapely.geometry import Polygon
+    rings = [Polygon(line[:, :2]) for line in path.discrete]
+    result = Polygon()
+    for ring in rings:
+        result = result.symmetric_difference(ring)
+    return result
+
+
+@pytest.mark.parametrize(("nozzle", "width", "expected"), [("0.4", 0.2, 0.45), ("0.2", 0.30, 0.30), ("0.4", 0.64, 0.64)])
+def test_wire_is_printable_on_equal_luminance_seam_and_perimeter(nozzle, width, expected):
+    ctx = _scene(nozzle_size=nozzle, wire_width_mm=width)
+    wire = _section(ctx["scene"].geometry["Wire"], 1.65)
+    assert wire.intersection(LineString([(6, 9), (10, 9)])).length == pytest.approx(expected, abs=0.02)
+    assert wire.intersection(LineString([(0, 9), (2, 9)])).length == pytest.approx(expected, abs=0.02)
+    assert not wire.contains(Point(3.5, 8.9))  # one-pixel contaminant
+    assert wire.contains(Point(8, 5.8))  # three-way node
+
+
+def test_fill_and_wire_share_interfaces_and_gold_profile_has_a_shoulder():
+    geometry = _scene()["scene"].geometry
+    wire = geometry["Wire"]
+    wall = _section(wire, 1.3)
+    enamel = [_section(geometry[name], 1.3) for name in ("Red", "Green", "Blue")]
+    assert wall.area > 0
+    assert all(wall.intersection(p).area < 1e-5 for p in enamel)
+    assert wall.union(unary_union(enamel)).area == pytest.approx(16 * 12, abs=0.001)
+    assert _section(wire, 2.05).area < _section(wire, 1.80).area
+    assert all(m.is_volume and np.all(np.bincount(m.edges_unique_inverse) == 2) for m in geometry.values())
+
+
+def test_empty_cells_keep_the_same_continuous_floor_and_perforations():
+    solid = np.ones((60, 80), bool)
+    solid[20:32, 55:67] = False
+    ctx = _scene(mask_solid=solid, cloisonne_fill_mode="empty", cloisonne_wire_profile="flat")
+    objects = ctx["scene"].geometry
+    assert set(objects) == {"Backing", "Wire"}
+    assert all(m.is_volume for m in objects.values())
+    assert objects["Wire"].bounds[0, 2] == pytest.approx(objects["Backing"].bounds[1, 2])
+    assert not _section(objects["Wire"], 1.4).covers(Point(12, 7))
+    assert not _section(objects["Backing"], 0.8).covers(Point(12, 7))
+    assert _section(objects["Wire"], 1.3).area == pytest.approx(_section(objects["Wire"], 1.7).area)
+
+
+@pytest.mark.parametrize("slicer", ["OrcaSlicer", "BambuStudio"])
+def test_native_project_has_dedicated_gold_slot_and_preserves_backing(slicer: str, tmp_path: Path):
+    ctx = _scene()
+    dest = tmp_path / "wire.3mf"
+    ctx.update(lut_path="", image_path="fixture.png", printer_id="bambu-x1c", slicer=slicer,
+               nozzle_size="0.4", export_only_3mf_path=str(dest))
+    result = s09_export_3mf.run(ctx)
+    assert not result.get("error"), result.get("error")
+    with ZipFile(dest) as package:
+        settings = json.loads(package.read("Metadata/project_settings.config"))
+        parts = ET.fromstring(package.read("Metadata/model_settings.config")).findall(".//part")
+        assignments = {}
+        for part in parts:
+            metadata = {m.get("key"): m.get("value") for m in part.findall("metadata")}
+            assignments[metadata["name"]] = int(metadata["extruder"])
+        palette = settings["filament_colour"]
+        assert palette[assignments["Wire"] - 1].upper() == "#DAA520"
+        assert assignments["Backing"] == assignments["Blue"]
+        assert len(set(assignments[n] for n in ["Red", "Green", "Blue", "Wire"])) == 4
+
+
+def test_closed_curved_motifs_and_islands_keep_all_their_recipes():
+    yy, xx = np.indices((60, 80))
+    labels = np.zeros_like(xx, dtype=np.int16)
+    for x, y in ((15, 16), (40, 16), (65, 16), (27, 42), (53, 42)):
+        labels[(xx-x)**2 + (yy-y)**2 < 64] = 1
+    rgb = np.array([[200, 210, 220], [210, 150, 20]], dtype=np.uint8)[labels]
+    ctx = _scene(matched_rgb=rgb, material_matrix=np.repeat(labels[..., None], 3, axis=2))
+    islands = _section(ctx["scene"].geometry["Green"], 1.31)
+    assert len(islands.geoms) == 5
+
+
+def test_dust_outside_the_silhouette_does_not_create_an_unprintable_gold_part():
+    solid = np.ones((60, 80), bool)
+    solid[:, :10] = False
+    solid[8, 1] = True  # detached 0.2 mm dot, smaller than a 0.4 mm nozzle
+    ctx = _scene(mask_solid=solid)
+    for mesh in ctx["scene"].geometry.values():
+        assert mesh.bounds[0, 0] >= 2.0 - 1e-6
+
+
+def test_material_archive_uses_the_selected_nonzero_backing_and_actual_source_recipes():
+    ctx = _scene(material_source="material_archive", backing_color_id=2, separate_backing=False,
+                 material_base_channel_idx=2, slot_names=["珊瑚", "松绿", "瓷白"],
+                 preview_colors={0: [225, 40, 35, 255], 1: [22, 143, 111, 255], 2: [237, 238, 234, 255]})
+    objects = ctx["scene"].geometry
+    assert set(objects) == {"珊瑚", "松绿", "瓷白", "Wire"}
+    assert _section(objects["瓷白"], 0.6).area == pytest.approx(192)
+    assert all(m.is_volume for m in objects.values())
+
+
+def test_api_defaults_and_manual_fill_forward_without_changing_existing_calls():
+    from api.routers.converter.generation_params import build_generation_worker_params
+    from api.schemas.converter import ConvertGenerateRequest
+    from pydantic import ValidationError
+    data = dict(session_id="test", lut_name="test")
+    old = ConvertGenerateRequest(**data)
+    assert not old.enable_cloisonne
+    assert (old.cloisonne_fill_mode, old.cloisonne_wire_profile) == ("printed", "bevel")
+    new = ConvertGenerateRequest(**data, enable_cloisonne=True, cloisonne_fill_mode="empty",
+                                 cloisonne_wire_profile="flat")
+    params = build_generation_worker_params(new)
+    assert (params["cloisonne_fill_mode"], params["cloisonne_wire_profile"]) == ("empty", "flat")
+    with pytest.raises(ValidationError):
+        ConvertGenerateRequest(**data, cloisonne_fill_mode="typo")
+
+
+def test_long_narrow_cuts_between_petals_remain_visible_in_the_wire():
+    labels = np.zeros((60, 80), dtype=np.int16)
+    labels[10:50, 10:70] = 1
+    labels[10:36, 39:41] = 0  # 5.2 mm ink stroke, 0.4 mm wide and linked to the ground
+    colors = np.array([[30, 85, 60], [245, 230, 170]], dtype=np.uint8)
+    ctx = _scene(matched_rgb=colors[labels], material_matrix=np.repeat(labels[..., None], 3, axis=2))
+    wire = _section(ctx["scene"].geometry["Wire"], 1.8)
+    assert wire.covers(Point(8, 7))
+    assert not wire.covers(Point(6, 7))
+
+
+def test_pinched_color_face_splits_into_two_printable_cells_with_a_full_width_septum():
+    from core.cloisonne import _printable_panes
+    face = Polygon([(0, 0), (2, 0), (3, .94), (4, 0), (6, 0), (6, 2),
+                    (4, 2), (3, 1.06), (2, 2), (0, 2)])
+    panes = _printable_panes(face, .64, .4, .1)
+    assert len(panes) == 2
+    assert panes[0].distance(panes[1]) >= .63
+    assert all(p.area > 4 for p in panes)
+
+
+def test_fine_nozzle_omits_a_cell_smaller_than_the_source_sampling_footprint():
+    from core.cloisonne import _printable_panes
+    # At 0.1 mm source sampling this 0.05 mm² cell was flooded by a real
+    # 0.2 mm nozzle toolpath. A larger cell next to it remains usable.
+    tiny = Point(0, 0).buffer(.13)
+    real = Point(3, 0).buffer(.30)
+    panes = _printable_panes(tiny.union(real), .30, .2, .1)
+    assert len(panes) == 1
+    assert panes[0].covers(Point(3, 0))
+
+
+def test_four_way_junction_has_a_single_solid_center_and_four_closed_panes():
+    y, x = np.indices((60, 80))
+    ids = (x >= 40).astype(np.int16) + 2 * (y >= 30)
+    colors = np.array([[237, 50, 25], [47, 192, 51], [34, 71, 203], [222, 207, 11]], np.uint8)
+    ctx = _scene(matched_rgb=colors[ids], material_matrix=np.repeat((ids % 3)[..., None], 3, axis=2))
+    assert len(ctx["cloisonne_design"].cells) == 4
+    section = _section(ctx["scene"].geometry["Wire"], 1.75)
+    assert section.covers(Point(8, 6).buffer(.31))
+    assert len(section.interiors) == 4
+
+
+def test_optional_clear_coat_follows_the_external_frame_and_top_of_wire():
+    from types import SimpleNamespace
+    ctx = _scene(enable_outline=True, outline_width=.6, enable_coating=True, coating_height_mm=.08,
+                 resolved_coating_material=SimpleNamespace(name="Clear", rgb=[220, 230, 240]))
+    objects = ctx["scene"].geometry
+    coat = objects["Coating"]
+    assert coat.is_volume
+    assert _section(coat, 2.12).covers(Point(-.2, 6))
+    assert _section(coat, 2.12).covers(Point(8, 8))
+    assert _section(coat, 1.48).covers(Point(3, 8))
+
+
+@pytest.mark.parametrize("archive", [False, True])
+def test_native_svg_request_exports_the_wire_with_lut_and_material_archive(archive, tmp_path, monkeypatch):
+    from core.converter import convert_image_to_3d
+    path = tmp_path / "petal.svg"
+    path.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60">'
+                    '<rect width="80" height="60" fill="#006633"/>'
+                    '<circle cx="32" cy="28" r="17" fill="#eeeeff"/></svg>')
+    fixtures = Path(__file__).parent / "fixtures"
+    monkeypatch.setenv("LUMINA_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
+    dest = tmp_path / "wire.3mf"
+    material = (dict(material_source="material_archive", selected_materials=["blue", "white", "red"],
+                     materials_dir=str(fixtures / "dynamic_material_materials"),
+                     material_layer_count=3, material_layer_height_mm=.08) if archive else {})
+    result = convert_image_to_3d(
+        str(path), str(fixtures / "lut_regression/bambulab_pla_basic_rybw.npy"),
+        16, 1.2, "Single-sided", "4-Color", False, 4., 8., 2.5, None,
+        modeling_mode=ModelingMode.VECTOR, enable_cloisonne=True, wire_width_mm=.64,
+        separate_backing=True, printer_id="bambu-x1c", slicer="OrcaSlicer",
+        export_only_3mf_path=str(dest), **material)
+    assert dest.exists(), result
+    with ZipFile(dest) as package:
+        parts = ET.fromstring(package.read("Metadata/model_settings.config")).findall(".//part")
+        names = {p.find("metadata[@key='name']").get("value") for p in parts}
+    assert {"Backing", "Wire"} < names
+
+
+def test_manually_assigned_equal_rgb_recipes_and_free_material_remain_distinct():
+    rgb = np.full((60, 80, 3), [129, 140, 151], np.uint8)
+    stacks = np.zeros((60, 80, 3), np.int16)
+    stacks[:, 40:] = 2
+    assigned = np.zeros(rgb.shape[:2], bool)
+    assigned[:, 40:] = True
+    ctx = _scene(matched_rgb=rgb, material_matrix=stacks, cloisonne_recipe_mask=assigned)
+    assert _section(ctx["scene"].geometry["Blue"], 1.3).covers(Point(12, 6))
+    assert _section(ctx["scene"].geometry["Red"], 1.3).covers(Point(4, 6))
+    rgb[:, 40:] = [131, 140, 151]
+    ctx = _scene(matched_rgb=rgb, material_matrix=stacks, free_color_set={"#838c97"})
+    assert _section(ctx["scene"].geometry["Free_838c97"], 1.3).covers(Point(12, 6))
+    assert "Blue" not in ctx["scene"].geometry
+
+
+def test_legacy_mask_keeps_numeric_rgb_input_and_bool_grid_contract():
+    from core.pipeline.processing_ops.wireframe_extractor import extract_wireframe_mask
+    image = np.zeros((36, 40, 3), dtype=np.int32)
+    image[:, 20:] = (235, 27, 91)
+    mask = extract_wireframe_mask(image, .2, .6)
+    assert mask.dtype == np.bool_ and mask.shape == (36, 40)
+    assert mask[18, 0] and mask[18, 20] and not mask[18, 8]
+
+
+def test_wire_slot_never_recolors_a_user_material_with_the_same_name():
+    ctx = _scene(slot_names=["Wire", "Cloisonne Wire", "Blue"])
+    geom = ctx["scene"].geometry
+    assert set(geom) == {"Wire", "Cloisonne Wire", "Blue", "Backing", "Cloisonne Wire (2)"}
+    assert geom["Wire"].visual.face_colors[0].tolist() == [255, 0, 0, 255]
+    assert geom["Cloisonne Wire (2)"].visual.face_colors[0].tolist() == [218, 165, 32, 255]
+
+
+def test_keychain_loop_seats_against_the_backing_wire_and_outline_with_an_open_bore():
+    ctx = _scene(add_loop=True, enable_outline=True, outline_width=.6,
+                 loop_info=dict(width_mm=6, length_mm=8, hole_dia_mm=2.5,
+                                attach_x_mm=8, attach_y_mm=11.6, angle_deg=0, color_id=2))
+    geometry = ctx["scene"].geometry
+    loop = geometry["Keychain_Loop"]
+    assert loop.is_volume and loop.metadata["bambu_material_name"] == "Blue"
+    for z in (.6, 1.4, 1.8):
+        section = _section(loop, z)
+        solids = unary_union([_section(mesh, z) for name, mesh in geometry.items() if name != "Keychain_Loop"])
+        assert section.intersection(solids).area < 1e-6
+        assert section.distance(solids) < .001
+        assert not section.covers(Point(8, 16.6))
+        assert section.covers(Point(9.4, 16.6))

@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   convertGenerateLargeFormat: vi.fn(),
   convertGeneratePuzzle: vi.fn(),
   fetchExportMaterialSelection: vi.fn(),
+  fetchLayerImages: vi.fn(),
   assertResourceDownloadAvailable: vi.fn(),
   detectSlicers: vi.fn(),
   launchSlicer: vi.fn(),
@@ -24,6 +25,10 @@ vi.mock("../api/converter", async () => {
     convertGenerateLargeFormat: mocks.convertGenerateLargeFormat,
     convertGeneratePuzzle: mocks.convertGeneratePuzzle,
     fetchExportMaterialSelection: mocks.fetchExportMaterialSelection,
+    fetchLayerImages: mocks.fetchLayerImages,
+    getGlbStatus: async (sessionId: string) => ({
+      session_id: sessionId, status: "ready", glb_url: `/api/files/${sessionId}.glb`, job_token: null, error: null,
+    }),
   };
 });
 
@@ -117,16 +122,23 @@ beforeEach(() => {
   vi.clearAllMocks();
   Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:mock") });
   Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
-  mocks.convertPreview.mockResolvedValue({
-    session_id: "fresh-preview",
-    status: "ok",
-    message: "ok",
-    preview_url: "/api/files/preview.png",
-    preview_glb_url: null,
-    palette: [],
-    contours: {},
-    dimensions: { width: 9600, height: 4800, preview_raw_url: "/api/files/raw.png" },
+  mocks.convertPreview.mockImplementation(async () => {
+    const sessionId = crypto.randomUUID();
+    return {
+      session_id: sessionId,
+      status: "ok",
+      message: "ok",
+      preview_url: `/api/files/${sessionId}-preview.png`,
+      preview_glb_url: null,
+      palette: [],
+      contours: {},
+      dimensions: { width: 9600, height: 4800, preview_raw_url: `/api/files/${sessionId}-raw.png` },
+    };
   });
+  mocks.fetchLayerImages.mockImplementation(async (sessionId: string) => ({
+    session_id: sessionId,
+    layers: [{ layer_index: 0, name: "Layer 1", url: `/api/files/${sessionId}-layer.png` }],
+  }));
   mocks.fetchExportMaterialSelection.mockResolvedValue({
     ready: true,
     slicer_id: "BambuStudio",
@@ -278,10 +290,19 @@ describe("ActionBar output entry with large format + model texture", () => {
     expect(requestCounts()).toEqual({ ...NO_REQUESTS, preview: 1, exportMaterials: 1, generate: 1 });
   });
 
-  it("leaves the manual preview button available during the conflict", async () => {
+  it("keeps manual preview available and blocks output when its layer image is missing during the conflict", async () => {
+    mocks.fetchLayerImages.mockRejectedValueOnce({ isAxiosError: true, response: { status: 404 } });
     enable("large-format-first");
     await renderActionBar();
 
-    expect(outputButton("预览")).toBeEnabled();
+    const preview = outputButton("预览");
+    expect(preview).toBeEnabled();
+    await click(preview);
+
+    expect(await screen.findByText(translations.action_layer_session_expired.zh)).toBeVisible();
+    expect(mocks.fetchLayerImages).toHaveBeenCalledExactlyOnceWith(useConverterStore.getState().sessionId);
+    expect(preview).toBeEnabled();
+    expect(outputButton(translations.slicer_generate_download_zip.zh)).toBeDisabled();
+    expect(requestCounts()).toEqual({ ...NO_REQUESTS, preview: 1 });
   });
 });

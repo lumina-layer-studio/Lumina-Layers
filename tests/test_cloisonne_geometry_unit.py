@@ -494,3 +494,146 @@ def test_flat_generate_contract_exposes_bounds_defaults_and_round_trips():
     params = build_generation_worker_params(restored)
     assert params["nozzle_size"] == "0.2"
     assert {k: params[k] for k in values} == values
+
+
+@pytest.mark.parametrize("source", ["lineart", "structural", "svg", "palette"])
+def test_wire_source_and_enamel_modes_reach_worker(source):
+    from api.routers.converter.generation_params import build_generation_worker_params
+    from api.schemas.converter import ConvertGenerateRequest
+    from pydantic import ValidationError
+
+    options = dict(session_id="r4", lut_name="test", enable_cloisonne=True)
+    request = ConvertGenerateRequest(**options, cloisonne_wire_source=source, cloisonne_enamel_mode="optical")
+    params = build_generation_worker_params(request)
+    assert params["cloisonne_wire_source"] == source
+    assert params["cloisonne_enamel_mode"] == "optical"
+    for field in ("cloisonne_enamel_mode", "cloisonne_wire_source"):
+        with pytest.raises(ValidationError):
+            ConvertGenerateRequest(**options, **{field: "typo"})
+
+
+def test_structural_wire_skips_smooth_ramp_and_encloses_three_disks():
+    from core.cloisonne import build_design
+
+    y, x = np.indices((180, 180))
+    rgb = np.stack((x+32, y+40, 210-x//2), axis=-1).astype(np.uint8)
+    for cx, cy in [(44, 55), (135, 55), (120, 135)]:
+        rgb[(x-cx)**2 + (y-cy)**2 < 16**2] = [16, 20, 225]
+    design = build_design(rgb, np.ones(x.shape, bool), x[..., None]*0, .2, .64, .4,
+                          wire_source="structural", printed_fill=False)
+    assert len(design.cells) == 4
+    assert not design.wire.intersects(LineString([(2, 16), (34, 16)]))
+    for cx, cy in [(44, 55), (135, 55), (120, 135)]:
+        axis = LineString([(.2*cx, .2*(180-cy)), (.2*(cx+24), .2*(180-cy))])
+        assert design.wire.intersection(axis).length == pytest.approx(.64, abs=.15)
+
+
+def test_dark_brush_builds_one_wire_and_preserves_open_strokes():
+    from core.cloisonne import build_design
+
+    rgb = np.full((120, 140, 3), [220, 175, 125], dtype=np.uint8)
+    rgb[25:36, 18:120] = 12
+    rgb[25:36, 65] = [220, 175, 125]  # break smaller than half a bead
+    design = build_design(rgb, np.ones(rgb.shape[:2], bool), rgb[:, :, :1]*0, .15, .64, .4,
+                          wire_source="lineart", printed_fill=False)
+    for x in (6.3, 9.8, 13.5):
+        assert design.wire.intersection(LineString([(x, 10), (x, 16)])).length == pytest.approx(.64, abs=.08)
+
+
+def test_optical_stack_survives_within_one_pane_in_actual_material_meshes():
+    import shapely
+    import manifold3d as m3d
+
+    y, x = np.indices((60, 80))
+    # Same visible RGB, three independent layer patterns, alternating pixels.
+    recipes = np.stack((x % 2, y % 3, (x+y) % 3), axis=-1).astype(np.int16)
+    flat = np.full((60, 80, 3), 215, dtype=np.uint8)
+    ctx = _scene(matched_rgb=flat, material_matrix=recipes, cloisonne_wire_source="lineart")
+    assert len(ctx["cloisonne_design"].cells) == 1
+    inside = (x > 6) & (x < 73) & (y > 6) & (y < 53)
+    px, py = (x[inside]+.5)*.2, (59.5-y[inside])*.2
+    from core.cloisonne_optics import _polygons
+    for slot, name in enumerate(ctx["slot_names"]):
+        mesh = ctx["scene"].geometry[name]
+        body = m3d.Manifold(m3d.Mesh64(np.array(mesh.vertices), np.uint64(mesh.faces)))
+        for z in range(3):
+            shape = _polygons(body.slice(1.2 + (2.5-z)*.08))
+            actual = shapely.intersects_xy(shape, px, py)
+            np.testing.assert_array_equal(actual, recipes[inside, z] == slot)
+
+    painted = _scene(matched_rgb=flat, material_matrix=recipes, cloisonne_wire_source="lineart",
+                     cloisonne_enamel_mode="flat")
+    assert len(painted["cloisonne_design"].fills) == 1
+
+
+def test_native_svg_follows_transformed_open_stroke_and_hole(tmp_path):
+    from core.cloisonne import build_design
+
+    path = tmp_path / "badge.svg"
+    path.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 60">'
+                    '<rect width="60" height="60" fill="red"/>'
+                    '<path fill="blue" fill-rule="evenodd" d="M8 8H40V40H8Z M16 16H32V32H16Z"/>'
+                    '<path transform="translate(0 6)" d="M8 44Q24 52 40 44" stroke="black" '
+                    'stroke-width="4" fill="none"/></svg>')
+    rgb = np.zeros((120, 120, 3), np.uint8)
+    design = build_design(rgb, np.ones((120,120), bool), rgb[:,:,:1], .25, .64, .4,
+                          wire_source="svg", svg_path=str(path), printed_fill=False)
+    assert len(design.cells) == 3
+    # At the Bézier midpoint the broad painted stroke becomes one requested bead.
+    assert design.wire.covers(Point(12, 3))
+    assert design.wire.intersection(LineString([(12, 1), (12, 6)])).length == pytest.approx(.64, abs=.03)
+    with pytest.raises(ValueError, match="requires an SVG"):
+        build_design(rgb, np.ones((120,120), bool), rgb[:,:,:1], .25, .64, .4, wire_source="svg")
+
+
+def test_wire_geometry_is_independent_of_the_matched_pixel_stacks():
+    from core.cloisonne import build_design
+
+    y, x = np.indices((100, 140))
+    source = np.full((100, 140, 3), 235, dtype=np.uint8)
+    source[15:85, 35:105] = [30, 150, 120]
+    mask = np.ones(x.shape, bool)
+    recipes = (x % 3).astype(np.int16)[..., None]
+    options = dict(pitch=.18, requested_width=.64, nozzle=.4, wire_source="structural", source_rgb=source)
+    first = build_design(source, mask, recipes, **options)
+    second = build_design(255-source, mask, 2-recipes, **options)
+    assert len(first.cells) > 1
+    assert first.wire.equals(second.wire)
+
+
+def test_native_svg_round_hole_has_matching_vector_floor(tmp_path):
+    path = tmp_path / "perforated.svg"
+    path.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 60">'
+                    '<path fill="red" fill-rule="evenodd" d="M0 0H80V60H0Z '
+                    'M50 30a10 10 0 1 0 -20 0a10 10 0 1 0 20 0Z"/></svg>')
+    y, x = np.indices((60, 80))
+    solid = (x+0.5-40)**2 + (y+0.5-30)**2 >= 100
+    ctx = _scene(image_path=str(path), target_width_mm=16, mask_solid=solid,
+                 cloisonne_wire_source="svg", cloisonne_fill_mode="empty")
+    floor = _section(ctx["scene"].geometry["Backing"], .5)
+    metal = _section(ctx["scene"].geometry["Wire"], 1.5)
+    assert metal.difference(floor).area < .0005
+    assert 192-floor.area == pytest.approx(np.pi*2**2, abs=.12)
+    assert not floor.contains(Point(8,6))
+
+
+@pytest.mark.parametrize(("source", "width", "fine_resolution"),
+                         [("structural", .64, True), ("lineart", .4, False)])
+def test_bambu_separates_enamel_infill_from_arachne_wire(tmp_path, source, width, fine_resolution):
+    ctx = _scene(cloisonne_wire_source=source, wire_width_mm=width)
+    dest = tmp_path / "optical.3mf"
+    ctx.update(lut_path="", image_path="fixture.png", printer_id="bambu-x1c", slicer="BambuStudio",
+               export_only_3mf_path=str(dest))
+    assert not s09_export_3mf.run(ctx).get("error")
+    with ZipFile(dest) as package:
+        settings = json.loads(package.read("Metadata/project_settings.config"))
+        assert settings["wall_generator"] == "arachne"
+        assert settings["detect_floating_vertical_shell"] == "0"
+        assert (float(settings["resolution"]) <= .0005) == fine_resolution
+        root = ET.fromstring(package.read("Metadata/model_settings.config"))
+    for part in root.findall(".//part"):
+        fields = {m.get("key"): m.get("value") for m in part.findall("metadata")}
+        if fields["name"] in ("Wire", "Backing"):
+            assert "wall_loops" not in fields
+        else:
+            assert fields["wall_loops"] == "0"

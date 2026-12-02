@@ -904,6 +904,10 @@ def run(ctx: dict) -> dict:
                                   wire_width_mm, nozzle,
                                   ctx.get("quantize_colors", 24), clip, recipe_mask,
                                   source_rgb=source_guide(ctx, mask_solid.shape),
+                                  wire_source=ctx.get("cloisonne_wire_source", "palette"),
+                                  enamel_mode=ctx.get("cloisonne_enamel_mode", "auto"),
+                                  svg_path=ctx.get("image_path"),
+                                  sampled_backing=ctx.get("backing_mask") is not None or bool(fridge_magnets and enable_fridge_magnet),
                                   printed_fill=ctx.get("cloisonne_fill_mode", "printed") == "printed")
             ctx["cloisonne_design"] = design
             mask_wireframe = design.wire_mask(mask_solid.shape, pixel_scale)

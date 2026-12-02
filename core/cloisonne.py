@@ -39,6 +39,8 @@ class CloisonneDesign:
     max_wire_thickness_mm: float
     max_junction_diameter_mm: float
     fills: list[EnamelCell]
+    pixel_recipes: bool = False
+    vector_backing: BaseGeometry | None = None
 
     def wire_mask(self, shape: tuple[int, int], pitch: float) -> np.ndarray:
         """Sample the vector at cell centers for legacy voxel-stage consumers."""
@@ -181,7 +183,9 @@ def build_design(rgb: np.ndarray, solid: np.ndarray, stacks: np.ndarray, pitch: 
                  clip: BaseGeometry | None = None,
                  recipe_mask: np.ndarray | None = None,
                  source_rgb: np.ndarray | None = None,
-                 printed_fill: bool = True) -> CloisonneDesign:
+                 printed_fill: bool = True, *, wire_source: str = "palette",
+                 enamel_mode: str = "auto", svg_path: str | None = None,
+                 sampled_backing: bool = False) -> CloisonneDesign:
     """Build the wire from the image and the flush enamel from actual print recipes."""
     if not np.isfinite([pitch, requested_width, nozzle]).all() or min(pitch, requested_width, nozzle) <= 0:
         raise ValueError("Cloisonné requires positive pixel scale, nozzle and wire width")
@@ -205,17 +209,105 @@ def build_design(rgb: np.ndarray, solid: np.ndarray, stacks: np.ndarray, pitch: 
     if not np.all(solid):
         rgb = rgb.copy()
         rgb[~solid] = rgb.reshape(-1, 3)[solid.argmax()]
-    labels = _palette_regions(rgb if source_rgb is None else source_rgb, solid, pitch, width, nozzle, colors)
-    faces, protected = _source_faces(labels, rgb, solid, stacks, pitch, width, clip, recipe_mask,
-                                     guide=source_rgb)
-    design = _make_partition(faces, width, nozzle, pitch, protected, rgb, diameter_limit)
-    if printed_fill and source_rgb is not None:
+    if wire_source not in {"palette", "lineart", "svg", "structural"}:
+        raise ValueError("Unsupported cloisonné wire source")
+    if enamel_mode not in {"auto", "optical", "flat"}:
+        raise ValueError("Unsupported cloisonné enamel mode")
+    if wire_source == "palette":
+        labels = _palette_regions(rgb if source_rgb is None else source_rgb, solid, pitch, width, nozzle, colors)
+        faces, protected = _source_faces(labels, rgb, solid, stacks, pitch, width, clip, recipe_mask,
+                                         guide=source_rgb)
+        design = _make_partition(faces, width, nozzle, pitch, protected, rgb, diameter_limit)
+    else:
+        from core.cloisonne_structure import lineart_lines, native_lines, structural_lines
+        guide = source_rgb if source_rgb is not None else rgb
+        if wire_source == "svg":
+            if not svg_path or Path(svg_path).suffix.lower() != ".svg":
+                raise ValueError("Native SVG wire source requires an SVG input")
+            lines, body = native_lines(svg_path, solid.shape[1]*pitch, solid.shape[0]*pitch, width)
+        else:
+            extract = lineart_lines if wire_source == "lineart" else structural_lines
+            lines = extract(guide, solid, pitch, width)
+            body = None
+        design = _direct_design(lines, body, solid, rgb, stacks, pitch, width, nozzle,
+                                diameter_limit, clip, sampled_backing, wire_source == "structural")
+    if printed_fill and (enamel_mode == "optical" or (enamel_mode == "auto" and wire_source != "palette")):
+        from core.cloisonne_optics import pixel_fills
+        design.fills = pixel_fills(rgb, stacks, solid, pitch, shapely.union_all([c.footprint for c in design.cells]))
+        design.pixel_recipes = True
+    elif printed_fill and enamel_mode == "auto" and source_rgb is not None:
         codes = _print_palette(rgb, solid, colors, .25 * nozzle / pitch)
         ink_labels = _connected_regions(codes, solid)
         pigments, protected = _source_faces(ink_labels, rgb, solid, stacks, pitch, width, clip,
                                             recipe_mask, min(.2 * pitch, .05 * nozzle))
         design.fills = _flush_fills(design.cells, pigments, width, nozzle, pitch, protected)
     return design
+
+
+def _direct_design(lines: BaseGeometry, body: BaseGeometry | None, solid: np.ndarray,
+                   rgb: np.ndarray, stacks: np.ndarray, pitch: float, width: float,
+                   nozzle: float, limit: float, clip: BaseGeometry | None,
+                   sampled_backing: bool, closed_partition: bool) -> CloisonneDesign:
+    """Buffer the artwork once. A single pane may contain open wires and many recipes."""
+    faces, _ = _source_faces(solid.astype(np.int32), rgb, solid, stacks, pitch, width, clip, None)
+    support = shapely.union_all([face.footprint for face in faces])
+    footprint = support
+    if body is not None:
+        # Alpha quantization has up to a pixel of edge uncertainty. Keep the
+        # native Bézier silhouette and holes on an ordinary vector floor.
+        # Custom backing masks and carved cavities retain their exact support.
+        bound = support if sampled_backing else support.buffer(pitch)
+        footprint = body.intersection(bound)
+        if clip is not None:
+            footprint = footprint.intersection(clip)
+    inner = _frame_interior(footprint, width, nozzle)
+    # Remove the source's external path; the physical rim already owns it.
+    if body is not None:
+        lines = lines.difference(body.boundary.buffer(.001))
+    paths = shapely.node(lines.intersection(footprint))
+    if closed_partition:
+        # A watershed ridge must separate two basins. Removing dangling arcs
+        # before buffering prevents short disconnected metal spurs in Arachne.
+        graph = shapely.union_all([paths, footprint.boundary])
+        faces = shapely.get_parts(shapely.polygonize(shapely.get_parts(graph)))
+        paths = shapely.node(shapely.union_all(shapely.boundary(faces)).difference(footprint.boundary))
+    walls = paths.buffer(width / 2, quad_segs=8)
+    vertices = [point for path in shapely.get_parts(paths) if path.geom_type == "LineString" and not path.is_empty
+                for point in (path.coords[0], path.coords[-1])]
+    nodes, counts = np.unique(np.asarray(vertices).reshape(-1, 2), axis=0, return_counts=True)
+    junctions = nodes[counts >= 3]
+    if len(junctions) and width < 1.3 * nozzle:
+        landing = shapely.union_all(shapely.points(junctions)).buffer(width)
+        walls = walls.union(paths.intersection(landing).buffer(.85 * nozzle))
+    def sample(pane: BaseGeometry) -> EnamelCell:
+        point = pane.representative_point()
+        col = np.clip(int(point.x / pitch), 0, solid.shape[1]-1)
+        row = np.clip(int(solid.shape[0] - point.y/pitch), 0, solid.shape[0]-1)
+        return EnamelCell(pane, tuple(map(int, stacks[row, col])), tuple(map(int, rgb[row, col])))
+
+    cells = [sample(pane) for part in shapely.get_parts(inner.difference(walls))
+             for pane in _printable_panes(part, width, nozzle, pitch)]
+    if not cells:
+        raise ValueError("Cloisonné silhouette is too narrow for a printable chamber")
+    wire, peak, junction = _bounded_wire(footprint, cells, width, nozzle, pitch, junctions, None, limit)
+    if closed_partition:
+        # Peak-diameter repair can leave a thin metal tip in a re-entrant
+        # corner. Reconstruct printable wall cores and give the cutback to
+        # the surrounding chamber. Keep the exterior exactly as designed.
+        radius = min(.42*width, .60*nozzle)
+        cores = [core for core in shapely.get_parts(wire.buffer(-radius, quad_segs=8))
+                 if core.area > nozzle**2 / 4]
+        opened = shapely.union_all(cores).buffer(radius, quad_segs=8)
+        rim = footprint.difference(inner)
+        wire = shapely.set_precision(wire.intersection(opened.union(rim)), .0001)
+        wire = shapely.union_all([part for part in shapely.get_parts(wire)
+                                  if isinstance(part, Polygon) and
+                                  (part.interiors or part.intersects(footprint.boundary))])
+        cells = [sample(pane) for pane in shapely.get_parts(footprint.difference(wire))
+                 if pane.geom_type == "Polygon" and pane.area > 1e-7]
+        peak, junction = _wire_measure(wire, width, junctions)
+    return CloisonneDesign(cells, wire, width, nozzle, peak, junction, cells,
+                           vector_backing=footprint if body is not None and not sampled_backing else None)
 
 
 def _source_faces(labels: np.ndarray, rgb: np.ndarray, solid: np.ndarray, stacks: np.ndarray,
@@ -471,7 +563,7 @@ def _repartition(body: Polygon, seeds: list[EnamelCell], width: float, nozzle: f
 
 
 def _bounded_wire(footprint: BaseGeometry, cells: list[EnamelCell], width: float, nozzle: float,
-                  pitch: float, nodes: np.ndarray, rgb: np.ndarray,
+                  pitch: float, nodes: np.ndarray, rgb: np.ndarray | None,
                   diameter_limit: float) -> tuple[BaseGeometry, float, float]:
     """Return unused space to adjacent enamel while keeping a full wall between panes."""
     interior = _frame_interior(footprint, width, nozzle)
@@ -493,13 +585,16 @@ def _bounded_wire(footprint: BaseGeometry, cells: list[EnamelCell], width: float
             if maximum <= diameter_limit:
                 return wire, maximum, junction
         center = Point(circle.coords[0])
-        x,y = center.coords[0]
-        col = np.clip(int(x/pitch),0,rgb.shape[1]-1)
-        row = np.clip(int(rgb.shape[0]-y/pitch),0,rgb.shape[0]-1)
-        color = tuple(map(int,rgb[row,col]))
         tree = shapely.STRtree(shapes)
         local = tree.query(center.buffer(circle.length + .85*width), predicate="intersects")
-        local = sorted(local, key=lambda i: (_difference(color,cells[i].rgb), center.distance(shapes[i]), i))
+        if rgb is None:
+            local = sorted(local, key=lambda i: (center.distance(shapes[i]), i))
+        else:
+            x, y = center.coords[0]
+            col = np.clip(int(x/pitch), 0, rgb.shape[1]-1)
+            row = np.clip(int(rgb.shape[0]-y/pitch), 0, rgb.shape[0]-1)
+            color = tuple(map(int, rgb[row,col]))
+            local = sorted(local, key=lambda i: (_difference(color, cells[i].rgb), center.distance(shapes[i]), i))
         grown = False
         for i in local:
             pane = shapes[i]

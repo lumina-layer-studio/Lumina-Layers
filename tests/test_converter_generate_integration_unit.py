@@ -257,3 +257,14 @@ class TestBatchCanary:
         assert record.success_count == 1
         assert record.failure_count == 0
         assert record.exceeds_plate is False
+
+
+def test_cloisonne_native_svg_wire_requires_uploaded_svg(generate_harness, tmp_path):
+    session_id = _seed_large_format_session(generate_harness["store"], tmp_path)
+    response = generate_harness["client"].post("/api/convert/generate", json={
+        "session_id": session_id,
+        "params": {"lut_name": "test_lut", "enable_cloisonne": True, "cloisonne_wire_source": "svg"},
+    })
+    assert response.status_code == 422
+    assert "requires an SVG" in response.json()["detail"]
+    generate_harness["pool"].submit.assert_not_called()

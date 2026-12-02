@@ -1991,6 +1991,9 @@ async def convert_generate(
     session_material_source = session_data.get("material_source", "lut")
     if not image_path or not os.path.exists(image_path):
         raise preview_session_expired(SOURCE_IMAGE_UNAVAILABLE_DETAIL)
+    if (request.enable_cloisonne and request.cloisonne_wire_source == "svg"
+            and not str(image_path).lower().endswith(".svg")):
+        raise HTTPException(status_code=422, detail="Native SVG wire source requires an SVG input.")
     _validate_svg_hole_compensation(
         enabled=request.svg_hole_compensation_enabled,
         image_path=image_path,
@@ -3923,6 +3926,9 @@ async def convert_generate_large_format(
         str(image_path).lower().endswith(".svg")
         and request.modeling_mode.value == "vector"
     )
+    if (request.enable_cloisonne and request.cloisonne_wire_source == "svg"
+            and not str(image_path).lower().endswith(".svg")):
+        raise HTTPException(status_code=422, detail="Native SVG wire source requires an SVG input.")
     _validate_svg_hole_compensation(
         enabled=request.svg_hole_compensation_enabled,
         image_path=image_path,

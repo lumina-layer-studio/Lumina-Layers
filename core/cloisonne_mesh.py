@@ -140,7 +140,7 @@ def make_print_parts(ctx: dict, mesher, transform: np.ndarray) -> dict[str, trim
     # would meet along a zero-area edge. Give each directed transition a unique
     # sub-layer height; every interface still belongs to exactly two materials.
     transitions = sorted({(a, b) for cell in fills for a, b in zip(cell.recipe[1:], cell.recipe)
-                          if a != b and a >= 0 and b >= 0}) if len(fills) > len(design.cells) else []
+                          if a != b and a >= 0 and b >= 0}) if not design.pixel_recipes and len(fills) > len(design.cells) else []
     units = 65536
     offsets = {pair: round(fraction * min(.003 / layer, .04) * units)
                for pair, fraction in zip(transitions, np.linspace(-1., 1., len(transitions)))}
@@ -166,23 +166,44 @@ def make_print_parts(ctx: dict, mesher, transform: np.ndarray) -> dict[str, trim
                         roof = base_z + stop * layer / units
                     start = stop
         if coat_height:
-            coat.append(_section(cell.footprint).extrude(coat_height).translate((0, 0, roof)))
+            cover = _section(cell.footprint)
+            coat.append(cover.extrude(coat_height).translate((0, 0, roof)))
+    sections = {id(c.footprint): _section(c.footprint) for c in fills} if design.pixel_recipes else {}
     for name, intervals in runs.items():
         slabs = []
         for (start, stop), footprints in sorted(intervals.items()):
-            section = _section(shapely.union_all(footprints, grid_size=.0001))
+            if design.pixel_recipes:
+                section = m3d.CrossSection.batch_boolean([sections[id(f)] for f in footprints], m3d.OpType.Add)
+            else:
+                section = _section(shapely.union_all(footprints, grid_size=.0001))
             slabs.append(section.extrude((stop - start) / units).translate((0, 0, start / units)))
         pigment = m3d.Manifold.batch_boolean(slabs, m3d.OpType.Add)
         parts[name].append(pigment.scale((1, 1, layer)).translate((0, 0, base_z)))
-    if not ctx.get("separate_backing"):
-        backing_id = meta["backing_color_id"]
+    backing_id = meta["backing_color_id"]
+    if design.vector_backing is not None:
+        floor = _section(design.vector_backing).extrude(base_z)
+        if ctx.get("separate_backing"):
+            ctx["cloisonne_vector_backing_mesh"] = _mesh(floor)
+        else:
+            parts[slots[backing_id]].append(floor)
+    elif not ctx.get("separate_backing"):
         backing = _backing_solid(ctx, mesher, transform, backing_id, base_layers)
         if not backing.is_empty():
             parts[slots[backing_id]].append(backing)
     # A single nominal bead on the crown can be dropped at tight turns by
     # Arachne. Reserve a 1.3-nozzle land on a bevel; narrower wires stay flat.
     bevel = max(0., min(.16, (design.width - 1.3 * nozzle) / 2, protrusion / 3)) if profile == "bevel" else 0.
-    wire = _wire_solid(design.wire, depth + protrusion, bevel).translate((0, 0, base_z))
+    if ctx.get("cloisonne_wire_source") == "structural":
+        # Short branches on a photographic contour need crown clearance
+        # for the returning path as well as the incoming bead.
+        bevel = min(bevel, max(0., (design.width - 1.55 * nozzle) / 2))
+    wire = _wire_solid(design.wire, depth + protrusion, bevel)
+    if bevel and wire.status() != m3d.Error.NoError and ctx.get("cloisonne_wire_source") == "structural":
+        # A bevel can meet itself at a microscopic concave corner. Preserve
+        # the exact footprint and retry with a shallower crown on this part.
+        bevel /= 2
+        wire = _wire_solid(design.wire, depth + protrusion, bevel)
+    wire = wire.translate((0, 0, base_z))
     wire_name = cloisonne_wire_material_name(slots)
     parts[wire_name].append(wire)
     colors[wire_name] = [218, 165, 32, 255]
@@ -194,8 +215,19 @@ def make_print_parts(ctx: dict, mesher, transform: np.ndarray) -> dict[str, trim
         solid = m3d.Manifold.batch_boolean(pieces, m3d.OpType.Add)
         # Remove sub-micron intersection slivers before native 3MF float
         # coordinates can fold their facets or round two vertices to one point.
-        mesh = _mesh(solid.simplify(.0002 if name == wire_name else .00005))
+        if name == wire_name and not bevel and ctx.get("cloisonne_wire_source", "palette") != "palette":
+            from core.vector_layer_geometry import build_vector_layered_volume
+            mesh = build_vector_layered_volume(
+                [{"geometry": design.wire, "height": depth + protrusion, "z_offset": base_z}],
+                scale_mm_per_svg_unit=1.,
+            )
+        else:
+            mesh = _mesh(solid.simplify(.0002 if name == wire_name else .00005))
         mesh.metadata["name"] = name
+        if design.pixel_recipes and name in runs and (ctx.get("separate_backing") or name != slots[backing_id]):
+            mesh.metadata["lumina_print_role"] = "optical_enamel"
+            if ctx.get("cloisonne_wire_source") == "structural" and design.width >= 1.3 * nozzle:
+                mesh.metadata["optical_slice_resolution_mm"] = .0005
         if name == wire_name:
             mesh.metadata["bambu_material_name"] = wire_name
         mesh.visual.face_colors = colors[name] if name in colors else colors[slots.index(name)]

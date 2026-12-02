@@ -502,7 +502,11 @@ def run(ctx: dict) -> dict:
         _s08_t_backing = time.perf_counter()
         _log.debug(f"Attempting to generate separate backing mesh (mat_id=-2)...")
         try:
-            backing_mesh = mesher.generate_mesh(full_matrix, mat_id=-2, height_px=target_h, **volume_kwargs)
+            backing_mesh = ctx.get("cloisonne_vector_backing_mesh")
+            if backing_mesh is None:
+                backing_mesh = mesher.generate_mesh(full_matrix, mat_id=-2, height_px=target_h, **volume_kwargs)
+                if backing_mesh is not None:
+                    backing_mesh.apply_transform(transform)
 
             _log.debug(f"Backing mesh result: {backing_mesh}")
             if backing_mesh is not None:
@@ -512,8 +516,6 @@ def run(ctx: dict) -> dict:
                 _log.warning("Backing mesh is empty, skipping separate backing object")
                 _log.debug(f"Continuing with other material meshes...")
             else:
-                backing_mesh.apply_transform(transform)
-
                 backing_name = "Backing"
                 backing_mesh.visual.face_colors = base_aux_color
                 backing_mesh.metadata["name"] = backing_name

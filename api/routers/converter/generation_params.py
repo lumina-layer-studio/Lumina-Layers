@@ -30,6 +30,8 @@ def build_common_generation_params(request: ConvertGenerateRequest) -> dict:
         "wire_width_mm": request.wire_width_mm,
         "wire_height_mm": request.wire_height_mm,
         "cloisonne_fill_mode": request.cloisonne_fill_mode,
+        "cloisonne_wire_source": request.cloisonne_wire_source,
+        "cloisonne_enamel_mode": request.cloisonne_enamel_mode,
         "cloisonne_wire_profile": request.cloisonne_wire_profile,
         "enable_coating": request.enable_coating,
         "coating_height_mm": request.coating_height_mm,

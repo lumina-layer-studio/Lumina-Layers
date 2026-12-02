@@ -97,10 +97,12 @@ async function fixture(t, platform, mode = "healthy", prepareUserData = () => {}
   screen.getPrimaryDisplay = () => display;
   screen.getDisplayMatching = () => display;
   let healthCallback;
+  let keychainProbes = 0;
   const modules = {
     electron: {
       shell: { async openExternal(url) { externalUrls.push(url); } },
       app, BrowserWindow: Window, ipcMain, Menu: { setApplicationMenu(menu) { applicationMenu = menu; }, buildFromTemplate: template => template }, screen,
+      safeStorage: { isEncryptionAvailable() { keychainProbes += 1; return false; } },
       dialog: {
         showErrorBox(...args) { errors.push(args); },
         showMessageBox(_window, options) { return new Promise(resolve => dialogs.push({ options, resolve })); },
@@ -172,6 +174,9 @@ async function fixture(t, platform, mode = "healthy", prepareUserData = () => {}
       kill(pid, signal) { signals.push({ pid, signal }); } },
   }, { filename: mainPath });
   await until(() => healthCallback || app.quitted);
+  if (platform === "darwin") {
+    assert.equal(keychainProbes, 0, "macOS startup must never probe safeStorage before Studio opens");
+  }
   const mainWindow = () => windows.find(w => w.options.title === "Lumina Studio 2");
   return { app, children, dialogs, errors, commands, signals, ipcMain, ipcHandlers, mainWindow, externalUrls,
     menu: () => applicationMenu,

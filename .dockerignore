@@ -12,7 +12,8 @@
 uv.lock
 frontend/dist
 frontend/dist-ssr
-electron
+electron/*
+!electron/splash-text.json
 native
 output
 logs
@@ -24,5 +25,9 @@ resource-sources.json
 _material_backups
 artifacts
 progress
-tests
+tests/*
+!tests/fixtures/
+tests/fixtures/*
+!tests/fixtures/magnet_layer_contract.json
+!tests/fixtures/project_payload_conformance.json
 test_images

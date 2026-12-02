@@ -6,6 +6,8 @@ COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml 
 COPY frontend/patches/ ./patches/
 RUN --mount=type=cache,target=/pnpm/store corepack pnpm install --frozen-lockfile --store-dir=/pnpm/store
 COPY frontend/ ./
+COPY electron/splash-text.json ../electron/
+COPY tests/fixtures/magnet_layer_contract.json tests/fixtures/project_payload_conformance.json ../tests/fixtures/
 RUN corepack pnpm build
 
 FROM ghcr.io/astral-sh/uv:0.13.7 AS uv
@@ -21,6 +23,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
     LUMINA_CUSTOM_LUT_DIR=/data/lut/Custom \
     LUMINA_CLOUD_LUT_DIR=/data/lut/Cloud \
     LUMINA_RUNTIME_CACHE_DIR=/data/cache \
+    NUMBA_CACHE_DIR=/data/cache/numba \
     LUMINA_LOG_DIR=/data/logs
 
 RUN apt-get update \
@@ -29,7 +32,7 @@ RUN apt-get update \
     && groupadd --gid 10001 lumina \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /data/home lumina \
     && install -d -o lumina -g lumina /data /data/home /data/share /data/settings \
-        /data/materials /data/lut/Custom /data/lut/Cloud /data/cache /data/logs /app/output
+        /data/materials /data/lut /data/lut/Custom /data/lut/Cloud /data/cache /data/logs /app/output
 
 WORKDIR /app
 COPY --from=uv /uv /usr/local/bin/uv

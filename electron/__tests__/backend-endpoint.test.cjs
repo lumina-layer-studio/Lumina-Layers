@@ -40,7 +40,10 @@ test("a fixed desktop proxy still handles remote hosts and keeps existing except
 
 test("busy C-Lodop port is skipped without stopping its owner; new backend identity validates", async t => {
   const foreign = await server(t, (_req, res) => res.end("<html>C-Lodop</html>"));
-  const endpoint = await helper().selectBackendEndpoint({ preferredPort: foreign.address().port });
+  const endpoint = await helper().selectBackendEndpoint({
+    preferredPort: foreign.address().port,
+    allowEphemeralFallback: true,
+  });
   assert.notEqual(endpoint.port, foreign.address().port);
   assert.match(endpoint.instanceId, /^[a-f0-9]{64}$/);
   assert.equal(foreign.listening, true);

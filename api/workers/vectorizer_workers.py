@@ -86,13 +86,13 @@ def _scan_png_exif(source: BinaryIO, target: BinaryIO | None = None) -> bool:
             return has_pixels and has_exif and chunk_end == file_size
 
 
-def _remove_worker_temp(path: str) -> bool:
+def _remove_worker_temp(path: str, pending_cleanup_paths: set[str] | None) -> None:
     for attempt in range(_TEMP_UNLINK_ATTEMPTS):
         try:
             os.unlink(path)
-            return True
+            return
         except FileNotFoundError:
-            return True
+            return
         except OSError as exc:
             if attempt + 1 < _TEMP_UNLINK_ATTEMPTS:
                 time.sleep(0.01 * (attempt + 1))
@@ -107,10 +107,13 @@ def _remove_worker_temp(path: str) -> bool:
                     "error_message": str(exc),
                 },
             )
-    return False
+    if pending_cleanup_paths is not None:
+        pending_cleanup_paths.add(path)
 
 
-def _copy_png_without_exif(image_path: str, temp_dir: str) -> str | None:
+def _copy_png_without_exif(
+    image_path: str, temp_dir: str, pending_cleanup_paths: set[str] | None,
+) -> str | None:
     """Create the handoff only for scanned PNGs with EXIF."""
     fd, png_path = tempfile.mkstemp(suffix=".png", dir=temp_dir)
     copied = False
@@ -121,11 +124,12 @@ def _copy_png_without_exif(image_path: str, temp_dir: str) -> str | None:
         return png_path if copied else None
     finally:
         if not copied:
-            _remove_worker_temp(png_path)
+            _remove_worker_temp(png_path, pending_cleanup_paths)
 
 
 def _transcode_for_native_loader(
     image_path: str, temp_dir: str, *, ignore_native_exif: bool = False,
+    pending_cleanup_paths: set[str] | None = None,
 ) -> str | None:
     """Return an owned PNG path when the native loader needs a handoff.
 
@@ -145,7 +149,7 @@ def _transcode_for_native_loader(
     if is_png:
         # Keep compressed pixels and strip every EXIF chunk. Pillow would
         # decode the full image and can reduce truecolor PNGs to 8 bit.
-        return _copy_png_without_exif(image_path, temp_dir)
+        return _copy_png_without_exif(image_path, temp_dir, pending_cleanup_paths)
 
     is_webp = head[:4] == b"RIFF" and head[8:12] == b"WEBP"
     check_exif = ignore_native_exif and head.startswith(b"\xff\xd8")
@@ -192,11 +196,11 @@ def _transcode_for_native_loader(
         elif img.mode not in _PNG_NATIVE_MODES:
             img = img.convert("RGBA" if "A" in img.getbands() else "RGB")
         fd, png_path = tempfile.mkstemp(suffix=".png", dir=temp_dir)
-        os.close(fd)
         try:
+            os.close(fd)
             img.save(png_path, "PNG", exif=b"")
         except Exception:
-            _remove_worker_temp(png_path)
+            _remove_worker_temp(png_path, pending_cleanup_paths)
             raise
     return png_path
 
@@ -261,6 +265,7 @@ def worker_vectorize(image_path: str, params: dict) -> dict:
     log = get_logger(__name__)
 
     native_input_path: str | None = None
+    pending_cleanup_paths: set[str] = set()
     payload: dict = {}
     failure: Exception | None = None
     try:
@@ -279,6 +284,7 @@ def worker_vectorize(image_path: str, params: dict) -> dict:
 
         native_input_path = _transcode_for_native_loader(
             image_path, TEMP_DIR, ignore_native_exif=is_v3,
+            pending_cleanup_paths=pending_cleanup_paths,
         )
         result = nv.vectorize(_native_image_input(native_input_path or image_path), config)
 
@@ -305,18 +311,18 @@ def worker_vectorize(image_path: str, params: dict) -> dict:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(svg_content)
         except Exception:
-            _remove_worker_temp(svg_path)
+            _remove_worker_temp(svg_path, pending_cleanup_paths)
             raise
         payload["svg_path"] = svg_path
     except Exception as exc:
         failure = exc
         raise
     finally:
-        pending = [
-            path for path in (image_path, native_input_path)
-            if path is not None and not _remove_worker_temp(path)
-        ]
-        if pending:
+        for path in (image_path, native_input_path):
+            if path is not None:
+                _remove_worker_temp(path, pending_cleanup_paths)
+        if pending_cleanup_paths:
+            pending = sorted(pending_cleanup_paths)
             if failure is None:
                 payload[PENDING_CLEANUP_PATHS] = pending
             else:

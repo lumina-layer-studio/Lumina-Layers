@@ -12,14 +12,17 @@ deterministically; otherwise the decoded handoff pixels are the oracle.
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import io
 import json
 import os
 import shutil
 import struct
+import time
 import tracemalloc
 import zlib
+from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -592,6 +595,159 @@ def test_real_pool_reclaims_locked_handoff(temp_dir, monkeypatch, failures, atte
         assert (temp_dir.parent / "unlink-attempts").read_text(encoding="utf-8") == str(attempts)
     finally:
         client.close()
+        pool.shutdown()
+
+
+def _vectorize_with_partial_file_failure(image_path: str, params: dict, *, scenario: str) -> dict:
+    """Fault only temporary files created in this spawned worker."""
+    import config
+    from api.workers import vectorizer_workers as workers
+
+    upload = Path(image_path)
+    config.TEMP_DIR = str(upload.parent)
+    evidence = upload.parent.parent
+    suffix = ".svg" if "svg" in scenario else ".png"
+    unlink = os.unlink
+    attempts = 0
+
+    def locked_unlink(path, *args, **kwargs):
+        nonlocal attempts
+        candidate = Path(path)
+        if candidate.parent == upload.parent and candidate.suffix == suffix and candidate != upload:
+            assert candidate.stat().st_size > 0
+            attempts += 1
+            raise PermissionError(errno.EACCES, "injected partial file deletion failure")
+        return unlink(path, *args, **kwargs)
+
+    transcode = workers._transcode_for_native_loader
+
+    def strip_png(image_path, temp_dir, **kwargs):
+        # Exercise the shared PNG adapter under both real native bindings.
+        return transcode(image_path, temp_dir, **(kwargs | {"ignore_native_exif": True}))
+
+    fdopen = os.fdopen
+
+    class DiskFullOutput:
+        def __init__(self, file):
+            self.file = file
+
+        def __enter__(self):
+            return self
+
+        def write(self, data):
+            self.file.write(data if scenario == "png-close" else data[:11])
+            if scenario == "png-close":
+                return len(data)
+            if scenario == "cancel-svg-write":
+                (evidence / "write-started").touch()
+                deadline = time.monotonic() + 20
+                while not (evidence / "resume-write").exists():
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("test did not release the worker")
+                    time.sleep(0.01)
+            raise OSError(errno.ENOSPC, "injected partial file write failure")
+
+        def __exit__(self, *exc):
+            self.file.close()
+            if scenario == "png-close":
+                raise OSError(errno.ENOSPC, "injected partial file close failure")
+
+    def faulted_fdopen(fd, mode, *args, **kwargs):
+        file = fdopen(fd, mode, *args, **kwargs)
+        return DiskFullOutput(file) if mode == ("w" if suffix == ".svg" else "wb") else file
+
+    def faulted_save(_image, path, *args, **kwargs):
+        Path(path).write_bytes(b"PNG part")
+        raise OSError(errno.ENOSPC, "injected Pillow write failure")
+
+    try:
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(os, "unlink", locked_unlink))
+            if scenario in {"crc-fallback", "png-close"}:
+                stack.enter_context(patch.object(workers, "_transcode_for_native_loader", strip_png))
+            if scenario == "webp-write":
+                stack.enter_context(patch.object(Image.Image, "save", faulted_save))
+            elif scenario != "crc-fallback":
+                stack.enter_context(patch.object(os, "fdopen", faulted_fdopen))
+            return workers.worker_vectorize(image_path, params)
+    finally:
+        (evidence / "partial-unlink-attempts").write_text(str(attempts), encoding="utf-8")
+
+
+@pytest.mark.parametrize("scenario", ["crc-fallback", "png-close", "webp-write", "svg-write", "cancel-svg-write"])
+async def test_real_pool_reclaims_partial_mkstemp_files(temp_dir, monkeypatch, six_color_png, scenario):
+    import httpx
+    from fastapi import UploadFile
+    from api.app import create_app
+    from api.dependencies import get_file_registry, get_worker_pool
+    from api.file_registry import FileRegistry
+    from api.routers import vectorizer
+    from api.worker_pool import WorkerPoolManager
+
+    monkeypatch.setattr(vectorizer, "worker_vectorize", partial(_vectorize_with_partial_file_failure, scenario=scenario))
+    name, mime, data = "source.png", "image/png", six_color_png
+    if scenario in {"crc-fallback", "png-close"}:
+        chunk = _png_chunk(b"eXIf", _orientation6_exif().tobytes()[6:])
+        if scenario == "crc-fallback":
+            chunk = chunk[:-1] + bytes([chunk[-1] ^ 1])
+        data = six_color_png[:33] + chunk + six_color_png[33:]
+    elif scenario == "webp-write":
+        buffer = io.BytesIO()
+        _banded_rgb().save(buffer, "WEBP", lossless=True)
+        name, mime, data = "source.webp", "image/webp", buffer.getvalue()
+
+    registry = FileRegistry()
+    pool = WorkerPoolManager(max_workers=1)
+    pool.start()
+    try:
+        if scenario == "cancel-svg-write":
+            completed = asyncio.Event()
+            cleanup = vectorizer._cleanup_abandoned_vectorization
+            errors = []
+
+            def observe_cleanup(submission, path):
+                errors.append(submission.exception())
+                cleanup(submission, path)
+                completed.set()
+
+            monkeypatch.setattr(vectorizer, "_cleanup_abandoned_vectorization", observe_cleanup)
+            upload = UploadFile(io.BytesIO(data), filename=name)
+            req = asyncio.create_task(vectorizer.vectorize_image(upload, "{}", pool, registry))
+            try:
+                async with asyncio.timeout(20):
+                    while not (temp_dir.parent / "write-started").exists():
+                        await asyncio.sleep(0.01)
+                req.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await req
+                (temp_dir.parent / "resume-write").touch()
+                await asyncio.wait_for(completed.wait(), timeout=10)
+                assert len(errors) == 1
+                assert isinstance(errors[0], OSError) and errors[0].errno == errno.ENOSPC
+            finally:
+                (temp_dir.parent / "resume-write").touch()
+                await upload.close()
+        else:
+            app = create_app()
+            app.dependency_overrides[get_worker_pool] = lambda: pool
+            app.dependency_overrides[get_file_registry] = lambda: registry
+            transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                response = await client.post("/api/vectorize", files={"image": (name, data, mime)})
+                assert "_pending_cleanup_paths" not in response.text
+                assert str(temp_dir) not in response.text
+                if scenario == "crc-fallback":
+                    assert response.status_code == 200, response.text
+                    svg_url = response.json()["svg_url"]
+                    assert (await client.get(svg_url)).status_code == 200
+                    assert registry.cleanup_file(svg_url.rsplit("/", 1)[-1]) == 1
+                else:
+                    assert response.status_code == 507, response.text
+                    assert response.json()["detail"]["code"] == "insufficient_storage"
+        assert (temp_dir.parent / "partial-unlink-attempts").read_text(encoding="utf-8") == "3"
+        assert registry.clear_all() == 0
+        assert list(temp_dir.iterdir()) == []
+    finally:
         pool.shutdown()
 
 

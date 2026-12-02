@@ -1225,6 +1225,43 @@ def _read_source_metadata_parts(
     return metadata, parts
 
 
+def _orca_process_printers(
+    project: Mapping[str, Any], settings: Mapping[str, Any], request: Mapping[str, Any],
+) -> list[str] | None:
+    """Recover a saved Orca process list only when its parent fits the composed hardware."""
+    from config import format_native_nozzle_size
+
+    printers = project.get("print_compatible_printers")
+    if not isinstance(printers, list) or not all(isinstance(name, str) and name.strip() for name in printers):
+        return None
+    if not printers:
+        return []
+    parents = project.get("inherits_group")
+    parent = parents[-1] if isinstance(parents, list) and parents and parents[-1] else project.get("printer_settings_id")
+    if parent not in printers:
+        return None
+    diameters = settings.get("nozzle_diameter")
+    if not isinstance(diameters, list) or not diameters:
+        return None
+    nozzle = format_native_nozzle_size(diameters[0])
+    if nozzle is None:
+        return None
+    try:
+        preset = _load_fatcat().native_project_source({
+            "slicer_id": "OrcaSlicer", "application_version": request["application_version"],
+            "source_machine_profile_name": parent, "nozzle_uid": f"nozzle:{nozzle}mm",
+        })
+    except ValueError:  # An unknown parent cannot identify the installed machine.
+        return None
+    if any(request.get(key) and request[key] != preset[key] for key in ("machine_uid", "nozzle_uid")):
+        return None
+    hardware = preset["hardware_settings"]
+    if hardware["printer_model"] != settings.get("printer_model"):
+        return None
+    native_diameters = [format_native_nozzle_size(d) for d in hardware["nozzle_diameter"]]
+    return printers if native_diameters == [format_native_nozzle_size(d) for d in diameters] else None
+
+
 def compose_project_settings(
     base_project: Mapping[str, Any],
     request: Mapping[str, Any],
@@ -1238,9 +1275,8 @@ def compose_project_settings(
     project_json = json.dumps(
         strip_template_metadata(base_project), ensure_ascii=False, separators=(",", ":")
     )
-    request_json = json.dumps(
-        _source_request(base_project, request), ensure_ascii=False, separators=(",", ":")
-    )
+    prepared = _source_request(base_project, request)
+    request_json = json.dumps(prepared, ensure_ascii=False, separators=(",", ":"))
     try:
         raw = fatcat.compose_project_settings(project_json, request_json)
     except fatcat.ProjectValidationError as exc:
@@ -1251,20 +1287,13 @@ def compose_project_settings(
             raise
         raise template_projection_error(base_project, request, exc, "project_settings.config") from exc
     result = cast(ProjectComposition, _parse_native_json(raw))
-    if (
-        request.get("slicer_id") == "OrcaSlicer"
-        and result["effective_settings"].get("hardware_mode") == "preserve_source"
-    ):
-        # Orca checks the inherited system printer name when slicing a custom
-        # preset. FatCat 0.1.12 substitutes its display name for the saved list.
-        parents = base_project.get("inherits_group")
-        compatible = base_project.get("print_compatible_printers")
-        if (
-            isinstance(parents, list) and parents and parents[-1]
-            and parents[-1] != base_project.get("printer_settings_id")
-            and isinstance(compatible, list) and parents[-1] in compatible
-        ):
-            settings = json.loads(result["project_settings_json"])
+    # Batch composition takes the process preset from its first source.
+    source = prepared["merge_sources"][0] if prepared.get("merge_sources") else prepared
+    if (request.get("slicer_id") == source.get("source_slicer") == "OrcaSlicer"
+            and result["effective_settings"].get("hardware_mode") == "preserve_source"):
+        settings = json.loads(result["project_settings_json"])
+        compatible = _orca_process_printers(base_project, settings, prepared)
+        if compatible is not None and compatible != settings.get("print_compatible_printers"):
             settings["print_compatible_printers"] = compatible
             result["project_settings_json"] = json.dumps(settings, ensure_ascii=False, separators=(",", ":"))
     return result

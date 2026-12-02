@@ -11,19 +11,22 @@ const flush = async () => { for (let index = 0; index < 20; index++) await Promi
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 class FakeChild extends EventEmitter {
-  constructor() { super(); this.sent = []; this.kills = 0; this.hold = new Set(); this.holdExit = false; this.exited = false; }
+  constructor() {
+    super(); this.sent = []; this.kills = 0; this.hold = new Set(); this.holdExit = false; this.exited = false;
+    queueMicrotask(() => this.emit("message", { type: "ready" }));
+  }
   postMessage(message) {
     this.sent.push(message);
     if (!this.hold.has(message.command)) queueMicrotask(() => this.emit("message", {
       requestId: message.requestId, ok: true,
-      value: message.command === "list" ? [{ path: "COM25", manufacturer: "Espressif" }] : undefined,
+      value: message.command === "list" ? this.ports ?? [{ path: "COM25", manufacturer: "Espressif" }] : undefined,
     }));
   }
   kill() { this.kills++; if (!this.holdExit) queueMicrotask(() => this.exit()); return true; }
   exit() { if (!this.exited) { this.exited = true; this.emit("exit", 0); } }
 }
 
-function fixture({ hold = [], holdExit = false, operationMs = 2000 } = {}) {
+function fixture({ hold = [], holdExit = false, operationMs = 2000, ports, preferred = null } = {}) {
   const children = [];
   const owner = new EventEmitter();
   owner.mainFrame = { parent: null, url: "http://127.0.0.1:4174/" };
@@ -36,11 +39,15 @@ function fixture({ hold = [], holdExit = false, operationMs = 2000 } = {}) {
     frontendUrl: "http://127.0.0.1:4174", packagedIndexUrl: "file:///app/dist/index.html" });
   const event = { sender: owner, senderFrame: owner.mainFrame };
   let picks = 0;
+  let saved = preferred;
   const bridge = createNativeSerialBridge({
     isTrustedIpcSender: picker.isTrustedIpcSender,
     pickPort: async (_event, ports) => { picks++; return ports[0]?.path ?? null; },
+    getPreferredDevice: () => saved,
+    rememberDevice: (device) => { saved = device; },
     spawnWorker: () => {
       const child = new FakeChild();
+      child.ports = ports;
       if (children.length) { child.hold = new Set(hold); child.holdExit = holdExit; }
       children.push(child);
       return child;
@@ -51,10 +58,50 @@ function fixture({ hold = [], holdExit = false, operationMs = 2000 } = {}) {
     assert.equal(selected.status, "selected");
     return selected.connectionId;
   };
-  return { bridge, children, owner, event, events, select, get picks() { return picks; } };
+  return { bridge, children, owner, event, events, select, get picks() { return picks; }, get saved() { return saved; } };
 }
 
 describe("native serial desktop bridge", () => {
+  it("discovers only eligible BOX hardware without opening unrelated ports or showing a picker", async () => {
+    const f = fixture({ ports: [{ path: "COM8", vendorId: "1A86", productId: "7523", serialNumber: "other" }] });
+    assert.deepEqual(await f.bridge.requestAutomaticPort(f.event), { status: "not_found" });
+    assert.deepEqual(await f.bridge.requestAutomaticPort(f.event), { status: "not_found" });
+    assert.equal(f.children.length, 1, "reuse a listing worker while waiting for insertion");
+    assert.equal(f.picks, 0);
+    assert.equal(f.children[0].sent.some((message) => message.command === "open"), false);
+    await f.bridge.dispose();
+  });
+
+  it("automatically reconnects a verified device after its COM path changes", async () => {
+    const box = { path: "COM12", vendorId: "303A", productId: "1001", serialNumber: "box-serial" };
+    const f = fixture({ ports: [box] });
+    const selected = await f.bridge.requestAutomaticPort(f.event);
+    assert.equal(selected.status, "selected");
+    assert.equal(f.saved, null, "USB identifiers alone do not verify the BOX protocol");
+    await f.bridge.open(f.event, selected.connectionId);
+    assert.deepEqual(f.bridge.confirmDevice(f.event, selected.connectionId, "d885ac5df138-c16d3d8e"), { status: "ok" });
+    assert.equal(f.saved.serialNumber, "box-serial");
+    await f.bridge.close(f.event, selected.connectionId);
+    f.children[0].ports = [];
+    assert.deepEqual(await f.bridge.requestAutomaticPort(f.event), { status: "not_found" });
+    f.children[0].ports = [{ ...box, path: "COM17" }, { ...box, path: "COM18", serialNumber: "second-device" }];
+    const reconnected = await f.bridge.requestAutomaticPort(f.event);
+    await f.bridge.open(f.event, reconnected.connectionId);
+    assert.equal(f.children[2].sent[0].path, "COM17");
+    assert.equal(f.picks, 0);
+    await f.bridge.dispose();
+  });
+
+  it("requires a choice for ambiguous hardware and rejects automatic discovery in untrusted frames", async () => {
+    const f = fixture({ ports: ["COM12", "COM13"].map((path) => ({ path, vendorId: "303a", productId: "1001" })) });
+    const untrusted = { sender: f.owner, senderFrame: { parent: f.owner.mainFrame, url: f.owner.mainFrame.url } };
+    assert.deepEqual(await f.bridge.requestAutomaticPort(untrusted), { status: "error", error: "untrusted_sender" });
+    assert.equal(f.children.length, 0);
+    assert.deepEqual(await f.bridge.requestAutomaticPort(f.event), { status: "ambiguous" });
+    assert.equal(f.picks, 0);
+    assert.equal(f.children[0].sent.some((message) => message.command === "open"), false);
+    await f.bridge.dispose();
+  });
   it("preserves a recognized device initialization error until the failed worker exits", async () => {
     const f = fixture({ hold: ["open"], holdExit: true });
     const id = await f.select();
@@ -157,6 +204,36 @@ describe("native serial desktop bridge", () => {
     await Promise.all(pending);
   });
 
+  it("keeps the selected port across a same-document fragment change", async () => {
+    const f = fixture();
+    const id = await f.select();
+    assert.deepEqual(await f.bridge.open(f.event, id), { status: "ok" });
+    const next = f.event.senderFrame.url + "#box-materials";
+    f.owner.emit("did-start-navigation", {}, next, true, true);
+    f.event.senderFrame.url = next;
+    assert.deepEqual(await f.bridge.write(f.event, id, new Uint8Array([4])), { status: "ok" });
+    assert.equal(f.children[1].kills, 0);
+    await f.bridge.dispose();
+  });
+
+  it("routes a second Box launch into the existing renderer after its initial load", () => {
+    const { boxLaunchHash, navigateExistingBoxWindow } = require("../box-navigation.cjs");
+    const contents = new EventEmitter();
+    const sent = [];
+    let loading = true;
+    contents.isDestroyed = () => false;
+    contents.isLoadingMainFrame = () => loading;
+    contents.send = (...args) => sent.push(args);
+    assert.equal(boxLaunchHash(["app", "--box-guide"]), "#box-guide");
+    navigateExistingBoxWindow(contents, ["app", "--box-panel"]);
+    assert.deepEqual(sent, []);
+    contents.emit("did-finish-load");
+    loading = false;
+    navigateExistingBoxWindow(contents, ["app", "--box-stack"]);
+    navigateExistingBoxWindow(contents, ["app", "--unknown"]);
+    assert.deepEqual(sent, [["box-navigate", "#box-panel"], ["box-navigate", "#box-stack"]]);
+  });
+
   it("revokes grants and kills owned workers on main-frame navigation or renderer loss", async () => {
     for (const signal of ["did-start-navigation", "destroyed", "render-process-gone"]) {
       const f = fixture({ holdExit: true });
@@ -195,11 +272,14 @@ describe("native serial desktop bridge", () => {
       require: () => ({ ipcRenderer: renderer, contextBridge: { exposeInMainWorld: (_name, value) => { api = value; } } }),
     });
     await api.nativeSerial.requestPort();
+    await api.nativeSerial.requestAutomaticPort();
     await api.nativeSerial.open("id");
+    await api.nativeSerial.confirmDevice("id", "d885ac5df138-12345678");
     const bytes = new Uint8Array([1]);
     await api.nativeSerial.write("id", bytes);
     await api.nativeSerial.close("id");
-    assert.deepEqual(calls, [["native-serial-request-port"], ["native-serial-open", "id"],
+    assert.deepEqual(calls, [["native-serial-request-port"], ["native-serial-auto-port"], ["native-serial-open", "id"],
+      ["native-serial-confirm-device", "id", "d885ac5df138-12345678"],
       ["native-serial-write", "id", bytes], ["native-serial-close", "id"]]);
     const events = [];
     const unsubscribe = api.nativeSerial.subscribe((...args) => events.push(args));

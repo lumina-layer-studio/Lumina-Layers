@@ -158,3 +158,7 @@ Firmware-wire tests exercise the real frame parser; backed-gradient capture test
 exercise reflection placement and durable-save routing;
 generating both producer and consumer fixtures with JavaScript would not verify
 the firmware's number formatting or field names.
+
+### Panel protocol and serial selection
+
+Guided capture discovers authorized official USB devices and verifies the panel protocol before enabling hardware controls. Detailed measurement and stack capture retain the full manual port picker. A panel command carries an unsigned 32-bit request ID. Key commands also bind the current boot ID and screen revision. The desktop bridge remembers a verified USB serial number, or its port path when no serial number is available.

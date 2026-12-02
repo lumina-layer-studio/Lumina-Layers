@@ -25,7 +25,8 @@ function installSerialWorker(parentPort, SerialPort) {
       if (command === "list") {
         value = (await SerialPort.list()).slice(0, 128).filter((item) =>
           typeof item.path === "string" && item.path.length > 0 && item.path.length <= 512 && !item.path.includes("\0"))
-          .map((item) => ({ path: item.path, manufacturer: item.manufacturer, serialNumber: item.serialNumber }));
+          .map((item) => ({ path: item.path, manufacturer: item.manufacturer, serialNumber: item.serialNumber,
+            vendorId: item.vendorId, productId: item.productId }));
       } else if (command === "open") {
         if (port || typeof message.path !== "string") throw new Error("invalid_open");
         port = new SerialPort({ path: message.path, baudRate: 115200, dataBits: 8, stopBits: 1,

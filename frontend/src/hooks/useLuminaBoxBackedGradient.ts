@@ -1,3 +1,4 @@
+import { createRandomUuid } from "../utils/randomId";
 import { useEffect, useRef, useState } from "react";
 import {
   BACKED_GRADIENT_SYMBOLS,
@@ -392,7 +393,7 @@ export function useLuminaBoxBackedGradient(options: {
     if (!armScope(snapshot.datasetId, snapshot.target)) return;
     const scope = journalRef.current.scope!;
     const receivedAt = new Date().toISOString();
-    const measurementId = `manual-${crypto.randomUUID()}`;
+    const measurementId = `manual-${createRandomUuid()}`;
     const request: BackedGradientCaptureRequest = {
       capture_id: scope.captureId, ...scope.target, overlay_mm: thickness,
       reflectance_percent_xyz: xyz, measurement_id: measurementId, received_at: receivedAt,

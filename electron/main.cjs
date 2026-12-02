@@ -20,6 +20,7 @@ const path = require("path");
 const { pathToFileURL } = require("url");
 const { createSerialPortPicker } = require("./serial-port-picker.cjs");
 const { createConnectionDiagnosticsSaver } = require("./connection-diagnostics.cjs");
+const { boxLaunchHash, navigateExistingBoxWindow } = require("./box-navigation.cjs");
 const { createNativeSerialBridge } = require("./native-serial.cjs");
 const { createLauncherStartup } = require('./launcher-startup.cjs');
 const { createSplashController } = require('./splash-controller.cjs');
@@ -397,8 +398,9 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on("second-instance", () => {
+  app.on("second-instance", (_event, argv) => {
     if (win) {
+      navigateExistingBoxWindow(win.webContents, argv);
       if (win.isMinimized()) win.restore();
       win.focus();
     }
@@ -424,7 +426,21 @@ const serialPortPicker = createSerialPortPicker({
   getFrontendUrl: () => trustedMainFrameUrl ?? FRONTEND_URL,
   packagedIndexUrl: pathToFileURL(path.join(process.resourcesPath, "app", "dist", "index.html")).href,
 });
+let preferredBoxDevice;
+const preferencePath = () => path.join(app.getPath("userData"), "lumina-box-device.json");
 const nativeSerial = createNativeSerialBridge({
+  getPreferredDevice: () => {
+    if (preferredBoxDevice === undefined) {
+      try { preferredBoxDevice = JSON.parse(fs.readFileSync(preferencePath(), "utf8")); }
+      catch { preferredBoxDevice = null; }
+    }
+    return preferredBoxDevice;
+  },
+  rememberDevice: (device) => {
+    preferredBoxDevice = device;
+    try { fs.writeFileSync(preferencePath(), JSON.stringify(device)); }
+    catch (error) { logErr(`Serial device preference: ${error.code || error.name}`); }
+  },
   isTrustedIpcSender: (event) => serialPortPicker.isTrustedIpcSender(event),
   pickPort: (event, ports, signal) => serialPortPicker.pickNativePort(event, ports, signal),
   spawnWorker: () => utilityProcess.fork(path.join(__dirname, "serial-worker.cjs"), [], {
@@ -762,8 +778,10 @@ function createWindow() {
     void confirmQuit();
   });
 
-  trustedMainFrameUrl = new URL(FRONTEND_URL).href;
-  const initialLoad = win.loadURL(FRONTEND_URL);
+  const initialUrl = new URL(FRONTEND_URL);
+  initialUrl.hash = boxLaunchHash(process.argv);
+  trustedMainFrameUrl = initialUrl.href;
+  const initialLoad = win.loadURL(initialUrl.href);
   void initialLoad.catch(error => {
     logErr(`Main window load failed: ${error.code || error.name}`);
   });
@@ -788,7 +806,7 @@ function createWindow() {
       logErr("Frontend failed to load, retrying in 2s...");
       setTimeout(() => {
         if (win && !win.isDestroyed()) {
-          win.loadURL(FRONTEND_URL);
+          win.loadURL(initialUrl.href);
         }
       }, 2000);
     },

@@ -9,7 +9,7 @@ const measurement = {
 const stores: ReturnType<typeof createLuminaBoxSerialStore>[] = [];
 const flush = async () => { for (let i = 0; i < 20; ++i) await Promise.resolve(); };
 
-function device(storageNamespace?: string) {
+function device(storageNamespace?: string, panelOnly = false) {
   let controller!: ReadableStreamDefaultController<Uint8Array>;
   let stream!: ReadableStream<Uint8Array>;
   let writes!: WritableStream<Uint8Array>;
@@ -34,14 +34,15 @@ function device(storageNamespace?: string) {
     close: vi.fn().mockImplementation(async () => renew()),
   };
   const send = (frame: unknown) => controller.enqueue(new TextEncoder().encode(`${JSON.stringify(frame)}\n`));
-  const store = createLuminaBoxSerialStore(() => ({ requestPort: async () => port }), { storageNamespace });
+  const requestPort = vi.fn(async () => port);
+  const store = createLuminaBoxSerialStore(() => ({ requestPort }), { storageNamespace, panelOnly });
   stores.push(store);
   store.getState().resetCapture();
   const pong = (patch: Record<string, unknown> = {}) => send({ protocol: "lumina-box", version: 3,
     type: "pong", capture_id: store.getState().captureId, boot_id: "box-boot", pending_count: 1, dropped_count: 0, ...patch });
   const deliver = (patch: Record<string, unknown> = {}) => send({ protocol: "lumina-box", version: 3,
     type: "delivery", capture_id: store.getState().captureId, measurement, ...patch });
-  return { store, port, send, pong, deliver, commands, holdNextWrite: (type: string) => {
+  return { store, requestPort, port, send, pong, deliver, commands, holdNextWrite: (type: string) => {
     let release!: () => void;
     heldWrite = { type, promise: new Promise<void>((resolve) => { release = resolve; }) };
     return release;
@@ -60,6 +61,78 @@ afterEach(async () => {
 });
 
 describe("reliable LuminaBox delivery", () => {
+  const display = {
+    protocol: "lumina-box-panel", version: 1, type: "frame", boot: "d885ac5df138-01234567",
+    id: 9, loc: 256, rev: 2, cal: 5, busy: false, result: "view", pixels: "00".repeat(1024),
+  };
+
+  it.each(["materials", "stack"])("opens the full manual picker and verifies a %s port by protocol", async (tab) => {
+    const d = device(tab);
+    d.store.getState().connect(vi.fn().mockReturnValue("applied"));
+    await flush();
+    expect(d.requestPort).toHaveBeenCalledWith();
+    d.pong();
+    await flush();
+    expect(d.store.getState().status).toBe("connected");
+  });
+
+  it.each([{ result: ["view"] }, { live_supported: "true" }, { id: 2 ** 32 },
+    { live: { seq: 1, at: 1, ready: false, lights: ["off"], xyz: [0,0,0], lux: 0, reflectance_xyz: null } },
+  ])("rejects malformed panel fields at the wire boundary", (patch) => {
+    expect(parseLuminaBoxFrame(JSON.stringify({ ...display, ...patch }))).toEqual({ kind: "ignored" });
+  });
+
+  it("retains the acquisition time of a repeated live sequence across fresh display frames", async () => {
+    vi.useFakeTimers();
+    const d = device("panel-age", true);
+    d.store.getState().connectPanel();
+    await flush();
+    const live = { seq: 3, at: 3, ready: true, lights: "reflect", xyz: [1,2,3], lux: 1, reflectance_xyz: [1,2,3] };
+    d.send({ ...display, live_supported: true, live });
+    await flush();
+    const first = d.store.getState().panelFrame?.liveReceivedAt;
+    expect(first).toBe(Date.now());
+    await vi.advanceTimersByTimeAsync(2100);
+    d.send({ ...display, id: 10, live_supported: true, live });
+    await flush();
+    expect(d.store.getState().panelFrame).toMatchObject({ liveReceivedAt: first, receivedAt: Date.now() });
+    d.send({ ...display, id: 11, live_supported: true, live: { ...live, seq: 4, at: 5 } });
+    await flush();
+    expect(d.store.getState().panelFrame?.liveReceivedAt).toBe(Date.now());
+  });
+
+  it("controls the screen without opening or acknowledging a measurement session", async () => {
+    const d = device("panel-test", true);
+    d.store.getState().connectPanel();
+    await flush();
+    expect(d.store.getState().status).toBe("connected");
+    expect(d.commands).toEqual([]);
+    expect(d.requestPort).toHaveBeenCalledWith({ filters: expect.any(Array) });
+    d.pong(); d.deliver(); d.send(display);
+    await flush();
+    expect(d.store.getState().panelFrame).toMatchObject({ loc: 256, cal: 5 });
+    expect(d.store.getState().receivedCount).toBe(0);
+    d.store.getState().sendPanel({ type: "key", key: "up", id: 10, boot: display.boot, rev: 2 });
+    await flush();
+    expect(d.commands).toEqual([{ protocol: "lumina-box-panel", version: 1, type: "key",
+      key: "up", id: 10, boot: display.boot, rev: 2 }]);
+  });
+
+  it("keeps panel frames and measurement delivery distinct on a shared capture port", async () => {
+    const d = device("panel-shared");
+    const receive = vi.fn().mockReturnValue("applied");
+    d.store.getState().connect(receive);
+    await flush();
+    d.pong({ boot_id: display.boot }); d.send({ ...display, pixels: "00" });
+    await flush();
+    expect(d.store.getState().panelFrame).toBeNull();
+    d.send(display); d.deliver();
+    await flush();
+    expect(d.store.getState().panelFrame).toMatchObject({ id: 9, rev: 2 });
+    expect(receive).toHaveBeenCalledOnce();
+    expect(d.commands.map((c) => c.type)).toEqual(["hello", "ack"]);
+  });
+
   it("requires a matching handshake, ACKs applied rows and re-ACKs duplicates without applying twice", async () => {
     const d = device();
     const receive = vi.fn().mockReturnValue("applied");

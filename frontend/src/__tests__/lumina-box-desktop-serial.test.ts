@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getLuminaBoxSerialApi } from "../api/luminaBoxSerial";
 import { LuminaBoxSerialTimeout } from "../api/luminaBoxSerialDeadline";
+import { createLuminaBoxSerialStore } from "../stores/luminaBoxSerialStore";
 import type { LuminaBoxNativeSerialApi, LuminaBoxNativeSerialEvent,
   LuminaBoxNativeSerialResult } from "../api/luminaBoxDesktopSerial";
 
@@ -34,6 +35,32 @@ function nativeBridge() {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("Lumina Box desktop serial adapter", () => {
+  it("keeps the desktop connection alive through a cold worker start longer than the browser deadline", async () => {
+    vi.useFakeTimers();
+    const d = nativeBridge();
+    d.bridge.open.mockImplementationOnce(() => new Promise((resolve) => {
+      setTimeout(() => resolve(ok), 3500);
+    }));
+    const store = createLuminaBoxSerialStore(getLuminaBoxSerialApi);
+    try {
+      store.getState().connect(vi.fn().mockReturnValue("applied"));
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(store.getState().issue).not.toBe("operation_timeout");
+      await vi.advanceTimersByTimeAsync(500);
+      expect(store.getState().status).toBe("handshaking");
+      d.emit({ connectionId: "selected-port", type: "data", data: new TextEncoder().encode(`${JSON.stringify({
+        protocol: "lumina-box", version: 3, type: "pong", capture_id: store.getState().captureId,
+        boot_id: "cold-start-box", pending_count: 0, dropped_count: 0,
+      })}\n`) });
+      await flush();
+      expect(store.getState().status).toBe("connected");
+      expect(store.getState().mode).toBe("reliable");
+    } finally {
+      await store.getState().disconnect();
+      vi.useRealTimers();
+    }
+  });
+
   it("prefers the native picker, preserves cancellation/errors, and keeps secure browser fallback", async () => {
     const browser = { requestPort: vi.fn() };
     vi.stubGlobal("navigator", { serial: browser });

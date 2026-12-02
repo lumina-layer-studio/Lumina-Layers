@@ -10,19 +10,40 @@ const knownErrors = new Set([
   "serial_open_failed", "serial_write_failed", "serial_close_failed", "serial_list_failed", "serial_data_overflow",
   "serial_device_not_functioning",
 ]);
+const documentUrl = url => url.split("#", 1)[0];
 const errorCode = (error, fallback) => knownErrors.has(error?.message) ? error.message : fallback;
 
 /** Keep native port grants and process ownership confined to the trusted main frame.
  * 将原生串口授权与进程所有权限定在可信主页面内。 */
-function createNativeSerialBridge({ isTrustedIpcSender, pickPort, spawnWorker, operationMs = 2000 }) {
+function createNativeSerialBridge({ isTrustedIpcSender, pickPort, spawnWorker, operationMs = 2000,
+  getPreferredDevice = () => null, rememberDevice = () => {} }) {
   let grant = null;
   let selecting = null;
   let detachOwner = () => {};
   const clients = new Set();
+  let discovery = null;
+  let discoveryIdle = null;
+  const hasPortClient = () => [...clients].some((client) => client !== discovery);
+  const usbId = (value) => typeof value === "string" ? value.toLowerCase().replace(/^0x/, "").padStart(4, "0") : "";
+  const matchesDevice = (port, saved) => saved && usbId(port.vendorId) === usbId(saved.vendorId)
+    && usbId(port.productId) === usbId(saved.productId)
+    && (saved.serialNumber ? port.serialNumber === saved.serialNumber : port.path === saved.path);
+
+  async function listPorts() {
+    clearTimeout(discoveryIdle);
+    const client = discovery ??= spawn();
+    try { return await client.request("list"); }
+    finally {
+      discoveryIdle = setTimeout(() => {
+        if (discovery === client) { discovery = null; void client.terminate(); }
+      }, 10000);
+      discoveryIdle.unref?.();
+    }
+  }
 
   function validContext(event) {
     return isTrustedIpcSender(event) && grant?.owner === event.sender && grant.frame === event.senderFrame
-      && grant.url === event.senderFrame.url;
+      && grant.url === documentUrl(event.senderFrame.url);
   }
   function getGrant(event, connectionId) {
     if (!isTrustedIpcSender(event)) return { error: "untrusted_sender" };
@@ -41,6 +62,7 @@ function createNativeSerialBridge({ isTrustedIpcSender, pickPort, spawnWorker, o
       onData: (data) => { if (entry) emit(entry, { type: "data", data }); },
       onExit: (error) => {
         clients.delete(client);
+        if (discovery === client) discovery = null;
         if (entry?.worker === client) {
           entry.worker = null;
           if (error) emit(entry, { type: "error", error });
@@ -56,12 +78,18 @@ function createNativeSerialBridge({ isTrustedIpcSender, pickPort, spawnWorker, o
     selecting?.abort();
     detachOwner();
     detachOwner = () => {};
+    clearTimeout(discoveryIdle);
+    discovery = null;
     await Promise.all([...clients].map((client) => client.terminate()));
   }
-  function watchOwner(owner) {
+  function watchOwner(owner, url) {
     detachOwner();
     const revoke = () => { void dispose(); };
-    const navigation = (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame !== false) revoke(); };
+    const navigation = (_event, nextUrl, inPlace, isMainFrame) => {
+      if (isMainFrame === false) return;
+      if (inPlace && typeof nextUrl === "string" && documentUrl(nextUrl) === url) return;
+      revoke();
+    };
     owner.on("did-start-navigation", navigation);
     owner.on("destroyed", revoke);
     owner.on("render-process-gone", revoke);
@@ -71,31 +99,38 @@ function createNativeSerialBridge({ isTrustedIpcSender, pickPort, spawnWorker, o
       owner.removeListener("render-process-gone", revoke);
     };
   }
-  async function requestPort(event) {
+  async function requestPort(event, automatic = false) {
     if (!isTrustedIpcSender(event)) return resultError("untrusted_sender");
-    if (selecting || clients.size) return resultError("connection_busy");
+    if (selecting || hasPortClient()) return resultError("connection_busy");
     const controller = new AbortController();
     selecting = controller;
     const frame = event.senderFrame;
-    const url = frame.url;
-    watchOwner(event.sender);
-    let listing;
+    const url = documentUrl(frame.url);
+    watchOwner(event.sender, url);
     try {
-      listing = spawn();
-      const ports = await listing.request("list");
-      await listing.terminate();
-      if (controller.signal.aborted || !isTrustedIpcSender(event) || event.senderFrame !== frame || frame.url !== url) {
+      const ports = await listPorts();
+      if (controller.signal.aborted || !isTrustedIpcSender(event) || event.senderFrame !== frame || documentUrl(frame.url) !== url) {
         return { status: "cancelled" };
       }
-      const selectedPath = await pickPort(event, ports, controller.signal);
+      let selectedPath;
+      if (automatic === true) {
+        const saved = getPreferredDevice();
+        const candidates = ports.filter((port) => matchesDevice(port, saved)
+          || usbId(port.vendorId) === "303a" && usbId(port.productId) === "1001");
+        if (!candidates.length) return { status: "not_found" };
+        const remembered = candidates.filter((port) => matchesDevice(port, saved));
+        if (remembered.length === 1) selectedPath = remembered[0].path;
+        else if (candidates.length === 1) selectedPath = candidates[0].path;
+        else return { status: "ambiguous" };
+      } else selectedPath = await pickPort(event, ports, controller.signal);
       if (!selectedPath || controller.signal.aborted || !isTrustedIpcSender(event)
-        || event.senderFrame !== frame || frame.url !== url) return { status: "cancelled" };
+        || event.senderFrame !== frame || documentUrl(frame.url) !== url) return { status: "cancelled" };
       if (!ports.some((port) => port.path === selectedPath)) return resultError("invalid_connection");
       const id = randomUUID();
-      grant = { id, path: selectedPath, owner: event.sender, frame, url, worker: null };
+      grant = { id, path: selectedPath, info: ports.find((port) => port.path === selectedPath), owner: event.sender, frame, url, worker: null };
       return { status: "selected", connectionId: id };
     } catch (error) {
-      await listing?.terminate(errorCode(error, "serial_list_failed"));
+      await discovery?.terminate(errorCode(error, "serial_list_failed"));
       return resultError(errorCode(error, "serial_list_failed"));
     } finally {
       if (selecting === controller) selecting = null;
@@ -104,7 +139,7 @@ function createNativeSerialBridge({ isTrustedIpcSender, pickPort, spawnWorker, o
   async function open(event, connectionId) {
     const { entry, error } = getGrant(event, connectionId);
     if (error) return resultError(error);
-    if (entry.worker || selecting || clients.size) return resultError("connection_busy");
+    if (entry.worker || selecting || hasPortClient()) return resultError("connection_busy");
     let client;
     try {
       client = spawn(entry);
@@ -115,6 +150,14 @@ function createNativeSerialBridge({ isTrustedIpcSender, pickPort, spawnWorker, o
       await client?.terminate(errorCode(failure, "serial_open_failed"));
       return resultError(errorCode(failure, "serial_open_failed"));
     }
+  }
+  function confirmDevice(event, connectionId, boot) {
+    const { entry, error } = getGrant(event, connectionId);
+    if (error) return resultError(error);
+    if (!entry.worker || typeof boot !== "string" || !/^[A-Za-z0-9_]{1,32}-[a-f0-9]{8}$/i.test(boot)) return resultError("invalid_device");
+    try { rememberDevice({ ...entry.info, deviceId: boot.split("-")[0] }); }
+    catch { /* Device preference storage never interrupts live USB use. */ }
+    return { status: "ok" };
   }
   async function write(event, connectionId, bytes) {
     const { entry, error } = getGrant(event, connectionId);
@@ -150,11 +193,13 @@ function createNativeSerialBridge({ isTrustedIpcSender, pickPort, spawnWorker, o
   }
   function install(ipcMain) {
     ipcMain.handle("native-serial-request-port", requestPort);
+    ipcMain.handle("native-serial-auto-port", (event) => requestPort(event, true));
+    ipcMain.handle("native-serial-confirm-device", confirmDevice);
     ipcMain.handle("native-serial-open", open);
     ipcMain.handle("native-serial-write", write);
     ipcMain.handle("native-serial-close", close);
   }
-  return { install, dispose, requestPort, open, write, close };
+  return { install, dispose, requestPort, requestAutomaticPort: (event) => requestPort(event, true), confirmDevice, open, write, close };
 }
 
 module.exports = { createNativeSerialBridge, EVENT_CHANNEL };

@@ -10,6 +10,9 @@ export type LuminaBoxNativeSerialEvent =
 export interface LuminaBoxNativeSerialApi {
   requestPort(): Promise<{ status: "selected"; connectionId: string }
     | { status: "cancelled" } | { status: "error"; error: string }>;
+  requestAutomaticPort?(): Promise<{ status: "selected"; connectionId: string }
+    | { status: "not_found" | "ambiguous" | "cancelled" } | { status: "error"; error: string }>;
+  confirmDevice?(connectionId: string, boot: string): Promise<LuminaBoxNativeSerialResult>;
   open(connectionId: string): Promise<LuminaBoxNativeSerialResult>;
   write(connectionId: string, bytes: Uint8Array): Promise<LuminaBoxNativeSerialResult>;
   close(connectionId: string): Promise<LuminaBoxNativeSerialResult>;
@@ -37,12 +40,17 @@ function requireSuccess(result: LuminaBoxNativeSerialResult): void {
  * 将桌面字节通道接入采集流，保持固件帧原样。
  */
 class DesktopSerialPort implements LuminaBoxSerialPort {
+  readonly openTimeoutMs = 12500;
   readable: ReadableStream<Uint8Array> | null = null;
   writable: WritableStream<Uint8Array> | null = null;
   private session: StreamSession | null = null;
   private opening: Promise<void> | null = null;
 
   constructor(private readonly bridge: LuminaBoxNativeSerialApi, private readonly connectionId: string) {}
+
+  async confirmIdentity(boot: string): Promise<void> {
+    if (this.bridge.confirmDevice) requireSuccess(await this.bridge.confirmDevice(this.connectionId, boot));
+  }
 
   open(options: { baudRate: number }): Promise<void> {
     if (this.opening) return Promise.reject(new DOMException("serial_port_opening", "InvalidStateError"));
@@ -136,6 +144,13 @@ export function getLuminaBoxDesktopSerialApi(): LuminaBoxSerialApi | null {
     : (window as Window & { electronAPI?: { nativeSerial?: LuminaBoxNativeSerialApi } }).electronAPI?.nativeSerial;
   if (!bridge) return null;
   return {
+    discovery: "native",
+    ...(bridge.requestAutomaticPort ? { getPorts: async () => {
+      const selected = await bridge.requestAutomaticPort!();
+      if (selected.status === "error") throw nativeError(selected.error);
+      if (selected.status === "ambiguous") throw new Error("serial_multiple_devices");
+      return selected.status === "selected" ? [new DesktopSerialPort(bridge, selected.connectionId)] : [];
+    } } : {}),
     requestPort: async () => {
       const selected = await bridge.requestPort();
       if (selected.status === "cancelled") throw new DOMException("serial_selection_cancelled", "NotFoundError");

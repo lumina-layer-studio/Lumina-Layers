@@ -1,5 +1,6 @@
 import type { LuminaBoxPercentXYZ, LuminaBoxXYZ } from "./types";
 import { getLuminaBoxDesktopSerialApi } from "./luminaBoxDesktopSerial";
+import { parsePanelFrame, type PanelFrame } from "./luminaBoxPanel";
 
 /** Captured reflection percentages; wire v2 permits values above the current fit range.
  * 采集的反射百分数；v2 可保留超过当前拟合范围的原始读数。 */
@@ -19,6 +20,7 @@ export type LuminaBoxMeasurement = {
 );
 
 export type LuminaBoxFrame =
+  | { kind: "panel"; frame: PanelFrame }
   | { kind: "measurement"; measurement: LuminaBoxMeasurement }
   | { kind: "delivery"; captureId: string; measurement: LuminaBoxMeasurement }
   | { kind: "pong"; captureId: string; bootId: string; pendingCount: number; droppedCount: number;
@@ -48,6 +50,10 @@ export function parseLuminaBoxFrame(line: string): LuminaBoxFrame {
   }
   if (!value || typeof value !== "object") return { kind: "ignored" };
   const frame = value as Record<string, unknown>;
+  if (frame.protocol === "lumina-box-panel") {
+    const panel = parsePanelFrame(frame);
+    return panel ? { kind: "panel", frame: panel } : { kind: "ignored" };
+  }
   if (frame.protocol !== "lumina-box") return { kind: "ignored" };
   if (frame.version === 3) {
     const token = (item: unknown, max = 64): item is string =>
@@ -134,16 +140,38 @@ export class LuminaBoxLineDecoder {
   }
 }
 
+// Official Lumina Box ESP32-C3 USB CDC VID/PID (used for silent filtering & browser chooser filtering).
+export const LUMINA_BOX_USB_VENDOR_ID = 0x303a;
+export const LUMINA_BOX_USB_PRODUCT_ID = 0x1001;
+export const LUMINA_BOX_USB_FILTERS: ReadonlyArray<{ usbVendorId: number; usbProductId?: number }> = [
+  { usbVendorId: LUMINA_BOX_USB_VENDOR_ID, usbProductId: LUMINA_BOX_USB_PRODUCT_ID },
+  { usbVendorId: LUMINA_BOX_USB_VENDOR_ID },
+];
+
+export interface LuminaBoxSerialRequestOptions {
+  filters?: ReadonlyArray<{ usbVendorId?: number; usbProductId?: number }>;
+}
+
+export type LuminaBoxSerialEventType = "connect" | "disconnect";
+
 // Keep the supported Web Serial surface explicit without a global DOM augmentation.
 export interface LuminaBoxSerialPort {
   readonly readable: ReadableStream<Uint8Array> | null;
   readonly writable?: WritableStream<Uint8Array> | null;
+  /** Desktop opening includes a bounded utility-process startup. */
+  readonly openTimeoutMs?: number;
+  getInfo?(): { usbVendorId?: number; usbProductId?: number };
+  confirmIdentity?(boot: string): Promise<void>;
   open(options: { baudRate: number }): Promise<void>;
   close(): Promise<void>;
 }
 
 export interface LuminaBoxSerialApi {
-  requestPort(): Promise<LuminaBoxSerialPort>;
+  readonly discovery?: "native";
+  requestPort(options?: LuminaBoxSerialRequestOptions): Promise<LuminaBoxSerialPort>;
+  getPorts?(): Promise<LuminaBoxSerialPort[]>;
+  addEventListener?(type: LuminaBoxSerialEventType, listener: EventListenerOrEventListenerObject): void;
+  removeEventListener?(type: LuminaBoxSerialEventType, listener: EventListenerOrEventListenerObject): void;
 }
 
 export function getLuminaBoxSerialApi(): LuminaBoxSerialApi | null {

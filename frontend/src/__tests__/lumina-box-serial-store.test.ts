@@ -1,3 +1,4 @@
+import { createRandomUuid } from "../utils/randomId";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { waitFor } from "@testing-library/react";
 import { createLuminaBoxSerialStore } from "../stores/luminaBoxSerialStore";
@@ -183,4 +184,18 @@ describe("Lumina Box serial connection", () => {
     await waitFor(() => expect(receive).toHaveBeenCalledTimes(1));
     expect(requestPort).toHaveBeenCalledTimes(2);
   });
+});
+
+it("creates UUID v4 capture scopes on HTTP origins without randomUUID", () => {
+  const getRandomValues = vi.fn(globalThis.crypto.getRandomValues.bind(globalThis.crypto));
+  try {
+    vi.stubGlobal("crypto", { getRandomValues });
+    const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    expect(createRandomUuid()).toMatch(uuidV4);
+    expect(getRandomValues).toHaveBeenCalledOnce();
+    vi.stubGlobal("crypto", undefined);
+    expect(createRandomUuid()).toMatch(uuidV4);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

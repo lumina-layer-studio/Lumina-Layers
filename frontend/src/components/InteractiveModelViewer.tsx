@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components */
-import { useMemo, useEffect, useRef } from "react";
+import { useMemo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useGLTF } from "@react-three/drei";
 import { configureGltfTransport } from "../utils/gltfTransport";
 import * as THREE from "three";
@@ -26,6 +26,8 @@ import { materializePositionAttributeForGeometryBake } from "../utils/threeQuant
 import { createPreviewSpace, type PreviewSpaceBounds } from "../utils/previewSpace";
 import HeightmapReliefSurface3D from "./HeightmapReliefSurface3D";
 import CoatingPreview3D from "./CoatingPreview3D";
+import { attachContourWallLayers, createReliefWallAtlas, tintReliefBacking } from "./reliefWallMaterial";
+import { useReliefWallLayers } from "../stores/converter/useReliefWallLayers";
 
 type LuminaWindow = Window & { __luminaPreviewStart?: number };
 
@@ -84,6 +86,9 @@ export interface InteractiveModelViewerProps {
   puzzleOverlayEnabled?: boolean;
   puzzleOverlayUrl?: string | null;
   colorLayerHeightMm?: number;
+  sidewallSessionId?: string | null;
+  sidewallRevision?: number;
+  sidewallBackingSlot?: number;
   onPreviewCanvasBoundsChange?: (
     sourceUrl: string,
     bounds: PreviewSpaceBounds | null,
@@ -472,6 +477,7 @@ export function buildBatchedReliefPositionArray({
   nativeMaxZ,
   colorHeightMap,
   fallbackHeightMm,
+  topHeights,
 }: {
   originalPositions: Float32Array;
   heightSegments: BatchedHeightSegment[];
@@ -479,6 +485,7 @@ export function buildBatchedReliefPositionArray({
   nativeMaxZ: number;
   colorHeightMap: Record<string, number>;
   fallbackHeightMm: number;
+  topHeights?: THREE.BufferAttribute;
 }): Float32Array {
   const output = originalPositions.slice();
   const nativeHeight = nativeMaxZ - nativeMinZ;
@@ -497,6 +504,7 @@ export function buildBatchedReliefPositionArray({
       heightKey,
     );
     const targetHeight = requestedHeight ?? safeFallback;
+    topHeights?.array.fill(targetHeight, start, end);
     for (let vertexIndex = start; vertexIndex < end; vertexIndex += 1) {
       const zOffset = vertexIndex * 3 + 2;
       const normalizedZ = Math.min(
@@ -506,6 +514,7 @@ export function buildBatchedReliefPositionArray({
       output[zOffset] = normalizedZ * targetHeight;
     }
   }
+  if (topHeights) topHeights.needsUpdate = true;
   return output;
 }
 
@@ -687,7 +696,6 @@ function InteractiveModelViewer({
   sourceRole,
   colorRemapMap,
   colorHeightMap,
-  baseHeight,
   enableRelief,
   scaleX = 1,
   scaleY = 1,
@@ -703,6 +711,9 @@ function InteractiveModelViewer({
   puzzleOverlayEnabled = false,
   puzzleOverlayUrl = null,
   colorLayerHeightMm = DEFAULT_COLOR_LAYER_HEIGHT_MM,
+  sidewallSessionId = null,
+  sidewallRevision = 0,
+  sidewallBackingSlot,
   onPreviewCanvasBoundsChange,
   heightmapReliefUrl = null,
   heightmapArtworkUrl = null,
@@ -715,7 +726,7 @@ function InteractiveModelViewer({
   const groupRef = useRef<THREE.Group>(null);
   useGltfCacheLifecycle(url, useGLTF.clear);
   const applyQuickPreviewGeometry = shouldApplyQuickPreviewGeometry(sourceRole);
-  const previewColorLayerHeightMm = resolvePreviewColorLayerHeightMm(colorLayerHeightMm);
+  const [heightmapReady, setHeightmapReady] = useState(false);
   const spatialHeightmapEnabled = Boolean(
     applyQuickPreviewGeometry
     && enableRelief
@@ -841,7 +852,7 @@ function InteractiveModelViewer({
       bp.removeFromParent();
 
       if (applyQuickPreviewGeometry) {
-        // Quick previews use a neutral backing regardless of LUT appearance.
+        // The original quick-preview backing is restored when its atlas clears.
         const previousBackingMaterial = bp.material;
         const backingMat = new THREE.MeshLambertMaterial({
           color: 0xf5f5f5,
@@ -956,6 +967,19 @@ function InteractiveModelViewer({
       buildSummary,
     };
   }, [applyQuickPreviewGeometry, scene, sourceRole, url]);
+
+  const wallShells = useMemo(() => colorMeshes.filter((mesh) => {
+    if (!isLayeredMaterialColorMeshName(mesh.name)) return true;
+    return enableRelief && (isBatchedMaterialAppearanceMeshName(mesh.name)
+      || Number(mesh.name.match(MATERIAL_LAYER_MESH_RE)?.[3]) === 0);
+  }), [colorMeshes, enableRelief]);
+  const layers = useReliefWallLayers(
+    applyQuickPreviewGeometry && (spatialHeightmapEnabled || wallShells.length) ? sidewallSessionId : null,
+    sidewallRevision, sidewallBackingSlot,
+  );
+  const wallAtlas = useMemo(() => layers ? createReliefWallAtlas(layers) : null, [layers]);
+  useEffect(() => () => wallAtlas?.dispose(), [wallAtlas]);
+  const previewColorLayerHeightMm = resolvePreviewColorLayerHeightMm(layers?.optical_thickness_mm ?? colorLayerHeightMm);
 
   const previewSpace = useMemo(
     () =>
@@ -1073,7 +1097,7 @@ function InteractiveModelViewer({
 
 
   // Imperative Three.js mutations: color remap, relief scaling.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!applyQuickPreviewGeometry) return;
 
     const layerZ = computePreviewLayerZPositions(spacerThick);
@@ -1091,7 +1115,7 @@ function InteractiveModelViewer({
           : 1;
         backingMesh.scale.z = nativeH > 0 ? spacerThick / nativeH : 1;
         // Bottom-aligned at Z=0; top face at Z=spacerThick (Requirement 3.1, 3.2)
-        backingMesh.position.z = 0;
+        backingMesh.position.z = -(backingBBox?.min.z ?? 0) * backingMesh.scale.z;
       }
       // Fallback BoxGeometry already has correct size and position from useMemo
     }
@@ -1118,6 +1142,11 @@ function InteractiveModelViewer({
       mat.toneMapped = false;
       mat.needsUpdate = true;
 
+      if (spatialHeightmapEnabled && heightmapReady) {
+        mesh.visible = false;
+        continue;
+      }
+
       if (isBatchedAppearance) {
         const originalPositions = mesh.userData
           .luminaOriginalPositions as Float32Array | undefined;
@@ -1142,6 +1171,7 @@ function InteractiveModelViewer({
                 fallbackHeightMm: spatialHeightmapEnabled
                   ? 0.08
                   : previewColorLayerHeightMm,
+                topHeights: mesh.geometry.getAttribute("reliefTopZ") as THREE.BufferAttribute | undefined,
               })
             : originalPositions;
           const positionAttribute = mesh.geometry.getAttribute("position");
@@ -1187,7 +1217,7 @@ function InteractiveModelViewer({
         mesh.visible = transform.visible;
         mesh.scale.z = transform.scaleZ;
         mesh.position.z = transform.positionZ;
-      } else if (enableRelief && baseHeight > 0) {
+      } else if (enableRelief) {
         mesh.visible = true;
         // Relief mode: each color gets its own height from colorHeightMap
         const heightMm = spatialHeightmapEnabled
@@ -1206,10 +1236,13 @@ function InteractiveModelViewer({
         mesh.scale.z = nativeH > 0 ? previewColorLayerHeightMm / nativeH : 1;
         mesh.position.z = spacerThick;
       }
-      // Position color layer on top of the backing plate (top face at Z=spacerThick)
-      // Keep a tiny preview-only gap so the color layer's bottom face does not
-      // fight with the backing plate's top face when the preview is scaled up.
-      mesh.position.z = layerZ.frontColorZ;
+      // Relief shells must meet the plate even while an atlas is loading.
+      // Unshaded flat previews retain their existing anti-z-fighting offset.
+      if (mesh.visible && (enableRelief || wallAtlas)) {
+        mesh.position.z = spacerThick - (mesh.geometry.boundingBox?.min.z ?? 0) * mesh.scale.z;
+      } else {
+        mesh.position.z = layerZ.frontColorZ;
+      }
     }
 
     // Update mirror meshes for double-sided mode
@@ -1219,10 +1252,25 @@ function InteractiveModelViewer({
       if (origMesh) {
         mirror.visible = origMesh.visible;
         mirror.scale.z = -origMesh.scale.z; // flip Z direction
-        mirror.position.z = layerZ.mirrorColorZ; // grow downward from bottom of backing plate
+        mirror.position.z = wallAtlas
+          ? spacerThick - origMesh.position.z
+          : layerZ.mirrorColorZ;
       }
     }
-  }, [applyQuickPreviewGeometry, colorMeshes, mirrorMeshes, colorRemapMap, colorHeightMap, enableRelief, baseHeight, modelBounds, sceneCenter, spacerThick, isDoubleSided, backingMesh, backingPlateMesh, previewColorLayerHeightMm, spatialHeightmapEnabled]);
+  }, [applyQuickPreviewGeometry, colorMeshes, mirrorMeshes, colorRemapMap, colorHeightMap, enableRelief, modelBounds, sceneCenter, spacerThick, isDoubleSided, backingMesh, backingPlateMesh, previewColorLayerHeightMm, spatialHeightmapEnabled, heightmapReady, wallAtlas]);
+
+  useLayoutEffect(() => {
+    if (wallAtlas && backingMesh) return tintReliefBacking(backingMesh, wallAtlas.backing);
+  }, [backingMesh, wallAtlas]);
+  useLayoutEffect(() => {
+    const bounds = puzzleOverlayBounds ?? modelBounds;
+    if (!wallAtlas || !bounds || spatialHeightmapEnabled) return;
+    const restores = wallShells.map((mesh) => {
+      const hex = extractHexFromMeshName(mesh.name);
+      return attachContourWallLayers(mesh, wallAtlas, bounds, colorRemapMap[hex] ?? hex);
+    });
+    return () => restores.forEach((restore) => restore());
+  }, [wallAtlas, wallShells, puzzleOverlayBounds, modelBounds, spatialHeightmapEnabled, colorRemapMap]);
 
   // Double-sided mirror meshes are defined above (before useEffect).
 
@@ -1255,6 +1303,8 @@ function InteractiveModelViewer({
           modelBounds={puzzleOverlayBounds ?? modelBounds}
           spacerThickMm={spacerThick}
           maximumHeightMm={heightmapReliefMaxHeightMm}
+          wallAtlas={wallAtlas}
+          onReadyChange={setHeightmapReady}
         />
         <CoatingPreview3D
           enabled={applyQuickPreviewGeometry && enableCoating}

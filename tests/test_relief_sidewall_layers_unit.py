@@ -1,0 +1,170 @@
+import base64
+import zlib
+
+import numpy as np
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from api.dependencies import get_session_store
+from api.routers.converter import router
+from api.session_store import SessionStore
+from core.relief_preview_layers import build_relief_wall_layers
+
+
+def _bytes(value: str) -> np.ndarray:
+    return np.frombuffer(zlib.decompress(base64.b64decode(value)), dtype=np.uint8)
+
+
+@pytest.fixture
+def preview():
+    store = SessionStore()
+    sid = store.create()
+    cache = {
+        "material_matrix": np.array([[[1, -1, 0], [1, -1, 0]]], dtype=np.int16),
+        "matched_rgb": np.full((1, 2, 3), [123, 53, 76], dtype=np.uint8),
+        "mask_solid": np.ones((1, 2), dtype=bool),
+        "slot_names": ["Blue", "Red", "Lime"],
+        "preview_colors": {0: "#245eea", 1: "#fc4521", 2: "#a5cc21"},
+        "material_source": "material_archive",
+    }
+    store.put(sid, "preview_cache", cache)
+    store.put(sid, "material_layer_height_mm", 0.12)
+    store.put(sid, "material_backing_material_index", 2)
+    store.put(sid, "editor_content_revision", 4)
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_session_store] = lambda: store
+    return TestClient(app), store, sid, cache
+
+
+def test_committed_atlas_preserves_filament_order_air_and_backing(preview):
+    client, store, sid, cache = preview
+    response = client.get(f"/api/convert/relief-sidewall-layers/{sid}?editor_content_revision=4")
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert (data["session_id"], data["editor_content_revision"]) == (sid, 4)
+    assert (data["layer_height_mm"], data["layer_count"]) == (0.12, 3)
+    assert data["optical_thickness_mm"] == pytest.approx(0.36)
+    assert (data["backing_slot"], data["backing_rgba"]) == (2, [165, 204, 33, 255])
+    assert data["recipe_colors"] == ["7b354c"]
+    np.testing.assert_array_equal(_bytes(data["cell_indices"]), [0, 0])
+    np.testing.assert_array_equal(_bytes(data["rgba"]).reshape(-1, 4),
+                                  [[252, 69, 33, 255], [0, 0, 0, 0], [36, 94, 234, 255]])
+    assert store.get(sid)["preview_cache"] is cache
+    assert store.get(sid)["editor_content_revision"] == 4
+
+
+def test_same_display_color_with_two_recipes_uses_spatial_layers(preview):
+    client, _, sid, cache = preview
+    cache["material_matrix"][0, 1] = [0, 1, 0]
+    result = client.get(f"/api/convert/relief-sidewall-layers/{sid}?editor_content_revision=4")
+    assert result.status_code == 200
+    data = result.json()
+    assert data.get("recipe_colors") is None
+    assert data.get("cell_indices") is None
+    pixels = _bytes(data["rgba"]).reshape(3, 1, 2, 4)
+    assert pixels[0, 0].tolist() == [[252, 69, 33, 255], [36, 94, 234, 255]]
+    assert pixels[1, 0, :, 3].tolist() == [0, 255]
+
+
+def test_absent_session_and_stale_or_invalid_revision(preview):
+    client, _, sid, _ = preview
+    path = "/api/convert/relief-sidewall-layers/"
+    assert client.get(path + "expired?editor_content_revision=0").status_code == 404
+    for revision in [3, -1]:
+        assert client.get(path + sid, params={"editor_content_revision": revision}).status_code == 422
+
+
+def test_native_lut_backing_and_archive_live_backing_are_distinct(preview):
+    client, _, sid, cache = preview
+    path = f"/api/convert/relief-sidewall-layers/{sid}"
+    changed = client.get(path, params={"editor_content_revision": 4, "backing_slot": 0}).json()
+    assert changed["backing_rgba"] == [36, 94, 234, 255]
+    assert client.get(path, params={"editor_content_revision": 4}).json()["backing_slot"] == 2
+    cache.update(material_source="lut", backing_color_id=0,
+                 lut_metadata={"source_kind": "predictive_package", "base_channel_idx": 1, "layer_height_mm": 0.16})
+    native = build_relief_wall_layers(cache)
+    assert native["backing_slot"] == 1
+    assert native["layer_height_mm"] == 0.16
+
+
+def test_spatial_downsampling_uses_centres_and_ignores_bare_backing(preview):
+    _, _, _, cache = preview
+    cache["material_matrix"] = np.broadcast_to(np.arange(320) % 2, (2, 320))[..., None]
+    cache["matched_rgb"] = np.zeros((2, 320, 3), dtype=np.uint8)
+    cache["mask_solid"] = np.ones((2, 320), dtype=bool)
+    cache["mask_solid"][:, :2] = False
+    data = build_relief_wall_layers(cache)
+    assert (data["grid_width"], data["grid_height"]) == (160, 1)
+    samples = _bytes(data["rgba"]).reshape(160, 4)
+    assert samples[0].tolist() == [0, 0, 0, 0]
+    np.testing.assert_array_equal(samples[1:], np.tile([252, 69, 33, 255], (159, 1)))
+
+
+@pytest.mark.parametrize("same_display_color", [False, True])
+def test_thin_painted_islands_keep_their_recipe_beside_bare_backing(preview, same_display_color):
+    _, _, _, cache = preview
+    cache["material_matrix"] = np.zeros((1, 320, 1), dtype=np.int16)
+    cache["material_matrix"][0, 0, 0] = 1
+    cache["matched_rgb"] = np.zeros((1, 320, 3), dtype=np.uint8)
+    if not same_display_color:
+        cache["matched_rgb"][0, 0, 0] = 192
+    cache["mask_solid"] = np.zeros((1, 320), dtype=bool)
+    cache["mask_solid"][0, [0, 4]] = True
+    data = build_relief_wall_layers(cache)
+    rgba = _bytes(data["rgba"]).reshape(-1, 4)
+    if same_display_color:
+        assert "recipe_colors" not in data
+        assert rgba[:3].tolist() == [[252, 69, 33, 255], [0, 0, 0, 0], [36, 94, 234, 255]]
+    else:
+        indices = _bytes(data["cell_indices"])
+        assert indices[:3].tolist() == [1, 255, 0]
+        assert rgba[indices[0]].tolist() == [252, 69, 33, 255]
+
+
+def test_atlas_matches_printed_double_sided_voxels_from_either_face(preview):
+    from core.pipeline.s06_voxel_building import _build_voxel_matrix
+
+    _, _, _, cache = preview
+    matrix = cache["material_matrix"]
+    # One asymmetrical three-layer recipe, two backing layers, then its reflection.
+    voxels, _ = _build_voxel_matrix(
+        matrix, cache["mask_solid"], 0.24, "Double-sided", backing_color_id=2, layer_height_mm=0.12,
+    )
+    assert voxels[:, 0, 0].tolist() == [1, -1, 0, 2, 2, 0, -1, 1]
+    layers = build_relief_wall_layers(cache, session_layer_height=0.12, backing_slot=2)
+    rgba = _bytes(layers["rgba"]).reshape(3, 4)
+    by_slot = {-1: [0, 0, 0, 0], 0: [36, 94, 234, 255], 1: [252, 69, 33, 255]}
+    for outer in (voxels[:3, 0, 0], voxels[:-4:-1, 0, 0]):
+        assert rgba.tolist() == [by_slot[slot] for slot in outer]
+
+
+def test_endpoint_rechecks_revision_after_encoding(preview, monkeypatch):
+    from api.routers.converter import relief
+
+    client, store, sid, _ = preview
+    def commit_during_read(*args, **kwargs):
+        store.put(sid, "editor_content_revision", 5)
+        return build_relief_wall_layers(*args, **kwargs)
+    monkeypatch.setattr(relief, "build_relief_wall_layers", commit_during_read)
+    assert client.get(f"/api/convert/relief-sidewall-layers/{sid}?editor_content_revision=4").status_code == 422
+
+
+def test_endpoint_reads_material_matrix_artifact_without_opening_unrelated_fields(preview, tmp_path):
+    from api.preview_cache_artifacts import ARTIFACT_SCHEMA
+
+    client, store, sid, cache = preview
+    fields = {}
+    for name in ("mask_solid", "matched_rgb", "material_matrix"):
+        path = tmp_path / f"{name}.npy"
+        np.save(path, cache[name])
+        fields[name] = {"path": str(path)}
+    store.put(sid, "preview_cache", {
+        "schema": ARTIFACT_SCHEMA,
+        "metadata": {key: value for key, value in cache.items() if key not in fields},
+        "fields": {**fields, "preview_rgba": {"path": str(tmp_path / "unrelated.npy")}},
+    })
+    result = client.get(f"/api/convert/relief-sidewall-layers/{sid}?editor_content_revision=4")
+    assert result.status_code == 200, result.text
+    assert result.json()["layer_count"] == 3

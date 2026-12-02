@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as THREE from "three";
+import { attachReliefWallShader, type ReliefWallAtlas } from "./reliefWallMaterial";
 import {
   buildHeightmapSurfaceGeometry,
   mapHeightmapGrayscaleToHeights,
@@ -8,7 +9,6 @@ import {
 
 const MAX_HEIGHTMAP_GRID_EDGE = 160;
 const MIN_RELIEF_SURFACE_HEIGHT_MM = 0.08;
-const SURFACE_Z_EPSILON_MM = 0.003;
 const ARTWORK_ALPHA_TEST = 0.04;
 
 interface HeightmapBounds {
@@ -21,6 +21,7 @@ interface HeightmapBounds {
 interface HeightmapSurfaceResources {
   mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial[]>;
   artworkTexture: THREE.Texture;
+  sampleLevels: Uint16Array;
 }
 
 export interface HeightmapReliefSurface3DProps {
@@ -30,6 +31,8 @@ export interface HeightmapReliefSurface3DProps {
   modelBounds: HeightmapBounds | null;
   spacerThickMm: number;
   maximumHeightMm: number;
+  wallAtlas?: ReliefWallAtlas | null;
+  onReadyChange?: (ready: boolean) => void;
 }
 
 function disposeSurfaceResources(resources: HeightmapSurfaceResources | null): void {
@@ -82,14 +85,10 @@ function buildSurfaceResources({
   heightmapTexture,
   artworkTexture,
   modelBounds,
-  spacerThickMm,
-  maximumHeightMm,
 }: {
   heightmapTexture: THREE.Texture;
   artworkTexture: THREE.Texture;
   modelBounds: HeightmapBounds;
-  spacerThickMm: number;
-  maximumHeightMm: number;
 }): HeightmapSurfaceResources | null {
   const image = heightmapTexture.image as CanvasImageSource | undefined;
   const artworkImage = artworkTexture.image as CanvasImageSource | undefined;
@@ -110,18 +109,16 @@ function buildSurfaceResources({
     return null;
   }
 
-  const heights = mapHeightmapGrayscaleToHeights(
-    samples.grayscale,
-    MIN_RELIEF_SURFACE_HEIGHT_MM,
-    maximumHeightMm,
-  );
+  // A zero skirt and levels 1..256 preserve the step topology even when
+  // a drag momentarily makes every occupied cell the same physical height.
+  const heights = Float32Array.from(samples.grayscale, (gray) => gray + 1);
   const geometry = buildHeightmapSurfaceGeometry({
     modelWidth,
     modelHeight,
     sampleWidth: samples.width,
     sampleHeight: samples.height,
     heights,
-    skirtBaseHeightMm: MIN_RELIEF_SURFACE_HEIGHT_MM,
+    skirtBaseHeightMm: 0,
     solidCellMask: artworkCells.solidMask,
     solidCellColorsSrgb: artworkCells.colorsSrgb,
   });
@@ -159,11 +156,15 @@ function buildSurfaceResources({
   mesh.position.set(
     (modelBounds.minX + modelBounds.maxX) / 2,
     (modelBounds.minY + modelBounds.maxY) / 2,
-    Math.max(0, spacerThickMm) + SURFACE_Z_EPSILON_MM,
+    0,
   );
   mesh.renderOrder = 40;
-  return { mesh, artworkTexture };
+  const positions = geometry.getAttribute("position");
+  const sampleLevels = Uint16Array.from({ length: positions.count }, (_, i) => positions.getZ(i));
+  return { mesh, artworkTexture, sampleLevels };
 }
+
+const GRAYSCALE_LEVELS = Uint8Array.from({ length: 256 }, (_, i) => i);
 
 /** Render a bounded, downsampled heightmap surface over the lightweight GLB. */
 export default function HeightmapReliefSurface3D({
@@ -173,6 +174,8 @@ export default function HeightmapReliefSurface3D({
   modelBounds,
   spacerThickMm,
   maximumHeightMm,
+  wallAtlas,
+  onReadyChange,
 }: HeightmapReliefSurface3DProps) {
   const [resources, setResources] = useState<HeightmapSurfaceResources | null>(null);
   const resourcesRef = useRef<HeightmapSurfaceResources | null>(null);
@@ -199,8 +202,6 @@ export default function HeightmapReliefSurface3D({
         heightmapTexture,
         artworkTexture,
         modelBounds,
-        spacerThickMm,
-        maximumHeightMm,
       });
       heightmapTexture.dispose();
       heightmapTexture = null;
@@ -255,7 +256,37 @@ export default function HeightmapReliefSurface3D({
         resourcesRef.current = null;
       }
     };
-  }, [artworkUrl, enabled, heightmapUrl, maximumHeightMm, modelBounds, spacerThickMm]);
+  }, [artworkUrl, enabled, heightmapUrl, modelBounds]);
+
+  useLayoutEffect(() => {
+    if (!resources) return;
+    const { mesh, sampleLevels } = resources;
+    const heights = mapHeightmapGrayscaleToHeights(GRAYSCALE_LEVELS, MIN_RELIEF_SURFACE_HEIGHT_MM, maximumHeightMm);
+    const positions = mesh.geometry.getAttribute("position");
+    const tops = mesh.geometry.getAttribute("reliefTopZ");
+    for (let start = 0; start < positions.count; start += 4) {
+      const top = heights[sampleLevels[start] - 1];
+      for (let i = start; i < start + 4; i++) {
+        positions.setZ(i, sampleLevels[i] ? heights[sampleLevels[i] - 1] : 0);
+        tops.setX(i, top);
+      }
+    }
+    positions.needsUpdate = true;
+    tops.needsUpdate = true;
+    mesh.geometry.computeBoundingBox();
+    mesh.geometry.computeBoundingSphere();
+  }, [resources, maximumHeightMm]);
+  useLayoutEffect(() => {
+    if (resources) resources.mesh.position.z = Math.max(0, spacerThickMm);
+  }, [resources, spacerThickMm]);
+  useLayoutEffect(() => {
+    if (resources && wallAtlas) return attachReliefWallShader(resources.mesh.material[1], wallAtlas);
+  }, [resources, wallAtlas]);
+  useLayoutEffect(() => {
+    if (!resources) return;
+    onReadyChange?.(true);
+    return () => onReadyChange?.(false);
+  }, [resources, onReadyChange]);
 
   return resources ? <primitive object={resources.mesh} /> : null;
 }

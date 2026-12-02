@@ -198,7 +198,9 @@ export function buildHeightmapSurfaceGeometry({
   // arrays and extra BufferAttribute copies. Each face owns its hard normals.
   const vertexCount = (topCount + wallCount) * 4;
   const positions = new Float32Array(vertexCount * 3);
-  const normals = new Float32Array(vertexCount * 3);
+  // Axis-aligned flat normals are exact in normalized signed bytes.
+  const normals = new Int8Array(vertexCount * 3);
+  const topHeights = new Float32Array(vertexCount);
   const uvs = new Float32Array(vertexCount * 2);
   const colors = new Float32Array(vertexCount * 3).fill(1);
   // WebGL2 reserves the largest 16-bit index for primitive restart.
@@ -215,13 +217,14 @@ export function buildHeightmapSurfaceGeometry({
     color?: THREE.Color,
   ): void => {
     const vertexStart = faceIndex * 4;
+    topHeights.fill(points[2], vertexStart, vertexStart + 4);
     positions.set(points, vertexStart * 3);
     uvs.set(quadUvs, vertexStart * 2);
     for (let corner = 0; corner < 4; corner += 1) {
       const offset = (vertexStart + corner) * 3;
-      normals[offset] = normalX;
-      normals[offset + 1] = normalY;
-      normals[offset + 2] = normalZ;
+      normals[offset] = normalX * 127;
+      normals[offset + 1] = normalY * 127;
+      normals[offset + 2] = normalZ * 127;
       if (color) {
         colors[offset] = color.r;
         colors[offset + 1] = color.g;
@@ -294,7 +297,8 @@ export function buildHeightmapSurfaceGeometry({
 
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-  geometry.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
+  geometry.setAttribute("normal", new THREE.BufferAttribute(normals, 3, true));
+  geometry.setAttribute("reliefTopZ", new THREE.BufferAttribute(topHeights, 1));
   geometry.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
   geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
   geometry.setIndex(new THREE.BufferAttribute(indices, 1));

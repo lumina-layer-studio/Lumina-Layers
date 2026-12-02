@@ -11,8 +11,9 @@ import re
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterator, Sequence
 
 from core.filament_display import filament_display
 from core.errors import MaterialSyncBusyError
@@ -545,17 +546,38 @@ def _material_sync_metadata_by_directory(target_root: Path) -> dict[str, dict[st
 
 
 def _write_material_sync_index(target_root: Path, index: dict[str, Any]) -> None:
+    _replace_material_sync_index(target_root, json.dumps(index, ensure_ascii=False, indent=2).encode("utf-8"))
+
+
+def _replace_material_sync_index(target_root: Path, contents: bytes | None) -> None:
     sync_dir = target_root / "_sync"
-    sync_dir.mkdir(parents=True, exist_ok=True)
     index_path = sync_dir / "index.json"
-    tmp_path = sync_dir / f"index.json.tmp-{os.getpid()}-{uuid.uuid4().hex}"
-    tmp_path.write_text(
-        json.dumps(index, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    tmp_path.replace(index_path)
+    if contents is None:
+        index_path.unlink(missing_ok=True)
+    else:
+        sync_dir.mkdir(parents=True, exist_ok=True)
+        tmp_path = sync_dir / f"index.json.tmp-{os.getpid()}-{uuid.uuid4().hex}"
+        try:
+            tmp_path.write_bytes(contents)
+            tmp_path.replace(index_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
     _invalidate_material_sync_status_cache(target_root)
     material_files._invalidate_material_library_cache(target_root)
+
+
+@contextmanager
+def _restore_material_sync_index_on_error(target_root: Path) -> Iterator[None]:
+    """Restore the exact pre-import index while the caller holds the library file lock."""
+    try:
+        original = (target_root / "_sync" / "index.json").read_bytes()
+    except FileNotFoundError:
+        original = None
+    try:
+        yield
+    except BaseException:
+        _replace_material_sync_index(target_root, original)
+        raise
 
 
 def _record_material_sync_entries(

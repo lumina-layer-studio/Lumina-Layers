@@ -22,7 +22,9 @@ import pickle
 import tempfile
 from contextlib import nullcontext
 from pathlib import Path
+from struct import pack
 from unittest.mock import AsyncMock, MagicMock, patch
+from zlib import crc32
 
 import numpy as np
 from fastapi import UploadFile
@@ -2998,12 +3000,9 @@ class TestConverterSourceUploadValidation:
         tmp_path: Path,
     ) -> None:
         source = tmp_path / "source.png"
-        source.write_bytes(b"opened-before-pillow")
+        Image.new("RGB", (64, 64)).save(source)
 
-        with patch(
-            "api.routers.converter.source_validation.Image.open",
-            side_effect=Image.DecompressionBombError("private diagnostic"),
-        ):
+        with patch.object(Image, "MAX_IMAGE_PIXELS", 1024):
             response, pool = self._post_with_persisted_source(
                 source,
                 upload_name="source.png",
@@ -3012,7 +3011,26 @@ class TestConverterSourceUploadValidation:
 
         assert response.status_code == 413
         assert response.json()["detail"]["error"] == "source_image_too_large"
-        assert "private diagnostic" not in response.text
+        assert "Reduce the image resolution" in response.json()["detail"]["message"]
+        assert "4096 pixels" not in response.text
+        pool.submit_timed.assert_not_awaited()
+        assert not source.exists()
+
+    def test_raster_with_zero_width_returns_structured_422(self, tmp_path: Path) -> None:
+        source = tmp_path / "zero-width.png"
+        buffer = io.BytesIO()
+        Image.new("RGB", (3, 3)).save(buffer, format="PNG")
+        png = buffer.getvalue()
+        # Keep the IHDR checksum valid so Pillow rejects the dimensions.
+        ihdr = png[12:16] + pack(">I", 0) + png[20:29]
+        source.write_bytes(png[:12] + ihdr + pack(">I", crc32(ihdr)) + png[33:])
+        response, pool = self._post_with_persisted_source(
+            source, upload_name=source.name, content_type="image/png",
+        )
+        assert response.status_code == 422
+        detail = response.json()["detail"]
+        assert detail["error"] == "source_image_unreadable"
+        assert "re-export it as PNG" in detail["message"]
         pool.submit_timed.assert_not_awaited()
         assert not source.exists()
 

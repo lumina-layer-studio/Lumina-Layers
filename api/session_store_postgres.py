@@ -252,6 +252,29 @@ class PostgresSessionBackend(SessionStore):
                 .on_conflict_do_nothing(index_elements=["session_id", "path"])
             )
 
+    def update_active_with_temp_file(self, session_id: str, values: Mapping[str, Any], path: str) -> bool:
+        """Publish fields and register their temporary file in the same transaction."""
+        session_uuid = self._session_uuid(session_id)
+        with self._engine.begin() as conn:
+            active_session = (_SESSIONS.c.id == session_uuid) & (_SESSIONS.c.state == "active")
+            row = conn.execute(select(_SESSIONS.c.data).where(active_session).with_for_update()).first()
+            if row is None:
+                return False
+            data = decode_session_value(row._mapping["data"] or {})
+            data.update(values)
+            now = self._now()
+            conn.execute(
+                update(_SESSIONS).where(active_session).values(
+                    data=encode_session_value(data), last_seen_at=now, expires_at=self._expiry_from(now),
+                )
+            )
+            conn.execute(
+                pg_insert(_SESSION_TEMP_FILES)
+                .values(session_id=session_uuid, path=path)
+                .on_conflict_do_nothing(index_elements=["session_id", "path"])
+            )
+            return True
+
     def touch(self, session_id: str) -> float | None:
         """Renew the session lease and return the new expiry timestamp.
         续期指定 session 的租约，并返回新的过期时间戳。

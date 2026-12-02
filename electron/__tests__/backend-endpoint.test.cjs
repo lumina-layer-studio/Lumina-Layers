@@ -13,8 +13,16 @@ function helper() {
 async function server(t, handler, port = 0) {
   const instance = http.createServer(handler);
   await new Promise((resolve, reject) => instance.once("error", reject).listen(port, "127.0.0.1", resolve));
-  t.after(() => new Promise(resolve => { instance.closeAllConnections(); instance.close(resolve); }));
+  if (t) t.after(() => closeServer(instance));
   return instance;
+}
+function closeServer(instance) {
+  return new Promise(resolve => { instance.close(resolve); instance.closeAllConnections(); });
+}
+function portStatePath(t) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "lumina-port-state-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  return path.join(directory, "backend-port.json");
 }
 const health = id => JSON.stringify({ status: "ok", service: "lumina-studio", desktop_instance_id: id });
 
@@ -63,7 +71,7 @@ test("selection prefers a free port, generates fresh identities, and fails at bo
 });
 
 test("persisted port keeps the backend endpoint stable across launches", async t => {
-  const portFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "lumina-port-state-")), "backend-port.json");
+  const portFile = portStatePath(t);
   const first = await helper().selectBackendEndpoint({ portFile, preferredPort: 8100 });
   assert.equal(fs.existsSync(portFile), false, "selection cannot commit before backend health");
   helper().commitBackendEndpoint({ portFile, endpoint: first });
@@ -122,7 +130,7 @@ test("required port check treats an external 0.0.0.0 listener as a collision", a
 });
 
 test("a remembered occupied port recovers without advancing the authoritative storage origin", async t => {
-  const portFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "lumina-port-state-")), "backend-port.json");
+  const portFile = portStatePath(t);
   const first = await helper().selectBackendEndpoint({ portFile, preferredPort: 8101 });
   // This is a persisted version-1 endpoint state.
   fs.writeFileSync(portFile, JSON.stringify({ schemaVersion: 1, port: first.port }));
@@ -142,27 +150,86 @@ test("a remembered occupied port recovers without advancing the authoritative st
   assert.equal(owner.listening, true);
 });
 
-test("desktop opt-in uses an OS-assigned port after real preferred-range exhaustion", async t => {
-  const owner = await server(t, (_req, res) => res.end("foreign"));
-  const preferredPort = owner.address().port;
-  await assert.rejects(helper().selectBackendEndpoint({ preferredPort, maxAttempts: 1 }), error =>
+test("desktop opt-in uses an OS-assigned port after the entire preferred range is occupied", async t => {
+  const owners = [];
+  t.after(() => Promise.all(owners.map(closeServer)));
+  const maxAttempts = 4;
+  for (let attempt = 0; attempt < 20 && owners.length !== maxAttempts; attempt++) {
+    try {
+      const first = await server(null, (_req, res) => res.end("foreign"));
+      owners.push(first);
+      const start = first.address().port;
+      if (start + maxAttempts - 1 <= 65535) {
+        for (let offset = 1; offset < maxAttempts; offset++) {
+          owners.push(await server(null, (_req, res) => res.end("foreign"), start + offset));
+        }
+        break;
+      }
+    } catch (error) {
+      if (error.code !== "EADDRINUSE" && error.code !== "EACCES") throw error;
+    }
+    await Promise.all(owners.splice(0).map(closeServer));
+  }
+  assert.equal(owners.length, maxAttempts, "fixture must occupy a contiguous port range");
+  const preferredPort = owners[0].address().port;
+  await assert.rejects(helper().selectBackendEndpoint({ preferredPort, maxAttempts }), error =>
     error.code === "backend_port_unavailable");
-  const recovered = await helper().selectBackendEndpoint({ preferredPort, maxAttempts: 1, allowEphemeralFallback: true });
-  assert.notEqual(recovered.port, preferredPort);
+  const recovered = await helper().selectBackendEndpoint({ preferredPort, maxAttempts, allowEphemeralFallback: true });
+  assert.ok(!owners.some(owner => owner.address().port === recovered.port));
   assert.ok(recovered.port >= 1024 && recovered.port <= 65535);
   const bound = await server(t, (_req, res) => res.end("owned"), recovered.port);
   assert.equal(bound.listening, true);
-  assert.equal(owner.listening, true);
+  assert.ok(owners.every(owner => owner.listening));
 });
 
-test("corrupt and inaccessible port state are not reset or classified as port exhaustion", async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "lumina-port-state-errors-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const portFile = path.join(root, "backend-port.json");
-  fs.writeFileSync(portFile, "{broken");
-  await assert.rejects(helper().selectBackendEndpoint({ portFile }), error => error.code === "backend_port_state_invalid");
-  assert.equal(fs.readFileSync(portFile, "utf8"), "{broken");
-  const directory = path.join(root, "directory");
+test("consecutive launches skip live owners and retain each instance's saved port", async t => {
+  const foreign = await server(t, (_req, res) => res.end("foreign"));
+  const preferredPort = foreign.address().port;
+  const options = { preferredPort, allowEphemeralFallback: true };
+  const instances = [];
+  for (let index = 0; index < 4; index++) {
+    const portFile = portStatePath(t);
+    const launch = await helper().selectBackendEndpoint({ ...options, portFile });
+    const owned = await server(t, (_req, res) => {
+      res.setHeader("content-type", "application/json");
+      res.end(health(launch.instanceId));
+    }, launch.port);
+    assert.equal(await helper().probeHealthOnce({ url: launch.healthUrl, instanceId: launch.instanceId }).promise, true);
+    helper().commitBackendEndpoint({ portFile, endpoint: launch });
+    instances.push({ portFile, launch, owned });
+  }
+  assert.equal(new Set([preferredPort, ...instances.map(({launch}) => launch.port)]).size, 5);
+  assert.equal(new Set(instances.map(({launch}) => launch.instanceId)).size, 4);
+  for (const { portFile, launch, owned } of instances) {
+    assert.equal(JSON.parse(fs.readFileSync(portFile, "utf8")).port, launch.port);
+    assert.equal(owned.listening, true);
+  }
+});
+
+for (const [label, contents] of [
+  ["truncated JSON", "{\"schemaVersion\":"],
+  ["non-JSON", "invalid state"],
+  ["schema mismatch", '{"schemaVersion":2,"port":8000}'],
+  ["port below the range", '{"schemaVersion":1,"port":1023}'],
+  ["port above the range", '{"schemaVersion":1,"port":65536}'],
+]) {
+  test(`invalid port state (${label}) is retained until explicitly replaced`, async t => {
+    const portFile = portStatePath(t);
+    fs.writeFileSync(portFile, contents);
+    const options = { portFile, allowEphemeralFallback: true };
+    await assert.rejects(helper().selectBackendEndpoint(options), error => error.code === "backend_port_state_invalid");
+    assert.equal(fs.readFileSync(portFile, "utf8"), contents);
+    fs.renameSync(portFile, portFile + ".backup");
+    const endpoint = await helper().selectBackendEndpoint(options);
+    assert.equal(endpoint.previousOrigin, null);
+    helper().commitBackendEndpoint({ portFile, endpoint });
+    assert.deepEqual(JSON.parse(fs.readFileSync(portFile, "utf8")), { schemaVersion: 1, port: endpoint.port });
+    assert.equal(fs.readFileSync(portFile + ".backup", "utf8"), contents);
+  });
+}
+
+test("inaccessible port state is not classified as port exhaustion", async t => {
+  const directory = portStatePath(t);
   fs.mkdirSync(directory);
   await assert.rejects(helper().selectBackendEndpoint({ portFile: directory }), error => error.code === "backend_port_state_read_failed");
   assert.equal(fs.statSync(directory).isDirectory(), true);

@@ -15,6 +15,7 @@ from scipy.optimize import least_squares
 
 from . import material_files
 from .kit import SINGLE_STAGE_SPEC, SingleStageSpec
+from .processing import _staged_json_output
 
 
 @dataclass(frozen=True)
@@ -858,12 +859,6 @@ def extract_stage_a_material_from_gradient_cards(
     params_meta["image_source"] = image_source_tag
     white_warp_rgb = white_candidate.warped_rgb
     black_warp_rgb = black_candidate.warped_rgb
-    if output_path is None:
-        output_path = str(Path(material_files.TEMP_DIR) / f"stage_a_material_{uuid.uuid4().hex}.json")
-    Path(output_path).write_text(
-        json.dumps(params_payload, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
     source_summary = {
         "kit_manifest": manifest,
         "white_corner_points": [[int(round(value)) for value in point] for point in white_points.tolist()],
@@ -878,6 +873,10 @@ def extract_stage_a_material_from_gradient_cards(
         "spec": asdict(spec),
         "image_source": image_source_tag,
     }
+    if output_path is None:
+        output_path = str(Path(material_files.TEMP_DIR) / f"stage_a_material_{uuid.uuid4().hex}.json")
+    with _staged_json_output(output_path) as temporary:
+        temporary.write_text(json.dumps(params_payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return GradientCardStageAResult(
         params_path=str(output_path),
         params_payload=params_payload,

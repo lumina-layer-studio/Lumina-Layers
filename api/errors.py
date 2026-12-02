@@ -26,6 +26,7 @@ from core.errors import (
     TemplateMaterialMappingError,
     TemplateSlotCapacityError,
 )
+from core.zip_budget import ZipBudgetError
 from core.material_dynamic_solver import (
     DynamicMaterialCandidateError,
     DynamicMaterialSolverError,
@@ -161,6 +162,10 @@ def to_http_exception(exc: Exception, context: str) -> HTTPException:
     """
     if isinstance(exc, HTTPException):
         return exc
+    if isinstance(exc, ZipBudgetError):
+        return HTTPException(413, detail={
+            "code": exc.error_type, "message": exc.detail, "recoverable": True,
+        })
     if isinstance(exc, CachedPreviewAnalysisError):
         return preview_session_expired()
     if mapped := resource_error(exc, context):

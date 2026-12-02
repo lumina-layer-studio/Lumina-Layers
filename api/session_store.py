@@ -201,6 +201,21 @@ class SessionStore:
             if session_id in self._temp_files:
                 self._temp_files[session_id].append(path)
 
+    def update_active_with_temp_file(self, session_id: str, values: Mapping[str, Any], path: str) -> bool:
+        """Publish fields and register their temporary file in an existing active session."""
+        with self._lock:
+            self._prune_retired_locked()
+            if (
+                session_id not in self._store
+                or session_id in self._closing_sessions
+                or session_id in self._retired_sessions
+            ):
+                return False
+            self._store[session_id].update(values)
+            self._temp_files[session_id].append(path)
+            self._renew_lease_locked(session_id)
+            return True
+
     def touch(self, session_id: str) -> float | None:
         """Renew the session lease and return the new expiry timestamp.
         续期指定 session 的租约，并返回新的过期时间戳。

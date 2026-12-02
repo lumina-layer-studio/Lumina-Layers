@@ -1,12 +1,38 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { once } = require("node:events");
 const http = require("node:http");
 const net = require("node:net");
 const path = require("node:path");
 const helper = require(path.join(__dirname, "../backend-endpoint.cjs"));
 
 const health = id => JSON.stringify({ status: "ok", service: "lumina-studio", desktop_instance_id: id });
+
+test("a real socket reset before or during a response leaves the next probe usable", async t => {
+  let attempts = 0;
+  const server = http.createServer((req, res) => {
+    attempts++;
+    if (attempts === 1) {
+      req.socket.destroy();
+      return;
+    }
+    const body = health("owned");
+    res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(body) });
+    if (attempts === 2) {
+      res.write(body.slice(0, 12), () => res.destroy());
+      return;
+    }
+    res.end(body);
+  });
+  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  const url = `http://127.0.0.1:${server.address().port}/api/health`;
+  for (const expected of [false, false, true]) {
+    assert.equal(await helper.probeHealthOnce({ url, instanceId: "owned" }).promise, expected);
+  }
+  assert.equal(attempts, 3);
+});
 
 test("one probe accepts the owned backend and rejects a foreign instance", async t => {
   const owned = http.createServer((_req, res) => {
@@ -72,29 +98,22 @@ test("a keep-alive foreign backend cannot pin later probes to the wrong socket",
   assert.equal(connections[1].connectionHeader, "close", "probes must request Connection: close");
 });
 
-test("probe destroy() aborts the in-flight request without leaking sockets", async t => {
-  const connections = [];
+test("probe destroy() aborts the in-flight request without leaking sockets", { timeout: 5000 }, async t => {
   const sockets = new Set();
   const server = net.createServer(socket => {
     sockets.add(socket);
     socket.on("close", () => sockets.delete(socket));
-    const entry = { closedAt: null };
-    connections.push(entry);
     socket.on("data", () => {});
-    socket.on("close", () => { entry.closedAt = Date.now(); });
   });
   await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise(resolve => { for (const socket of sockets) socket.destroy(); server.close(resolve); }));
+  const connected = once(server, "connection", { signal: t.signal });
   const probe = helper.probeHealthOnce({ url: `http://127.0.0.1:${server.address().port}/api/health`, instanceId: "owned" });
-  // The peer never answers; canceling locally must close the socket.
-  await new Promise(resolve => setTimeout(resolve, 50));
+  const [socket] = await connected;
+  const closed = once(socket, "close", { signal: t.signal });
   probe.destroy();
-  const deadline = Date.now() + 1000;
-  while (connections[0] && connections[0].closedAt === null && Date.now() < deadline) {
-    await new Promise(resolve => setTimeout(resolve, 20));
-  }
-  assert.ok(connections[0].closedAt !== null, "destroy() must close the probe socket");
   assert.equal(await probe.promise, false, "destroy() must settle the probe promise to false");
+  await closed;
 });
 
 test("probe supports two-argument HTTP stubs, request timeouts, destroy-less responses, and silent-stub cancellation", async () => {

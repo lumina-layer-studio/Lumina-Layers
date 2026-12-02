@@ -25,6 +25,67 @@ function encryption() {
   };
 }
 
+async function darwinVault(t) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "lumina-vault-darwin-"));
+  const {createCommunityVault} = require(modulePath);
+  const broker = await createCommunityVault({directory, safeStorage: encryption(), platform: "darwin"});
+  t.after(async () => {
+    await broker.close();
+    fs.rmSync(directory, {recursive: true, force: true});
+  });
+  return {
+    directory,
+    filename: path.join(directory, "community-accounts.enc"),
+    async call(action, source, value) {
+      const response = await fetch(broker.env.LUMINA_COMMUNITY_VAULT_URL, {
+        method: "POST",
+        headers: {"X-Lumina-Vault": broker.env.LUMINA_COMMUNITY_VAULT_TOKEN, "Content-Type": "application/json"},
+        body: JSON.stringify({action, source, value}),
+      });
+      return {status: response.status, body: await response.json()};
+    },
+  };
+}
+
+test("darwin vault reports a corrupted encrypted file and resumes after restoring the known-good file", async t => {
+  const { filename, call } = await darwinVault(t);
+  const source = "https://registry.example/api/material-registry/v1";
+  const value = {refresh_token: "studio_refresh_example"};
+  assert.deepEqual(await call("save", source, value), {status: 200, body: {ok: true}});
+  const valid = fs.readFileSync(filename);
+  const corrupted = valid.subarray(0, 15);
+  fs.writeFileSync(filename, corrupted);
+  for (const action of ["load", "delete", "save"]) {
+    assert.deepEqual(await call(action, source, value), {
+      status: 503, body: {error: "Protected storage is unavailable"},
+    });
+    assert.deepEqual(fs.readFileSync(filename), corrupted);
+  }
+  fs.writeFileSync(filename, valid);
+  assert.deepEqual(await call("load", source), {status: 200, body: {value}});
+});
+
+test("overlapping darwin vault deletes and repeated saves preserve independent entries", async t => {
+  const { directory, filename, call } = await darwinVault(t);
+  const deleted = "https://removed.example/api/material-registry/v1";
+  const retained = "https://retained.example/api/material-registry/v1";
+  const value = {refresh_token: "studio_refresh_idempotent"};
+  const ok = {status: 200, body: {ok: true}};
+  assert.deepEqual(await call("save", deleted, value), ok);
+  const results = await Promise.all(Array.from({length: 6}, () => [
+    call("delete", deleted),
+    call("save", retained, value),
+  ]).flat());
+  for (const result of results) assert.deepEqual(result, ok);
+  assert.deepEqual(await call("load", deleted), {status: 200, body: {value: null}});
+  assert.deepEqual(await call("load", retained), {status: 200, body: {value}});
+  for (const result of await Promise.all([call("delete", retained), call("delete", retained)])) {
+    assert.deepEqual(result, ok);
+  }
+  assert.equal(fs.existsSync(filename), false);
+  assert.deepEqual(fs.readdirSync(directory), []);
+});
+
 test("vault protects saved device credentials and isolates each source and workspace", async (t) => {
   assert.ok(fs.existsSync(modulePath), "Desktop must own the protected credential store");
   const {createCommunityVault} = require(modulePath);

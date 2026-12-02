@@ -1,11 +1,13 @@
+import asyncio
 import io
 import os
 import tempfile
 import zlib
 from contextlib import suppress
-from typing import Optional
+from typing import Callable, Optional, TypeVar
 from urllib.parse import quote
 
+import anyio
 import numpy as np
 from fastapi import HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
@@ -110,6 +112,73 @@ class UploadTooLargeError(ValueError):
     """Raised when an upload exceeds a caller-specified byte limit."""
 
 
+_FileWorkResult = TypeVar("_FileWorkResult")
+
+
+async def _finish_file_work(operation: asyncio.Task[_FileWorkResult]) -> _FileWorkResult:
+    while not operation.done():
+        try:
+            await asyncio.shield(operation)
+        except asyncio.CancelledError:
+            continue
+    return operation.result()
+
+
+async def run_file_work(
+    work: Callable[[], _FileWorkResult],
+    *,
+    discard: Callable[[_FileWorkResult], object] | None = None,
+) -> _FileWorkResult:
+    """Wait for a worker to release its files before propagating cancellation."""
+    operation = asyncio.create_task(anyio.to_thread.run_sync(work))
+    try:
+        return await asyncio.shield(operation)
+    except asyncio.CancelledError:
+        with anyio.CancelScope(shield=True):
+            try:
+                result = await _finish_file_work(operation)
+            except (asyncio.CancelledError, Exception):
+                pass  # The worker owns cleanup on failure.
+            else:
+                if discard is not None:
+                    cleanup = asyncio.create_task(anyio.to_thread.run_sync(discard, result))
+                    try:
+                        await _finish_file_work(cleanup)
+                    except Exception:
+                        log.exception("Cancelled file work cleanup failed", extra={"event": "file_work_cleanup_failed"})
+        raise
+
+
+async def run_file_transaction(work: Callable[[Callable[[], bool]], _FileWorkResult]) -> _FileWorkResult:
+    """Let a worker hold its transaction open until the request accepts publication."""
+    loop = asyncio.get_running_loop()
+    ready = loop.create_future()
+    accepted = loop.create_future()
+
+    async def await_acceptance() -> bool:
+        ready.set_result(None)
+        return await accepted
+
+    def accept() -> bool:
+        return anyio.from_thread.run(await_acceptance)
+
+    operation = asyncio.create_task(anyio.to_thread.run_sync(work, accept))
+    try:
+        await asyncio.wait((ready, operation), return_when=asyncio.FIRST_COMPLETED)
+    except asyncio.CancelledError:
+        accepted.set_result(False)
+        with anyio.CancelScope(shield=True):
+            try:
+                await _finish_file_work(operation)
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                log.exception("Cancelled file transaction failed", extra={"event": "file_transaction_cancel_failed"})
+        raise
+    accepted.set_result(True)
+    return await asyncio.shield(operation)
+
+
 def _write_all(fd: int, data: bytes) -> None:
     """Write every byte to ``fd``, retrying POSIX short writes."""
 
@@ -186,12 +255,16 @@ async def upload_to_tempfile(
     file: UploadFile,
     suffix: Optional[str] = None,
     max_bytes: int | None = None,
+    *,
+    offload: bool = False,
 ) -> str:
     """将 UploadFile 保存为临时文件，返回路径。
 
     Args:
         file: FastAPI UploadFile 对象
         suffix: 文件后缀（如 ".png"、".svg"）
+        max_bytes: 可选上传大小限制。
+        offload: 在线程中分块复制上传文件。
 
     Returns:
         str: 临时文件绝对路径
@@ -199,6 +272,28 @@ async def upload_to_tempfile(
     if suffix is None:
         suffix = os.path.splitext(file.filename or "")[1] or ".tmp"
     from config import TEMP_DIR
+
+    if offload:
+        def copy_upload() -> str:
+            fd, path = tempfile.mkstemp(suffix=suffix, dir=TEMP_DIR)
+            try:
+                with os.fdopen(fd, "wb") as output:
+                    total_bytes = 0
+                    while chunk := file.file.read(_UPLOAD_CHUNK_SIZE):
+                        total_bytes += len(chunk)
+                        if max_bytes is not None and total_bytes > max_bytes:
+                            raise UploadTooLargeError(f"Uploaded file exceeds maximum size: {max_bytes} bytes")
+                        _write_all(output.fileno(), chunk)
+                return path
+            except BaseException:
+                discard_upload(path)
+                raise
+
+        def discard_upload(path: str) -> None:
+            with suppress(OSError):
+                os.unlink(path)
+
+        return await run_file_work(copy_upload, discard=discard_upload)
 
     fd, path = tempfile.mkstemp(suffix=suffix, dir=TEMP_DIR)
     try:
@@ -220,7 +315,7 @@ async def upload_to_tempfile(
                 )
             _write_all(fd, chunk)
         os.close(fd)
-    except (OSError, RuntimeError, ValueError):
+    except (OSError, RuntimeError, ValueError, asyncio.CancelledError):
         with suppress(OSError):
             os.close(fd)
         with suppress(OSError):

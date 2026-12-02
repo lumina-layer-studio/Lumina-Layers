@@ -27,7 +27,7 @@ from api.schemas.vectorizer import (
 )
 from api.worker_pool import WorkerPoolManager
 from api.workers.vectorizer_compat import UnsupportedVectorizerOptions
-from api.workers.vectorizer_workers import worker_vectorize
+from api.workers.vectorizer_workers import PENDING_CLEANUP_PATHS, worker_vectorize
 from api.structured_logging import get_logger
 
 router = APIRouter(prefix="/api/vectorize", tags=["Vectorizer"])
@@ -97,19 +97,35 @@ def _cleanup_vectorize_temp_paths(*paths: str | None) -> None:
             )
 
 
+def _take_pending_cleanup_paths(payload: object) -> tuple[str, ...]:
+    if isinstance(payload, dict):
+        paths = payload.pop(PENDING_CLEANUP_PATHS, ())
+    else:
+        paths = getattr(payload, PENDING_CLEANUP_PATHS, ())
+    if not isinstance(paths, (list, tuple)):
+        return ()
+    return tuple(path for path in paths if isinstance(path, str))
+
+
 def _cleanup_abandoned_vectorization(
     submission: asyncio.Future[dict[str, Any]], image_path: str,
 ) -> None:
     """Reclaim files when a submitted worker no longer has a caller."""
     svg_path = None
+    pending: tuple[str, ...] = ()
     try:
-        if not submission.cancelled() and submission.exception() is None:
-            result = submission.result()
-            svg_path_value = result.get("svg_path") if isinstance(result, dict) else None
-            if isinstance(svg_path_value, str):
-                svg_path = svg_path_value
+        if not submission.cancelled():
+            failure = submission.exception()
+            if failure is None:
+                result = submission.result()
+                pending = _take_pending_cleanup_paths(result)
+                svg_path_value = result.get("svg_path") if isinstance(result, dict) else None
+                if isinstance(svg_path_value, str):
+                    svg_path = svg_path_value
+            else:
+                pending = _take_pending_cleanup_paths(failure)
     finally:
-        _cleanup_vectorize_temp_paths(image_path, svg_path)
+        _cleanup_vectorize_temp_paths(image_path, svg_path, *pending)
 
 
 def _palette_for_response(palette: object) -> list[str]:
@@ -206,6 +222,7 @@ async def vectorize_image(
     image_path: str | None = None
     svg_path: str | None = None
     svg_registered = False
+    pending: tuple[str, ...] = ()
     try:
         image_path = await ensure_png_tempfile(image)
 
@@ -223,15 +240,19 @@ async def vectorize_image(
                 )
                 image_path = None
                 raise
-        except UnsupportedVectorizerOptions as e:
-            raise HTTPException(status_code=422, detail=str(e)) from e
-        except _VECTORIZER_BOUNDARY_ERRORS as e:
+        except Exception as e:
+            pending = _take_pending_cleanup_paths(e)
+            if isinstance(e, UnsupportedVectorizerOptions):
+                raise HTTPException(status_code=422, detail=str(e)) from e
+            if not isinstance(e, _VECTORIZER_BOUNDARY_ERRORS):
+                raise
             _log_vectorize_failure("worker", e)
             raise HTTPException(
                 status_code=500,
                 detail=VECTORIZER_FAILURE_DETAIL,
             ) from e
 
+        pending = _take_pending_cleanup_paths(result)
         try:
             svg_path_value = result["svg_path"]
             if not isinstance(svg_path_value, str) or not svg_path_value:
@@ -296,4 +317,5 @@ async def vectorize_image(
         _cleanup_vectorize_temp_paths(
             image_path,
             None if svg_registered else svg_path,
+            *pending,
         )

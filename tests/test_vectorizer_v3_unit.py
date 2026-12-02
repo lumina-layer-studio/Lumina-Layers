@@ -150,8 +150,9 @@ def test_v3_legacy_curve_knobs_steer_fidelity(client, v3_binding):
     assert options[0]["path_fidelity"] > 60 > options[1]["path_fidelity"]
 
 
-async def test_cancelled_route_reclaims_late_svg_without_removing_worker_input(
-    tmp_path, monkeypatch,
+@pytest.mark.parametrize("worker_failed", [False, True], ids=["result", "error"])
+async def test_cancelled_route_reclaims_worker_files_without_removing_worker_input(
+    tmp_path, monkeypatch, worker_failed,
 ):
     monkeypatch.setattr(config, "TEMP_DIR", str(tmp_path))
     started = asyncio.Event()
@@ -159,15 +160,21 @@ async def test_cancelled_route_reclaims_late_svg_without_removing_worker_input(
     delivered = asyncio.Event()
     registry = FileRegistry()
     svg_path = tmp_path / "late.svg"
+    handoff = tmp_path / "handoff.png"
 
     class PausedPool:
         async def submit(self, fn, image_path, params, **kwargs):
             started.set()
             await release.wait()
             assert Path(image_path).read_bytes() == b"source"
-            svg_path.write_text("<svg/>", encoding="utf-8")
+            handoff.write_bytes(b"native input")
             delivered.set()
-            return {"svg_path": str(svg_path)}
+            if worker_failed:
+                error = RuntimeError("native failure")
+                error._pending_cleanup_paths = [str(handoff)]
+                raise error
+            svg_path.write_text("<svg/>", encoding="utf-8")
+            return {"svg_path": str(svg_path), "_pending_cleanup_paths": [str(handoff)]}
 
     upload = UploadFile(io.BytesIO(b"source"), filename="source.png")
     request = asyncio.create_task(vectorize_image(upload, "{}", PausedPool(), registry))

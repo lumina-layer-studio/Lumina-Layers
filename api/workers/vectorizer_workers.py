@@ -16,6 +16,7 @@ Design rules:
 import os
 import struct
 import tempfile
+import time
 import zlib
 from typing import BinaryIO
 
@@ -28,14 +29,19 @@ _TIFF_SIGNATURES = (b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+")
 _PNG_NATIVE_MODES = frozenset({"1", "L", "LA", "P", "RGB", "RGBA", "I;16"})
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _PNG_COPY_BLOCK_SIZE = 1024 * 1024
+_TEMP_UNLINK_ATTEMPTS = 3
+PENDING_CLEANUP_PATHS = "_pending_cleanup_paths"
 
 
-def _copy_png_without_exif(source: BinaryIO, target: BinaryIO) -> bool:
-    """Copy complete PNG chunks while validating framing and CRCs."""
+def _scan_png_exif(source: BinaryIO, target: BinaryIO | None = None) -> bool:
+    """Find EXIF in a complete PNG. With a target, verify CRCs and copy other chunks."""
+    file_size = source.seek(0, os.SEEK_END)
+    source.seek(0)
     signature = source.read(len(_PNG_SIGNATURE))
     if signature != _PNG_SIGNATURE:
         return False
-    target.write(signature)
+    if target is not None:
+        target.write(signature)
     has_header = has_pixels = has_exif = False
     while True:
         header = source.read(8)
@@ -50,48 +56,72 @@ def _copy_png_without_exif(source: BinaryIO, target: BinaryIO) -> bool:
             has_header = True
         elif not has_header or (kind == b"IEND" and length != 0):
             return False
-        has_pixels |= kind == b"IDAT"
-        keep_chunk = kind != b"eXIf"
-        has_exif |= not keep_chunk
-        if keep_chunk:
-            target.write(header)
-
-        crc = zlib.crc32(kind)
-        remaining = length
-        while remaining:
-            block = source.read(min(remaining, _PNG_COPY_BLOCK_SIZE))
-            if not block:
-                return False
-            crc = zlib.crc32(block, crc)
-            if keep_chunk:
-                target.write(block)
-            remaining -= len(block)
-        encoded_crc = source.read(4)
-        if encoded_crc != struct.pack(">I", crc):
+        chunk_end = source.tell() + length + 4  # Includes the CRC.
+        if chunk_end > file_size:
             return False
-        if keep_chunk:
-            target.write(encoded_crc)
+        has_pixels |= kind == b"IDAT"
+        has_exif |= kind == b"eXIf"
+        if target is None:
+            source.seek(chunk_end)
+        else:
+            keep_chunk = kind != b"eXIf"
+            if keep_chunk:
+                target.write(header)
+            crc = zlib.crc32(kind)
+            remaining = length
+            while remaining:
+                block = source.read(min(remaining, _PNG_COPY_BLOCK_SIZE))
+                if not block:
+                    return False
+                crc = zlib.crc32(block, crc)
+                if keep_chunk:
+                    target.write(block)
+                remaining -= len(block)
+            encoded_crc = source.read(4)
+            if encoded_crc != struct.pack(">I", crc):
+                return False
+            if keep_chunk:
+                target.write(encoded_crc)
         if kind == b"IEND":
-            return has_pixels and has_exif and not source.read(1)
+            return has_pixels and has_exif and chunk_end == file_size
 
 
-def _remove_worker_temp(path: str | None) -> None:
-    if path is None:
-        return
+def _remove_worker_temp(path: str) -> bool:
+    for attempt in range(_TEMP_UNLINK_ATTEMPTS):
+        try:
+            os.unlink(path)
+            return True
+        except FileNotFoundError:
+            return True
+        except OSError as exc:
+            if attempt + 1 < _TEMP_UNLINK_ATTEMPTS:
+                time.sleep(0.01 * (attempt + 1))
+                continue
+            get_logger(__name__).warning(
+                "Failed to clean vectorizer worker temp file",
+                extra={
+                    "event": "worker_vectorize_temp_cleanup_failed",
+                    "temp_path": path,
+                    "attempts": _TEMP_UNLINK_ATTEMPTS,
+                    "error_type": type(exc).__name__,
+                    "error_message": str(exc),
+                },
+            )
+    return False
+
+
+def _copy_png_without_exif(image_path: str, temp_dir: str) -> str | None:
+    """Create the handoff only for scanned PNGs with EXIF."""
+    fd, png_path = tempfile.mkstemp(suffix=".png", dir=temp_dir)
+    copied = False
     try:
-        os.unlink(path)
-    except FileNotFoundError:
-        pass
-    except OSError as exc:
-        get_logger(__name__).warning(
-            "Failed to clean vectorizer worker temp file",
-            extra={
-                "event": "worker_vectorize_temp_cleanup_failed",
-                "temp_path": path,
-                "error_type": type(exc).__name__,
-                "error_message": str(exc),
-            },
-        )
+        with os.fdopen(fd, "wb") as target, open(image_path, "rb") as source:
+            valid = _scan_png_exif(source, target)
+        copied = valid  # Closing the output must also have succeeded.
+        return png_path if copied else None
+    finally:
+        if not copied:
+            _remove_worker_temp(png_path)
 
 
 def _transcode_for_native_loader(
@@ -104,22 +134,34 @@ def _transcode_for_native_loader(
     rotate the stored pixels of PNG and JPEG. If Pillow cannot open or decode
     the file, keep the native path.
     """
+    try:
+        with open(image_path, "rb", buffering=0) as source:
+            head = source.read(12)
+            is_png = ignore_native_exif and head.startswith(_PNG_SIGNATURE)
+            if is_png and not _scan_png_exif(source):
+                return None
+    except OSError:
+        return None
+    if is_png:
+        # Keep compressed pixels and strip every EXIF chunk. Pillow would
+        # decode the full image and can reduce truecolor PNGs to 8 bit.
+        return _copy_png_without_exif(image_path, temp_dir)
+
+    is_webp = head[:4] == b"RIFF" and head[8:12] == b"WEBP"
+    check_exif = ignore_native_exif and head.startswith(b"\xff\xd8")
+    if not (is_webp or head[:4] in _TIFF_SIGNATURES or check_exif):
+        return None
+
     from PIL import Image, UnidentifiedImageError
 
     try:
-        with open(image_path, "rb") as f:
-            head = f.read(12)
-        is_webp = head[:4] == b"RIFF" and head[8:12] == b"WEBP"
-        check_exif = ignore_native_exif and head.startswith((b"\xff\xd8", _PNG_SIGNATURE))
-        if not (is_webp or head[:4] in _TIFF_SIGNATURES or check_exif):
-            return None
         img = Image.open(image_path)
     except (UnidentifiedImageError, Image.DecompressionBombError, OSError):
         return None
 
     with img:
         if img.format not in _NATIVE_UNREADABLE_FORMATS:
-            if not check_exif or img.format not in {"PNG", "JPEG"}:
+            if not check_exif or img.format != "JPEG":
                 return None
             try:
                 needs_exif_removal = img.getexif().get(274, 1) != 1
@@ -127,20 +169,6 @@ def _transcode_for_native_loader(
                 return None
             if not needs_exif_removal:
                 return None
-
-        if img.format == "PNG":
-            # Strip only the metadata. Pillow decodes 16-bit truecolor PNGs
-            # into 8-bit RGB/RGBA, so saving its pixels would change colors.
-            fd, png_path = tempfile.mkstemp(suffix=".png", dir=temp_dir)
-            copied = False
-            try:
-                with os.fdopen(fd, "wb") as target, open(image_path, "rb") as source:
-                    valid = _copy_png_without_exif(source, target)
-                copied = valid  # Closing the output must also have succeeded.
-                return png_path if valid else None
-            finally:
-                if not copied:
-                    _remove_worker_temp(png_path)
 
         try:
             img.load()
@@ -233,6 +261,8 @@ def worker_vectorize(image_path: str, params: dict) -> dict:
     log = get_logger(__name__)
 
     native_input_path: str | None = None
+    payload: dict = {}
+    failure: Exception | None = None
     try:
         from config import TEMP_DIR
 
@@ -277,7 +307,18 @@ def worker_vectorize(image_path: str, params: dict) -> dict:
         except Exception:
             _remove_worker_temp(svg_path)
             raise
-        return {"svg_path": svg_path, **payload}
+        payload["svg_path"] = svg_path
+    except Exception as exc:
+        failure = exc
+        raise
     finally:
-        for path in (image_path, native_input_path):
-            _remove_worker_temp(path)
+        pending = [
+            path for path in (image_path, native_input_path)
+            if path is not None and not _remove_worker_temp(path)
+        ]
+        if pending:
+            if failure is None:
+                payload[PENDING_CLEANUP_PATHS] = pending
+            else:
+                setattr(failure, PENDING_CLEANUP_PATHS, pending)
+    return payload

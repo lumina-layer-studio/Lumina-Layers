@@ -12,12 +12,15 @@ deterministically; otherwise the decoded handoff pixels are the oracle.
 
 from __future__ import annotations
 
+import errno
 import io
 import json
 import os
 import shutil
 import struct
+import tracemalloc
 import zlib
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -382,6 +385,91 @@ def _png_chunk(kind: bytes, payload: bytes) -> bytes:
     return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
 
 
+def test_two_exif_chunks_keep_http_and_svg_canvas_unrotated(vectorize_client, six_color_png):
+    orientation = Image.Exif()
+    orientation[274] = 1
+    image = (
+        six_color_png[:33] + _png_chunk(b"eXIf", orientation.tobytes()[6:])
+        + six_color_png[33:-12] + _png_chunk(b"eXIf", _orientation6_exif().tobytes()[6:])
+        + six_color_png[-12:]
+    )
+
+    response = _post_png(vectorize_client, image)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["width"], body["height"]) == (144, 48)
+    svg = vectorize_client.get(body["svg_url"])
+    assert svg.status_code == 200
+    assert b'viewBox="0 0 144 48"' in svg.content
+
+
+def test_png_without_exif_and_truncated_chunks_keep_native_input(tmp_path, temp_dir, six_color_png):
+    from api.workers.vectorizer_workers import _transcode_for_native_loader
+
+    exif_chunk = _png_chunk(b"eXIf", _orientation6_exif().tobytes()[6:])
+    source = tmp_path / "source.png"
+    for encoded in (six_color_png, six_color_png[:12], six_color_png[:33] + exif_chunk[:-2]):
+        source.write_bytes(encoded)
+        with patch.object(Image, "open", side_effect=AssertionError("PNG must bypass Pillow")):
+            assert _transcode_for_native_loader(str(source), str(temp_dir), ignore_native_exif=True) is None
+        assert list(temp_dir.iterdir()) == []
+
+
+def test_large_png_exif_is_removed_with_bounded_memory(tmp_path, temp_dir, six_color_png):
+    from api.workers.vectorizer_workers import _transcode_for_native_loader
+
+    exif = _orientation6_exif()
+    exif[0x9286] = b"ASCII\x00\x00\x00" + b"x" * (4 * 1024 * 1024)
+    source = tmp_path / "large-exif.png"
+    source.write_bytes(six_color_png[:33] + _png_chunk(b"eXIf", exif.tobytes()[6:]) + six_color_png[33:])
+    tracemalloc.start()
+    try:
+        handoff = _transcode_for_native_loader(str(source), str(temp_dir), ignore_native_exif=True)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert handoff is not None
+    assert Path(handoff).read_bytes() == six_color_png
+    assert peak < 2304 * 1024, f"PNG preprocessing allocated {peak:,} bytes"
+
+
+@pytest.mark.parametrize("fail_at", ["write", "close"])
+def test_png_handoff_disk_error_preserves_errno_and_cleans_partial_output(
+    tmp_path, temp_dir, six_color_png, fail_at,
+):
+    from api.workers.vectorizer_workers import _transcode_for_native_loader
+
+    source = tmp_path / "source.png"
+    source.write_bytes(
+        six_color_png[:33] + _png_chunk(b"eXIf", _orientation6_exif().tobytes()[6:]) + six_color_png[33:]
+    )
+    fdopen = os.fdopen
+
+    class FaultyTarget:
+        def __init__(self, *args, **kwargs):
+            self.file = fdopen(*args, **kwargs)
+
+        def __enter__(self):
+            return self
+
+        def write(self, data):
+            self.file.write(data)
+            if fail_at == "write":
+                raise OSError(errno.ENOSPC, "injected disk write failure")
+
+        def __exit__(self, *exc):
+            self.file.close()
+            if fail_at == "close":
+                raise OSError(errno.ENOSPC, "injected disk close failure")
+
+    with patch.object(os, "fdopen", FaultyTarget):
+        with pytest.raises(OSError) as caught:
+            _transcode_for_native_loader(str(source), str(temp_dir), ignore_native_exif=True)
+    assert caught.value.errno == errno.ENOSPC
+    assert list(temp_dir.iterdir()) == []
+
+
 @pytest.mark.parametrize("alpha", [False, True], ids=["rgb", "rgba"])
 def test_oriented_truecolor_16bit_png_handoff_preserves_all_non_exif_bytes(tmp_path, temp_dir, alpha):
     from api.workers.vectorizer_workers import _transcode_for_native_loader
@@ -440,10 +528,71 @@ def test_worker_cleans_handoff_when_upload_unlink_fails_once(temp_dir):
     svg = Path(result["svg_path"])
     assert attempted == [upload]
     assert svg.read_text(encoding="utf-8").lstrip().startswith(("<svg", "<?xml"))
-    assert set(temp_dir.iterdir()) == {Path(upload), svg}
-    # The route still owns the upload path and retries its deletion.
-    Path(upload).unlink()
+    assert set(temp_dir.iterdir()) == {svg}
     svg.unlink()
+
+
+def _vectorize_with_locked_handoff(image_path: str, params: dict, *, failures: int) -> dict:
+    """Inject unlink failures on the handoff PNG inside the spawned worker."""
+    import config
+    from api.workers.vectorizer_workers import worker_vectorize
+
+    upload = Path(image_path)
+    config.TEMP_DIR = str(upload.parent)
+    unlink = os.unlink
+    attempts = 0
+
+    def fail_handoff_unlink(path, *args, **kwargs):
+        nonlocal attempts
+        candidate = Path(path)
+        if candidate.parent == upload.parent and candidate.suffix == ".png" and candidate != upload:
+            attempts += 1
+            if attempts <= failures:
+                raise PermissionError(errno.EACCES, "injected worker handoff cleanup failure")
+        return unlink(path, *args, **kwargs)
+
+    with patch.object(os, "unlink", fail_handoff_unlink):
+        result = worker_vectorize(image_path, params)
+    (upload.parent.parent / "unlink-attempts").write_text(str(attempts), encoding="utf-8")
+    return result
+
+
+@pytest.mark.parametrize("failures,attempts", [(1, 2), (3, 3)], ids=["retry", "route-fallback"])
+def test_real_pool_reclaims_locked_handoff(temp_dir, monkeypatch, failures, attempts):
+    from fastapi.testclient import TestClient
+    from api.app import create_app
+    from api.dependencies import get_file_registry, get_worker_pool
+    from api.file_registry import FileRegistry
+    from api.routers import vectorizer
+    from api.worker_pool import WorkerPoolManager
+
+    monkeypatch.setattr(
+        vectorizer, "worker_vectorize", partial(_vectorize_with_locked_handoff, failures=failures),
+    )
+    registry = FileRegistry()
+    pool = WorkerPoolManager(max_workers=1)
+    app = create_app()
+    app.dependency_overrides[get_worker_pool] = lambda: pool
+    app.dependency_overrides[get_file_registry] = lambda: registry
+    client = TestClient(app, raise_server_exceptions=False)
+    pool.start()
+    try:
+        buffer = io.BytesIO()
+        _banded_rgb().save(buffer, "WEBP", lossless=True)
+        response = client.post(
+            "/api/vectorize", files={"image": ("source.webp", buffer.getvalue(), "image/webp")},
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert "_pending_cleanup_paths" not in body
+        assert client.get(body["svg_url"]).status_code == 200
+        assert registry.cleanup_file(body["svg_url"].rsplit("/", 1)[-1]) == 1
+        assert registry.clear_all() == 0
+        assert list(temp_dir.iterdir()) == []
+        assert (temp_dir.parent / "unlink-attempts").read_text(encoding="utf-8") == str(attempts)
+    finally:
+        client.close()
+        pool.shutdown()
 
 
 @pytest.mark.parametrize(

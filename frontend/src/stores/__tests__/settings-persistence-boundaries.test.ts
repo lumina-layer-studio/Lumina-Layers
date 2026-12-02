@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const SETTINGS_KEY = "lumina-settings";
 
@@ -8,6 +8,7 @@ describe("settings persistence recovery", () => {
     localStorage.clear();
   });
   afterEach(() => localStorage.clear());
+  afterAll(() => vi.resetModules());
 
   it("starts with usable settings after truncated JSON and repairs storage on the next edit", async () => {
     localStorage.setItem(SETTINGS_KEY, '{"state":{"conversionPreferences":');

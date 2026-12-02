@@ -1,4 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+
+vi.hoisted(() => vi.resetModules());
+
 import { compareLuts, fetchLutInfo } from "../../api/lut";
 import type { CompareResponse, LutInfoResponse } from "../../api/types";
 import { useLutCompareStore } from "../lutCompareStore";
@@ -32,8 +35,11 @@ function comparison(a: string, b: string, matched_recipe_count: number): Compare
 }
 
 describe("LUT comparison selection ownership", () => {
-  beforeEach(() => useLutCompareStore.setState(useLutCompareStore.getInitialState()));
-  afterEach(() => vi.resetAllMocks());
+  afterEach(() => {
+    useLutCompareStore.setState(useLutCompareStore.getInitialState());
+    vi.resetAllMocks();
+  });
+  afterAll(() => vi.resetModules());
 
   it.each(["selectLutA", "selectLutB"] as const)("ignores old LUT metadata after an A–B–A sequence in %s", async (select) => {
     let finishFirst!: (info: LutInfoResponse) => void;

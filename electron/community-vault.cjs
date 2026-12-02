@@ -4,13 +4,25 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 
-async function createCommunityVault({directory, safeStorage}) {
+async function createCommunityVault({directory, safeStorage, platform = process.platform}) {
   const unavailable = () => ({env: {}, close: async () => {}});
-  try {
-    if (!safeStorage.isEncryptionAvailable() || safeStorage.getSelectedStorageBackend?.() === "basic_text") {
-      return unavailable();
+  if (!safeStorage) return unavailable();
+  const hasProtectedStorage = () => {
+    try {
+      return Boolean(
+        safeStorage
+        && safeStorage.isEncryptionAvailable()
+        && safeStorage.getSelectedStorageBackend?.() !== "basic_text"
+      );
+    } catch {
+      return false;
     }
-  } catch { return unavailable(); }
+  };
+  // macOS ad-hoc builds must not touch safeStorage during startup: probing Keychain
+  // synchronously before windows appear can block on a legacy SecurityAgent prompt.
+  if (platform !== "darwin" && !hasProtectedStorage()) {
+    return unavailable();
+  }
   const filename = path.join(directory, "community-accounts.enc");
   const secret = crypto.randomBytes(32).toString("hex");
   const server = http.createServer(async (request, response) => {
@@ -37,9 +49,24 @@ async function createCommunityVault({directory, safeStorage}) {
           || (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)))) {
         send(400, {error: "Invalid source"}); return;
       }
+      if (!["load", "save", "delete"].includes(action)) {
+        send(400, {error: "Invalid action"}); return;
+      }
+      if (action === "save" && (!value || typeof value !== "object" || typeof value.refresh_token !== "string"
+          || !value.refresh_token.startsWith("studio_refresh_") || value.refresh_token.length > 128)) {
+        send(400, {error: "Invalid credential"}); return;
+      }
+      const hasSavedEntries = fs.existsSync(filename);
+      if (!hasSavedEntries) {
+        if (action === "load") { send(200, {value: null}); return; }
+        if (action === "delete") { send(200, {ok: true}); return; }
+      }
+      if (!hasProtectedStorage()) {
+        send(503, {error: "Protected storage is unavailable"}); return;
+      }
       const key = crypto.createHash("sha256").update(source).digest("hex");
       let entries = {};
-      if (fs.existsSync(filename)) {
+      if (hasSavedEntries) {
         entries = JSON.parse(safeStorage.decryptString(fs.readFileSync(filename)));
         if (!entries || typeof entries !== "object" || Array.isArray(entries)) {
           send(503, {error: "Protected storage is unavailable"}); return;
@@ -47,14 +74,15 @@ async function createCommunityVault({directory, safeStorage}) {
       }
       if (action === "load") { send(200, {value: entries[key] || null}); return; }
       if (action === "save") {
-        if (!value || typeof value !== "object" || typeof value.refresh_token !== "string"
-            || !value.refresh_token.startsWith("studio_refresh_") || value.refresh_token.length > 128) {
-          send(400, {error: "Invalid credential"}); return;
-        }
         entries[key] = value;
-      } else if (action === "delete") {
+      } else {
         delete entries[key];
-      } else { send(400, {error: "Invalid action"}); return; }
+        if (Object.keys(entries).length === 0) {
+          if (fs.existsSync(filename)) fs.unlinkSync(filename);
+          send(200, {ok: true});
+          return;
+        }
+      }
       fs.mkdirSync(directory, {recursive: true, mode: 0o700});
       const temporary = filename + "." + crypto.randomBytes(8).toString("hex") + ".tmp";
       try {

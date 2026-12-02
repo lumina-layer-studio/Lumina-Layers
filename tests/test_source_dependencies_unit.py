@@ -229,12 +229,23 @@ def test_broken_native_uv_environment_prints_a_project_repair(runtime, monkeypat
     venv.mkdir()
     (venv / "pyvenv.cfg").write_text("uv = 0.13.7\n" if marked else "home = python\n")
     monkeypatch.setattr(checker.sys, "prefix", str(venv))
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
     if not marked:
         monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
     modules["fatcat_metadata_neroued"] = ImportError("incompatible architecture")
     assert not checker.report_backend_dependencies()
-    expected = ["uv", "sync", "--reinstall-package", "fatcat-metadata", "--inexact", "--project", str(project)]
+    expected = checker._repair_command(checker.check_backend_dependencies())
+    assert expected[:2] == [checker.sys.executable, "-c"]
+    assert expected[3:] == [
+        "uv", "sync", "--reinstall-package", "fatcat-metadata", "--inexact", "--project", str(project),
+    ]
     assert checker._command(expected) in capsys.readouterr().err
+    with monkeypatch.context() as mp:
+        mp.setattr(checker, "os", SimpleNamespace(name="nt", environ={}))
+        assert not checker.report_backend_dependencies()
+        win_err = capsys.readouterr().err
+        assert checker._command(expected) in win_err
+        assert "& '" in win_err
     modules["neroued_3mf"] = ImportError("missing binary")
     command = checker._repair_command(checker.check_backend_dependencies())
     assert command[:2] == [checker.sys.executable, "-c"]

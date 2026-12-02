@@ -85,7 +85,10 @@ def test_p3c_exports_native_inventory_and_single_assembly(tmp_path, monkeypatch,
     assert project["extruder_nozzle_volume_type"] == ["Standard"] * 7
 
 
-def test_p3c_imported_manual_routing_keeps_physical_hotends(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("last_hotend", "installed"), [
+    ("6", list("0123456")), (6, list("0123456")), (6, ["0", "6"]),
+], ids=["string", "integer", "sparse-inventory"])
+def test_p3c_imported_manual_routing_keeps_physical_hotends(tmp_path, monkeypatch, last_hotend, installed):
     options = dict(printer_id="bambu-p3c", slicer="BambuStudio", nozzle_size="0.4",
                    device_profile_id="BambuStudio:bbl:bambu-lab-p3c:0.4")
     base = tmp_path / "base.3mf"
@@ -101,8 +104,10 @@ def test_p3c_imported_manual_routing_keeps_physical_hotends(tmp_path, monkeypatc
     with ZipFile(base) as package:
         source = json.loads(package.read("Metadata/project_settings.config"))
         model = package.read("3D/3dmodel.model")
-    source.update(filament_map_mode="Nozzle Manual", filament_nozzle_map=["6", "0"],
-                  filament_volume_map=["0", "0"])
+    source.update(filament_map_mode="Nozzle Manual", filament_nozzle_map=[last_hotend, "0"],
+                  filament_volume_map=["0", "0"], extruder_nozzle_count=[str(len(installed))],
+                  extruder_nozzle_slot=installed, extruder_nozzle_volume_type=["Standard"] * len(installed),
+                  extruder_nozzle_diameter=["0.4"] * len(installed))
     template = BytesIO()
     with ZipFile(template, "w") as package:
         package.writestr("Metadata/project_settings.config", json.dumps(source))
@@ -127,6 +132,29 @@ def test_p3c_imported_manual_routing_keeps_physical_hotends(tmp_path, monkeypatc
             plate = ET.fromstring(package.read("Metadata/model_settings.config")).find("plate")
         assert final["filament_nozzle_map"] == ["6", "0"]
         assert final["filament_map_mode"] == "Nozzle Manual"
-        assert final["extruder_nozzle_slot"] == list("0123456")
+        assert final["extruder_nozzle_slot"] == installed
         assert plate.find("metadata[@key='filament_map_mode']").get("value") == "Nozzle Manual"
         assert plate.find("metadata[@key='filament_maps']").get("value") == "1 1"
+
+    # An invalid assignment in the second source must fail even when all its materials deduplicate.
+    from core.errors import TemplateLayoutError
+
+    broken = tmp_path / "broken.3mf"
+    with ZipFile(output) as original, ZipFile(broken, "w") as changed:
+        for member in original.infolist():
+            data = original.read(member)
+            if member.filename == "Metadata/project_settings.config":
+                raw = json.loads(data)
+                raw["filament_nozzle_map"][1] = 2.7 if len(installed) == 7 else 3
+                data = json.dumps(raw).encode()
+            changed.writestr(member, data)
+    rejected = tmp_path / "rejected.3mf"
+    with pytest.raises(TemplateLayoutError) as error:
+        MergedBambu3MFWriter().write(
+            [items[0], MergedItem("Broken piece", broken, slots, 80, 50)], rejected,
+            plate_width_mm=256, plate_depth_mm=256, printer_id="bambu-p3c",
+        )
+    assert error.value.layout["material_position"] == 2
+    assert error.value.layout["source_version"] == "02.09.02.62"
+    assert error.value.layout["field"] == "filament_nozzle_map"
+    assert not rejected.exists()

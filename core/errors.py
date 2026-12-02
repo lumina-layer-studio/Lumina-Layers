@@ -161,24 +161,31 @@ class TemplateLayoutError(CoreValidationError):
         self.layout = {
             key: layout[key] for key in (
                 "field", "domain", "source_slots", "target_slots", "actual_length",
-                "source_slicer", "source_version", "reason",
+                "source_slicer", "source_version", "material_position", "reason",
             ) if key in layout
         }
         field = self.layout.get("field", "settings")
+        source = " ".join(str(self.layout[key]) for key in ("source_slicer", "source_version") if self.layout.get(key))
         if self.layout.get("domain") == "hardware":
-            source = " ".join(str(self.layout[key]) for key in ("source_slicer", "source_version") if self.layout.get(key))
             super().__init__(
                 f"模板 {source} 的 {field} 与所选设备不匹配。请选择对应的切片软件、打印机或喷嘴。 / "
                 f"Template {source} has incompatible {field}. Select its slicer, printer and nozzle."
             )
             self.error_type = "template_hardware_mismatch"
             return
-        super().__init__(
-            f"自定义 3MF 模板的 {field} 无法对应到本次导出的耗材槽位。"
-            "请在原切片软件中检查耗材与喷头配置，重新保存并导入模板。 / "
-            f"The custom 3MF template field {field} cannot be mapped to the exported material slots. "
-            "Check the material and nozzle settings in the original slicer, then save and import the template again."
-        )
+        if position := self.layout.get("material_position"):
+            message = (
+                f"模板 {source} 的 {field} 在第 {position} 种耗材处有无效值，请检查该槽位的喷头编号。 / "
+                f"Template {source} has an invalid nozzle index for material {position} in {field}."
+            )
+        else:
+            message = (
+                f"自定义 3MF 模板的 {field} 无法对应到本次导出的耗材槽位。"
+                "请在原切片软件中检查耗材与喷头配置，重新保存并导入模板。 / "
+                f"The custom 3MF template field {field} cannot be mapped to the exported material slots. "
+                "Check the material and nozzle settings in the original slicer, then save and import the template again."
+            )
+        super().__init__(message)
         self.error_type = "template_layout_error"
 
     def __reduce__(self) -> tuple[type[TemplateLayoutError], tuple[dict[str, Any]]]:

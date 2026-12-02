@@ -321,16 +321,13 @@ def external_spool_filament_map(
 
 def apply_p3c_hotend_mapping(request: ModelMetadataRequest, project: Mapping[str, Any]) -> None:
     """Pass saved SwapTek assignments to FatCat in its one-based plate notation."""
-    if (
-        request["slicer_id"] != "BambuStudio"
-        or project.get("printer_model") != "Bambu Lab P3C"
-        or project.get("filament_map_mode") != "Nozzle Manual"
-        or "filament_maps" in request["plate"]
-    ):
+    from core.template_material_mapping import p3c_manual_filament_maps
+
+    if "filament_maps" in request["plate"]:
         return
-    slots = project.get("filament_nozzle_map")
-    if isinstance(slots, list) and slots:
-        request["plate"]["filament_maps"] = [int(slot) + 1 for slot in slots]
+    heads = p3c_manual_filament_maps(project, request["slicer_id"], {})
+    if heads is not None:
+        request["plate"]["filament_maps"] = heads
 
 
 def native_build_plate_uid(build_plate_id: str) -> str:
@@ -674,6 +671,7 @@ def build_merged_project_settings_request(
     """
 
     from core.machine_process_overlay import LUMINA_PROJECT_PRESET_NAME
+    from core.template_material_mapping import p3c_manual_filament_maps
 
     merge_sources: list[dict[str, Any]] = []
     for source_index, (source_id, project, slots) in enumerate(sources):
@@ -700,6 +698,7 @@ def build_merged_project_settings_request(
                 for slot in slots
             ],
         }
+        p3c_manual_filament_maps(project, target.slicer_id, source)
         if source_index:
             source["project_settings"] = strip_template_metadata(project)
         merge_sources.append(source)

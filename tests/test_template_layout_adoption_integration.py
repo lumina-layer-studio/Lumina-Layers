@@ -281,6 +281,62 @@ def test_generate_rejects_a_saved_invalid_layout_before_dispatch(tmp_path, monke
         store.clear_all()
 
 
+@pytest.mark.parametrize("value,valid", [
+    ("x", False), (2.7, False), ("2.7", False), (True, False), (2.0, False),
+    (7, False), (-1, False), ("6", True), (6, True),
+])
+def test_p3c_manual_slot_validation_at_the_http_boundary(tmp_path, monkeypatch, value, valid):
+    from fastapi.testclient import TestClient
+    from api.app import app
+    from api.dependencies import get_file_registry, get_session_store, get_worker_pool
+    from api.file_registry import FileRegistry
+    from api.session_store import SessionStore
+    from api.worker_pool import WorkerPoolManager
+    from tests.test_converter_generate_error_language_unit import _seed_generate_session
+
+    version = "02.09.02.62"
+    project = json.loads(adapter.compose_builtin_project_settings({
+        "project_source": "fatcat_native", "slicer_id": "BambuStudio", "application_version": version,
+        "machine_uid": "bambu-lab:p3c", "nozzle_uid": "nozzle:0.4mm",
+        "source_materials": [{"name": str(i), "colour": f"#aa00{i:02x}", "material_type": "PLA"} for i in range(4)],
+    })["project_settings_json"])
+    project.update(filament_map_mode="Nozzle Manual", filament_nozzle_map=[0, value, 2, 3], filament_volume_map=["0"] * 4)
+    original = BytesIO()
+    with ZipFile(original, "w") as package:
+        package.writestr("Metadata/project_settings.config", json.dumps(project))
+        package.writestr("3D/3dmodel.model", f'<model><metadata name="Application">BambuStudio-{version}</metadata></model>')
+    template_id = _saved_template(tmp_path, monkeypatch, project, source_slicer="BambuStudio", source_version=version)
+    client = TestClient(app, base_url="http://localhost:8000", raise_server_exceptions=False)
+    imported = client.post("/api/system/3mf-templates", files={"file": ("manual.3mf", original.getvalue())},
+                           headers={"Origin": "http://localhost:4174"})
+    if valid:
+        assert imported.status_code == 200, imported.text
+        return
+    store, registry = SessionStore(), FileRegistry()
+    pool = AsyncMock(spec=WorkerPoolManager)
+    monkeypatch.setitem(app.dependency_overrides, get_session_store, lambda: store)
+    monkeypatch.setitem(app.dependency_overrides, get_file_registry, lambda: registry)
+    monkeypatch.setitem(app.dependency_overrides, get_worker_pool, lambda: pool)
+    try:
+        generated = client.post("/api/convert/generate", json={
+            "session_id": _seed_generate_session(store, tmp_path), "params": {
+                "printer_id": "bambu-p3c", "slicer": "BambuStudio", "nozzle_size": "0.4",
+                "custom_3mf_template_id": template_id, "lut_name": "test_lut",
+            },
+        })
+        for response in (imported, generated):
+            assert response.status_code == 422, response.text
+            detail = response.json()["detail"]
+            assert detail["code"] == "template_layout_error"
+            assert detail["field"] == "filament_nozzle_map" and detail["material_position"] == 2
+            assert detail["source_version"] == version and detail["source_slicer"] == "BambuStudio"
+            assert "material 2" in detail["message"] and version in detail["message"]
+        pool.submit_timed.assert_not_awaited()
+    finally:
+        registry.clear_all()
+        store.clear_all()
+
+
 def test_generate_maps_a_deserialized_worker_layout_error_to_422(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     from api.app import app

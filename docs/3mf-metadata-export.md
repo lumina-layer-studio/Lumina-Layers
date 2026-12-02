@@ -142,9 +142,9 @@ QIDI Studio 02.07.02.73, ElegooSlicer 1.5.3.5, Anycubic Slicer Next
 2.0.0.7, Flash Studio 1.7.23, Snapmaker Orca 2.4.2 (vendor presets 02.03.09.00), and PrusaSlicer
 3.0.0-alpha15 metadata.
 
-Bambu Lab P3C supports 0.2, 0.4, 0.6 and 0.8 mm nozzles and up to seven physical SwapTek hotends on one carriage. FatCat writes the installed hotend inventory and the single assembly's transform and offset. Lumina supplies the registered plate artwork and title without reserializing the native assembly XML. Imported Orca projects with a custom printer keep the process compatibility list naming its system printer.
+Bambu Lab P3C supports 0.2, 0.4, 0.6 and 0.8 mm nozzles and up to seven physical SwapTek hotends on one carriage. Manual assignments use zero-based integer indices for installed sockets. An invalid assignment returns HTTP 422 with the material position and source version. FatCat writes the installed hotend inventory and the single assembly's transform and offset. Lumina supplies the registered plate artwork and title without reserializing the native assembly XML. Imported Orca projects retain an unrestricted process list (`[]`) or a saved list naming the system preset for the exported printer and nozzle.
 
-P3C 支持 0.2、0.4、0.6、0.8 mm 四种口径，单工具头最多安装七把 SwapTek 热端。FatCat 写入热端库存、单装配体的变换与偏移。Lumina 提供盘面预览和标题，保留原生装配体 XML。导入 Orca 派生打印机预设时，导出包保留原工艺声明的系统打印机兼容名单。
+P3C 支持 0.2、0.4、0.6、0.8 mm 四种口径，单工具头最多安装七把 SwapTek 热端。手动分配使用从 0 起的已安装物理槽号。槽号无效时，接口返回 HTTP 422，并标明材料位置和源版本。FatCat 写入热端库存、单装配体的变换与偏移。Lumina 提供盘面预览和标题，保留原生装配体 XML。导入 Orca 工程时，导出包保留代表通用工艺的空名单（`[]`），或包含当前机型与口径对应系统预设的原兼容名单。
 
 Native process defaults supply specific printing speeds. Lumina no longer sends
 the historical overall `print_speed` placeholder. Specific speed overrides follow

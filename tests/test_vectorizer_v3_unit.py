@@ -1,5 +1,6 @@
 """Exercise both native config contracts through the vectorize HTTP endpoint."""
 
+import asyncio
 import io
 import json
 import re
@@ -11,14 +12,14 @@ from zipfile import ZipFile
 import numpy as np
 import pytest
 import shapely
-from fastapi import FastAPI
+from fastapi import FastAPI, UploadFile
 from fastapi.testclient import TestClient
 from PIL import Image
 
 import config
 from api.dependencies import get_file_registry, get_worker_pool
 from api.file_registry import FileRegistry
-from api.routers.vectorizer import router
+from api.routers.vectorizer import router, vectorize_image
 from api.schemas.vectorizer import VectorizeParams
 from api.workers.vectorizer_workers import worker_vectorize
 
@@ -128,7 +129,7 @@ def test_v3_legacy_controls_and_print_defaults(client, v3_binding):
     assert _post(client, VectorizeParams().model_dump()).status_code == 200
     response = _post(client, VectorizeParams(
         num_colors=9, smoothness=0.25, detail_level=0.75,
-        min_region_area=17, max_working_pixels=490000, aa_tolerance=6,
+        min_region_area=17, max_working_pixels=490000,
     ).model_dump())
     assert response.status_code == 200, response.text
     assert options[0]["method"] == "abutting"
@@ -139,7 +140,6 @@ def test_v3_legacy_controls_and_print_defaults(client, v3_binding):
     assert options[1]["path_fidelity"] > options[0].get("path_fidelity", 60)
     assert options[1]["noise_min_area"] == 17
     assert options[1]["max_working_dim"] == 700
-    assert any("aa_tolerance" in warning for warning in response.json()["metadata"]["warnings"])
     assert response.json()["palette"] == ["#123abc"]
 
 
@@ -148,6 +148,42 @@ def test_v3_legacy_curve_knobs_steer_fidelity(client, v3_binding):
     assert _post(client, {"curve_fit_error": 0.3, "contour_simplify": 0.2}).status_code == 200
     assert _post(client, {"curve_fit_error": 1.3, "contour_simplify": 0.7}).status_code == 200
     assert options[0]["path_fidelity"] > 60 > options[1]["path_fidelity"]
+
+
+async def test_cancelled_route_reclaims_late_svg_without_removing_worker_input(
+    tmp_path, monkeypatch,
+):
+    monkeypatch.setattr(config, "TEMP_DIR", str(tmp_path))
+    started = asyncio.Event()
+    release = asyncio.Event()
+    delivered = asyncio.Event()
+    registry = FileRegistry()
+    svg_path = tmp_path / "late.svg"
+
+    class PausedPool:
+        async def submit(self, fn, image_path, params, **kwargs):
+            started.set()
+            await release.wait()
+            assert Path(image_path).read_bytes() == b"source"
+            svg_path.write_text("<svg/>", encoding="utf-8")
+            delivered.set()
+            return {"svg_path": str(svg_path)}
+
+    upload = UploadFile(io.BytesIO(b"source"), filename="source.png")
+    request = asyncio.create_task(vectorize_image(upload, "{}", PausedPool(), registry))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+
+        release.set()
+        await asyncio.wait_for(delivered.wait(), timeout=5)
+        await asyncio.sleep(0)  # Let the completion callback run.
+        assert list(tmp_path.iterdir()) == []
+    finally:
+        release.set()
+        await upload.close()
 
 
 def test_legacy_config_and_response_remain_compatible(client, monkeypatch):

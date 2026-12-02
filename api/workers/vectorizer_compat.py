@@ -8,7 +8,7 @@ from api.schemas.vectorizer import VectorizeMetadata, VectorizeParams, Vectorize
 
 
 class UnsupportedVectorizerOptions(ValueError):
-    """Explicit V3 options were supplied to a legacy binding."""
+    """Settings cannot be applied by the installed vectorizer binding."""
 
 
 def _v3_options(params: dict[str, Any], native: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
@@ -58,9 +58,12 @@ def _v3_options(params: dict[str, Any], native: dict[str, Any]) -> tuple[dict[st
         # A square at this long-edge cap fits the former pixel budget.
         options["max_working_dim"] = isqrt(changed.pop("max_working_pixels"))
     if changed:
-        # V2's Mean Shift, SLIC, debug strokes and coverage repair have no
-        # equivalent controls in V3. Avoid repurposing them for unrelated work.
-        warnings.append("V3 has no equivalent for legacy options: " + ", ".join(sorted(changed)))
+        names = ", ".join(sorted(changed))
+        raise UnsupportedVectorizerOptions(
+            f"v0.3 不支持这些 v0.2 参数 / Unsupported v0.2 options in v0.3 ({names}). "
+            "请将它们恢复默认值，或改用 v0.3 参数。 / "
+            "Reset these options to their defaults or use v0.3 options."
+        )
 
     return options | native, warnings
 

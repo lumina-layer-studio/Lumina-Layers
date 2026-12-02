@@ -13,11 +13,85 @@ Design rules:
 - All imports of neroued_vectorizer are lazy (inside function body).
 """
 
+import os
+import struct
+import tempfile
+import zlib
+from typing import BinaryIO
+
+from api.structured_logging import get_logger
+
 # Accepted upload formats the native loader cannot decode, detected by content.
 # 已接受但原生加载器无法解码的格式（按文件内容识别）。
 _NATIVE_UNREADABLE_FORMATS = frozenset({"WEBP", "TIFF"})
 _TIFF_SIGNATURES = (b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+")
 _PNG_NATIVE_MODES = frozenset({"1", "L", "LA", "P", "RGB", "RGBA", "I;16"})
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_PNG_COPY_BLOCK_SIZE = 1024 * 1024
+
+
+def _copy_png_without_exif(source: BinaryIO, target: BinaryIO) -> bool:
+    """Copy complete PNG chunks while validating framing and CRCs."""
+    signature = source.read(len(_PNG_SIGNATURE))
+    if signature != _PNG_SIGNATURE:
+        return False
+    target.write(signature)
+    has_header = has_pixels = has_exif = False
+    while True:
+        header = source.read(8)
+        if len(header) != 8:
+            return False
+        length, kind = struct.unpack(">I4s", header)
+        if length > 0x7fffffff:
+            return False
+        if kind == b"IHDR":
+            if has_header or length != 13:
+                return False
+            has_header = True
+        elif not has_header or (kind == b"IEND" and length != 0):
+            return False
+        has_pixels |= kind == b"IDAT"
+        keep_chunk = kind != b"eXIf"
+        has_exif |= not keep_chunk
+        if keep_chunk:
+            target.write(header)
+
+        crc = zlib.crc32(kind)
+        remaining = length
+        while remaining:
+            block = source.read(min(remaining, _PNG_COPY_BLOCK_SIZE))
+            if not block:
+                return False
+            crc = zlib.crc32(block, crc)
+            if keep_chunk:
+                target.write(block)
+            remaining -= len(block)
+        encoded_crc = source.read(4)
+        if encoded_crc != struct.pack(">I", crc):
+            return False
+        if keep_chunk:
+            target.write(encoded_crc)
+        if kind == b"IEND":
+            return has_pixels and has_exif and not source.read(1)
+
+
+def _remove_worker_temp(path: str | None) -> None:
+    if path is None:
+        return
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        get_logger(__name__).warning(
+            "Failed to clean vectorizer worker temp file",
+            extra={
+                "event": "worker_vectorize_temp_cleanup_failed",
+                "temp_path": path,
+                "error_type": type(exc).__name__,
+                "error_message": str(exc),
+            },
+        )
 
 
 def _transcode_for_native_loader(
@@ -30,16 +104,13 @@ def _transcode_for_native_loader(
     rotate the stored pixels of PNG and JPEG. If Pillow cannot open or decode
     the file, keep the native path.
     """
-    import os
-    import tempfile
-
     from PIL import Image, UnidentifiedImageError
 
     try:
         with open(image_path, "rb") as f:
             head = f.read(12)
         is_webp = head[:4] == b"RIFF" and head[8:12] == b"WEBP"
-        check_exif = ignore_native_exif and head.startswith((b"\xff\xd8", b"\x89PNG\r\n\x1a\n"))
+        check_exif = ignore_native_exif and head.startswith((b"\xff\xd8", _PNG_SIGNATURE))
         if not (is_webp or head[:4] in _TIFF_SIGNATURES or check_exif):
             return None
         img = Image.open(image_path)
@@ -47,11 +118,31 @@ def _transcode_for_native_loader(
         return None
 
     with img:
-        try:
-            if img.format not in _NATIVE_UNREADABLE_FORMATS and not (
-                check_exif and img.format in {"PNG", "JPEG"} and img.getexif().get(274, 1) != 1
-            ):
+        if img.format not in _NATIVE_UNREADABLE_FORMATS:
+            if not check_exif or img.format not in {"PNG", "JPEG"}:
                 return None
+            try:
+                needs_exif_removal = img.getexif().get(274, 1) != 1
+            except (struct.error, ValueError, TypeError, SyntaxError, OSError, Image.DecompressionBombError):
+                return None
+            if not needs_exif_removal:
+                return None
+
+        if img.format == "PNG":
+            # Strip only the metadata. Pillow decodes 16-bit truecolor PNGs
+            # into 8-bit RGB/RGBA, so saving its pixels would change colors.
+            fd, png_path = tempfile.mkstemp(suffix=".png", dir=temp_dir)
+            copied = False
+            try:
+                with os.fdopen(fd, "wb") as target, open(image_path, "rb") as source:
+                    valid = _copy_png_without_exif(source, target)
+                copied = valid  # Closing the output must also have succeeded.
+                return png_path if valid else None
+            finally:
+                if not copied:
+                    _remove_worker_temp(png_path)
+
+        try:
             img.load()
         except (Image.DecompressionBombError, OSError, SyntaxError):
             return None
@@ -77,7 +168,7 @@ def _transcode_for_native_loader(
         try:
             img.save(png_path, "PNG", exif=b"")
         except Exception:
-            os.unlink(png_path)
+            _remove_worker_temp(png_path)
             raise
     return png_path
 
@@ -134,12 +225,9 @@ def worker_vectorize(image_path: str, params: dict) -> dict:
             - num_colors (int): Number of resolved colors.
             - palette (list[str]): Hex color strings of the palette.
     """
-    import os
     import re
-    import tempfile
 
     import neroued_vectorizer as nv
-    from api.structured_logging import get_logger
     from api.workers.vectorizer_compat import build_vectorizer_config, read_vectorizer_result
 
     log = get_logger(__name__)
@@ -187,10 +275,9 @@ def worker_vectorize(image_path: str, params: dict) -> dict:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(svg_content)
         except Exception:
-            os.unlink(svg_path)
+            _remove_worker_temp(svg_path)
             raise
         return {"svg_path": svg_path, **payload}
     finally:
         for path in (image_path, native_input_path):
-            if path and os.path.exists(path):
-                os.unlink(path)
+            _remove_worker_temp(path)

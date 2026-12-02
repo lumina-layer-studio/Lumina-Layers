@@ -13,15 +13,18 @@ deterministically; otherwise the decoded handoff pixels are the oracle.
 from __future__ import annotations
 
 import io
+import json
 import os
 import shutil
 import struct
+import zlib
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageCms
 
 nv = pytest.importorskip("neroued_vectorizer")
 
@@ -283,6 +286,164 @@ def test_png_with_corrupt_exif_still_vectorizes(tmp_path, temp_dir):
     assert (result["width"], result["height"]) == img.size
     assert result["num_shapes"] > 0
     assert list(temp_dir.iterdir()) == []
+
+
+@pytest.fixture
+def six_color_png() -> bytes:
+    image = Image.new("RGB", (144, 48))
+    colors = [(220, 52, 38), (151, 87, 209), (35, 156, 211),
+              (46, 169, 51), (238, 199, 42), (85, 41, 6)]
+    for index, color in enumerate(colors):
+        image.paste(color, (24 * index, 0, 24 * (index + 1), 48))
+    buffer = io.BytesIO()
+    image.save(buffer, "PNG")
+    return buffer.getvalue()
+
+
+@pytest.fixture
+def vectorize_client(temp_dir):
+    from fastapi.testclient import TestClient
+    from api.app import create_app
+    from api.dependencies import get_file_registry, get_worker_pool
+    from api.file_registry import FileRegistry
+
+    class InlinePool:
+        async def submit(self, fn, *args, **kwargs):
+            return fn(*args)
+
+    app = create_app()
+    registry = FileRegistry()
+    app.dependency_overrides[get_worker_pool] = InlinePool
+    app.dependency_overrides[get_file_registry] = lambda: registry
+    client = TestClient(app, raise_server_exceptions=False)
+    try:
+        yield client
+    finally:
+        client.close()
+
+
+def _post_png(client, data: bytes, params: dict | None = None):
+    return client.post(
+        "/api/vectorize", files={"image": ("bands.png", data, "image/png")},
+        data={"params": json.dumps(params or {})},
+    )
+
+
+def test_truncated_exif_png_can_be_vectorized_and_downloaded(vectorize_client, six_color_png):
+    buffer = io.BytesIO()
+    with Image.open(io.BytesIO(six_color_png)) as image:
+        image.save(buffer, "PNG", exif=_orientation6_exif().tobytes()[:10])
+
+    response = _post_png(vectorize_client, buffer.getvalue())
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["width"], body["height"]) == (144, 48)
+    download = vectorize_client.get(body["svg_url"])
+    assert download.status_code == 200
+    assert b"data-lumina-origin" in download.content
+
+
+@pytest.mark.parametrize("changed", [
+    {"svg_enable_stroke": False},
+    {
+        "svg_enable_stroke": False, "svg_stroke_width": 1.0,
+        "thin_line_max_radius": 3.0, "enable_coverage_fix": False, "min_coverage_ratio": 0.9,
+        "smoothing_spatial": 10.0, "smoothing_color": 15.0, "slic_region_size": 24,
+        "edge_sensitivity": 0.7, "refine_passes": 4, "enable_antialias_detect": True,
+        "aa_tolerance": 8.0, "merge_segment_tolerance": 0.1, "max_merge_color_dist": 210.0,
+        "min_contour_area": 12.0, "min_hole_area": 6.0,
+    },
+])
+def test_old_panel_settings_are_applied_or_explicitly_rejected(
+    vectorize_client, six_color_png, changed,
+):
+    from api.schemas.vectorizer import VectorizeParams
+
+    defaults = VectorizeParams().model_dump()
+    baseline = _post_png(vectorize_client, six_color_png, defaults)
+    assert baseline.status_code == 200, baseline.text
+    response = _post_png(vectorize_client, six_color_png, defaults | changed)
+    if hasattr(nv, "TraceMethod"):
+        assert response.status_code == 422, response.text
+        detail = response.json()["detail"]
+        assert isinstance(detail, str)
+        assert ", ".join(sorted(changed)) in detail
+        assert "恢复默认值" in detail and "v0.3" in detail
+        assert "svg_url" not in response.json()
+    else:
+        assert response.status_code == 200, response.text
+        original_svg = vectorize_client.get(baseline.json()["svg_url"])
+        adjusted_svg = vectorize_client.get(response.json()["svg_url"])
+        assert original_svg.status_code == adjusted_svg.status_code == 200
+        assert original_svg.content != adjusted_svg.content
+
+
+def _png_chunk(kind: bytes, payload: bytes) -> bytes:
+    return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
+
+
+@pytest.mark.parametrize("alpha", [False, True], ids=["rgb", "rgba"])
+def test_oriented_truecolor_16bit_png_handoff_preserves_all_non_exif_bytes(tmp_path, temp_dir, alpha):
+    from api.workers.vectorizer_workers import _transcode_for_native_loader
+
+    pixels = b"".join(
+        struct.pack(">HHH", *color) + (b"\xff\xff" if alpha else b"")
+        for color in ((313, 43690, 8973), (60880, 257, 307), (13107, 34952, 65535))
+        for _ in range(32)
+    )
+    header = b"\x89PNG\r\n\x1a\n" + _png_chunk(
+        b"IHDR", struct.pack(">IIBBBBB", 96, 48, 16, 6 if alpha else 2, 0, 0, 0),
+    )
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    tail = (_png_chunk(b"iCCP", b"sRGB\x00\x00" + zlib.compress(profile))
+            + _png_chunk(b"IDAT", zlib.compress((b"\x00" + pixels) * 48))
+            + _png_chunk(b"IEND", b""))
+    plain = tmp_path / "plain.png"
+    plain.write_bytes(header + tail)
+    oriented = tmp_path / "oriented.png"
+    oriented.write_bytes(header + _png_chunk(b"eXIf", _orientation6_exif().tobytes()[6:]) + tail)
+
+    handoff = Path(_transcode_for_native_loader(str(oriented), str(temp_dir), ignore_native_exif=True))
+    assert handoff.read_bytes()[24] == 16
+    assert handoff.read_bytes() == plain.read_bytes()
+    handoff.unlink()
+
+    baseline, _ = _vectorize(str(plain), temp_dir)
+    result, _ = _vectorize(str(oriented), temp_dir)
+    assert (result["width"], result["height"]) == (96, 48)
+    assert result["palette"] == baseline["palette"]
+
+    # Reject a malformed layout and CRC without leaving a partial temp file.
+    for corrupted in (oriented.read_bytes()[:-1], oriented.read_bytes()[:-1] + b"\x00"):
+        broken = tmp_path / "bad.png"
+        broken.write_bytes(corrupted)
+        assert _transcode_for_native_loader(str(broken), str(temp_dir), ignore_native_exif=True) is None
+    assert list(temp_dir.iterdir()) == []
+
+
+def test_worker_cleans_handoff_when_upload_unlink_fails_once(temp_dir):
+    from api.workers.vectorizer_workers import worker_vectorize
+
+    upload = _write(_banded_rgb(), temp_dir / "upload.webp", "WEBP", lossless=True)
+    unlink = os.unlink
+    attempted = []
+
+    def fail_once(path, *args, **kwargs):
+        if os.fspath(path) == upload and not attempted:
+            attempted.append(path)
+            raise PermissionError("retry upload cleanup")
+        return unlink(path, *args, **kwargs)
+
+    with patch.object(os, "unlink", fail_once):
+        result = worker_vectorize(upload, {})
+
+    svg = Path(result["svg_path"])
+    assert attempted == [upload]
+    assert svg.read_text(encoding="utf-8").lstrip().startswith(("<svg", "<?xml"))
+    assert set(temp_dir.iterdir()) == {Path(upload), svg}
+    # The route still owns the upload path and retries its deletion.
+    Path(upload).unlink()
+    svg.unlink()
 
 
 @pytest.mark.parametrize(

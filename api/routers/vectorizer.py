@@ -8,6 +8,7 @@ the neroued_vectorizer library.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import uuid
 from typing import Any
@@ -94,6 +95,21 @@ def _cleanup_vectorize_temp_paths(*paths: str | None) -> None:
                     "error_message": str(exc),
                 },
             )
+
+
+def _cleanup_abandoned_vectorization(
+    submission: asyncio.Future[dict[str, Any]], image_path: str,
+) -> None:
+    """Reclaim files when a submitted worker no longer has a caller."""
+    svg_path = None
+    try:
+        if not submission.cancelled() and submission.exception() is None:
+            result = submission.result()
+            svg_path_value = result.get("svg_path") if isinstance(result, dict) else None
+            if isinstance(svg_path_value, str):
+                svg_path = svg_path_value
+    finally:
+        _cleanup_vectorize_temp_paths(image_path, svg_path)
 
 
 def _palette_for_response(palette: object) -> list[str]:
@@ -194,9 +210,19 @@ async def vectorize_image(
         image_path = await ensure_png_tempfile(image)
 
         try:
-            result = await pool.submit(
+            submission = asyncio.ensure_future(pool.submit(
                 worker_vectorize, image_path, params_clean, macos_runtime="neroued_vectorizer",
-            )
+            ))
+            try:
+                result = await asyncio.shield(submission)
+            except asyncio.CancelledError:
+                # Keep receiving the result and retain the upload until the
+                # worker has finished using it.
+                submission.add_done_callback(
+                    lambda done, upload_path=image_path: _cleanup_abandoned_vectorization(done, upload_path)
+                )
+                image_path = None
+                raise
         except UnsupportedVectorizerOptions as e:
             raise HTTPException(status_code=422, detail=str(e)) from e
         except _VECTORIZER_BOUNDARY_ERRORS as e:

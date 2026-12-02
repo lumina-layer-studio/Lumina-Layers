@@ -865,7 +865,7 @@ def run(ctx: dict) -> dict:
             structure_mode = "单面"
 
             from shapely import affinity
-            from core.cloisonne import build_design, printable_silhouette
+            from core.cloisonne import build_design, printable_silhouette, source_guide
             from core.pipeline.pipeline_utils import load_piece_boundary
 
             nozzle = float(ctx.get("nozzle_size") or 0.4)
@@ -888,7 +888,9 @@ def run(ctx: dict) -> dict:
                 recipe_mask = free_mask if recipe_mask is None else recipe_mask | free_mask
             design = build_design(matched_rgb, mask_solid, material_matrix, pixel_scale,
                                   wire_width_mm, nozzle,
-                                  ctx.get("quantize_colors", 24), clip, recipe_mask)
+                                  ctx.get("quantize_colors", 24), clip, recipe_mask,
+                                  source_rgb=source_guide(ctx, mask_solid.shape),
+                                  printed_fill=ctx.get("cloisonne_fill_mode", "printed") == "printed")
             ctx["cloisonne_design"] = design
             mask_wireframe = design.wire_mask(mask_solid.shape, pixel_scale)
             optical = (material_matrix[:, :, :0] if ctx.get("cloisonne_fill_mode") == "empty"

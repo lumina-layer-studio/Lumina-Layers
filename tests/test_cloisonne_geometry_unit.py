@@ -69,6 +69,8 @@ def test_fill_and_wire_share_interfaces_and_gold_profile_has_a_shoulder():
     assert all(wall.intersection(p).area < 1e-5 for p in enamel)
     assert wall.union(unary_union(enamel)).area == pytest.approx(16 * 12, abs=0.001)
     assert _section(wire, 2.05).area < _section(wire, 1.80).area
+    crown = _section(wire, wire.bounds[1, 2] - .0001)
+    assert crown.intersection(LineString([(6, 9), (10, 9)])).length >= 1.3 * .4 - .001
     assert all(m.is_volume and np.all(np.bincount(m.edges_unique_inverse) == 2) for m in geometry.values())
 
 
@@ -152,15 +154,100 @@ def test_api_defaults_and_manual_fill_forward_without_changing_existing_calls():
         ConvertGenerateRequest(**data, cloisonne_fill_mode="typo")
 
 
-def test_long_narrow_cuts_between_petals_remain_visible_in_the_wire():
+def test_unfillable_stroke_inside_a_petal_is_absorbed_into_its_enamel():
     labels = np.zeros((60, 80), dtype=np.int16)
     labels[10:50, 10:70] = 1
     labels[10:36, 39:41] = 0  # 5.2 mm ink stroke, 0.4 mm wide and linked to the ground
     colors = np.array([[30, 85, 60], [245, 230, 170]], dtype=np.uint8)
     ctx = _scene(matched_rgb=colors[labels], material_matrix=np.repeat(labels[..., None], 3, axis=2))
     wire = _section(ctx["scene"].geometry["Wire"], 1.8)
-    assert wire.covers(Point(8, 7))
+    assert not wire.covers(Point(8, 7))
     assert not wire.covers(Point(6, 7))
+
+
+def test_a_bundle_of_high_contrast_hairlines_cannot_become_a_gold_plate():
+    import shapely
+    from core.cloisonne import build_design
+
+    y, x = np.indices((120, 160))
+    ids = np.zeros_like(x)
+    ids[:, 88:] = 1
+    band = (x > 40) & (x < 112) & (y > 12) & (y < 92)
+    ids[band] = 2 + ((x[band] + y[band] // 3) // 3) % 3
+    colors = np.array([[218, 181, 140], [50, 115, 136], [55, 105, 119],
+                       [202, 214, 216], [112, 151, 160]], np.uint8)
+    design = build_design(colors[ids], np.ones_like(x, bool), ids[..., None], .1, .64, .4)
+    diameter = 2 * shapely.maximum_inscribed_circle(design.wire, tolerance=.005).length
+    assert diameter <= 2.2 * design.width
+    assert design.max_wire_thickness_mm <= 2.2 * design.width
+    assert 0 < design.wire.area < .25 * 16 * 12
+    assert len(design.cells) >= 2
+
+
+def test_printed_shading_survives_inside_a_single_enamel_cell_without_an_extra_wire(tmp_path):
+    from core.cloisonne import build_design
+    from PIL import Image
+    ids = np.zeros((70, 90), np.int16)
+    ids[:, 45:] = 1
+    rgb = np.array([[76, 139, 155], [52, 109, 129]], np.uint8)[ids]
+    guide = np.full_like(rgb, [88, 140, 151])
+    design = build_design(rgb, np.ones(ids.shape, bool), ids[..., None], .1, .64, .4,
+                          source_rgb=guide)
+    assert len(design.cells) == 1
+    assert {p.recipe for p in design.fills} == {(0,), (1,)}
+    assert not design.wire.covers(Point(4.5, 3.5))
+    assert unary_union([p.footprint for p in design.fills]).symmetric_difference(
+        design.cells[0].footprint).area < 1e-6
+
+    source = tmp_path / "unmatched.png"
+    Image.fromarray(guide).save(source)
+    ctx = _scene(matched_rgb=rgb, material_matrix=np.repeat(ids[..., None], 3, axis=2),
+                 target_w=90, target_h=70, mask_solid=np.ones(ids.shape, bool), pixel_scale=.1,
+                 image_path=source)
+    assert _section(ctx["scene"].geometry["Red"], 1.3).covers(Point(2.5, 3.5))
+    assert _section(ctx["scene"].geometry["Green"], 1.3).covers(Point(6.5, 3.5))
+
+
+def test_detached_silhouette_without_room_for_an_enamel_cell_is_reported():
+    from core.cloisonne import build_design
+    mask = np.zeros((60, 80), bool)
+    mask[:, :50] = True
+    mask[20:27, 64:76] = True
+    with pytest.raises(ValueError, match="too narrow"):
+        build_design(np.zeros((*mask.shape, 3), np.uint8), mask,
+                     np.zeros((*mask.shape, 1), np.int16), .1, .64, .4)
+
+
+def test_main_source_contour_survives_when_two_hues_match_the_same_filament_recipe():
+    from core.cloisonne import build_design
+    rgb = np.full((80, 100, 3), [164, 159, 147], np.uint8)
+    guide = np.full_like(rgb, [52, 139, 169])
+    guide[:, 50:] = [225, 171, 136]
+    design = build_design(rgb, np.ones(rgb.shape[:2], bool), np.zeros((80, 100, 3), np.int16),
+                          .1, .64, .4, source_rgb=guide)
+    assert len(design.cells) == 2
+    assert design.wire.covers(Point(5, 4))
+
+
+def test_swapping_optical_layers_at_four_way_pigment_junction_keeps_closed_print_parts(tmp_path):
+    from PIL import Image
+    y, x = np.indices((60, 80))
+    quadrants = (x >= 40).astype(int) + 2 * (y >= 30)
+    palette = np.array([[32, 109, 211], [201, 120, 52], [180, 57, 95], [56, 146, 120]], np.uint8)
+    recipes = np.array([[0, 1], [1, 0], [1, 0], [0, 1]], np.int16)
+    original = tmp_path / "flat.png"
+    Image.fromarray(np.full((60, 80, 3), 140, np.uint8)).save(original)
+    ctx = _scene(image_path=original, matched_rgb=palette[quadrants], material_matrix=recipes[quadrants])
+    assert len(ctx["cloisonne_design"].cells) == 1
+    obj = ctx["scene"].geometry
+    for name in ("Red", "Green"):
+        mesh = obj[name]
+        exported = mesh.vertices.astype(np.float32)
+        assert mesh.is_volume and len(np.unique(exported, axis=0)) == len(exported)
+    for z in (1.24, 1.32):
+        red, green, wire = [_section(obj[name], z) for name in ("Red", "Green", "Wire")]
+        assert red.intersection(green).area < 1e-5
+        assert unary_union((red, green, wire)).area == pytest.approx(192., abs=.001)
 
 
 def test_pinched_color_face_splits_into_two_printable_cells_with_a_full_width_septum():
@@ -190,6 +277,7 @@ def test_four_way_junction_has_a_single_solid_center_and_four_closed_panes():
     colors = np.array([[237, 50, 25], [47, 192, 51], [34, 71, 203], [222, 207, 11]], np.uint8)
     ctx = _scene(matched_rgb=colors[ids], material_matrix=np.repeat((ids % 3)[..., None], 3, axis=2))
     assert len(ctx["cloisonne_design"].cells) == 4
+    assert .64 < ctx["cloisonne_design"].max_junction_diameter_mm <= 2.2 * .64
     section = _section(ctx["scene"].geometry["Wire"], 1.75)
     assert section.covers(Point(8, 6).buffer(.31))
     assert len(section.interiors) == 4

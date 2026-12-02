@@ -16,7 +16,8 @@ def voxel_context() -> dict:
         "mask_solid": np.ones((2, 2), dtype=bool),
         "matched_rgb": np.full((2, 2, 3), 255, dtype=np.uint8),
         "spacer_thick": 0.8,
-        "pixel_scale": 0.5,
+        # Three millimetres leaves room for the frame and a printable chamber.
+        "pixel_scale": 1.5,
         "target_w": 2,
         "target_h": 2,
     }

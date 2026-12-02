@@ -36,8 +36,8 @@ export const ANNOUNCEMENTS: ReadonlyArray<AnnouncementEntry> = [
             en: "Exported 3MF files now include plate top and pick previews, project metadata and single-model assembly placement so they upload cleanly to MakerWorld without changing slicing or print settings.",
           },
           {
-            zh: "使用 OrcaSlicer 2.5.1/2.5.3 自定义多色 3MF 模板导出时，完整保留模板原本的耗材槽位、PETG 预设修改项与打印机兼容列表，避免切片时因参数不匹配报错。",
-            en: "Exporting with custom OrcaSlicer 2.5.1/2.5.3 multi-material 3MF templates now preserves original filament slots, PETG profile overrides and compatible printer lists so slicing completes without profile mismatches.",
+            zh: "使用 OrcaSlicer 2.5.1/2.5.3 自定义多色 3MF 模板导出时，保留所选耗材槽位、PETG 预设修改项与打印机兼容列表，避免切片时因参数不匹配报错。",
+            en: "Exporting with custom OrcaSlicer 2.5.1/2.5.3 multi-material 3MF templates now preserves the selected filament slots, PETG profile overrides and compatible printer lists so slicing completes without profile mismatches.",
           },
         ],
       },

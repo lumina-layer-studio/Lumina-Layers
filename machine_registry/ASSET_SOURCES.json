@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "checked_on": "2026-11-07",
+  "checked_on": "2026-12-02",
   "license_sources": "../third_party/interface-assets/sources.json",
   "images": [
     {
@@ -1534,6 +1534,62 @@
       "slicer_id": "PrusaSlicer",
       "transformation": "512-pixel rendering of official PrusaResearch SVG using tools/machine_adapter/sync_prusa_assets.py",
       "acquisition": "PrusaSlicer version_3.0.0-alpha13 official macOS release, Resources/presets/prusa-research-fff/PrusaResearch/assets/MK4_thumbnail.svg"
+    },
+    {
+      "path": "machine_registry/slicers/BambuStudio/02.09.02.62/assets/bambu-lab-p3c_cover.png",
+      "blob": "34d86374e6f0ecc8f60d10f4ebf8bf06e135c0f1",
+      "sha256": "44ffcbd82f331b7f1698e913ce89a4c294c9d9f27e46f6db418cb7a45750f956",
+      "upstream_exact_matches": [
+        {
+          "repository": "bambulab/BambuStudio",
+          "source_path": "resources/profiles/BBL/Bambu Lab P3C_cover.png"
+        }
+      ],
+      "application_version": "02.09.02.62",
+      "slicer_id": "BambuStudio",
+      "acquisition": "Official BambuStudio 02.09.02.62 macOS application, Contents/Resources/profiles/BBL/Bambu Lab P3C_cover.png. Original PNG."
+    },
+    {
+      "path": "machine_registry/slicers/OrcaSlicer/2.5.3/assets/bambu-lab-a2l_cover.png",
+      "blob": "513fa6fdaa1c2f3c457febccf15f5592f03118bc",
+      "sha256": "97723c77afab542df43bc3452561c66006dd8f88dc56678a2d4f1e4a363be28d",
+      "upstream_exact_matches": [
+        {
+          "repository": "OrcaSlicer/OrcaSlicer",
+          "source_path": "resources/images/printer_preview_N9.png"
+        }
+      ],
+      "application_version": "2.5.3",
+      "slicer_id": "OrcaSlicer",
+      "acquisition": "Official OrcaSlicer 2.5.3 macOS application, Contents/Resources/images/printer_preview_N9.png. Original PNG."
+    },
+    {
+      "path": "machine_registry/slicers/OrcaSlicer/2.5.3/assets/bambu-lab-h2c_cover.png",
+      "blob": "2e4a6e97da334141f049df504b91bb5c41bcd6ca",
+      "sha256": "89f3be4e422e8595c653e8ef72acd2a7d37448559e6cfd68e366c3438974cdb1",
+      "upstream_exact_matches": [
+        {
+          "repository": "OrcaSlicer/OrcaSlicer",
+          "source_path": "resources/profiles/BBL/Bambu Lab H2C_cover.png"
+        }
+      ],
+      "application_version": "2.5.3",
+      "slicer_id": "OrcaSlicer",
+      "acquisition": "Official OrcaSlicer 2.5.3 macOS application, Contents/Resources/profiles/BBL/Bambu Lab H2C_cover.png. Original PNG."
+    },
+    {
+      "path": "machine_registry/slicers/QIDIStudio/02.07.02.73/assets/x-smart-5_cover.png",
+      "blob": "65230392f1766c1282dcd5d86d339365a7e85a16",
+      "sha256": "b647dd4bb705b2ad070446e75fb0685d7a0c2d632cc51127fbec0a5490ca05c2",
+      "upstream_exact_matches": [
+        {
+          "repository": "QIDITECH/QIDIStudio",
+          "source_path": "resources/profiles/X 5 Series/X-Smart 5_cover.png"
+        }
+      ],
+      "application_version": "02.07.02.73",
+      "slicer_id": "QIDIStudio",
+      "acquisition": "Official QIDIStudio 02.07.02.73 macOS application, Contents/Resources/profiles/X 5 Series/X-Smart 5_cover.png. Original PNG."
     }
   ]
 }

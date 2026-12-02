@@ -64,7 +64,7 @@ validation stays at the existing SDK, source parser and writer boundaries.
 - **neroued-3mf** owns the one final 3MF package write.
 
 FatCat is distributed as `fatcat-metadata`, imported as `fatcat_metadata`.
-Lumina uses `fatcat-metadata==0.1.11` for H3C and the slicer profiles listed below.
+Lumina uses `fatcat-metadata==0.1.12` for P3C, H3C and the slicer profiles listed below.
 Built-in process and filament selection respects native printer compatibility;
 an incompatible inherited default falls back to a compatible native preset.
 Lumina's layer, wall and infill overrides preserve the native multi-tool heating,
@@ -83,14 +83,14 @@ It preserves Windows long paths and exact machine queries, and supports explicit
 Lumina resolves only the selected machine's native dependencies during export.
 Maintainer builds use the public
 [`MOVIBALE/fatcat-metadata`](https://github.com/MOVIBALE/fatcat-metadata) root
-project at source revision `08cf5302a73326df0748c15ae265127a4d295798` and pins
+project at source revision `d8f00680d3bdf0006ea329bcf81add49059f3757` and pins
 the writer contract in
 `scripts/fatcat_packaging_contract.py`; build and installation steps are in
 [the desktop setup guide](desktop-electron.md).
 
 FatCat 发行包名为 `fatcat-metadata`，导入名为 `fatcat_metadata`。
 导入模板末尾缺失的冲刷参数对会在槽位投影前补齐，已有参数和自定义冲刷矩阵保留。
-本体使用 `fatcat-metadata==0.1.11`，支持 H3C 及下列切片配置，保留 Windows 长路径支持，并用
+本体使用 `fatcat-metadata==0.1.12`，支持 P3C、H3C 及下列切片配置，保留 Windows 长路径支持，并用
 `native_project_source` 只解析所选机型依赖。通过 `requirements.txt`
 安装 PyPI 正式 wheel。X2D 支持按耗材名称指定外置料盘。
 内置工艺与耗材都按原生打印机兼容规则筛选；机器继承到不兼容的默认工艺时，
@@ -104,7 +104,7 @@ Snapmaker U1 还会按各耗材实际选中的预挤出量
 预留空间，并给黏附特性不同的材料分别留出擦料区。
 维护者从公开仓库
 [`MOVIBALE/fatcat-metadata`](https://github.com/MOVIBALE/fatcat-metadata) 的根项目构建，
-源码提交固定为 `08cf5302a73326df0748c15ae265127a4d295798`，并在
+源码提交固定为 `d8f00680d3bdf0006ea329bcf81add49059f3757`，并在
 `scripts/fatcat_packaging_contract.py` 维护 writer 合同；构建与安装步骤见
 [桌面环境指南](desktop-electron.md)。
 
@@ -137,10 +137,15 @@ no downstream writer patch, version suffix, or fork download channel is required
 Production 接口及 Windows 中文/长路径修复。源码构建固定同一发行提交，
 无需下游补丁、定制版本后缀或 fork 下载渠道。
 
-The current source pin includes Bambu Studio 02.09.01.70, OrcaSlicer 2.4.2,
+The current source pin includes Bambu Studio 02.09.02.62, OrcaSlicer 2.5.3,
 QIDI Studio 02.07.02.73, ElegooSlicer 1.5.3.5, Anycubic Slicer Next
-2.0.0.6, Flash Studio 1.7.19, Snapmaker Orca 2.4.1 (vendor presets 02.03.04.05), and PrusaSlicer
-3.0.0-alpha13 metadata.
+2.0.0.7, Flash Studio 1.7.23, Snapmaker Orca 2.4.2 (vendor presets 02.03.09.00), and PrusaSlicer
+3.0.0-alpha15 metadata.
+
+Bambu Lab P3C supports 0.2, 0.4, 0.6 and 0.8 mm nozzles and up to seven physical SwapTek hotends on one carriage. FatCat writes the installed hotend inventory and the single assembly's transform and offset. Lumina supplies the registered plate artwork and title without reserializing the native assembly XML.
+
+P3C 支持 0.2、0.4、0.6、0.8 mm 四种口径，单工具头最多安装七把 SwapTek 热端。FatCat 写入热端库存、单装配体的变换与偏移。Lumina 提供盘面预览和标题，保留原生装配体 XML。
+
 Native process defaults supply specific printing speeds. Lumina no longer sends
 the historical overall `print_speed` placeholder. Specific speed overrides follow
 each target's declared FatCat contract; Bambu-family overall-speed requests are rejected.
@@ -224,24 +229,9 @@ the existing explicit two-argument form. C++ consumers use the same packaged sou
 catalog and built-in composer through a public packaged data root. The existing
 four-argument explicit-source composer remains supported.
 
-**Snapmaker U1 compatibility source.** OrcaSlicer 2.4.2 has an exact native U1 0.4
-machine source, but its native process is unavailable. The complete native catalogue
-contains `Snapmaker PLA @U1`, whose textured plate temperature is zero.
-The separate declared Snapmaker PLA default only lists A250/A350 as compatible. FatCat packages
-one complete Orca 2.2.4 compatibility project and selects it through the same
-built-in source composer. Hardware comes from 2.4.2; process and the real
-Snapmaker PLA Basic @U1 material retain their 2.2.4 project settings, including
-65 C textured plate and 220 C nozzle temperatures for the actual default Textured PEI plate. The result records both
-`process_source` and `material_source` provenance. Lumina does not store or
-probe a compatibility file or select a special machine path.
+**Snapmaker U1.** OrcaSlicer 2.5.3 provides native process and PLA profiles for all four nozzle diameters. The 0.4 mm default uses Snapmaker PLA Basic @U1. The other diameters use their nozzle-specific Generic PLA presets.
 
-**Snapmaker U1 兼容来源。** OrcaSlicer 2.4.2 提供精确的 U1 0.4 机器来源，但没有可用的原生工艺来源。完整材料目录中的 Snapmaker PLA @U1 纹理板温度为 0，
-不能用于所选纹理板。
-机器声明的 Snapmaker PLA 默认材料仅兼容 A250/A350。
-FatCat 安装包保存来自 Orca 2.2.4 的完整兼容项目，由同一内置来源合成入口选择。
-硬件使用 2.4.2 来源；工艺及实际 Snapmaker PLA Basic @U1 材料保留 2.2.4 项目原值，
-包括纹理板 65°C、喷嘴 220°C。结果同时记录 `process_source` 和 `material_source`。Lumina 不保存或探测
-兼容文件，也不选择机型特例路径。
+**Snapmaker U1。** OrcaSlicer 2.5.3 为四种喷嘴口径提供原生工艺和 PLA 耗材。0.4 mm 默认使用 Snapmaker PLA Basic @U1，其余口径使用各自的 Generic PLA 配置。
 
 **Flat puzzle backing.** Ordinary flat puzzles accept the selected sparse backing
 infill and base layer-height modifier. Workers receive both values. The shared
@@ -259,7 +249,7 @@ Worker 接收两项参数，共用合并路径保留源 Z 区间并映射对象�
 
 ### PrusaSlicer 3 preview / Prusa 3 预览版
 
-Select **PrusaSlicer 3.0.0-alpha13** in Settings, then the exact Prusa machine.
+Select **PrusaSlicer 3.0.0-alpha15** in Settings, then the exact Prusa machine.
 The 32 built-in device entries come from FatCat's public native catalogue, with
 the native default 0.4 mm nozzle and sheet. They are not separate Lumina preset
 copies. Ordinary single-material devices cannot print the four-material palette;
@@ -356,10 +346,7 @@ metadata in `3D/3dmodel.model`; the Bambu-family settings files are not universa
 Check the selected machine/nozzle identity, source material identities and array shapes,
 explicit process values, application/client version, and slicer-specific sidecars. For a
 merge, compare edited source values and unknown fields with the final project settings.
-For U1 0.4, confirm the retained project identifies Snapmaker U1 0.4 and keep its
-OrcaSlicer 2.2.4 process and material provenance explicit. This branch uses the existing source-project
-composer; it must not be reported as a project composed from an OrcaSlicer 2.4.2 native
-process or material preset.
+For U1 0.4, check the selected native 2.5.3 machine, process and material identities.
 
 ## Slicer Launch Isolation
 
@@ -565,7 +552,7 @@ supported compositions and precise rejection of unsupported active combinations.
 Imported unused material tails retain their source settings even when their
 material would be unsupported as an active native selection on that plate.
 Exact nondefault SnapmakerOrca nozzle sources and FlashStudio 0.25 mm use their
-actual compatible native materials; OrcaSlicer 2.4.2 U1 0.6 mm has no PLA source.
+actual compatible native materials. OrcaSlicer 2.5.3 supplies Generic PLA @U1 0.6 nozzle.
 
 **Legacy merged calls.** Calls that omit `metadata_target` infer their exact
 existing machine/nozzle identity from the source project before using the same

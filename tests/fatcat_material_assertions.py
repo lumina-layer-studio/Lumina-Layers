@@ -14,16 +14,16 @@ _STRUCTURAL_KEYS = {
     "is_custom_defined",
 }
 
-# Orca 2.4.2 does not declare these inherited Bambu profile fields as options or
-# filament fields. Its PrintConfigDef::handle_legacy clears unknown keys:
-# https://github.com/OrcaSlicer/OrcaSlicer/blob/8500fcdccaa10b5099ac20d252af3a7c560046f1/src/libslic3r/PrintConfig.cpp#L8281
-# Keep checking the opaque source value, rather than inventing a per-material
-# axis from the spelling of its key. Real Orca material/variant fields below
-# still require every selected preset's exact values.
+# Orca v2.5.3 keeps these Bambu-only speed fields opaque. Its PrintConfig
+# filament_options_with_variant assigns the fan and temperature ranges per variant.
 _ORCA_OPAQUE_PROFILE_KEYS = {
-    "filament_pre_cooling_temperature",
-    "filament_ramming_travel_time",
-    "filament_ramming_volumetric_speed",
+    "filament_bridge_speed", "filament_enable_overhang_speed", "filament_extruder_id",
+    "filament_overhang_1_4_speed", "filament_overhang_2_4_speed", "filament_overhang_3_4_speed",
+    "filament_overhang_4_4_speed", "filament_overhang_totally_speed",
+}
+_ORCA_VARIANT_FIELDS = {
+    "additional_cooling_fan_speed", "fan_min_speed", "fan_max_speed",
+    "nozzle_temperature_range_high", "nozzle_temperature_range_low",
 }
 
 
@@ -202,8 +202,19 @@ def assert_native_materials(
                 f"native source {names[slot]!r} omits {key} without a schema default"
             )
             values.append(value)
-        opaque_source_field = slicer_id == "OrcaSlicer" and key in _ORCA_OPAQUE_PROFILE_KEYS
-        if field_roles.get(key, key.startswith("filament_") and not opaque_source_field):
+        orca = slicer_id == "OrcaSlicer"
+        if orca and key in _ORCA_VARIANT_FIELDS and any(value != values[0] for value in values):
+            expected = []
+            for profile, group in zip(profiles, values):
+                width = len(profile["filament_extruder_variant"])
+                assert len(group) in (1, width)
+                expected.extend(group * width if len(group) == 1 else group)
+        elif orca and key == "filament_flush_temp_fast":
+            # The native option has one value per material. A Bambu preset can
+            # repeat the same value for both Standard and High Flow.
+            assert all(len(set(group)) == 1 for group in values)
+            expected = [group[0] for group in values]
+        elif field_roles.get(key, key.startswith("filament_") and not (orca and key in _ORCA_OPAQUE_PROFILE_KEYS)):
             expected = [item for value in values
                         for item in (value if isinstance(value, list) else [value])]
         else:
@@ -217,14 +228,14 @@ def assert_native_materials(
     return profiles
 
 
-def _native_target(slicer_id):
+def _native_target(slicer_id, directory="targets"):
     import fatcat_metadata
 
     target_name = {
-        "BambuStudio": "bambu-studio-02.09.01.70.json",
-        "OrcaSlicer": "orca-slicer-2.4.2.json",
+        "BambuStudio": "bambu-studio-02.09.02.62.json",
+        "OrcaSlicer": "orca-slicer-2.5.3.json",
     }[slicer_id]
-    path = Path(fatcat_metadata.__file__).parent / "fatcat_metadata_data" / "translations/targets" / target_name
+    path = Path(fatcat_metadata.__file__).parent / "fatcat_metadata_data" / "translations" / directory / target_name
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -289,7 +300,12 @@ def native_material_profile_gap(
     defaults = snapshot.get("native_schema_defaults", {}).get("values", {})
     keys = set().union(*(set(profile) for profile in profiles))
     keys -= _STRUCTURAL_KEYS | set(snapshot.get("ignored_native_profile_keys", ())) | set(defaults)
+    declared = {key for rule in snapshot["array_rules"] for key in rule["keys"]}
+    inventory = _native_target(slicer_id, "native-fields")["fields"]
     for key in sorted(keys):
+        entry = inventory.get(key, {})
+        if key not in declared and not ({"definitions", "native_export_shape"} & entry.keys()):
+            continue  # Optional vendor annotations can be absent from a material preset.
         for name, profile in zip(names, profiles):
             if key not in profile:
                 return name, key

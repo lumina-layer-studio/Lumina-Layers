@@ -319,6 +319,20 @@ def external_spool_filament_map(
     return [2 if name == material else 1 for name in slot_names]
 
 
+def apply_p3c_hotend_mapping(request: ModelMetadataRequest, project: Mapping[str, Any]) -> None:
+    """Pass saved SwapTek assignments to FatCat in its one-based plate notation."""
+    if (
+        request["slicer_id"] != "BambuStudio"
+        or project.get("printer_model") != "Bambu Lab P3C"
+        or project.get("filament_map_mode") != "Nozzle Manual"
+        or "filament_maps" in request["plate"]
+    ):
+        return
+    slots = project.get("filament_nozzle_map")
+    if isinstance(slots, list) and slots:
+        request["plate"]["filament_maps"] = [int(slot) + 1 for slot in slots]
+
+
 def native_build_plate_uid(build_plate_id: str) -> str:
     """Return the SDK identity for an existing Lumina plate choice.
 

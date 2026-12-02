@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import importlib
+from datetime import date
+from io import BytesIO
 import json
 from pathlib import Path
 import zipfile
@@ -8,6 +10,7 @@ import xml.etree.ElementTree as ET
 
 import pytest
 import trimesh
+from PIL import Image
 
 from utils.bambu_3mf_writer import BambuStudio3MFWriter
 
@@ -34,6 +37,7 @@ def _target_writer(path: Path, slicer: str = "BambuStudio") -> BambuStudio3MFWri
         face_orientation="down",
         watermark="",
         preserve_template_filament_slots=True,
+        metadata_date=date(2026, 12, 2),
     )
     writer._set_project_palette(
         ["PLA A", "PLA B", "PLA C", "PLA D", "PLA E", "PLA F", "PLA G", "PLA H"],
@@ -240,13 +244,13 @@ def test_target_calls_cpp_metadata_and_writer_once(
 
         slice_root = ET.fromstring(package.read("Metadata/slice_info.config"))
         headers = slice_root.findall("header/header_item")
-        client_version = "02.06.00.51" if slicer == "OrcaSlicer" else "02.09.01.70"
+        client_version = "02.08.01.55" if slicer == "OrcaSlicer" else "02.09.02.62"
         expected_headers = [
             ("X-BBL-Client-Type", "slicer"),
             ("X-BBL-Client-Version", client_version),
         ]
         if slicer == "OrcaSlicer":
-            expected_headers.append(("OrcaSlicer-Version", "2.4.2"))
+            expected_headers.append(("OrcaSlicer-Version", "2.5.3"))
             assert project["precise_outer_wall"] == "0"
             assert "precise_outer_wall" in project["different_settings_to_system"][0].split(";")
             assert len(project["filament_flow_ratio"]) == active_count
@@ -265,9 +269,14 @@ def test_target_calls_cpp_metadata_and_writer_once(
         expected_metadata = {
             "Application": f"BambuStudio-{client_version}",
             "BambuStudio:3mfVersion": "1",
+            "Title": output.stem,
+            "CreationDate": "2026-12-02",
+            "ModificationDate": "2026-12-02",
+            "Thumbnail_Middle": "/Auxiliaries/.thumbnails/thumbnail_middle.png",
+            "Thumbnail_Small": "/Auxiliaries/.thumbnails/thumbnail_small.png",
         }
         if slicer == "OrcaSlicer":
-            expected_metadata["OrcaSlicer"] = "2.4.2"
+            expected_metadata["OrcaSlicer"] = "2.5.3"
         assert metadata == expected_metadata
         model_settings = ET.fromstring(
             package.read("Metadata/model_settings.config")
@@ -276,11 +285,11 @@ def test_target_calls_cpp_metadata_and_writer_once(
         layer_ranges = ET.fromstring(package.read("Metadata/layer_config_ranges.xml"))
         assert layer_ranges.find("object").attrib["id"] == "1"
         assert json.loads(package.read("Metadata/lumina_wipe_tower_placement.json"))["enabled"]
-        assert package.read("Metadata/plate_1.png") == writer.cover_bundle.plate_main
-        assert package.read("Metadata/plate_no_light_1.png") == writer.cover_bundle.plate_no_light
-        assert package.read("Metadata/top_1.png") == writer._build_preview_placeholder_png_bytes()
-        assert package.read("Metadata/pick_1.png") == writer._build_preview_placeholder_png_bytes()
-        assert package.read("Auxiliaries/.thumbnails/thumbnail_3mf.png") == writer.cover_bundle.thumbnail_3mf
+        for resource in ("plate_1", "plate_no_light_1", "top_1", "pick_1"):
+            with Image.open(BytesIO(package.read(f"Metadata/{resource}.png"))) as image:
+                assert image.size == (512, 512)
+                assert image.convert("RGBA").getbbox()
+        assert package.read("Auxiliaries/.thumbnails/thumbnail_3mf.png")
         if slicer == "BambuStudio":
             assert json.loads(package.read("Metadata/filament_sequence.json")) == {
                 "plate_1": {"sequence": []}
@@ -371,9 +380,9 @@ def test_target_calls_cpp_metadata_and_writer_once(
             assert float(actual.attrib["min_z"]) == pytest.approx(expected["min_z"])
             assert float(actual.attrib["max_z"]) == pytest.approx(expected["max_z"])
             target_filename = (
-                "bambu-studio-02.09.01.70.json"
+                "bambu-studio-02.09.02.62.json"
                 if slicer == "BambuStudio"
-                else "orca-slicer-2.4.2.json"
+                else "orca-slicer-2.5.3.json"
             )
             fatcat_module = importlib.import_module("fatcat_metadata")
             target_path = (

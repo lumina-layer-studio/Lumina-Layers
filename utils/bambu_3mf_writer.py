@@ -74,6 +74,7 @@ from utils.fatcat_metadata import (
     ProjectLayout,
     build_builtin_project_settings_request,
     build_model_metadata_request,
+    apply_p3c_hotend_mapping,
     external_spool_filament_map,
     compose_builtin_project_settings,
     compose_model_metadata,
@@ -1546,6 +1547,7 @@ class Slicer3MFWriter:
         model_request["active_material_count"] = len(material_palette)
         model_request["transform"] = [1, 0, 0, 0, 1, 0, 0, 0, 1, *project.build_translation]
         model_request["offset_mm"] = [0, 0, 0]
+        apply_p3c_hotend_mapping(model_request, project.settings)
         if self.external_spool_material is not None:
             model_request["plate"]["filament_maps"] = external_spool_filament_map(
                 self.external_spool_material, [name for name, _ in material_palette],

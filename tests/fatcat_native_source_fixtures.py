@@ -43,6 +43,10 @@ def complete_native_project(writer, material_types, colours=None, *, material_pl
     registrations = project["different_settings_to_system"]
     if len(registrations) != slot_count + 2:
         raise AssertionError("native source must register process, each material and machine separately")
+    # The template importer records the producer from 3D/3dmodel.model.
+    # Simulated imports need the same identity to select the source slot schema.
+    project["_lumina_template_source_slicer"] = target.slicer_id
+    project["_lumina_template_source_version"] = target.application_version
     return project
 
 
@@ -51,8 +55,8 @@ def assert_source_material_snapshot(final, source, *, slicer, output_slots):
     import fatcat_metadata
 
     target_name = {
-        "BambuStudio": "bambu-studio-02.09.01.70.json",
-        "OrcaSlicer": "orca-slicer-2.4.2.json",
+        "BambuStudio": "bambu-studio-02.09.02.62.json",
+        "OrcaSlicer": "orca-slicer-2.5.3.json",
     }[slicer]
     target = json.loads((Path(fatcat_metadata.__file__).parent / "fatcat_metadata_data"
                          / "translations" / "targets" / target_name).read_text(encoding="utf-8"))

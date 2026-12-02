@@ -804,7 +804,7 @@ SUPPORTED_SLICERS: list[dict[str, str]] = [
     {"id": "AnycubicSlicerNext", "display_name": "Anycubic Slicer Next"},
     {"id": "FlashStudio", "display_name": "Flash Studio Desktop"},
     {"id": "QIDIStudio", "display_name": "QIDI Studio"},
-    {"id": "PrusaSlicer", "display_name": "PrusaSlicer 3.0.0-alpha13"},
+    {"id": "PrusaSlicer", "display_name": "PrusaSlicer 3.0.0-alpha15"},
 ]
 
 DEFAULT_SLICER_ID: str = "BambuStudio"
@@ -940,6 +940,17 @@ PRINTER_PROFILES: dict[str, PrinterProfile] = {
         bed_height=325,
         nozzle_count=2,
         is_dual_head=True,
+    ),
+    "bambu-p3c": PrinterProfile(
+        id="bambu-p3c",
+        display_name="Bambu Lab P3C",
+        brand="Bambu Lab",
+        bed_width=256,
+        bed_depth=256,
+        bed_height=260,
+        nozzle_count=7,
+        is_dual_head=False,
+        supported_nozzle_sizes=("0.2", "0.4", "0.6", "0.8"),
     ),
     "bambu-h3c": PrinterProfile(
         id="bambu-h3c",
@@ -1130,6 +1141,17 @@ PRINTER_PROFILES: dict[str, PrinterProfile] = {
         nozzle_count=1,
         is_dual_head=False,
         supported_nozzle_sizes=("0.4",),
+    ),
+    "qidi-x-smart-5": PrinterProfile(
+        id="qidi-x-smart-5",
+        display_name="X-Smart 5",
+        brand="QIDI",
+        bed_width=180,
+        bed_depth=180,
+        bed_height=180,
+        nozzle_count=1,
+        is_dual_head=False,
+        supported_nozzle_sizes=("0.2", "0.4", "0.6", "0.8"),
     ),
 }
 

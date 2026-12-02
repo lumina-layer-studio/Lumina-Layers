@@ -24,7 +24,7 @@ def test_h3c_native_profile_resolves_export_target(nozzle):
     target = writer._select_metadata_target()
     assert target.machine_uid == "bambu-lab:h3c"
     assert target.nozzle_uid == f"nozzle:{nozzle}mm"
-    assert target.application_version == "02.09.01.70"
+    assert target.application_version == "02.09.02.62"
     writer.add_mesh(trimesh.creation.box(), "PLA", (150, 150, 150))
     assert writer._get_base_config_template()["printer_settings_id"] == (
         f"Bambu Lab H3C {nozzle} nozzle"
@@ -61,7 +61,7 @@ def test_h3c_mixed_material_export_preserves_native_groups_and_process(tmp_path,
         "Bambu PLA Basic @BBL H3C", "Bambu TPU for AMS @BBL H3C",
         "Bambu PLA Basic @BBL H3C",
     ]
-    assert project["nozzle_temperature"] == ["220", "220", "230", "230", "220", "220"]
+    assert project["nozzle_temperature"] == ["220", "230", "230", "230", "220", "230"]
     assert project["layer_height"] == layer_height
     assert project["initial_layer_print_height"] == "0.08"
     assert project["wall_loops"] == "3"
@@ -78,7 +78,7 @@ def test_current_prusa_picker_has_artwork_for_every_native_machine():
                if device.slicer_id == "PrusaSlicer"]
     assert devices
     for device in devices:
-        assert device.source_version == "3.0.0-alpha13"
+        assert device.source_version == "3.0.0-alpha15"
         assert device.thumbnail
         assert (ROOT / "machine_registry" / device.thumbnail).is_file()
 

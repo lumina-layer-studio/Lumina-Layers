@@ -206,6 +206,13 @@ _VALIDATED_NATIVE_SLICE_EXCLUSIONS: dict[
         "1.3.2605.22",
         "AnycubicSlicerNext:anycubic:anycubic-kobra-s1",
     ): frozenset({"engineering-plate"}),
+    # The 2.0.0.7 application still ships zero Engineering Plate temperatures
+    # for its Kobra S1 PLA presets. Keep that plate out of the picker on refresh.
+    (
+        "AnycubicSlicerNext",
+        "1.3.2611.15",
+        "AnycubicSlicerNext:anycubic:anycubic-kobra-s1",
+    ): frozenset({"engineering-plate"}),
 }
 
 

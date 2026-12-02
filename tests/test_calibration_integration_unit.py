@@ -710,11 +710,11 @@ class TestErrorHandling:
                     "substrate_display_name": "White",
                     "material_default": "PLA Basic",
                     "layer_height_mm": 0.08,
-                    "printer_id": "bambu-x1c",
-                    "slicer": "BambuStudio",
+                    "printer_id": "bambu-h2c",
+                    "slicer": "OrcaSlicer",
                     "nozzle_size": "0.4",
-                    "device_profile_id": "BambuStudio:bbl:bambu-lab-x1-carbon:0.4",
-                    "build_plate_id": "engineering-plate",
+                    "device_profile_id": "OrcaSlicer:bbl:bambu-lab-h2c:0.4",
+                    "build_plate_id": "textured-cool-plate",
                 },
             )
         finally:
@@ -724,7 +724,8 @@ class TestErrorHandling:
         assert response.status_code == 422, response.text
         detail = response.json()["detail"]
         assert detail["error"] == "native_material_selection_required"
-        assert "Engineering Plate" in detail["message"]
+        assert "Textured Cool Plate" in detail["message"]
+        assert detail["material_selection"]["issues"][0]["code"] == "native_material_plate_incompatible"
         events = {getattr(record, "event", None) for record in caplog.records}
         assert "api_unhandled_exception" not in events
         assert "calibration_core_operation_failed" not in events
@@ -745,11 +746,11 @@ class TestErrorHandling:
                     "block_size": 5,
                     "gap": 0.84,
                     "backing_thickness": 1.2,
-                    "printer_id": "bambu-x1c",
-                    "slicer": "BambuStudio",
+                    "printer_id": "bambu-h2c",
+                    "slicer": "OrcaSlicer",
                     "nozzle_size": "0.4",
-                    "device_profile_id": "BambuStudio:bbl:bambu-lab-x1-carbon:0.4",
-                    "build_plate_id": "engineering-plate",
+                    "device_profile_id": "OrcaSlicer:bbl:bambu-lab-h2c:0.4",
+                    "build_plate_id": "textured-cool-plate",
                 },
             )
         finally:
@@ -759,7 +760,8 @@ class TestErrorHandling:
         assert response.status_code == 422, response.text
         detail = response.json()["detail"]
         assert detail["error"] == "native_material_selection_required"
-        assert "Engineering Plate" in detail["message"]
+        assert "Textured Cool Plate" in detail["message"]
+        assert detail["material_selection"]["issues"][0]["code"] == "native_material_plate_incompatible"
         events = {getattr(record, "event", None) for record in caplog.records}
         assert "api_unhandled_exception" not in events
 

@@ -28,6 +28,7 @@ from utils.fatcat_metadata import (
     build_merged_model_metadata_request,
     build_merged_project_settings_request,
     compose_model_metadata,
+    apply_p3c_hotend_mapping,
     external_spool_filament_map,
     compose_project_settings,
     metadata_resource_specs,
@@ -1161,6 +1162,7 @@ class MergedSlicer3MFWriter:
             )
         resource_bytes = self._build_resource_bytes(metadata_target, resource_overrides, renderer)
         metadata_request["resource_roles"] = list(resource_bytes)
+        apply_p3c_hotend_mapping(metadata_request, project.settings)
         metadata_result = compose_model_metadata(project.settings, metadata_request)
         complete_native_metadata(metadata_result, metadata_request, resource_bytes, output_path=str(output_path))
         apply_root_model_metadata(builder, metadata_result["root_model"])

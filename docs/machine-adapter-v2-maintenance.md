@@ -13,9 +13,7 @@ Lumina 维护；原生切片配置和 3MF 项目元数据由 FatCat 维护。
   切片器来源更新 picker 数据，不再生成或读取项目配置快照。
 - Lumina 继续负责用户材料选择、几何、布局以及本产品明确要求的层高、线宽、
   填充等工艺参数。自定义 3MF 模板通过现有显式项目入口保留其原有字段。
-- OrcaSlicer 2.2.4 的 U1 0.4 完整旧项目兼容来源由 FatCat 安装包维护。
-  FatCat 通用来源合成入口将其历史工艺与 2.4.2 原生机器和材料结合，保留
-  2.2.4 工艺来源记录。Lumina 不保存兼容文件，也不按机型探测或选择兼容路径。
+- OrcaSlicer 2.5.3 的 U1 四种口径由原生机器、工艺与材料来源合成。已保存的旧项目继续从导入的来源读取。
 
 Lumina 不再维护 `printer_profiles/*.json` 或
 `machine_registry/**/metadata_templates/*.json`。设备 picker 中不应出现
@@ -134,8 +132,6 @@ FatCat Python 包名为 `fatcat-metadata`，import 名为 `fatcat_metadata`，�
   也不要求该机器存在 FatCat 默认工艺才能使用。
 - 合并/拼图导出把实际输入项目交给 FatCat 显式合成入口。machine/profile ID 相同
   不表示项目未修改；来源中的温度、流量和未知字段仍是数据来源。
-- U1 兼容分支使用上述 Orca 2.2.4 完整项目，经现有双参数显式项目入口处理；不要
-  将其描述成 Orca 2.4.2 原生工艺配置。
 - Lumina 计算对象和 wipe-tower 布局；FatCat 应用其返回的元数据结果；neroued
   writer 完成一次最终 3MF 写入。
 
@@ -150,7 +146,7 @@ FatCat Python 包名为 `fatcat-metadata`，import 名为 `fatcat_metadata`，�
 原生配置入口变更后，需另行用真实目标软件打开代表性单件和合并包。建议覆盖：
 
 - Bambu Studio：A1 mini 单喷头、H2D 双喷头与双喷头变体。
-- OrcaSlicer：一台有精确 process 来源的代表机，以及 U1 2.2.4 兼容路径。
+- OrcaSlicer：一台有精确 process 来源的代表机，以及 U1 四种口径的原生工艺与材料。
 - Snapmaker Orca、ElegooSlicer、AnycubicSlicerNext、FlashStudio 和 QIDI Studio：
   各选一台 registry 当前支持的机型。
 - 至少一个自定义 3MF 模板，以及至少一个保留了用户温度/流量修改的合并项目。

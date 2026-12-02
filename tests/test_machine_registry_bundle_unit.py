@@ -194,13 +194,13 @@ def test_bundled_machine_registry_keeps_upgraded_ac_and_elegoo_versions() -> Non
     slicers = _slicers_by_id(_load_registry())
 
     anycubic = slicers["AnycubicSlicerNext"][0]
-    assert anycubic["source_version"] == "1.3.2605.22"
+    assert anycubic["source_version"] == "1.3.2611.15"
 
     elegoo = slicers["ElegooSlicer"][0]
-    assert elegoo["source_version"] == "01.05.01.06"
+    assert elegoo["source_version"] == "01.05.03.08"
 
     flash_studio = slicers["FlashStudio"][0]
-    assert flash_studio["source_version"] == "02.01.01.00"
+    assert flash_studio["source_version"] == "02.04.00.10"
     assert {
         machine["display_name"]: [nozzle["nozzle_size"] for nozzle in machine["nozzles"]]
         for machine in flash_studio["machines"]
@@ -214,7 +214,7 @@ def test_bundled_machine_registry_keeps_upgraded_ac_and_elegoo_versions() -> Non
     }
 
     qidi_studio = slicers["QIDIStudio"][0]
-    assert qidi_studio["source_version"] == "02.07.02.60"
+    assert qidi_studio["source_version"] == "02.07.02.73"
     assert {
         machine["display_name"]: [nozzle["nozzle_size"] for nozzle in machine["nozzles"]]
         for machine in qidi_studio["machines"]
@@ -223,6 +223,7 @@ def test_bundled_machine_registry_keeps_upgraded_ac_and_elegoo_versions() -> Non
         "Q2C": ["0.2", "0.4"],
         "X-Max 4": ["0.2", "0.4"],
         "X-Plus 5": ["0.4"],
+        "X-Smart 5": ["0.2", "0.4", "0.6", "0.8"],
     }
 
 

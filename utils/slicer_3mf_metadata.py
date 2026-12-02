@@ -15,8 +15,8 @@ def complete_native_metadata(
 ) -> None:
     """Complete Bambu-family package facts before the native builder writes once.
 
-    FatCat owns dialect XML. Preserve any native assemble element byte for byte;
-    only 0.1.11's missing single-assembly element needs the compatibility bridge.
+    The pinned FatCat writes single-assembly placement. Its native model XML
+    passes through verbatim. Older descriptions can omit the assembly element.
     Resource paths come from the actual composed parts, never assumed filenames.
     Prusa has no model_settings config or these thumbnail resources.
     """

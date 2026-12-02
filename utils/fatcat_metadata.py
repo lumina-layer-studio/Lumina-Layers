@@ -1250,7 +1250,24 @@ def compose_project_settings(
         if request.get("material_mode") != "preserve_template":
             raise
         raise template_projection_error(base_project, request, exc, "project_settings.config") from exc
-    return cast(ProjectComposition, _parse_native_json(raw))
+    result = cast(ProjectComposition, _parse_native_json(raw))
+    if (
+        request.get("slicer_id") == "OrcaSlicer"
+        and result["effective_settings"].get("hardware_mode") == "preserve_source"
+    ):
+        # Orca checks the inherited system printer name when slicing a custom
+        # preset. FatCat 0.1.12 substitutes its display name for the saved list.
+        parents = base_project.get("inherits_group")
+        compatible = base_project.get("print_compatible_printers")
+        if (
+            isinstance(parents, list) and parents and parents[-1]
+            and parents[-1] != base_project.get("printer_settings_id")
+            and isinstance(compatible, list) and parents[-1] in compatible
+        ):
+            settings = json.loads(result["project_settings_json"])
+            settings["print_compatible_printers"] = compatible
+            result["project_settings_json"] = json.dumps(settings, ensure_ascii=False, separators=(",", ":"))
+    return result
 
 
 def compose_builtin_project_settings(

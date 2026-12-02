@@ -12,9 +12,60 @@ import numpy as np
 
 from core import custom_3mf_templates
 import utils.bambu_3mf_writer as writer_module
+from utils.fatcat_metadata import compose_builtin_project_settings
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "fatcat"
 SOURCE = FIXTURES / "bambu-p1s-02-user-tuned-native-template.3mf"
+
+
+def test_orca_251_seven_slot_export_preserves_scoped_rows_and_system_printer(tmp_path, monkeypatch):
+    monkeypatch.setattr(custom_3mf_templates, "_root", lambda: tmp_path / "templates")
+    colours = [(i * 21, 110, 170) for i in range(9)]
+    materials = [{"name": f"Slot {i}", "colour": "#%02X%02X%02X" % rgb, "material_type": "PLA"}
+                 for i, rgb in enumerate(colours)]
+    request = {"project_source": "fatcat_native", "slicer_id": "OrcaSlicer",
+               "application_version": "2.5.3", "machine_uid": "bambu-lab:p1s",
+               "nozzle_uid": "nozzle:0.4mm", "source_materials": materials}
+    native = json.loads(compose_builtin_project_settings(request)["project_settings_json"])
+    # Fields shared by the saved 2.5.1 project format and the current P1S preset.
+    fields = (
+        "version", "printer_model", "printer_settings_id", "print_settings_id",
+        "print_compatible_printers", "nozzle_diameter", "printable_area", "printable_height",
+        "filament_settings_id", "filament_type", "filament_colour", "filament_multi_colour",
+        "filament_self_index", "filament_extruder_variant", "different_settings_to_system",
+    )
+    source = {key: native[key] for key in fields}
+    system_printer = source["printer_settings_id"]
+    source["printer_settings_id"] = f"{system_printer} - custom"
+    source["filament_settings_id"] = [f"Saved PLA {i}" for i in range(9)]
+    source["inherits_group"] = ["", *[f"Parent {i}" for i in range(9)], system_printer]
+    source["flush_volumes_matrix"] = [str(0 if i == j else 100 + 9*i + j)
+                                      for i in range(9) for j in range(9)]
+    payload = BytesIO()
+    with ZipFile(payload, "w") as package:
+        package.writestr("Metadata/project_settings.config", json.dumps(source))
+        package.writestr("3D/3dmodel.model", '<model><metadata name="OrcaSlicer">2.5.1</metadata></model>')
+    record = custom_3mf_templates.import_template(payload.getvalue(), "Seven-slot selection")
+    output = tmp_path / "seven.3mf"
+    writer = writer_module.BambuStudio3MFWriter(
+        str(output), printer_id="bambu-p1s", slicer="OrcaSlicer", nozzle_size="0.4",
+        custom_3mf_template_id=record["id"], preserve_template_filament_slots=False,
+    )
+    for i in range(7):
+        mesh = trimesh.creation.box((3, 3, 0.6))
+        mesh.apply_translation((4*i, 0, 0.3))
+        writer.add_mesh(mesh, materials[i]["name"], colours[i])
+    writer.export()
+    with ZipFile(output) as package:
+        final = json.loads(package.read("Metadata/project_settings.config"))
+    assert final["filament_settings_id"] == source["filament_settings_id"][:7]
+    assert final["inherits_group"] == [*source["inherits_group"][:8], system_printer]
+    assert len(final["different_settings_to_system"]) == 9
+    assert final["filament_extruder_variant"] == source["filament_extruder_variant"][:14]
+    assert final["flush_volumes_matrix"] == [source["flush_volumes_matrix"][9*i + j]
+                                              for i in range(7) for j in range(7)]
+    assert final["printer_settings_id"] == source["printer_settings_id"]
+    assert final["print_compatible_printers"] == [system_printer]
 
 
 @pytest.fixture(autouse=True)

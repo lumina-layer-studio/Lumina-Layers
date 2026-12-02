@@ -13,6 +13,7 @@ const {
   webFrameMain,
 } = require("electron");
 const { spawn, execSync } = require("child_process");
+const http = require("http");
 const nodeNet = require("net");
 const fs = require("fs");
 const path = require("path");
@@ -291,7 +292,7 @@ function waitForHealth(url, timeoutMs, ownedChild = null) {
       // a stale keep-alive connection to a foreign process on the same port
       // can never carry later polls; probeHealthOnce also tears down both
       // socket sides after each verdict.
-      const attempt = probeHealthOnce({ url, instanceId: backendEndpoint.instanceId });
+      const attempt = probeHealthOnce({ url, instanceId: backendEndpoint.instanceId, http });
       request = attempt;
       attempt.promise.then(valid => {
         if (settled || request !== attempt) return;

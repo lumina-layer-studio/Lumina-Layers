@@ -72,12 +72,17 @@ function writeStablePort(portFile, port) {
  * refused port answers ECONNREFUSED and is free; silent ports and every
  * other outcome conservatively count as occupied so callers advance ports.
  */
-function isLoopbackPortOccupied(port, timeoutMs = 2500) {
+function isLoopbackPortOccupied(port, timeoutMs = 4000) {
   return new Promise(resolve => {
     let done = false;
+    let retryTimer = null;
     const finish = occupied => {
       if (done) return;
       done = true;
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
       resolve(occupied);
     };
     const attempt = retriesLeft => {
@@ -92,9 +97,12 @@ function isLoopbackPortOccupied(port, timeoutMs = 2500) {
       socket.once("error", error => {
         // macOS briefly answers EINVAL for a port this process just released
         // (a closing-state loopback reservation); retry before classifying.
-        if (error.code === "EINVAL" && retriesLeft > 0) {
+        if (!done && error.code === "EINVAL" && retriesLeft > 0) {
           socket.destroy();
-          setTimeout(() => attempt(retriesLeft - 1), 40);
+          retryTimer = setTimeout(() => {
+            retryTimer = null;
+            attempt(retriesLeft - 1);
+          }, 40);
           return;
         }
         settle(error.code !== "ECONNREFUSED");
@@ -275,34 +283,62 @@ const healthProbeRequestOptions = Object.freeze({
 });
 
 /** One connection-isolated health probe: resolves true only when the owned
- * backend answers with this launch's instance id. The returned destroy()
- * tears down the in-flight request and response sockets and is idempotent.
+ * backend answers with this launch's instance id. Uses two-argument
+ * httpClient.get(options, callback) so VM-injected HTTP test doubles and real
+ * node:http both observe the probe while preserving agent:false +
+ * Connection:close. Calling destroy() settles the returned promise to false
+ * synchronously and tears down in-flight request/response handles idempotently.
  */
-function probeHealthOnce({ url, instanceId, timeoutMs = 3000 }) {
+function probeHealthOnce({ url, instanceId, timeoutMs = 3000, http: httpClient = http }) {
   let request = null;
   let response = null;
   let timer = null;
   let settled = false;
-  const destroy = () => {
-    if (timer) clearTimeout(timer);
-    if (response) response.destroy();
-    if (request) request.destroy();
+  let finish = null;
+  const teardown = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    response?.destroy?.();
+    request?.destroy?.();
   };
   const promise = new Promise(resolve => {
-    const finish = valid => {
+    finish = valid => {
       if (settled) return;
       settled = true;
-      destroy();
+      teardown();
       resolve(valid);
     };
+    let requestOptions;
+    try {
+      const parsed = new URL(url);
+      requestOptions = {
+        protocol: parsed.protocol,
+        hostname: parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]")
+          ? parsed.hostname.slice(1, -1)
+          : parsed.hostname,
+        port: parsed.port,
+        path: `${parsed.pathname}${parsed.search}`,
+        ...healthProbeRequestOptions,
+      };
+    } catch {
+      finish(false);
+      return;
+    }
     timer = setTimeout(() => finish(false), timeoutMs);
-    request = http.get(url, healthProbeRequestOptions, res => {
+    request = httpClient.get(requestOptions, res => {
       response = res;
       validateHealthResponse(res, instanceId, finish);
     });
-    request.once("error", () => finish(false));
+    if (settled) {
+      request?.destroy?.();
+      return;
+    }
+    request?.once?.("error", () => finish(false));
+    request?.setTimeout?.(timeoutMs, () => finish(false));
   });
-  return { promise, destroy };
+  return { promise, destroy: () => finish(false) };
 }
 
 module.exports = {

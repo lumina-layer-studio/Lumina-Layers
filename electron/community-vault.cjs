@@ -6,6 +6,7 @@ const crypto = require("node:crypto");
 
 async function createCommunityVault({directory, safeStorage, platform = process.platform}) {
   const unavailable = () => ({env: {}, close: async () => {}});
+  if (!safeStorage) return unavailable();
   const hasProtectedStorage = () => {
     try {
       return Boolean(
@@ -76,6 +77,11 @@ async function createCommunityVault({directory, safeStorage, platform = process.
         entries[key] = value;
       } else {
         delete entries[key];
+        if (Object.keys(entries).length === 0) {
+          if (fs.existsSync(filename)) fs.unlinkSync(filename);
+          send(200, {ok: true});
+          return;
+        }
       }
       fs.mkdirSync(directory, {recursive: true, mode: 0o700});
       const temporary = filename + "." + crypto.randomBytes(8).toString("hex") + ".tmp";

@@ -196,4 +196,20 @@ test("macOS defers Keychain probes until credential encryption or decryption is 
     assert.ok(!failedLoad.raw.includes(ciphertext.toString("hex")));
     assert.ok(!failedLoad.raw.includes(ciphertext.toString("base64")));
   }
+
+  mode = "available";
+  const deleted = await call("delete", source);
+  assert.equal(deleted.status, 200);
+  assert.deepEqual(deleted.body, {ok: true});
+  assert.equal(fs.existsSync(encryptedFile), false, "deleting the last credential removes community-accounts.enc");
+
+  const checksAfterDelete = availabilityChecks;
+  const loadAfterDelete = await call("load", source);
+  assert.equal(loadAfterDelete.status, 200);
+  assert.deepEqual(loadAfterDelete.body, {value: null});
+  assert.equal(availabilityChecks, checksAfterDelete, "subsequent load after deleting last credential must not touch safeStorage");
+
+  const missingStorage = await createCommunityVault({directory: root, safeStorage: null, platform: "darwin"});
+  assert.deepEqual(missingStorage.env, {});
+  await missingStorage.close();
 });

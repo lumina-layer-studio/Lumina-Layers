@@ -117,12 +117,6 @@ async function fixture(t, platform, mode = "healthy", prepareUserData = () => {}
     "./backend-endpoint.cjs": {
       ...nativeRequire("./backend-endpoint.cjs"),
       assertPortsAvailable: async () => {},
-      probeHealthOnce() {
-        return {
-          promise: new Promise(resolve => { healthCallback = resolve; }),
-          destroy() {},
-        };
-      },
       async readCommunityServerConfiguration(port) {
         assert.equal(port, 8001);
         return contributionServer;
@@ -143,6 +137,12 @@ async function fixture(t, platform, mode = "healthy", prepareUserData = () => {}
       },
       execSync(command) { commands.push(command); return "node\n"; },
     },
+    http: { get(_url, callback) {
+      healthCallback = callback;
+      const request = new EventEmitter();
+      request.setTimeout = () => {}; request.destroy = () => {};
+      return request;
+    } },
     net: { connect(_port, _host, connected) {
       const socket = new EventEmitter();
       socket.destroy = () => {}; socket.setTimeout = () => {};
@@ -183,7 +183,11 @@ async function fixture(t, platform, mode = "healthy", prepareUserData = () => {}
     portStatePath: path.join(root, "backend-port.json"),
     interfaceScalePath: path.join(root, "interface-scale.json"),
     async healthy() {
-      healthCallback(true);
+      const response = new EventEmitter();
+      Object.assign(response, { statusCode: 200, headers: { "content-type": "application/json" } });
+      healthCallback(response);
+      response.emit("data", Buffer.from(JSON.stringify({ status: "ok", service: "lumina-studio", desktop_instance_id: "source-test" })));
+      response.emit("end");
       await until(mainWindow);
       mainWindow().emit("ready-to-show");
       const splash = windows.find(w => w.options.webPreferences?.preload?.endsWith('splash-preload.cjs'));

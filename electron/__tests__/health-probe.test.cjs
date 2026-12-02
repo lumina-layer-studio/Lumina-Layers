@@ -94,4 +94,56 @@ test("probe destroy() aborts the in-flight request without leaking sockets", asy
     await new Promise(resolve => setTimeout(resolve, 20));
   }
   assert.ok(connections[0].closedAt !== null, "destroy() must close the probe socket");
+  assert.equal(await probe.promise, false, "destroy() must settle the probe promise to false");
+});
+
+test("probe supports two-argument HTTP stubs, request timeouts, destroy-less responses, and silent-stub cancellation", async () => {
+  const { EventEmitter } = require("node:events");
+  const requests = [];
+  const mockHttp = {
+    get(...args) {
+      assert.equal(args.length, 2, "probe must call http.get(options, callback) with two arguments");
+      const [options, callback] = args;
+      assert.equal(options.agent, false);
+      assert.equal(options.headers?.Connection, "close");
+      assert.equal(options.hostname, "127.0.0.1");
+      assert.equal(String(options.port), "8001");
+      assert.equal(options.path, "/api/health?check=1");
+      const request = new EventEmitter();
+      request.respond = callback;
+      request.setTimeout = (_delay, handler) => { request.timeout = handler; };
+      request.destroy = () => { request.destroyed = true; };
+      requests.push(request);
+      return request;
+    },
+  };
+
+  const rejected = helper.probeHealthOnce({
+    url: "http://127.0.0.1:8001/api/health?check=1",
+    instanceId: "owned",
+    http: mockHttp,
+  });
+  requests[0].respond({ statusCode: 503, resume() {} });
+  assert.equal(await rejected.promise, false);
+  assert.equal(requests[0].destroyed, true, "rejecting a destroy-less response still destroys the request");
+
+  const timedOut = helper.probeHealthOnce({
+    url: "http://127.0.0.1:8001/api/health?check=1",
+    instanceId: "owned",
+    http: mockHttp,
+  });
+  requests[1].timeout();
+  assert.equal(await timedOut.promise, false, "request.setTimeout handler resolves the probe to false");
+  assert.equal(requests[1].destroyed, true);
+
+  const canceled = helper.probeHealthOnce({
+    url: "http://127.0.0.1:8001/api/health?check=1",
+    instanceId: "owned",
+    http: mockHttp,
+  });
+  // This request stub never emits "error" on destroy(); promise must still settle immediately.
+  canceled.destroy();
+  canceled.destroy();
+  assert.equal(requests[2].destroyed, true);
+  assert.equal(await canceled.promise, false);
 });

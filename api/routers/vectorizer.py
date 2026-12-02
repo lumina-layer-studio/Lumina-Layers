@@ -20,10 +20,12 @@ from api.file_bridge import ensure_png_tempfile
 from api.file_registry import FileRegistry
 from api.schemas.vectorizer import (
     VectorizeDefaultsResponse,
-    VectorizeParams,
+    VectorizeMetadata,
+    VectorizeRequest,
     VectorizeResponse,
 )
 from api.worker_pool import WorkerPoolManager
+from api.workers.vectorizer_compat import UnsupportedVectorizerOptions
 from api.workers.vectorizer_workers import worker_vectorize
 from api.structured_logging import get_logger
 
@@ -132,7 +134,7 @@ def vectorize_defaults() -> VectorizeDefaultsResponse:
     return VectorizeDefaultsResponse()
 
 
-@router.post("")
+@router.post("", response_model_exclude_none=True)
 async def vectorize_image(
     image: UploadFile = File(...),
     params: str = Form("{}"),
@@ -150,7 +152,7 @@ async def vectorize_image(
 
     Args:
         image: Uploaded image file. (上传的图像文件)
-        params: JSON-encoded VectorizeParams. (JSON 编码的矢量化参数)
+        params: JSON-encoded VectorizeRequest. (JSON 编码的矢量化参数)
         pool: Worker pool dependency. (工作进程池)
         registry: File registry dependency. (文件注册表)
 
@@ -167,13 +169,13 @@ async def vectorize_image(
         raise HTTPException(status_code=422, detail="params must be a JSON object")
 
     try:
-        validated = VectorizeParams(**params_dict)
+        validated = VectorizeRequest(**params_dict)
     except ValidationError as e:
         raise HTTPException(
             status_code=422,
             detail=_sanitize_vectorizer_validation_errors(e),
         ) from e
-    params_clean = validated.model_dump()
+    params_clean = validated.model_dump(exclude_none=True)
 
     content_type = (image.content_type or "").partition(";")[0].strip().lower()
     if (image.filename or "").lower().endswith(".svg") or content_type == "image/svg+xml":
@@ -195,6 +197,8 @@ async def vectorize_image(
             result = await pool.submit(
                 worker_vectorize, image_path, params_clean, macos_runtime="neroued_vectorizer",
             )
+        except UnsupportedVectorizerOptions as e:
+            raise HTTPException(status_code=422, detail=str(e)) from e
         except _VECTORIZER_BOUNDARY_ERRORS as e:
             _log_vectorize_failure("worker", e)
             raise HTTPException(
@@ -212,6 +216,9 @@ async def vectorize_image(
             width = int(result["width"])
             height = int(result["height"])
             palette = result["palette"]
+            metadata = result.get("metadata")
+            if metadata is not None:
+                metadata = VectorizeMetadata.model_validate(metadata)
         except _VECTORIZER_BOUNDARY_ERRORS as exc:
             _log_vectorize_failure("worker_result", exc)
             raise HTTPException(
@@ -257,6 +264,7 @@ async def vectorize_image(
             num_shapes=num_shapes,
             num_colors=num_colors,
             palette=_palette_for_response(palette),
+            metadata=metadata,
         )
     finally:
         _cleanup_vectorize_temp_paths(

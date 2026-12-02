@@ -217,20 +217,24 @@ def _orientation6_exif() -> Image.Exif:
     return exif
 
 
-def test_webp_exif_orientation_matches_stored_pixel_png_oracle(tmp_path, temp_dir):
-    """WebP EXIF orientation is not applied, like native PNG/JPEG handling."""
+def test_rasters_keep_stored_pixel_orientation(tmp_path, temp_dir):
+    """WebP/PNG/JPEG with EXIF orientation retain the legacy canvas dimensions."""
     src_dir = tmp_path / "src"
     src_dir.mkdir()
     img = _banded_rgb()
     png = _write(img, src_dir / "ref.png", "PNG")
+    oriented_png = _write(img, src_dir / "oriented.png", "PNG", exif=_orientation6_exif())
     jpeg = _write(img, src_dir / "ref.jpg", "JPEG", quality=95, exif=_orientation6_exif())
     webp = _write(img, src_dir / "img.webp", "WEBP", lossless=True, exif=_orientation6_exif())
 
     png_result, png_svg = _vectorize(png, temp_dir)
+    oriented_result, oriented_svg = _vectorize(oriented_png, temp_dir)
     jpeg_result, _ = _vectorize(jpeg, temp_dir)
     result, svg = _vectorize(webp, temp_dir)
 
     assert (jpeg_result["width"], jpeg_result["height"]) == (96, 64)
+    assert _summary(oriented_result) == _summary(png_result)
+    assert oriented_svg == png_svg
     assert _summary(result) == _summary(png_result)
     assert svg == png_svg
 
@@ -270,12 +274,23 @@ def test_tiff_orientation_tag_matches_decoded_pixel_png_oracle(tmp_path, temp_di
     assert list(temp_dir.iterdir()) == []
 
 
+def test_png_with_corrupt_exif_still_vectorizes(tmp_path, temp_dir):
+    img = _banded_rgb()
+    src = _write(img, tmp_path / "invalid-exif.png", "PNG", exif=b"not a tiff")
+
+    result, _ = _vectorize(src, temp_dir)
+
+    assert (result["width"], result["height"]) == img.size
+    assert result["num_shapes"] > 0
+    assert list(temp_dir.iterdir()) == []
+
+
 @pytest.mark.parametrize(
     ("name", "fmt"),
     [("img.png", "PNG"), ("img.jpg", "JPEG"), ("img.bmp", "BMP")],
 )
 def test_pillow_pixel_guard_does_not_gate_native_formats(temp_dir, monkeypatch, name, fmt):
-    """Native-readable uploads never reach Pillow, so its pixel limit cannot reject them."""
+    """Native-readable uploads still work if Pillow declines the file."""
     from api.workers.vectorizer_workers import worker_vectorize
 
     monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 200)
@@ -485,9 +500,11 @@ def test_16bit_grey_tiff_vectorizes_like_16bit_png(tmp_path, temp_dir, levels, b
     assert _summary(result) == _summary(png_result)
     assert svg == png_svg
     if levels is _BANDS16:
+        assert result["num_colors"] == len(_BANDS16)
+    if levels is _BANDS16 and not hasattr(nv, "TraceMethod"):
+        # This secondary oracle models V2's uint16-to-uint8 conversion.
         oracle = Image.fromarray((arr >> 8).astype(np.uint8), "L")
         _, oracle_svg = _vectorize(_write(oracle, src_dir / "oracle8.png", "PNG"), temp_dir)
-        assert result["num_colors"] == len(_BANDS16)
         assert svg == oracle_svg
     assert list(temp_dir.iterdir()) == []
 
@@ -516,8 +533,10 @@ def test_api_16bit_grey_tiff_returns_png_equivalent_svg(
 
     arr = _gray16_bands(levels)
     png_path = tmp_path / "bands.png"
-    if display_levels is None:
-        _write_gray16(arr, png_path, "png")
+    if display_levels is None or hasattr(nv, "TraceMethod"):
+        # V3 fits colors from normalized 16-bit samples. Its PNG oracle
+        # carries identical values after the signed TIFF clamp.
+        _write_gray16(np.maximum(arr, 0), png_path, "png")
     else:
         # Independent display values: signed native samples scale by 1/256,
         # round to the nearest 8-bit value and saturate negatives to black.

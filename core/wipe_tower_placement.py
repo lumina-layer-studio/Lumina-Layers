@@ -462,7 +462,9 @@ def _rect_edges(rect: Rect) -> tuple[tuple[Point2D, Point2D], ...]:
 
 def _polygon_edges(polygon: Sequence[Point2D]) -> Iterable[tuple[Point2D, Point2D]]:
     for index, point in enumerate(polygon):
-        yield point, polygon[(index + 1) % len(polygon)]
+        end = polygon[(index + 1) % len(polygon)]
+        if point != end:
+            yield point, end
 
 
 def _rect_inside_polygon(rect: Rect, polygon: Sequence[Point2D]) -> bool:

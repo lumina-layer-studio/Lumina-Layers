@@ -454,12 +454,13 @@ def test_common_extruder_area_is_respected_for_edge_limited_machine() -> None:
 @pytest.mark.parametrize("closed", [False, True])
 def test_bed_exclusion_forces_relayout(closed: bool) -> None:
     polygon = ((0.0, 140.0), (180.0, 140.0), (180.0, 180.0), (0.0, 180.0))
+    exclusion = polygon + polygon[:1] if closed else polygon
     request = _request(
         model_size=(80.0, 80.0),
         tower_x=5.0,
         tower_y=145.0,
         tower_width=170.0,
-        exclusions=(polygon + polygon[:1] if closed else polygon,),
+        exclusions=(exclusion,),
     )
 
     result = solve_wipe_tower_placement(request)
@@ -467,7 +468,24 @@ def test_bed_exclusion_forces_relayout(closed: bool) -> None:
     assert result.adapted is True
     assert result.requires_manual_adjustment is False
     assert result.tower_outer_bounds.bottom < 140.0
+    assert wipe_tower_placement._rect_intersects_polygon(Rect(60., 130., 120., 140.), exclusion)
+    assert not wipe_tower_placement._rect_intersects_polygon(Rect(60., 130., 120., 139.), exclusion)
     _assert_safe(result)
+
+
+def test_closed_bed_starting_on_model_edge_keeps_the_open_ring_layout() -> None:
+    bed = ((90., 0.), (180., 0.), (180., 180.), (0., 180.), (0., 0.))
+    request = replace(_request(
+        model_size=(120., 180.), model_height=.64, model_brim=0., material_count=2,
+        purge_volume=12., tower_x=3., tower_y=25., tower_width=20., tower_brim=0.,
+        edge_clearance=0., model_tower_clearance=1.,
+    ), printable_area=bed, layer_height=.16)
+    expected = solve_wipe_tower_placement(request)
+    _assert_safe(expected)
+    assert expected.reason == "adapted_right"
+    assert solve_wipe_tower_placement(replace(request, printable_area=bed + bed[:1])) == expected
+    assert wipe_tower_placement._point_on_segment((90., 0.), bed[0], bed[0])
+    assert not wipe_tower_placement._point_on_segment((89., 120.), bed[0], bed[0])
 
 
 def test_zero_area_bed_exclusions_do_not_block_automatic_layout() -> None:

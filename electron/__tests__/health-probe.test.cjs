@@ -8,6 +8,31 @@ const helper = require(path.join(__dirname, "../backend-endpoint.cjs"));
 
 const health = id => JSON.stringify({ status: "ok", service: "lumina-studio", desktop_instance_id: id });
 
+test("a real socket reset before or during a response leaves the next probe usable", async t => {
+  let attempts = 0;
+  const server = http.createServer((req, res) => {
+    attempts++;
+    if (attempts === 1) {
+      req.socket.destroy();
+      return;
+    }
+    const body = health("owned");
+    res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(body) });
+    if (attempts === 2) {
+      res.write(body.slice(0, 12), () => res.destroy());
+      return;
+    }
+    res.end(body);
+  });
+  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  const url = `http://127.0.0.1:${server.address().port}/api/health`;
+  for (const expected of [false, false, true]) {
+    assert.equal(await helper.probeHealthOnce({ url, instanceId: "owned" }).promise, expected);
+  }
+  assert.equal(attempts, 3);
+});
+
 test("one probe accepts the owned backend and rejects a foreign instance", async t => {
   const owned = http.createServer((_req, res) => {
     res.setHeader("content-type", "application/json");

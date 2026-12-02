@@ -6596,9 +6596,15 @@ def test_gradient_card_material_import_reports_unusable_legacy_archive(
     assert not (target_root / "_sync/index.json").exists()
 
 
+@pytest.mark.parametrize(("parameters", "field"), [
+    ({}, "parameters.channels[0]"),
+    ({"channels": [{"E": [0.3, 0.4, 0.5]}]}, "parameters.channels[0].k"),
+])
 def test_gradient_card_material_import_route_rejects_invalid_stage_a_solver_parameters(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    parameters: dict,
+    field: str,
 ) -> None:
     materials_root = tmp_path / "materials"
     monkeypatch.setattr("core.single_stage.material_files.MATERIALS_DIR", str(materials_root))
@@ -6631,7 +6637,7 @@ def test_gradient_card_material_import_route_rejects_invalid_stage_a_solver_para
         )
         archive.writestr(
             "materials/BrandA/pla-basic/stage_A_parameters.json",
-            json.dumps({"parameters": {}}, ensure_ascii=False, indent=2),
+            json.dumps({"parameters": parameters}, ensure_ascii=False, indent=2),
         )
     uploaded_zip.seek(0)
 
@@ -6648,7 +6654,7 @@ def test_gradient_card_material_import_route_rejects_invalid_stage_a_solver_para
     assert response.status_code == 422
     detail = response.json()["detail"]
     assert "cannot be used by the material solver" in detail
-    assert "parameters.channels[0]" in detail
+    assert field in detail
     assert str(tmp_path) not in str(detail)
     assert (materials_root / "BrandA" / "pla-basic").exists() is False
 
@@ -6899,7 +6905,12 @@ def test_extract_single_stage_route_rejects_bad_zip_and_cleans_temp_file(
     assert store._store == {}
 
 
-def test_extract_single_stage_route_redacts_unsafe_zip_entry() -> None:
+def test_extract_single_stage_route_redacts_unsafe_zip_entry_and_cleans_staging(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr("config.TEMP_DIR", str(tmp_path))
+    monkeypatch.setattr("core.single_stage.processing.TEMP_DIR", str(tmp_path))
     client, store, _ = _client_with_state()
     payload = io.BytesIO()
     with zipfile.ZipFile(payload, "w") as archive:
@@ -6921,6 +6932,7 @@ def test_extract_single_stage_route_redacts_unsafe_zip_entry() -> None:
     assert "Traceback" not in response.text
     assert "Request failed with status code 500" not in response.text
     assert store._store == {}
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_processing_helpers_build_summaries(monkeypatch, tmp_path: Path) -> None:

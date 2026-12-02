@@ -1074,9 +1074,21 @@ app.whenReady().then(async () => {
     await assertPortsAvailable([FRONTEND_PORT]);
   } catch (error) {
     closeSplash();
-    dialog.showErrorBox("Lumina Studio", currentLang === "zh"
-      ? "没有可用的本地启动端口。请关闭多余的本地服务后重试；启动器不会终止其它进程。"
-      : "No local startup port is available. Close unused local services and retry. Other processes will not be terminated.");
+    const messages = {
+      backend_port_state_invalid: [
+        "启动端口记录 backend-port.json 已损坏。请保留该文件，从备份恢复记录后重试。",
+        "The saved startup port in backend-port.json is invalid. Keep the file and restore the record from a backup before retrying.",
+      ],
+      backend_port_state_read_failed: [
+        "无法读取启动端口记录 backend-port.json。请检查该文件的访问权限后重试。",
+        "The startup port record backend-port.json could not be read. Check its file permissions and retry.",
+      ],
+    };
+    const message = messages[error.code] ?? [
+      "没有可用的本地启动端口。请关闭多余的本地服务后重试；启动器不会终止其它进程。",
+      "No local startup port is available. Close unused local services and retry. Other processes will not be terminated.",
+    ];
+    dialog.showErrorBox("Lumina Studio", message[currentLang === "zh" ? 0 : 1]);
     app.quit();
     return;
   }

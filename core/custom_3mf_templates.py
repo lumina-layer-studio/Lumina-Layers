@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any, Mapping, Sequence
 from uuid import UUID, uuid4
 import zipfile
 
+from core.errors import InvalidSavedTemplateError
+
 if TYPE_CHECKING:
     from core.print_layers import ExportPlan
     from utils.fatcat_metadata import MetadataTarget
@@ -125,8 +127,17 @@ def list_templates() -> list[dict[str, Any]]:
 
 def load_template(template_id: str) -> dict[str, Any]:
     """Load saved settings with source slicer identity. / 加载配置及来源切片软件标识。"""
-    document = json.loads(_path(template_id).read_text(encoding="utf-8"))
-    return _settings_with_source(document["settings"], document["metadata"])
+    path = _path(template_id)
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+        settings, metadata = document["settings"], document["metadata"]
+        if not isinstance(settings, dict) or not isinstance(metadata, dict):
+            raise TypeError("Saved 3MF template settings and metadata must be objects")
+        return _settings_with_source(settings, metadata)
+    except (ValueError, KeyError, TypeError) as error:
+        raise InvalidSavedTemplateError(
+            "The saved 3MF template is damaged. Import the original template again."
+        ) from error
 
 
 def _settings_with_source(settings: Mapping[str, Any], metadata: Mapping[str, Any]) -> dict[str, Any]:

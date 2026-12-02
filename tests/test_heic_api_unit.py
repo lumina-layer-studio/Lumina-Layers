@@ -7,8 +7,10 @@ Validates: Requirements 4.1, 4.2, 1.2
 """
 
 import asyncio
+import errno
 import io
 import os
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -127,6 +129,50 @@ class TestUploadToTempfileWriteSafety:
             asyncio.run(upload_to_tempfile(_make_upload_file("sample.bin", b"payload")))
 
         assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.parametrize("max_bytes", [None, 1024])
+    def test_cancelled_upload_closes_fd_and_removes_temporary_file(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, max_bytes: int | None,
+    ) -> None:
+        monkeypatch.setattr("config.TEMP_DIR", str(tmp_path))
+        mkstemp = file_bridge.tempfile.mkstemp
+        created: list[int] = []
+
+        def remember_fd(*args, **kwargs):
+            fd, path = mkstemp(*args, **kwargs)
+            created.append(fd)
+            return fd, path
+
+        monkeypatch.setattr(file_bridge.tempfile, "mkstemp", remember_fd)
+
+        async def cancel_during_read() -> None:
+            reading = asyncio.Event()
+            upload = _make_upload_file("sample.bin")
+
+            async def read(_size: int = -1) -> bytes:
+                reading.set()
+                await asyncio.Future()
+                return b""
+
+            upload.read.side_effect = read
+            task = asyncio.create_task(upload_to_tempfile(upload, max_bytes=max_bytes))
+            await asyncio.wait_for(reading.wait(), timeout=2)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        asyncio.run(cancel_during_read())
+        (fd,) = created
+        try:
+            with pytest.raises(OSError) as error:
+                os.fstat(fd)
+            assert error.value.errno == errno.EBADF
+            assert list(tmp_path.iterdir()) == []
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 # ── Test 1: ensure_png_tempfile raises 422 when HAS_HEIF=False ────────

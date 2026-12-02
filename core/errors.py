@@ -59,6 +59,10 @@ class CoreValidationError(CoreError):
         super().__init__(detail=detail, error_type="core_validation_error")
 
 
+class InvalidSavedTemplateError(CoreValidationError, ValueError):
+    """A saved template could be read but its document is damaged."""
+
+
 class MaterialSyncBusyError(CoreError, RuntimeError):
     def __init__(self, detail: str = "耗材库正在入库，请稍候重试。 / The material library is busy; please retry shortly."):
         super().__init__(detail, "material_sync_busy")

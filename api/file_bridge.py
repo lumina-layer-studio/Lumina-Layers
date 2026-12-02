@@ -1,3 +1,4 @@
+import asyncio
 import io
 import os
 import tempfile
@@ -220,7 +221,7 @@ async def upload_to_tempfile(
                 )
             _write_all(fd, chunk)
         os.close(fd)
-    except (OSError, RuntimeError, ValueError):
+    except (OSError, RuntimeError, ValueError, asyncio.CancelledError):
         with suppress(OSError):
             os.close(fd)
         with suppress(OSError):

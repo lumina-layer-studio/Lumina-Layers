@@ -96,7 +96,7 @@ async function fixture(t, platform, mode = "healthy", prepareUserData = () => {}
   const screen = new EventEmitter();
   screen.getPrimaryDisplay = () => display;
   screen.getDisplayMatching = () => display;
-  let healthCallback;
+  const healthRequests = [];
   let keychainProbes = 0;
   const modules = {
     electron: {
@@ -121,8 +121,9 @@ async function fixture(t, platform, mode = "healthy", prepareUserData = () => {}
         assert.equal(port, 8001);
         return contributionServer;
       },
-      selectBackendEndpoint: async () => {
+      selectBackendEndpoint: async (options) => {
         if (mode === "port-busy") throw new Error("port_in_use");
+        if (mode === "port-state") return nativeRequire("./backend-endpoint.cjs").selectBackendEndpoint(options);
         return { port: 8001, origin: "http://127.0.0.1:8001", healthUrl: "http://127.0.0.1:8001/api/health", instanceId: "source-test", previousPort: null, previousOrigin: null };
       },
     },
@@ -138,9 +139,9 @@ async function fixture(t, platform, mode = "healthy", prepareUserData = () => {}
       execSync(command) { commands.push(command); return "node\n"; },
     },
     http: { get(_url, callback) {
-      healthCallback = callback;
       const request = new EventEmitter();
       request.setTimeout = () => {}; request.destroy = () => {};
+      healthRequests.push({ request, callback });
       return request;
     } },
     net: { connect(_port, _host, connected) {
@@ -173,19 +174,19 @@ async function fixture(t, platform, mode = "healthy", prepareUserData = () => {}
     process: { platform, argv, env: { LUMINA_MATERIAL_REGISTRY_URL: "https://custom.example/materials" },
       kill(pid, signal) { signals.push({ pid, signal }); } },
   }, { filename: mainPath });
-  await until(() => healthCallback || app.quitted);
+  await until(() => healthRequests.length || app.quitted);
   if (platform === "darwin") {
     assert.equal(keychainProbes, 0, "macOS startup must never probe safeStorage before Studio opens");
   }
   const mainWindow = () => windows.find(w => w.options.title === "Lumina Studio 2");
-  return { app, children, dialogs, errors, commands, signals, ipcMain, ipcHandlers, mainWindow, externalUrls,
+  return { app, children, dialogs, errors, commands, signals, ipcMain, ipcHandlers, mainWindow, externalUrls, healthRequests,
     menu: () => applicationMenu,
     portStatePath: path.join(root, "backend-port.json"),
     interfaceScalePath: path.join(root, "interface-scale.json"),
     async healthy() {
       const response = new EventEmitter();
       Object.assign(response, { statusCode: 200, headers: { "content-type": "application/json" } });
-      healthCallback(response);
+      healthRequests.at(-1).callback(response);
       response.emit("data", Buffer.from(JSON.stringify({ status: "ok", service: "lumina-studio", desktop_instance_id: "source-test" })));
       response.emit("end");
       await until(mainWindow);
@@ -364,6 +365,54 @@ test("source desktop reports port conflicts before spawning children", async t =
   assert.equal(f.children.length, 0);
   assert.equal(f.errors.length, 1);
   assert.equal(f.app.quitted, true);
+});
+
+test("source desktop identifies a damaged saved port and preserves the state file", async t => {
+  const corrupted = '{"schemaVersion":1,"port":65536}';
+  const f = await fixture(t, "darwin", "port-state", root => {
+    fs.writeFileSync(path.join(root, "backend-port.json"), corrupted);
+  });
+  assert.equal(f.children.length, 0);
+  assert.equal(f.app.quitted, true);
+  assert.match(f.errors[0][1], /backend-port\.json/);
+  assert.equal(fs.readFileSync(f.portStatePath, "utf8"), corrupted);
+});
+
+test("source desktop reports an unreadable saved port as a file access error", async t => {
+  const f = await fixture(t, "win32", "port-state", root => {
+    fs.mkdirSync(path.join(root, "backend-port.json"));
+  });
+  assert.equal(f.children.length, 0);
+  assert.equal(f.app.quitted, true);
+  assert.match(f.errors[0][1], /backend-port\.json.*访问权限/);
+  assert.equal(fs.statSync(f.portStatePath).isDirectory(), true);
+});
+
+test("source desktop commits its port only after retrying failed health probes", async t => {
+  const f = await fixture(t, "win32");
+  const valid = JSON.stringify({ status: "ok", service: "lumina-studio", desktop_instance_id: "source-test" });
+  const responses = [
+    [503, valid],
+    [200, valid.slice(0, -1)],
+    [200, valid.replace("source-test", "other-instance")],
+  ];
+  for (const [index, [statusCode, body]] of responses.entries()) {
+    const response = new EventEmitter();
+    Object.assign(response, { statusCode, headers: { "content-type": "application/json" } });
+    f.healthRequests[index].callback(response);
+    response.emit("data", Buffer.from(body));
+    response.emit("end");
+    await until(() => f.healthRequests.length === index + 2);
+    assert.equal(fs.existsSync(f.portStatePath), false);
+  }
+  f.healthRequests.at(-1).request.emit("error", Object.assign(new Error("socket reset"), { code: "ECONNRESET" }));
+  await until(() => f.healthRequests.length === 5);
+  assert.equal(f.children.length, 1);
+  assert.equal(f.mainWindow(), undefined);
+  assert.equal(fs.existsSync(f.portStatePath), false);
+  await f.healthy();
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.portStatePath, "utf8")), { schemaVersion: 1, port: 8001 });
+  assert.equal(f.mainWindow().visible, true);
 });
 
 test("source desktop reports an exited backend and quits", async t => {

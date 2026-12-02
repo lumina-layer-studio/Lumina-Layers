@@ -78,6 +78,12 @@ export function sampleArtworkCells(
   if (!context) return null;
 
   try {
+    // Magnification must not bleed neighboring alpha into a one-pixel hole.
+    // Keep filtering when shrinking artwork so thin strokes retain coverage.
+    if ("width" in image && "height" in image
+      && Number(image.width) <= canvas.width && Number(image.height) <= canvas.height) {
+      context.imageSmoothingEnabled = false;
+    }
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
     const rgba = context.getImageData(0, 0, canvas.width, canvas.height).data;
     const solidMask = new Uint8Array(width * height);
@@ -118,10 +124,7 @@ export function sampleArtworkCells(
   }
 }
 
-/**
- * Build a lightweight heightfield with walls along every visible artwork boundary.
- * 构建沿可见图稿边界（含孔洞）封边的轻量高度场，使浮雕侧视时不会悬空。
- */
+/** Each occupied sample owns a flat top and the walls exposed above its neighbors. */
 export function buildHeightmapSurfaceGeometry({
   modelWidth,
   modelHeight,
@@ -141,106 +144,121 @@ export function buildHeightmapSurfaceGeometry({
   solidCellMask?: Uint8Array;
   solidCellColorsSrgb?: Uint8Array;
 }): THREE.BufferGeometry {
-  const columns = Math.max(2, Math.trunc(sampleWidth));
-  const rows = Math.max(2, Math.trunc(sampleHeight));
-  const cellColumns = columns - 1;
-  const cellRows = rows - 1;
-  if (heights.length !== columns * rows) {
+  const columns = Math.max(1, Math.trunc(sampleWidth));
+  const rows = Math.max(1, Math.trunc(sampleHeight));
+  const cellCount = columns * rows;
+  if (heights.length !== cellCount) {
     throw new Error("Heightmap sample count does not match its grid dimensions");
   }
-  if (solidCellMask && solidCellMask.length !== cellColumns * cellRows) {
+  if (solidCellMask && solidCellMask.length !== cellCount) {
     throw new Error("Artwork mask count does not match its heightmap cells");
   }
   if (
     solidCellColorsSrgb
-    && solidCellColorsSrgb.length !== cellColumns * cellRows * 3
+    && solidCellColorsSrgb.length !== cellCount * 3
   ) {
     throw new Error("Artwork colour count does not match its heightmap cells");
   }
 
   const baseHeight = Number.isFinite(skirtBaseHeightMm)
-    ? Math.max(0, skirtBaseHeightMm)
+    ? Math.fround(Math.max(0, skirtBaseHeightMm))
     : 0;
-  const topGeometry = new THREE.PlaneGeometry(
-    modelWidth,
-    modelHeight,
-    columns - 1,
-    rows - 1,
-  );
-  const topPositions = topGeometry.getAttribute("position") as THREE.BufferAttribute;
-  for (let index = 0; index < topPositions.count; index += 1) {
-    const requestedHeight = heights[index];
-    topPositions.setZ(
-      index,
-      Number.isFinite(requestedHeight)
-        ? Math.max(baseHeight, requestedHeight)
-        : baseHeight,
-    );
+  const cellHeights = new Float32Array(cellCount);
+  for (let index = 0; index < cellCount; index += 1) {
+    cellHeights[index] = Number.isFinite(heights[index])
+      ? Math.max(baseHeight, heights[index])
+      : baseHeight;
   }
-
-  const positions = Array.from(topPositions.array);
-  const uvs = Array.from(topGeometry.getAttribute("uv").array);
-  const colors = new Array(topPositions.count * 3).fill(1);
-  const topIndices = Array.from(topGeometry.getIndex()?.array ?? []);
-  const wallIndices: number[] = [];
-  topGeometry.dispose();
-
   const isSolidCell = (row: number, column: number): boolean => (
     row >= 0
-    && row < cellRows
+    && row < rows
     && column >= 0
-    && column < cellColumns
-    && (!solidCellMask || solidCellMask[row * cellColumns + column] !== 0)
+    && column < columns
+    && (!solidCellMask || solidCellMask[row * columns + column] !== 0)
+  );
+  const visibleHeight = (row: number, column: number): number => (
+    isSolidCell(row, column) ? cellHeights[row * columns + column] : baseHeight
   );
 
-  const addSkirtSegment = (
-    start: number,
-    end: number,
-    sampleU: number,
-    sampleV: number,
-    color: THREE.Color,
-  ) => {
-    const [startX, startY, startZ] = positions.slice(start * 3, start * 3 + 3);
-    const [endX, endY, endZ] = positions.slice(end * 3, end * 3 + 3);
-    const vertexStart = positions.length / 3;
-    positions.push(
-      startX, startY, startZ,
-      endX, endY, endZ,
-      startX, startY, baseHeight,
-      endX, endY, baseHeight,
-    );
-    // Sample every wall vertex from the adjacent visible cell so the opaque
-    // wall material keeps a representative edge colour.
-    uvs.push(
-      sampleU, sampleV,
-      sampleU, sampleV,
-      sampleU, sampleV,
-      sampleU, sampleV,
-    );
-    colors.push(
-      color.r, color.g, color.b,
-      color.r, color.g, color.b,
-      color.r, color.g, color.b,
-      color.r, color.g, color.b,
-    );
-    wallIndices.push(
+  let topCount = 0;
+  let wallCount = 0;
+  for (let row = 0; row < rows; row += 1) {
+    for (let column = 0; column < columns; column += 1) {
+      if (!isSolidCell(row, column)) continue;
+      topCount += 1;
+      const height = cellHeights[row * columns + column];
+      if (height > visibleHeight(row - 1, column)) wallCount += 1;
+      if (height > visibleHeight(row, column + 1)) wallCount += 1;
+      if (height > visibleHeight(row + 1, column)) wallCount += 1;
+      if (height > visibleHeight(row, column - 1)) wallCount += 1;
+    }
+  }
+
+  // Exact-size typed buffers avoid amplifying the bounded grid into large JS
+  // arrays and extra BufferAttribute copies. Each face owns its hard normals.
+  const vertexCount = (topCount + wallCount) * 4;
+  const positions = new Float32Array(vertexCount * 3);
+  const normals = new Float32Array(vertexCount * 3);
+  const uvs = new Float32Array(vertexCount * 2);
+  const colors = new Float32Array(vertexCount * 3).fill(1);
+  // WebGL2 reserves the largest 16-bit index for primitive restart.
+  const indices = vertexCount >= 65_536
+    ? new Uint32Array((topCount + wallCount) * 6)
+    : new Uint16Array((topCount + wallCount) * 6);
+  const addQuad = (
+    faceIndex: number,
+    points: number[],
+    quadUvs: number[],
+    normalX: number,
+    normalY: number,
+    normalZ: number,
+    color?: THREE.Color,
+  ): void => {
+    const vertexStart = faceIndex * 4;
+    positions.set(points, vertexStart * 3);
+    uvs.set(quadUvs, vertexStart * 2);
+    for (let corner = 0; corner < 4; corner += 1) {
+      const offset = (vertexStart + corner) * 3;
+      normals[offset] = normalX;
+      normals[offset + 1] = normalY;
+      normals[offset + 2] = normalZ;
+      if (color) {
+        colors[offset] = color.r;
+        colors[offset + 1] = color.g;
+        colors[offset + 2] = color.b;
+      }
+    }
+    indices.set([
       vertexStart, vertexStart + 1, vertexStart + 2,
-      vertexStart + 1, vertexStart + 3, vertexStart + 2,
-    );
+      vertexStart, vertexStart + 2, vertexStart + 3,
+    ], faceIndex * 6);
   };
 
-  const wallColor = new THREE.Color(1, 1, 1);
-  for (let row = 0; row < cellRows; row += 1) {
-    for (let column = 0; column < cellColumns; column += 1) {
+  let topFace = 0;
+  let wallFace = topCount;
+  const wallColor = new THREE.Color();
+  for (let row = 0; row < rows; row += 1) {
+    const topV = 1 - row / rows;
+    const bottomV = 1 - (row + 1) / rows;
+    const topY = (topV - 0.5) * modelHeight;
+    const bottomY = (bottomV - 0.5) * modelHeight;
+    for (let column = 0; column < columns; column += 1) {
       if (!isSolidCell(row, column)) continue;
-      const topLeft = row * columns + column;
-      const topRight = topLeft + 1;
-      const bottomLeft = topLeft + columns;
-      const bottomRight = bottomLeft + 1;
-
-      const sampleU = (column + 0.5) / cellColumns;
-      const sampleV = 1 - (row + 0.5) / cellRows;
-      const cellIndex = row * cellColumns + column;
+      const leftU = column / columns;
+      const rightU = (column + 1) / columns;
+      const leftX = (leftU - 0.5) * modelWidth;
+      const rightX = (rightU - 0.5) * modelWidth;
+      const cellIndex = row * columns + column;
+      const height = cellHeights[cellIndex];
+      addQuad(topFace++, [
+        leftX, topY, height,
+        leftX, bottomY, height,
+        rightX, bottomY, height,
+        rightX, topY, height,
+      ], [leftU, topV, leftU, bottomV, rightU, bottomV, rightU, topV], 0, 0, 1);
+      const sampleU = (column + 0.5) / columns;
+      const sampleV = 1 - (row + 0.5) / rows;
+      const wallUvs = [sampleU, sampleV, sampleU, sampleV, sampleU, sampleV, sampleU, sampleV];
       if (solidCellColorsSrgb) {
         const colorOffset = cellIndex * 3;
         wallColor.setRGB(
@@ -249,39 +267,39 @@ export function buildHeightmapSurfaceGeometry({
           (solidCellColorsSrgb[colorOffset + 2] ?? 255) / 255,
           THREE.SRGBColorSpace,
         );
-      } else {
-        wallColor.setRGB(1, 1, 1);
       }
-      if (!isSolidCell(row - 1, column)) {
-        addSkirtSegment(topLeft, topRight, sampleU, sampleV, wallColor);
-      }
-      if (!isSolidCell(row, column + 1)) {
-        addSkirtSegment(topRight, bottomRight, sampleU, sampleV, wallColor);
-      }
-      if (!isSolidCell(row + 1, column)) {
-        addSkirtSegment(bottomRight, bottomLeft, sampleU, sampleV, wallColor);
-      }
-      if (!isSolidCell(row, column - 1)) {
-        addSkirtSegment(bottomLeft, topLeft, sampleU, sampleV, wallColor);
-      }
+      const addWall = (
+        startX: number,
+        startY: number,
+        endX: number,
+        endY: number,
+        lowerHeight: number,
+        normalX: number,
+        normalY: number,
+      ): void => {
+        if (height <= lowerHeight) return;
+        addQuad(wallFace++, [
+          startX, startY, height,
+          endX, endY, height,
+          endX, endY, lowerHeight,
+          startX, startY, lowerHeight,
+        ], wallUvs, normalX, normalY, 0, wallColor);
+      };
+      addWall(leftX, topY, rightX, topY, visibleHeight(row - 1, column), 0, 1);
+      addWall(rightX, topY, rightX, bottomY, visibleHeight(row, column + 1), 1, 0);
+      addWall(rightX, bottomY, leftX, bottomY, visibleHeight(row + 1, column), 0, -1);
+      addWall(leftX, bottomY, leftX, topY, visibleHeight(row, column - 1), -1, 0);
     }
   }
 
   const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute(
-    "position",
-    new THREE.Float32BufferAttribute(positions, 3),
-  );
-  geometry.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
-  geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-  geometry.setIndex([...topIndices, ...wallIndices]);
-  if (topIndices.length > 0) {
-    geometry.addGroup(0, topIndices.length, 0);
-  }
-  if (wallIndices.length > 0) {
-    geometry.addGroup(topIndices.length, wallIndices.length, 1);
-  }
-  geometry.computeVertexNormals();
+  geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
+  geometry.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+  geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+  if (topCount > 0) geometry.addGroup(0, topCount * 6, 0);
+  if (wallCount > 0) geometry.addGroup(topCount * 6, wallCount * 6, 1);
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
   return geometry;

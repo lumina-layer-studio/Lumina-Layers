@@ -57,14 +57,15 @@ function readLightweightGrayscale(image: CanvasImageSource): {
   const sourceSize = textureImageSize(image);
   if (!sourceSize) return null;
   const scale = Math.min(1, MAX_HEIGHTMAP_GRID_EDGE / Math.max(sourceSize.width, sourceSize.height));
-  const width = Math.max(2, Math.round(sourceSize.width * scale));
-  const height = Math.max(2, Math.round(sourceSize.height * scale));
+  const width = Math.max(1, Math.round(sourceSize.width * scale));
+  const height = Math.max(1, Math.round(sourceSize.height * scale));
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
   const context = canvas.getContext("2d", { willReadFrequently: true });
   if (!context) return null;
   try {
+    context.imageSmoothingEnabled = false;
     context.drawImage(image, 0, 0, width, height);
     const rgba = context.getImageData(0, 0, width, height).data;
     const grayscale = new Uint8Array(width * height);
@@ -97,8 +98,8 @@ function buildSurfaceResources({
   if (!samples) return null;
   const artworkCells = sampleArtworkCells(
     artworkImage,
-    samples.width - 1,
-    samples.height - 1,
+    samples.width,
+    samples.height,
     Math.ceil(ARTWORK_ALPHA_TEST * 255),
   );
   if (!artworkCells) return null;

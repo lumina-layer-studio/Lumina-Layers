@@ -1,0 +1,114 @@
+/* Precision 3D OLED face overlay aligned to lumina-box-v04.glb display cover.
+ * All workspace chrome, cards, wells, dividers and controls use Lumina Studio's
+ * native design tokens in index.css + panelPrimitives.tsx. */
+
+.box-virtual-face {
+  position: relative;
+  width: 240px;
+  height: 240px;
+  pointer-events: none;
+  user-select: none;
+  backface-visibility: hidden;
+}
+
+.box-virtual-oled {
+  position: absolute;
+  left: 60px;
+  top: 97.5px;
+  width: 120px;
+  height: 60px;
+  background: #081218;
+  border: 1px solid #475569;
+  border-radius: 2px;
+  image-rendering: pixelated;
+}
+
+.box-virtual-oled-hd {
+  image-rendering: auto;
+  background: #050b12;
+}
+
+.box-virtual-key {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  pointer-events: auto;
+  cursor: pointer;
+  outline: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+.box-virtual-key:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.box-virtual-key::before {
+  content: "";
+  position: absolute;
+  width: 26px;
+  height: 26px;
+  left: 9px;
+  top: 9px;
+  border-radius: 9999px;
+  background: #334155;
+  border: 1px solid #94a3b8;
+  transition: background-color 110ms ease, border-color 110ms ease, transform 70ms cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+.box-virtual-key span {
+  position: relative;
+  color: #f8fafc;
+  font: 600 14px/1 system-ui, sans-serif;
+  transition: transform 70ms cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+.box-virtual-key:focus-visible::before {
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.55);
+}
+
+.box-virtual-key:enabled:hover::before {
+  background: #2563eb;
+  border-color: #93c5fd;
+}
+
+.box-virtual-key:enabled:active::before {
+  background: #1d4ed8;
+  border-color: #bfdbfe;
+  transform: scale(0.9);
+}
+
+.box-virtual-key:enabled:active span {
+  transform: translateY(0.5px) scale(0.95);
+}
+
+.box-virtual-fallback {
+  height: 100%;
+  container-type: size;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 26px 4px 2px;
+  text-align: center;
+}
+
+.box-virtual-fallback .box-virtual-face {
+  background: #1e293b;
+  border-radius: 16px;
+  border: 1px solid #475569;
+}
+
+@container (max-height: 275px) {
+  .box-virtual-fallback .box-virtual-face { zoom: .7; }
+}

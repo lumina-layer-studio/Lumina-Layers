@@ -168,3 +168,5 @@ Guided capture discovers authorized official USB devices and verifies the panel 
 Each slot uses five distinct, stable reflection samples spanning at least 1.8 seconds of device time. Manual alignment still compares the formal measurement with the live plateau. Older firmware without live readings accepts explicit alignment. The first backing pair freezes both creation dataset IDs. History actions target the selected dataset alone.
 
 The browser journals the capture ID, slot, formal measurement and run cursor together before submitting a reading. On resume it checks the selected server record and replays an uncommitted request with its original identity. A legacy pending-only record can be resumed or discarded. Profile fitting and saving the material archive are separate from committing the readings.
+
+The 3D guide draws the hardware menu and readings on a high-resolution simulated OLED. Device Tools displays the original 128 × 64 framebuffer. The four hardware buttons remain available on the flat display when WebGL is unavailable.

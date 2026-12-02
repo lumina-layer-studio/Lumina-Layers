@@ -1,5 +1,6 @@
 """Reject damaged assets at the HTTP boundary and keep native 3MF paths usable."""
 
+from copy import copy
 from io import BytesIO
 import json
 from pathlib import Path
@@ -47,7 +48,7 @@ def _rewritten_template(settings: str | bytes) -> bytes:
 def test_invalid_3mf_container_returns_readable_json_and_writes_no_template(template_api, payload):
     client, root = template_api
     response = client.post(TEMPLATE_ROUTE, files={"file": ("损坏 模板.3mf", payload)})
-    assert response.status_code == 400
+    assert response.status_code == 422
     assert "printer and material settings" in response.json()["detail"]
     assert list(root.glob("*")) == []
 
@@ -55,7 +56,7 @@ def test_invalid_3mf_container_returns_readable_json_and_writes_no_template(temp
 def test_3mf_import_rejects_undecodable_settings_without_publishing_a_template(template_api):
     client, root = template_api
     response = client.post(TEMPLATE_ROUTE, files={"file": ("bad config.3mf", _rewritten_template(b"\xff"))})
-    assert response.status_code == 400
+    assert response.status_code == 422
     assert "printer and material settings" in response.json()["detail"]
     assert list(root.glob("*")) == []
 
@@ -65,6 +66,54 @@ def test_invalid_template_id_returns_json_before_touching_local_storage(template
     response = client.delete(f"{TEMPLATE_ROUTE}/invalid:template")
     assert response.status_code == 400
     assert response.json()["detail"] == "Invalid custom 3MF template ID"
+    assert not root.exists()
+
+
+@pytest.mark.parametrize(("limit", "value", "code"), [
+    ("TEMPLATE_MAX_ARCHIVE_BYTES", 64, "zip_archive_too_large"),
+    ("TEMPLATE_MAX_ENTRIES", 1, "zip_too_many_entries"),
+    ("TEMPLATE_MAX_PART_BYTES", 4, "zip_entry_too_large"),
+    ("TEMPLATE_MAX_EXPANDED_BYTES", 8, "zip_expanded_too_large"),
+])
+def test_import_budget_preserves_existing_template(template_api, monkeypatch, limit, value, code):
+    client, root = template_api
+    payload = NATIVE_TEMPLATE.read_bytes()
+    original = client.post(TEMPLATE_ROUTE, files={"file": ("original.3mf", payload)})
+    assert original.status_code == 200, original.text
+    saved = root / f"{original.json()['id']}.json"
+    saved_bytes = saved.read_bytes()
+    monkeypatch.setattr(custom_3mf_templates, limit, value, raising=False)
+
+    response = client.post(TEMPLATE_ROUTE, files={"file": ("over budget.3mf", payload)})
+
+    assert response.status_code == 413
+    assert response.json()["detail"]["code"] == code
+    assert list(root.iterdir()) == [saved]
+    assert saved.read_bytes() == saved_bytes
+
+
+def test_3mf_bounds_part_read_when_declared_size_is_lower(template_api, monkeypatch):
+    client, root = template_api
+    payload = NATIVE_TEMPLATE.read_bytes()
+    original_getinfo = ZipFile.getinfo
+    original_infolist = ZipFile.infolist
+
+    def declared_info(info):
+        if info.filename == SETTINGS_PART:
+            info = copy(info)
+            info.file_size = 2
+        return info
+
+    with ZipFile(BytesIO(payload)) as archive:
+        limit = archive.getinfo(SETTINGS_PART).file_size - 1
+    monkeypatch.setattr(ZipFile, "getinfo", lambda archive, name: declared_info(original_getinfo(archive, name)))
+    monkeypatch.setattr(ZipFile, "infolist", lambda archive: [declared_info(info) for info in original_infolist(archive)])
+    monkeypatch.setattr(custom_3mf_templates, "TEMPLATE_MAX_PART_BYTES", limit, raising=False)
+
+    response = client.post(TEMPLATE_ROUTE, files={"file": ("template.3mf", payload)})
+
+    assert response.status_code == 413
+    assert response.json()["detail"]["code"] == "zip_entry_too_large"
     assert not root.exists()
 
 

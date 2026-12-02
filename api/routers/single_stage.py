@@ -13,8 +13,10 @@ import tempfile
 import uuid
 import zipfile
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Callable
 from urllib.parse import urlparse
+from collections.abc import AsyncIterator
 
 import anyio
 import numpy as np
@@ -26,7 +28,7 @@ from api.errors import internal_processing_error, preview_session_expired, to_ht
 from api.colorchecker_artifacts import load_colorchecker_full_rgb, scale_corner_points
 from api.dependencies import get_file_registry, get_session_store, get_worker_pool
 from api.export_device_validation import validate_export_device_selection
-from api.file_bridge import ndarray_to_png_bytes, upload_to_ndarray, upload_to_tempfile
+from api.file_bridge import UploadTooLargeError, ndarray_to_png_bytes, run_file_work, upload_to_ndarray, upload_to_tempfile
 from api.file_registry import FileRegistry
 from api.local_origin_guard import require_local_app_origin
 from api.schemas.single_stage import (
@@ -164,6 +166,8 @@ from core.single_stage import (
     save_stage_a_material_archive,
     update_saved_stage_a_material_archive_metadata,
 )
+from core.single_stage import processing
+from core.zip_budget import ZipBudgetError, check_zip_archive_size
 
 router = APIRouter(prefix="/api/extractor", tags=["Extractor"])
 log = get_logger(__name__)
@@ -588,6 +592,18 @@ def _rollback_imported_materials(directory_names: list[str]) -> None:
             pass
 
 
+def _material_library_write_lock(request: Request) -> asyncio.Lock:
+    lock = getattr(request.app.state, "gradient_card_library_write_lock", None)
+    if lock is None:
+        lock = request.app.state.gradient_card_library_write_lock = asyncio.Lock()
+    return lock
+
+
+async def _serialize_material_library_writes(request: Request) -> AsyncIterator[None]:
+    async with _material_library_write_lock(request):
+        yield
+
+
 MaterialDirectoryBackup = tuple[Path, Path, Path]
 NewMaterialCandidateSnapshot = tuple[Path, str, set[Path]]
 
@@ -947,14 +963,25 @@ async def extractor_extract_single_stage(
     zip_path: str | None = None
     session_id: str | None = None
     try:
-        zip_path = await upload_to_tempfile(dataset_zip, suffix=".zip")
-        result = extract_single_stage_dataset(zip_path)
+        limit = processing.DATASET_MAX_ARCHIVE_BYTES
+        if dataset_zip.size is not None:
+            check_zip_archive_size(dataset_zip.size, limit)
+        zip_path = await upload_to_tempfile(dataset_zip, suffix=".zip", max_bytes=limit, offload=True)
+        result = await run_file_work(
+            partial(extract_single_stage_dataset, zip_path),
+            discard=lambda extracted: _remove_path_safely(extracted.stage_json_path),
+        )
         session_id = store.create()
         store.register_temp_file(session_id, zip_path)
         store.register_temp_file(session_id, result.stage_json_path)
         store.put(session_id, "single_stage_stage_json_path", result.stage_json_path)
         store.put(session_id, "single_stage_dataset_summary", result.dataset_summary)
         store.put(session_id, "single_stage_warnings", result.warnings)
+    except UploadTooLargeError as exc:
+        error = ZipBudgetError(f"ZIP compressed size exceeds {limit} bytes.", "zip_archive_too_large")
+        raise to_http_exception(error, "calibration") from exc
+    except ZipBudgetError as exc:
+        raise to_http_exception(exc, "calibration") from exc
     except FileNotFoundError as e:
         _raise_internal_route_error(
             e,
@@ -1055,7 +1082,7 @@ async def extractor_fit_stage_a(
         sid_for_registry = session_id
         source_mode = "session"
     elif stage_json is not None:
-        stage_json_path = await upload_to_tempfile(stage_json, suffix=".json")
+        stage_json_path = await upload_to_tempfile(stage_json, suffix=".json", offload=True)
         sid_for_registry = store.create()
         created_session_for_upload = True
         store.register_temp_file(sid_for_registry, stage_json_path)
@@ -1068,8 +1095,15 @@ async def extractor_fit_stage_a(
         )
 
     try:
-        result = fit_stage_a_from_stage_json(stage_json_path)
-    except FileNotFoundError as e:
+        result = await run_file_work(
+            partial(fit_stage_a_from_stage_json, stage_json_path),
+            discard=lambda fitted: _remove_path_safely(fitted.params_path),
+        )
+    except asyncio.CancelledError:
+        if created_session_for_upload:
+            _close_session_safely(store, registry, sid_for_registry)
+        raise
+    except (ValueError, TypeError, OSError, RuntimeError) as e:
         if source_mode == "session" and _is_missing_stage_json_path(stage_json_path):
             raise _expired_stage_json_exception() from e
         if created_session_for_upload:
@@ -1080,18 +1114,17 @@ async def extractor_fit_stage_a(
             event="extractor_fit_stage_a_failed",
             session_id=sid_for_registry,
         )
-    except (ValueError, TypeError, OSError, RuntimeError) as e:
-        if created_session_for_upload:
-            _close_session_safely(store, registry, sid_for_registry)
-        _raise_internal_route_error(
-            e,
-            context="Stage A fitting",
-            event="extractor_fit_stage_a_failed",
-            session_id=sid_for_registry,
-        )
 
     try:
-        params_id = _register_stage_a_params_download(registry, result.params_path)
+        params_id = await run_file_work(
+            partial(_register_stage_a_params_download, registry, result.params_path),
+            discard=registry.cleanup_file,
+        )
+    except asyncio.CancelledError:
+        _remove_path_safely(result.params_path)
+        if created_session_for_upload:
+            _close_session_safely(store, registry, sid_for_registry)
+        raise
     except Exception as exc:
         _remove_path_safely(result.params_path)
         if created_session_for_upload:
@@ -1107,6 +1140,10 @@ async def extractor_fit_stage_a(
     store.register_temp_file(sid_for_registry, result.params_path)
     store.put(sid_for_registry, "stage_a_params_path", result.params_path)
     store.put(sid_for_registry, "stage_a_fit_summary", result.fit_summary)
+    if source_mode == "session" and not store.exists(sid_for_registry):
+        registry.cleanup_file(params_id)
+        _remove_path_safely(result.params_path)
+        raise _expired_stage_json_exception()
 
     log.info(
         "Stage A parameters fitted",
@@ -1214,7 +1251,7 @@ async def extractor_extract_gradient_card_stage_a(
     session_id: str | None = None
     try:
         if white_colorchecker_file_id:
-            white_rgb = load_colorchecker_full_rgb(registry, white_colorchecker_file_id)
+            white_rgb = await run_file_work(partial(load_colorchecker_full_rgb, registry, white_colorchecker_file_id))
             white_points = scale_corner_points(
                 white_points,
                 source_width=white_corner_points_width,
@@ -1227,7 +1264,7 @@ async def extractor_extract_gradient_card_stage_a(
                 raise HTTPException(status_code=422, detail="white_image is required")
             white_rgb = await upload_to_ndarray(white_image)
         if black_colorchecker_file_id:
-            black_rgb = load_colorchecker_full_rgb(registry, black_colorchecker_file_id)
+            black_rgb = await run_file_work(partial(load_colorchecker_full_rgb, registry, black_colorchecker_file_id))
             black_points = scale_corner_points(
                 black_points,
                 source_width=black_corner_points_width,
@@ -1240,8 +1277,9 @@ async def extractor_extract_gradient_card_stage_a(
                 raise HTTPException(status_code=422, detail="black_image is required")
             black_rgb = await upload_to_ndarray(black_image)
 
-        zip_path = await upload_to_tempfile(dataset_zip, suffix=".zip")
-        result = extract_stage_a_material_from_gradient_cards(
+        zip_path = await upload_to_tempfile(dataset_zip, suffix=".zip", offload=True)
+        result = await run_file_work(partial(
+            extract_stage_a_material_from_gradient_cards,
             white_rgb,
             black_rgb,
             white_points,
@@ -1250,7 +1288,7 @@ async def extractor_extract_gradient_card_stage_a(
             manual_white_orientation=manual_white,
             manual_black_orientation=manual_black,
             image_source=validated_image_source,
-        )
+        ), discard=lambda extracted: _remove_path_safely(extracted.params_path))
         session_id = store.create()
         bind_session_id(session_id)
         store.register_temp_file(session_id, zip_path)
@@ -1336,7 +1374,7 @@ async def extractor_extract_gradient_card_stage_a(
     )
 
 
-@router.post("/save-gradient-card-material")
+@router.post("/save-gradient-card-material", dependencies=[Depends(_serialize_material_library_writes)])
 async def extractor_save_gradient_card_material(
     request: Request,
     session_id: str = Form(...),
@@ -1498,7 +1536,7 @@ async def extractor_save_gradient_card_material(
     )
 
 
-@router.delete("/gradient-card-materials/{directory_name:path}")
+@router.delete("/gradient-card-materials/{directory_name:path}", dependencies=[Depends(_serialize_material_library_writes)])
 async def extractor_delete_gradient_card_material(
     request: Request,
     directory_name: str,
@@ -1536,7 +1574,7 @@ async def extractor_delete_gradient_card_material(
     )
 
 
-@router.patch("/gradient-card-materials/{directory_name:path}")
+@router.patch("/gradient-card-materials/{directory_name:path}", dependencies=[Depends(_serialize_material_library_writes)])
 async def extractor_update_gradient_card_material(
     request: Request,
     directory_name: str,
@@ -1654,8 +1692,9 @@ async def extractor_export_gradient_card_materials(
     """
     _enforce_material_library_request(request)
     try:
-        result = export_saved_stage_a_material_archives(
-            directory_names=payload.directory_names,
+        result = await run_file_work(
+            partial(export_saved_stage_a_material_archives, directory_names=payload.directory_names),
+            discard=lambda exported: _remove_path_safely(exported.archive_path),
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -1726,6 +1765,20 @@ async def extractor_import_gradient_card_materials(
     uploaded_archive_paths: list[str] = []
     imported_materials: list[dict[str, object]] = []
     imported_directory_names: list[str] = []
+
+    def install_archives() -> None:
+        try:
+            for archive_path in uploaded_archive_paths:
+                result = import_saved_stage_a_material_archives(archive_path=archive_path)
+                imported_materials.extend(result.imported_materials)
+                imported_directory_names.extend(
+                    name for item in result.imported_materials
+                    if isinstance(name := item.get("directory_name"), str) and name.strip()
+                )
+        except Exception:
+            _rollback_imported_materials(imported_directory_names)
+            raise
+
     try:
         for archive in archives:
             filename = archive.filename or ""
@@ -1734,24 +1787,15 @@ async def extractor_import_gradient_card_materials(
                     status_code=422,
                     detail=f"Uploaded file must be a ZIP archive: {filename or '<unnamed>'}",
                 )
-            archive_path = await upload_to_tempfile(archive, suffix=".zip")
+            archive_path = await upload_to_tempfile(archive, suffix=".zip", offload=True)
             uploaded_archive_paths.append(archive_path)
-            result = import_saved_stage_a_material_archives(archive_path=archive_path)
-            imported_materials.extend(result.imported_materials)
-            imported_directory_names.extend(
-                str(item.get("directory_name") or "")
-                for item in result.imported_materials
-                if isinstance(item.get("directory_name"), str)
-                and str(item.get("directory_name") or "").strip()
+        async with _material_library_write_lock(request):
+            await run_file_work(
+                install_archives, discard=lambda _: _rollback_imported_materials(imported_directory_names),
             )
-    except HTTPException:
-        _rollback_imported_materials(imported_directory_names)
-        raise
     except FileNotFoundError as exc:
-        _rollback_imported_materials(imported_directory_names)
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
-        _rollback_imported_materials(imported_directory_names)
         safe_detail = _gradient_card_material_import_error_detail(exc)
         if safe_detail is not None:
             log.warning(
@@ -1768,7 +1812,6 @@ async def extractor_import_gradient_card_materials(
             raise HTTPException(status_code=422, detail=safe_detail) from exc
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except (TypeError, OSError, RuntimeError) as exc:
-        _rollback_imported_materials(imported_directory_names)
         log.warning(
             "Gradient card materials import failed",
             extra={

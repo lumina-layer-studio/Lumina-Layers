@@ -1,6 +1,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { once } = require("node:events");
 const http = require("node:http");
 const net = require("node:net");
 const path = require("node:path");
@@ -97,29 +98,22 @@ test("a keep-alive foreign backend cannot pin later probes to the wrong socket",
   assert.equal(connections[1].connectionHeader, "close", "probes must request Connection: close");
 });
 
-test("probe destroy() aborts the in-flight request without leaking sockets", async t => {
-  const connections = [];
+test("probe destroy() aborts the in-flight request without leaking sockets", { timeout: 5000 }, async t => {
   const sockets = new Set();
   const server = net.createServer(socket => {
     sockets.add(socket);
     socket.on("close", () => sockets.delete(socket));
-    const entry = { closedAt: null };
-    connections.push(entry);
     socket.on("data", () => {});
-    socket.on("close", () => { entry.closedAt = Date.now(); });
   });
   await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise(resolve => { for (const socket of sockets) socket.destroy(); server.close(resolve); }));
+  const connected = once(server, "connection", { signal: t.signal });
   const probe = helper.probeHealthOnce({ url: `http://127.0.0.1:${server.address().port}/api/health`, instanceId: "owned" });
-  // The peer never answers; canceling locally must close the socket.
-  await new Promise(resolve => setTimeout(resolve, 50));
+  const [socket] = await connected;
+  const closed = once(socket, "close", { signal: t.signal });
   probe.destroy();
-  const deadline = Date.now() + 1000;
-  while (connections[0] && connections[0].closedAt === null && Date.now() < deadline) {
-    await new Promise(resolve => setTimeout(resolve, 20));
-  }
-  assert.ok(connections[0].closedAt !== null, "destroy() must close the probe socket");
   assert.equal(await probe.promise, false, "destroy() must settle the probe promise to false");
+  await closed;
 });
 
 test("probe supports two-argument HTTP stubs, request timeouts, destroy-less responses, and silent-stub cancellation", async () => {

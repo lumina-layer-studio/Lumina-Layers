@@ -10,12 +10,20 @@ import sys
 import tempfile
 import uuid
 import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from config import TEMP_DIR
+from core.zip_budget import ZipBudget, check_zip_archive_size
 
 _IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
+# Leave room for camera images plus LabelMe annotations embedding image data.
+DATASET_MAX_ARCHIVE_BYTES = 1024**3
+DATASET_MAX_ENTRIES = 4096
+DATASET_MAX_ENTRY_BYTES = 256 * 1024**2
+DATASET_MAX_EXPANDED_BYTES = 4 * 1024**3
 
 
 @dataclass(frozen=True)
@@ -61,26 +69,48 @@ def resolve_single_stage_colorchecker_assets() -> tuple[str, str | None]:
 
 def _safe_extract_zip(zip_path: str, dest_dir: Path) -> Path:
     resolved_dest_dir = dest_dir.resolve()
-    dest_dir.mkdir(parents=True, exist_ok=True)
+    budget = ZipBudget(DATASET_MAX_ENTRIES, DATASET_MAX_ENTRY_BYTES, DATASET_MAX_EXPANDED_BYTES)
     try:
-        with zipfile.ZipFile(zip_path, "r") as archive:
-            for member in archive.infolist():
-                member_name = Path(member.filename)
-                if member_name.is_absolute() or ".." in member_name.parts:
-                    raise ValueError(f"Unsafe zip entry: {member.filename}")
-                member_path = (resolved_dest_dir / member_name).resolve()
-                try:
-                    member_path.relative_to(resolved_dest_dir)
-                except ValueError as exc:
-                    raise ValueError(f"Unsafe zip entry: {member.filename}") from exc
-            archive.extractall(resolved_dest_dir)
-    except zipfile.BadZipFile as exc:
+        with open(zip_path, "rb") as source:
+            check_zip_archive_size(os.fstat(source.fileno()).st_size, DATASET_MAX_ARCHIVE_BYTES)
+            with zipfile.ZipFile(source) as archive:
+                _extract_dataset_members(archive, resolved_dest_dir, budget)
+    except (zipfile.BadZipFile, UnicodeDecodeError) as exc:
         raise ValueError("Malformed ZIP archive") from exc
 
     children = [p for p in resolved_dest_dir.iterdir() if p.is_dir()]
-    if len(children) == 1 and not any(p.is_dir() for p in resolved_dest_dir.iterdir() if p != children[0]):
+    if len(children) == 1:
         return children[0]
     return resolved_dest_dir
+
+
+def _extract_dataset_members(archive: zipfile.ZipFile, root: Path, budget: ZipBudget) -> None:
+    entries = archive.infolist()
+    budget.preflight(entries)
+    destinations = []
+    for member in entries:
+        member_name = Path(member.filename)
+        windows_name = PureWindowsPath(member.filename)
+        if not member_name.parts or member_name.is_absolute() or windows_name.anchor or ".." in windows_name.parts:
+            raise ValueError(f"Unsafe zip entry: {member.filename}")
+        member_path = (root / member_name).resolve()
+        try:
+            member_path.relative_to(root)
+        except ValueError as exc:
+            raise ValueError(f"Unsafe zip entry: {member.filename}") from exc
+        destinations.append(member_path)
+
+    root.mkdir(parents=True, exist_ok=True)
+    for member, destination in zip(entries, destinations, strict=True):
+        if member.is_dir():
+            for _ in budget.chunks(archive, member):
+                raise zipfile.BadZipFile("Unexpected data in ZIP directory")
+            destination.mkdir(parents=True, exist_ok=True)
+        else:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with destination.open("wb") as output:
+                for chunk in budget.chunks(archive, member):
+                    output.write(chunk)
 
 
 def _list_dataset_directories(root: Path) -> list[tuple[Path, Path]]:
@@ -209,6 +239,16 @@ def _build_stage_summary(stage_payload: dict[str, object]) -> tuple[dict[str, ob
     return summary, warnings
 
 
+@contextmanager
+def _staged_json_output(output_path: str) -> Iterator[Path]:
+    """Publish finished calibration JSON with a same-filesystem rename."""
+    destination = Path(output_path)
+    with tempfile.TemporaryDirectory(prefix=".single-stage-", dir=destination.parent.resolve()) as staging:
+        temporary = Path(staging) / destination.name
+        yield temporary
+        temporary.replace(destination)
+
+
 def extract_single_stage_dataset(
     zip_path: str,
     output_path: str | None = None,
@@ -223,21 +263,15 @@ def extract_single_stage_dataset(
             output_path = str(Path(TEMP_DIR) / f"single_stage_{uuid.uuid4().hex}.json")
 
         ref_json, ref_desc = resolve_single_stage_colorchecker_assets()
-        args = [
-            "--input-root",
-            str(dataset_root),
-            "--output",
-            str(output_path),
-            "--ref-json",
-            ref_json,
-        ]
-        if ref_desc:
-            args.extend(["--ref-desc", ref_desc])
+        with _staged_json_output(output_path) as temporary:
+            args = ["--input-root", str(dataset_root), "--output", str(temporary), "--ref-json", ref_json]
+            if ref_desc:
+                args.extend(["--ref-desc", ref_desc])
 
-        _run_reference_module("modeling.pipeline.step1_extract_stages", args)
-        payload = json.loads(Path(output_path).read_text(encoding="utf-8"))
-        dataset_summary, warnings = _build_stage_summary(payload)
-        dataset_summary["uploaded_dataset"] = validation_summary
+            _run_reference_module("modeling.pipeline.step1_extract_stages", args)
+            payload = json.loads(temporary.read_text(encoding="utf-8"))
+            dataset_summary, warnings = _build_stage_summary(payload)
+            dataset_summary["uploaded_dataset"] = validation_summary
         return SingleStageExtractResult(
             stage_json_path=str(output_path),
             dataset_summary=dataset_summary,
@@ -260,27 +294,22 @@ def fit_stage_a_from_stage_json(
     if output_path is None:
         output_path = str(Path(TEMP_DIR) / f"stage_a_{uuid.uuid4().hex}.json")
 
-    _run_reference_module(
-        "modeling.pipeline.step2_fit_stage_a",
-        [
-            "--input",
-            str(input_path),
-            "--output",
-            str(output_path),
-        ],
-    )
-
-    payload = json.loads(Path(output_path).read_text(encoding="utf-8"))
-    fitted_substrates = payload.get("fitted_substrates") or {}
-    channels = (payload.get("parameters") or {}).get("channels") or []
-    fit_summary = {
-        "substrate_count": len(fitted_substrates),
-        "channel_count": len(channels),
-        "substrates": sorted(fitted_substrates.keys()),
-        "colors": [str(channel.get("color_name", "")) for channel in channels],
-        "overall_validation": (payload.get("validation") or {}).get("overall") or {},
-        "warnings": list((payload.get("meta") or {}).get("warnings") or []),
-    }
+    with _staged_json_output(output_path) as temporary:
+        _run_reference_module(
+            "modeling.pipeline.step2_fit_stage_a",
+            ["--input", str(input_path), "--output", str(temporary)],
+        )
+        payload = json.loads(temporary.read_text(encoding="utf-8"))
+        fitted_substrates = payload.get("fitted_substrates") or {}
+        channels = (payload.get("parameters") or {}).get("channels") or []
+        fit_summary = {
+            "substrate_count": len(fitted_substrates),
+            "channel_count": len(channels),
+            "substrates": sorted(fitted_substrates.keys()),
+            "colors": [str(channel.get("color_name", "")) for channel in channels],
+            "overall_validation": (payload.get("validation") or {}).get("overall") or {},
+            "warnings": list((payload.get("meta") or {}).get("warnings") or []),
+        }
     return StageAFitResult(
         params_path=str(output_path),
         fit_summary=fit_summary,

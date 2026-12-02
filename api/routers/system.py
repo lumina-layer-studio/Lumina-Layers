@@ -57,6 +57,7 @@ from core.machine_registry import (
 )
 from core.heightmap_loader import HeightmapLoader
 from core.errors import CoreValidationError
+from core.zip_budget import ZipBudgetError
 
 router = APIRouter(prefix="/api/system", tags=["System"])
 log = get_logger(__name__)
@@ -94,22 +95,20 @@ def list_custom_3mf_templates() -> dict:
 
 
 @router.post("/3mf-templates", dependencies=[Depends(require_local_app_origin)])
-async def import_custom_3mf_template(
+def import_custom_3mf_template(
     file: UploadFile = File(...), name: str = Form(""), slicer: str | None = Form(None)
 ) -> dict:
     """Import printer settings from a 3MF. 从 3MF 导入打印机设置。"""
-    from core.custom_3mf_templates import import_template
+    from core.custom_3mf_templates import import_template_stream
 
     try:
-        metadata = await run_in_threadpool(
-            import_template,
-            await file.read(), name.strip() or Path(file.filename or "Template").stem,
-            **({"slicer_hint": slicer} if slicer else {}),
+        metadata = import_template_stream(
+            file.file, name.strip() or Path(file.filename or "Template").stem, slicer_hint=slicer,
         )
-    except CoreValidationError as exc:
+    except (CoreValidationError, ZipBudgetError) as exc:
         raise to_http_exception(exc, "Template import") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     log.info(
         "Custom 3MF template imported",
         extra={"event": "system_3mf_template_import_done", "template_id": metadata["id"]},

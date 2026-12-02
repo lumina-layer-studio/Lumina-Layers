@@ -4,7 +4,7 @@
 
 ## 简体中文
 
-适用于 Linux x86-64（amd64）。需要 Docker、Compose 和 BuildKit。
+适用于 amd64 主机。Linux 使用 Docker Compose，Windows 使用 Docker Desktop 的 WSL 2 后端和 Linux 容器。
 
 ### 构建和启动
 
@@ -40,7 +40,7 @@ docker compose ps
 
 ## English
 
-For Linux x86-64 (amd64). Requires Docker, Compose, and BuildKit.
+For amd64 hosts. Use Docker Compose on Linux or Docker Desktop with the WSL 2 backend and Linux containers on Windows.
 
 ### Build and start
 

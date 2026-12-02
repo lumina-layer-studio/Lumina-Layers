@@ -202,7 +202,11 @@ class SessionStore:
                 self._temp_files[session_id].append(path)
 
     def update_active_with_temp_file(self, session_id: str, values: Mapping[str, Any], path: str) -> bool:
-        """Publish fields and register their temporary file in an existing active session."""
+        return self.update_active_fields(session_id, values, temp_path=path)
+
+    def update_active_fields(self, session_id: str, values: Mapping[str, Any], *,
+                             temp_path: str | None = None, remove: tuple[str, ...] = ()) -> bool:
+        """Publish or clear fields atomically and optionally register a session-owned file."""
         with self._lock:
             self._prune_retired_locked()
             if (
@@ -211,8 +215,11 @@ class SessionStore:
                 or session_id in self._retired_sessions
             ):
                 return False
+            for key in remove:
+                self._store[session_id].pop(key, None)
             self._store[session_id].update(values)
-            self._temp_files[session_id].append(path)
+            if temp_path is not None:
+                self._temp_files[session_id].append(temp_path)
             self._renew_lease_locked(session_id)
             return True
 

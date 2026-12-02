@@ -150,3 +150,21 @@ describe("CloisonneSettings R4 UI & store contract", () => {
     expect(params.wire_height_mm).toBe(0.56);
   });
 });
+
+it("shows the custom upload, carries inversion into generation, and resets the source in batch mode", () => {
+  useConverterStore.setState({ enable_cloisonne: true, batchMode: false, batchFiles: [],
+    cloisonne_wire_source: "structural", cloisonne_wire_map_invert: false, modelUrl: "/previous.glb" });
+  renderCloisonne();
+  fireEvent.click(screen.getByRole("radio", { name: "自定义掐丝图" }));
+  expect(screen.getByText("上传掐丝图")).toBeInTheDocument();
+  expect(screen.getByRole("status")).toHaveTextContent("请先上传掐丝图");
+  fireEvent.click(screen.getByRole("switch", { name: "黑底白线反色" }));
+  const current = useConverterStore.getState();
+  expect(current.modelUrl).toBeNull();
+  expect(buildGenerateParams(current, useSettingsStore.getState(), { source_kind: "legacy_single", lut_name: "demo" }, undefined, undefined)).toMatchObject({
+    cloisonne_wire_source: "custom", cloisonne_wire_map_invert: true,
+  });
+  act(() => useConverterStore.setState({ batchMode: true }));
+  expect(screen.getByRole("radio", { name: "自定义掐丝图" })).toBeDisabled();
+  expect(useConverterStore.getState().cloisonne_wire_source).toBe("structural");
+});

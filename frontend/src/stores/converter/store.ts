@@ -42,6 +42,8 @@ import {
   resetReplacements as apiResetReplacements,
   selectModelSurface as apiSelectModelSurface,
   uploadHeightmap as apiUploadHeightmap,
+  uploadCloisonneWireMap as apiUploadWireMap,
+  clearCloisonneWireMap as apiClearWireMap,
   uploadLut as apiUploadLut,
   uploadModelSurface as apiUploadModelSurface
 } from "../../api/converter";
@@ -316,6 +318,24 @@ function selectionUpdatesFromResponse(
       contentRevision: document.editor_content_revision ?? document.content_revision,
     },
   };
+}
+
+const clearedWireMapUpload = {
+  cloisonneWireMapThumbnailUrl: null,
+  cloisonneWireMapWarning: null,
+  cloisonneWireMapUploading: false,
+  cloisonneWireMapSessionId: null,
+};
+
+// Keep upload, replacement and clear in selection order for each backend session.
+const wireMapMutations = new Map<string, Promise<void>>();
+function queueWireMapMutation(sessionId: string, action: () => Promise<void>): Promise<void> {
+  const previous = wireMapMutations.get(sessionId) ?? Promise.resolve();
+  const next = previous.catch(() => undefined).then(action);
+  wireMapMutations.set(sessionId, next);
+  return next.finally(() => {
+    if (wireMapMutations.get(sessionId) === next) wireMapMutations.delete(sessionId);
+  });
 }
 
 function clearedHeightmapUploadState() {
@@ -2083,6 +2103,9 @@ export const DEFAULT_STATE: ConverterState = {
   pendingEditorProject: null,
   colorContours: {},
   autoHeightMode: "darker-higher" as AutoHeightMode,
+  ...clearedWireMapUpload,
+  cloisonneWireMapFile: null,
+  cloisonne_wire_map_invert: false,
   heightmapFile: null,
   heightmapThumbnailUrl: null,
   heightmapUploadSessionId: null,
@@ -2541,6 +2564,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
     },
     setImageFile: documentCommand((file: File | null) => {
       const currentFile = _get().imageFile;
+      if (file !== currentFile) set({ ...clearedWireMapUpload, cloisonneWireMapFile: null });
       // Rotations and other derived images still belong to the current project.
       // Restore daily defaults only when the underlying source is replaced or cleared.
       if (!file || !currentFile || resolveSourceFile(file) !== resolveSourceFile(currentFile)) {
@@ -4108,7 +4132,8 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       })),
     setCloisonneWireSource: documentCommand((source: CloisonneWireSource) =>
       set((state) => {
-        if (source === "svg" && !hasOnlySvgInputs(state)) {
+        if ((source === "svg" && !hasOnlySvgInputs(state)) ||
+            (source === "custom" && (state.batchMode || state.batchFiles.length > 1))) {
           return {};
         }
         return {
@@ -6255,6 +6280,42 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           : {}),
       }))),
 
+    setCloisonneWireMapInvert: documentCommand((invert: boolean) =>
+      set({ cloisonne_wire_map_invert: invert, modelUrl: null, downloadUrl: null, threemfDiskPath: null })),
+    setCloisonneWireMapFile: documentCommand((file: File | null) =>
+      set({ ...clearedWireMapUpload, cloisonneWireMapFile: file, modelUrl: null, downloadUrl: null, threemfDiskPath: null })),
+    uploadCloisonneWireMap: async () => {
+      const { sessionId, cloisonneWireMapFile: file } = _get();
+      if (!sessionId || !file) return;
+      const current = () => _get().sessionId === sessionId && _get().cloisonneWireMapFile === file;
+      set({ ...clearedWireMapUpload, cloisonneWireMapUploading: true, modelUrl: null });
+      await queueWireMapMutation(sessionId, async () => {
+        if (!current()) return;
+        try {
+          const result = await apiUploadWireMap(file, sessionId);
+          if (current()) set({
+            cloisonneWireMapThumbnailUrl: normalizeResourceUrl(result.thumbnail_url),
+            cloisonneWireMapSessionId: sessionId, cloisonneWireMapUploading: false,
+            cloisonneWireMapWarning: result.warnings.join(" ") || null,
+          });
+        } catch (err) {
+          if (current()) set({ ...clearedWireMapUpload, ...converterFailure(err, tRuntime("wire_map_upload_failed")) });
+        }
+      });
+    },
+    clearCloisonneWireMap: async () => {
+      const { sessionId, setCloisonneWireMapFile } = _get();
+      setCloisonneWireMapFile(null);
+      if (!sessionId) return;
+      await queueWireMapMutation(sessionId, async () => {
+        try {
+          await apiClearWireMap(sessionId);
+        } catch (err) {
+          if (_get().sessionId === sessionId) set(converterFailure(err, tRuntime("wire_map_clear_failed")));
+        }
+      });
+    },
+
     // --- 高度图 ---
     setHeightmapFile: documentCommand((file: File | null) =>
       set({
@@ -7257,6 +7318,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
 
         set({
           ...publishedPreview,
+          ...clearedWireMapUpload,
           previewImageUrl: previewUrl,
           originalPreviewUrl: sourcePreviewUrl,
           previewBaseImageUrl:
@@ -7343,6 +7405,10 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
             });
             return;
           }
+        }
+        if (_get().cloisonneWireMapFile && _get().sessionId === response.session_id) {
+          await _get().uploadCloisonneWireMap();
+          if (isStalePreviewRequest() || _get().sessionId !== response.session_id) return;
         }
         let heightmapReuploadFailed = false;
         if (
@@ -8243,6 +8309,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       partial: Partial<ConverterState>,
       imageFile: File,
       heightmapFile?: File | null,
+      wireMapFile?: File | null,
     ) => {
       // Load the embedded source first. Ordinary uploads intentionally clear
       // session state, so project parameters and portable colour data must be
@@ -8299,6 +8366,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       persistSvgHoleCompensationSettings(svgHoleCompensationOptions(_get()));
 
       // Restore the optional heightmap after all project state is in place.
+      if (wireMapFile) _get().setCloisonneWireMapFile(wireMapFile);
       if (heightmapFile) {
         _get().setHeightmapFile(heightmapFile);
       }
@@ -8411,6 +8479,17 @@ useConverterStore.subscribe(
 );
 
 useConverterStore.subscribe(
+  (state) => state.sessionId,
+  (sessionId) => {
+    const state = useConverterStore.getState();
+    if (state.cloisonneWireMapUploading ||
+        (state.cloisonneWireMapSessionId && state.cloisonneWireMapSessionId !== sessionId)) {
+      useConverterStore.setState({ ...clearedWireMapUpload, modelUrl: null });
+    }
+  },
+);
+
+useConverterStore.subscribe(
   (state) => state.largeFormatEnabled,
   (enabled) => {
     if (!enabled) useConverterStore.setState(buildPrinterDimensionState(useConverterStore.getState()));
@@ -8433,7 +8512,8 @@ useConverterStore.subscribe(
 );
 
 useConverterStore.subscribe(
-  (state) => state.cloisonne_wire_source === "svg" && !hasOnlySvgInputs(state),
+  (state) => (state.cloisonne_wire_source === "svg" && !hasOnlySvgInputs(state)) ||
+    (state.cloisonne_wire_source === "custom" && (state.batchMode || state.batchFiles.length > 1)),
   (invalid) => {
     if (!invalid) return;
     useConverterStore.setState({

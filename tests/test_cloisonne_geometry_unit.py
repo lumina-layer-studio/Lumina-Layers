@@ -721,8 +721,15 @@ def test_svg_generation_guide_obeys_the_render_budget(tmp_path, monkeypatch):
         cloisonne.source_guide({"image_path": str(path), "target_width_mm": 10}, (1, 1))
 
 
-def test_fitted_empty_loop_keeps_an_open_bore_and_watertight_serialized_faces(tmp_path):
-    ctx = _scene(cloisonne_wire_source="lineart", cloisonne_fill_mode="empty",
+@pytest.mark.parametrize("source", ["lineart", "custom"])
+def test_fitted_empty_loop_keeps_an_open_bore_and_watertight_serialized_faces(tmp_path, source):
+    from PIL import Image, ImageDraw
+
+    guide = tmp_path / "ink.png"
+    ink = Image.new("L", (80, 60), "white")
+    ImageDraw.Draw(ink).ellipse((12, 6, 67, 52), outline="black", width=3)
+    ink.save(guide)
+    ctx = _scene(cloisonne_wire_source=source, cloisonne_wire_map_path=str(guide), cloisonne_fill_mode="empty",
                  separate_backing=False, backing_color_id=0, add_loop=True,
                  loop_info=dict(width_mm=6, length_mm=8, hole_dia_mm=2.5,
                                 attach_x_mm=8, attach_y_mm=11.6, angle_deg=0, color_id=0))
@@ -803,3 +810,47 @@ def test_core_rejects_conflicting_wire_and_hole_compensation_before_loading_file
         with pytest.raises(CloisonneHoleCompensationError) as failure:
             validate(dict(ctx))
         assert failure.value.error_type == "cloisonne_svg_hole_compensation_conflict"
+
+
+@pytest.mark.parametrize(("fill", "enamel"), [("printed", "auto"), ("printed", "flat"), ("empty", "auto")])
+def test_custom_map_owns_wire_but_artwork_owns_enamel(tmp_path, fill, enamel):
+    from PIL import Image, ImageDraw
+
+    ink = Image.new("L", (80, 60), "white")
+    ImageDraw.Draw(ink).line((20, 0, 20, 59), fill="black", width=3)
+    path = tmp_path / "guide.png"
+    ink.save(path)
+    ctx = _scene(cloisonne_wire_source="custom", cloisonne_wire_map_path=str(path),
+                 cloisonne_fill_mode=fill, cloisonne_enamel_mode=enamel)
+    design = ctx["cloisonne_design"]
+    assert len(design.cells) == 2
+    assert design.pixel_recipes == (fill == "printed" and enamel == "auto")
+    if fill == "empty":
+        assert set(ctx["scene"].geometry) <= {"Backing", "Wire"}
+    else:
+        colors = {tuple(cell.rgb) for cell in design.fills}
+        assert colors <= {(255, 0, 0), (0, 130, 0), (0, 0, 255)}
+        assert len(colors) >= 2
+    assert np.any(design.wire_mask((60, 80), .2)[30, 18:23])
+
+
+@pytest.mark.parametrize(("mode", "tiled", "wall", "closing"), [
+    ("flat", False, "classic", None), ("optical", False, "arachne", None), ("optical", True, "arachne", "0.0001"),
+])
+def test_bambu_custom_wire_slicing_preserves_chamber_interfaces(tmp_path, mode, tiled, wall, closing):
+    from PIL import Image, ImageDraw
+
+    path = tmp_path / "ink.png"
+    guide = Image.new("L", (160, 60), "white")
+    ImageDraw.Draw(guide).line((40, 0, 40, 59), fill="black", width=3)
+    guide.save(path)
+    ctx = _scene(cloisonne_wire_source="custom", cloisonne_wire_map_path=str(path),
+                 cloisonne_enamel_mode=mode, cloisonne_wire_map_box=(0, 0, .5, 1) if tiled else None)
+    dest = tmp_path / "custom.3mf"
+    ctx.update(lut_path="", image_path="fixture.png", printer_id="bambu-x1c", slicer="BambuStudio",
+               export_only_3mf_path=str(dest))
+    assert not s09_export_3mf.run(ctx).get("error")
+    with ZipFile(dest) as package:
+        settings = json.loads(package.read("Metadata/project_settings.config"))
+        assert settings["wall_generator"] == wall
+        assert settings.get("slice_closing_radius") == closing

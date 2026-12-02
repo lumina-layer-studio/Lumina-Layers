@@ -458,9 +458,10 @@ class CloisonneOptions(SvgHoleCompensationOptions):
     cloisonne_fill_mode: Literal["printed", "empty"] = Field(
         "printed", description="彩料直打，或保留带底空槽供手工点填",
     )
-    cloisonne_wire_source: Literal["palette", "structural", "lineart", "svg"] = Field(
+    cloisonne_wire_source: Literal["palette", "structural", "lineart", "svg", "custom"] = Field(
         "palette", description="金丝来自传统色区、彩图主结构、暗色线稿中心线或原生 SVG 路径",
     )
+    cloisonne_wire_map_invert: bool = False
     cloisonne_enamel_mode: Literal["auto", "optical", "flat"] = Field(
         "auto", description="自动沿用传统色区填釉或在新线源保留逐像素配方，也可指定光学叠色或单室平涂",
     )

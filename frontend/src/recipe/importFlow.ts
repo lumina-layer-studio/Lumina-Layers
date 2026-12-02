@@ -280,6 +280,7 @@ export function applyImport(
     { ...restoreResult.state, projectSettings },
     restoreResult.assetFile,
     restoreResult.heightmapFile,
+    restoreResult.wireMapFile,
   );
 
   // 3. The converter is always restored first. A validated workshop source
@@ -336,6 +337,7 @@ export async function exportShareCard(): Promise<SaveOutcome> {
     converterState.imageFile,
     converterState.heightmapFile,
     editorFile,
+    converterState.cloisonneWireMapFile,
   );
 
   // 3. Build cover image from preview
@@ -396,6 +398,7 @@ export async function exportSidecar(): Promise<SaveOutcome> {
     converterState.imageFile,
     converterState.heightmapFile,
     editorFile,
+    converterState.cloisonneWireMapFile,
   );
 
   const { cover } = await buildCoverImage(converterState.previewImageUrl);

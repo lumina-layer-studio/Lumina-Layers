@@ -218,6 +218,7 @@ function buildCloisonne(state: ConverterState): AdvancedParamsCloisonne {
   return {
     enable_cloisonne: true,
     cloisonne_wire_source: state.cloisonne_wire_source,
+    ...(state.cloisonne_wire_source === "custom" && { cloisonne_wire_map_invert: state.cloisonne_wire_map_invert }),
     cloisonne_fill_mode: state.cloisonne_fill_mode,
     cloisonne_enamel_mode: state.cloisonne_enamel_mode,
     cloisonne_wire_profile: state.cloisonne_wire_profile,

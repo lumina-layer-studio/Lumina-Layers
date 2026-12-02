@@ -198,7 +198,9 @@ def make_print_parts(ctx: dict, mesher, transform: np.ndarray) -> dict[str, trim
         pigment = m3d.Manifold.batch_boolean(slabs, m3d.OpType.Add)
         parts[name].append(pigment.scale((1, 1, layer)).translate((0, 0, base_z)))
     backing_id = meta["backing_color_id"]
-    separate_optical_floor = design.pixel_recipes and not ctx.get("separate_backing")
+    # A custom flat chamber still prints its chosen colour as an optical stack.
+    optical_enamel = design.pixel_recipes or (ctx.get("cloisonne_wire_source") == "custom" and mode == "printed")
+    separate_optical_floor = optical_enamel and not ctx.get("separate_backing")
     floor = None
     if design.vector_backing is not None:
         floor = _section(design.vector_backing).extrude(base_z)
@@ -252,16 +254,21 @@ def make_print_parts(ctx: dict, mesher, transform: np.ndarray) -> dict[str, trim
         else:
             mesh = _mesh(solid.simplify(.0002 if name == wire_name else .00005))
         mesh.metadata["name"] = name
-        if design.pixel_recipes and name in runs:
+        if optical_enamel and name in runs:
             mesh.metadata["lumina_print_role"] = "optical_enamel"
+            if design.pixel_recipes and ctx.get("cloisonne_wire_map_box"):
+                mesh.metadata["optical_slice_closing_radius_mm"] = .0001
             if ctx.get("cloisonne_wire_source") == "structural" and design.width >= 1.3 * nozzle:
                 mesh.metadata["optical_slice_resolution_mm"] = .0005
         if name == wire_name:
             mesh.metadata["bambu_material_name"] = wire_name
-            mesh.metadata["lumina_print_role"] = (
-                "empty_lineart_wire" if mode == "empty" and ctx.get("cloisonne_wire_source") == "lineart"
-                else "wire"
-            )
+            source = ctx.get("cloisonne_wire_source")
+            wire_role = "wire"
+            if mode == "empty" and source in {"lineart", "custom"}:
+                wire_role = "empty_lineart_wire"
+            elif source == "custom" and not design.pixel_recipes:
+                wire_role = "custom_flat_wire"
+            mesh.metadata["lumina_print_role"] = wire_role
         mesh.visual.face_colors = colors[name] if name in colors else colors[slots.index(name)]
         meshes[name] = mesh
     return meshes

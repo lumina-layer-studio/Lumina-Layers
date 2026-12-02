@@ -24,7 +24,7 @@ import type {
   MaterialLayerBenefitPoint,
 } from "../api/types";
 import { ColorMode } from "../api/types";
-import { exportConverterRecipe } from "../recipe/exportRecipe";
+import { buildRecipeAssets, exportConverterRecipe } from "../recipe/exportRecipe";
 import type { ConverterState } from "../stores/converter/store";
 import { DEFAULT_STATE } from "../stores/converter";
 import { DEFAULT_SETTINGS } from "../stores/settingsStore";
@@ -913,4 +913,21 @@ describe("recipe/migration", () => {
     expect(() => migrateRecipe(null)).toThrow("not an object");
     expect(() => migrateRecipe("string")).toThrow("not an object");
   });
+});
+
+it("round-trips a custom SVG wire map and its light-on-dark setting", async () => {
+  const recipe = createTestRecipe();
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0L4 2"/></svg>';
+  const wireMap = new File([svg], "drawing.svg", { type: "image/svg+xml" });
+  recipe.asset = await buildRecipeAssets(new File(["source"], "main.png", { type: "image/png" }), null, null, wireMap);
+  recipe.recipe.converter!.cloisonne = {
+    ...recipe.recipe.converter!.cloisonne,
+    enable_cloisonne: true, cloisonne_wire_source: "custom", cloisonne_wire_map_invert: true,
+  };
+  const restored = restoreConverterRecipe(JSON.parse(JSON.stringify(recipe)), LOCAL_LUTS);
+  expect(restored.state.cloisonne_wire_source).toBe("custom");
+  expect(restored.state.cloisonne_wire_map_invert).toBe(true);
+  expect(restored.wireMapFile?.name).toBe("drawing.svg");
+  const files = await buildRecipeAssets(restored.assetFile, null, null, restored.wireMapFile);
+  expect(files.cloisonne_wire_map).toEqual(recipe.asset.cloisonne_wire_map);
 });

@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   replacementHistory: vi.fn(),
   getEditorCommitStatus: vi.fn(),
   uploadHeightmap: vi.fn(),
+  uploadWireMap: vi.fn(),
+  clearWireMap: vi.fn(),
   fetchGradientGroups: vi.fn(),
   fetchSessionLutInfo: vi.fn(),
   mutateFreeColors: vi.fn(),
@@ -32,6 +34,8 @@ vi.mock("../api/converter", async () => {
     replacementHistory: mocks.replacementHistory,
     getEditorCommitStatus: mocks.getEditorCommitStatus,
     uploadHeightmap: mocks.uploadHeightmap,
+    uploadCloisonneWireMap: mocks.uploadWireMap,
+    clearCloisonneWireMap: mocks.clearWireMap,
     fetchGradientGroups: mocks.fetchGradientGroups,
     mutateFreeColors: mocks.mutateFreeColors,
   };
@@ -221,6 +225,49 @@ describe("converter store relief generate flow", () => {
       }),
     );
     mocks.showBrowserCompletionNotification.mockReset();
+  });
+
+  it("uploads the recipe wire map to the fresh preview session before generating its model", async () => {
+    const store = await loadStore();
+    const file = new File(["ink"], "frame.png", { type: "image/png" });
+    mocks.uploadWireMap.mockResolvedValueOnce({ thumbnail_url: "/api/files/frame.png", warnings: [] });
+    store.setState({ ...baseReadyState(), sessionId: null, palette: [], enable_cloisonne: true,
+      cloisonne_wire_source: "custom", cloisonneWireMapFile: file, cloisonne_wire_map_invert: true });
+    await store.getState().submitFullPipeline();
+    expect(mocks.uploadWireMap).toHaveBeenCalledWith(file, "session-relief");
+    expect(mocks.convertGenerate.mock.calls[0][1]).toMatchObject({
+      cloisonne_wire_source: "custom", cloisonne_wire_map_invert: true,
+    });
+    expect(mocks.uploadWireMap.mock.invocationCallOrder[0]).toBeLessThan(mocks.convertGenerate.mock.invocationCallOrder[0]);
+    expect(store.getState().cloisonneWireMapThumbnailUrl).toBe("/api/files/frame.png");
+    await store.getState().clearCloisonneWireMap();
+    expect(mocks.clearWireMap).toHaveBeenCalledWith("session-relief");
+    expect(store.getState()).toMatchObject({ modelUrl: null, cloisonneWireMapFile: null, cloisonneWireMapSessionId: null });
+  });
+
+  it("ignores a wire map upload receipt arriving after its session closes", async () => {
+    const store = await loadStore();
+    const receipt = deferred<{ thumbnail_url: string; warnings: string[] }>();
+    mocks.uploadWireMap.mockReturnValueOnce(receipt.promise);
+    const file = new File(["ink"], "frame.png");
+    store.setState({ sessionId: "old", cloisonneWireMapFile: file });
+    const pending = store.getState().uploadCloisonneWireMap();
+    await vi.waitFor(() => expect(mocks.uploadWireMap).toHaveBeenCalledWith(file, "old"));
+    store.setState({ sessionId: "new" });
+    receipt.resolve({ thumbnail_url: "/api/files/obsolete.png", warnings: [] });
+    await pending;
+    expect(store.getState()).toMatchObject({ cloisonneWireMapThumbnailUrl: null, cloisonneWireMapUploading: false });
+  });
+
+  it.each(["single", "puzzle", "large"])("requires a current wire map before %s generation", async (kind) => {
+    const store = await loadStore();
+    store.setState({ ...baseReadyState(), sessionId: "ready", palette: PREVIEW_PALETTE, enable_cloisonne: true,
+      cloisonne_wire_source: "custom", puzzleEnabled: kind === "puzzle", largeFormatEnabled: kind === "large" });
+    await store.getState().submitGenerate();
+    expect(store.getState().error).toBe("wire_map_required");
+    expect(mocks.convertGenerate).not.toHaveBeenCalled();
+    expect(mocks.convertGeneratePuzzle).not.toHaveBeenCalled();
+    expect(mocks.convertGenerateLargeFormat).not.toHaveBeenCalled();
   });
 
   it("restores automatic heights with server undo, redo and a failed replacement receipt", async () => {

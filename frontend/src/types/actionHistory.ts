@@ -187,6 +187,7 @@ export interface AdvancedParamsOutline {
 export interface AdvancedParamsCloisonne {
   enable_cloisonne: boolean;
   cloisonne_wire_source: string | null;
+  cloisonne_wire_map_invert?: boolean | null;
   cloisonne_fill_mode: string | null;
   cloisonne_enamel_mode: string | null;
   cloisonne_wire_profile: string | null;

@@ -38,6 +38,10 @@ const sourceFields: Record<keyof ConverterSourceRuntimeState, true> = {
   modelSurfaceCandidates: true,
   selectedLutInfo: true,
   heightmapThumbnailUrl: true,
+  cloisonneWireMapThumbnailUrl: true,
+  cloisonneWireMapWarning: true,
+  cloisonneWireMapUploading: true,
+  cloisonneWireMapSessionId: true,
   heightmapUploadSessionId: true,
 };
 export type SourceRuntimeSnapshot = ConverterSourceRuntimeState & { portableBrand: NativeBrandGroup | null };

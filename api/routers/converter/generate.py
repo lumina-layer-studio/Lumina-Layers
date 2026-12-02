@@ -125,7 +125,7 @@ from utils.bambu_3mf_writer import read_wipe_tower_placement_warnings
 from utils.lut_manager import LUTManager
 from .generation_params import (
     build_cloisonne_options, build_generation_worker_params,
-    validate_cloisonne_options, validate_tiled_wire_source,
+    validate_cloisonne_options, validate_tiled_wire_source, session_wire_map_params,
 )
 from api.recipe_override_resolution import (
     _backfill_recipe_override_virtual_materials,
@@ -1972,6 +1972,7 @@ async def convert_generate(
         ),
     )
     validate_cloisonne_options(request, (str(session_data.get("image_path") or ""),))
+    wire_map_params = session_wire_map_params(request, session_data)
     cache, cache_ref = _require_preview_cache_for_generate(session_data)
     validate_export_device_selection(
         printer_id=request.printer_id,
@@ -2512,6 +2513,7 @@ async def convert_generate(
         "recipe_override_masks_path": recipe_override_masks_path,
         "height_mode": height_mode,
         "heightmap_path": heightmap_path,
+        **wire_map_params,
         "free_color_set": free_color_set,
         "matched_rgb_path": matched_rgb_path,
         "original_matched_rgb_path": original_matched_rgb_path,
@@ -3569,6 +3571,7 @@ async def _generate_large_format_raster(
         and shared_params["modeling_mode"] == CoreModelingMode.VECTOR
     ):
         shared_params["modeling_mode"] = CoreModelingMode.HIGH_FIDELITY
+    custom_wire_params = session_wire_map_params(request, session_data)
     hm_gray = (
         session_data.get("heightmap_grayscale")
         if (request.enable_relief and (request.height_mode or "color") == "heightmap")
@@ -3645,6 +3648,11 @@ async def _generate_large_format_raster(
                     route_local_cleanup_paths.add(tile_path)
 
                 tile_params = dict(shared_params, target_width_mm=cur_tile_w)
+                if custom_wire_params:
+                    tile_params.update(custom_wire_params, cloisonne_wire_map_box=(
+                        x0_mm / total_width_mm, y0_mm / total_height_mm,
+                        x1_mm / total_width_mm, y1_mm / total_height_mm,
+                    ))
                 if hm_gray is not None:
                     hm_tile = hm_gray[
                         heightmap_px_y0:heightmap_px_y1,
@@ -3902,6 +3910,7 @@ async def convert_generate_large_format(
             "refresh the editor state and try again."
         ),
     )
+    session_wire_map_params(request, session_data)
     if _should_use_model_surface_overlay(session_data):
         # Tiles are cut from flat artwork, so the uploaded model would be lost.
         raise HTTPException(
@@ -4640,6 +4649,7 @@ async def convert_batch(
     cloisonne_wire_width_mm: Annotated[float, Form()] = 0.4,
     cloisonne_wire_height_mm: Annotated[float, Form()] = 0.4,
     cloisonne_wire_source: Annotated[str, Form()] = "palette",
+    cloisonne_wire_map_invert: Annotated[bool, Form()] = False,
     cloisonne_fill_mode: Annotated[str, Form()] = "printed",
     cloisonne_enamel_mode: Annotated[str, Form()] = "auto",
     cloisonne_wire_profile: Annotated[str, Form()] = "bevel",
@@ -4673,6 +4683,12 @@ async def convert_batch(
         except ValidationError as exc:
             raise HTTPException(422, detail=exc.errors(include_context=False, include_input=False)) from exc
         validate_cloisonne_options(wire_request, tuple(upload.filename or "" for upload in images))
+        if wire_request.cloisonne_wire_source == "custom":
+            raise HTTPException(422, detail={
+                "code": "cloisonne_custom_wire_map_batch_unsupported",
+                "message": "自定义掐丝图请使用单图生成。 / Switch to a single image to use a custom wire map.",
+                "recoverable": True,
+            })
         cloisonne_options = build_cloisonne_options(wire_request)
     revision_bytes(project_revision_file_id, registry)
     if backing_output != "same_project":

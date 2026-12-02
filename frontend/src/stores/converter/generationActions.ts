@@ -560,6 +560,11 @@ export function createGenerationActions(
         set({ color_height_map: autoReliefHeightMap, manualColorHeights: state.manualColorHeights ?? state.color_height_map });
         state = _get();
       }
+      if (state.enable_cloisonne && state.cloisonne_wire_source === "custom" &&
+          (!state.cloisonneWireMapFile || state.cloisonneWireMapSessionId !== sessionId || state.cloisonneWireMapUploading)) {
+        set({ error: "wire_map_required" });
+        return null;
+      }
       const hasCurrentHeightmapUpload =
         state.heightmapUploadSessionId === sessionId &&
         Object.keys(state.color_height_map).length > 0;

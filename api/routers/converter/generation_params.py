@@ -1,10 +1,12 @@
 """Translate generation requests into the existing worker parameter contract."""
 
+from pathlib import Path
+
 from fastapi import HTTPException
 
 from api.errors import to_http_exception
 from api.schemas.converter import CloisonneOptions, ConvertGenerateRequest
-from core.errors import CloisonneHoleCompensationError
+from core.errors import CloisonneHoleCompensationError, WireMapRequiredError
 
 
 def build_cloisonne_options(request: CloisonneOptions) -> dict:
@@ -16,6 +18,7 @@ def build_cloisonne_options(request: CloisonneOptions) -> dict:
         "cloisonne_wire_source": request.cloisonne_wire_source,
         "cloisonne_enamel_mode": request.cloisonne_enamel_mode,
         "cloisonne_wire_profile": request.cloisonne_wire_profile,
+        **({"cloisonne_wire_map_invert": request.cloisonne_wire_map_invert} if request.cloisonne_wire_source == "custom" else {}),
     }
 
 
@@ -28,6 +31,15 @@ def validate_cloisonne_options(request: CloisonneOptions, sources: tuple[str, ..
         raise HTTPException(422, detail=(
             "原生 SVG 金丝需要每张图都是 SVG。 / Native SVG wire source requires an SVG input for each item."
         ))
+
+
+def session_wire_map_params(request: CloisonneOptions, session_data: dict) -> dict:
+    if not request.enable_cloisonne or request.cloisonne_wire_source != "custom":
+        return {}
+    path = session_data.get("cloisonne_wire_map_path")
+    if not path or not Path(path).is_file() or Path(path).is_symlink():
+        raise to_http_exception(WireMapRequiredError(), "cloisonne")
+    return {"cloisonne_wire_map_path": path}
 
 
 def validate_tiled_wire_source(request: ConvertGenerateRequest) -> None:

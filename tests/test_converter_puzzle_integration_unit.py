@@ -1544,3 +1544,37 @@ class TestMaterialPuzzlePreviewReuse:
         assert response.status_code == 409
         assert "material_backing_material_index" in response.json()["detail"]["fields"]
         pool.submit.assert_not_called()
+
+
+def test_custom_wire_map_tracks_each_piece_crop_and_inversion(puzzle_harness, tmp_path):
+    from core.cloisonne_wire_map import custom_wire_guide
+
+    sid = _seed_puzzle_generate_session(puzzle_harness["store"], tmp_path)
+    pixels = np.zeros((80, 120), np.uint8)
+    pixels[:, 24:28] = 255
+    path = tmp_path / "edges.png"
+    Image.fromarray(pixels).save(path)
+    puzzle_harness["store"].put(sid, "cloisonne_wire_map_path", str(path))
+    body = _generate_puzzle_body(sid)
+    body["params"].update(rows=1, cols=2)
+    body["params"]["params"].update(enable_cloisonne=True, cloisonne_wire_source="custom", cloisonne_wire_map_invert=True)
+    occupancy = []
+
+    async def worker(_fn, image_path, _lut, params):
+        with Image.open(image_path) as img:
+            guide = custom_wire_guide(params, (img.height, img.width))
+        occupancy.append((params["cloisonne_wire_map_box"], np.any(guide < 64)))
+        out = Path(params["export_only_3mf_path"])
+        out.write_bytes(b"piece")
+        return {"threemf_path": str(out), "glb_path": None, "status_msg": "ok", "x_mirrored": False, "mirror_span_mm": 1.}
+
+    def assembly(*, output_path, **_kwargs):
+        Path(output_path).write_bytes(b"assembly")
+        return output_path
+
+    puzzle_harness["pool"].submit = AsyncMock(side_effect=worker)
+    with patch("api.routers.converter.puzzle.assemble_puzzle_3mf", side_effect=assembly):
+        response = puzzle_harness["client"].post("/api/convert/generate-puzzle", json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["piece_count"] == 2
+    assert [bool(ink) for box, ink in sorted(occupancy)] == [True, False]

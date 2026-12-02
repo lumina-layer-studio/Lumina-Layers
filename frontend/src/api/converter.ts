@@ -17,6 +17,7 @@ import type {
   LutListResponse,
   BedSizeListResponse,
   HeightmapUploadResponse,
+  WireMapUploadResponse,
   LutColorsResponse,
   BatchConvertParams,
   BatchResponse,
@@ -281,6 +282,17 @@ export async function fetchBedPreview(bedLabel: string): Promise<string> {
     { params: { bed_label: bedLabel } },
   );
   return response.data.preview_3d_url;
+}
+
+export async function uploadCloisonneWireMap(file: File, sessionId: string): Promise<WireMapUploadResponse> {
+  const data = new FormData();
+  data.append("wire_map", file);
+  data.append("session_id", sessionId);
+  return (await apiClient.post<WireMapUploadResponse>("/convert/upload-cloisonne-wire-map", data)).data;
+}
+
+export async function clearCloisonneWireMap(sessionId: string): Promise<void> {
+  await apiClient.delete(`/convert/cloisonne-wire-map/${encodeURIComponent(sessionId)}`);
 }
 
 /** 上传高度图并获取基于高度图的 color_height_map */

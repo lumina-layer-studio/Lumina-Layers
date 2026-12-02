@@ -81,7 +81,7 @@ function retireContentDigests(obj: Record<string, unknown>): LuminaRecipe {
   delete migrated.integrity;
   if (isRecord(obj.asset)) {
     const assets = { ...obj.asset };
-    for (const key of ["primary", "heightmap"]) {
+    for (const key of ["primary", "heightmap", "cloisonne_wire_map"]) {
       if (isRecord(assets[key])) {
         const asset = { ...assets[key] };
         delete asset.sha256;

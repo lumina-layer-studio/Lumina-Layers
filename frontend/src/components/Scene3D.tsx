@@ -941,6 +941,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const previewGlbUrl = useConverterStore((s) => s.previewGlbUrl);
   const previewRender = useConverterStore(currentPreviewGlbRender);
   const enableCloisonne = useConverterStore((s) => s.enable_cloisonne);
+  const customWireMap = useConverterStore((s) => s.cloisonne_wire_source === "custom");
   const effectiveModelUrl = modelUrl ?? (enableCloisonne || !previewGlbUrl ? storeModelUrl : null);
   const retryScene = () => {
     const urls = batchPreviewItems.length > 0
@@ -1731,7 +1732,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
               structureMode={structureMode}
               enableOutline={enableOutline}
               outlineWidth={outlineWidth}
-              enableCloisonne={enableCloisonne}
+              enableCloisonne={enableCloisonne && !customWireMap}
               wireWidthMm={wireWidthMm}
               wireHeightMm={wireHeightMm}
               enableFridgeMagnet={enableFridgeMagnet}

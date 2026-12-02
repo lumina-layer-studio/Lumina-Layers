@@ -248,6 +248,8 @@ export interface ConverterDocumentState {
   irregularityStrength: number;
   minNeckWidthMm: number;
   autoHeightMode: AutoHeightMode;
+  cloisonne_wire_map_invert: boolean;
+  cloisonneWireMapFile: File | null;
   heightmapFile: File | null;
   batchMode: boolean;
   batchFiles: File[];
@@ -267,6 +269,10 @@ export interface ConverterSourceRuntimeState {
   modelSurfaceFootprint: Record<string, unknown> | null;
   modelSurfaceCandidates: ModelSurfaceCandidate[];
   selectedLutInfo: LutInfoResponse | null;
+  cloisonneWireMapThumbnailUrl: string | null;
+  cloisonneWireMapWarning: string | null;
+  cloisonneWireMapUploading: boolean;
+  cloisonneWireMapSessionId: string | null;
   heightmapThumbnailUrl: string | null;
   heightmapUploadSessionId: string | null;
 }
@@ -726,6 +732,10 @@ export interface ConverterActions {
   setAutoHeightMode: (mode: AutoHeightMode) => void;
 
   // 高度图
+  setCloisonneWireMapInvert: (invert: boolean) => void;
+  setCloisonneWireMapFile: (file: File | null) => void;
+  uploadCloisonneWireMap: () => Promise<void>;
+  clearCloisonneWireMap: () => Promise<void>;
   setHeightmapFile: (file: File | null) => void;
   uploadHeightmap: () => Promise<void>;
 
@@ -982,5 +992,6 @@ export interface ConverterActions {
     partial: Partial<ConverterState>,
     imageFile: File,
     heightmapFile?: File | null,
+    wireMapFile?: File | null,
   ) => void;
 }

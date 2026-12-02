@@ -5,7 +5,7 @@ import type { EditorCommitStatusResponse, PreviewResponse, SelectionDocumentResp
 vi.mock("../api/converter", async () => ({
   ...await vi.importActual<typeof import("../api/converter")>("../api/converter"),
   convertPreview: vi.fn(), exportEditorProject: vi.fn(), restoreEditorProject: vi.fn(), getEditorSelection: vi.fn(),
-  uploadModelSurface: vi.fn(), selectModelSurface: vi.fn(), rebuildVectorPreviewRenderer: vi.fn(),
+  uploadModelSurface: vi.fn(), uploadCloisonneWireMap: vi.fn(), selectModelSurface: vi.fn(), rebuildVectorPreviewRenderer: vi.fn(),
   replaceColorsBatch: vi.fn(), mutateEditorSelection: vi.fn(),
 }));
 vi.mock("../api/session", () => ({ closeSession: vi.fn().mockResolvedValue(undefined) }));
@@ -13,6 +13,7 @@ vi.mock("../project/resources", () => ({ captureConverterResources: vi.fn(), cap
 
 import { convertPreview, exportEditorProject, getEditorSelection, rebuildVectorPreviewRenderer, restoreEditorProject, selectModelSurface, uploadModelSurface, replaceColorsBatch, mutateEditorSelection } from "../api/converter";
 import { closeSession } from "../api/session";
+import { uploadCloisonneWireMap } from "../api/converter";
 import { createConverterProjectAdapter } from "../project/adapters/converterAdapter";
 import { ProjectAdapterRegistry } from "../project/adapters/registry";
 import { parseProject, serializeProject } from "../project/archive";
@@ -63,6 +64,21 @@ beforeEach(() => {
 });
 
 describe("Layers converter project adapter", () => {
+  it("reopens the embedded custom wire map in a fresh backend session", async () => {
+    useConverterStore.setState({ enable_cloisonne: true, cloisonne_wire_source: "custom", cloisonne_wire_map_invert: true,
+      cloisonneWireMapFile: new File(["ink"], "ink.png", { type: "image/png" }) });
+    vi.mocked(uploadCloisonneWireMap).mockResolvedValue({
+      thumbnail_url: "/api/files/fresh-map", kind: "raster", original_size: [32, 32], warnings: [],
+    });
+    const project = await snapshot();
+    await registry.restore(project, { projectId: "ink", revisionId: "r", runtimeEpoch: 1 });
+    const state = useConverterStore.getState();
+    expect(state.cloisonneWireMapFile?.name).toBe("ink.png");
+    expect(uploadCloisonneWireMap).toHaveBeenCalledWith(state.cloisonneWireMapFile, "fresh");
+    expect(state).toMatchObject({ cloisonne_wire_map_invert: true, cloisonneWireMapSessionId: "fresh",
+      cloisonneWireMapThumbnailUrl: "/api/files/fresh-map" });
+  });
+
   it("applies the latest renderer preference to the preview committed by a project open", async () => {
     useConverterStore.setState({
       imageFile: new File(['<svg xmlns="http://www.w3.org/2000/svg" width="6" height="4"/>'], "art.svg", { type: "image/svg+xml" }),

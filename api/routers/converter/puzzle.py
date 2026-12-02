@@ -83,7 +83,7 @@ from core.material_dynamic_solver import (
 from utils.bambu_3mf_writer import read_wipe_tower_placement_warnings
 from utils.fatcat_metadata import select_metadata_target
 from utils.merged_bambu_3mf_writer import MaterialSlot as WriterMaterialSlot, MergedWriteError
-from .generation_params import build_common_generation_params, validate_tiled_wire_source
+from .generation_params import build_common_generation_params, session_wire_map_params, validate_tiled_wire_source
 
 from .common import (
     BATCH_DOWNLOAD_TTL_SECONDS,
@@ -893,6 +893,7 @@ async def _generate_puzzle_in_workspace(
             "refresh the editor state and try again."
         ),
     )
+    custom_wire_params = session_wire_map_params(generate_params, session_data)
     preview_cache_ref = session_data.get("preview_cache")
     material_selection = require_material_selection(generate_params, session_data)
     validate_export_device_selection(
@@ -1303,6 +1304,11 @@ async def _generate_puzzle_in_workspace(
                 "piece_label": piece.label,
             },
         )
+
+        if custom_wire_params:
+            x0, y0, x1, y1 = assets.bbox_px
+            h, w = source_rgba.shape[:2]
+            worker_params.update(custom_wire_params, cloisonne_wire_map_box=(x0/w, y0/h, x1/w, y1/h))
 
         if generate_params.enable_relief and height_mode == "heightmap":
             if heightmap_grayscale is None:

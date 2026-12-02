@@ -97,6 +97,8 @@ const fields: Record<keyof ConverterDocumentState, true> = {
   minNeckWidthMm: true,
   autoHeightMode: true,
   heightmapFile: true,
+  cloisonneWireMapFile: true,
+  cloisonne_wire_map_invert: true,
   batchMode: true,
   batchFiles: true,
 };

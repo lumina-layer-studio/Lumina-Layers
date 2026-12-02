@@ -7,6 +7,7 @@ import type {
   CloisonneWireProfile,
   CloisonneWireSource,
 } from "../../api/types";
+import ImageUpload from "../ui/ImageUpload";
 import Checkbox from "../ui/Checkbox";
 import RadioGroup from "../ui/RadioGroup";
 import Slider from "../ui/Slider";
@@ -14,11 +15,13 @@ import {
   StatusBanner,
   cardDividerClass,
   dependentGroupClass,
+  workstationFieldLabelClass,
 } from "../ui/panelPrimitives";
 import { WIKI_DOCS } from "../../utils/wikiDocs";
 import { getCloisonneMinWireWidthMm } from "../../utils/cloisonneLimits";
 
 const WIRE_SOURCE_DESC_KEY: Record<CloisonneWireSource, string> = {
+  custom: "cloisonne_wire_source_desc_custom",
   structural: "cloisonne_wire_source_desc_structural",
   lineart: "cloisonne_wire_source_desc_lineart",
   svg: "cloisonne_wire_source_desc_svg",
@@ -35,6 +38,16 @@ export default function CloisonneSettings() {
   const wire_width_mm = useConverterStore((s) => s.wire_width_mm);
   const wire_height_mm = useConverterStore((s) => s.wire_height_mm);
   const isSvgInput = useConverterStore(hasOnlySvgInputs);
+  const batch = useConverterStore((s) => s.batchMode || s.batchFiles.length > 1);
+  const file = useConverterStore((s) => s.cloisonneWireMapFile);
+  const thumbnail = useConverterStore((s) => s.cloisonneWireMapThumbnailUrl);
+  const warning = useConverterStore((s) => s.cloisonneWireMapWarning);
+  const uploading = useConverterStore((s) => s.cloisonneWireMapUploading);
+  const invert = useConverterStore((s) => s.cloisonne_wire_map_invert);
+  const setInvert = useConverterStore((s) => s.setCloisonneWireMapInvert);
+  const selectMap = useConverterStore((s) => s.setCloisonneWireMapFile);
+  const uploadMap = useConverterStore((s) => s.uploadCloisonneWireMap);
+  const clearMap = useConverterStore((s) => s.clearCloisonneWireMap);
   const nozzleSize = useSettingsStore((s) => s.nozzleSize);
 
   const setEnableCloisonne = useConverterStore((s) => s.setEnableCloisonne);
@@ -60,19 +73,20 @@ export default function CloisonneSettings() {
       />
       {enable_cloisonne && (
         <div className={dependentGroupClass}>
-          <div className="flex flex-col gap-1">
+          <div className="flex flex-col gap-1 [&_.grid]:gap-x-2 [&_label]:gap-1.5">
             <RadioGroup
               label={t("cloisonne_wire_source")}
               tooltip={t("cloisonne_wire_source_hint")}
               wikiPath={WIKI_DOCS.cloisonne}
               value={cloisonne_wire_source}
               columns={2}
-              disabledValues={isSvgInput ? [] : ["svg"]}
+              disabledValues={[...(isSvgInput ? [] : ["svg"]), ...(batch ? ["custom"] : [])]}
               options={[
                 { value: "structural", label: t("cloisonne_wire_source_structural") },
                 { value: "lineart", label: t("cloisonne_wire_source_lineart") },
                 { value: "svg", label: t("cloisonne_wire_source_svg") },
                 { value: "palette", label: t("cloisonne_wire_source_palette") },
+                { value: "custom", label: t("cloisonne_wire_source_custom") },
               ]}
               onChange={(v) => setCloisonneWireSource(v as CloisonneWireSource)}
             />
@@ -80,6 +94,22 @@ export default function CloisonneSettings() {
               {t(WIRE_SOURCE_DESC_KEY[cloisonne_wire_source])}
             </p>
           </div>
+
+          {cloisonne_wire_source === "custom" && (
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className={workstationFieldLabelClass}>{t("wire_map_image")}</span>
+                {file && <button type="button" className="text-xs text-blue-600 hover:underline dark:text-blue-400"
+                  onClick={() => void clearMap()}>{t("wire_map_clear")}</button>}
+              </div>
+              <ImageUpload accept=".png,.jpg,.jpeg,.webp,.bmp,.svg" preview={thumbnail ?? undefined}
+                onFileSelect={(selected) => { selectMap(selected); void uploadMap(); }} />
+              <Checkbox checked={invert} onChange={setInvert} label={t("wire_map_invert")} tooltip={t("wire_map_invert_hint")} />
+              {(warning || !thumbnail) && <StatusBanner tone="warning" role="status">
+                {warning || (uploading ? t("wire_map_uploading") : file ? t("wire_map_pending") : t("wire_map_required"))}
+              </StatusBanner>}
+            </div>
+          )}
 
           <RadioGroup
             label={t("cloisonne_fill_mode")}

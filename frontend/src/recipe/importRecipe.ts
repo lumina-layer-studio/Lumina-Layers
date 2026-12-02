@@ -260,6 +260,7 @@ function validateRecipeAssets(recipe: LuminaRecipe): void {
   if (relief?.enable_relief && relief.auto_height_mode === "use-heightmap" && !assetEntries.heightmap) {
     throw new Error(RECIPE_ASSET_CORRUPT_ERROR);
   }
+  if (assetEntries?.cloisonne_wire_map !== undefined) validateAsset(assetEntries.cloisonne_wire_map);
   if (assetEntries?.heightmap !== undefined) {
     validateAsset(assetEntries.heightmap);
   }
@@ -387,6 +388,7 @@ export interface RestoreResult {
   assetFile: File;
   /** Restored heightmap as a File object (if present). */
   heightmapFile: File | null;
+  wireMapFile?: File | null;
   /** Warnings to display to the user. */
   warnings: string[];
   /** The full parsed recipe (for display in confirm dialog). */
@@ -437,6 +439,7 @@ export function restoreConverterRecipe(
   );
 
   // --- Restore heightmap asset ---
+  const wireAsset = recipe.asset.cloisonne_wire_map;
   let heightmapFile: File | null = null;
   if (recipe.asset.heightmap) {
     const hm = recipe.asset.heightmap;
@@ -714,6 +717,7 @@ export function restoreConverterRecipe(
 
     // Cloisonne
     enable_cloisonne: conv.cloisonne.enable_cloisonne,
+    cloisonne_wire_map_invert: conv.cloisonne.cloisonne_wire_map_invert ?? false,
     cloisonne_wire_source:
       conv.cloisonne.cloisonne_wire_source ??
       (conv.cloisonne.enable_cloisonne ? "palette" : "structural"),
@@ -791,6 +795,7 @@ export function restoreConverterRecipe(
     state,
     assetFile,
     heightmapFile,
+    wireMapFile: wireAsset ? base64ToFile(wireAsset.payload_b64, wireAsset.filename, wireAsset.mime_type) : null,
     warnings,
     recipe,
   };

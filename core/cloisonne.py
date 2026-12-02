@@ -91,6 +91,9 @@ def rasterize_cloisonne_svg(path: str, width_mm: float, pixels_per_mm: float) ->
 
 def source_guide(ctx: dict, shape: tuple[int, int]) -> np.ndarray | None:
     """Register the original artwork to the confirmed grid, including cached generation."""
+    if ctx.get("cloisonne_wire_source") == "custom":
+        from core.cloisonne_wire_map import custom_wire_guide
+        return custom_wire_guide(ctx, shape)
     path = ctx.get("image_path")
     if not path or not Path(path).is_file():
         return None
@@ -233,7 +236,7 @@ def build_design(rgb: np.ndarray, solid: np.ndarray, stacks: np.ndarray, pitch: 
     if not np.all(solid):
         rgb = rgb.copy()
         rgb[~solid] = rgb.reshape(-1, 3)[solid.argmax()]
-    if wire_source not in {"palette", "lineart", "svg", "structural"}:
+    if wire_source not in {"palette", "lineart", "svg", "structural", "custom"}:
         raise ValueError("Unsupported cloisonné wire source")
     if enamel_mode not in {"auto", "optical", "flat"}:
         raise ValueError("Unsupported cloisonné enamel mode")
@@ -244,13 +247,16 @@ def build_design(rgb: np.ndarray, solid: np.ndarray, stacks: np.ndarray, pitch: 
         design = _make_partition(faces, width, nozzle, pitch, protected, rgb, diameter_limit)
     else:
         from core.cloisonne_structure import lineart_lines, native_lines, structural_lines
+        if wire_source == "custom" and source_rgb is None:
+            from core.errors import WireMapRequiredError
+            raise WireMapRequiredError()
         guide = source_rgb if source_rgb is not None else rgb
         if wire_source == "svg":
             if not svg_path or Path(svg_path).suffix.lower() != ".svg":
                 raise ValueError("Native SVG wire source requires an SVG input")
             lines, body = native_lines(svg_path, solid.shape[1]*pitch, solid.shape[0]*pitch, width)
         else:
-            extract = lineart_lines if wire_source == "lineart" else structural_lines
+            extract = lineart_lines if wire_source in {"lineart", "custom"} else structural_lines
             lines = extract(guide, solid, pitch, width)
             body = None
         design = _direct_design(lines, body, solid, rgb, stacks, pitch, width, nozzle,

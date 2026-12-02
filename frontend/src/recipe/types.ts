@@ -108,6 +108,7 @@ export interface ConverterRecipeOutline {
 
 export interface ConverterRecipeCloisonne {
   enable_cloisonne: boolean;
+  cloisonne_wire_map_invert?: boolean;
   cloisonne_wire_source?: CloisonneWireSource;
   cloisonne_fill_mode?: CloisonneFillMode;
   cloisonne_enamel_mode?: CloisonneEnamelMode;
@@ -296,6 +297,7 @@ export interface RecipeCover {
 export interface RecipeAssets {
   primary: AssetEntry;
   heightmap?: AssetEntry;
+  cloisonne_wire_map?: AssetEntry;
   editor?: AssetEntry;
 }
 

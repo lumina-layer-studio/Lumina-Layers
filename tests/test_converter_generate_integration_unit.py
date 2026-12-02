@@ -306,7 +306,7 @@ def test_cloisonne_worker_budget_error_reaches_the_generate_response(generate_ha
 
 
 
-@pytest.mark.parametrize("source", ["structural", "lineart", "palette"])
+@pytest.mark.parametrize("source", ["structural", "lineart", "palette", "custom"])
 def test_svg_vector_large_format_delivers_gold_wire_on_every_tile(generate_harness, tmp_path, source):
     from pathlib import Path
     from zipfile import ZipFile
@@ -320,6 +320,12 @@ def test_svg_vector_large_format_delivers_gold_wire_on_every_tile(generate_harne
                    '<circle cx="20" cy="20" r="12" fill="#267590" stroke="black"/></svg>')
     store.put(session_id, "image_path", str(svg))
     store.put(session_id, "lut_path", str(Path(__file__).parent / "fixtures/lut_regression/bambulab_pla_basic_rybw.npy"))
+    if source == "custom":
+        guide = tmp_path / "separate.png"
+        pixels = np.full((40, 40), 255, np.uint8)
+        pixels[:, 8:11] = 0
+        Image.fromarray(pixels).save(guide)
+        store.put(session_id, "cloisonne_wire_map_path", str(guide))
     async def run_worker(fn, *args):
         return fn(*args)
 
@@ -414,3 +420,26 @@ def test_batch_preserves_wire_and_optical_roles_per_assembly(generate_harness, m
                 assert len(parts) == 2 and project["wall_generator"] == "classic"
             else:
                 assert any(p.get("wall_loops") == "0" for p in parts)
+
+
+@pytest.mark.parametrize("route", ["generate", "batch", "generate-puzzle", "generate-large-format"])
+def test_custom_wire_map_is_required_before_queuing(generate_harness, tmp_path, route):
+    from api.routers.converter import puzzle
+
+    client = generate_harness["client"]
+    client.app.include_router(puzzle.router, prefix="/api/convert")
+    sid = _seed_large_format_session(generate_harness["store"], tmp_path)
+    params = {"lut_name": "test_lut", "enable_cloisonne": True, "cloisonne_wire_source": "custom"}
+    if route == "batch":
+        response = client.post("/api/convert/batch", data=params, files=[("images", _make_png_upload())])
+        code = "cloisonne_custom_wire_map_batch_unsupported"
+    else:
+        if route != "generate":
+            tile = ({"sizing_mode": "grid", "rows": 1, "cols": 2} if route == "generate-puzzle"
+                    else {"tile_width_mm": 10, "tile_height_mm": 20})
+            params = {"params": params, "target_height_mm": 20, **tile}
+        response = client.post("/api/convert/" + route, json={"session_id": sid, "params": params})
+        code = "cloisonne_wire_map_required"
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == code
+    generate_harness["pool"].submit.assert_not_called()

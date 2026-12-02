@@ -1120,6 +1120,13 @@ beforeEach(() => {
       expect(capturedInteractiveViewerProps?.sourceRole).toBe("quick-preview");
     });
 
+    it("keeps palette-boundary wires out of a custom map's quick artwork preview", () => {
+      useConverterStore.setState({ enable_cloisonne: true, cloisonne_wire_source: "custom",
+        modelUrl: null, previewGlbUrl: "/api/files/quick.glb" });
+      render(<Scene3D />);
+      expect(capturedInteractiveViewerProps).toMatchObject({ sourceRole: "quick-preview", enableCloisonne: false });
+    });
+
     it("shows the finished cloisonné body ahead of an existing quick preview", () => {
       useConverterStore.setState({ enable_cloisonne: true, modelUrl: "/api/files/wire.glb",
         previewGlbUrl: "/api/files/quick.glb", puzzleEnabled: true, puzzleOverlayUrl: "/api/files/overlay" });

@@ -4,8 +4,6 @@
 
 ## 简体中文
 
-适用于 amd64 主机。Linux 使用 Docker Compose，Windows 使用 Docker Desktop 的 WSL 2 后端和 Linux 容器。
-
 ### 构建和启动
 
 ```sh
@@ -39,8 +37,6 @@ docker compose ps
 `lumina-data` 保存服务端设置、耗材、自定义 LUT 和缓存，`lumina-output` 保存输出目录。普通 `docker compose down` 会停止服务并保留卷。`docker compose down -v` 会删除数据卷。请及时下载成品，旧下载链接可能在重启后失效。使用 NAS 绑定目录时，确保 UID/GID 10001 可写并备份数据。
 
 ## English
-
-For amd64 hosts. Use Docker Compose on Linux or Docker Desktop with the WSL 2 backend and Linux containers on Windows.
 
 ### Build and start
 

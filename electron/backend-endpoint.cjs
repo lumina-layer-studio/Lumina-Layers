@@ -64,18 +64,63 @@ function writeStablePort(portFile, port) {
   }
 }
 
+/** Probe only the loopback address with a bare TCP connect. Binding 0.0.0.0
+ * for detection is forbidden: on Windows that would raise the Defender
+ * firewall authorization prompt. Winsock and SO_REUSEADDR platforms let an
+ * exclusive 127.0.0.1 bind succeed while a foreign process already owns
+ * 0.0.0.0:port, so this connect is the authoritative occupancy check. A
+ * refused port answers ECONNREFUSED and is free; silent ports and every
+ * other outcome conservatively count as occupied so callers advance ports.
+ */
+function isLoopbackPortOccupied(port, timeoutMs = 2500) {
+  return new Promise(resolve => {
+    let done = false;
+    const finish = occupied => {
+      if (done) return;
+      done = true;
+      resolve(occupied);
+    };
+    const attempt = retriesLeft => {
+      if (done) return;
+      const socket = net.createConnection({ host: "127.0.0.1", port });
+      const settle = occupied => {
+        socket.destroy();
+        finish(occupied);
+      };
+      socket.setTimeout(timeoutMs, () => settle(true));
+      socket.once("connect", () => settle(true));
+      socket.once("error", error => {
+        // macOS briefly answers EINVAL for a port this process just released
+        // (a closing-state loopback reservation); retry before classifying.
+        if (error.code === "EINVAL" && retriesLeft > 0) {
+          socket.destroy();
+          setTimeout(() => attempt(retriesLeft - 1), 40);
+          return;
+        }
+        settle(error.code !== "ECONNREFUSED");
+      });
+    };
+    attempt(3);
+  });
+}
+
 async function availablePort(port) {
-  return new Promise((resolve, reject) => {
+  const selected = await new Promise((resolve, reject) => {
     const server = net.createServer();
     server.once("error", error => {
       if (["EADDRINUSE", "EACCES"].includes(error.code)) resolve(null);
       else reject(portError("backend_port_probe_failed", error));
     });
     server.listen({ port, host: "127.0.0.1", exclusive: true }, () => {
-      const selected = server.address().port;
-      server.close(error => error ? reject(portError("backend_port_probe_failed", error)) : resolve(selected));
+      const bound = server.address().port;
+      server.close(error => error ? reject(portError("backend_port_probe_failed", error)) : resolve(bound));
     });
   });
+  if (selected === null) return null;
+  // A bind-and-release pass alone cannot see a foreign 0.0.0.0 listener on
+  // the same port (Winsock / SO_REUSEADDR); the loopback connect decides.
+  if (await isLoopbackPortOccupied(selected)) return null;
+  return selected;
 }
 
 /** Check required local ports without terminating their owners. */
@@ -84,7 +129,21 @@ async function assertPortsAvailable(ports) {
     await new Promise((resolve, reject) => {
       const server = net.createServer();
       server.once("error", error => reject(new Error(`port_in_use:${port}:${error.code}`)));
-      server.listen(port, "127.0.0.1", () => server.close(resolve));
+      server.listen(port, "127.0.0.1", () => {
+        const bound = server.address().port;
+        server.close(closeError => {
+          if (closeError) { reject(new Error(`port_in_use:${port}:${closeError.code}`)); return; }
+          // A loopback bind alone misses an external 0.0.0.0 listener on
+          // Winsock / SO_REUSEADDR platforms; confirm with a connect probe.
+          // Port 0 is a placeholder, not a real port: the bind itself is the
+          // whole check there.
+          if (port === 0) { resolve(); return; }
+          isLoopbackPortOccupied(bound).then(occupied => {
+            if (occupied) reject(new Error(`port_in_use:${port}:EADDRINUSE`));
+            else resolve();
+          });
+        });
+      });
     });
   }
 }
@@ -202,11 +261,57 @@ function validateHealthResponse(response, instanceId, done) {
   });
 }
 
+/** Health probes must never ride a pooled Keep-Alive connection. Node 20/22
+ * defaults keep http.globalAgent pooling enabled, so after the first probe
+ * touches a foreign 0.0.0.0:8000 process, every later poll would reuse that
+ * one connection and miss the owned backend on 127.0.0.1. agent:false opens
+ * a fresh socket per probe, Connection:close asks the peer to end it, and
+ * destroy() drops both socket sides immediately so a non-compliant peer
+ * cannot hold the connection open.
+ */
+const healthProbeRequestOptions = Object.freeze({
+  agent: false,
+  headers: Object.freeze({ Connection: "close", Accept: "application/json" }),
+});
+
+/** One connection-isolated health probe: resolves true only when the owned
+ * backend answers with this launch's instance id. The returned destroy()
+ * tears down the in-flight request and response sockets and is idempotent.
+ */
+function probeHealthOnce({ url, instanceId, timeoutMs = 3000 }) {
+  let request = null;
+  let response = null;
+  let timer = null;
+  let settled = false;
+  const destroy = () => {
+    if (timer) clearTimeout(timer);
+    if (response) response.destroy();
+    if (request) request.destroy();
+  };
+  const promise = new Promise(resolve => {
+    const finish = valid => {
+      if (settled) return;
+      settled = true;
+      destroy();
+      resolve(valid);
+    };
+    timer = setTimeout(() => finish(false), timeoutMs);
+    request = http.get(url, healthProbeRequestOptions, res => {
+      response = res;
+      validateHealthResponse(res, instanceId, finish);
+    });
+    request.once("error", () => finish(false));
+  });
+  return { promise, destroy };
+}
+
 module.exports = {
   assertPortsAvailable,
   bypassDesktopLoopback,
   selectBackendEndpoint,
   commitBackendEndpoint,
   validateHealthResponse,
+  probeHealthOnce,
+  healthProbeRequestOptions,
   readCommunityServerConfiguration,
 };

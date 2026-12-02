@@ -97,10 +97,12 @@ async function fixture(t, platform, mode = "healthy", prepareUserData = () => {}
   screen.getPrimaryDisplay = () => display;
   screen.getDisplayMatching = () => display;
   let healthCallback;
+  let keychainProbes = 0;
   const modules = {
     electron: {
       shell: { async openExternal(url) { externalUrls.push(url); } },
       app, BrowserWindow: Window, ipcMain, Menu: { setApplicationMenu(menu) { applicationMenu = menu; }, buildFromTemplate: template => template }, screen,
+      safeStorage: { isEncryptionAvailable() { keychainProbes += 1; return false; } },
       dialog: {
         showErrorBox(...args) { errors.push(args); },
         showMessageBox(_window, options) { return new Promise(resolve => dialogs.push({ options, resolve })); },
@@ -115,6 +117,12 @@ async function fixture(t, platform, mode = "healthy", prepareUserData = () => {}
     "./backend-endpoint.cjs": {
       ...nativeRequire("./backend-endpoint.cjs"),
       assertPortsAvailable: async () => {},
+      probeHealthOnce() {
+        return {
+          promise: new Promise(resolve => { healthCallback = resolve; }),
+          destroy() {},
+        };
+      },
       async readCommunityServerConfiguration(port) {
         assert.equal(port, 8001);
         return contributionServer;
@@ -135,12 +143,6 @@ async function fixture(t, platform, mode = "healthy", prepareUserData = () => {}
       },
       execSync(command) { commands.push(command); return "node\n"; },
     },
-    http: { get(_url, callback) {
-      healthCallback = callback;
-      const request = new EventEmitter();
-      request.setTimeout = () => {}; request.destroy = () => {};
-      return request;
-    } },
     net: { connect(_port, _host, connected) {
       const socket = new EventEmitter();
       socket.destroy = () => {}; socket.setTimeout = () => {};
@@ -172,17 +174,16 @@ async function fixture(t, platform, mode = "healthy", prepareUserData = () => {}
       kill(pid, signal) { signals.push({ pid, signal }); } },
   }, { filename: mainPath });
   await until(() => healthCallback || app.quitted);
+  if (platform === "darwin") {
+    assert.equal(keychainProbes, 0, "macOS startup must never probe safeStorage before Studio opens");
+  }
   const mainWindow = () => windows.find(w => w.options.title === "Lumina Studio 2");
   return { app, children, dialogs, errors, commands, signals, ipcMain, ipcHandlers, mainWindow, externalUrls,
     menu: () => applicationMenu,
     portStatePath: path.join(root, "backend-port.json"),
     interfaceScalePath: path.join(root, "interface-scale.json"),
     async healthy() {
-      const response = new EventEmitter();
-      Object.assign(response, { statusCode: 200, headers: { "content-type": "application/json" } });
-      healthCallback(response);
-      response.emit("data", Buffer.from(JSON.stringify({ status: "ok", service: "lumina-studio", desktop_instance_id: "source-test" })));
-      response.emit("end");
+      healthCallback(true);
       await until(mainWindow);
       mainWindow().emit("ready-to-show");
       const splash = windows.find(w => w.options.webPreferences?.preload?.endsWith('splash-preload.cjs'));

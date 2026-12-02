@@ -80,6 +80,44 @@ test("required port check releases its probe listener", async () => {
   await helper().assertPortsAvailable([0]);
 });
 
+/** Bind a foreign listener on 0.0.0.0 below 65000 so the test has room for the
+ * ten follow-up ports the selector is allowed to advance through. */
+async function foreignAnyAddressListener(t) {
+  const net = require("node:net");
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const sockets = new Set();
+    const listener = net.createServer(socket => { sockets.add(socket); socket.on("close", () => sockets.delete(socket)); socket.destroy(); });
+    await new Promise((resolve, reject) => listener.once("error", reject).listen(0, "0.0.0.0", resolve));
+    if (listener.address().port < 65000) {
+      t.after(() => new Promise(resolve => { for (const socket of sockets) socket.destroy(); listener.close(resolve); }));
+      return listener;
+    }
+    await new Promise(resolve => listener.close(resolve));
+  }
+  assert.fail("could not bind a 0.0.0.0 listener below port 65000");
+}
+
+test("a foreign 0.0.0.0 listener cannot hide from loopback port selection", async t => {
+  const foreign = await foreignAnyAddressListener(t);
+  const port = foreign.address().port;
+  // On Winsock and SO_REUSEADDR platforms the exclusive 127.0.0.1 bind alone
+  // still succeeds against this listener, so only the connect probe catches it.
+  const endpoint = await helper().selectBackendEndpoint({ preferredPort: port, maxAttempts: 10 });
+  assert.notEqual(endpoint.port, port, "the externally owned port must be skipped");
+  assert.ok(endpoint.port > port && endpoint.port < port + 10,
+    `selection must advance past ${port}, got ${endpoint.port}`);
+  assert.equal(foreign.listening, true, "the foreign listener keeps running");
+  const owned = await server(t, (_req, res) => res.end("owned"), endpoint.port);
+  assert.equal(owned.listening, true, "the recovered port is free for the owned backend");
+});
+
+test("required port check treats an external 0.0.0.0 listener as a collision", async t => {
+  const foreign = await foreignAnyAddressListener(t);
+  const port = foreign.address().port;
+  await assert.rejects(helper().assertPortsAvailable([port]), new RegExp(`port_in_use:${port}:`));
+  assert.equal(foreign.listening, true, "the collision report leaves its owner running");
+});
+
 test("a remembered occupied port recovers without advancing the authoritative storage origin", async t => {
   const portFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "lumina-port-state-")), "backend-port.json");
   const first = await helper().selectBackendEndpoint({ portFile, preferredPort: 8101 });

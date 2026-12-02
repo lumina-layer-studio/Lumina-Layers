@@ -62,11 +62,11 @@ test("vault denies browser origins, unauthenticated requests, and plaintext stor
   const {createCommunityVault} = require(modulePath);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "lumina-vault-"));
   t.after(() => fs.rmSync(root, {recursive: true, force: true}));
-  const unavailable = await createCommunityVault({directory: root,
+  const unavailable = await createCommunityVault({directory: root, platform: "linux",
     safeStorage: {...encryption(), getSelectedStorageBackend: () => "basic_text"}});
   assert.deepEqual(unavailable.env, {});
   await unavailable.close();
-  const broker = await createCommunityVault({directory: root, safeStorage: encryption()});
+  const broker = await createCommunityVault({directory: root, platform: "linux", safeStorage: encryption()});
   t.after(() => broker.close());
   for (const headers of [{}, {"X-Lumina-Vault": "é".repeat(64)},
     {Origin: "http://localhost:4174", "X-Lumina-Vault": broker.env.LUMINA_COMMUNITY_VAULT_TOKEN}]) {
@@ -79,9 +79,121 @@ test("vault denies browser origins, unauthenticated requests, and plaintext stor
 
 test("an unavailable OS credential service leaves local Studio usable", async () => {
   const {createCommunityVault} = require(modulePath);
-  const broker = await createCommunityVault({directory: "/unused", safeStorage: {
-    isEncryptionAvailable() { throw new Error("OS service is unavailable"); },
-  }});
-  assert.deepEqual(broker.env, {});
-  await broker.close();
+  for (const platform of ["linux", "win32"]) {
+    const broker = await createCommunityVault({directory: "/unused", platform, safeStorage: {
+      isEncryptionAvailable() { throw new Error("OS service is unavailable"); },
+    }});
+    assert.deepEqual(broker.env, {});
+    await broker.close();
+  }
+});
+
+test("macOS defers Keychain probes until credential encryption or decryption is required", async (t) => {
+  const {createCommunityVault} = require(modulePath);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "lumina-vault-darwin-"));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+
+  const backing = encryption();
+  let availabilityChecks = 0;
+  let backendChecks = 0;
+  let mode = "available";
+  const safeStorage = {
+    isEncryptionAvailable() {
+      availabilityChecks += 1;
+      if (mode === "throw-check") throw new Error("SecKeychainFindGenericPassword blocked: secret-keychain-detail");
+      return mode !== "unavailable";
+    },
+    getSelectedStorageBackend() {
+      backendChecks += 1;
+      return mode === "basic-text" ? "basic_text" : "keychain";
+    },
+    encryptString(value) {
+      if (mode === "throw-encrypt") throw new Error("Keychain write failed: secret-encrypt-detail");
+      return backing.encryptString(value);
+    },
+    decryptString(value) {
+      if (mode === "throw-decrypt") throw new Error("Keychain read failed: secret-decrypt-detail");
+      return backing.decryptString(value);
+    },
+  };
+
+  const broker = await createCommunityVault({directory: root, safeStorage, platform: "darwin"});
+  t.after(() => broker.close());
+  assert.match(broker.env.LUMINA_COMMUNITY_VAULT_URL || "", /^http:\/\/127\.0\.0\.1:\d+\/$/);
+  assert.match(broker.env.LUMINA_COMMUNITY_VAULT_TOKEN || "", /^[a-f0-9]{64}$/);
+  assert.equal(availabilityChecks, 0, "startup on darwin must never probe safeStorage");
+  assert.equal(backendChecks, 0, "startup on darwin must never query storage backend");
+
+  const call = async (action, source, value) => {
+    const response = await fetch(broker.env.LUMINA_COMMUNITY_VAULT_URL, {
+      method: "POST",
+      headers: {"X-Lumina-Vault": broker.env.LUMINA_COMMUNITY_VAULT_TOKEN, "Content-Type": "application/json"},
+      body: JSON.stringify({action, source, value}),
+    });
+    const raw = await response.text();
+    return {status: response.status, raw, body: JSON.parse(raw)};
+  };
+
+  const source = "https://registry.example/api/material-registry/v1";
+  const value = {refresh_token: "studio_refresh_secret", subject: "user-mac", device_id: "device-mac"};
+  const encryptedFile = path.join(root, "community-accounts.enc");
+
+  assert.deepEqual(await call("load", source), {
+    status: 200,
+    raw: JSON.stringify({value: null}),
+    body: {value: null},
+  });
+  assert.deepEqual(await call("delete", source), {
+    status: 200,
+    raw: JSON.stringify({ok: true}),
+    body: {ok: true},
+  });
+  assert.equal(availabilityChecks, 0, "load/delete without community-accounts.enc must not touch safeStorage");
+  assert.equal(backendChecks, 0);
+  assert.equal(fs.existsSync(encryptedFile), false);
+
+  mode = "unavailable";
+  const unavailableSave = await call("save", source, value);
+  assert.equal(availabilityChecks, 1, "save must check safeStorage availability");
+  assert.equal(unavailableSave.status, 503);
+  assert.deepEqual(unavailableSave.body, {error: "Protected storage is unavailable"});
+  assert.equal(fs.existsSync(encryptedFile), false);
+
+  mode = "throw-check";
+  const throwingSave = await call("save", source, value);
+  assert.equal(availabilityChecks, 2);
+  assert.equal(throwingSave.status, 503);
+  assert.deepEqual(throwingSave.body, {error: "Protected storage is unavailable"});
+  assert.ok(!throwingSave.raw.includes("secret-keychain-detail"));
+  assert.equal(fs.existsSync(encryptedFile), false);
+
+  mode = "throw-encrypt";
+  const throwingEncryptSave = await call("save", source, value);
+  assert.equal(throwingEncryptSave.status, 503);
+  assert.deepEqual(throwingEncryptSave.body, {error: "Protected storage is unavailable"});
+  assert.ok(!throwingEncryptSave.raw.includes("secret-encrypt-detail"));
+  assert.equal(fs.existsSync(encryptedFile), false);
+
+  mode = "available";
+  const saved = await call("save", source, value);
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.body, {ok: true});
+  assert.equal(fs.existsSync(encryptedFile), true);
+  const ciphertext = fs.readFileSync(encryptedFile);
+  assert.ok(!ciphertext.includes(Buffer.from("studio_refresh_secret")));
+
+  const loaded = await call("load", source);
+  assert.equal(loaded.status, 200);
+  assert.deepEqual(loaded.body, {value});
+
+  for (const failureMode of ["unavailable", "basic-text", "throw-check", "throw-decrypt"]) {
+    mode = failureMode;
+    const failedLoad = await call("load", source);
+    assert.equal(failedLoad.status, 503);
+    assert.deepEqual(failedLoad.body, {error: "Protected storage is unavailable"});
+    assert.ok(!failedLoad.raw.includes("studio_refresh_secret"));
+    assert.ok(!failedLoad.raw.includes("secret-"));
+    assert.ok(!failedLoad.raw.includes(ciphertext.toString("hex")));
+    assert.ok(!failedLoad.raw.includes(ciphertext.toString("base64")));
+  }
 });

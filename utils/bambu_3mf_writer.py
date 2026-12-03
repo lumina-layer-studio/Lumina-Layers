@@ -15,6 +15,7 @@ import math
 import os
 import time
 import uuid
+from xml.etree import ElementTree
 import zipfile
 import json
 import copy
@@ -1326,6 +1327,30 @@ class Slicer3MFWriter:
         )
         fatcat_resource_bytes = self._build_resource_bytes(project, model_request)
         model_request["resource_roles"] = list(fatcat_resource_bytes)
+        enamel_ids = {
+            str(part_id) for part_id, entry in zip(geometry.object_ids, self.objects)
+            if self.slicer == "BambuStudio" and entry.mesh.metadata.get("lumina_print_role") == "optical_enamel"
+        }
+        if self.slicer == "BambuStudio" and any(
+            entry.mesh.metadata.get("lumina_print_role") in {"empty_lineart_wire", "custom_empty_wire", "custom_flat_wire"}
+            for entry in self.objects
+        ):
+            project.settings["wall_generator"] = "classic"
+        if enamel_ids:
+            # Every optical layer is supported by the preceding layer. Bambu's
+            # floating-shell heuristic misclassifies sub-nozzle pigment islands.
+            project.settings["detect_floating_vertical_shell"] = "0"
+            # Resolve the interfaces in dense structural artwork. Single-bead
+            # turns retain the native Arachne path simplification.
+            precision = [entry.mesh.metadata["optical_slice_resolution_mm"] for entry in self.objects
+                         if "optical_slice_resolution_mm" in entry.mesh.metadata]
+            if precision:
+                project.settings["resolution"] = str(min(float(project.settings.get("resolution", .012)), *precision))
+        # Preserve sub-micron separations where the optical meshes request them.
+        radii = [entry.mesh.metadata["optical_slice_closing_radius_mm"] for entry in self.objects
+                 if "optical_slice_closing_radius_mm" in entry.mesh.metadata]
+        if radii:
+            project.settings["slice_closing_radius"] = str(min(float(project.settings.get("slice_closing_radius", .049)), *radii))
         try:
             model_metadata = compose_model_metadata(project.settings, model_request)
         except (ValueError, RuntimeError) as exc:
@@ -1336,6 +1361,16 @@ class Slicer3MFWriter:
             model_metadata, model_request, fatcat_resource_bytes, output_path=self.output_path,
             metadata_date=self.metadata_date, title=self.metadata_title,
         )
+        if enamel_ids:
+            # Solid infill owns the optical layers. A perimeter around each
+            # ink pixel introduces sub-nozzle Arachne return strokes.
+            settings_part = next(part for part in model_metadata["parts"]
+                                 if part["path"].lstrip("/") == "Metadata/model_settings.config")
+            root = ElementTree.fromstring(settings_part["content"])
+            for volume in root.findall(".//part"):
+                if volume.get("id") in enamel_ids:
+                    ElementTree.SubElement(volume, "metadata", key="wall_loops", value="0")
+            settings_part["content"] = ElementTree.tostring(root, encoding="unicode")
         root_model = model_metadata.get("root_model")
         if not isinstance(root_model, dict):
             raise RuntimeError(

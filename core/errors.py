@@ -59,6 +59,50 @@ class CoreValidationError(CoreError):
         super().__init__(detail=detail, error_type="core_validation_error")
 
 
+class CloisonneChamberError(CoreValidationError, ValueError):
+    def __init__(self, detail: str):
+        super().__init__(detail)
+        self.error_type = "cloisonne_no_printable_chamber"
+
+
+class CloisonneSolidError(CoreValidationError):
+    def __init__(self, detail: str):
+        super().__init__(detail)
+        self.error_type = "cloisonne_invalid_solid"
+
+
+class CloisonneBudgetError(CoreValidationError):
+    def __init__(self, detail: str):
+        super().__init__(detail)
+        self.error_type = "cloisonne_geometry_budget_exceeded"
+
+
+class InvalidWireMapError(CoreValidationError):
+    def __init__(self, detail: str = (
+        "请选择有效的 PNG、JPEG、WebP、BMP 或独立矢量 SVG 掐丝图。 / "
+        "Choose a valid PNG, JPEG, WebP, BMP or self-contained vector SVG wire map."
+    )):
+        super().__init__(detail)
+        self.error_type = "cloisonne_invalid_wire_map"
+
+
+class WireMapRequiredError(CoreValidationError):
+    def __init__(self, detail: str = (
+        "请先上传自定义掐丝图，再生成模型。 / Upload a custom wire map before generating."
+    )):
+        super().__init__(detail)
+        self.error_type = "cloisonne_wire_map_required"
+
+
+class CloisonneHoleCompensationError(CoreValidationError):
+    def __init__(self, detail: str = (
+        "掐丝生成请关闭 SVG 小洞补偿，或关闭掐丝以使用补偿。 / "
+        "Disable SVG hole compensation to generate cloisonné, or disable cloisonné to compensate holes."
+    )):
+        super().__init__(detail)
+        self.error_type = "cloisonne_svg_hole_compensation_conflict"
+
+
 class InvalidSavedTemplateError(CoreValidationError, ValueError):
     """A saved template could be read but its document is damaged."""
 
@@ -230,6 +274,13 @@ class WipeTowerLayoutError(CoreValidationError):
     def __init__(self, detail: str):
         super().__init__(detail)
         self.error_type = "wipe_tower_layout_unavailable"
+
+
+class PuzzleLayoutError(WipeTowerLayoutError):
+    def __init__(self, detail: str, reason: str = "", **measurements: object):
+        super().__init__(detail)
+        self.reason = reason
+        self.measurements = measurements
 
 
 class CoreDependencyError(CoreError):

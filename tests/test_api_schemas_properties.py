@@ -122,6 +122,9 @@ def st_fridge_magnet_item(draw: st.DrawFn) -> FridgeMagnetItem:
 @st.composite
 def st_convert_generate_request(draw: st.DrawFn) -> ConvertGenerateRequest:
     """Generate a valid ConvertGenerateRequest instance."""
+    cloisonne = draw(st.booleans())
+    wire_width = draw(st.floats(min_value=0.2, max_value=1.2, allow_nan=False))
+    nozzles = [n for n in (0.2, 0.4) if not cloisonne or 1.125 * n <= 2.2 * wire_width]
     return ConvertGenerateRequest(
         lut_name=draw(st_non_empty_str),
         target_width_mm=draw(st.floats(min_value=10, max_value=400, allow_nan=False)),
@@ -157,8 +160,9 @@ def st_convert_generate_request(draw: st.DrawFn) -> ConvertGenerateRequest:
         heightmap_max_height=draw(st.floats(min_value=0.08, max_value=25.0, allow_nan=False)),
         enable_outline=draw(st.booleans()),
         outline_width=draw(st.floats(min_value=0.5, max_value=10.0, allow_nan=False)),
-        enable_cloisonne=draw(st.booleans()),
-        wire_width_mm=draw(st.floats(min_value=0.2, max_value=1.2, allow_nan=False)),
+        enable_cloisonne=cloisonne,
+        wire_width_mm=wire_width,
+        nozzle_size=str(draw(st.sampled_from(nozzles))),
         wire_height_mm=draw(st.floats(min_value=0.04, max_value=1.0, allow_nan=False)),
         enable_coating=draw(st.booleans()),
         coating_height_mm=draw(st.floats(min_value=0.04, max_value=0.12, allow_nan=False)),

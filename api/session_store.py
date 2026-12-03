@@ -1,15 +1,38 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
+from hashlib import blake2s
+from pathlib import Path
+
 import errno
 import os
 import threading
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 if TYPE_CHECKING:
     from api.file_registry import FileRegistry
+
+
+@contextmanager
+def session_asset_lock(session_id: str) -> Iterator[None]:
+    """Serialize short publication, lease and cleanup transactions across API processes."""
+    from config import TEMP_DIR
+
+    directory = Path(TEMP_DIR) / ".session-asset-locks"
+    directory.mkdir(parents=True, exist_ok=True)
+    stripe = blake2s(session_id.encode(), digest_size=1).hexdigest()
+    with (directory / stripe).open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        yield
 
 
 def _snapshot_containers(value: Any, memo: dict[int, Any]) -> Any:
@@ -202,7 +225,11 @@ class SessionStore:
                 self._temp_files[session_id].append(path)
 
     def update_active_with_temp_file(self, session_id: str, values: Mapping[str, Any], path: str) -> bool:
-        """Publish fields and register their temporary file in an existing active session."""
+        return self.update_active_fields(session_id, values, temp_path=path)
+
+    def update_active_fields(self, session_id: str, values: Mapping[str, Any], *,
+                             temp_path: str | None = None, retire_path: str | None = None, remove: tuple[str, ...] = ()) -> bool:
+        """Publish or clear fields atomically and optionally register a session-owned file."""
         with self._lock:
             self._prune_retired_locked()
             if (
@@ -211,8 +238,13 @@ class SessionStore:
                 or session_id in self._retired_sessions
             ):
                 return False
+            for key in remove:
+                self._store[session_id].pop(key, None)
             self._store[session_id].update(values)
-            self._temp_files[session_id].append(path)
+            if retire_path in self._temp_files[session_id]:
+                self._temp_files[session_id].remove(retire_path)
+            if temp_path is not None:
+                self._temp_files[session_id].append(temp_path)
             self._renew_lease_locked(session_id)
             return True
 

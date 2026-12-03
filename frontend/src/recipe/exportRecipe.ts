@@ -250,6 +250,15 @@ export function exportConverterRecipe(
     },
     cloisonne: {
       enable_cloisonne: state.enable_cloisonne,
+      ...(state.enable_cloisonne || state.cloisonne_wire_auto_match === false
+        ? { cloisonne_wire_auto_match: state.cloisonne_wire_auto_match } : {}),
+      ...(state.cloisonne_wire_source === "custom" || state.cloisonne_wire_map_invert
+        ? { cloisonne_wire_map_invert: state.cloisonne_wire_map_invert }
+        : {}),
+      cloisonne_wire_source: state.cloisonne_wire_source,
+      cloisonne_fill_mode: state.cloisonne_fill_mode,
+      cloisonne_enamel_mode: state.cloisonne_enamel_mode,
+      cloisonne_wire_profile: state.cloisonne_wire_profile,
       wire_width_mm: state.wire_width_mm,
       wire_height_mm: state.wire_height_mm,
     },
@@ -376,9 +385,11 @@ export async function buildRecipeAssets(
   primaryFile: File,
   heightmapFile?: File | null,
   editorFile?: File | null,
+  wireMapFile?: File | null,
 ): Promise<RecipeAssets> {
   const primary = await buildAssetEntry(primaryFile);
   const assets: RecipeAssets = { primary };
+  if (wireMapFile) assets.cloisonne_wire_map = await buildAssetEntry(wireMapFile);
   if (heightmapFile) {
     assets.heightmap = await buildAssetEntry(heightmapFile);
   }

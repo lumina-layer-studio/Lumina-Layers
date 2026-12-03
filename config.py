@@ -126,6 +126,18 @@ class PrinterConfig:
     SHRINK_OFFSET: float = 0.02
 
 
+def cloisonne_wire_width_limits(requested_width: float, nozzle: float) -> tuple[float, float]:
+    """Return the printable nominal wall width and the maximum local diameter, in mm."""
+    width = max(requested_width, 1.125 * nozzle)
+    limit = 2.2 * requested_width
+    if width > limit:
+        raise ValueError(
+            f"Cloisonné wire_width_mm={requested_width:g} allows at most {limit:g} mm, "
+            f"but this nozzle needs a {width:g} mm wall. Increase wire_width_mm or use a smaller nozzle."
+        )
+    return width, limit
+
+
 SVG_PIXELS_PER_MM_DEFAULT: float = 10.0
 SVG_PIXELS_PER_MM_MIN: float = 2.0
 SVG_PIXELS_PER_MM_MAX: float = 50.0

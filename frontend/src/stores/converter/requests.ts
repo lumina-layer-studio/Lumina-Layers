@@ -165,6 +165,11 @@ export function buildGenerateParams(
     loop_offset_y: state.loop_offset_y,
     loop_position_preset: state.loop_position_preset,
     enable_cloisonne: state.enable_cloisonne,
+    cloisonne_wire_source: state.cloisonne_wire_source,
+      ...(state.cloisonne_wire_source === "custom" && { cloisonne_wire_map_invert: state.cloisonne_wire_map_invert }),
+    cloisonne_fill_mode: state.cloisonne_fill_mode,
+    cloisonne_enamel_mode: state.cloisonne_enamel_mode,
+    cloisonne_wire_profile: state.cloisonne_wire_profile,
     wire_width_mm: state.wire_width_mm,
     wire_height_mm: state.wire_height_mm,
     enable_fridge_magnet: state.enable_fridge_magnet,
@@ -205,6 +210,16 @@ export function buildBatchParams(
   return {
     ...buildConversionInputParams(state, spec),
     ...buildOutputParams(state, spec),
+    ...(state.enable_cloisonne && {
+      enable_cloisonne: true,
+      cloisonne_wire_width_mm: state.wire_width_mm,
+      cloisonne_wire_height_mm: state.wire_height_mm,
+      cloisonne_wire_source: state.cloisonne_wire_source,
+      ...(state.cloisonne_wire_source === "custom" && { cloisonne_wire_map_invert: state.cloisonne_wire_map_invert }),
+      cloisonne_fill_mode: state.cloisonne_fill_mode,
+      cloisonne_enamel_mode: state.cloisonne_enamel_mode,
+      cloisonne_wire_profile: state.cloisonne_wire_profile,
+    }),
     ...(spec.relief
       ? {
         height_mode: "color",

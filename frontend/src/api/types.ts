@@ -154,6 +154,18 @@ export interface CoatingMaterialReference {
 
 export type BackingOutput = "same_project" | "separate_project";
 
+export interface WireMapUploadResponse {
+  thumbnail_url: string;
+  original_size: [number, number];
+  kind: "raster" | "svg";
+  warnings: string[];
+}
+
+export type CloisonneWireSource = "structural" | "lineart" | "svg" | "palette" | "custom";
+export type CloisonneFillMode = "printed" | "empty";
+export type CloisonneEnamelMode = "auto" | "optical" | "flat";
+export type CloisonneWireProfile = "bevel" | "flat";
+
 export type ConvertGenerateRequest = ConvertPreviewRequest & {
   project_revision_file_id?: string;
   spacer_thick: number;
@@ -177,6 +189,11 @@ export type ConvertGenerateRequest = ConvertPreviewRequest & {
   enable_outline: boolean;
   outline_width: number;
   enable_cloisonne: boolean;
+  cloisonne_wire_map_invert?: boolean;
+  cloisonne_wire_source?: CloisonneWireSource;
+  cloisonne_fill_mode?: CloisonneFillMode;
+  cloisonne_enamel_mode?: CloisonneEnamelMode;
+  cloisonne_wire_profile?: CloisonneWireProfile;
   wire_width_mm: number;
   wire_height_mm: number;
   enable_coating: boolean;
@@ -2095,6 +2112,14 @@ export interface BatchPreviewItem {
 }
 
 export interface BatchConvertParams {
+  enable_cloisonne?: boolean;
+  cloisonne_wire_width_mm?: number;
+  cloisonne_wire_height_mm?: number;
+  cloisonne_wire_map_invert?: boolean;
+  cloisonne_wire_source?: ConvertGenerateRequest["cloisonne_wire_source"];
+  cloisonne_fill_mode?: ConvertGenerateRequest["cloisonne_fill_mode"];
+  cloisonne_enamel_mode?: ConvertGenerateRequest["cloisonne_enamel_mode"];
+  cloisonne_wire_profile?: ConvertGenerateRequest["cloisonne_wire_profile"];
   project_revision_file_id?: string;
   enable_outline?: boolean;
   outline_width?: number;

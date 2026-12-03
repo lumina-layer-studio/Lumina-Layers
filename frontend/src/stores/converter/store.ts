@@ -1,3 +1,4 @@
+import { generatedSceneInputsChanged } from "./document";
 import { create, type StateCreator } from "zustand";
 import { invalidatePreviewRequest } from "../previewRequestCoordinator";
 import { boundProjectResources, captureProjectSettings, resolveConverterSettings, withCurrentConverterCatalogs } from "./project";
@@ -41,6 +42,8 @@ import {
   resetReplacements as apiResetReplacements,
   selectModelSurface as apiSelectModelSurface,
   uploadHeightmap as apiUploadHeightmap,
+  uploadCloisonneWireMap as apiUploadWireMap,
+  clearCloisonneWireMap as apiClearWireMap,
   uploadLut as apiUploadLut,
   uploadModelSurface as apiUploadModelSurface
 } from "../../api/converter";
@@ -55,6 +58,10 @@ import { uploadImagePreview } from "../../api/system";
 import { closeSession } from "../../api/session";
 import type {
   AutoHeightMode,
+  CloisonneEnamelMode,
+  CloisonneFillMode,
+  CloisonneWireProfile,
+  CloisonneWireSource,
   ColorMode,
   DynamicMaterialResultResponse,
   FridgeMagnetItem,
@@ -153,6 +160,7 @@ import {
 import { buildMissingAutoReliefHeightMap,buildPreviewParams } from "./requests";
 import {
   effectiveConverterLayerHeight,
+  converterWireProcess,
   buildConversionSourceParams,buildNativeModelDefaults,buildNativeModelState,clampValue,filterNativeBrandGroups,getMaterialArchiveReliefMinimumExtraHeight,getNativeBrandGroupByKey,getNativeDbNamesForGroup,getNativeDbOptionNames,getSelectedNativeBrandGroup,getSupportedModeByPair,inferDefaultMaterialBackingDirName,isDynamicMaterialActive,MATERIAL_DYNAMIC_LAYER_COUNT_DEFAULT_MAX,MATERIAL_DYNAMIC_LAYER_COUNT_MIN,materialLayerCountLimit,MATERIAL_LAYER_COUNT_LOCKED_MAX,normalizeDynamicMaterialLayerCount,normalizeLegacyLutNames,normalizeLutColorMode,normalizeLutDrivenReliefState,normalizeLutGroups,normalizeNativeBrandGroups,normalizePublicColorMode,effectiveConverterColorMode,normalizeStringArray,RELIEF_MAX_EXTRA_HEIGHT_MM,resolveConverterSourceSelection,resolveMaterialPrintLayerCount,resolveNativeBrandSelection,resolveNativeSupportedModeForBrand,resolvePreferredSupportedMode,
 } from "./sources";
 import type {
@@ -311,6 +319,24 @@ function selectionUpdatesFromResponse(
       contentRevision: document.editor_content_revision ?? document.content_revision,
     },
   };
+}
+
+const clearedWireMapUpload = {
+  cloisonneWireMapThumbnailUrl: null,
+  cloisonneWireMapWarning: null,
+  cloisonneWireMapUploading: false,
+  cloisonneWireMapSessionId: null,
+};
+
+// Keep upload, replacement and clear in selection order for each backend session.
+const wireMapMutations = new Map<string, Promise<void>>();
+function queueWireMapMutation(sessionId: string, action: () => Promise<void>): Promise<void> {
+  const previous = wireMapMutations.get(sessionId) ?? Promise.resolve();
+  const next = previous.catch(() => undefined).then(action);
+  wireMapMutations.set(sessionId, next);
+  return next.finally(() => {
+    if (wireMapMutations.get(sessionId) === next) wireMapMutations.delete(sessionId);
+  });
 }
 
 function clearedHeightmapUploadState() {
@@ -1483,6 +1509,7 @@ function collectKeepFileIds(urls: Array<string | null | undefined>): string[] {
 }
 
 export function collectConverterKeepFileIds(state: {
+  cloisonneWireMapThumbnailUrl?: string | null;
   downloadUrl: string | null;
   previewImageUrl: string | null;
   previewBaseImageUrl: string | null;
@@ -1494,7 +1521,7 @@ export function collectConverterKeepFileIds(state: {
   regionData: { previewUrl: string | null } | null;
   selectedRegions: Array<{ previewUrl: string | null }>;
   layerImages: Array<{ url: string | null }>;
-}): string[] {
+}, { keepWireMapThumbnail = false } = {}): string[] {
   return collectKeepFileIds([
     state.downloadUrl,
     state.previewImageUrl,
@@ -1503,6 +1530,7 @@ export function collectConverterKeepFileIds(state: {
     state.previewGlbUrl,
     state.modelUrl,
     state.puzzleOverlayUrl,
+    keepWireMapThumbnail ? state.cloisonneWireMapThumbnailUrl ?? null : null,
     ...state.batchPreviewItems.map((item) => item.url),
     state.regionData?.previewUrl ?? null,
     ...state.selectedRegions.map((region) => region.previewUrl),
@@ -1644,7 +1672,11 @@ export function hasOnlySvgInputs(state: ConverterState): boolean {
 
 /** Whether the current source can use 2D compensation. 当前素材是否支持二维补洞。 */
 export function isSvgHoleCompensationAvailable(state: ConverterState): boolean {
-  return state.modeling_mode === ModelingModeEnum.VECTOR && hasOnlySvgInputs(state);
+  return (
+    state.modeling_mode === ModelingModeEnum.VECTOR &&
+    hasOnlySvgInputs(state) &&
+    !state.enable_cloisonne
+  );
 }
 
 function persistSvgHoleCompensationSettings(options: SvgHoleCompensationOptions): void {
@@ -2030,6 +2062,11 @@ export const DEFAULT_STATE: ConverterState = {
   enable_outline: false,
   outline_width: 2.0,
   enable_cloisonne: false,
+  cloisonne_wire_source: "structural",
+  cloisonne_fill_mode: "printed",
+  cloisonne_enamel_mode: "auto",
+  cloisonne_wire_profile: "bevel",
+  cloisonne_wire_auto_match: true,
   wire_width_mm: 0.4,
   wire_height_mm: 0.4,
   enable_coating: false,
@@ -2070,6 +2107,10 @@ export const DEFAULT_STATE: ConverterState = {
   pendingEditorProject: null,
   colorContours: {},
   autoHeightMode: "darker-higher" as AutoHeightMode,
+  ...clearedWireMapUpload,
+  syncedWireMap: null,
+  cloisonneWireMapFile: null,
+  cloisonne_wire_map_invert: false,
   heightmapFile: null,
   heightmapThumbnailUrl: null,
   heightmapUploadSessionId: null,
@@ -2411,7 +2452,36 @@ const documentCommand = createDocumentCommandWrapper((action, blocked, options) 
 
 type ConverterStore = ConverterState & ConverterActions;
 
-function normalizeErrorPatch<T extends Partial<ConverterStore>>(patch: T): T {
+function normalizeStatePatch<T extends Partial<ConverterStore>>(state: ConverterStore, updates: T): T {
+  let patch = updates;
+  const enabled = updates.enable_cloisonne ?? state.enable_cloisonne;
+  const hasDimensions = "wire_width_mm" in updates || "wire_height_mm" in updates;
+  const legacyDimensions = hasDimensions && updates.cloisonne_wire_auto_match === undefined;
+  if ((enabled || legacyDimensions) && (
+    hasDimensions || "cloisonne_wire_auto_match" in updates || "enable_cloisonne" in updates ||
+    "cloisonne_fill_mode" in updates || "cloisonne_wire_source" in updates ||
+    "cloisonne_enamel_mode" in updates || "cloisonne_wire_profile" in updates || "projectSettings" in updates ||
+    "source_version" in updates || "layer_height_mm" in updates || "materialLayerHeightMm" in updates
+  )) {
+    const next = { ...state, ...updates };
+    const process = converterWireProcess(next);
+    if (hasDimensions) {
+      // Restored dimensions belong to the document, including legacy recipes without an Auto flag.
+      const matchesProcess = next.wire_width_mm === process.recommendedWireWidthMm &&
+        next.wire_height_mm === process.recommendedWireHeightMm;
+      const unusedDefaults = !enabled && next.wire_width_mm === DEFAULT_STATE.wire_width_mm &&
+        next.wire_height_mm === DEFAULT_STATE.wire_height_mm;
+      patch = { ...patch, cloisonne_wire_auto_match: updates.cloisonne_wire_auto_match !== false && (matchesProcess || unusedDefaults) };
+    } else if (next.cloisonne_wire_auto_match) {
+      patch = { ...patch, wire_width_mm: process.recommendedWireWidthMm, wire_height_mm: process.recommendedWireHeightMm };
+    }
+  }
+  if (state.enable_cloisonne && state.modelUrl && (!updates.modelUrl || updates.modelUrl === state.modelUrl)) {
+    if (updates.downloadUrl === null || updates.isLoading || updates.replacePreviewLoading ||
+      generatedSceneInputsChanged(state, patch)) {
+      patch = { ...patch, modelUrl: null };
+    }
+  }
   if (!("error" in patch)) return patch;
   if (patch.error && patch.errorMeta) return patch;
   return { ...patch, errorMeta: patch.error ? {
@@ -2424,7 +2494,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
   api.setState = (update, replace?: boolean) => {
     const apply = (state: ConverterStore) => {
       const patch = typeof update === "function" ? update(state) : update;
-      return patch === state ? state : normalizeErrorPatch(patch);
+      return patch === state ? state : normalizeStatePatch(state, patch);
     };
     if (replace === true) publish((state) => apply(state) as ConverterStore, true);
     else publish(apply);
@@ -2434,7 +2504,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
     publish((state) => {
       const result = typeof update === "function" ? update(state) : update;
       if (result === state) return state;
-      const patch = normalizeErrorPatch(result);
+      const patch = normalizeStatePatch(state, result);
       if (!(patch.enable_relief ?? state.enable_relief) || patch === state) return patch;
       const changed = (patch.spacer_thick !== undefined && patch.spacer_thick !== state.spacer_thick)
         || (patch.recipe_overrides !== undefined && patch.recipe_overrides !== state.recipe_overrides)
@@ -2521,6 +2591,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
     },
     setImageFile: documentCommand((file: File | null) => {
       const currentFile = _get().imageFile;
+      if (file !== currentFile) set({ ...clearedWireMapUpload, cloisonneWireMapFile: null });
       // Rotations and other derived images still belong to the current project.
       // Restore daily defaults only when the underlying source is replaced or cleared.
       if (!file || !currentFile || resolveSourceFile(file) !== resolveSourceFile(currentFile)) {
@@ -4067,16 +4138,72 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
 
     // --- 掐丝珐琅（互斥） ---
     setEnableCloisonne: documentCommand((enabled: boolean) =>
-      set((state) => ({
-        enable_cloisonne: enabled,
-        enable_relief: enabled ? false : state.enable_relief,
+      set((state) => {
+        const isSvg = hasOnlySvgInputs(state);
+        let nextWireSource = state.cloisonne_wire_source;
+        if (enabled) {
+          if (isSvg && state.cloisonne_wire_source === "structural") {
+            nextWireSource = "svg";
+          } else if (!isSvg && state.cloisonne_wire_source === "svg") {
+            nextWireSource = "structural";
+          }
+        }
+        return {
+          enable_cloisonne: enabled,
+          enable_relief: enabled ? false : state.enable_relief,
+          svg_hole_compensation_enabled: enabled ? false : state.svg_hole_compensation_enabled,
+          cloisonne_wire_source: nextWireSource,
+          threemfDiskPath: null,
+          downloadUrl: null,
+        };
+      })),
+    setCloisonneWireSource: documentCommand((source: CloisonneWireSource) =>
+      set((state) => {
+        if ((source === "svg" && !hasOnlySvgInputs(state)) ||
+            (source === "custom" && (state.batchMode || state.batchFiles.length > 1))) {
+          return {};
+        }
+        return {
+          cloisonne_wire_source: source,
+          threemfDiskPath: null,
+          downloadUrl: null,
+        };
+      })),
+    setCloisonneFillMode: documentCommand((mode: CloisonneFillMode) =>
+      set({
+        cloisonne_fill_mode: mode,
         threemfDiskPath: null,
         downloadUrl: null,
-      }))),
+      })),
+    setCloisonneEnamelMode: documentCommand((mode: CloisonneEnamelMode) =>
+      set({
+        cloisonne_enamel_mode: mode,
+        threemfDiskPath: null,
+        downloadUrl: null,
+      })),
+    setCloisonneWireProfile: documentCommand((profile: CloisonneWireProfile) =>
+      set({
+        cloisonne_wire_profile: profile,
+        threemfDiskPath: null,
+        downloadUrl: null,
+      })),
+    resetCloisonneWireToProcessMatch: documentCommand(() => set({
+      cloisonne_wire_auto_match: true, threemfDiskPath: null, downloadUrl: null,
+    })),
     setWireWidthMm: documentCommand((width: number) =>
-      set({ wire_width_mm: clampValue(width, 0.2, 1.2) })),
+      set({
+        cloisonne_wire_auto_match: false,
+        wire_width_mm: clampValue(width, 0.2, 1.2),
+        threemfDiskPath: null,
+        downloadUrl: null,
+      })),
     setWireHeightMm: documentCommand((height: number) =>
-      set({ wire_height_mm: clampValue(height, 0.04, 1.0) })),
+      set({
+        cloisonne_wire_auto_match: false,
+        wire_height_mm: clampValue(height, 0.04, 1.0),
+        threemfDiskPath: null,
+        downloadUrl: null,
+      })),
 
     // --- 涂层 ---
     setEnableCoating: documentCommand((enabled: boolean) => {
@@ -6185,6 +6312,54 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           : {}),
       }))),
 
+    setCloisonneWireMapInvert: documentCommand((invert: boolean) =>
+      set({ cloisonne_wire_map_invert: invert, modelUrl: null, downloadUrl: null, threemfDiskPath: null })),
+    setCloisonneWireMapFile: documentCommand((file: File | null) =>
+      set({ ...clearedWireMapUpload, cloisonneWireMapFile: file, modelUrl: null, downloadUrl: null, threemfDiskPath: null })),
+    syncCloisonneWireMap: async () => {
+      const { sessionId } = _get();
+      if (!sessionId) return false;
+      set({ cloisonneWireMapUploading: true });
+      await queueWireMapMutation(sessionId, async () => {
+        // Read the latest document intent when the preceding request has settled.
+        while (_get().sessionId === sessionId) {
+          const { cloisonneWireMapFile: file, syncedWireMap } = _get();
+          let receipt = syncedWireMap;
+          if (receipt?.sessionId !== sessionId || receipt.file !== file) {
+            try {
+              const result = file ? await apiUploadWireMap(file, sessionId) : null;
+              if (!file) await apiClearWireMap(sessionId);
+              receipt = { sessionId, file, thumbnailUrl: normalizeResourceUrl(result?.thumbnail_url ?? null),
+                warning: result?.warnings.join(" ") || null };
+            } catch (err) {
+              if (_get().sessionId !== sessionId) return;
+              set({ syncedWireMap: null });
+              if (_get().cloisonneWireMapFile !== file) continue;
+              set({ ...clearedWireMapUpload, ...converterFailure(err,
+                tRuntime(file ? "wire_map_upload_failed" : "wire_map_clear_failed")) });
+              return;
+            }
+            if (_get().sessionId !== sessionId) return;
+            set({ syncedWireMap: receipt });
+          }
+          if (_get().cloisonneWireMapFile !== file) continue;
+          set({ cloisonneWireMapThumbnailUrl: receipt.thumbnailUrl, cloisonneWireMapWarning: receipt.warning,
+            cloisonneWireMapSessionId: file ? sessionId : null, cloisonneWireMapUploading: false });
+          return;
+        }
+      });
+      const latest = _get();
+      return latest.sessionId === sessionId && latest.syncedWireMap?.sessionId === sessionId &&
+        latest.syncedWireMap.file === latest.cloisonneWireMapFile;
+    },
+    uploadCloisonneWireMap: async () => {
+      if (_get().cloisonneWireMapFile) await _get().syncCloisonneWireMap();
+    },
+    clearCloisonneWireMap: async () => {
+      _get().setCloisonneWireMapFile(null);
+      await _get().syncCloisonneWireMap();
+    },
+
     // --- 高度图 ---
     setHeightmapFile: documentCommand((file: File | null) =>
       set({
@@ -7187,6 +7362,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
 
         set({
           ...publishedPreview,
+          ...clearedWireMapUpload,
           previewImageUrl: previewUrl,
           originalPreviewUrl: sourcePreviewUrl,
           previewBaseImageUrl:
@@ -7273,6 +7449,10 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
             });
             return;
           }
+        }
+        if (_get().cloisonneWireMapFile && _get().sessionId === response.session_id) {
+          await _get().uploadCloisonneWireMap();
+          if (isStalePreviewRequest() || _get().sessionId !== response.session_id) return;
         }
         let heightmapReuploadFailed = false;
         if (
@@ -8173,6 +8353,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       partial: Partial<ConverterState>,
       imageFile: File,
       heightmapFile?: File | null,
+      wireMapFile?: File | null,
     ) => {
       // Load the embedded source first. Ordinary uploads intentionally clear
       // session state, so project parameters and portable colour data must be
@@ -8229,6 +8410,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       persistSvgHoleCompensationSettings(svgHoleCompensationOptions(_get()));
 
       // Restore the optional heightmap after all project state is in place.
+      if (wireMapFile) _get().setCloisonneWireMapFile(wireMapFile);
       if (heightmapFile) {
         _get().setHeightmapFile(heightmapFile);
       }
@@ -8239,7 +8421,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       if (!state.sessionId) return;
       // Preserve download, preview, and GLB files so share card export
       // and 3D viewer still work after slicer launch / download.
-      const keepIds = collectConverterKeepFileIds(state);
+      const keepIds = collectConverterKeepFileIds(state, { keepWireMapThumbnail: true });
       apiCleanupSessionFiles(state.sessionId, keepIds);
       set({ isLoading: false });
     },
@@ -8247,6 +8429,18 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
 };
 
 export const useConverterStore = create<ConverterStore>()(subscribeWithSelector(createConverterState));
+
+useSettingsStore.subscribe((settings, previous) => {
+  if (settings.nozzleSize === previous.nozzleSize && settings.slicerSoftware === previous.slicerSoftware) return;
+  const state = useConverterStore.getState();
+  if (state.enable_cloisonne && state.cloisonne_wire_auto_match && !state.projectSettings) {
+    const process = converterWireProcess(state);
+    if (process.recommendedWireWidthMm !== state.wire_width_mm || process.recommendedWireHeightMm !== state.wire_height_mm) {
+      useConverterStore.setState({ wire_width_mm: process.recommendedWireWidthMm, wire_height_mm: process.recommendedWireHeightMm,
+        cloisonne_wire_auto_match: true, modelUrl: null, threemfDiskPath: null, downloadUrl: null });
+    }
+  }
+});
 
 useConverterStore.subscribe(effectiveConverterLayerHeight, () => {
   const state = useConverterStore.getState();
@@ -8273,6 +8467,11 @@ export const converterDocumentHistory = installConverterDocumentHistory(useConve
     previewPerformanceTiming: null, generatePerformanceTiming: null, generateWarnings: [], largeFormatWarnings: [], largeFormatFailedTiles: [],
   });
   const restored = useConverterStore.getState();
+  if (restored.sessionId && (current.cloisonneWireMapFile !== restored.cloisonneWireMapFile ||
+      (current.sessionId !== restored.sessionId && (restored.cloisonneWireMapFile || restored.cloisonne_wire_source === "custom")))) {
+    useConverterStore.setState({ ...clearedWireMapUpload });
+    void restored.syncCloisonneWireMap();
+  }
   const file = restored.imageFile;
   const previewUrl = restored.imagePreviewUrl;
   if (file && (sources.aspectRatio === null || previewUrl?.startsWith("blob:"))) {
@@ -8341,6 +8540,17 @@ useConverterStore.subscribe(
 );
 
 useConverterStore.subscribe(
+  (state) => state.sessionId,
+  (sessionId) => {
+    const state = useConverterStore.getState();
+    if ((state.syncedWireMap && state.syncedWireMap.sessionId !== sessionId) || state.cloisonneWireMapUploading ||
+        (state.cloisonneWireMapSessionId && state.cloisonneWireMapSessionId !== sessionId)) {
+      useConverterStore.setState({ ...clearedWireMapUpload, syncedWireMap: null, modelUrl: null });
+    }
+  },
+);
+
+useConverterStore.subscribe(
   (state) => state.largeFormatEnabled,
   (enabled) => {
     if (!enabled) useConverterStore.setState(buildPrinterDimensionState(useConverterStore.getState()));
@@ -8359,6 +8569,19 @@ useConverterStore.subscribe(
     useConverterStore.setState(buildSvgHoleCompensationChangeState(current, {
       svg_hole_compensation_enabled: false,
     }, Boolean(current.sessionId || current.isLoading || current.hasManualPreview)));
+  },
+);
+
+useConverterStore.subscribe(
+  (state) => (state.cloisonne_wire_source === "svg" && !hasOnlySvgInputs(state)) ||
+    (state.cloisonne_wire_source === "custom" && (state.batchMode || state.batchFiles.length > 1)),
+  (invalid) => {
+    if (!invalid) return;
+    useConverterStore.setState({
+      cloisonne_wire_source: "structural",
+      threemfDiskPath: null,
+      downloadUrl: null,
+    });
   },
 );
 

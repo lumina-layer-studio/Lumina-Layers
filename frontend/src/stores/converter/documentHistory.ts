@@ -62,7 +62,7 @@ export function installConverterDocumentHistory(store: StoreApi<Store>, restore:
     const sessions = new Set(snapshots.map(item => item.editor.value.sessionId).filter(Boolean));
     const files = new Set(snapshots.flatMap(({ document: doc, editor }) => [
       ...[doc.imageFile, ...doc.batchFiles].flatMap(file => [file, resolveSourceFile(file), getSvgImageRotation(file)?.source]),
-      doc.heightmapFile, doc.modelSurfaceFile, doc.projectLutFile, doc.projectMaterialArchiveFile, editor.value.pendingEditorProject,
+      doc.cloisonneWireMapFile, doc.heightmapFile, doc.modelSurfaceFile, doc.projectLutFile, doc.projectMaterialArchiveFile, editor.value.pendingEditorProject,
     ]));
     return sessions.size > 4 || [...files].reduce((size, file) => size + (file?.size ?? 0), 0) > 256 * 1024 * 1024;
   };

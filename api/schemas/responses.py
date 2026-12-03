@@ -1339,6 +1339,13 @@ class ManualFixResponse(BaseModel):
     lut_layout: Optional["LutCardLayoutResponse"] = None
 
 
+class WireMapUploadResponse(BaseModel):
+    thumbnail_url: str
+    original_size: tuple[int, int]
+    kind: Literal["raster", "svg"]
+    warnings: list[str]
+
+
 class HeightmapUploadResponse(BaseModel):
     """高度图上传响应。"""
 

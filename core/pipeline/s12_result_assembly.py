@@ -115,7 +115,7 @@ def run(ctx: dict) -> dict:
         msg += f" | Loop: {_loop_material_label(loop_info, slot_names)}"
 
     total_pixels = target_w * target_h
-    if glb_path and total_pixels > 500_000:
+    if glb_path and total_pixels > 500_000 and not ctx.get("cloisonne_parts_built"):
         msg += " | 3D preview simplified"
 
     result_tuple = (out_path, glb_path, preview_img, msg, color_recipe_path)

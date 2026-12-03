@@ -144,6 +144,20 @@ describe("applyInteractiveModelPreviewMaterials", () => {
     },
   );
 
+  it("upgrades only the generated wire and disposes its previous material", () => {
+    const root = new THREE.Group();
+    const original = new THREE.MeshStandardMaterial({ name: "CloisonneWireGold" });
+    const wire = new THREE.Mesh(new THREE.BoxGeometry(), original);
+    const disposed = vi.fn();
+    original.addEventListener("dispose", disposed);
+    root.add(wire);
+    applyInteractiveModelPreviewMaterials(root, "generated");
+    expect(wire.material).toBeInstanceOf(THREE.MeshPhysicalMaterial);
+    expect(wire.material).toMatchObject({ metalness: .90, envMapIntensity: 1.45, clearcoatRoughness: .20, vertexColors: false });
+    expect(disposed).toHaveBeenCalledOnce();
+    disposeObjectTree(root);
+  });
+
   it("converts quick-preview colour materials to matte materials", () => {
     const root = new THREE.Group();
     const material = new THREE.MeshStandardMaterial({ color: 0x123456 });

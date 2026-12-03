@@ -1,6 +1,6 @@
 import {
   convertPreview, getEditorSelection, mutateFreeColors, restoreEditorProject,
-  selectModelSurface, uploadHeightmap, uploadModelSurface,
+  selectModelSurface, uploadCloisonneWireMap, uploadHeightmap, uploadModelSurface,
 } from "../../api/converter";
 import { closeSession } from "../../api/session";
 import type { LutInfo, NativeBrandGroup } from "../../api/types";
@@ -37,7 +37,7 @@ const SCHEMA = 2;
 export interface ConverterPayload {
   recipe: ConverterRecipe;
   settings: ProjectConverterSettings;
-  files: { primary: string | null; original: string | null; heightmap: string | null; editor: string | null; lut: string | null; materials: string | null; model: string | null; template: string | null; batch: string[] };
+  files: { primary: string | null; original: string | null; heightmap: string | null; wireMap?: string | null; editor: string | null; lut: string | null; materials: string | null; model: string | null; template: string | null; batch: string[] };
   model: { enabled: boolean; faceIndex: number | null; rotation: ConverterState["modelSurfaceModelRotation"]; placement: ConverterState["modelSurfacePlacement"] };
   nativeBrand: NativeBrandGroup | null;
   editor: { hadPreview: boolean; batchMode: boolean; enableCrop: boolean; brushSizePx: number; colorRangeTolerance: number; preferredSizeAxis: "width" | "height"; selectionTool: ConverterState["selectionTool"] };
@@ -124,6 +124,7 @@ async function capture(options: { allowGenerating?: boolean } = {}) {
     primary: await add("image", state.imageFile),
     original: await add("original", original !== state.imageFile ? original : null),
     heightmap: await add("heightmap", state.heightmapFile),
+    ...(state.cloisonneWireMapFile ? { wireMap: await add("wire-map", state.cloisonneWireMapFile) } : {}),
     editor: await add("editor", editorFile),
     lut: await add("lut", resources.lut, true),
     materials: await add("materials", resources.materials, true),
@@ -181,6 +182,7 @@ async function prepareRestore(snapshot: ProjectSnapshot, context: ProjectRestore
     assertRestoreIsCurrent(context);
   }
   const heightmap = projectFile(snapshot, files.heightmap);
+  const wireMap = projectFile(snapshot, files.wireMap);
   const editorFile = projectFile(snapshot, files.editor);
   const lut = projectFile(snapshot, files.lut);
   const materials = projectFile(snapshot, files.materials);
@@ -191,14 +193,14 @@ async function prepareRestore(snapshot: ProjectSnapshot, context: ProjectRestore
   // empty source is never published as artwork or added to the archive.
   const recipe = migrateRecipe(await buildFullRecipe(
     payload.recipe, { width: 1, height: 1, mime_type: "image/png" },
-    await buildRecipeAssets(image ?? new File([], "draft.png", { type: "image/png" }), heightmap, editorFile), payload.workshopSource,
+    await buildRecipeAssets(image ?? new File([], "draft.png", { type: "image/png" }), heightmap, editorFile, wireMap), payload.workshopSource,
   ));
   const names = [...new Set([payload.recipe.base.lut.name, ...(payload.recipe.source?.selected_legacy_lut_names ?? [])])];
   const luts: LutInfo[] = lut ? names.map((name) => ({ name, color_mode: payload.recipe.base.lut.color_mode as LutInfo["color_mode"], path: "" })) : previous.lutListFull;
   const restored = restoreConverterRecipe(recipe, luts);
   state = {
     ...state, ...restored.state,
-    imageFile: image, heightmapFile: heightmap,
+    imageFile: image, heightmapFile: heightmap, cloisonneWireMapFile: wireMap,
     projectSettings: {
       ...captureProjectSettings({ ...DEFAULT_SETTINGS, ...payload.settings }),
       externalSpoolSelections: withExternalSpoolSelection(
@@ -271,6 +273,14 @@ async function prepareRestore(snapshot: ProjectSnapshot, context: ProjectRestore
       if (document.schemaVersion === 1) state = await replayLegacyConverter(document, state, context);
       const selection = await getEditorSelection(preview.session_id);
       state = { ...state, ...selectionStateFromDocument(selection, state.previewBaseImageUrl ?? "") };
+      if (wireMap) {
+        const result = await uploadCloisonneWireMap(wireMap, preview.session_id);
+        state.cloisonneWireMapThumbnailUrl = result.thumbnail_url;
+        state.cloisonneWireMapSessionId = preview.session_id;
+        state.cloisonneWireMapWarning = result.warnings.join(" ") || null;
+        state.syncedWireMap = { sessionId: preview.session_id, file: wireMap,
+          thumbnailUrl: result.thumbnail_url, warning: state.cloisonneWireMapWarning };
+      }
       if (heightmap && state.enable_relief && state.autoHeightMode === "use-heightmap") {
         const result = await uploadHeightmap(heightmap, preview.session_id, state.heightmap_max_height);
         state.heightmapThumbnailUrl = result.thumbnail_url;

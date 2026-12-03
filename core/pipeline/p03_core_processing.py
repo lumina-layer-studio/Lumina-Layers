@@ -329,6 +329,9 @@ def _run_material_archive_branch(ctx: dict) -> dict:
     if is_svg:
         from core.pipeline.processing_ops.svg_rasterizer import rasterize_svg
 
+        if ctx.get("enable_cloisonne"):
+            from core.cloisonne import rasterize_cloisonne_svg as rasterize_svg
+
         modeling_mode_value = getattr(modeling_mode, "value", modeling_mode)
         if modeling_mode_value == ModelingMode.HIGH_FIDELITY.value:
             PIXELS_PER_MM = normalize_svg_pixels_per_mm(
@@ -1062,6 +1065,7 @@ def run(ctx: dict) -> dict:
         auto_dynamic_range=auto_dynamic_range,
         svg_pixels_per_mm=svg_pixels_per_mm,
     )
+    processor.enable_cloisonne = ctx.get("enable_cloisonne", False)
     processor.enable_cleanup = enable_cleanup
 
     result = processor.process_image(

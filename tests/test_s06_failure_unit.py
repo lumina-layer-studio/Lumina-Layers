@@ -1,6 +1,5 @@
 """Requested geometry must never be replaced by a successful flat retry."""
 
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
@@ -17,12 +16,10 @@ def voxel_context() -> dict:
         "mask_solid": np.ones((2, 2), dtype=bool),
         "matched_rgb": np.full((2, 2, 3), 255, dtype=np.uint8),
         "spacer_thick": 0.8,
-        "pixel_scale": 0.1,
+        # Three millimetres leaves room for the frame and a printable chamber.
+        "pixel_scale": 1.5,
         "target_w": 2,
         "target_h": 2,
-        "processor": SimpleNamespace(
-            _extract_wireframe_mask=lambda *_: np.ones((2, 2), dtype=bool),
-        ),
     }
 
 
@@ -110,7 +107,7 @@ def test_missing_or_rejected_heightmap_does_not_succeed(
         ({"enable_relief": True, "color_height_map": {}}, "_build_voxel_matrix"),
         ({"enable_relief": True, "color_height_map": {"#ffffff": 2.4}}, "_build_relief_voxel_matrix"),
         ({"enable_cloisonne": True, "enable_relief": True, "height_mode": "heightmap"}, "_build_cloisonne_voxel_matrix"),
-        ({"color_mode": "5-Color Extended", "enable_cloisonne": True, "enable_relief": True, "height_mode": "heightmap"}, "_build_voxel_matrix_faceup"),
+        ({"color_mode": "5-Color Extended", "enable_cloisonne": True, "enable_relief": True, "height_mode": "heightmap"}, "_build_cloisonne_voxel_matrix"),
     ],
 )
 def test_normal_branch_priority_is_preserved(

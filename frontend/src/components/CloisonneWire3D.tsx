@@ -1,4 +1,7 @@
-import { useEffect, useMemo } from "react";
+import { sampleWireMapMask, selectVisibleCloisonneColorMeshes } from "../utils/cloisonneWirePreview";
+import { useEffect, useMemo, useState } from "react";
+import { buildApiResourceUrl } from "../api/client";
+import { cloisonneWireGold } from "../utils/cloisonneWireMaterial";
 import * as THREE from "three";
 import {
   rasterizeMeshToGrid,
@@ -348,7 +351,7 @@ export function maskIntersection(
 /** Default color layer thickness in mm (5 layers x 0.08mm), consistent with InteractiveModelViewer. */
 export const DEFAULT_COLOR_LAYER_HEIGHT_MM = 0.4;
 
-export function resolveCloisonneColorLayerHeightMm(
+function resolveCloisonneColorLayerHeightMm(
   colorLayerHeightMm?: number,
 ): number {
   const value = typeof colorLayerHeightMm === "number" ? colorLayerHeightMm : NaN;
@@ -357,34 +360,14 @@ export function resolveCloisonneColorLayerHeightMm(
     : DEFAULT_COLOR_LAYER_HEIGHT_MM;
 }
 
-const MATERIAL_LAYER_MESH_RE = /^color_[0-9a-fA-F]{6}_m\d+_l\d+$/;
-const TOP_MATERIAL_LAYER_MESH_RE = /^color_[0-9a-fA-F]{6}_m\d+_l000$/;
-
-export function selectVisibleCloisonneColorMeshes(
-  colorMeshes: THREE.Mesh[],
-): THREE.Mesh[] {
-  const layeredMeshes = colorMeshes.filter((mesh) => MATERIAL_LAYER_MESH_RE.test(mesh.name));
-  if (layeredMeshes.length === 0) {
-    return colorMeshes;
-  }
-  const topLayerMeshes = layeredMeshes.filter((mesh) => TOP_MATERIAL_LAYER_MESH_RE.test(mesh.name));
-  return topLayerMeshes.length > 0 ? topLayerMeshes : layeredMeshes;
-}
-
-/** Gold color for cloisonné wires. */
-export const WIRE_COLOR = 0xdaa520;
-
-/** Metalness for gold wire material. */
-export const WIRE_METALNESS = 0.6;
-
-/** Roughness for gold wire material. */
-export const WIRE_ROUGHNESS = 0.3;
-
 /**
  * Props for the CloisonneWire3D component.
  * CloisonneWire3D 组件的属性接口。
  */
 export interface CloisonneWire3DProps {
+  wireMapUrl?: string | null;
+  invertWireMap?: boolean;
+  hollow?: boolean;
   enabled: boolean;
   wireWidthMm: number;
   wireHeightMm: number;
@@ -526,6 +509,27 @@ function deriveGridParams(
   return { cellSize, originX: bMinX, originY: bMinY, gridW, gridH };
 }
 
+function useWireMapPixels(url: string | null) {
+  const [loaded, setLoaded] = useState<{ url: string; pixels: ImageData } | null>(null);
+  useEffect(() => {
+    if (!url) return;
+    const image = new Image();
+    image.crossOrigin = "anonymous";
+    image.onload = () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const context = canvas.getContext("2d");
+      if (!context) return;
+      context.drawImage(image, 0, 0);
+      setLoaded({ url, pixels: context.getImageData(0, 0, canvas.width, canvas.height) });
+    };
+    image.src = buildApiResourceUrl(url);
+    return () => { image.onload = null; };
+  }, [url]);
+  return loaded?.url === url ? loaded.pixels : null;
+}
+
 /**
  * Cloisonné (掐丝珐琅) gold wire 3D preview component.
  * Renders gold-colored raised wires along color boundaries in the 3D scene.
@@ -542,12 +546,14 @@ export default function CloisonneWire3D({
   colorLayerHeightMm,
   rasterCellSize,
   previewSpace = null,
+  wireMapUrl = null, invertWireMap = false, hollow = false,
 }: CloisonneWire3DProps) {
+  const wireMap = useWireMapPixels(enabled ? wireMapUrl : null);
   const resolvedColorLayerHeightMm = resolveCloisonneColorLayerHeightMm(colorLayerHeightMm);
   const geometry = useMemo(() => {
     const buildStart = performance.now();
     // Guard: early returns for invalid states
-    if (!enabled) return null;
+    if (!enabled || (wireMapUrl && !wireMap)) return null;
     const visibleColorMeshes = selectVisibleCloisonneColorMeshes(colorMeshes);
     if (visibleColorMeshes.length === 0) return null;
     if (wireWidthMm <= 0 || wireHeightMm <= 0) return null;
@@ -573,7 +579,11 @@ export default function CloisonneWire3D({
     );
 
     // 3. Detect color edges via 4-neighbor comparison
-    const edgeMask = detectColorEdges(colorGrid, gridW, gridH);
+    const bounds = previewSpace?.displayBounds;
+    const edgeMask = wireMap ? sampleWireMapMask(wireMap, invertWireMap, colorGrid, gridW, gridH, (x, y) =>
+      bounds ? [(originX + (x + .5) * cellSize - bounds.minX) / (bounds.maxX - bounds.minX),
+                (bounds.maxY - originY - (y + .5) * cellSize) / (bounds.maxY - bounds.minY)]
+             : [(x + .5) / gridW, 1 - (y + .5) / gridH]) : detectColorEdges(colorGrid, gridW, gridH);
 
     // Check if any edges were found (all same color → no edges)
     let hasEdge = false;
@@ -603,7 +613,7 @@ export default function CloisonneWire3D({
     if (!geo) return null;
 
     // 8. Translate geometry so bottom sits at Z = spacerThick + color-layer height
-    const baseZ = spacerThick + resolvedColorLayerHeightMm;
+    const baseZ = spacerThick + (hollow ? 0 : resolvedColorLayerHeightMm);
     geo.translate(0, 0, baseZ);
 
     const position = geo.getAttribute("position");
@@ -624,7 +634,7 @@ export default function CloisonneWire3D({
     });
 
     return geo;
-  }, [enabled, wireWidthMm, wireHeightMm, colorMeshes, backingPlateMesh, spacerThick, resolvedColorLayerHeightMm, rasterCellSize, previewSpace]);
+  }, [enabled, wireMapUrl, wireMap, invertWireMap, hollow, wireWidthMm, wireHeightMm, colorMeshes, backingPlateMesh, spacerThick, resolvedColorLayerHeightMm, rasterCellSize, previewSpace]);
 
   useEffect(() => {
     cancelPendingCloisonneWireGeometryDispose(geometry);
@@ -637,11 +647,7 @@ export default function CloisonneWire3D({
 
   return (
     <mesh geometry={geometry}>
-      <meshStandardMaterial
-        color={WIRE_COLOR}
-        metalness={WIRE_METALNESS}
-        roughness={WIRE_ROUGHNESS}
-      />
+      <meshPhysicalMaterial {...cloisonneWireGold} />
     </mesh>
   );
 }

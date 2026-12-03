@@ -11,12 +11,11 @@ S07 — 多材质 3D 网格生成（支持并行 ThreadPoolExecutor）。
 from api.structured_logging import get_logger
 import os
 import time
-import json
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import numpy as np
 import trimesh
-from shapely.geometry import Polygon
+from core.pipeline.pipeline_utils import load_piece_boundary
 
 from core.print_layers import resolve_layer_height_mm
 from core.mesh_generators import get_mesher
@@ -146,29 +145,6 @@ def _timed_generate_mesh(mesher, full_matrix, mat_id, target_h, z_edges: np.ndar
         return result, time.perf_counter() - _t
 
 
-def _load_boundary_geometry(boundary_path: str | None):
-    """Load optional puzzle boundary geometry from a JSON payload.
-    从 JSON 载荷加载可选的拼图边界几何。
-    """
-    if not boundary_path:
-        return None
-
-    with open(boundary_path, "r", encoding="utf-8") as handle:
-        payload = json.load(handle)
-
-    polygon_px = payload.get("polygon_px") or []
-    holes_px = payload.get("holes_px") or []
-    if len(polygon_px) < 3:
-        raise ValueError("piece_boundary_geometry_path is missing a valid polygon_px ring.")
-
-    geometry = Polygon(polygon_px, holes=holes_px)
-    if not geometry.is_valid:
-        geometry = geometry.buffer(0)
-    if geometry.is_empty:
-        raise ValueError("Loaded piece boundary geometry is empty after normalization.")
-    return geometry
-
-
 def run(ctx: dict) -> dict:
     """Generate multi-material 3D meshes with optional parallel execution.
     生成多材质 3D 网格，支持可选的并行执行。
@@ -197,7 +173,8 @@ def run(ctx: dict) -> dict:
     layer_height_mm = resolve_layer_height_mm(ctx)
     piece_boundary_geometry_path = ctx.get("piece_boundary_geometry_path")
     disable_material_dilation = bool(ctx.get("disable_material_dilation", True))
-    boundary_geometry = _load_boundary_geometry(piece_boundary_geometry_path)
+    boundary_geometry = (ctx["boundary_geometry"] if "cloisonne_design" in ctx
+                         else load_piece_boundary(piece_boundary_geometry_path))
 
     _bench_enabled = ctx.get("_bench_enabled", True)
     _mesh_t0 = time.perf_counter() if _bench_enabled else None
@@ -232,6 +209,16 @@ def run(ctx: dict) -> dict:
         mesher.__class__.__name__,
         extra={"event": "s07_mesher_resolved", "mesher": mesher.__class__.__name__},
     )
+
+    if "cloisonne_design" in ctx:
+        from core.cloisonne_mesh import make_print_parts
+
+        parts = make_print_parts(ctx, mesher, transform)
+        for name, mesh in parts.items():
+            scene.add_geometry(mesh, node_name=name, geom_name=name)
+        ctx.update(scene=scene, valid_slot_names=list(parts), transform=transform,
+                   mesher=mesher, boundary_geometry=boundary_geometry, cloisonne_parts_built=True)
+        return ctx
 
     valid_slot_names = []
     num_materials = len(slot_names)

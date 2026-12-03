@@ -56,7 +56,7 @@ class SvgHoleCompensationResult:
 
 
 def validate_svg_compensation_scope(
-    *, enabled: bool, image_path: str, modeling_mode: object
+    *, enabled: bool, image_path: str, modeling_mode: object, enable_cloisonne: bool = False
 ) -> None:
     """Require an SVG input in vector mode only when compensation is enabled.
     仅在启用补偿时要求输入为矢量模式的 SVG。
@@ -75,6 +75,9 @@ def validate_svg_compensation_scope(
     """
     if not enabled:
         return
+    if enable_cloisonne:
+        from core.errors import CloisonneHoleCompensationError
+        raise CloisonneHoleCompensationError()
     if (
         Path(image_path).suffix.lower() != ".svg"
         or getattr(modeling_mode, "value", modeling_mode) != "vector"

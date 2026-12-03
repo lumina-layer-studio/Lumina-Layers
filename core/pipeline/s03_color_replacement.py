@@ -1626,6 +1626,10 @@ def run(ctx: dict) -> dict:
                 ):
                     material_matrix = material_matrix.astype(np.int32)
                 material_matrix[effective_mask] = np.asarray(normalized_recipe, dtype=material_matrix.dtype)
+                if ctx.get("enable_cloisonne"):
+                    if "cloisonne_recipe_mask" not in ctx:
+                        ctx["cloisonne_recipe_mask"] = np.zeros_like(mask_solid)
+                    ctx["cloisonne_recipe_mask"] |= effective_mask
 
                 # The forward model only understands real LUT channels. Skip
                 # prediction when the recipe carries virtual indices and let
@@ -1709,6 +1713,9 @@ def run(ctx: dict) -> dict:
         # the preview cache used by the route helper.
         # 完整缓存分析拥有整张矩阵；recipe-only 大画幅只在配方区域
         # union 内拥有最终权威。其他像素保留本轮全局/区域替色的实体矩阵。
+        if ctx.get("enable_cloisonne"):
+            protected = mask_solid if authoritative_material_mask is None else authoritative_material_mask
+            ctx["cloisonne_recipe_mask"] = protected | ctx.get("cloisonne_recipe_mask", False)
         if authoritative_material_mask is None:
             material_matrix = authoritative_material_matrix
         else:

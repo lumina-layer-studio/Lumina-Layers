@@ -145,7 +145,7 @@ def test_patch_edge_splitting_uses_the_compiled_exact_kernel(monkeypatch) -> Non
     )
     calls: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
 
-    def compiled_kernel(first, second, axis):
+    def compiled_kernel(first, second, axis, dense_budget):
         calls.append((first, second, axis))
         return expected
 
@@ -208,7 +208,8 @@ def test_compiled_and_python_patch_edge_kernels_reject_zero_length_edges() -> No
             kernel(edge, edge.copy(), axis)
 
 
-def test_compiled_patch_edge_kernel_preserves_endpoint_order() -> None:
+@pytest.mark.parametrize("dense_budget", [5, 4])  # Five bytes fit exactly, four force sparse.
+def test_compiled_patch_edge_kernel_preserves_endpoint_order(dense_budget: int) -> None:
     kernel = getattr(layered_meshing, "_split_patch_edges_numba")
     edge_first = np.asarray(
         [
@@ -230,7 +231,7 @@ def test_compiled_patch_edge_kernel_preserves_endpoint_order() -> None:
     )
     edge_axis = np.zeros(4, dtype=np.int32)
 
-    starts, ends, counts = kernel(edge_first, edge_second, edge_axis)
+    starts, ends, counts = kernel(edge_first, edge_second, edge_axis, dense_budget)
 
     np.testing.assert_array_equal(counts, [2, 1, 1, 2])
     np.testing.assert_array_equal(
@@ -952,3 +953,101 @@ def test_compiled_plane_batches_match_ordered_reference_corners(seed, monkeypatc
     assert exposed == expected_exposed
     for field in ("shell_ids", "normals", "corners"):
         np.testing.assert_array_equal(getattr(actual, field), getattr(expected, field))
+
+
+@pytest.mark.parametrize("depth", [50, 80])
+def test_edge_split_ticket_span_has_bounded_peak_memory(depth: int) -> None:
+    axis = np.array([0, 0], dtype=np.int32)
+    first = np.array([[0, 0, 0], [669, 1190, depth - 1]], dtype=np.int32)
+    second = first.copy()
+    second[:, 0] += [1, -1]
+    layered_meshing._split_patch_edges(first, second, axis)  # Warm the JIT.
+    tracemalloc.start()
+    try:
+        starts, ends, counts = layered_meshing._split_patch_edges(first, second, axis)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    np.testing.assert_array_equal(starts, first)
+    np.testing.assert_array_equal(ends, second)
+    np.testing.assert_array_equal(counts, [1, 1])
+    assert peak < 1024 ** 2, peak
+
+
+@pytest.mark.parametrize("offset", [0, -100, 2_147_483_620])
+def test_sparse_edge_splits_equal_dense_in_input_order(offset: int) -> None:
+    rng = np.random.default_rng(958)
+    # Overlaps, reversed duplicates, a T junction, and parallel lines on two levels.
+    first = [[0, 0, 0], [8, 0, 0], [3, 0, 0], [4, 0, 0], [2, 0, 1]]
+    second = [[8, 0, 0], [0, 0, 0], [6, 0, 0], [4, 5, 0], [9, 0, 1]]
+    axes = [0, 0, 0, 1, 0]
+    for _ in range(300):
+        axis = int(rng.integers(3))
+        start = rng.integers(0, 7, size=3)
+        end = start.copy()
+        end[axis] += rng.choice([-3, -1, 1, 5])
+        first.append(start)
+        second.append(end)
+        axes.append(axis)
+    args = (np.asarray(first, dtype=np.int32) + offset,
+            np.asarray(second, dtype=np.int32) + offset, np.asarray(axes, dtype=np.int32))
+    dense = layered_meshing._split_patch_edges_numba(*args, 8 * 1024 ** 2)
+    sparse = layered_meshing._split_patch_edges_numba(*args, 0)
+    for expected, actual in zip(dense, sparse, strict=True):
+        np.testing.assert_array_equal(expected, actual, strict=True)
+
+
+@pytest.mark.parametrize("seed", [958, 2310, 29])
+def test_sparse_triangles_match_dense_for_twelve_optical_layers(seed: int, monkeypatch) -> None:
+    rng = np.random.default_rng(seed)
+    volume = np.zeros((50, 12, 16), dtype=np.int16)  # 38 backing layers at 0.08 mm
+    volume[38:] = rng.integers(0, 2, size=(12, 12, 16))
+    for material in (0, 1):
+        monkeypatch.setattr(layered_meshing, "DENSE_SPLIT_TABLE_MAX_BYTES", 8 * 1024 ** 2)
+        dense = build_labeled_surface_mesh(volume, material_id=material, height_px=12)
+        monkeypatch.setattr(layered_meshing, "DENSE_SPLIT_TABLE_MAX_BYTES", 0)
+        sparse = build_labeled_surface_mesh(volume, material_id=material, height_px=12)
+        assert sparse.is_watertight and sparse.is_winding_consistent
+        assert dense.vertices.tobytes() == sparse.vertices.tobytes()
+        assert dense.faces.tobytes() == sparse.faces.tobytes()
+
+
+def test_sparse_edge_split_handles_bounding_volume_larger_than_int64() -> None:
+    low, high = np.iinfo(np.int32).min, np.iinfo(np.int32).max
+    first = np.array([[low, low, low], [high, high, high]], dtype=np.int32)
+    second = np.array([[high, low, low], [high, high, low]], dtype=np.int32)
+    starts, ends, counts = layered_meshing._split_patch_edges(
+        first, second, np.array([0, 2], dtype=np.int32),
+    )
+    np.testing.assert_array_equal(starts, first)
+    np.testing.assert_array_equal(ends, second)
+    np.testing.assert_array_equal(counts, [1, 1])
+
+
+@pytest.mark.skipif(not layered_meshing._NUMBA_AVAILABLE, reason="measures native edge buffers")
+def test_sparse_edge_split_peak_stays_below_dense_on_detailed_artwork() -> None:
+    # A large edge count can make boxed per-endpoint records cost more than
+    # the dense table. Exercise that tradeoff at the ticket's optical depth.
+    edge_count = 600_000
+    rng = np.random.default_rng(1234)
+    first = rng.integers([0, 0, 0], [669, 1190, 12], size=(edge_count, 3), dtype=np.int32)
+    axes = np.arange(edge_count, dtype=np.int32) % 3
+    second = first.copy()
+    second[np.arange(edge_count), axes] += 1
+    kernel = layered_meshing._split_patch_edges_numba
+    kernel(first[:1], second[:1], axes[:1], 0)  # Exclude compilation from both measurements.
+
+    def peak_bytes(budget: int) -> int:
+        tracemalloc.start()
+        try:
+            starts, ends, counts = kernel(first, second, axes, budget)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        np.testing.assert_array_equal(starts, first)
+        np.testing.assert_array_equal(ends, second)
+        assert np.all(counts == 1)
+        return peak
+
+    dense_peak = peak_bytes(32 * 1024 ** 2)
+    assert peak_bytes(layered_meshing.DENSE_SPLIT_TABLE_MAX_BYTES) < dense_peak

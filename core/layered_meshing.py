@@ -594,11 +594,99 @@ def _component_patches(
     )
 
 
+DENSE_SPLIT_TABLE_MAX_BYTES = 8 * 1024 * 1024
+
+
+@njit(cache=True, fastmath=False, nogil=True)
+def _rank_collinear_endpoints(
+    first: np.ndarray,
+    second: np.ndarray,
+    axes: np.ndarray,
+    axis: int,
+    coordinates: np.ndarray,
+    used: int,
+    first_ranks: np.ndarray,
+    counts: np.ndarray,
+) -> int:
+    """Sort one axis by its pair of fixed int32 coordinates, then rank each line."""
+    edges = np.flatnonzero(axes == axis)
+    line_keys = np.empty(len(edges), dtype=np.uint64)
+    for i, edge in enumerate(edges):
+        high = np.uint64(np.uint32(first[edge, (axis + 1) % 3]))
+        low = np.uint64(np.uint32(first[edge, (axis + 2) % 3]))
+        line_keys[i] = (high << np.uint64(32)) | low
+    order = np.argsort(line_keys)
+    begin = 0
+    while begin < len(order):
+        end = begin + 1
+        while end < len(order) and line_keys[order[end]] == line_keys[order[begin]]:
+            end += 1
+
+        # Reuse the unused tail for sorting. Compact duplicates in place.
+        line = coordinates[used:used + 2 * (end - begin)]
+        for i in range(begin, end):
+            edge = edges[order[i]]
+            line[2 * (i - begin)] = first[edge, axis]
+            line[2 * (i - begin) + 1] = second[edge, axis]
+        line.sort()
+        unique = 1
+        for i in range(1, len(line)):
+            if line[i] != line[unique - 1]:
+                line[unique] = line[i]
+                unique += 1
+        points = line[:unique]
+        for i in range(begin, end):
+            edge = edges[order[i]]
+            start = np.searchsorted(points, first[edge, axis])
+            stop = np.searchsorted(points, second[edge, axis])
+            first_ranks[edge] = used + start
+            counts[edge] = abs(stop - start)
+        used += unique
+        begin = end
+    return used
+
+
+@njit(cache=True, fastmath=False, nogil=True)
+def _split_sparse_patch_edges(
+    first: np.ndarray,
+    second: np.ndarray,
+    axes: np.ndarray,
+    first_ranks: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Emit consecutive collinear endpoints in original edge order and direction."""
+    coordinates = np.empty(2 * len(axes), dtype=np.int32)
+    counts = np.empty(len(axes), dtype=np.int32)
+    used = 0
+    for axis in range(3):
+        used = _rank_collinear_endpoints(
+            first, second, axes, axis, coordinates, used, first_ranks, counts,
+        )
+    # Shared corners can repeat many times. Drop the unused capacity before
+    # allocating the two output arrays, which dominate on detailed artwork.
+    coordinates = coordinates[:used].copy()
+    starts = np.empty((counts.sum(), 3), dtype=np.int32)
+    ends = np.empty_like(starts)
+    out = 0
+    for edge in range(len(axes)):
+        axis = axes[edge]
+        rank = first_ranks[edge]
+        step = 1 if second[edge, axis] > first[edge, axis] else -1
+        for _ in range(counts[edge]):
+            starts[out] = first[edge]
+            ends[out] = first[edge]
+            starts[out, axis] = coordinates[rank]
+            rank += step
+            ends[out, axis] = coordinates[rank]
+            out += 1
+    return starts, ends, counts
+
+
 @njit(cache=True, fastmath=False, nogil=True)
 def _split_patch_edges_numba(
     edge_first: np.ndarray,
     edge_second: np.ndarray,
     edge_axis: np.ndarray,
+    dense_budget: int = DENSE_SPLIT_TABLE_MAX_BYTES,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Split edges at every collinear endpoint on the exact integer lattice."""
 
@@ -623,9 +711,19 @@ def _split_patch_edges_numba(
         if zero_length:
             raise ValueError("Layered mesh patch contains a zero-length edge")
 
-    x_size = int(coordinate_maximum[0] - coordinate_minimum[0] + 1)
-    y_size = int(coordinate_maximum[1] - coordinate_minimum[1] + 1)
-    z_size = int(coordinate_maximum[2] - coordinate_minimum[2] + 1)
+    x_size = np.int64(coordinate_maximum[0]) - np.int64(coordinate_minimum[0]) + 1
+    y_size = np.int64(coordinate_maximum[1]) - np.int64(coordinate_minimum[1]) + 1
+    z_size = np.int64(coordinate_maximum[2]) - np.int64(coordinate_minimum[2]) + 1
+    # A division test also works when the full bounding volume exceeds int64.
+    if z_size > dense_budget // x_size // y_size:
+        # At most two distinct endpoint ranks per edge. Most meshes fit int32.
+        if edge_count <= np.iinfo(np.int32).max // 2:
+            return _split_sparse_patch_edges(
+                edge_first, edge_second, edge_axis, np.empty(edge_count, dtype=np.int32),
+            )
+        return _split_sparse_patch_edges(
+            edge_first, edge_second, edge_axis, np.empty(edge_count, dtype=np.int64),
+        )
     events = np.zeros((z_size, y_size, x_size), dtype=np.uint8)
     base_counts_by_edge = np.empty(edge_count, dtype=np.int32)
 
@@ -760,7 +858,7 @@ def _split_patch_edges(
         raise ValueError("Layered mesh patch edges have invalid shape")
     if bool(np.any(np.all(first == second, axis=1))):
         raise ValueError("Layered mesh patch contains a zero-length edge")
-    return _split_patch_edges_numba(first, second, axis)
+    return _split_patch_edges_numba(first, second, axis, DENSE_SPLIT_TABLE_MAX_BYTES)
 
 
 def _make_rectangle_ring_triangle_offsets(

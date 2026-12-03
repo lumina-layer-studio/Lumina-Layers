@@ -1,4 +1,5 @@
 import axios, { type AxiosAdapter, type InternalAxiosRequestConfig } from "axios";
+import { isRecord } from "./errorDetails";
 import { retryAsync } from "../utils/retryAsync";
 
 const CATALOG_PATHS = new Set([
@@ -23,6 +24,20 @@ function hasBatchCommitIdentity(config: InternalAxiosRequestConfig): boolean {
   }
 }
 
+const TRANSIENT_UPSTREAM_STATUSES = new Set([502, 503, 504]);
+const TRANSIENT_NETWORK_CODES = new Set(["ERR_NETWORK", "ECONNRESET", "ECONNABORTED", "ETIMEDOUT"]);
+
+export function isTransientWarmupError(error: unknown): boolean {
+  if (!isRecord(error) || axios.isCancel(error) || error.name === "AbortError" || error.code === "ERR_CANCELED") {
+    return false;
+  }
+  if (isRecord(error.response) && typeof error.response.status === "number") {
+    return TRANSIENT_UPSTREAM_STATUSES.has(error.response.status);
+  }
+  return (typeof error.code === "string" && TRANSIENT_NETWORK_CODES.has(error.code))
+    || (typeof error.message === "string" && /\bEOF\b|failed to fetch|network error/i.test(error.message));
+}
+
 function isInterruptedRequest(error: unknown, readOnly: boolean): boolean {
   if (!axios.isAxiosError(error) || axios.isCancel(error)) return false;
   if (error.response) {
@@ -34,9 +49,9 @@ function isInterruptedRequest(error: unknown, readOnly: boolean): boolean {
     const emptyProxyFailure = readOnly && error.response.status === 500
       && error.response.data === "" && !headers.has("x-request-id")
       && String(headers.get("content-type") ?? "").toLowerCase().startsWith("text/plain");
-    return emptyProxyFailure || [502, 503, 504].includes(error.response.status);
+    return emptyProxyFailure || TRANSIENT_UPSTREAM_STATUSES.has(error.response.status);
   }
-  return ["ERR_NETWORK", "ECONNRESET", "ECONNABORTED", "ETIMEDOUT"].includes(error.code ?? "");
+  return TRANSIENT_NETWORK_CODES.has(error.code ?? "");
 }
 
 export function createRequestRetryAdapter(baseAdapter: AxiosAdapter): AxiosAdapter {

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import apiClient from "../api/client";
 import {
+  prepareDynamicMaterialCatalog,
   buildMaterialSolverRuntime,
   deleteMaterialSolverRuntime,
   fetchMaterialSolverRuntimeDetails,
@@ -88,5 +89,16 @@ describe("material solver runtime API client", () => {
     expect(fd.get("candidate_budget")).toBe("4194304");
     expect(fd.get("max_points")).toBe("512");
     expect(config).toMatchObject({ timeout: 0 });
+  });
+});
+
+it("sends the abort signal and keeps background warmup failures out of the ticket prompt", async () => {
+  const { signal } = new AbortController();
+  await prepareDynamicMaterialCatalog({
+    materialDirectoryNames: ["red", "white"], backingMaterialIndex: 1, layerHeightMm: 0.08,
+    minLayers: 3, maxLayers: 8, projectMaterials: null,
+  }, signal);
+  expect(mockPost).toHaveBeenCalledExactlyOnceWith("/convert/prepare-material-catalog", expect.any(FormData), {
+    timeout: 0, signal, suppressErrorTicket: true,
   });
 });

@@ -1484,29 +1484,42 @@ async def convert_preview(
 
                     _old_matched = cache_data.get("matched_rgb")
                     _old_mm = cache_data.get("material_matrix")
+                    _old_mask = cache_data.get("mask_solid")
+                    _old_identity = cache_data.get("height_identity_rgb")
+                    if _old_identity is None:
+                        _old_identity = cache_data.get("original_matched_rgb")
+                    if (
+                        not isinstance(_old_identity, np.ndarray)
+                        or _old_matched is None
+                        or _old_identity.shape != _old_matched.shape
+                    ):
+                        _old_identity = _old_matched
 
                     _card_rgba = render_color_card_image(_cc_hex_list)
                     _card_rgb = _card_rgba[:, :, :3].copy()
+                    _card_identity_colors = list(_cc_hex_list)
                     _card_h, _card_w = _card_rgba.shape[:2]
 
                     cache_data["matched_rgb"] = _card_rgb
                     cache_data["mask_solid"] = np.ones((_card_h, _card_w), dtype=bool)
                     cache_data["preview_rgba"] = _card_rgba
-                    if "quantized_image" in cache_data:
-                        cache_data["quantized_image"] = _card_rgb
+                    cache_data["quantized_image"] = _card_rgb.copy()
                     cache_data["target_w"] = _card_w
                     cache_data["target_h"] = _card_h
                     cache_data["target_width_mm"] = target_width_mm
+                    cache_data["pixel_scale"] = target_width_mm / _card_w
+                    preview_img = Image.fromarray(_card_rgba)
 
-                    # Rebuild material_matrix: sample each colour's per-layer
-                    # material assignment from the original image, then map onto
-                    # the card pixels of that colour.
-                    if _old_mm is not None and _old_matched is not None:
-                        _n_layers = _old_mm.shape[2]
-                        _new_mm = np.zeros(
-                            (_card_h, _card_w, _n_layers), dtype=_old_mm.dtype,
-                        )
-                        for _hx in _cc_hex_list:
+                    # Each swatch uses one visible source sample for both its
+                    # recipe and stable height identity; source coordinates do
+                    # not carry over to the generated card.
+                    _new_mm = None
+                    if _old_matched is not None:
+                        if _old_mm is not None:
+                            _new_mm = np.zeros(
+                                (_card_h, _card_w, _old_mm.shape[2]), dtype=_old_mm.dtype,
+                            )
+                        for _index, _hx in enumerate(_cc_hex_list):
                             _h = _hx.lstrip("#")
                             _r, _g, _b = int(_h[0:2], 16), int(_h[2:4], 16), int(_h[4:6], 16)
                             _om = (
@@ -1514,17 +1527,36 @@ async def convert_preview(
                                 & (_old_matched[:, :, 1] == _g)
                                 & (_old_matched[:, :, 2] == _b)
                             )
+                            if _old_mask is not None:
+                                _om &= _old_mask
                             if not _om.any():
                                 continue
                             _yx = np.argwhere(_om)[0]
-                            _ma = _old_mm[_yx[0], _yx[1], :]
                             _cm = (
                                 (_card_rgb[:, :, 0] == _r)
                                 & (_card_rgb[:, :, 1] == _g)
                                 & (_card_rgb[:, :, 2] == _b)
                             )
-                            _new_mm[_cm] = _ma
+                            _identity = _old_identity[_yx[0], _yx[1]]
+                            _card_identity_colors[_index] = (
+                                f"#{_identity[0]:02x}{_identity[1]:02x}{_identity[2]:02x}"
+                            )
+                            if _new_mm is not None:
+                                _new_mm[_cm] = _old_mm[_yx[0], _yx[1], :]
+                    if _new_mm is not None:
                         cache_data["material_matrix"] = _new_mm
+                        cache_data["original_material_matrix"] = _new_mm.copy()
+
+                    # Render identities on the same swatch layout, retaining the
+                    # background's own identity even when a white swatch maps
+                    # to another source colour.
+                    cache_data["height_identity_rgb"] = (
+                        render_color_card_image(_card_identity_colors)[:, :, :3].copy()
+                        if _card_identity_colors != _cc_hex_list
+                        else _card_rgb.copy()
+                    )
+                    cache_data["original_matched_rgb"] = _card_rgb.copy()
+                    cache_data["original_quantized_image"] = _card_rgb.copy()
 
                     cache_data["color_card_source_palette"] = [dict(e) for e in _cc_palette]
                     cache_data["color_palette"] = [dict(e) for e in _cc_palette]

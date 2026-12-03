@@ -269,10 +269,6 @@ export interface ConverterSourceRuntimeState {
   modelSurfaceFootprint: Record<string, unknown> | null;
   modelSurfaceCandidates: ModelSurfaceCandidate[];
   selectedLutInfo: LutInfoResponse | null;
-  cloisonneWireMapThumbnailUrl: string | null;
-  cloisonneWireMapWarning: string | null;
-  cloisonneWireMapUploading: boolean;
-  cloisonneWireMapSessionId: string | null;
   heightmapThumbnailUrl: string | null;
   heightmapUploadSessionId: string | null;
 }
@@ -293,6 +289,12 @@ export interface ConverterViewState {
 }
 
 export interface ConverterRuntimeState {
+  cloisonneWireMapThumbnailUrl: string | null;
+  cloisonneWireMapWarning: string | null;
+  cloisonneWireMapUploading: boolean;
+  cloisonneWireMapSessionId: string | null;
+  syncedWireMap: { sessionId: string; file: File | null; thumbnailUrl: string | null; warning: string | null } | null;
+
   nativeMaterialSelection: ExportMaterialSelection | null;
   nativeMaterialSelectionAction: NativeMaterialSelectionAction | null;
   nativeMaterialSelectionLoading: boolean;
@@ -734,6 +736,7 @@ export interface ConverterActions {
   // 高度图
   setCloisonneWireMapInvert: (invert: boolean) => void;
   setCloisonneWireMapFile: (file: File | null) => void;
+  syncCloisonneWireMap: () => Promise<boolean>;
   uploadCloisonneWireMap: () => Promise<void>;
   clearCloisonneWireMap: () => Promise<void>;
   setHeightmapFile: (file: File | null) => void;

@@ -256,7 +256,7 @@ def make_print_parts(ctx: dict, mesher, transform: np.ndarray) -> dict[str, trim
         mesh.metadata["name"] = name
         if optical_enamel and name in runs:
             mesh.metadata["lumina_print_role"] = "optical_enamel"
-            if design.pixel_recipes and ctx.get("cloisonne_wire_map_box"):
+            if design.pixel_recipes and ctx.get("cloisonne_wire_source") == "custom" and ctx.get("cloisonne_tiled_export"):
                 mesh.metadata["optical_slice_closing_radius_mm"] = .0001
             if ctx.get("cloisonne_wire_source") == "structural" and design.width >= 1.3 * nozzle:
                 mesh.metadata["optical_slice_resolution_mm"] = .0005
@@ -264,9 +264,11 @@ def make_print_parts(ctx: dict, mesher, transform: np.ndarray) -> dict[str, trim
             mesh.metadata["bambu_material_name"] = wire_name
             source = ctx.get("cloisonne_wire_source")
             wire_role = "wire"
-            if mode == "empty" and source in {"lineart", "custom"}:
+            if mode == "empty" and source == "lineart":
                 wire_role = "empty_lineart_wire"
-            elif source == "custom" and not design.pixel_recipes:
+            elif mode == "empty" and source == "custom":
+                wire_role = "custom_empty_wire"
+            elif mode == "printed" and source == "custom" and not design.pixel_recipes:
                 wire_role = "custom_flat_wire"
             mesh.metadata["lumina_print_role"] = wire_role
         mesh.visual.face_colors = colors[name] if name in colors else colors[slots.index(name)]

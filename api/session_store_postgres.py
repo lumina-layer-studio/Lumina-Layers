@@ -253,7 +253,7 @@ class PostgresSessionBackend(SessionStore):
             )
 
     def update_active_fields(self, session_id: str, values: Mapping[str, Any], *,
-                             temp_path: str | None = None, remove: tuple[str, ...] = ()) -> bool:
+                             temp_path: str | None = None, retire_path: str | None = None, remove: tuple[str, ...] = ()) -> bool:
         """Publish or clear fields atomically and optionally register a session-owned file."""
         session_uuid = self._session_uuid(session_id)
         with self._engine.begin() as conn:
@@ -271,6 +271,10 @@ class PostgresSessionBackend(SessionStore):
                     data=encode_session_value(data), last_seen_at=now, expires_at=self._expiry_from(now),
                 )
             )
+            if retire_path is not None:
+                conn.execute(delete(_SESSION_TEMP_FILES).where(
+                    _SESSION_TEMP_FILES.c.session_id == session_uuid, _SESSION_TEMP_FILES.c.path == retire_path,
+                ))
             if temp_path is not None:
                 conn.execute(
                     pg_insert(_SESSION_TEMP_FILES)

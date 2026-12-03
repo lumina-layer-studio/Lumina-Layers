@@ -777,6 +777,27 @@ def _infer_printer_id_from_settings(
     return next(iter(matches))
 
 
+def _space_puzzle_pieces(items: Sequence[MergedItem], assemblies: Sequence[_SourceAssembly],
+                         transforms: Sequence[Sequence[float]]) -> list[list[float]]:
+    """Pack each grid row using actual piece bounds and a six-millimeter print gap."""
+    clearance_mm = 6.0
+    rows: dict[str, list[int]] = {}
+    for i, item in enumerate(items):
+        row = item.source_filename.rstrip("0123456789")
+        rows.setdefault(row, []).append(i)
+    result = [list(transform) for transform in transforms]
+    y = min(a.min_y + t[10] for a, t in zip(assemblies, transforms))
+    x_start = min(a.min_x + t[9] for a, t in zip(assemblies, transforms))
+    for indexes in sorted(rows.values(), key=lambda group: min(transforms[i][10] for i in group)):
+        x = x_start
+        for i in sorted(indexes, key=lambda index: transforms[index][9]):
+            piece = assemblies[i]
+            result[i][9:11] = [x - piece.min_x, y - piece.min_y]
+            x += piece.max_x - piece.min_x + clearance_mm
+        y += max(assemblies[i].max_y - assemblies[i].min_y for i in indexes) + clearance_mm
+    return result
+
+
 def _resolve_merged_wipe_tower_placement(
     items: Sequence[MergedItem],
     assemblies: Sequence[_SourceAssembly],
@@ -1055,6 +1076,7 @@ class MergedSlicer3MFWriter:
         enable_wipe_tower_auto_placement: bool,
         source_materials: Sequence[Mapping[str, object]] | None = None,
         external_spool_material: str | None = None,
+        separate_print_positions: bool = False,
     ) -> None:
         """Write puzzle pieces through Fat Cat and one neroued package build.
 
@@ -1096,6 +1118,14 @@ class MergedSlicer3MFWriter:
                 index, item, metadata_target=metadata_target,
             ))
 
+        assembly_transforms = None
+        if separate_print_positions:
+            assembly_transforms = [self._source_build_transform(item, piece, transform)
+                                   for item, piece, transform in zip(items, assemblies, build_transforms)]
+            # Keep the grid order and reserve clearance around the actual printed
+            # bounds, including tabs. The tower solver positions this whole group.
+            build_transforms = _space_puzzle_pieces(items, assemblies, build_transforms)
+
         self._write_fatcat_opc(
             items,
             assemblies,
@@ -1106,6 +1136,7 @@ class MergedSlicer3MFWriter:
             nozzle_size=nozzle_size,
             device_profile_id=device_profile_id,
             build_plate_id=build_plate_id,
+            assembly_transforms=assembly_transforms,
             build_transforms=build_transforms,
             external_spool_material=external_spool_material,
             source_materials=source_materials,
@@ -1128,6 +1159,7 @@ class MergedSlicer3MFWriter:
         device_profile_id: str | None,
         build_plate_id: str | None,
         build_transforms: Sequence[Sequence[float]] | None = None,
+        assembly_transforms: Sequence[Sequence[float]] | None = None,
         resource_overrides: Mapping[str, bytes] | None = None,
         source_materials: Sequence[Mapping[str, object]] | None = None,
         external_spool_material: str | None = None,
@@ -1165,6 +1197,19 @@ class MergedSlicer3MFWriter:
         apply_p3c_hotend_mapping(metadata_request, project.settings)
         metadata_result = compose_model_metadata(project.settings, metadata_request)
         complete_native_metadata(metadata_result, metadata_request, resource_bytes, output_path=str(output_path))
+        if assembly_transforms is not None:
+            # Keep the original artwork coordinates in the slicer's assembly view.
+            by_id = {str(geometry.assembly_ids[i]): transform
+                     for i, transform in enumerate(assembly_transforms, 1)}
+            for part in metadata_result["parts"]:
+                if part.get("role") != "model_settings":
+                    continue
+                root = ET.fromstring(part["content"])
+                for entry in root.findall("assemble/assemble_item"):
+                    transform = by_id[entry.attrib["object_id"]]
+                    entry.set("transform", " ".join(format(v, ".17g") for v in transform))
+                    entry.set("offset", " ".join(format(v, ".17g") for v in transform[9:12]))
+                part["content"] = ET.tostring(root, encoding="unicode", xml_declaration=True)
         apply_root_model_metadata(builder, metadata_result["root_model"])
         apply_metadata_components(builder, metadata_result, resource_bytes)
         self._add_build_items(builder, metadata_result, geometry, assemblies, project.core_layout)

@@ -8,7 +8,7 @@ from api.project_resources import stage_project_resources, discard_project_resou
 
 import asyncio
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from copy import deepcopy
 import json
 import math
@@ -123,6 +123,7 @@ from core.material_dynamic_solver import (
 from core.single_stage import record_material_usage
 from utils.bambu_3mf_writer import read_wipe_tower_placement_warnings
 from utils.lut_manager import LUTManager
+from .wire_map_assets import await_input_consumer, export_resources, pin_session_wire_map
 from .generation_params import (
     build_cloisonne_options, build_generation_worker_params,
     validate_cloisonne_options, validate_tiled_wire_source, session_wire_map_params,
@@ -1942,6 +1943,7 @@ async def convert_generate(
     store: SessionStore = Depends(get_session_store),
     registry: FileRegistry = Depends(get_file_registry),
     pool: WorkerPoolManager = Depends(get_worker_pool),
+    resources: ExitStack = Depends(export_resources),
 ) -> GenerateResponse:
     """Generate a printable 3MF model via process pool.
     通过进程池生成可打印的 3MF 模型。
@@ -1972,7 +1974,7 @@ async def convert_generate(
         ),
     )
     validate_cloisonne_options(request, (str(session_data.get("image_path") or ""),))
-    wire_map_params = session_wire_map_params(request, session_data)
+    wire_map_params = pin_session_wire_map(request, store, body.session_id, resources=resources)
     cache, cache_ref = _require_preview_cache_for_generate(session_data)
     validate_export_device_selection(
         printer_id=request.printer_id,
@@ -2600,12 +2602,13 @@ async def convert_generate(
     # 3. CPU computation offloaded to process pool (only paths and scalars)
     worker_t0 = time.perf_counter()
     try:
-        result, worker_pool_timing = await pool.submit_timed(
+        work = pool.submit_timed(
             worker_fn,
             image_path,
             lut_path,
             worker_params,
         )
+        result, worker_pool_timing = await (await_input_consumer(work) if wire_map_params else work)
     except _EXPORT_INPUT_ERRORS as exc:
         raise to_http_exception(exc, "3MF inputs") from exc
     except ModelSurfaceError as exc:
@@ -3649,7 +3652,7 @@ async def _generate_large_format_raster(
 
                 tile_params = dict(shared_params, target_width_mm=cur_tile_w)
                 if custom_wire_params:
-                    tile_params.update(custom_wire_params, cloisonne_wire_map_box=(
+                    tile_params.update(custom_wire_params, cloisonne_tiled_export=True, cloisonne_wire_map_box=(
                         x0_mm / total_width_mm, y0_mm / total_height_mm,
                         x1_mm / total_width_mm, y1_mm / total_height_mm,
                     ))
@@ -3787,7 +3790,7 @@ async def _generate_large_format_raster(
 
         for future_index, (label, fut) in enumerate(zip(tile_labels, futures)):
             try:
-                result = await fut
+                result = await (await_input_consumer(fut) if custom_wire_params else fut)
                 glb_path = result.get("glb_path")
                 if glb_path and os.path.exists(glb_path):
                     cleanup_paths.add(glb_path)
@@ -3879,6 +3882,7 @@ async def convert_generate_large_format(
     store: SessionStore = Depends(get_session_store),
     registry: FileRegistry = Depends(get_file_registry),
     pool: WorkerPoolManager = Depends(get_worker_pool),
+    resources: ExitStack = Depends(export_resources),
 ) -> LargeFormatGenerateResponse:
     """Split image into tiles, generate a 3MF per tile, and package into ZIP.
     将图片切割为网格切片，每片生成 3MF，打包为 ZIP。
@@ -3910,7 +3914,7 @@ async def convert_generate_large_format(
             "refresh the editor state and try again."
         ),
     )
-    session_wire_map_params(request, session_data)
+    session_data = {**session_data, **pin_session_wire_map(request, store, body.session_id, resources=resources)}
     if _should_use_model_surface_overlay(session_data):
         # Tiles are cut from flat artwork, so the uploaded model would be lost.
         raise HTTPException(

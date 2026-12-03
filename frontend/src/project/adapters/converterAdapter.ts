@@ -278,6 +278,8 @@ async function prepareRestore(snapshot: ProjectSnapshot, context: ProjectRestore
         state.cloisonneWireMapThumbnailUrl = result.thumbnail_url;
         state.cloisonneWireMapSessionId = preview.session_id;
         state.cloisonneWireMapWarning = result.warnings.join(" ") || null;
+        state.syncedWireMap = { sessionId: preview.session_id, file: wireMap,
+          thumbnailUrl: result.thumbnail_url, warning: state.cloisonneWireMapWarning };
       }
       if (heightmap && state.enable_relief && state.autoHeightMode === "use-heightmap") {
         const result = await uploadHeightmap(heightmap, preview.session_id, state.heightmap_max_height);

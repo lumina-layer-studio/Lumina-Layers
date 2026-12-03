@@ -11,6 +11,8 @@ and truncate the A4 tables around each test.
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -31,6 +33,11 @@ def _integration_db_url() -> str:
     return url
 
 
+def _migrate(direction: str, revision: str) -> None:
+    # The migration CLI configures the root logger. Isolate it from API log-capture tests.
+    subprocess.run([sys.executable, "-m", "alembic", "-c", str(ALEMBIC_INI), direction, revision], check=True)
+
+
 @pytest.fixture()
 def postgres_engine(monkeypatch: pytest.MonkeyPatch) -> Iterator[object]:
     """Create a migrated SQLAlchemy engine for an integration test.
@@ -39,13 +46,11 @@ def postgres_engine(monkeypatch: pytest.MonkeyPatch) -> Iterator[object]:
     pytest.importorskip("sqlalchemy")
     pytest.importorskip("psycopg")
     pytest.importorskip("alembic")
-    from alembic import command
-    from alembic.config import Config
     from sqlalchemy import create_engine, text
 
     url = _integration_db_url()
     monkeypatch.setenv("LUMINA_DATABASE_URL", url)
-    command.upgrade(Config(str(ALEMBIC_INI)), "head")
+    _migrate("upgrade", "head")
     engine = create_engine(url, pool_pre_ping=True)
     truncate_sql = text("TRUNCATE TABLE session_temp_files, files, sessions CASCADE")
     with engine.begin() as conn:
@@ -187,8 +192,6 @@ def test_concurrent_cleanup_keeps_final_file_until_last_postgres_owner(postgres_
 
 @pytest.mark.parametrize("previous_revision", ["003", "004"])
 def test_file_path_migration_preserves_legacy_downloads(postgres_engine, tmp_path, previous_revision):
-    from alembic import command
-    from alembic.config import Config
     from sqlalchemy import text
     from api.file_registry_postgres import PostgresFileRegistryBackend
 
@@ -203,9 +206,8 @@ def test_file_path_migration_preserves_legacy_downloads(postgres_engine, tmp_pat
     unavailable.touch()
     absent = registry.register_path("offline", str(unavailable))
     unavailable.unlink()
-    config = Config(str(ALEMBIC_INI))
-    command.downgrade(config, previous_revision)
-    command.upgrade(config, "head")
+    _migrate("downgrade", previous_revision)
+    _migrate("upgrade", "head")
     with postgres_engine.begin() as conn:
         keys = conn.execute(text("SELECT DISTINCT physical_key FROM files")).scalars().all()
         original = conn.execute(text("SELECT storage_key FROM files WHERE owner_id=\'old\'")).scalar_one()
@@ -375,3 +377,79 @@ def test_registration_fails_after_last_cleanup_wins_the_path_lock(file_stores, t
         assert cleaned.result(timeout=5) == 1
         with pytest.raises(FileNotFoundError):
             new.result(timeout=5)
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_active_wire_map_retention_and_replacement_during_export(backend, request, monkeypatch):
+    from contextlib import ExitStack
+    from io import BytesIO
+
+    from fastapi.testclient import TestClient
+    from PIL import Image, ImageDraw
+    from api.app import create_app, _run_cleanup_pass
+    from api.dependencies import get_file_registry, get_session_store
+    from api.file_registry import FileRegistry
+    from api.routers.converter.wire_map_assets import pin_session_wire_map
+    from api.schemas.converter import CloisonneOptions
+    from api.session_store import SessionStore
+
+    if backend == "postgres":
+        from api.file_registry_postgres import PostgresFileRegistryBackend
+        from api.session_store_postgres import PostgresSessionBackend
+        engine = request.getfixturevalue("postgres_engine")
+        store, registry = PostgresSessionBackend(engine=engine), PostgresFileRegistryBackend(engine=engine)
+    else:
+        store, registry = SessionStore(), FileRegistry()
+    app = create_app()
+    app.dependency_overrides[get_session_store] = lambda: store
+    app.dependency_overrides[get_file_registry] = lambda: registry
+    client = TestClient(app)
+    sid = store.create()
+    store.put(sid, "preview_cache", {"target_w": 64, "target_h": 64})
+    options = CloisonneOptions(enable_cloisonne=True, cloisonne_wire_source="custom")
+
+    def upload(x):
+        buffer = BytesIO()
+        image = Image.new("L", (64, 64), "white")
+        ImageDraw.Draw(image).line((x, 0, x, 63), fill="black", width=2)
+        image.save(buffer, format="PNG")
+        response = client.post("/api/convert/upload-cloisonne-wire-map", data={"session_id": sid},
+                               files={"wire_map": ("guide.png", buffer.getvalue(), "image/png")})
+        assert response.status_code == 200, response.text
+        return Path(store.get(sid)["cloisonne_wire_map_path"]), response.json()["thumbnail_url"], buffer.getvalue()
+
+    for i in range(10):
+        a, thumb_a, original = upload(10 + i)
+        thumbnail_path_a = Path(registry.resolve(thumb_a.split("/")[-1])[0])
+        with ExitStack() as exporting:
+            lease = pin_session_wire_map(options, store, sid, resources=exporting)
+            pinned = Path(lease["cloisonne_wire_map_path"])
+            cleaned = client.post("/api/convert/cleanup-session-files", json={"session_id": sid, "keep_file_ids": []})
+            assert cleaned.status_code == 200
+            assert client.get(thumb_a).status_code == 200 and a.read_bytes() == original
+            b, thumb_b, _ = upload(40 + i)
+            assert not a.exists() and not thumbnail_path_a.exists() and client.get(thumb_a).status_code == 404
+            thumbnail_path_b = Path(registry.resolve(thumb_b.split("/")[-1])[0])
+            assert store.get_temp_file_paths(sid) == [str(b)]
+            assert client.delete(f"/api/convert/cloisonne-wire-map/{sid}").status_code == 204
+            assert not b.exists() and not thumbnail_path_b.exists() and client.get(thumb_b).status_code == 404
+            assert store.get_temp_file_paths(sid) == [] and not registry.get_session_entries(sid)
+            assert pinned.read_bytes() == original
+        assert not pinned.exists()
+    with ExitStack() as exporting:
+        a, thumb_a, data = upload(8)
+        lease = pin_session_wire_map(options, store, sid, resources=exporting)
+        assert client.post("/api/session/close", json={"session_id": sid}).status_code == 200
+        assert not a.exists() and client.get(thumb_a).status_code == 404
+        assert Path(lease["cloisonne_wire_map_path"]).read_bytes() == data
+    sid = store.create()
+    store.put(sid, "preview_cache", {"target_w": 64, "target_h": 64})
+    with ExitStack() as exporting:
+        a, thumb_a, data = upload(25)
+        lease = pin_session_wire_map(options, store, sid, resources=exporting)
+        monkeypatch.setattr(store, "_lease_seconds", -1)
+        store.touch(sid)
+        assert sid in _run_cleanup_pass(store, registry)[0]
+        assert not a.exists() and client.get(thumb_a).status_code == 404
+        assert Path(lease["cloisonne_wire_map_path"]).read_bytes() == data
+    client.close()

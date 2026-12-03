@@ -24,7 +24,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from anyio import CancelScope
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from PIL import Image
@@ -83,7 +82,8 @@ from core.material_dynamic_solver import (
 from utils.bambu_3mf_writer import read_wipe_tower_placement_warnings
 from utils.fatcat_metadata import select_metadata_target
 from utils.merged_bambu_3mf_writer import MaterialSlot as WriterMaterialSlot, MergedWriteError
-from .generation_params import build_common_generation_params, session_wire_map_params, validate_tiled_wire_source
+from .wire_map_assets import await_input_consumer, pin_session_wire_map
+from .generation_params import build_common_generation_params, validate_tiled_wire_source
 
 from .common import (
     BATCH_DOWNLOAD_TTL_SECONDS,
@@ -733,17 +733,7 @@ async def _iter_puzzle_piece_results(
             ),
             return_exceptions=True,
         )
-        try:
-            results = await asyncio.shield(pending)
-        except asyncio.CancelledError:
-            # Workers can still be writing after the client's request has left.
-            with CancelScope(shield=True):
-                while not pending.done():
-                    try:
-                        await asyncio.shield(pending)
-                    except asyncio.CancelledError:
-                        continue
-            raise
+        results = await await_input_consumer(pending)
 
         # gather keeps input order even when workers finish out of order.
         for job, result in zip(batch_jobs, results):
@@ -893,7 +883,7 @@ async def _generate_puzzle_in_workspace(
             "refresh the editor state and try again."
         ),
     )
-    custom_wire_params = session_wire_map_params(generate_params, session_data)
+    custom_wire_params = pin_session_wire_map(generate_params, store, body.session_id, directory=work_dir)
     preview_cache_ref = session_data.get("preview_cache")
     material_selection = require_material_selection(generate_params, session_data)
     validate_export_device_selection(
@@ -1308,7 +1298,7 @@ async def _generate_puzzle_in_workspace(
         if custom_wire_params:
             x0, y0, x1, y1 = assets.bbox_px
             h, w = source_rgba.shape[:2]
-            worker_params.update(custom_wire_params, cloisonne_wire_map_box=(x0/w, y0/h, x1/w, y1/h))
+            worker_params.update(custom_wire_params, cloisonne_tiled_export=True, cloisonne_wire_map_box=(x0/w, y0/h, x1/w, y1/h))
 
         if generate_params.enable_relief and height_mode == "heightmap":
             if heightmap_grayscale is None:
@@ -1486,6 +1476,7 @@ async def _generate_puzzle_in_workspace(
             metadata_target=metadata_target,
             material_types={material["name"]: material["material_type"]
                             for material in material_selection["materials"]},
+            **({"separate_print_positions": True} if custom_wire_params else {}),
             external_spool_material=generate_params.external_spool_material,
             native_filament_profiles={material["name"]: material["selected_profile_name"]
                                       for material in material_selection["materials"]

@@ -560,8 +560,9 @@ export function createGenerationActions(
         set({ color_height_map: autoReliefHeightMap, manualColorHeights: state.manualColorHeights ?? state.color_height_map });
         state = _get();
       }
-      if (state.enable_cloisonne && state.cloisonne_wire_source === "custom" &&
-          (!state.cloisonneWireMapFile || state.cloisonneWireMapSessionId !== sessionId || state.cloisonneWireMapUploading)) {
+      if (state.enable_cloisonne && state.cloisonne_wire_source === "custom" && !state.cloisonneWireMapFile) {
+        if (state.syncedWireMap?.file || state.cloisonneWireMapUploading) await state.syncCloisonneWireMap();
+        if (_get().sessionId !== sessionId) return null;
         set({ error: "wire_map_required" });
         return null;
       }
@@ -688,6 +689,10 @@ export function createGenerationActions(
 
         const projectRevision = await freezeGenerationProject(projectSequence);
         if (projectRevision) baseParams.project_revision_file_id = projectRevision;
+        if (baseParams.enable_cloisonne && baseParams.cloisonne_wire_source === "custom") {
+          if (!await state.syncCloisonneWireMap() || shouldIgnoreStaleGenerateResponse()) return null;
+          if (_get().cloisonneWireMapFile !== state.cloisonneWireMapFile) return null;
+        }
 
         _clientLog("generate: request prepared", {
           source_kind: sourceParams.source_kind,

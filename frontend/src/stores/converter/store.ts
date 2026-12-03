@@ -1508,6 +1508,7 @@ function collectKeepFileIds(urls: Array<string | null | undefined>): string[] {
 }
 
 export function collectConverterKeepFileIds(state: {
+  cloisonneWireMapThumbnailUrl?: string | null;
   downloadUrl: string | null;
   previewImageUrl: string | null;
   previewBaseImageUrl: string | null;
@@ -1519,7 +1520,7 @@ export function collectConverterKeepFileIds(state: {
   regionData: { previewUrl: string | null } | null;
   selectedRegions: Array<{ previewUrl: string | null }>;
   layerImages: Array<{ url: string | null }>;
-}): string[] {
+}, { keepWireMapThumbnail = false } = {}): string[] {
   return collectKeepFileIds([
     state.downloadUrl,
     state.previewImageUrl,
@@ -1528,6 +1529,7 @@ export function collectConverterKeepFileIds(state: {
     state.previewGlbUrl,
     state.modelUrl,
     state.puzzleOverlayUrl,
+    keepWireMapThumbnail ? state.cloisonneWireMapThumbnailUrl ?? null : null,
     ...state.batchPreviewItems.map((item) => item.url),
     state.regionData?.previewUrl ?? null,
     ...state.selectedRegions.map((region) => region.previewUrl),
@@ -2104,6 +2106,7 @@ export const DEFAULT_STATE: ConverterState = {
   colorContours: {},
   autoHeightMode: "darker-higher" as AutoHeightMode,
   ...clearedWireMapUpload,
+  syncedWireMap: null,
   cloisonneWireMapFile: null,
   cloisonne_wire_map_invert: false,
   heightmapFile: null,
@@ -6284,36 +6287,48 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       set({ cloisonne_wire_map_invert: invert, modelUrl: null, downloadUrl: null, threemfDiskPath: null })),
     setCloisonneWireMapFile: documentCommand((file: File | null) =>
       set({ ...clearedWireMapUpload, cloisonneWireMapFile: file, modelUrl: null, downloadUrl: null, threemfDiskPath: null })),
-    uploadCloisonneWireMap: async () => {
-      const { sessionId, cloisonneWireMapFile: file } = _get();
-      if (!sessionId || !file) return;
-      const current = () => _get().sessionId === sessionId && _get().cloisonneWireMapFile === file;
-      set({ ...clearedWireMapUpload, cloisonneWireMapUploading: true, modelUrl: null });
+    syncCloisonneWireMap: async () => {
+      const { sessionId } = _get();
+      if (!sessionId) return false;
+      set({ cloisonneWireMapUploading: true });
       await queueWireMapMutation(sessionId, async () => {
-        if (!current()) return;
-        try {
-          const result = await apiUploadWireMap(file, sessionId);
-          if (current()) set({
-            cloisonneWireMapThumbnailUrl: normalizeResourceUrl(result.thumbnail_url),
-            cloisonneWireMapSessionId: sessionId, cloisonneWireMapUploading: false,
-            cloisonneWireMapWarning: result.warnings.join(" ") || null,
-          });
-        } catch (err) {
-          if (current()) set({ ...clearedWireMapUpload, ...converterFailure(err, tRuntime("wire_map_upload_failed")) });
+        // Read the latest document intent when the preceding request has settled.
+        while (_get().sessionId === sessionId) {
+          const { cloisonneWireMapFile: file, syncedWireMap } = _get();
+          let receipt = syncedWireMap;
+          if (receipt?.sessionId !== sessionId || receipt.file !== file) {
+            try {
+              const result = file ? await apiUploadWireMap(file, sessionId) : null;
+              if (!file) await apiClearWireMap(sessionId);
+              receipt = { sessionId, file, thumbnailUrl: normalizeResourceUrl(result?.thumbnail_url ?? null),
+                warning: result?.warnings.join(" ") || null };
+            } catch (err) {
+              if (_get().sessionId !== sessionId) return;
+              set({ syncedWireMap: null });
+              if (_get().cloisonneWireMapFile !== file) continue;
+              set({ ...clearedWireMapUpload, ...converterFailure(err,
+                tRuntime(file ? "wire_map_upload_failed" : "wire_map_clear_failed")) });
+              return;
+            }
+            if (_get().sessionId !== sessionId) return;
+            set({ syncedWireMap: receipt });
+          }
+          if (_get().cloisonneWireMapFile !== file) continue;
+          set({ cloisonneWireMapThumbnailUrl: receipt.thumbnailUrl, cloisonneWireMapWarning: receipt.warning,
+            cloisonneWireMapSessionId: file ? sessionId : null, cloisonneWireMapUploading: false });
+          return;
         }
       });
+      const latest = _get();
+      return latest.sessionId === sessionId && latest.syncedWireMap?.sessionId === sessionId &&
+        latest.syncedWireMap.file === latest.cloisonneWireMapFile;
+    },
+    uploadCloisonneWireMap: async () => {
+      if (_get().cloisonneWireMapFile) await _get().syncCloisonneWireMap();
     },
     clearCloisonneWireMap: async () => {
-      const { sessionId, setCloisonneWireMapFile } = _get();
-      setCloisonneWireMapFile(null);
-      if (!sessionId) return;
-      await queueWireMapMutation(sessionId, async () => {
-        try {
-          await apiClearWireMap(sessionId);
-        } catch (err) {
-          if (_get().sessionId === sessionId) set(converterFailure(err, tRuntime("wire_map_clear_failed")));
-        }
-      });
+      _get().setCloisonneWireMapFile(null);
+      await _get().syncCloisonneWireMap();
     },
 
     // --- 高度图 ---
@@ -8377,7 +8392,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       if (!state.sessionId) return;
       // Preserve download, preview, and GLB files so share card export
       // and 3D viewer still work after slicer launch / download.
-      const keepIds = collectConverterKeepFileIds(state);
+      const keepIds = collectConverterKeepFileIds(state, { keepWireMapThumbnail: true });
       apiCleanupSessionFiles(state.sessionId, keepIds);
       set({ isLoading: false });
     },
@@ -8411,6 +8426,11 @@ export const converterDocumentHistory = installConverterDocumentHistory(useConve
     previewPerformanceTiming: null, generatePerformanceTiming: null, generateWarnings: [], largeFormatWarnings: [], largeFormatFailedTiles: [],
   });
   const restored = useConverterStore.getState();
+  if (restored.sessionId && (current.cloisonneWireMapFile !== restored.cloisonneWireMapFile ||
+      (current.sessionId !== restored.sessionId && (restored.cloisonneWireMapFile || restored.cloisonne_wire_source === "custom")))) {
+    useConverterStore.setState({ ...clearedWireMapUpload });
+    void restored.syncCloisonneWireMap();
+  }
   const file = restored.imageFile;
   const previewUrl = restored.imagePreviewUrl;
   if (file && (sources.aspectRatio === null || previewUrl?.startsWith("blob:"))) {
@@ -8482,9 +8502,9 @@ useConverterStore.subscribe(
   (state) => state.sessionId,
   (sessionId) => {
     const state = useConverterStore.getState();
-    if (state.cloisonneWireMapUploading ||
+    if ((state.syncedWireMap && state.syncedWireMap.sessionId !== sessionId) || state.cloisonneWireMapUploading ||
         (state.cloisonneWireMapSessionId && state.cloisonneWireMapSessionId !== sessionId)) {
-      useConverterStore.setState({ ...clearedWireMapUpload, modelUrl: null });
+      useConverterStore.setState({ ...clearedWireMapUpload, syncedWireMap: null, modelUrl: null });
     }
   },
 );

@@ -60,6 +60,7 @@ def assemble_puzzle_3mf(
     material_types: Mapping[str, str | None] | None = None,
     native_filament_profiles: Mapping[str, str] | None = None,
     external_spool_material: str | None = None,
+    separate_print_positions: bool = False,
 ) -> str:
     """Write puzzle metadata through Fat Cat while retaining Lumina placement.
 
@@ -149,6 +150,7 @@ def assemble_puzzle_3mf(
         items,
         Path(output_path),
         build_transforms=build_transforms,
+        **({"separate_print_positions": True} if separate_print_positions else {}),
         overview_png_bytes=overview_png_bytes,
         metadata_target=metadata_target,
         printer_id=printer_id,

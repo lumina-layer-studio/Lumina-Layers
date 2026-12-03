@@ -1332,7 +1332,7 @@ class Slicer3MFWriter:
             if self.slicer == "BambuStudio" and entry.mesh.metadata.get("lumina_print_role") == "optical_enamel"
         }
         if self.slicer == "BambuStudio" and any(
-            entry.mesh.metadata.get("lumina_print_role") in {"empty_lineart_wire", "custom_flat_wire"}
+            entry.mesh.metadata.get("lumina_print_role") in {"empty_lineart_wire", "custom_empty_wire", "custom_flat_wire"}
             for entry in self.objects
         ):
             project.settings["wall_generator"] = "classic"
@@ -1346,11 +1346,11 @@ class Slicer3MFWriter:
                          if "optical_slice_resolution_mm" in entry.mesh.metadata]
             if precision:
                 project.settings["resolution"] = str(min(float(project.settings.get("resolution", .012)), *precision))
-            # Preserve the sub-micron separations between optical stacks on cut tiles.
-            radii = [entry.mesh.metadata["optical_slice_closing_radius_mm"] for entry in self.objects
-                     if "optical_slice_closing_radius_mm" in entry.mesh.metadata]
-            if radii:
-                project.settings["slice_closing_radius"] = str(min(float(project.settings.get("slice_closing_radius", .049)), *radii))
+        # Preserve the sub-micron separations between optical stacks on cut tiles.
+        radii = [entry.mesh.metadata["optical_slice_closing_radius_mm"] for entry in self.objects
+                 if "optical_slice_closing_radius_mm" in entry.mesh.metadata]
+        if radii:
+            project.settings["slice_closing_radius"] = str(min(float(project.settings.get("slice_closing_radius", .049)), *radii))
         try:
             model_metadata = compose_model_metadata(project.settings, model_request)
         except (ValueError, RuntimeError) as exc:

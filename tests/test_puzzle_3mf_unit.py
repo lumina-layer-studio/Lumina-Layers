@@ -281,3 +281,28 @@ def test_single_material_piece_object_uses_its_global_extruder(
     assert _metadata_value(obj, "extruder") == expected_extruder
     mesh = meshes.find("m:resources/m:object", _NS)
     assert mesh is not None and mesh.get("pindex") == str(material_index)
+
+
+@pytest.mark.parametrize("slicer,printer", TARGETS)
+def test_separated_custom_puzzle_keeps_assembly_coordinates(tmp_path, slicer, printer):
+    source, output = tmp_path / "piece.3mf", tmp_path / "plate.3mf"
+    _write_piece(source, slicer=slicer, printer=printer, density=100, modifier=False)
+    target = select_metadata_target(slicer=slicer, printer_id=printer,
+        nozzle_size="0.4", device_profile_id=None, build_plate_id=None)
+    slots = tuple(MaterialSlot(**slot) for slot in read_source_metadata(source, target=target)["slots"])
+    assemble_puzzle_3mf(
+        piece_sources=[PuzzlePiece3MFSource(label, str(source), x, 0) for label, x in (("A1", 0), ("A2", 13))],
+        piece_slots=[slots, slots], output_path=str(output), slot_names=PALETTE,
+        preview_colors=dict(zip(PALETTE, COLORS)), slot_index_by_name=None,
+        printer_id=printer, nozzle_size="0.4", device_profile_id=None, build_plate_id=None,
+        metadata_target=target, overview_png_bytes=None, separate_print_positions=True,
+    )
+    with zipfile.ZipFile(output) as archive:
+        model = ET.fromstring(archive.read("3D/3dmodel.model"))
+        metadata = ET.fromstring(archive.read("Metadata/model_settings.config"))
+        placement = json.loads(archive.read("Metadata/lumina_wipe_tower_placement.json"))
+    printed = [float(item.attrib["transform"].split()[9]) for item in model.findall("m:build/m:item", _NS)]
+    assembled = [float(item.attrib["transform"].split()[9]) for item in metadata.findall("assemble/assemble_item")]
+    assert printed[1] - printed[0] >= 16 + 6
+    assert assembled == [0, 13]
+    assert placement["placement_applied"]

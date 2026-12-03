@@ -99,6 +99,7 @@ describe("converter store cleanup behavior", () => {
 
     useConverterStore.setState({
       sessionId: "sess-keep",
+      cloisonneWireMapThumbnailUrl: "/api/files/wire-guide",
       downloadUrl: "/api/files/download-1",
       previewImageUrl: "/api/files/preview-1",
       previewBaseImageUrl: "/api/files/preview-base-1",
@@ -127,6 +128,8 @@ describe("converter store cleanup behavior", () => {
 
     useConverterStore.getState().cleanupAfterDownload();
 
+    const { collectConverterKeepFileIds } = await import("../stores/converter");
+    expect(collectConverterKeepFileIds(useConverterStore.getState())).not.toContain("wire-guide");
     expect(cleanupSessionFilesMock).toHaveBeenCalledOnce();
     expect(cleanupSessionFilesMock).toHaveBeenCalledWith(
       "sess-keep",
@@ -137,6 +140,7 @@ describe("converter store cleanup behavior", () => {
         "original-1",
         "glb-1",
         "puzzle-overlay-1",
+        "wire-guide",
         "region-preview-1",
         "region-preview-2",
         "layer-1",

@@ -60,7 +60,7 @@ from api.schemas.responses import (
     WireMapUploadResponse,
     PreviewResponse,
 )
-from api.session_store import SessionStore
+from api.session_store import SessionStore, session_asset_lock
 from api.structured_logging import bind_session_id, get_logger
 from api.visible_region_cache import schedule_visible_region_cache_prewarm
 from api.worker_pool import WorkerPoolManager
@@ -91,6 +91,7 @@ from core.material_dynamic_solver import (
 from core.vector_large_format import inspect_svg_large_format_support, normalize_large_format_source_basename
 from utils.lut_manager import LUTManager
 
+from .wire_map_assets import retire_wire_map, swap_wire_map
 from .async_glb import get_glb_status, schedule_glb_build
 from .common import (
     EPHEMERAL_PREVIEW_TTL_SECONDS,
@@ -2589,9 +2590,6 @@ async def upload_heightmap(
     )
 
 
-_WIRE_MAP_FIELDS = tuple("cloisonne_wire_map_" + name for name in ("path", "kind", "size", "filename", "thumbnail_url"))
-
-
 def _wire_map_target_size(session: dict) -> tuple[float, float]:
     if session.get("preview_cache") is not None:
         cache, _ = _require_preview_cache_for_layer_images(session)
@@ -2640,13 +2638,20 @@ async def upload_cloisonne_wire_map(
                 file.write(chunk)
         thumbnail, size = await asyncio.to_thread(wire_map_thumbnail, path)
         kind = "svg" if suffix == ".svg" else "raster"
-        thumb_id = registry.register_bytes(session_id, _image_to_png_bytes(thumbnail), "wire_map_thumb.png")
-        url = f"/api/files/{thumb_id}"
-        values = dict(zip(_WIRE_MAP_FIELDS, (str(path), kind, size, filename, url), strict=True))
-        if not store.update_active_with_temp_file(session_id, values, str(path)):
-            registry.cleanup_file(thumb_id)
-            raise preview_session_expired("请重新预览后上传掐丝图。 / Re-run preview before uploading a wire map.")
-        path = None
+        with session_asset_lock(session_id):
+            thumb_id = registry.register_bytes(session_id, _image_to_png_bytes(thumbnail), "wire_map_thumb.png")
+            url = f"/api/files/{thumb_id}"
+            try:
+                retired = swap_wire_map(store, session_id, {
+                    "cloisonne_wire_map_path": str(path), "cloisonne_wire_map_kind": kind,
+                    "cloisonne_wire_map_size": size, "cloisonne_wire_map_filename": filename,
+                    "cloisonne_wire_map_thumbnail_url": url,
+                })
+            except Exception:
+                registry.cleanup_file(thumb_id)
+                raise
+            path = None
+            retire_wire_map(store, registry, session_id, *retired)
         w, h = size
         warnings = []
         if HeightmapLoader._check_aspect_ratio(w, h, target_w, target_h, max_deviation=.05):
@@ -2661,6 +2666,9 @@ async def upload_cloisonne_wire_map(
 
 
 @router.delete("/cloisonne-wire-map/{session_id}", status_code=204)
-def clear_cloisonne_wire_map(session_id: str, store: SessionStore = Depends(get_session_store)) -> None:
-    _require_session(store, session_id)
-    store.update_active_fields(session_id, {}, remove=_WIRE_MAP_FIELDS)
+def clear_cloisonne_wire_map(session_id: str, store: SessionStore = Depends(get_session_store),
+                             registry: FileRegistry = Depends(get_file_registry)) -> None:
+    with session_asset_lock(session_id):
+        _require_session(store, session_id)
+        retired = swap_wire_map(store, session_id, {})
+        retire_wire_map(store, registry, session_id, *retired)

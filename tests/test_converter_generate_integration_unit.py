@@ -443,3 +443,42 @@ def test_custom_wire_map_is_required_before_queuing(generate_harness, tmp_path, 
     assert response.status_code == 422
     assert response.json()["detail"]["code"] == code
     generate_harness["pool"].submit.assert_not_called()
+
+
+def test_cleanup_keeps_same_custom_guide_for_second_export(generate_harness, tmp_path):
+    from pathlib import Path
+    from api.routers.converter import cleanup, preview
+
+    client, store = generate_harness["client"], generate_harness["store"]
+    for module in (cleanup, preview):
+        client.app.include_router(module.router, prefix="/api/convert")
+    sid = _seed_large_format_session(store, tmp_path)
+    lut = Path(__file__).parent / "fixtures/lut_regression/bambulab_pla_basic_rybw.npy"
+    store.put(sid, "lut_path", str(lut))
+    ink = np.full((20, 20), 255, np.uint8)
+    ink[:, 5:7] = 0
+    payload = io.BytesIO()
+    Image.fromarray(ink).save(payload, format="PNG")
+    uploaded = client.post("/api/convert/upload-cloisonne-wire-map", data={"session_id": sid},
+                           files={"wire_map": ("vertical.png", payload.getvalue())})
+    assert uploaded.status_code == 200, uploaded.text
+    seen = []
+
+    async def generate(fn, image, lut, params):
+        seen.append((params["wire_height_mm"], Path(params["cloisonne_wire_map_path"]).read_bytes()))
+        return fn(image, lut, params), {}
+
+    generate_harness["pool"].submit_timed = generate
+    for height in (.64, .72):
+        response = client.post("/api/convert/generate", json={"session_id": sid, "params": {
+            "lut_name": "test_lut", "target_width_mm": 24, "printer_id": "bambu-x1c",
+            "enable_cloisonne": True, "cloisonne_wire_source": "custom", "cloisonne_fill_mode": "empty",
+            "wire_width_mm": .64, "wire_height_mm": height,
+        }})
+        assert response.status_code == 200, response.text
+        assert response.json()["preview_3d_url"]
+        cleaned = client.post("/api/convert/cleanup-session-files", json={"session_id": sid})
+        assert cleaned.status_code == 200
+        thumb = generate_harness["registry"].resolve(uploaded.json()["thumbnail_url"].split("/")[-1])
+        assert thumb and Path(thumb[0]).exists()
+    assert seen == [(.64, payload.getvalue()), (.72, payload.getvalue())]

@@ -25,6 +25,14 @@ def build_preview_response_palette(
     if not raw_palette or matched_rgb_arr is None or mask_solid_arr is None:
         return palette
 
+    identity_rgb = cache_data.get("height_identity_rgb")
+    if identity_rgb is not None:
+        identity_rgb = np.asarray(identity_rgb)
+        # Legacy caches can retain the source grid after the canvas is replaced.
+        # Match the GLB fallback: display colours are the safe height identity.
+        if identity_rgb.shape != matched_rgb_arr.shape:
+            identity_rgb = matched_rgb_arr
+
     matched_to_quantized: dict[str, str] = {}
     if quantized_image is not None:
         solid_mask = mask_solid_arr
@@ -60,7 +68,6 @@ def build_preview_response_palette(
             q_hex = f"#{(qk >> 16) & 0xFF:02x}{(qk >> 8) & 0xFF:02x}{qk & 0xFF:02x}"
             matched_to_quantized[m_hex] = q_hex
 
-    identity_rgb = cache_data.get("height_identity_rgb")
     height_counts: dict[str, dict[str, int]] | None = None
     if identity_rgb is not None and not np.array_equal(identity_rgb, matched_rgb_arr):
         # Preserve every observed display/identity pair, including partial replacements.

@@ -140,6 +140,8 @@ jobs:
           tests/test_async_glb_unit.py
           tests/test_glb_cancellation_unit.py
           tests/test_preview_cache_artifacts_unit.py
+          tests/test_color_card_preview_unit.py
+          tests/test_converter_export_contracts_unit.py
           tests/test_async_jobs.py::test_preview_storage_error_survives_worker_transport_and_async_poll
           tests/test_preview_mesh_cache_unit.py -q
 
@@ -224,6 +226,8 @@ jobs:
           tests/test_async_glb_unit.py
           tests/test_glb_cancellation_unit.py
           tests/test_preview_cache_artifacts_unit.py
+          tests/test_color_card_preview_unit.py
+          tests/test_converter_export_contracts_unit.py
           tests/test_async_jobs.py::test_preview_storage_error_survives_worker_transport_and_async_poll
           tests/test_preview_mesh_cache_unit.py -q
 

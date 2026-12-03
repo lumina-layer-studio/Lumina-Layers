@@ -167,7 +167,6 @@ def _resolve_fridge_cavity_z_range(
     backing_z_range: tuple[int, int],
     shell_layers: int,
     cavity_layers: int,
-    *, open_bottom: bool = False,
 ) -> tuple[int, int] | None:
     """Resolve the blind cavity Z range inside the backing block."""
     backing_z_start, backing_z_end = backing_z_range
@@ -179,7 +178,7 @@ def _resolve_fridge_cavity_z_range(
         return None
 
     if backing_z_start == 0:
-        cavity_z_start = backing_z_start if open_bottom else backing_z_start + shell_layers
+        cavity_z_start = backing_z_start + shell_layers
         cavity_z_end = cavity_z_start + cavity_layers - 1
     else:
         cavity_z_end = backing_z_end - shell_layers
@@ -236,7 +235,6 @@ def _carve_fridge_magnet_cavities(
             backing_metadata["backing_z_range"],
             shell_layers,
             cavity_layers,
-            open_bottom=backing_metadata.get("open_bottom_cavity", False),
         )
         if cavity_z_range is not None:
             start, end = cavity_z_range
@@ -1003,7 +1001,6 @@ def run(ctx: dict) -> dict:
                 )
 
         if enable_fridge_magnet:
-            backing_metadata["open_bottom_cavity"] = plan.flat_face_up
             full_matrix = _carve_fridge_magnet_cavities(
                 full_matrix,
                 mask_solid,

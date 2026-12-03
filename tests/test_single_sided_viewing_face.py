@@ -23,22 +23,28 @@ def test_viewing_face_precedence(preference, double, five, relief, cloisonne):
     assert plan.mirror_single_sided == (expected_face == "down")
 
 
-def test_face_up_optical_order_and_bottom_magnet_pocket():
+@pytest.mark.parametrize("settings", [
+    {"face_orientation": "up"},
+    {"color_mode": "5-Color Extended"},
+    {"enable_relief": True, "color_height_map": {}},
+], ids=["single-face-up", "five-color", "flat-relief"])
+def test_face_up_optical_order_and_sealed_magnet_pocket(settings):
     material = np.array([[[1, 2], [3, 1], [2, 3]]])
     ctx = run({
-        "structure_mode": "Single-sided", "face_orientation": "up",
+        "structure_mode": "Single-sided", **settings,
         "material_matrix": material, "mask_solid": np.ones((1, 3), bool),
         "matched_rgb": np.zeros((1, 3, 3), dtype=np.uint8),
-        "spacer_thick": 1.2, "layer_height_mm": .1, "pixel_scale": 1.,
+        "spacer_thick": 1.6, "layer_height_mm": .1, "pixel_scale": 1.,
         "enable_fridge_magnet": True, "fridge_magnets": [
             {"shape": "round", "diameter_mm": 1., "thickness_mm": .8},
         ],
     })
     volume = np.repeat(ctx["full_matrix"], np.diff(ctx["voxel_z_edges"]), axis=0)
     assert ctx["bambu_face_orientation"] == "up"
-    np.testing.assert_array_equal(volume[:8, 0], np.tile([0, -1, 0], (8, 1)))
-    np.testing.assert_array_equal(volume[8:12], 0)
-    np.testing.assert_array_equal(volume[12:], material.transpose(2, 0, 1)[::-1])
+    np.testing.assert_array_equal(volume[:4], 0)
+    np.testing.assert_array_equal(volume[4:12, 0], np.tile([0, -1, 0], (8, 1)))
+    np.testing.assert_array_equal(volume[12:16], 0)
+    np.testing.assert_array_equal(volume[16:], material.transpose(2, 0, 1)[::-1])
 
 
 def test_free_color_occupies_only_its_optical_voxels_when_face_up():

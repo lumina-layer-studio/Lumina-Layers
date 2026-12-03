@@ -4245,7 +4245,6 @@ class VectorProcessor:
         cavity_specs,
         outer_side="high",
         shell_thickness_mm=0.4,
-        open_bottom=False,
     ):
         """Split backing into full-shell, cavity, and inner slabs without mesh booleans."""
         if backing_sil is None or backing_sil.is_empty or backing_height <= 0:
@@ -4265,10 +4264,9 @@ class VectorProcessor:
         if not valid_specs:
             return [{"geometry": backing_sil, "z_offset": backing_z_start, "height": backing_height, "kind": "full"}]
 
-        outer_shell = 0.0 if open_bottom else shell_thickness_mm
-        cut_positions = [0.0, outer_shell, backing_height]
+        cut_positions = [0.0, shell_thickness_mm, backing_height]
         for spec in valid_specs:
-            cut_positions.append(min(backing_height, outer_shell + float(spec["depth_mm"])))
+            cut_positions.append(min(backing_height, shell_thickness_mm + float(spec["depth_mm"])))
         cut_positions = sorted({round(pos, 6) for pos in cut_positions})
 
         slabs = []
@@ -4277,14 +4275,14 @@ class VectorProcessor:
             if band_height <= 1e-9:
                 continue
 
-            if inward_start < outer_shell - 1e-9:
+            if inward_start < shell_thickness_mm - 1e-9:
                 band_geom = backing_sil
                 band_kind = "outer_shell"
             else:
                 active_geoms = [
                     spec["geometry"]
                     for spec in valid_specs
-                    if outer_shell + float(spec["depth_mm"]) > inward_start + 1e-9
+                    if shell_thickness_mm + float(spec["depth_mm"]) > inward_start + 1e-9
                 ]
                 if active_geoms:
                     cavity_union = unary_union(active_geoms)
@@ -5610,7 +5608,6 @@ class VectorProcessor:
                 backing_height=backing_height,
                 cavity_specs=cavity_specs,
                 outer_side=outer_side,
-                open_bottom=face == "up" and not is_5color,
             )
             # Clamp the backing material slot to a valid index; fall back to 0
             # when slot_names is empty (legacy defensive path).

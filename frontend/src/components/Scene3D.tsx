@@ -37,7 +37,7 @@ import { resolveLargeFormatTotalHeightMm } from "../utils/largeFormatTileLayout"
 import ModelSurfaceSelector3D from "./ModelSurfaceSelector3D";
 import { resolveModelSurfaceArtworkAsset } from "./modelSurface/artworkAsset";
 import { useConverterStore } from "../stores/converter";
-import { materialBackingSlot, viewingFaceLock } from "../stores/converter/sources";
+import { materialBackingSlot } from "../stores/converter/sources";
 import { sidewallRevision } from "../stores/converter/useReliefWallLayers";
 import { currentPreviewGlbRender } from "../utils/vectorPreviewRenderer";
 import { useSettingsStore } from "../stores/settingsStore";
@@ -995,7 +995,6 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
     s.contentCommitStatus === "pending" || s.contentCommitStatus === "unknown" ? null : s.sessionId);
   const wallBackingSlot = useConverterStore((s) => s.source_version === "material" ? materialBackingSlot(s) : undefined);
   const spacerThick = useConverterStore((s) => s.spacer_thick);
-  const openBottom = useConverterStore((s) => s.face_orientation === "up" && viewingFaceLock(s) === null);
   const structureMode = useConverterStore((s) => s.structure_mode);
   const enableOutline = useConverterStore((s) => s.enable_outline);
   const outlineWidth = useConverterStore((s) => s.outline_width);
@@ -1801,7 +1800,6 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
         )}
         {batchPreviewItems.length === 0 && enableFridgeMagnet && displayModelBounds && fridgeMagnets.length > 0 && (
           <FridgeMagnet3D
-            openBottom={openBottom}
             enabled={enableFridgeMagnet}
             magnets={fridgeMagnets}
             selectedMagnetId={selectedFridgeMagnetId}

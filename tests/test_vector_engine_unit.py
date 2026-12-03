@@ -539,9 +539,11 @@ class TestVectorPublicApiCompatibility:
 
 class TestVectorFridgeMagnetBuildMeshRegression:
 
-    def test_build_mesh_reduces_board_volume_when_fridge_magnet_mode_enabled(self):
+    @pytest.mark.parametrize("face", ["up", "down"])
+    def test_build_mesh_seals_the_magnet_inside_the_backing(self, face: str):
         processor = _make_parse_only_processor()
         processor.color_mode = "4-Color"
+        processor.face_orientation = face
         analysis = VectorAnalysis(
             shape_data=[],
             clipped_shapes=[{"geometry": box(0, 0, 20, 20), "color": (255, 0, 0), "draw_order": 0}],
@@ -559,7 +561,7 @@ class TestVectorFridgeMagnetBuildMeshRegression:
 
         processor.enable_fridge_magnet = False
         processor.fridge_magnets = []
-        scene_without_cavity = processor.build_mesh(analysis=analysis, thickness_mm=1.2, structure_mode="Single-sided")
+        scene_without_cavity = processor.build_mesh(analysis=analysis, thickness_mm=1.6, structure_mode="Single-sided")
         board_without_cavity = scene_without_cavity.geometry["Board"]
 
         processor.enable_fridge_magnet = True
@@ -571,17 +573,22 @@ class TestVectorFridgeMagnetBuildMeshRegression:
                 "diameter_mm": 8.0,
                 "width_mm": None,
                 "height_mm": None,
-                "thickness_mm": 0.4,
+                "thickness_mm": 0.8,
                 "center_x_mm": 0.0,
                 "center_y_mm": 0.0,
             }
         ]
-        scene_with_cavity = processor.build_mesh(analysis=analysis, thickness_mm=1.2, structure_mode="Single-sided")
+        scene_with_cavity = processor.build_mesh(analysis=analysis, thickness_mm=1.6, structure_mode="Single-sided")
         board_with_cavity = scene_with_cavity.geometry["Board"]
 
         assert board_with_cavity.volume < board_without_cavity.volume
         assert board_with_cavity.bounds[0][0] == pytest.approx(board_without_cavity.bounds[0][0])
         assert board_with_cavity.bounds[1][0] == pytest.approx(board_without_cavity.bounds[1][0])
+
+        base_z = board_with_cavity.bounds[0, 2]
+        for height, expected_contours in [(0.04, 1), (0.39, 1), (0.41, 2), (1.19, 2), (1.21, 1), (1.56, 1)]:
+            section = board_with_cavity.section(plane_origin=[0, 0, base_z + height], plane_normal=[0, 0, 1])
+            assert len(section.discrete) == expected_contours
 
     @pytest.mark.parametrize(
         ("magnet", "expected_footprint_area"),

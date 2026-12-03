@@ -40,7 +40,10 @@ export interface DynamicMaterialCatalogSelection {
   projectMaterials: File | null;
 }
 
-export async function prepareDynamicMaterialCatalog(selection: DynamicMaterialCatalogSelection): Promise<void> {
+export async function prepareDynamicMaterialCatalog(
+  selection: DynamicMaterialCatalogSelection,
+  signal?: AbortSignal,
+): Promise<void> {
   const form = new FormData();
   for (const name of selection.materialDirectoryNames) form.append("selected_materials", name);
   form.append("material_backing_material_index", String(selection.backingMaterialIndex));
@@ -48,7 +51,7 @@ export async function prepareDynamicMaterialCatalog(selection: DynamicMaterialCa
   form.append("material_min_layer_count", String(selection.minLayers));
   form.append("material_max_layer_count", String(selection.maxLayers));
   if (selection.projectMaterials) form.append("project_materials", selection.projectMaterials);
-  await apiClient.post("/convert/prepare-material-catalog", form, { timeout: 0 });
+  await apiClient.post("/convert/prepare-material-catalog", form, { timeout: 0, signal, suppressErrorTicket: true });
 }
 
 /**

@@ -1964,7 +1964,8 @@ def worker_generate_large_format_svg_native(
     except (TypeError, ValueError):
         requested_backing_color_id = 0
 
-    tile_layer_settings = resolve_export_plan(worker_ctx).layer_settings()
+    tile_plan = resolve_export_plan(worker_ctx)
+    tile_layer_settings = tile_plan.layer_settings()
 
     successful_paths: list[tuple[str, str]] = []
     tile_warnings: list[str] = []
@@ -2174,6 +2175,7 @@ def worker_generate_large_format_svg_native(
                 slot_names=slot_export_names,
                 preview_colors=preview_colors,
                 settings=tile_layer_settings,
+                backing_planes_mm=tile_plan.backing_planes_mm,
                 color_mode=tile_processor.color_mode,
                 printer_id=params.get("printer_id", "bambu-h2d"),
                 slicer=params.get("slicer", "BambuStudio"),

@@ -680,6 +680,19 @@ def _assert_bambu_default_flush_volumes(
         np.testing.assert_array_equal(matrix, expected)
 
 
+def test_anycubic_coating_fifth_tool_has_a_complete_native_purge_table(tmp_path):
+    output = tmp_path / "kobra-x.3mf"
+    writer = BambuStudio3MFWriter(str(output), slicer="AnycubicSlicerNext", printer_id="anycubic-kobra-x")
+    _add_rybw_meshes(writer)
+    film = trimesh.creation.box(extents=[7, 1, .04])
+    film.apply_translation([3, 0, .06])
+    writer.add_mesh(film, "Coating", (230, 230, 230))
+    writer.export()
+    with zipfile.ZipFile(output) as archive:
+        project = json.loads(archive.read("Metadata/project_settings.config"))
+    _assert_bambu_default_flush_volumes(project, material_count=5, toolhead_count=1)
+
+
 def _add_rybw_meshes(writer: BambuStudio3MFWriter) -> None:
     for offset, (name, rgb) in enumerate(
         [

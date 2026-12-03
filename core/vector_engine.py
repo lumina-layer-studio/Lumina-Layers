@@ -92,7 +92,7 @@ except ImportError:  # Shapely < 2.1; keep the old union path available.
 
 from api.structured_logging import get_logger
 from config import PrinterConfig, ColorSystem, VectorConfig
-from core.print_layers import resolve_print_structure, resolve_coating_height_mm, resolve_layer_height_mm
+from core.print_layers import magnet_layer_counts, resolve_print_structure, resolve_coating_height_mm, resolve_layer_height_mm
 from core import geos_buffer_fast
 from core import native_svg_adapter
 from core.svg_arc_geometry import parse_svg_document, parse_svg_path
@@ -4201,6 +4201,7 @@ class VectorProcessor:
         scale_factor,
         backing_height,
         shell_thickness_mm=0.4,
+        layer_height_mm: float | None = None,
     ):
         """Build clipped cavity footprint geometries with per-magnet depths."""
         if not fridge_magnets or backing_sil is None or backing_sil.is_empty:
@@ -4216,6 +4217,9 @@ class VectorProcessor:
         )
         for magnet in fridge_magnets:
             depth_mm = float(magnet.get("thickness_mm") or 0.0)
+            if depth_mm > 0 and layer_height_mm is not None:
+                _, layers = magnet_layer_counts(depth_mm, layer_height_mm)
+                depth_mm = layers * layer_height_mm
             if depth_mm <= 0 or depth_mm + shell_thickness_mm > backing_height + 1e-9:
                 continue
 
@@ -5594,10 +5598,14 @@ class VectorProcessor:
             gap_offset = 0.0 if face == "up" or enable_coating else BASE_COLOR_GAP_MM
             outer_side = "low" if face == "up" else "high"
             cavity_specs = []
+            shell_layers, _ = magnet_layer_counts(0.0, layer_h)
+            shell_height = shell_layers * layer_h
             if enable_fridge_magnet:
                 cavity_specs = self._build_vector_fridge_cavity_specs(
                     backing_sil=backing_sil,
                     fridge_magnets=fridge_magnets or [],
+                    shell_thickness_mm=shell_height,
+                    layer_height_mm=layer_h,
                     bbox=bbox,
                     scale_factor=scale_factor,
                     backing_height=backing_height,
@@ -5608,6 +5616,7 @@ class VectorProcessor:
                 backing_height=backing_height,
                 cavity_specs=cavity_specs,
                 outer_side=outer_side,
+                shell_thickness_mm=shell_height,
             )
             # Clamp the backing material slot to a valid index; fall back to 0
             # when slot_names is empty (legacy defensive path).

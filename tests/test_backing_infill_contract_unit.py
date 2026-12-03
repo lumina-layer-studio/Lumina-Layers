@@ -198,7 +198,7 @@ def test_exported_3mf_contains_sparse_global_and_solid_surface_metadata(
     assert layer_ranges == [
         (
             0.0,
-            3.4,
+            3.44,  # The layer crossing 3.40 mm remains fully protected.
             {
                 "layer_height": "0.080000000000000002",
                 "sparse_infill_density": "100%",

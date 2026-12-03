@@ -41,6 +41,7 @@ def test_s09_passes_full_slot_names_to_exporter(
         color_height_mm: float = 0.0,
         face_orientation: str = "down",
         backing_infill_density_percent: int = 100,
+        backing_planes_mm: tuple[float, ...] = (),
         cover_source: object | None = None,
         coating_height_mm: float = 0.0,
         device_profile_id: str | None = None,

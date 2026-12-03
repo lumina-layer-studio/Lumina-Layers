@@ -35,8 +35,10 @@ from utils.fatcat_metadata import (
     metadata_resource_specs,
     patch_wipe_tower,
     read_project_layout,
+    register_machine_layer_minimum,
 )
 from utils.slicer_3mf_support import (
+    complete_anycubic_purge_volumes,
     DEFAULT_EXPORT_SETTINGS,
     build_wipe_tower_placement_metadata_payload,
     build_wipe_tower_placement_request,
@@ -1259,27 +1261,31 @@ class MergedSlicer3MFWriter:
         project_result = self._compose_project(items, assemblies, metadata_target, source_materials)
         final_project = json.loads(project_result["project_settings_json"])
         resolved_slicer = normalize_slicer_software_id(metadata_target.slicer_id)
+        complete_anycubic_purge_volumes(final_project, resolved_slicer)
         layout_settings = {**DEFAULT_EXPORT_SETTINGS, **final_project}
         if build_transforms is not None and resolved_slicer == "OrcaSlicer":
             # Orca's native default matters for the assembled tower footprint.
             layout_settings.setdefault("prime_volume", "45")
         layout = read_project_layout(layout_settings, slicer_id=resolved_slicer)
-        if build_transforms is not None:
-            finest_piece = min(
-                assemblies,
-                key=lambda piece: piece.source_metadata["layout"]["min_layer_height"] or math.inf,
-            )
-            finest_minimum = finest_piece.source_metadata["layout"]["min_layer_height"]
-            if (
-                finest_minimum is not None
-                and 0 < finest_minimum < (layout["min_layer_height"] or math.inf)
-                and "min_layer_height" in finest_piece.project_settings
-            ):
-                # Keep the native value shape (one setting per nozzle in Bambu/Orca).
-                native_minimum = finest_piece.project_settings["min_layer_height"]
-                final_project["min_layer_height"] = native_minimum
-                layout_settings["min_layer_height"] = native_minimum
-                layout = read_project_layout(layout_settings, slicer_id=resolved_slicer)
+        finest_piece = min(
+            assemblies,
+            key=lambda piece: piece.source_metadata["layout"]["min_layer_height"] or math.inf,
+        )
+        finest_minimum = finest_piece.source_metadata["layout"]["min_layer_height"]
+        if (
+            finest_minimum is not None
+            and 0 < finest_minimum < (layout["min_layer_height"] or math.inf)
+            and "min_layer_height" in finest_piece.project_settings
+        ):
+            # Keep the native value shape (one setting per nozzle in Bambu/Orca).
+            native_minimum = finest_piece.project_settings["min_layer_height"]
+            final_project["min_layer_height"] = native_minimum
+            layout_settings["min_layer_height"] = native_minimum
+            layout = read_project_layout(layout_settings, slicer_id=resolved_slicer)
+        # Batch and puzzle use one machine profile for all source objects.
+        scopes = finest_piece.project_settings.get("different_settings_to_system")
+        if scopes and "min_layer_height" in scopes[-1].split(";"):
+            register_machine_layer_minimum(final_project)
         source_layout = assemblies[0].source_metadata["layout"]
         source_nozzles = source_layout["nozzle_diameters"]
         source_nozzle = nozzle_size or (source_nozzles[0] if source_nozzles else None)
@@ -1319,7 +1325,7 @@ class MergedSlicer3MFWriter:
         if tower_changes:
             final_project = patch_wipe_tower(
                 final_project, tower_changes,
-                project_result["wipe_tower_dialect"],
+                project_result["wipe_tower_dialect"], slicer_id=resolved_slicer,
             )
 
         if plate_origins:

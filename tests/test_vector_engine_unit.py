@@ -540,10 +540,12 @@ class TestVectorPublicApiCompatibility:
 class TestVectorFridgeMagnetBuildMeshRegression:
 
     @pytest.mark.parametrize("face", ["up", "down"])
-    def test_build_mesh_seals_the_magnet_inside_the_backing(self, face: str):
+    @pytest.mark.parametrize(("layer_height", "shell", "depth"), [(.08, .40, .80), (.06, .42, .84), (.12, .48, .84)])
+    def test_build_mesh_seals_the_magnet_inside_the_backing(self, face, layer_height, shell, depth):
         processor = _make_parse_only_processor()
         processor.color_mode = "4-Color"
         processor.face_orientation = face
+        processor.layer_height_mm = layer_height
         analysis = VectorAnalysis(
             shape_data=[],
             clipped_shapes=[{"geometry": box(0, 0, 20, 20), "color": (255, 0, 0), "draw_order": 0}],
@@ -586,7 +588,10 @@ class TestVectorFridgeMagnetBuildMeshRegression:
         assert board_with_cavity.bounds[1][0] == pytest.approx(board_without_cavity.bounds[1][0])
 
         base_z = board_with_cavity.bounds[0, 2]
-        for height, expected_contours in [(0.04, 1), (0.39, 1), (0.41, 2), (1.19, 2), (1.21, 1), (1.56, 1)]:
+        base_height = board_with_cavity.extents[2]
+        floor = shell if face == "up" else base_height - shell - depth
+        roof = floor + depth
+        for height, expected_contours in [(floor-.01, 1), (floor+.01, 2), (roof-.01, 2), (roof+.01, 1)]:
             section = board_with_cavity.section(plane_origin=[0, 0, base_z + height], plane_normal=[0, 0, 1])
             assert len(section.discrete) == expected_contours
 

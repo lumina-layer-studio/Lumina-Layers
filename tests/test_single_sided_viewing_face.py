@@ -62,3 +62,23 @@ def test_free_color_occupies_only_its_optical_voxels_when_face_up():
     np.testing.assert_array_equal(volume[4:, 0, :], [[-1, 1], [2, 0]])
     assert ctx["slot_names"][2] == "Free_112233"
     assert ctx["preview_colors"][2] == [17, 34, 51, 255]
+
+
+@pytest.mark.parametrize(("base", "first"), [(1.44, .08), (1.60, .20)])
+def test_face_up_first_layer_respects_embedded_magnet_planes(base, first):
+    params = dict(structure_mode="Single-sided", face_orientation="up", spacer_thick=base,
+                  enable_fridge_magnet=True, fridge_magnets=[{"thickness_mm": .8}])
+    plan = resolve_export_plan(params)
+    assert plan.backing_planes_mm == pytest.approx((.4, 1.2))
+    assert plan.initial_layer_height_mm == pytest.approx(first)
+    for height in (*plan.backing_planes_mm, plan.base_height_mm):
+        assert height / first == pytest.approx(round(height / first))
+
+
+@pytest.mark.parametrize("override", [{"backing_output": "separate_project"},
+                                      {"enable_base_layer_height_modifier": False}])
+def test_face_up_independent_plates_and_disabled_modifier_keep_optical_height(override):
+    plan = resolve_export_plan(dict(structure_mode="Single-sided", face_orientation="up",
+                                    spacer_thick=1.28, layer_height_mm=.08, **override))
+    assert plan.initial_layer_height_mm == plan.layer_height_mm
+    assert not plan.backing.layer_modifier

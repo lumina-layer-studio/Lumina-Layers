@@ -10,7 +10,7 @@ from core.backing_infill import (
     resolve_effective_backing_infill_density_percent,
 )
 
-from config import PrinterConfig, normalize_nozzle_size
+from config import PrinterConfig, format_native_nozzle_size
 from core.color_modes import is_five_color_extended_mode
 
 
@@ -27,6 +27,7 @@ def compatible_backing_layer_height_mm(
     nozzle_mm: float,
     fine_layer_height_mm: float,
     fixed_first_layer_height_mm: float = 0.0,
+    backing_planes_mm: Sequence[float] = (),
     min_layer_height_mm: float | None = None,
     max_layer_height_mm: float | None = None,
 ) -> float | None:
@@ -92,6 +93,17 @@ def compatible_backing_layer_height_mm(
             continue
         if candidate < lower_bound - 1e-9 or candidate > upper_bound + 1e-9:
             continue
+        if any(
+            z < fixed_first_layer_height - 1e-8
+            or not math.isclose(
+                z - fixed_first_layer_height,
+                round((z - fixed_first_layer_height) / candidate) * candidate,
+                abs_tol=1e-8,
+            )
+            for z in backing_planes_mm
+            if 0 < z < base_height
+        ):
+            continue
         candidate_tick_values.append(candidate_ticks)
 
     if not candidate_tick_values:
@@ -143,7 +155,7 @@ def resolve_layer_height_mm(ctx: Mapping[str, object]) -> float:
 
 
 def resolve_vector_line_width_mm(nozzle_size: object) -> str:
-    normalized = normalize_nozzle_size(nozzle_size) or "0.4"
+    normalized = format_native_nozzle_size(nozzle_size) or "0.4"
     try:
         nozzle_mm = float(normalized)
     except (TypeError, ValueError):
@@ -272,6 +284,7 @@ class ExportPlan:
     surface: bool
     split_backing: bool
     backing: BackingProcess
+    backing_planes_mm: tuple[float, ...] = ()
 
     @property
     def mirror_single_sided(self) -> bool:
@@ -323,20 +336,36 @@ def resolve_export_plan(params: Mapping[str, Any]) -> ExportPlan:
     color = params.get("bambu_color_height_mm")
     if color is None:
         color = max(0, int(params.get("color_layers") or 0)) * layer + coating
-    backing = BackingProcess.resolve(
-        100 if surface else params.get("backing_infill_density_percent", 100), float(base), structure.face,
-        relief=relief, layer_modifier=not surface and bool(params.get("enable_base_layer_height_modifier", True)),
-    )
-    initial_layer = layer
+    split_backing = params.get("backing_output") == "separate_project" and not surface
+    layer_modifier = not (surface or relief or split_backing) and bool(params.get("enable_base_layer_height_modifier", True))
     flat_face_up = structure.face == "up" and not (surface or five_color or cloisonne or relief)
-    if flat_face_up and backing.layer_modifier and params.get("backing_output") != "separate_project":
-        nozzle = float(normalize_nozzle_size(params.get("nozzle_size")) or "0.4")
+    initial_layer = layer
+    planes: set[float] = set()
+    # Cavity floor and roof are measured from the bed-side edge of the backing.
+    if params.get("enable_fridge_magnet"):
+        for magnet in params.get("fridge_magnets") or ():
+            depth = float(magnet.get("thickness_mm") or 0.0)
+            if depth > 0:
+                shell, cavity = magnet_layer_counts(depth, layer)
+                for count in (shell, shell + cavity):
+                    z = count * layer if structure.face == "up" else float(base) - count * layer
+                    if 0 < z < float(base):
+                        planes.add(round(z, 9))
+    backing_planes = tuple(sorted(planes))
+    if flat_face_up and layer_modifier:
+        nozzle = float(format_native_nozzle_size(params.get("nozzle_size")) or "0.4")
         initial_layer = compatible_backing_layer_height_mm(
             base_height_mm=float(base), nozzle_mm=nozzle, fine_layer_height_mm=layer,
+            backing_planes_mm=backing_planes,
         ) or layer
+    backing = BackingProcess.resolve(
+        100 if surface else params.get("backing_infill_density_percent", 100), float(base), structure.face,
+        relief=relief, layer_modifier=layer_modifier,
+    )
     return ExportPlan(
         initial_layer_height_mm=initial_layer,
         flat_face_up=flat_face_up,
+        backing_planes_mm=backing_planes,
         layer_height_mm=layer,
         structure=structure,
         five_color=five_color,
@@ -346,6 +375,6 @@ def resolve_export_plan(params: Mapping[str, Any]) -> ExportPlan:
         coating_height_mm=coating,
         relief=relief,
         surface=surface,
-        split_backing=params.get("backing_output") == "separate_project" and not surface,
+        split_backing=split_backing,
         backing=backing,
     )

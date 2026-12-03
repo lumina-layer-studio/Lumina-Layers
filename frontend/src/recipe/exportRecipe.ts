@@ -250,6 +250,8 @@ export function exportConverterRecipe(
     },
     cloisonne: {
       enable_cloisonne: state.enable_cloisonne,
+      ...(state.enable_cloisonne || state.cloisonne_wire_auto_match === false
+        ? { cloisonne_wire_auto_match: state.cloisonne_wire_auto_match } : {}),
       ...(state.cloisonne_wire_source === "custom" || state.cloisonne_wire_map_invert
         ? { cloisonne_wire_map_invert: state.cloisonne_wire_map_invert }
         : {}),

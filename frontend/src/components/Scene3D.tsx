@@ -942,6 +942,9 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const previewRender = useConverterStore(currentPreviewGlbRender);
   const enableCloisonne = useConverterStore((s) => s.enable_cloisonne);
   const customWireMap = useConverterStore((s) => s.cloisonne_wire_source === "custom");
+  const wireMapUrl = useConverterStore((s) => s.cloisonneWireMapThumbnailUrl);
+  const invertWireMap = useConverterStore((s) => s.cloisonne_wire_map_invert);
+  const hollowCloisonne = useConverterStore((s) => s.enable_cloisonne && s.cloisonne_fill_mode === "empty");
   const effectiveModelUrl = modelUrl ?? (enableCloisonne || !previewGlbUrl ? storeModelUrl : null);
   const retryScene = () => {
     const urls = batchPreviewItems.length > 0
@@ -1732,7 +1735,10 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
               structureMode={structureMode}
               enableOutline={enableOutline}
               outlineWidth={outlineWidth}
-              enableCloisonne={enableCloisonne && !customWireMap}
+              enableCloisonne={enableCloisonne && (!customWireMap || Boolean(wireMapUrl))}
+              wireMapUrl={customWireMap ? wireMapUrl : null}
+              invertWireMap={invertWireMap}
+              hollowCloisonne={hollowCloisonne}
               wireWidthMm={wireWidthMm}
               wireHeightMm={wireHeightMm}
               enableFridgeMagnet={enableFridgeMagnet}

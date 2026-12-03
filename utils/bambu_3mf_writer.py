@@ -1346,7 +1346,7 @@ class Slicer3MFWriter:
                          if "optical_slice_resolution_mm" in entry.mesh.metadata]
             if precision:
                 project.settings["resolution"] = str(min(float(project.settings.get("resolution", .012)), *precision))
-        # Preserve the sub-micron separations between optical stacks on cut tiles.
+        # Preserve sub-micron separations where the optical meshes request them.
         radii = [entry.mesh.metadata["optical_slice_closing_radius_mm"] for entry in self.objects
                  if "optical_slice_closing_radius_mm" in entry.mesh.metadata]
         if radii:

@@ -160,6 +160,7 @@ import {
 import { buildMissingAutoReliefHeightMap,buildPreviewParams } from "./requests";
 import {
   effectiveConverterLayerHeight,
+  converterWireProcess,
   buildConversionSourceParams,buildNativeModelDefaults,buildNativeModelState,clampValue,filterNativeBrandGroups,getMaterialArchiveReliefMinimumExtraHeight,getNativeBrandGroupByKey,getNativeDbNamesForGroup,getNativeDbOptionNames,getSelectedNativeBrandGroup,getSupportedModeByPair,inferDefaultMaterialBackingDirName,isDynamicMaterialActive,MATERIAL_DYNAMIC_LAYER_COUNT_DEFAULT_MAX,MATERIAL_DYNAMIC_LAYER_COUNT_MIN,materialLayerCountLimit,MATERIAL_LAYER_COUNT_LOCKED_MAX,normalizeDynamicMaterialLayerCount,normalizeLegacyLutNames,normalizeLutColorMode,normalizeLutDrivenReliefState,normalizeLutGroups,normalizeNativeBrandGroups,normalizePublicColorMode,effectiveConverterColorMode,normalizeStringArray,RELIEF_MAX_EXTRA_HEIGHT_MM,resolveConverterSourceSelection,resolveMaterialPrintLayerCount,resolveNativeBrandSelection,resolveNativeSupportedModeForBrand,resolvePreferredSupportedMode,
 } from "./sources";
 import type {
@@ -2065,6 +2066,7 @@ export const DEFAULT_STATE: ConverterState = {
   cloisonne_fill_mode: "printed",
   cloisonne_enamel_mode: "auto",
   cloisonne_wire_profile: "bevel",
+  cloisonne_wire_auto_match: true,
   wire_width_mm: 0.4,
   wire_height_mm: 0.4,
   enable_coating: false,
@@ -2452,10 +2454,32 @@ type ConverterStore = ConverterState & ConverterActions;
 
 function normalizeStatePatch<T extends Partial<ConverterStore>>(state: ConverterStore, updates: T): T {
   let patch = updates;
+  const enabled = updates.enable_cloisonne ?? state.enable_cloisonne;
+  const hasDimensions = "wire_width_mm" in updates || "wire_height_mm" in updates;
+  const legacyDimensions = hasDimensions && updates.cloisonne_wire_auto_match === undefined;
+  if ((enabled || legacyDimensions) && (
+    hasDimensions || "cloisonne_wire_auto_match" in updates || "enable_cloisonne" in updates ||
+    "cloisonne_fill_mode" in updates || "cloisonne_wire_source" in updates ||
+    "cloisonne_enamel_mode" in updates || "cloisonne_wire_profile" in updates || "projectSettings" in updates ||
+    "source_version" in updates || "layer_height_mm" in updates || "materialLayerHeightMm" in updates
+  )) {
+    const next = { ...state, ...updates };
+    const process = converterWireProcess(next);
+    if (hasDimensions) {
+      // Restored dimensions belong to the document, including legacy recipes without an Auto flag.
+      const matchesProcess = next.wire_width_mm === process.recommendedWireWidthMm &&
+        next.wire_height_mm === process.recommendedWireHeightMm;
+      const unusedDefaults = !enabled && next.wire_width_mm === DEFAULT_STATE.wire_width_mm &&
+        next.wire_height_mm === DEFAULT_STATE.wire_height_mm;
+      patch = { ...patch, cloisonne_wire_auto_match: updates.cloisonne_wire_auto_match !== false && (matchesProcess || unusedDefaults) };
+    } else if (next.cloisonne_wire_auto_match) {
+      patch = { ...patch, wire_width_mm: process.recommendedWireWidthMm, wire_height_mm: process.recommendedWireHeightMm };
+    }
+  }
   if (state.enable_cloisonne && state.modelUrl && (!updates.modelUrl || updates.modelUrl === state.modelUrl)) {
     if (updates.downloadUrl === null || updates.isLoading || updates.replacePreviewLoading ||
-      generatedSceneInputsChanged(state, updates)) {
-      patch = { ...updates, modelUrl: null };
+      generatedSceneInputsChanged(state, patch)) {
+      patch = { ...patch, modelUrl: null };
     }
   }
   if (!("error" in patch)) return patch;
@@ -4163,14 +4187,19 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         threemfDiskPath: null,
         downloadUrl: null,
       })),
+    resetCloisonneWireToProcessMatch: documentCommand(() => set({
+      cloisonne_wire_auto_match: true, threemfDiskPath: null, downloadUrl: null,
+    })),
     setWireWidthMm: documentCommand((width: number) =>
       set({
+        cloisonne_wire_auto_match: false,
         wire_width_mm: clampValue(width, 0.2, 1.2),
         threemfDiskPath: null,
         downloadUrl: null,
       })),
     setWireHeightMm: documentCommand((height: number) =>
       set({
+        cloisonne_wire_auto_match: false,
         wire_height_mm: clampValue(height, 0.04, 1.0),
         threemfDiskPath: null,
         downloadUrl: null,
@@ -8400,6 +8429,18 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
 };
 
 export const useConverterStore = create<ConverterStore>()(subscribeWithSelector(createConverterState));
+
+useSettingsStore.subscribe((settings, previous) => {
+  if (settings.nozzleSize === previous.nozzleSize && settings.slicerSoftware === previous.slicerSoftware) return;
+  const state = useConverterStore.getState();
+  if (state.enable_cloisonne && state.cloisonne_wire_auto_match && !state.projectSettings) {
+    const process = converterWireProcess(state);
+    if (process.recommendedWireWidthMm !== state.wire_width_mm || process.recommendedWireHeightMm !== state.wire_height_mm) {
+      useConverterStore.setState({ wire_width_mm: process.recommendedWireWidthMm, wire_height_mm: process.recommendedWireHeightMm,
+        cloisonne_wire_auto_match: true, modelUrl: null, threemfDiskPath: null, downloadUrl: null });
+    }
+  }
+});
 
 useConverterStore.subscribe(effectiveConverterLayerHeight, () => {
   const state = useConverterStore.getState();

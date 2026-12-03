@@ -717,6 +717,8 @@ export function restoreConverterRecipe(
 
     // Cloisonne
     enable_cloisonne: conv.cloisonne.enable_cloisonne,
+    ...(conv.cloisonne.cloisonne_wire_auto_match !== undefined
+      ? { cloisonne_wire_auto_match: conv.cloisonne.cloisonne_wire_auto_match } : {}),
     cloisonne_wire_map_invert: conv.cloisonne.cloisonne_wire_map_invert ?? false,
     cloisonne_wire_source:
       conv.cloisonne.cloisonne_wire_source ??

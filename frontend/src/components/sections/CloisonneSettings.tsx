@@ -18,7 +18,8 @@ import {
   workstationFieldLabelClass,
 } from "../ui/panelPrimitives";
 import { WIKI_DOCS } from "../../utils/wikiDocs";
-import { getCloisonneMinWireWidthMm } from "../../utils/cloisonneLimits";
+import { effectiveConverterLayerHeight } from "../../stores/converter/sources";
+import { cloisonneProcess } from "../../utils/cloisonneLimits";
 
 const WIRE_SOURCE_DESC_KEY: Record<CloisonneWireSource, string> = {
   custom: "cloisonne_wire_source_desc_custom",
@@ -48,7 +49,19 @@ export default function CloisonneSettings() {
   const selectMap = useConverterStore((s) => s.setCloisonneWireMapFile);
   const uploadMap = useConverterStore((s) => s.uploadCloisonneWireMap);
   const clearMap = useConverterStore((s) => s.clearCloisonneWireMap);
-  const nozzleSize = useSettingsStore((s) => s.nozzleSize);
+  const globalNozzle = useSettingsStore((s) => s.nozzleSize);
+  const globalSlicer = useSettingsStore((s) => s.slicerSoftware);
+  const project = useConverterStore((s) => s.projectSettings);
+  const layerHeightMm = useConverterStore(effectiveConverterLayerHeight);
+  const auto = useConverterStore((s) => s.cloisonne_wire_auto_match);
+  const reset = useConverterStore((s) => s.resetCloisonneWireToProcessMatch);
+  const process = cloisonneProcess({
+    nozzleSize: project?.nozzleSize ?? globalNozzle, slicer: project?.slicerSoftware ?? globalSlicer,
+    layerHeightMm, wireSource: cloisonne_wire_source, fillMode: cloisonne_fill_mode, enamelMode: cloisonne_enamel_mode,
+    wireProfile: cloisonne_wire_profile, wireHeightMm: wire_height_mm,
+  });
+  const bevel = cloisonne_wire_profile === "bevel";
+  const flatAtWidth = bevel && wire_width_mm <= process.bevelThresholdMm;
 
   const setEnableCloisonne = useConverterStore((s) => s.setEnableCloisonne);
   const setCloisonneWireSource = useConverterStore((s) => s.setCloisonneWireSource);
@@ -58,9 +71,6 @@ export default function CloisonneSettings() {
   const setWireWidthMm = useConverterStore((s) => s.setWireWidthMm);
   const setWireHeightMm = useConverterStore((s) => s.setWireHeightMm);
 
-  const wireWidthViolation = enable_cloisonne
-    ? getCloisonneMinWireWidthMm(wire_width_mm, nozzleSize)
-    : null;
   const wireSourceDescription = cloisonne_wire_source === "custom" && cloisonne_fill_mode === "empty"
     ? "cloisonne_wire_source_desc_custom_empty"
     : WIRE_SOURCE_DESC_KEY[cloisonne_wire_source];
@@ -157,6 +167,21 @@ export default function CloisonneSettings() {
           />
 
           <div className={cardDividerClass} />
+          <div className="panel-well flex min-w-0 items-center justify-between gap-2 rounded-[10px] px-2.5 py-2">
+            <div className="min-w-0 text-xs leading-5">
+              <div className="font-semibold text-slate-700 dark:text-slate-200">
+                {t(process.wallGenerator === "classic" ? "cloisonne_classic" : "cloisonne_arachne")}
+              </div>
+              <div className="whitespace-nowrap text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                {t("cloisonne_process_spec").replace("{nozzle}", String(process.nozzleMm)).replace("{layer}", String(layerHeightMm))}
+              </div>
+            </div>
+            {auto ? <span className="shrink-0 rounded-full bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+              {t("cloisonne_auto_match")}
+            </span> : <button type="button" onClick={reset} className="shrink-0 rounded px-1 py-0.5 text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400">
+              {t("cloisonne_match_process")}
+            </button>}
+          </div>
 
           <div className="flex flex-col gap-2">
             <Slider
@@ -166,30 +191,42 @@ export default function CloisonneSettings() {
               value={wire_width_mm}
               min={0.2}
               max={1.2}
-              step={0.04}
+              step={0.02}
               displayDecimals={2}
               unit="mm"
               onChange={setWireWidthMm}
             />
-            {wireWidthViolation && (
+            <p className="text-[11px] leading-4 text-slate-500 dark:text-slate-400">
+              {t("cloisonne_width_recommendation").replace("{width}", process.recommendedWireWidthMm.toFixed(2))}
+              {bevel && " · " + t("cloisonne_bevel_threshold").replace("{width}", String(process.bevelThresholdMm))}
+            </p>
+            {wire_width_mm < process.minWireWidthMm ? (
               <StatusBanner tone="warning" role="status">
                 {t("cloisonne_wire_width_too_narrow")
-                  .replace("{nozzle}", String(wireWidthViolation.nozzleMm))
-                  .replace("{min}", wireWidthViolation.minRequiredMm.toFixed(2))}
+                  .replace("{nozzle}", String(process.nozzleMm))
+                  .replace("{min}", process.minWireWidthMm.toFixed(2))}
               </StatusBanner>
+            ) : (flatAtWidth || wire_width_mm < process.minPrintableWallMm) && (
+              <p className="text-xs leading-4 text-amber-700 dark:text-amber-300">
+                {flatAtWidth && t("cloisonne_bevel_flat_hint")}
+                {wire_width_mm < process.minPrintableWallMm && " " + t("cloisonne_wall_floor").replace("{width}", String(Number(process.minPrintableWallMm.toFixed(4))))}
+              </p>
             )}
           </div>
 
           <Slider
+            className="[&>div:first-child]:gap-1"
+            minInputWidthCh={4}
             label={t("cloisonne_wire_height")}
             tooltip={t("cloisonne_wire_height_hint")}
             wikiPath={WIKI_DOCS.cloisonne}
             value={wire_height_mm}
-            min={0.04}
-            max={1.0}
-            step={0.04}
+            min={process.minWireHeightMm}
+            max={process.maxWireHeightMm}
+            step={process.heightStepMm}
+            normalizeTextValue={(v) => Math.max(process.minWireHeightMm, Math.min(process.maxWireHeightMm, Number((Math.round(v / process.heightStepMm) * process.heightStepMm).toFixed(6))))}
             displayDecimals={2}
-            unit="mm"
+            unit={`mm · ${t(process.wireHeightLayers === 1 ? "cloisonne_one_layer" : "cloisonne_layers").replace("{n}", String(process.wireHeightLayers))}`}
             onChange={setWireHeightMm}
           />
 

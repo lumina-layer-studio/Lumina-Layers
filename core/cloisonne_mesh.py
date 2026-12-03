@@ -284,6 +284,13 @@ def make_print_parts(ctx: dict, mesher, transform: np.ndarray) -> dict[str, trim
                 mesh.metadata["optical_slice_closing_radius_mm"] = .0001
             if ctx.get("cloisonne_wire_source") == "structural" and design.width >= 1.3 * nozzle:
                 mesh.metadata["optical_slice_resolution_mm"] = .0005
+                # A crown spanning a slice plane leaves distinct outlines that Bambu's
+                # default gap closing can fuse into apparent unsupported islands.
+                if (ctx.get("slicer", "BambuStudio") == "BambuStudio" and bevel >= layer / 2
+                        and not ctx.get("cloisonne_tiled_export") and ctx.get("cloisonne_wire_map_box") is None):
+                    mesh.metadata["optical_slice_closing_radius_mm"] = .0001
+        elif mode == "printed" and name in runs:
+            mesh.metadata["lumina_print_role"] = "flat_enamel"
         if name == wire_name:
             mesh.metadata["bambu_material_name"] = wire_name
             source = ctx.get("cloisonne_wire_source")

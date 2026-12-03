@@ -227,6 +227,7 @@ export interface ConverterDocumentState {
   cloisonne_fill_mode: CloisonneFillMode;
   cloisonne_enamel_mode: CloisonneEnamelMode;
   cloisonne_wire_profile: CloisonneWireProfile;
+  cloisonne_wire_auto_match: boolean;
   wire_width_mm: number;
   wire_height_mm: number;
   enable_coating: boolean;
@@ -630,6 +631,7 @@ export interface ConverterActions {
   setCloisonneFillMode: (mode: CloisonneFillMode) => void;
   setCloisonneEnamelMode: (mode: CloisonneEnamelMode) => void;
   setCloisonneWireProfile: (profile: CloisonneWireProfile) => void;
+  resetCloisonneWireToProcessMatch: () => void;
   setWireWidthMm: (width: number) => void;
   setWireHeightMm: (height: number) => void;
   setEnableCoating: (enabled: boolean) => void;

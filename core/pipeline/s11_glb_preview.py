@@ -1953,22 +1953,19 @@ def generate_realtime_glb(cache: dict, output_path: str) -> Optional[str]:
         return None
 
 
-def _cloisonne_preview_scene(ctx: dict) -> trimesh.Scene:
+def _apply_enamel_preview(ctx: dict, geometry: dict) -> None:
     """Show matched enamel on the printed faces and filament on their edges."""
-    scene = ctx["scene"]
-    if not ctx.get("cloisonne_parts_built") or ctx.get("cloisonne_fill_mode", "printed") != "printed":
-        return scene
     design = ctx.get("cloisonne_design")
     rgb = ctx.get("matched_rgb")
     pitch = ctx.get("pixel_scale")
     if design is None or pitch is None or not np.isfinite(pitch) or pitch <= 0:
-        return scene
+        return
     if not isinstance(rgb, np.ndarray) or rgb.ndim != 3 or rgb.shape[2] != 3 or not rgb.size:
-        return scene
-    enamel = [(name, mesh) for name, mesh in scene.geometry.items()
+        return
+    enamel = [(name, mesh) for name, mesh in ctx["scene"].geometry.items()
               if mesh.metadata.get("lumina_print_role") == "optical_enamel"]
     if not enamel:
-        return scene
+        return
 
     from PIL import Image
     from trimesh.visual.texture import TextureVisuals, unmerge_faces
@@ -1990,7 +1987,6 @@ def _cloisonne_preview_scene(ctx: dict) -> trimesh.Scene:
     atlas = np.concatenate((rgb, rgb[-1:], np.full((2, width, 3), 255, dtype=np.uint8)))
     material = PBRMaterial(name="Enamel", baseColorTexture=Image.fromarray(atlas), metallicFactor=0.0, roughnessFactor=0.65)
     bed_to_artwork = ctx.get("cloisonne_bed_to_artwork", np.eye(4))
-    geometry = dict(scene.geometry)
     for name, mesh in enamel:
         top = mesh.face_normals[:, 2] > 0.9999
         if not top.any():
@@ -2008,7 +2004,40 @@ def _cloisonne_preview_scene(ctx: dict) -> trimesh.Scene:
         colors[mapped] = 255
         visual.vertex_attributes["color"] = colors
         geometry[name] = trimesh.Trimesh(vertices, faces, visual=visual, metadata=mesh.metadata, process=False)
-    return trimesh.Scene(geometry, graph=scene.graph.copy(), metadata=scene.metadata.copy())
+
+
+def _cloisonne_preview_scene(ctx: dict) -> trimesh.Scene:
+    scene = ctx["scene"]
+    if not ctx.get("cloisonne_parts_built"):
+        return scene
+    from trimesh.visual.texture import TextureVisuals
+
+    replacements = {}
+    if ctx.get("cloisonne_fill_mode", "printed") == "printed":
+        _apply_enamel_preview(ctx, replacements)
+    for name, mesh in scene.geometry.items():
+        role = mesh.metadata.get("lumina_print_role")
+        if role == "flat_enamel" and len(mesh.faces):
+            material = PBRMaterial(name="FlatEnamel", baseColorFactor=mesh.visual.face_colors[0],
+                                   metallicFactor=0.0, roughnessFactor=0.65)
+            flat = mesh.copy()
+            flat.visual = TextureVisuals(material=material)
+            replacements[name] = flat
+            continue
+        if role not in {"wire", "empty_lineart_wire", "custom_empty_wire", "custom_flat_wire"}:
+            continue
+        # Independent face corners keep the crown, shoulder and sidewall normals distinct.
+        vertices = mesh.triangles.reshape(-1, 3)
+        material = PBRMaterial(name="CloisonneWireGold", baseColorFactor=[0.91, 0.74, 0.35, 1.0],
+                               metallicFactor=0.88, roughnessFactor=0.25)
+        replacements[name] = trimesh.Trimesh(
+            vertices=vertices, faces=np.arange(len(vertices)).reshape(-1, 3),
+            vertex_normals=np.repeat(mesh.face_normals, 3, axis=0),
+            visual=TextureVisuals(material=material), metadata=mesh.metadata.copy(), process=False,
+        )
+    if not replacements:
+        return scene
+    return trimesh.Scene({**scene.geometry, **replacements}, graph=scene.graph.copy(), metadata=scene.metadata.copy())
 
 
 def run(ctx: dict) -> dict:

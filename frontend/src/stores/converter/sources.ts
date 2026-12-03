@@ -3,6 +3,7 @@ import { ColorMode as ColorModeEnum, ModelingMode as ModelingModeEnum, Structure
 import { useSettingsStore, type SettingsState } from "../settingsStore";
 import type { ConverterState, SourceVersion } from "./types";
 import { resolveConverterSettings } from "./project";
+import { cloisonneProcess } from "../../utils/cloisonneLimits";
 import { normalizePublicColorMode } from "./legacyLutSelection";
 import { FRIDGE_MAGNET_LAYER_HEIGHT_MM, resolveFridgeMagnetSpacerThick } from "../../constants/fridgeMagnets";
 
@@ -686,6 +687,15 @@ export type EffectiveConverterSpec = ReturnType<typeof resolveEffectiveConverter
 export function effectiveConverterLayerHeight(state: Pick<ConverterState, "source_version" | "materialLayerHeightMm" | "layer_height_mm">): number {
   const height = state.source_version === "material" ? state.materialLayerHeightMm : state.layer_height_mm;
   return height != null && Number.isFinite(height) && height > 0 ? height : FRIDGE_MAGNET_LAYER_HEIGHT_MM;
+}
+
+export function converterWireProcess(state: ConverterState, settings = useSettingsStore.getState()) {
+  const { nozzleSize, slicerSoftware } = resolveConverterSettings(state, settings);
+  return cloisonneProcess({
+    nozzleSize, slicer: slicerSoftware, layerHeightMm: effectiveConverterLayerHeight(state),
+    wireSource: state.cloisonne_wire_source, fillMode: state.cloisonne_fill_mode,
+    enamelMode: state.cloisonne_enamel_mode, wireProfile: state.cloisonne_wire_profile, wireHeightMm: state.wire_height_mm,
+  });
 }
 
 export function resolveEffectiveConverterSpec(

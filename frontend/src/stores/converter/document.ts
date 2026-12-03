@@ -75,6 +75,7 @@ const fields: Record<keyof ConverterDocumentState, true> = {
   cloisonne_fill_mode: true,
   cloisonne_enamel_mode: true,
   cloisonne_wire_profile: true,
+  cloisonne_wire_auto_match: true,
   wire_width_mm: true,
   wire_height_mm: true,
   enable_coating: true,

@@ -112,10 +112,46 @@ def test_printed_preview_preserves_the_original_scene_without_optical_inputs(una
     from core.pipeline.s11_glb_preview import _cloisonne_preview_scene
 
     mesh = trimesh.creation.box()
-    mesh.metadata["lumina_print_role"] = "wire" if unavailable == "optical_enamel" else "optical_enamel"
+    mesh.metadata["lumina_print_role"] = "backing" if unavailable == "optical_enamel" else "optical_enamel"
     scene = trimesh.Scene(mesh)
     ctx = dict(scene=scene, cloisonne_parts_built=True, cloisonne_wire_source="custom", cloisonne_fill_mode="printed",
                cloisonne_design=SimpleNamespace(pixel_recipes=True), matched_rgb=np.zeros((2, 2, 3), np.uint8),
                pixel_scale=0.2)
     ctx.pop(unavailable, None)
     assert _cloisonne_preview_scene(ctx) is scene
+
+@pytest.mark.parametrize(("mode", "role"), [
+    ("printed", "wire"), ("empty", "empty_lineart_wire"), ("empty", "custom_empty_wire"), ("printed", "custom_flat_wire"),
+])
+def test_wire_glb_has_clean_gold_and_crisp_shoulders(tmp_path, monkeypatch, mode, role):
+    import json
+    import struct
+    import trimesh
+    from core.pipeline import s11_glb_preview
+
+    wire = trimesh.creation.cylinder(radius=1., height=.64, sections=8)
+    wire.metadata["lumina_print_role"] = role
+    wire.visual.face_colors = [218, 165, 32, 255]
+    baseline = wire.triangles.copy()
+    scene = trimesh.Scene()
+    scene.add_geometry(wire, geom_name="Custom wire slot")
+    monkeypatch.setattr(s11_glb_preview, "OUTPUT_DIR", str(tmp_path))
+    ctx = s11_glb_preview.run(dict(scene=scene, cloisonne_parts_built=True, cloisonne_fill_mode=mode))
+    with open(ctx["glb_path"], "rb") as stream:
+        stream.seek(12)
+        length, _ = struct.unpack("<II", stream.read(8))
+        gltf = json.loads(stream.read(length))
+    primitive = gltf["meshes"][0]["primitives"][0]
+    assert "COLOR_0" not in primitive["attributes"]
+    assert "NORMAL" in primitive["attributes"]
+    material = gltf["materials"][primitive["material"]]
+    assert material["name"] == "CloisonneWireGold"
+    pbr = material["pbrMetallicRoughness"]
+    assert pbr["baseColorFactor"] == pytest.approx([.91, .74, .35, 1.], abs=1/255)
+    assert (pbr["metallicFactor"], pbr["roughnessFactor"]) == pytest.approx((.88, .25))
+    shown = trimesh.load_scene(ctx["glb_path"], process=False).geometry["Custom wire slot"]
+    np.testing.assert_allclose(shown.triangles, baseline, atol=1e-6)
+    for corner in range(3):
+        np.testing.assert_allclose(shown.vertex_normals[shown.faces[:, corner]], shown.face_normals, atol=1e-6)
+    np.testing.assert_array_equal(wire.triangles, baseline)
+    assert (wire.visual.face_colors == [218, 165, 32, 255]).all()

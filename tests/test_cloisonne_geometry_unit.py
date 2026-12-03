@@ -646,6 +646,8 @@ def test_printed_enamel_preview_tracks_the_exported_artwork(source, enamel, tmp_
     optical_parts = {name for name, mesh in original.geometry.items()
                      if mesh.metadata.get("lumina_print_role") == "optical_enamel"}
     assert bool(optical_parts) == (enamel != "flat")
+    assert any(mesh.metadata.get("lumina_print_role") == "flat_enamel"
+               for mesh in original.geometry.values()) == (enamel == "flat")
     for name, mesh in original.geometry.items():
         shown = preview.geometry[name]
         np.testing.assert_allclose(shown.triangles, mesh.triangles, atol=1e-5)
@@ -657,6 +659,13 @@ def test_printed_enamel_preview_tracks_the_exported_artwork(source, enamel, tmp_
             artwork_xy = trimesh.transform_points(shown.vertices[top].mean(axis=1), ctx["cloisonne_bed_to_artwork"])
             pixel_xy = uv * [atlas.shape[1], atlas.shape[0]] - [0, len(atlas) - ctx["target_h"]]
             np.testing.assert_allclose(pixel_xy * ctx["pixel_scale"], artwork_xy[:, :2], atol=2e-5)
+        elif name == "Wire":
+            assert shown.visual.material.name == "CloisonneWireGold"
+        elif mesh.metadata.get("lumina_print_role") == "flat_enamel":
+            material = shown.visual.material
+            assert material.name == "FlatEnamel"
+            assert (material.metallicFactor, material.roughnessFactor) == (0.0, 0.65)
+            np.testing.assert_array_equal(material.baseColorFactor, mesh.visual.face_colors[0])
         else:
             np.testing.assert_array_equal(shown.visual.vertex_colors, mesh.visual.vertex_colors)
 
@@ -899,6 +908,23 @@ def test_bambu_custom_wire_slicing_preserves_chamber_interfaces(tmp_path, mode, 
         assert settings["wall_generator"] == wall
         assert settings.get("slice_closing_radius") == closing
 
+
+@pytest.mark.parametrize(("slicer", "profile", "width", "expected"), [
+    ("BambuStudio", "bevel", .74, "0.0001"), ("BambuStudio", "flat", .74, None),
+    ("BambuStudio", "bevel", .64, None), ("OrcaSlicer", "bevel", .74, None),
+])
+def test_structural_optical_crown_preserves_separate_slice_contours(tmp_path, slicer, profile, width, expected):
+    ctx = _scene(cloisonne_wire_source="structural", cloisonne_wire_profile=profile,
+                 wire_width_mm=width, wire_height_mm=.40, slicer=slicer)
+    dest = tmp_path / "structural.3mf"
+    ctx.update(image_path="artwork.png", printer_id="bambu-x1c", export_only_3mf_path=str(dest))
+    assert not s09_export_3mf.run(ctx).get("error")
+    with ZipFile(dest) as package:
+        settings = json.loads(package.read("Metadata/project_settings.config"))
+    assert settings["wall_generator"] == "arachne"
+    assert settings.get("slice_closing_radius") == expected
+
+
 @pytest.mark.parametrize("source", ["structural", "palette"])
 @pytest.mark.parametrize("slicer", ["BambuStudio", "OrcaSlicer"])
 def test_non_custom_optical_crop_retains_native_closing_radius(tmp_path, source, slicer):
@@ -915,6 +941,7 @@ def test_non_custom_optical_crop_retains_native_closing_radius(tmp_path, source,
         add_loop=False, loop_width=4, loop_length=8, loop_hole=2.5, loop_pos=None,
         modeling_mode=ModelingMode.HIGH_FIDELITY, printer_id="bambu-x1c", slicer=slicer, enable_cloisonne=True,
         cloisonne_wire_source=source, cloisonne_enamel_mode="optical", cloisonne_wire_map_box=(0, 0, .5, 1),
+        wire_width_mm=.74, cloisonne_wire_profile="bevel",
         export_only_3mf_path=str(dest),
     )
     assert result[0], result[3]

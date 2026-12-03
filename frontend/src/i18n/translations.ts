@@ -7064,9 +7064,20 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     en: "Wire Width",
   },
   cloisonne_wire_width_hint: {
-    zh: "金丝设计宽度（mm）。实际最小可打印壁宽不低于当前喷嘴的 1.125 倍（0.4 mm 喷嘴下至少 0.45 mm），推荐 0.48–0.64 mm。",
-    en: "Target gold wire width (mm). Printable wall width is at least 1.125× the active nozzle (0.45 mm for a 0.4 mm nozzle); 0.48–0.64 mm works well for most prints.",
+    zh: "拖动线宽可自定义金丝。点击恢复工艺推荐可随喷嘴与截面自动调整。",
+    en: "Adjust the width to customize the wire. Select Match process to follow the nozzle and profile.",
   },
+  cloisonne_classic: { zh: "经典墙 (Classic)", en: "Classic walls" },
+  cloisonne_arachne: { zh: "A 墙 (Arachne)", en: "Arachne walls" },
+  cloisonne_process_spec: { zh: "{nozzle} mm 喷嘴 · {layer} mm 层高", en: "{nozzle} mm nozzle · {layer} mm layer" },
+  cloisonne_auto_match: { zh: "自动匹配", en: "Auto" },
+  cloisonne_match_process: { zh: "恢复工艺推荐", en: "Match process" },
+  cloisonne_width_recommendation: { zh: "推荐 {width} mm", en: "Suggested {width} mm" },
+  cloisonne_bevel_threshold: { zh: "斜面起效 > {width} mm", en: "Bevel > {width} mm" },
+  cloisonne_bevel_flat_hint: { zh: "当前宽度将打印为平顶。", en: "This width prints with a flat top." },
+  cloisonne_wall_floor: { zh: "实际单墙至少 {width} mm。", en: "Printed wall minimum is {width} mm." },
+  cloisonne_one_layer: { zh: "1 层", en: "1 layer" },
+  cloisonne_layers: { zh: "{n} 层", en: "{n} layers" },
   cloisonne_wire_width_too_narrow: {
     zh: "当前 {nozzle} mm 喷嘴下丝宽过细，至少需调至 {min} mm 或换用更小喷嘴。",
     en: "Too narrow for a {nozzle} mm nozzle. Increase wire width to at least {min} mm or switch to a smaller nozzle.",
@@ -7080,8 +7091,8 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     en: "Gold wire protrusion above the enamel or base (mm), snapped to the nearest print layer height on export.",
   },
   cloisonne_preview_note: {
-    zh: "3D 视图仅示意金丝位置；精确金丝、光学混色与空槽效果以导出 3MF 为准。",
-    en: "3D preview approximates wire positions; exact gold paths, optical enamel, and hollow cells are built on 3MF export.",
+    zh: "快速预览示意丝路。生成后可查看成品网格、金丝高光与模拟釉色。",
+    en: "Quick preview sketches the wire paths. Generate to see the finished mesh, gold highlights and simulated enamel.",
   },
   cloisonne_wip: {
     zh: "此功能正在施工中，部分效果可能不完整",

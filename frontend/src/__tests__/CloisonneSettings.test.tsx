@@ -29,6 +29,7 @@ describe("CloisonneSettings R4 UI & store contract", () => {
       svg_hole_compensation_enabled: false,
       enable_relief: false,
       enable_cloisonne: false,
+      cloisonne_wire_auto_match: true,
       cloisonne_wire_source: "structural",
       cloisonne_fill_mode: "printed",
       cloisonne_enamel_mode: "auto",
@@ -123,7 +124,7 @@ describe("CloisonneSettings R4 UI & store contract", () => {
     expect(getCloisonneMinWireWidthMm(0.4, "0.4")).toBeNull();
     expect(getCloisonneMinWireWidthMm(0.2, "0.4")).toEqual({
       nozzleMm: 0.4,
-      minRequiredMm: 0.24,
+      minRequiredMm: 0.22,
     });
 
     useConverterStore.setState({
@@ -133,12 +134,39 @@ describe("CloisonneSettings R4 UI & store contract", () => {
     renderCloisonne();
 
     expect(screen.getByRole("status")).toHaveTextContent(/0\.4 mm/);
-    expect(screen.getByRole("status")).toHaveTextContent(/0\.24 mm/);
+    expect(screen.getByRole("status")).toHaveTextContent(/0\.22 mm/);
 
     act(() => {
       useConverterStore.getState().setWireWidthMm(0.48);
     });
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("follows the process until a manual edit, and can restore both recommendations", () => {
+    useConverterStore.setState({ projectSettings: null, source_version: "legacy", layer_height_mm: .08 });
+    useSettingsStore.setState({ slicerSoftware: "BambuStudio" });
+    renderCloisonne();
+    fireEvent.click(screen.getByRole("switch", { name: /启用掐丝珐琅/ }));
+    expect(useConverterStore.getState().wire_width_mm).toBe(.74);
+    fireEvent.click(screen.getByRole("radio", { name: "线稿中心" }));
+    fireEvent.click(screen.getByRole("radio", { name: "空槽滴胶" }));
+    expect(screen.getByText("经典墙 (Classic)")).toBeVisible();
+    expect(screen.getByText("mm · 10 层")).toBeVisible();
+    act(() => useConverterStore.getState().setWireWidthMm(.40));
+    expect(screen.getByText("当前宽度将打印为平顶。", {exact:false})).toBeVisible();
+    act(() => useSettingsStore.setState({ nozzleSize: "0.2" }));
+    expect(useConverterStore.getState().wire_width_mm).toBe(.40);
+    fireEvent.click(screen.getByRole("button", { name: "恢复工艺推荐" }));
+    expect(useConverterStore.getState()).toMatchObject({wire_width_mm: .34, wire_height_mm: .80, cloisonne_wire_auto_match: true});
+    act(() => useConverterStore.setState({ layer_height_mm: .12 }));
+    expect(useConverterStore.getState().wire_height_mm).toBe(.84);
+    act(() => useSettingsStore.setState({ nozzleSize: "0.25", slicerSoftware: "OrcaSlicer" }));
+    expect(screen.getByText("A 墙 (Arachne)")).toBeVisible();
+    expect(useConverterStore.getState().wire_width_mm).toBe(.40);
+    act(() => useConverterStore.setState({ wire_width_mm: .58, wire_height_mm: .36 }));
+    expect(useConverterStore.getState().cloisonne_wire_auto_match).toBe(false);
+    act(() => useConverterStore.getState().setCloisonneWireProfile("flat"));
+    expect(useConverterStore.getState()).toMatchObject({ wire_width_mm: .58, wire_height_mm: .36 });
   });
 
   it("forwards all four R4 cloisonne fields in buildGenerateParams", () => {

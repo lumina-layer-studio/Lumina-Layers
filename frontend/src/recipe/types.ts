@@ -108,6 +108,7 @@ export interface ConverterRecipeOutline {
 
 export interface ConverterRecipeCloisonne {
   enable_cloisonne: boolean;
+  cloisonne_wire_auto_match?: boolean;
   cloisonne_wire_map_invert?: boolean;
   cloisonne_wire_source?: CloisonneWireSource;
   cloisonne_fill_mode?: CloisonneFillMode;

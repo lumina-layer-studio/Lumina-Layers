@@ -688,6 +688,7 @@ export function restoreConverterRecipe(
         : normalizeBackingInfillDensityPercent(
             conv.geometry.backing_infill_density_percent,
           ),
+    face_orientation: conv.geometry.face_orientation === "up" ? "up" : "down",
     structure_mode: (
       fridgeMagnetEnabled
         ? "Single-sided"

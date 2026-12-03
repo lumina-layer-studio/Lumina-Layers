@@ -23,6 +23,7 @@ const fields: Record<keyof ConverterDocumentState, true> = {
   target_height_mm: true,
   spacer_thick: true,
   backing_infill_density_percent: true,
+  face_orientation: true,
   structure_mode: true,
   color_mode: true,
   modeling_mode: true,

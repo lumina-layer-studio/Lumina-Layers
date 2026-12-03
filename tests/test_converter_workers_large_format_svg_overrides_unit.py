@@ -155,9 +155,10 @@ def _write_export(*, output_path: str, **_kwargs: object) -> None:
         handle.write(b"3mf")
 
 
+@pytest.mark.parametrize("orientation", ["up", "down"])
 @pytest.mark.parametrize("layer_height_mm", [0.08, 0.12])
 def test_native_worker_emits_base_layer_modifier_for_single_sided_tile(
-    layer_height_mm: float,
+    layer_height_mm: float, orientation: str,
 ) -> None:
     color_height_mm = 5 * layer_height_mm
     analysis = _analysis(
@@ -194,6 +195,7 @@ def test_native_worker_emits_base_layer_modifier_for_single_sided_tile(
         tile_height_mm=10.0,
     )
     params.update(
+        face_orientation=orientation,
         layer_height_mm=layer_height_mm,
         color_layers=5,
         printer_id="bambu-h2d",
@@ -273,10 +275,10 @@ def test_native_worker_emits_base_layer_modifier_for_single_sided_tile(
         range_element = root.find("./object/range")
         assert range_element is not None
         assert float(range_element.attrib["min_z"]) == pytest.approx(
-            color_height_mm
+            0 if orientation == "up" else color_height_mm
         )
         assert float(range_element.attrib["max_z"]) == pytest.approx(
-            color_height_mm + 1.2
+            1.2 if orientation == "up" else color_height_mm + 1.2
         )
         layer_height = range_element.find("./option[@opt_key='layer_height']")
         assert layer_height is not None

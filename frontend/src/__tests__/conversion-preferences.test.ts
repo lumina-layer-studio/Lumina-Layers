@@ -19,6 +19,18 @@ describe("conversion preferences", () => {
   });
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+  it("restores the selected face and defaults older presets to face down", () => {
+    const s = useConverterStore.getState();
+    s.setFaceOrientation("up");
+    const saved = captureConversionParameters(useConverterStore.getState());
+    expect(saved.face_orientation).toBe("up");
+    const legacy = normalizeConversionPreferences({ last: { ...saved, face_orientation: undefined } });
+    applyConversionParameters(useConverterStore.getState, legacy.last!);
+    expect(useConverterStore.getState().face_orientation).toBe("down");
+    applyConversionParameters(useConverterStore.getState, saved);
+    expect(useConverterStore.getState().face_orientation).toBe("up");
+  });
+
   it("defaults to material archives when no preferences are saved", () => {
     const stop = bindConversionPreferences();
     try {

@@ -92,7 +92,7 @@ except ImportError:  # Shapely < 2.1; keep the old union path available.
 
 from api.structured_logging import get_logger
 from config import PrinterConfig, ColorSystem, VectorConfig
-from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm
+from core.print_layers import resolve_print_structure, resolve_coating_height_mm, resolve_layer_height_mm
 from core import geos_buffer_fast
 from core import native_svg_adapter
 from core.svg_arc_geometry import parse_svg_document, parse_svg_path
@@ -103,7 +103,6 @@ from core.svg_coordinate_domain import (
     SvgCoordinateDomain,
     project_print_regions,
     prepare_print_slabs,
-    should_mirror_vector_export,
 )
 from core.errors import CoreDependencyError
 from core.layered_coordinate_domain import (
@@ -3910,6 +3909,7 @@ class VectorProcessor:
         self.sampling_precision = 0.02  # mm
         self.last_stage_timings = {}
         self.parse_warnings: list[str] = []
+        self.face_orientation: str | None = None
         self.enable_fridge_magnet = False
         self.fridge_magnets: list = []
         self.enable_coating = False
@@ -4245,6 +4245,7 @@ class VectorProcessor:
         cavity_specs,
         outer_side="high",
         shell_thickness_mm=0.4,
+        open_bottom=False,
     ):
         """Split backing into full-shell, cavity, and inner slabs without mesh booleans."""
         if backing_sil is None or backing_sil.is_empty or backing_height <= 0:
@@ -4264,9 +4265,10 @@ class VectorProcessor:
         if not valid_specs:
             return [{"geometry": backing_sil, "z_offset": backing_z_start, "height": backing_height, "kind": "full"}]
 
-        cut_positions = [0.0, shell_thickness_mm, backing_height]
+        outer_shell = 0.0 if open_bottom else shell_thickness_mm
+        cut_positions = [0.0, outer_shell, backing_height]
         for spec in valid_specs:
-            cut_positions.append(min(backing_height, shell_thickness_mm + float(spec["depth_mm"])))
+            cut_positions.append(min(backing_height, outer_shell + float(spec["depth_mm"])))
         cut_positions = sorted({round(pos, 6) for pos in cut_positions})
 
         slabs = []
@@ -4275,14 +4277,14 @@ class VectorProcessor:
             if band_height <= 1e-9:
                 continue
 
-            if inward_start < shell_thickness_mm - 1e-9:
+            if inward_start < outer_shell - 1e-9:
                 band_geom = backing_sil
                 band_kind = "outer_shell"
             else:
                 active_geoms = [
                     spec["geometry"]
                     for spec in valid_specs
-                    if shell_thickness_mm + float(spec["depth_mm"]) > inward_start + 1e-9
+                    if outer_shell + float(spec["depth_mm"]) > inward_start + 1e-9
                 ]
                 if active_geoms:
                     cavity_union = unary_union(active_geoms)
@@ -5361,14 +5363,15 @@ class VectorProcessor:
         merge_backing_into_material = bool(
             getattr(self, "_merge_backing_into_material", False)
         )
-        structure_mode_value = str(getattr(structure_mode, "value", structure_mode))
-        is_double_sided = (
-            "双面" in structure_mode_value or "Double" in structure_mode_value
+        material_source = getattr(self, "material_source", "lut")
+        is_5color = is_five_color_extended_mode(self.color_mode, material_source)
+        structure = resolve_print_structure(
+            structure_mode, self.color_mode, material_source, relief=enable_relief,
+            face_orientation=getattr(self, "face_orientation", None), fridge_magnet=enable_fridge_magnet,
         )
-        is_5color = is_five_color_extended_mode(self.color_mode, getattr(self, "material_source", "lut"))
-        is_single_sided = (
-            "单面" in structure_mode_value or "Single" in structure_mode_value
-        )
+        face = structure.face
+        is_double_sided = "双面" in structure.mode or "Double" in structure.mode
+        is_single_sided = "单面" in structure.mode or "Single" in structure.mode
         layer_h = resolve_layer_height_mm({"layer_height_mm": getattr(self, "layer_height_mm", None)})
 
         display_layer_count = int(num_layers)
@@ -5492,12 +5495,7 @@ class VectorProcessor:
                 "Extended models."
             )
         mirror_transform = None
-        if should_mirror_vector_export(
-            structure_mode,
-            self.color_mode,
-            material_source=getattr(self, "material_source", "lut"),
-            enable_relief=enable_relief,
-        ):
+        if face == "down" and is_single_sided:
             mirror_transform = np.array(
                 [
                     [-1.0, 0.0, 0.0, 0.0],
@@ -5535,7 +5533,7 @@ class VectorProcessor:
                 geometry_policy=geometry_policy,
                 surface_slabs=relief_surface_slabs,
             )
-        elif is_5color:
+        elif face == "up":
             meshes_by_slot = self._run_length_extrude(
                 matched_shapes=matched_shapes,
                 num_layers=num_layers,
@@ -5550,7 +5548,7 @@ class VectorProcessor:
             )
             deferred_vector_slabs = True
             _log.debug(
-                "5-Color face-up: %s optical layers above %.2fmm backing",
+                "Face-up: %s optical layers above %.2fmm backing",
                 num_layers,
                 backing_height,
             )
@@ -5579,7 +5577,7 @@ class VectorProcessor:
         # Extrusion and cavity helpers still consume SVG units.
         silhouette = structure.in_units(structure.body, scale_factor)
 
-        if is_5color:
+        if face == "up":
             backing_z_start = 0
         else:
             backing_z_start = num_layers * layer_h
@@ -5595,8 +5593,8 @@ class VectorProcessor:
             backing_sil = silhouette
             backing_height = backing_layer_count * layer_h
             # Coated parts share one exact Z partition with the optical shells.
-            gap_offset = 0.0 if is_5color or enable_coating else BASE_COLOR_GAP_MM
-            outer_side = "low" if is_5color else "high"
+            gap_offset = 0.0 if face == "up" or enable_coating else BASE_COLOR_GAP_MM
+            outer_side = "low" if face == "up" else "high"
             cavity_specs = []
             if enable_fridge_magnet:
                 cavity_specs = self._build_vector_fridge_cavity_specs(
@@ -5612,6 +5610,7 @@ class VectorProcessor:
                 backing_height=backing_height,
                 cavity_specs=cavity_specs,
                 outer_side=outer_side,
+                open_bottom=face == "up" and not is_5color,
             )
             # Clamp the backing material slot to a valid index; fall back to 0
             # when slot_names is empty (legacy defensive path).
@@ -5669,7 +5668,7 @@ class VectorProcessor:
         if enable_coating and silhouette is not None and not silhouette.is_empty:
             coating_height = resolve_coating_height_mm(coating_height_mm)
             coating_name = "Coating"
-            if is_5color or relief_surface_slabs is not None:
+            if face == "up":
                 print_grid_mm = (
                     geometry_grid_mm
                     if isinstance(getattr(analysis, "svg_coordinate_domain", None), SvgCoordinateDomain)

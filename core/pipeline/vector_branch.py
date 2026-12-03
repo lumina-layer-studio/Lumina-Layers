@@ -67,11 +67,9 @@ from core.vector_layer_geometry import (
     build_vector_layered_volume,
     resolve_vector_writer_grid_mm,
 )
-from core.color_modes import is_five_color_extended_mode
 from core.svg_coordinate_domain import (
     SvgCoordinateDomain,
     prepare_print_slabs,
-    should_mirror_vector_export,
 )
 
 # ---------------------------------------------------------------------------
@@ -711,21 +709,13 @@ def _resolve_vector_outline_z_span(
         num_layers = 0
     color_height_mm = num_layers * layer_h
 
-    structure_mode_text = str(ctx.get("structure_mode", "") or "")
     color_mode_text = str(
         export_color_mode
         if export_color_mode is not None
         else ctx.get("color_mode", "")
     )
-    is_double = "双面" in structure_mode_text or "Double" in structure_mode_text
-    is_5color = is_five_color_extended_mode(color_mode_text, ctx.get("material_source"))
-
-    # build_mesh places 5-Color optical layers above the backing even when
-    # structure_mode says double; the current double helper overlaps that
-    # same span instead of making the object taller. Preserve that geometry.
-    # build_mesh 里 5 色扩展模式的彩色层位于底板上方；即使 structure_mode 是
-    # double，现有双面 helper 也落在同一段 Z 空间，不增加总高度。
-    color_passes = 1 if is_5color else (2 if is_double else 1)
+    face = resolve_export_plan({**ctx, "color_mode": color_mode_text}).structure.face
+    color_passes = 2 if face == "double" else 1
     z_min = 0.0
     z_max = backing_height_mm + color_passes * color_height_mm
 
@@ -787,7 +777,6 @@ def _apply_vector_outline_export_transform(
     y_flip[1, 1] = -1.0
     outline_mesh.apply_transform(y_flip)
 
-    structure_mode_text = str(ctx.get("structure_mode", "") or "")
     # Match VectorProcessor.build_mesh(), which uses the processor's
     # color_mode for the single-sided X mirror decision. In material-archive
     # mode that value is "Material Archive", not the UI color_mode stored in
@@ -798,12 +787,7 @@ def _apply_vector_outline_export_transform(
         else ctx.get("color_mode", "")
     )
     color_mode_text = str(color_mode_source or "")
-    if should_mirror_vector_export(
-        structure_mode_text,
-        color_mode_text,
-        material_source=ctx.get("material_source"),
-        enable_relief=bool(ctx.get("enable_relief", False)),
-    ):
+    if resolve_export_plan({**ctx, "color_mode": color_mode_text}).mirror_single_sided:
         mirror_x = np.eye(4)
         mirror_x[0, 0] = -1.0
         outline_mesh.apply_transform(mirror_x)
@@ -1715,6 +1699,9 @@ def _run_vector_branch(ctx: dict) -> dict:
         vec_processor = _build_vector_processor(
             ctx, fallback_color_mode=color_mode
         )
+        print_plan = resolve_export_plan({**ctx, "color_mode": vec_processor.color_mode})
+        structure_mode = print_plan.structure.mode
+        vec_processor.face_orientation = print_plan.structure.face
         vec_processor.enable_fridge_magnet = bool(enable_fridge_magnet)
         vec_processor.fridge_magnets = list(fridge_magnets)
         vec_processor.enable_coating = coating_height_mm > 0
@@ -2264,10 +2251,7 @@ def _run_vector_branch(ctx: dict) -> dict:
         if ctx.get("add_loop"):
             _inject_vector_keychain_loop(
                 ctx, scene, vec_preview_colors, list(vec_slot_list), vector_keychain_body(analysis),
-                x_mirrored=should_mirror_vector_export(
-                    structure_mode, vec_color_mode, material_source=ctx.get("material_source"),
-                    enable_relief=bool(ctx.get("enable_relief", False)),
-                ),
+                x_mirrored=print_plan.mirror_single_sided,
             )
 
         # 1.6 Inject vector Outline mesh.

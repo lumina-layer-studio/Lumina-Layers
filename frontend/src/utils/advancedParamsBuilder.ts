@@ -118,6 +118,7 @@ function buildGeneration(
   const wipeTowerWarningCodes = [...state.generateWarnings];
   return {
     structure_mode: state.structure_mode,
+    face_orientation: state.face_orientation,
     modeling_mode: state.modeling_mode,
     color_layers: state.color_layers,
     layer_height_mm: state.layer_height_mm,

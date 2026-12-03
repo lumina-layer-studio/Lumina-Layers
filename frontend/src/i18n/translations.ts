@@ -6524,6 +6524,16 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "控制深层背板的填充率，平面拼图也可使用。靠近观赏面的保护区域始终保持 100% 实心；浮雕模式固定为 100%。",
     en: "Controls infill in the deeper backing, including flat puzzles. The protected zone next to the viewing surface always stays 100% solid; relief mode stays at 100%.",
   },
+  viewing_face: { zh: "观赏面朝向", en: "Viewing Face" },
+  face_down: { zh: "朝下", en: "Face Down" },
+  face_up: { zh: "朝上", en: "Face Up" },
+  viewing_face_hint: {
+    zh: "朝下（推荐）时，图案自动水平镜像，成品正面呈现打印板的光滑或纹理效果。朝上时，图案按原方向打印在顶层，可直接观察图案成形并保留顶面纹理。",
+    en: "Face Down (recommended) mirrors the image horizontally and gives the artwork the finish of the build plate. Face Up prints the artwork on top in its original orientation, so the pattern stays visible during printing and takes on the top layer finish.",
+  },
+  face_double: { zh: "双面打印的正反两面均为观赏面", en: "Both sides are viewing surfaces in double-sided mode." },
+  face_fixed_up: { zh: "当前模式将图案打印在顶层，观赏面固定朝上", en: "This mode prints the artwork on top, fixing the viewing face upwards." },
+  face_model_surface: { zh: "观赏面由所选模型表面决定", en: "The selected model surface determines the viewing face." },
   basic_structure_mode: {
     zh: "单面/双面打印",
     en: "Single/Double-sided Printing",

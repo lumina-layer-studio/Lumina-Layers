@@ -2009,6 +2009,7 @@ export const DEFAULT_STATE: ConverterState = {
   ...loadOutputDimensions(),
   spacer_thick: loadBackingThickness(),
   backing_infill_density_percent: loadBackingInfillDensityPercent(),
+  face_orientation: "down",
   structure_mode: loadStructureMode(),
   color_mode: ColorModeEnum.FOUR_COLOR_RYBW,
   modeling_mode: ModelingModeEnum.HIGH_FIDELITY,
@@ -3663,6 +3664,9 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       });
     }),
 
+    setFaceOrientation: documentCommand((face) => set({
+      face_orientation: face, threemfDiskPath: null, downloadUrl: null,
+    })),
     setStructureMode: documentCommand((mode: StructureMode) =>
       set((state) => {
         // Automatic single-sided constraints must not replace the user's choice.
@@ -8453,6 +8457,7 @@ export const converterDocumentHistory = installConverterDocumentHistory(useConve
   for (const url of [current.imagePreviewUrl, current.modelSurfacePreviewUrl]) if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
   current.commitProjectRestore({
     ...current, ...document, ...sourceRuntime, ...editor,
+    face_orientation: document.face_orientation ?? "down",
     nativeBrandGroups: portableBrand ? [...current.nativeBrandGroups.filter(brand => brand.brand_key !== portableBrand.brand_key), portableBrand] : current.nativeBrandGroups,
     imagePreviewUrl: document.imageFile ? (isRawFileConverter(document.imageFile) ? sources.imagePreviewUrl : URL.createObjectURL(document.imageFile)) : null,
     modelSurfacePreviewUrl: document.modelSurfaceFile ? URL.createObjectURL(document.modelSurfaceFile) : null,

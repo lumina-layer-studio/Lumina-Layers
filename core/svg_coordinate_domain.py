@@ -13,7 +13,7 @@ import numpy as np
 import shapely
 from shapely.geometry import GeometryCollection, MultiPolygon, Polygon
 
-from core.color_modes import is_five_color_extended_mode
+from core.print_layers import resolve_print_structure
 
 
 PRINT_GRID_KEY = "svg_print_grid_mm"
@@ -23,12 +23,15 @@ def should_mirror_vector_export(
     structure_mode: str,
     color_mode: str,
     *,
+    face_orientation: str | None = None,
     enable_relief: bool = False,
     material_source: object = "lut",
 ) -> bool:
     """Mirror only face-down artwork, consistently for body and auxiliaries."""
     is_single_sided = "单面" in structure_mode or "Single" in structure_mode
-    return is_single_sided and not is_five_color_extended_mode(color_mode, material_source) and not enable_relief
+    return is_single_sided and resolve_print_structure(
+        structure_mode, color_mode, material_source, relief=enable_relief, face_orientation=face_orientation,
+    ).face == "down"
 
 
 def _area_geometry(geometry: Any) -> Any:

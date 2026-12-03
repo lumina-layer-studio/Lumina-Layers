@@ -50,6 +50,7 @@ function buildOutputParams(
     spacer_thick: spec.spacerThickness,
     backing_infill_density_percent: spec.backingDensity,
     structure_mode: spec.structure,
+    face_orientation: state.modelSurfaceEnabled ? "down" as const : state.face_orientation,
     separate_backing: state.separate_backing,
     backing_output: spec.separateProject ? "separate_project" as const : "same_project" as const,
     enable_relief: spec.relief,

@@ -2196,6 +2196,7 @@ async def generate_material_swatch(
             gap_mm=payload.gap_mm,
             cols=payload.cols,
             structure_mode=payload.structure_mode,
+            face_orientation=payload.face_orientation,
             printer_id=payload.printer_id,
             slicer=payload.slicer,
             nozzle_size=payload.nozzle_size,

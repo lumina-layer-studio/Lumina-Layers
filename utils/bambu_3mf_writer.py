@@ -40,7 +40,10 @@ from core.mesh_export_parts import (
     get_mesh_export_part_ranges,
     mesh_export_parts_are_conditional,
 )
-from core.print_layers import BackingProcess
+from core.print_layers import (
+    BackingProcess, MAX_LAYER_HEIGHT_NOZZLE_RATIO,
+    compatible_backing_layer_height_mm as _resolve_compatible_base_layer_height_mm,
+)
 from core.backing_infill import (
     get_viewing_surface_solid_z_ranges,
     resolve_effective_backing_infill_density_percent,
@@ -101,8 +104,6 @@ log = get_logger(__name__)
 
 # Lazy import: avoid loading the native 3MF extension until export is requested.
 _n3mf = None
-_LAYER_HEIGHT_GRID_MM = 0.02
-_MAX_LAYER_HEIGHT_NOZZLE_RATIO = 0.7
 _COATING_Z_TOLERANCE_MM = 1e-7
 
 _LayerHeightRange = tuple[float, float, float]
@@ -330,89 +331,6 @@ def _queue_n3mf_mesh_object(
     )
     retained_views.append((vertices, faces))
     return int(object_id)
-
-
-def _resolve_compatible_base_layer_height_mm(
-    *,
-    base_height_mm: float,
-    nozzle_mm: float,
-    fine_layer_height_mm: float,
-    fixed_first_layer_height_mm: float = 0.0,
-    min_layer_height_mm: float | None = None,
-    max_layer_height_mm: float | None = None,
-) -> float | None:
-    """Return a safe coarse height that ends exactly at the backing boundary."""
-    base_height = float(base_height_mm)
-    nozzle = float(nozzle_mm)
-    fine_layer_height = float(fine_layer_height_mm)
-    fixed_first_layer_height = float(fixed_first_layer_height_mm)
-    if not all(
-        math.isfinite(value)
-        for value in (base_height, nozzle, fine_layer_height, fixed_first_layer_height)
-    ):
-        return None
-    if (
-        base_height <= 0
-        or nozzle <= 0
-        or fine_layer_height < 0
-        or fixed_first_layer_height < 0
-        or fixed_first_layer_height >= base_height
-    ):
-        return None
-
-    base_ticks = round(base_height / _LAYER_HEIGHT_GRID_MM)
-    fixed_first_layer_ticks = round(fixed_first_layer_height / _LAYER_HEIGHT_GRID_MM)
-    if base_ticks <= 0:
-        return None
-    if abs(base_height - base_ticks * _LAYER_HEIGHT_GRID_MM) > 1e-9:
-        return None
-    if abs(
-        fixed_first_layer_height
-        - fixed_first_layer_ticks * _LAYER_HEIGHT_GRID_MM
-    ) > 1e-9:
-        return None
-
-    adjustable_ticks = base_ticks - fixed_first_layer_ticks
-    minimum_adjustable_layers = 1 if fixed_first_layer_ticks else 2
-
-    lower_bound = fine_layer_height
-    if min_layer_height_mm is not None:
-        minimum = float(min_layer_height_mm)
-        if not math.isfinite(minimum) or minimum <= 0:
-            return None
-        lower_bound = max(lower_bound, minimum - 1e-9)
-
-    upper_bound = nozzle * _MAX_LAYER_HEIGHT_NOZZLE_RATIO
-    if max_layer_height_mm is not None:
-        maximum = float(max_layer_height_mm)
-        if not math.isfinite(maximum) or maximum <= 0:
-            return None
-        upper_bound = min(upper_bound, maximum)
-    if upper_bound <= fine_layer_height:
-        return None
-
-    candidate_tick_values: list[int] = []
-    for candidate_ticks in range(
-        1,
-        adjustable_ticks // minimum_adjustable_layers + 1,
-    ):
-        if adjustable_ticks % candidate_ticks:
-            continue
-        candidate = candidate_ticks * _LAYER_HEIGHT_GRID_MM
-        if candidate <= fine_layer_height + 1e-9:
-            continue
-        if candidate < lower_bound - 1e-9 or candidate > upper_bound + 1e-9:
-            continue
-        candidate_tick_values.append(candidate_ticks)
-
-    if not candidate_tick_values:
-        return None
-    nominal_ticks = nozzle * 0.5 / _LAYER_HEIGHT_GRID_MM
-    selected_ticks = min(
-        candidate_tick_values,
-        key=lambda candidate_ticks: (abs(candidate_ticks - nominal_ticks), candidate_ticks),
-    )
-    return selected_ticks * _LAYER_HEIGHT_GRID_MM
 
 
 def build_layer_config_ranges_data(
@@ -865,7 +783,7 @@ def _align_project_coating_layers(
     main = layout["layer_height"]
     thickness = coating.thickness_mm
     native_max = layout["max_layer_height"]
-    max_height = min(nozzle_mm * _MAX_LAYER_HEIGHT_NOZZLE_RATIO, native_max or math.inf)
+    max_height = min(nozzle_mm * MAX_LAYER_HEIGHT_NOZZLE_RATIO, native_max or math.inf)
     minimum = min(0.04, main, layout["min_layer_height"] or 0.04)
     layer_height = _fit_coating_layer_height(thickness, minimum, max_height, main)
     if layer_height is None:

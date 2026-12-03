@@ -16,7 +16,7 @@ from collections import deque
 import numpy as np
 import cv2
 from PIL import Image, ImageDraw, ImageFont
-from typing import List, Dict, Tuple, Optional
+from typing import Literal, List, Dict, Tuple, Optional
 
 from config import (
     SVG_PIXELS_PER_MM_DEFAULT,
@@ -350,6 +350,7 @@ def convert_image_to_3d(
     cloisonne_tiled_export: bool = False,
     cloisonne_wire_map_invert: bool = False,
     cloisonne_enamel_mode: str = "auto",
+    face_orientation: Literal["down", "up"] | None = None,
     backing_mask_path: Optional[str] = None,
     backing_infill_density_percent: int = 100,
     enable_wipe_tower_auto_placement: bool = True,
@@ -473,6 +474,7 @@ def convert_image_to_3d(
         "target_width_mm": target_width_mm,
         "spacer_thick": spacer_thick,
         "structure_mode": structure_mode,
+        "face_orientation": face_orientation,
         "color_mode": color_mode,
         "add_loop": add_loop,
         "loop_width": loop_width,
@@ -830,6 +832,7 @@ def generate_final_model(
     cloisonne_tiled_export: bool = False,
     cloisonne_wire_map_invert: bool = False,
     cloisonne_enamel_mode: str = "auto",
+    face_orientation: Literal["down", "up"] | None = None,
     backing_mask_path: Optional[str] = None,
     backing_infill_density_percent: int = 100,
     enable_wipe_tower_auto_placement: bool = True,
@@ -1003,6 +1006,7 @@ def generate_final_model(
         external_spool_material=external_spool_material,
         native_filament_profiles=native_filament_profiles,
         backing_infill_density_percent=backing_infill_density_percent,
+        face_orientation=face_orientation,
         blur_kernel=0,
         smooth_sigma=10,
         color_replacements=color_replacements,

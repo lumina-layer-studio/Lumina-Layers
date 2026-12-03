@@ -17,6 +17,93 @@ from core.color_modes import is_five_color_extended_mode
 FRIDGE_MAGNET_SHELL_THICKNESS_MM = 0.4
 
 
+_LAYER_HEIGHT_GRID_MM = 0.02
+MAX_LAYER_HEIGHT_NOZZLE_RATIO = 0.7
+
+
+def compatible_backing_layer_height_mm(
+    *,
+    base_height_mm: float,
+    nozzle_mm: float,
+    fine_layer_height_mm: float,
+    fixed_first_layer_height_mm: float = 0.0,
+    min_layer_height_mm: float | None = None,
+    max_layer_height_mm: float | None = None,
+) -> float | None:
+    """Return a safe coarse height that ends exactly at the backing boundary."""
+    base_height = float(base_height_mm)
+    nozzle = float(nozzle_mm)
+    fine_layer_height = float(fine_layer_height_mm)
+    fixed_first_layer_height = float(fixed_first_layer_height_mm)
+    if not all(
+        math.isfinite(value)
+        for value in (base_height, nozzle, fine_layer_height, fixed_first_layer_height)
+    ):
+        return None
+    if (
+        base_height <= 0
+        or nozzle <= 0
+        or fine_layer_height < 0
+        or fixed_first_layer_height < 0
+        or fixed_first_layer_height >= base_height
+    ):
+        return None
+
+    base_ticks = round(base_height / _LAYER_HEIGHT_GRID_MM)
+    fixed_first_layer_ticks = round(fixed_first_layer_height / _LAYER_HEIGHT_GRID_MM)
+    if base_ticks <= 0:
+        return None
+    if abs(base_height - base_ticks * _LAYER_HEIGHT_GRID_MM) > 1e-9:
+        return None
+    if abs(
+        fixed_first_layer_height
+        - fixed_first_layer_ticks * _LAYER_HEIGHT_GRID_MM
+    ) > 1e-9:
+        return None
+
+    adjustable_ticks = base_ticks - fixed_first_layer_ticks
+    minimum_adjustable_layers = 1 if fixed_first_layer_ticks else 2
+
+    lower_bound = fine_layer_height
+    if min_layer_height_mm is not None:
+        minimum = float(min_layer_height_mm)
+        if not math.isfinite(minimum) or minimum <= 0:
+            return None
+        lower_bound = max(lower_bound, minimum - 1e-9)
+
+    upper_bound = nozzle * MAX_LAYER_HEIGHT_NOZZLE_RATIO
+    if max_layer_height_mm is not None:
+        maximum = float(max_layer_height_mm)
+        if not math.isfinite(maximum) or maximum <= 0:
+            return None
+        upper_bound = min(upper_bound, maximum)
+    if upper_bound <= fine_layer_height:
+        return None
+
+    candidate_tick_values: list[int] = []
+    for candidate_ticks in range(
+        1,
+        adjustable_ticks // minimum_adjustable_layers + 1,
+    ):
+        if adjustable_ticks % candidate_ticks:
+            continue
+        candidate = candidate_ticks * _LAYER_HEIGHT_GRID_MM
+        if candidate <= fine_layer_height + 1e-9:
+            continue
+        if candidate < lower_bound - 1e-9 or candidate > upper_bound + 1e-9:
+            continue
+        candidate_tick_values.append(candidate_ticks)
+
+    if not candidate_tick_values:
+        return None
+    nominal_ticks = nozzle * 0.5 / _LAYER_HEIGHT_GRID_MM
+    selected_ticks = min(
+        candidate_tick_values,
+        key=lambda candidate_ticks: (abs(candidate_ticks - nominal_ticks), candidate_ticks),
+    )
+    return selected_ticks * _LAYER_HEIGHT_GRID_MM
+
+
 class PrintStructure(NamedTuple):
     mode: str
     face: str
@@ -24,7 +111,8 @@ class PrintStructure(NamedTuple):
 
 def resolve_print_structure(
     structure_mode: object, color_mode: object, material_source: object,
-    *, relief: bool = False, cloisonne: bool = False, fridge_magnet: bool = False,
+    *, face_orientation: str | None = None, relief: bool = False,
+    cloisonne: bool = False, fridge_magnet: bool = False,
 ) -> PrintStructure:
     """Resolve physical structure before choosing meshes and backing protection depth."""
     mode = str(getattr(structure_mode, "value", structure_mode) or "Single-sided")
@@ -34,7 +122,9 @@ def resolve_print_structure(
         return PrintStructure("单面", "up")
     if relief:
         return PrintStructure(mode, "up")
-    return PrintStructure(mode, "double" if "双面" in mode or "Double" in mode else "down")
+    if "双面" in mode or "Double" in mode:
+        return PrintStructure(mode, "double")
+    return PrintStructure(mode, "up" if face_orientation == "up" else "down")
 
 
 def resolve_layer_height_mm(ctx: Mapping[str, object]) -> float:
@@ -170,6 +260,8 @@ class BackingProcess:
 @dataclass(frozen=True)
 class ExportPlan:
     layer_height_mm: float
+    initial_layer_height_mm: float
+    flat_face_up: bool
     structure: PrintStructure
     five_color: bool
     spacer_thickness_mm: float
@@ -189,9 +281,11 @@ class ExportPlan:
         height = f"{self.layer_height_mm:g}"
         settings = {"layer_height": height}
         if not self.surface:
-            settings["initial_layer_height"] = height
+            settings["initial_layer_height"] = f"{self.initial_layer_height_mm:g}"
             if vector_line_width is not None:
                 settings.update(line_width=vector_line_width, initial_layer_line_width=vector_line_width)
+        if self.flat_face_up:
+            settings.update(top_shell_layers="1", top_surface_pattern="monotonicline")
         return settings
 
     def mesh_metadata(self) -> dict[str, object]:
@@ -212,6 +306,7 @@ def resolve_export_plan(params: Mapping[str, Any]) -> ExportPlan:
     relief = bool(params.get("enable_relief") and not (surface or five_color or cloisonne))
     structure = resolve_print_structure(
         params.get("structure_mode"), params.get("color_mode"), source, relief=relief, cloisonne=cloisonne,
+        face_orientation=None if surface else params.get("face_orientation"),
         fridge_magnet=bool(params.get("enable_fridge_magnet")),
     )
     face = params.get("bambu_face_orientation")
@@ -232,7 +327,16 @@ def resolve_export_plan(params: Mapping[str, Any]) -> ExportPlan:
         100 if surface else params.get("backing_infill_density_percent", 100), float(base), structure.face,
         relief=relief, layer_modifier=not surface and bool(params.get("enable_base_layer_height_modifier", True)),
     )
+    initial_layer = layer
+    flat_face_up = structure.face == "up" and not (surface or five_color or cloisonne or relief)
+    if flat_face_up and backing.layer_modifier and params.get("backing_output") != "separate_project":
+        nozzle = float(normalize_nozzle_size(params.get("nozzle_size")) or "0.4")
+        initial_layer = compatible_backing_layer_height_mm(
+            base_height_mm=float(base), nozzle_mm=nozzle, fine_layer_height_mm=layer,
+        ) or layer
     return ExportPlan(
+        initial_layer_height_mm=initial_layer,
+        flat_face_up=flat_face_up,
         layer_height_mm=layer,
         structure=structure,
         five_color=five_color,

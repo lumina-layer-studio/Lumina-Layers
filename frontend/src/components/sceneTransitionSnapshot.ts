@@ -8,7 +8,7 @@ const SCENE_FIELDS = [
   "sessionId", "modelUrl", "previewGlbUrl", "batchPreviewItems", "bed_label",
   "modelBounds", "colorContours", "colorRemapMap", "color_height_map",
   "target_width_mm", "target_height_mm", "preview_width_mm", "preview_height_mm",
-  "previewPixelWidth", "previewPixelHeight", "spacer_thick", "structure_mode",
+  "previewPixelWidth", "previewPixelHeight", "spacer_thick", "structure_mode", "face_orientation",
   "enable_relief", "autoHeightMode", "heightmapThumbnailUrl", "heightmapUploadSessionId",
   "heightmap_max_height", "previewBaseImageUrl", "imagePreviewUrl", "aspectRatio",
   "enable_outline", "outline_width", "enable_cloisonne", "wire_width_mm", "wire_height_mm",

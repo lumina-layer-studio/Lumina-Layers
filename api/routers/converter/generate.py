@@ -437,6 +437,7 @@ def _prepare_model_surface_converter_params(
     # A surface overlay has exactly one viewing side. Reusing the regular
     # double-sided voxel layout would add a second colour stack behind the
     # uploaded model and make it reappear in later slicer layers.
+    converter_params["face_orientation"] = "down"
     converter_params["structure_mode"] = StructureMode.SINGLE_SIDED.value
     target_width_mm = session_data.get("surface_target_width_mm")
     if target_width_mm is not None:
@@ -4634,6 +4635,7 @@ async def convert_batch(
         False,
         description="Emit backing as a separate object / 将底板作为独立对象输出",
     ),
+    face_orientation: Literal["down", "up"] | None = Form(None),
     structure_mode: str = Form("Double-sided", description="打印结构模式"),
     color_mode: str = Form("4-Color (RYBW)", description="颜色模式"),
     modeling_mode: str = Form("high-fidelity", description="建模模式"),
@@ -5041,9 +5043,9 @@ async def convert_batch(
         outline_width,
         external_spool_material,
         project_resources.materials_dir if project_resources else None,
+        cloisonne_options,
+        face_orientation,
     )
-    if cloisonne_options:
-        worker_args += (cloisonne_options,)
     batch_size = max(1, int(pool.max_workers))
     workers_completed = False
     try:

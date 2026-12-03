@@ -50,6 +50,7 @@ export interface FridgeMagnetModelBounds {
 
 export interface FridgeMagnet3DProps {
   enabled: boolean;
+  openBottom?: boolean;
   cameraPanModifierActive?: boolean;
   modelBounds: FridgeMagnetModelBounds | null;
   magnets: FridgeMagnetItem[];
@@ -170,6 +171,7 @@ export function getFridgeMagnetGeometryKey(
 export function getFridgeMagnetProxyPosition(
   magnet: FridgeMagnetItem,
   modelBounds?: Pick<FridgeMagnetModelBounds, "minX" | "maxX" | "minY" | "maxY">,
+  openBottom = false,
 ): [number, number, number] | null {
   const dimensions = getFridgeMagnetProxyDimensions(magnet);
   if (!dimensions) {
@@ -186,7 +188,7 @@ export function getFridgeMagnetProxyPosition(
   return [
     boundsCenterX + magnet.center_x_mm,
     boundsCenterY + magnet.center_y_mm,
-    FRIDGE_MAGNET_SPACER_CLEARANCE_MM + dimensions.thickness / 2,
+    (openBottom ? 0 : FRIDGE_MAGNET_SPACER_CLEARANCE_MM) + dimensions.thickness / 2,
   ];
 }
 
@@ -206,6 +208,7 @@ export function getInitialDragPoint(
 }
 
 function FridgeMagnetProxy({
+  openBottom,
   magnet,
   cameraPanModifierActive,
   modelBounds,
@@ -213,6 +216,7 @@ function FridgeMagnetProxy({
   onSelectMagnet,
   onUpdateMagnetCenter,
 }: {
+  openBottom: boolean;
   magnet: FridgeMagnetItem;
   cameraPanModifierActive: boolean;
   modelBounds: FridgeMagnetModelBounds;
@@ -271,8 +275,8 @@ function FridgeMagnetProxy({
   useEffect(() => () => edgeGeometry?.dispose(), [edgeGeometry]);
 
   const position = useMemo(
-    () => getFridgeMagnetProxyPosition(magnet, modelBounds),
-    [magnet, modelBounds],
+    () => getFridgeMagnetProxyPosition(magnet, modelBounds, openBottom),
+    [magnet, modelBounds, openBottom],
   );
 
   const visual = isDragging
@@ -475,6 +479,7 @@ function FridgeMagnetProxy({
 }
 
 function FridgeMagnet3D({
+  openBottom = false,
   enabled,
   cameraPanModifierActive = false,
   modelBounds,
@@ -491,6 +496,7 @@ function FridgeMagnet3D({
     <>
       {magnets.map((magnet) => (
         <FridgeMagnetProxy
+          openBottom={openBottom}
           key={magnet.id}
           magnet={magnet}
           cameraPanModifierActive={cameraPanModifierActive}

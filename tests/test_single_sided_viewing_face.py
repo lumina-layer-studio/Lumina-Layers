@@ -1,0 +1,58 @@
+import numpy as np
+import pytest
+
+from core.pipeline.s06_voxel_building import run
+from core.print_layers import resolve_export_plan, resolve_print_structure
+
+
+@pytest.mark.parametrize("preference", [None, "down", "up"])
+@pytest.mark.parametrize("double", [False, True])
+@pytest.mark.parametrize("five", [False, True])
+@pytest.mark.parametrize("relief", [False, True])
+@pytest.mark.parametrize("cloisonne", [False, True])
+def test_viewing_face_precedence(preference, double, five, relief, cloisonne):
+    mode = "Double-sided" if double else "Single-sided"
+    color = "5-Color Extended" if five else "4-Color"
+    expected_face = "up" if five or cloisonne or relief else "double" if double else preference or "down"
+    expected_mode = "单面" if five or cloisonne else mode
+    assert resolve_print_structure(mode, color, "lut", face_orientation=preference,
+                                   relief=relief, cloisonne=cloisonne) == (expected_mode, expected_face)
+    plan = resolve_export_plan(dict(structure_mode=mode, color_mode=color, face_orientation=preference,
+                                    enable_relief=relief, enable_cloisonne=cloisonne))
+    assert plan.structure == (expected_mode, expected_face)
+    assert plan.mirror_single_sided == (expected_face == "down")
+
+
+def test_face_up_optical_order_and_bottom_magnet_pocket():
+    material = np.array([[[1, 2], [3, 1], [2, 3]]])
+    ctx = run({
+        "structure_mode": "Single-sided", "face_orientation": "up",
+        "material_matrix": material, "mask_solid": np.ones((1, 3), bool),
+        "matched_rgb": np.zeros((1, 3, 3), dtype=np.uint8),
+        "spacer_thick": 1.2, "layer_height_mm": .1, "pixel_scale": 1.,
+        "enable_fridge_magnet": True, "fridge_magnets": [
+            {"shape": "round", "diameter_mm": 1., "thickness_mm": .8},
+        ],
+    })
+    volume = np.repeat(ctx["full_matrix"], np.diff(ctx["voxel_z_edges"]), axis=0)
+    assert ctx["bambu_face_orientation"] == "up"
+    np.testing.assert_array_equal(volume[:8, 0], np.tile([0, -1, 0], (8, 1)))
+    np.testing.assert_array_equal(volume[8:12], 0)
+    np.testing.assert_array_equal(volume[12:], material.transpose(2, 0, 1)[::-1])
+
+
+def test_free_color_occupies_only_its_optical_voxels_when_face_up():
+    material = np.array([[[1, -1], [0, 1]]])
+    ctx = run({
+        "structure_mode": "Single-sided", "face_orientation": "up",
+        "material_matrix": material, "mask_solid": np.ones((1, 2), bool),
+        "matched_rgb": np.array([[[17, 34, 51], [0, 0, 0]]]),
+        "spacer_thick": .4, "layer_height_mm": .1, "pixel_scale": 1.,
+        "slot_names": ["Base", "Red"], "preview_colors": {0: [0, 0, 0, 255]},
+        "free_color_set": {"#112233"},
+    })
+    volume = np.repeat(ctx["full_matrix"], np.diff(ctx["voxel_z_edges"]), axis=0)
+    np.testing.assert_array_equal(volume[:4], 0)
+    np.testing.assert_array_equal(volume[4:, 0, :], [[-1, 1], [2, 0]])
+    assert ctx["slot_names"][2] == "Free_112233"
+    assert ctx["preview_colors"][2] == [17, 34, 51, 255]

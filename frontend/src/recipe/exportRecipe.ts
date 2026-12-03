@@ -226,6 +226,7 @@ export function exportConverterRecipe(
       backing_infill_density_percent:
         state.backing_infill_density_percent,
       structure_mode: state.structure_mode,
+      face_orientation: state.face_orientation,
       separate_backing: state.separate_backing,
       backing_output: state.backingOutput,
       add_loop: state.add_loop,

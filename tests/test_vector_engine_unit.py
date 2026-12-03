@@ -1087,11 +1087,16 @@ class TestVectorPreviewBackingMaskRegression:
 
 class TestVectorCoatingBuildMeshRegression:
 
-    @pytest.mark.parametrize("enable_relief", [False, True])
+    @pytest.mark.parametrize(("color_mode", "enable_relief"), [
+        ("4-Color", True), ("5-Color Extended", False), ("4-Color", False),
+        ("6-Color", False), ("8-Color", False), ("Material Archive", False),
+    ])
     @pytest.mark.parametrize("with_outline", [False, True])
-    def test_face_up_coating_follows_the_optical_surface(self, with_outline: bool, enable_relief: bool) -> None:
+    def test_face_up_coating_follows_the_optical_surface(self, with_outline: bool, color_mode: str, enable_relief: bool) -> None:
         processor = _make_parse_only_processor()
-        processor.color_mode = "4-Color" if enable_relief else "5-Color Extended"
+        processor.color_mode = color_mode
+        processor.material_source = "material_archive" if color_mode == "Material Archive" else "lut"
+        processor.face_orientation = "up" if not enable_relief and color_mode != "5-Color Extended" else None
         processor.enable_coating = True
         processor.coating_height_mm = PrinterConfig.LAYER_HEIGHT
         processor.enable_outline = with_outline

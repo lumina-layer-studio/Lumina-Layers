@@ -596,6 +596,7 @@ class ConvertGenerateRequest(LutSourceSelection, CloisonneOptions):
         le=PrinterConfig.BACKING_INFILL_DENSITY_MAX_PERCENT,
         description="深层底板填充率 (%)",
     )
+    face_orientation: Literal["down", "up"] | None = None
     structure_mode: StructureMode = Field(StructureMode.DOUBLE_SIDED, description="打印结构模式")
     color_mode: ColorMode = Field(ColorMode.FOUR_COLOR_RYBW, description="颜色模式")
     modeling_mode: ModelingMode = Field(ModelingMode.HIGH_FIDELITY, description="建模模式")

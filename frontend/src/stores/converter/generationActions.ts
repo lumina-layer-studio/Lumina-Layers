@@ -703,6 +703,7 @@ export function createGenerationActions(
           color_layers: baseParams.color_layers ?? null,
           layer_height_mm: baseParams.layer_height_mm ?? null,
           structure_mode: baseParams.structure_mode,
+          face_orientation: baseParams.face_orientation,
           separate_backing: baseParams.separate_backing,
           enable_relief: baseParams.enable_relief,
           enable_outline: baseParams.enable_outline,

@@ -80,6 +80,7 @@ export interface ConverterRecipeBase {
 export interface ConverterRecipeGeometry {
   spacer_thick: number;
   backing_infill_density_percent?: number;
+  face_orientation?: "down" | "up";
   structure_mode: string;
   separate_backing: boolean;
   backing_output?: BackingOutput;

@@ -118,6 +118,21 @@ function expectClosedWallEdge({
 }
 
 describe("buildHeightmapSurfaceGeometry", () => {
+  it("keeps the taller owner's top Z at both ends of every vertical wall", () => {
+    const geometry = buildHeightmapSurfaceGeometry({
+      modelWidth: 2, modelHeight: 1, sampleWidth: 2, sampleHeight: 1,
+      heights: new Float32Array([1, 14]), skirtBaseHeightMm: 0,
+    });
+    const tops = geometry.getAttribute("reliefTopZ");
+    expect(tops).toBeDefined();
+    const positions = geometry.getAttribute("position");
+    for (let start = 8; start < positions.count; start += 4) {
+      const z = positions.getZ(start);
+      expect([0, 1, 2, 3].map((i) => tops.getX(start + i))).toEqual([z, z, z, z]);
+    }
+    geometry.dispose();
+  });
+
   it("keeps a sharp three-column height change flat up to its pixel boundary", () => {
     const geometry = buildHeightmapSurfaceGeometry({
       modelWidth: 3,
@@ -504,6 +519,26 @@ describe("HeightmapReliefSurface3D", () => {
     spacerThickMm: 1.2,
     maximumHeightMm: 3.2,
   };
+
+  it("keeps the ready artwork and heightmap textures across spacer and height drags", () => {
+    const samples = mockCanvasSampling();
+    const load = vi.spyOn(THREE.TextureLoader.prototype, "load").mockImplementation((_url, loaded) => {
+      const texture = textureForSize(4, 3);
+      loaded?.(texture);
+      return texture;
+    });
+    const ready = vi.fn();
+    const show = (spacerThickMm: number, maximumHeightMm: number) => createElement("svg", null,
+      createElement(HeightmapReliefSurface3D, { ...baseProps, spacerThickMm, maximumHeightMm, onReadyChange: ready }));
+    const view = render(show(1.2, 14));
+    view.rerender(show(0.24, 0.08));
+    view.rerender(show(3.2, 14));
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(samples).toHaveLength(2);
+    expect(ready.mock.calls).toEqual([[true]]);
+    view.unmount();
+    expect(ready.mock.calls).toEqual([[true], [false]]);
+  });
 
   it.each([[4096, 2048, 160, 80], [1, 1, 1, 1]])(
     "samples a %i by %i heightmap without blending or expanding its bounded cells",

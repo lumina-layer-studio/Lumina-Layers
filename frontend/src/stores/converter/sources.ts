@@ -580,6 +580,13 @@ export function buildLegacySourceParams(
   };
 }
 
+export function materialBackingSlot(state: Pick<ConverterState, "materialBackingMaterialDirName" | "selectedMaterialDirNames">): number {
+  const selected = state.materialBackingMaterialDirName;
+  const name = selected && state.selectedMaterialDirNames.includes(selected)
+    ? selected : inferDefaultMaterialBackingDirName(state.selectedMaterialDirNames);
+  return name ? Math.max(0, state.selectedMaterialDirNames.indexOf(name)) : 0;
+}
+
 export function buildMaterialSourceParams(
   state: Pick<
     ConverterState,
@@ -598,14 +605,6 @@ export function buildMaterialSourceParams(
   const materialGridResolution = settingsState.enableSolverCacheGridSelection
     ? settingsState.solverCacheGridResolution
     : undefined;
-  const resolvedBackingDirName =
-    state.materialBackingMaterialDirName &&
-      state.selectedMaterialDirNames.includes(state.materialBackingMaterialDirName)
-      ? state.materialBackingMaterialDirName
-      : inferDefaultMaterialBackingDirName(state.selectedMaterialDirNames);
-  const backingMaterialIndex = resolvedBackingDirName
-    ? state.selectedMaterialDirNames.indexOf(resolvedBackingDirName)
-    : -1;
   const printLayerCount = resolveMaterialPrintLayerCount(state);
   return {
     source_kind: "legacy_single" as const,
@@ -615,8 +614,7 @@ export function buildMaterialSourceParams(
     material_layer_count: printLayerCount,
     material_layer_height_mm: state.materialLayerHeightMm,
     material_grid_resolution: materialGridResolution,
-    material_backing_material_index:
-      backingMaterialIndex >= 0 ? backingMaterialIndex : 0,
+    material_backing_material_index: materialBackingSlot(state),
     material_dynamic_layer_count_enabled: isDynamicMaterialActive(state),
     material_min_layer_count: state.materialMinLayerCount,
     material_max_layer_count: state.materialMaxLayerCount,

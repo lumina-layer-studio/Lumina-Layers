@@ -1,3 +1,4 @@
+/* eslint react-refresh/only-export-components: ["warn", { "allowExportNames": ["computeScaledPreviewBounds", "computePreviewCameraOrbitConfig"] }] */
 import PreviewOrbitControls from "./ui/PreviewOrbitControls";
 import { saveGeneratedFile } from "../utils/saveGeneratedFile";
 import {
@@ -36,6 +37,8 @@ import { resolveLargeFormatTotalHeightMm } from "../utils/largeFormatTileLayout"
 import ModelSurfaceSelector3D from "./ModelSurfaceSelector3D";
 import { resolveModelSurfaceArtworkAsset } from "./modelSurface/artworkAsset";
 import { useConverterStore } from "../stores/converter";
+import { materialBackingSlot } from "../stores/converter/sources";
+import { sidewallRevision } from "../stores/converter/useReliefWallLayers";
 import { currentPreviewGlbRender } from "../utils/vectorPreviewRenderer";
 import { useSettingsStore } from "../stores/settingsStore";
 import { resolveConverterSettings } from "../stores/converter/project";
@@ -1042,6 +1045,10 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const heightmapUploadSessionId = useConverterStore((s) => s.heightmapUploadSessionId);
   const heightmapMaxHeight = useConverterStore((s) => s.heightmap_max_height);
   const sessionId = useConverterStore((s) => s.sessionId);
+  const wallRevision = useConverterStore(sidewallRevision);
+  const wallSessionId = useConverterStore((s) =>
+    s.contentCommitStatus === "pending" || s.contentCommitStatus === "unknown" ? null : s.sessionId);
+  const wallBackingSlot = useConverterStore((s) => s.source_version === "material" ? materialBackingSlot(s) : undefined);
   const spacerThick = useConverterStore((s) => s.spacer_thick);
   const structureMode = useConverterStore((s) => s.structure_mode);
   const enableOutline = useConverterStore((s) => s.enable_outline);
@@ -1801,6 +1808,9 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
               colorLayerHeightMm={colorLayerHeightMm}
               onPreviewCanvasBoundsChange={handlePreviewCanvasBoundsChange}
               heightmapReliefUrl={heightmapReliefUrl}
+              sidewallSessionId={wallSessionId}
+              sidewallRevision={wallRevision}
+              sidewallBackingSlot={wallBackingSlot}
               heightmapArtworkUrl={heightmapArtworkUrl}
               heightmapReliefMaxHeightMm={heightmapMaxHeight}
               enableCoating={enableCoating}

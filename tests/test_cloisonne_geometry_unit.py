@@ -617,6 +617,50 @@ def test_native_svg_round_hole_has_matching_vector_floor(tmp_path):
     assert not floor.contains(Point(8,6))
 
 
+@pytest.mark.parametrize(("source", "enamel"), [
+    ("structural", "optical"), ("structural", "flat"), ("svg", "auto"),
+])
+def test_printed_enamel_preview_tracks_the_exported_artwork(source, enamel, tmp_path, monkeypatch):
+    import trimesh
+    from core.pipeline import s11_glb_preview
+
+    image = tmp_path / "art.svg"
+    image.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 60">'
+                     '<rect width="80" height="60" fill="red"/><circle cx="40" cy="30" r="15" fill="blue"/></svg>')
+    ctx = _scene(image_path=str(image) if source == "svg" else None, target_width_mm=16,
+                 modeling_mode=ModelingMode.VECTOR if source == "svg" else ModelingMode.HIGH_FIDELITY,
+                 cloisonne_wire_source=source, cloisonne_enamel_mode=enamel, cloisonne_fill_mode="printed")
+    original = ctx["scene"]
+    wire = original.geometry["Wire"]
+    artwork_vertices = wire.vertices.copy()
+    output = tmp_path / "printed.3mf"
+    ctx.update(image_path=str(image), export_only_3mf_path=str(output), printer_id="bambu-x1c")
+    assert not s09_export_3mf.run(ctx).get("error")
+    np.testing.assert_allclose(trimesh.transform_points(wire.vertices, ctx["cloisonne_bed_to_artwork"]),
+                               artwork_vertices, atol=1e-10)
+    printed_bytes = output.read_bytes()
+    monkeypatch.setattr(s11_glb_preview, "OUTPUT_DIR", str(tmp_path))
+    preview = trimesh.load_scene(s11_glb_preview.run(ctx)["glb_path"], process=False)
+    assert output.read_bytes() == printed_bytes
+    assert preview.geometry.keys() == original.geometry.keys()
+    optical_parts = {name for name, mesh in original.geometry.items()
+                     if mesh.metadata.get("lumina_print_role") == "optical_enamel"}
+    assert bool(optical_parts) == (enamel != "flat")
+    for name, mesh in original.geometry.items():
+        shown = preview.geometry[name]
+        np.testing.assert_allclose(shown.triangles, mesh.triangles, atol=1e-5)
+        if name in optical_parts:
+            atlas = np.asarray(shown.visual.material.baseColorTexture)
+            np.testing.assert_array_equal(atlas[:ctx["target_h"]], ctx["matched_rgb"])
+            top = shown.faces[shown.face_normals[:, 2] > .9999]
+            uv = shown.visual.uv[top].mean(axis=1)
+            artwork_xy = trimesh.transform_points(shown.vertices[top].mean(axis=1), ctx["cloisonne_bed_to_artwork"])
+            pixel_xy = uv * [atlas.shape[1], atlas.shape[0]] - [0, len(atlas) - ctx["target_h"]]
+            np.testing.assert_allclose(pixel_xy * ctx["pixel_scale"], artwork_xy[:, :2], atol=2e-5)
+        else:
+            np.testing.assert_array_equal(shown.visual.vertex_colors, mesh.visual.vertex_colors)
+
+
 @pytest.mark.parametrize(("source", "width", "fine_resolution"),
                          [("structural", .64, True), ("lineart", .4, False)])
 def test_bambu_separates_enamel_infill_from_arachne_wire(tmp_path, source, width, fine_resolution):

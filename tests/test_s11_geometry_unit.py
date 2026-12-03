@@ -103,3 +103,19 @@ def test_custom_printed_glb_keeps_wire_and_previews_the_enamel_recipe(tmp_path, 
     assert (colors[top] == 255).all()
     assert (colors[~top] == [32, 64, 128, 255]).all()
     assert s11_glb_preview._cloisonne_preview_scene({**ctx, "cloisonne_fill_mode": "empty"}) is scene
+
+
+@pytest.mark.parametrize("unavailable", ["cloisonne_design", "matched_rgb", "pixel_scale", "optical_enamel"])
+def test_printed_preview_preserves_the_original_scene_without_optical_inputs(unavailable):
+    import trimesh
+    from types import SimpleNamespace
+    from core.pipeline.s11_glb_preview import _cloisonne_preview_scene
+
+    mesh = trimesh.creation.box()
+    mesh.metadata["lumina_print_role"] = "wire" if unavailable == "optical_enamel" else "optical_enamel"
+    scene = trimesh.Scene(mesh)
+    ctx = dict(scene=scene, cloisonne_parts_built=True, cloisonne_wire_source="custom", cloisonne_fill_mode="printed",
+               cloisonne_design=SimpleNamespace(pixel_recipes=True), matched_rgb=np.zeros((2, 2, 3), np.uint8),
+               pixel_scale=0.2)
+    ctx.pop(unavailable, None)
+    assert _cloisonne_preview_scene(ctx) is scene

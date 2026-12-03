@@ -133,7 +133,7 @@ def run(ctx: dict) -> dict:
     bed_offset = (0.0, 0.0)
     if bool(ctx.get("center_on_bed", True)):
         bed_offset = _center_scene_on_printer_bed(scene, ctx.get("printer_id", "bambu-h2d"))
-    if ctx.get("cloisonne_parts_built") and ctx.get("cloisonne_wire_source") == "custom":
+    if ctx.get("cloisonne_parts_built") and ctx.get("cloisonne_fill_mode", "printed") == "printed":
         artwork_to_bed = mirror_transform.copy() if x_mirrored else np.eye(4)
         artwork_to_bed[:2, 3] += bed_offset
         ctx["cloisonne_bed_to_artwork"] = np.linalg.inv(artwork_to_bed)

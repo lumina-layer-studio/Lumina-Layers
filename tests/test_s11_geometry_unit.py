@@ -58,3 +58,48 @@ def test_build_backing_plate_mesh_uses_mask_shape_not_bounding_box() -> None:
     bbox_area = float((bounds[1, 0] - bounds[0, 0]) * (bounds[1, 1] - bounds[0, 1]))
     assert footprint_area == pytest.approx(float(np.count_nonzero(mask)), rel=0.05)
     assert footprint_area < bbox_area
+
+
+@pytest.mark.parametrize("optical", [True, False], ids=["optical", "flat"])
+def test_custom_printed_glb_keeps_wire_and_previews_the_enamel_recipe(tmp_path, monkeypatch, optical):
+    import trimesh
+    from shapely.geometry import box
+    from core.cloisonne import CloisonneDesign, EnamelCell
+    from core.pipeline import s11_glb_preview
+
+    rgb = np.arange(36, dtype=np.uint8).reshape(3, 4, 3)
+    cell = EnamelCell(box(0, 0, 4, 3), (0,), (56, 102, 111))
+    design = CloisonneDesign([cell], box(0, 0, 1, 1), .64, .4, .64, .64, [cell], optical)
+    scene = trimesh.Scene()
+    enamel = trimesh.creation.box(extents=(4, 3, 1))
+    offset = np.array([122., 106., 0.])
+    enamel.apply_translation(offset + (2, 1.5, .5))
+    enamel.visual.face_colors = [32, 64, 128, 255]
+    enamel.metadata["lumina_print_role"] = "optical_enamel"
+    scene.add_geometry(enamel, geom_name="Blue", node_name="Blue")
+    wire = trimesh.creation.box()
+    wire.visual.face_colors = [218, 165, 32, 255]
+    scene.add_geometry(wire, geom_name="Wire", node_name="Wire")
+    ctx = dict(scene=scene, cloisonne_parts_built=True, cloisonne_design=design,
+               cloisonne_bed_to_artwork=trimesh.transformations.translation_matrix(-offset),
+               matched_rgb=rgb, pixel_scale=1., cloisonne_wire_source="custom", cloisonne_fill_mode="printed")
+    monkeypatch.setattr(s11_glb_preview, "OUTPUT_DIR", str(tmp_path))
+
+    exported = trimesh.load_scene(s11_glb_preview.run(ctx)["glb_path"], process=False)
+    surface = exported.geometry["Blue"]
+    np.testing.assert_allclose(surface.triangles, enamel.triangles)
+    assert enamel.visual.kind == "face"
+    np.testing.assert_array_equal(exported.geometry["Wire"].visual.vertex_colors, wire.visual.vertex_colors)
+    atlas = np.asarray(surface.visual.material.baseColorTexture)
+    top = surface.face_normals[:, 2] > .99
+    weights = np.array([.23, .31, .46])
+    uv = np.einsum("i,nij->nj", weights, surface.visual.uv[surface.faces])
+    sampled = atlas[(len(atlas) * (1 - uv[:, 1])).astype(int), (4 * uv[:, 0]).astype(int)]
+    points = np.einsum("i,nij->nj", weights, surface.triangles[top]) - offset
+    expected = rgb[(3 - points[:, 1]).astype(int), points[:, 0].astype(int)] if optical else [cell.rgb] * sum(top)
+    np.testing.assert_array_equal(sampled[top], expected)
+    assert (sampled[~top] == 255).all()
+    colors = surface.visual.vertex_attributes["color"][surface.faces]
+    assert (colors[top] == 255).all()
+    assert (colors[~top] == [32, 64, 128, 255]).all()
+    assert s11_glb_preview._cloisonne_preview_scene({**ctx, "cloisonne_fill_mode": "empty"}) is scene

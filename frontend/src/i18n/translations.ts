@@ -6974,6 +6974,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   },
   cloisonne_wire_source_custom: { zh: "自定义掐丝图", en: "Custom Map" },
   cloisonne_wire_source_desc_custom: { zh: "用单独上传的线稿布丝，釉色取自主图。", en: "Use a separate drawing for the wire and the artwork for the enamel." },
+  cloisonne_wire_source_desc_custom_empty: {
+    zh: "用单独上传的线稿布丝，空槽滴胶仅打印白底板与金色围堰。",
+    en: "Use a separate drawing for the wire; Hollow mode prints only the white base and gold walls.",
+  },
   wire_map_image: { zh: "上传掐丝图", en: "Wire Map Image" },
   wire_map_clear: { zh: "清除", en: "Clear" },
   wire_map_invert: { zh: "黑底白线反色", en: "Invert light-on-dark lines" },

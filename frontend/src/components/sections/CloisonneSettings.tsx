@@ -61,6 +61,9 @@ export default function CloisonneSettings() {
   const wireWidthViolation = enable_cloisonne
     ? getCloisonneMinWireWidthMm(wire_width_mm, nozzleSize)
     : null;
+  const wireSourceDescription = cloisonne_wire_source === "custom" && cloisonne_fill_mode === "empty"
+    ? "cloisonne_wire_source_desc_custom_empty"
+    : WIRE_SOURCE_DESC_KEY[cloisonne_wire_source];
 
   return (
     <div className="flex flex-col gap-3">
@@ -91,7 +94,7 @@ export default function CloisonneSettings() {
               onChange={(v) => setCloisonneWireSource(v as CloisonneWireSource)}
             />
             <p className="text-xs leading-5 text-slate-500 dark:text-slate-400">
-              {t(WIRE_SOURCE_DESC_KEY[cloisonne_wire_source])}
+              {t(wireSourceDescription)}
             </p>
           </div>
 

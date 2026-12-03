@@ -25,22 +25,22 @@ from core.keychain_attachment import validate_keychain_export
 _log = get_logger(__name__)
 
 
-def _center_scene_on_printer_bed(scene, printer_id: str) -> None:
-    """Translate the export scene to the selected printer's bed center."""
+def _center_scene_on_printer_bed(scene, printer_id: str) -> tuple[float, float]:
+    """Center the scene and return the XY translation applied to its meshes."""
     bounds = np.asarray(scene.bounds, dtype=np.float64)
     if bounds.shape != (2, 3) or not np.all(np.isfinite(bounds)):
-        return
+        return 0.0, 0.0
 
     min_bounds, max_bounds = bounds
     if np.any(max_bounds[:2] <= min_bounds[:2]):
-        return
+        return 0.0, 0.0
 
     profile = get_printer_profile(printer_id)
     current_center = (min_bounds[:2] + max_bounds[:2]) / 2.0
     bed_center = np.array([profile.bed_width / 2.0, profile.bed_depth / 2.0], dtype=np.float64)
     delta_xy = bed_center - current_center
     if np.allclose(delta_xy, 0.0):
-        return
+        return 0.0, 0.0
 
     transform = np.eye(4)
     transform[0, 3] = float(delta_xy[0])
@@ -59,6 +59,7 @@ def _center_scene_on_printer_bed(scene, printer_id: str) -> None:
             "delta_y_mm": round(float(delta_xy[1]), 6),
         },
     )
+    return float(delta_xy[0]), float(delta_xy[1])
 
 
 def run(ctx: dict) -> dict:
@@ -129,8 +130,13 @@ def run(ctx: dict) -> dict:
         for geom_name in list(scene.geometry.keys()):
             scene.geometry[geom_name].apply_transform(mirror_transform)
 
+    bed_offset = (0.0, 0.0)
     if bool(ctx.get("center_on_bed", True)):
-        _center_scene_on_printer_bed(scene, ctx.get("printer_id", "bambu-h2d"))
+        bed_offset = _center_scene_on_printer_bed(scene, ctx.get("printer_id", "bambu-h2d"))
+    if ctx.get("cloisonne_parts_built") and ctx.get("cloisonne_wire_source") == "custom":
+        artwork_to_bed = mirror_transform.copy() if x_mirrored else np.eye(4)
+        artwork_to_bed[:2, 3] += bed_offset
+        ctx["cloisonne_bed_to_artwork"] = np.linalg.inv(artwork_to_bed)
 
     _prog = ctx.get("progress")
     if _prog is not None:

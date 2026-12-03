@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import CloisonneSettings from "../components/sections/CloisonneSettings";
 import { getCloisonneMinWireWidthMm } from "../utils/cloisonneLimits";
 import { I18nProvider } from "../i18n/context";
@@ -7,6 +7,8 @@ import { useConverterStore } from "../stores/converter";
 import { buildGenerateParams } from "../stores/converter/requests";
 import { useSettingsStore } from "../stores/settingsStore";
 import { ModelingMode } from "../api/types";
+
+vi.unmock("../i18n/context");
 
 function renderCloisonne() {
   return render(
@@ -54,6 +56,23 @@ describe("CloisonneSettings R4 UI & store contract", () => {
 
     const svgRadio = screen.getByRole("radio", { name: "原生 SVG" });
     expect(svgRadio).toBeDisabled();
+  });
+
+  it.each([
+    ["zh", "多色直打", "空槽滴胶", "用单独上传的线稿布丝，釉色取自主图。", "用单独上传的线稿布丝，空槽滴胶仅打印白底板与金色围堰。"],
+    ["en", "Printed", "Hollow", "Use a separate drawing for the wire and the artwork for the enamel.", "Use a separate drawing for the wire; Hollow mode prints only the white base and gold walls."],
+  ] as const)("describes custom wire maps for the selected fill craft in %s", (language, printed, hollow, printedHint, hollowHint) => {
+    useSettingsStore.setState({ language });
+    useConverterStore.setState({ enable_cloisonne: true, cloisonne_wire_source: "custom" });
+    renderCloisonne();
+
+    expect(screen.getByText(printedHint)).toBeVisible();
+    fireEvent.click(screen.getByRole("radio", { name: hollow }));
+    expect(screen.getByText(hollowHint)).toBeVisible();
+    expect(screen.queryByText(printedHint)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: printed }));
+    expect(screen.getByText(printedHint)).toBeVisible();
+    expect(screen.queryByText(hollowHint)).not.toBeInTheDocument();
   });
 
   it("hides enamel shading controls when switching to hollow resin cells", () => {

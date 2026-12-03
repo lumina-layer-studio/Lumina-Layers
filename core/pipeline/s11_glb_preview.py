@@ -1953,6 +1953,57 @@ def generate_realtime_glb(cache: dict, output_path: str) -> Optional[str]:
         return None
 
 
+def _cloisonne_preview_scene(ctx: dict) -> trimesh.Scene:
+    """Show matched enamel on the printed faces and filament on their edges."""
+    scene = ctx["scene"]
+    if ctx.get("cloisonne_wire_source") != "custom" or ctx.get("cloisonne_fill_mode", "printed") != "printed":
+        return scene
+    from PIL import Image
+    from trimesh.visual.texture import TextureVisuals, unmerge_faces
+
+    design = ctx["cloisonne_design"]
+    rgb = ctx["matched_rgb"]
+    height, width = rgb.shape[:2]
+    pitch = ctx["pixel_scale"]
+    if not design.pixel_recipes:
+        from core.cloisonne_geometry import _paint_poly
+
+        labels = np.zeros((height, width), dtype=np.int32)
+        for index, cell in enumerate(design.fills, start=1):
+            _paint_poly(cell.footprint, labels, index, (0, height * pitch), pitch)
+        painted = labels > 0
+        rgb = rgb.copy()
+        if painted.any():
+            rgb[painted] = np.asarray([cell.rgb for cell in design.fills])[labels[painted] - 1]
+
+    # One shared texture. The last white texel multiplies the original
+    # filament color on sidewalls and undersides. Pad the artwork at the seam.
+    atlas = np.concatenate((rgb, rgb[-1:], np.full((2, width, 3), 255, dtype=np.uint8)))
+    material = PBRMaterial(name="Enamel", baseColorTexture=Image.fromarray(atlas), metallicFactor=0.0, roughnessFactor=0.65)
+    bed_to_artwork = ctx.get("cloisonne_bed_to_artwork", np.eye(4))
+    geometry = dict(scene.geometry)
+    for name, mesh in scene.geometry.items():
+        if mesh.metadata.get("lumina_print_role") != "optical_enamel":
+            continue
+        top = mesh.face_normals[:, 2] > 0.9999
+        if not top.any():
+            continue
+        # Split vertex UVs at the top/side seam without moving a triangle.
+        faces, vertex_ids, mapped = unmerge_faces(mesh.faces, np.broadcast_to(top[:, None], mesh.faces.shape))
+        mapped = mapped.astype(bool)
+        vertices = mesh.vertices[vertex_ids]
+        artwork = trimesh.transform_points(vertices[mapped], bed_to_artwork)
+        uv = np.tile([0.5, 1.0 / len(atlas)], (len(vertices), 1))
+        uv[mapped, 0] = artwork[:, 0] / (pitch * width)
+        uv[mapped, 1] = (artwork[:, 1] / pitch + len(atlas) - height) / len(atlas)
+        visual = TextureVisuals(uv=uv, material=material)
+        colors = mesh.visual.vertex_colors[vertex_ids].copy()
+        colors[mapped] = 255
+        visual.vertex_attributes["color"] = colors
+        geometry[name] = trimesh.Trimesh(vertices, faces, visual=visual, metadata=mesh.metadata, process=False)
+    return trimesh.Scene(geometry, graph=scene.graph.copy(), metadata=scene.metadata.copy())
+
+
 def run(ctx: dict) -> dict:
     """Generate GLB 3D preview for the converted model.
     为转换后的模型生成 GLB 3D 预览。
@@ -1982,7 +2033,7 @@ def run(ctx: dict) -> dict:
         from uuid import uuid4
         path = os.path.join(OUTPUT_DIR, f"cloisonne_{uuid4().hex}.glb")
         try:
-            ctx["scene"].export(path, file_type="glb")
+            _cloisonne_preview_scene(ctx).export(path, file_type="glb")
         except (OSError, ValueError, RuntimeError, TypeError):
             if os.path.isfile(path):
                 os.unlink(path)

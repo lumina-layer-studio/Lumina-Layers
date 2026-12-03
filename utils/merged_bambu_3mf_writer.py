@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Iterator, Mapping, Sequence
 
 import numpy as np
 from utils.bambu_3mf_cover import PlatePreviewRenderer
+from utils.puzzle_plates import PUZZLE_CLEARANCE_MM, checked_puzzle_layout, separate_plate_metadata
 from utils.slicer_3mf_metadata import complete_native_metadata
 from utils.fatcat_metadata import (
     MetadataTarget,
@@ -780,7 +781,6 @@ def _infer_printer_id_from_settings(
 def _space_puzzle_pieces(items: Sequence[MergedItem], assemblies: Sequence[_SourceAssembly],
                          transforms: Sequence[Sequence[float]]) -> list[list[float]]:
     """Pack each grid row using actual piece bounds and a six-millimeter print gap."""
-    clearance_mm = 6.0
     rows: dict[str, list[int]] = {}
     for i, item in enumerate(items):
         row = item.source_filename.rstrip("0123456789")
@@ -793,8 +793,8 @@ def _space_puzzle_pieces(items: Sequence[MergedItem], assemblies: Sequence[_Sour
         for i in sorted(indexes, key=lambda index: transforms[index][9]):
             piece = assemblies[i]
             result[i][9:11] = [x - piece.min_x, y - piece.min_y]
-            x += piece.max_x - piece.min_x + clearance_mm
-        y += max(assemblies[i].max_y - assemblies[i].min_y for i in indexes) + clearance_mm
+            x += piece.max_x - piece.min_x + PUZZLE_CLEARANCE_MM
+        y += max(assemblies[i].max_y - assemblies[i].min_y for i in indexes) + PUZZLE_CLEARANCE_MM
     return result
 
 
@@ -808,10 +808,11 @@ def _resolve_merged_wipe_tower_placement(
     slicer: str,
     nozzle_size: str,
     build_transforms: Sequence[Sequence[float]] | None = None,
+    fixed_tower: bool = False,
 ) -> tuple[WipeTowerPlacementResult | None, tuple[float, float]]:
     """Solve one tower layout around the complete merged model group."""
 
-    from core.wipe_tower_placement import Rect, solve_wipe_tower_placement
+    from core.wipe_tower_placement import Rect, place_model_around_fixed_tower, solve_wipe_tower_placement
 
     if not enable_wipe_tower_auto_placement:
         return None, (0.0, 0.0)
@@ -893,7 +894,7 @@ def _resolve_merged_wipe_tower_placement(
         translation = (0.0, 0.0)
     else:
         request = replace(request, model_translation_locked=model_translation_locked)
-        placement = solve_wipe_tower_placement(request)
+        placement = place_model_around_fixed_tower(request) if fixed_tower else solve_wipe_tower_placement(request)
         translation = (
             placement.model_translation if placement.placement_available
             else (0.0, 0.0)
@@ -919,6 +920,8 @@ class _MergedExportProject:
     printer_id: str
     slicer: str
     source_slot_mappings: dict[str, dict[int, int]]
+
+    plate_origins: tuple[tuple[float, float], ...] = ()
 
     @property
     def core_layout(self) -> bool:
@@ -1171,7 +1174,7 @@ class MergedSlicer3MFWriter:
             printer_id=printer_id, nozzle_size=nozzle_size,
             device_profile_id=device_profile_id, build_plate_id=build_plate_id,
             enable_wipe_tower_auto_placement=enable_wipe_tower_auto_placement,
-            build_transforms=build_transforms,
+            build_transforms=build_transforms, separate_print_positions=assembly_transforms is not None,
         )
         builder = self._create_document_builder(core_layout=project.core_layout)
         renderer = None
@@ -1181,7 +1184,8 @@ class MergedSlicer3MFWriter:
             except (TypeError, ValueError):
                 # Preserve export without inventing a bed for picking coordinates.
                 pass
-        geometry = self._queue_merged_geometry(builder, assemblies, project, source_materials, renderer)
+        plate_renderers = [PlatePreviewRenderer(project.layout["printable_area"]) for _ in project.plate_origins]
+        geometry = self._queue_merged_geometry(builder, assemblies, project, source_materials, renderer, plate_renderers)
         metadata_request = self._build_merged_metadata_request(
             metadata_target, assemblies, output_path, project, geometry,
             enable_wipe_tower_auto_placement=enable_wipe_tower_auto_placement,
@@ -1210,6 +1214,9 @@ class MergedSlicer3MFWriter:
                     entry.set("transform", " ".join(format(v, ".17g") for v in transform))
                     entry.set("offset", " ".join(format(v, ".17g") for v in transform[9:12]))
                 part["content"] = ET.tostring(root, encoding="unicode", xml_declaration=True)
+        if plate_renderers:
+            previews = [self._build_resource_bytes(metadata_target, None, r) for r in plate_renderers]
+            separate_plate_metadata(metadata_result, previews, resource_bytes)
         apply_root_model_metadata(builder, metadata_result["root_model"])
         apply_metadata_components(builder, metadata_result, resource_bytes)
         self._add_build_items(builder, metadata_result, geometry, assemblies, project.core_layout)
@@ -1244,6 +1251,7 @@ class MergedSlicer3MFWriter:
         device_profile_id: str | None, build_plate_id: str | None,
         enable_wipe_tower_auto_placement: bool,
         build_transforms: Sequence[Sequence[float]] | None,
+        separate_print_positions: bool = False,
     ) -> _MergedExportProject:
         """Resolve hardware and apply one layout to the composed source project."""
         from config import normalize_slicer_software_id
@@ -1287,17 +1295,23 @@ class MergedSlicer3MFWriter:
             device_profile_id=str(device_profile_id or "").strip() or None,
             build_plate_id=str(build_plate_id or "").strip() or None,
         )
-        placement, group_translation = _resolve_merged_wipe_tower_placement(
-            items,
-            assemblies,
-            layout,
-            enable_wipe_tower_auto_placement=enable_wipe_tower_auto_placement,
-            printer_id=resolved_printer_id,
-            slicer=resolved_slicer,
-            nozzle_size=resolved_nozzle_size,
-            build_transforms=build_transforms,
-        )
-        items, build_transforms = self._translate_sources(items, build_transforms, group_translation)
+
+        def solve(transforms: Sequence[Sequence[float]] | None) -> tuple[WipeTowerPlacementResult | None, tuple[float, float]]:
+            return _resolve_merged_wipe_tower_placement(
+                items, assemblies, layout,
+                enable_wipe_tower_auto_placement=enable_wipe_tower_auto_placement or separate_print_positions,
+                printer_id=resolved_printer_id, slicer=resolved_slicer, nozzle_size=resolved_nozzle_size,
+                build_transforms=transforms, fixed_tower=separate_print_positions and not enable_wipe_tower_auto_placement,
+            )
+
+        plate_origins = []
+        if separate_print_positions:
+            build_transforms, placement, plate_origins = checked_puzzle_layout(
+                assemblies, build_transforms, layout, resolved_printer_id, resolved_slicer, solve,
+            )
+        else:
+            placement, group_translation = solve(build_transforms)
+            items, build_transforms = self._translate_sources(items, build_transforms, group_translation)
         tower_changes = (
             build_wipe_tower_patch_settings(placement)
             if enable_wipe_tower_auto_placement else {}
@@ -1308,6 +1322,11 @@ class MergedSlicer3MFWriter:
                 project_result["wipe_tower_dialect"],
             )
 
+        if plate_origins:
+            # Both native dialects store one local tower origin per physical plate.
+            for key in ("wipe_tower_x", "wipe_tower_y"):
+                final_project[key] = [final_project[key][0]] * len(plate_origins)
+
         source_mappings = {
             mapping["source_id"]: {
                 slot["source_slot_index"]: slot["output_slot_index"]
@@ -1317,7 +1336,7 @@ class MergedSlicer3MFWriter:
         }
         return _MergedExportProject(
             final_project, project_result, layout, items, build_transforms, placement,
-            resolved_printer_id, resolved_slicer, source_mappings,
+            resolved_printer_id, resolved_slicer, source_mappings, tuple(plate_origins),
         )
 
     @staticmethod
@@ -1362,7 +1381,7 @@ class MergedSlicer3MFWriter:
     def _queue_merged_geometry(
         self, builder: n3mf.DocumentBuilder, assemblies: Sequence[_SourceAssembly],
         project: _MergedExportProject, source_materials: Sequence[Mapping[str, object]] | None,
-        renderer: PlatePreviewRenderer | None = None,
+        renderer: PlatePreviewRenderer | None = None, plate_renderers: Sequence[PlatePreviewRenderer] = (),
     ) -> _MergedGeometry:
         """Queue source geometry and keep its IDs paired with model descriptions."""
         material_mappings = self._queue_material_groups(builder, assemblies, source_materials)
@@ -1379,9 +1398,15 @@ class MergedSlicer3MFWriter:
                 int(source): str(project.composition["merged_slots"][target]["preview_color"])
                 for source, target in project.source_slot_mappings[str(model_index - 1)].items()
             }
+            preview_transform = build_transform.copy()
+            if plate_renderers:
+                ox, oy = project.plate_origins[model_index - 1]
+                preview_transform[9] -= ox
+                preview_transform[10] -= oy
+                renderer = plate_renderers[model_index - 1]
             mesh_ids, face_count = self._queue_source_meshes(
                 builder, item, assembly, material_mappings[model_index - 1], project.core_layout,
-                renderer, build_transform, model_index, slot_colors,
+                renderer, preview_transform, model_index, slot_colors,
             )
             group_id = self._add_source_group(
                 builder, item, assembly, mesh_ids, model_index, project.core_layout,

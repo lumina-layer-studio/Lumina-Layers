@@ -1250,6 +1250,28 @@ def _solve_supported_tower_shapes(
     )
 
 
+def place_model_around_fixed_tower(request: WipeTowerPlacementRequest) -> WipeTowerPlacementResult:
+    """Fit an unlocked group while retaining the native tower's width, rotation and origin."""
+    bed = _effective_bed_bounds(request)
+    width = request.tower_width
+    original = _build_result(
+        request, translation=(0., 0.), tower_x=request.tower_x, tower_y=request.tower_y,
+        tower_width=width, tower_depth=_estimate_request_tower_depth(request, width),
+        tower_rotation=request.tower_rotation, adapted=False, requires_manual_adjustment=False,
+        reason="template_layout_safe",
+    )
+    if bed is not None:
+        allowed = _RectAllowanceCache(request)
+        for dx, dy in _model_position_candidates(request, bed, request.model_brim + request.edge_clearance,
+                                                  original.tower_outer_bounds):
+            candidate = replace(original, model_translation=(dx, dy),
+                                model_bounds=original.model_bounds.translated(dx, dy),
+                                model_outer_bounds=original.model_outer_bounds.translated(dx, dy))
+            if _layout_is_safe(candidate, request, allowed):
+                return candidate
+    return replace(original, requires_manual_adjustment=True, reason="no_safe_layout_with_fixed_tower")
+
+
 def solve_wipe_tower_placement(
     request: WipeTowerPlacementRequest,
 ) -> WipeTowerPlacementResult:

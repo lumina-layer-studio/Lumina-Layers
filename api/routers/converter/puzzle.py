@@ -82,7 +82,8 @@ from core.material_dynamic_solver import (
 from utils.bambu_3mf_writer import read_wipe_tower_placement_warnings
 from utils.fatcat_metadata import select_metadata_target
 from utils.merged_bambu_3mf_writer import MaterialSlot as WriterMaterialSlot, MergedWriteError
-from .wire_map_assets import await_input_consumer, pin_session_wire_map
+from .export_inputs import ExportInputs, await_input_consumer
+from .wire_map_assets import pin_session_wire_map
 from .generation_params import build_common_generation_params, validate_tiled_wire_source
 
 from .common import (
@@ -660,22 +661,9 @@ def _snapshot_puzzle_lut(
     lut_metadata: LUTMetadata | dict | None,
 ) -> str:
     """Detach editable lookup files and project-owned dependencies from the session."""
-    source = Path(lut_path).resolve()
-    owned_paths = [Path(path).resolve() for path in session_paths]
-    if not any(source.is_relative_to(path) for path in owned_paths):
-        if get_source_kind(lut_metadata) != "legacy_lookup":
-            return lut_path
-    target = work_dir / "lut"
-    if (
-        (source.parent / "dependencies").is_dir()
-        and any(source.parent.is_relative_to(path) for path in owned_paths)
-    ):
-        from core.projects.dependencies import pack_lut_source, unpack_lut_source
-
-        return unpack_lut_source(pack_lut_source(lut_path), target)
-    target.mkdir()
-    # Some classic LUT variants infer their metadata from the filename.
-    return str(shutil.copyfile(source, target / Path(lut_path).name))
+    return ExportInputs(work_dir, session_paths).pin(
+        lut_path, lut=True, editable=get_source_kind(lut_metadata) == "legacy_lookup",
+    )
 
 
 def _remove_temp_path(path: str | None) -> None:

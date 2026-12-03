@@ -381,7 +381,6 @@ def test_registration_fails_after_last_cleanup_wins_the_path_lock(file_stores, t
 
 @pytest.mark.parametrize("backend", ["memory", "postgres"])
 def test_active_wire_map_retention_and_replacement_during_export(backend, request, monkeypatch):
-    from contextlib import ExitStack
     from io import BytesIO
 
     from fastapi.testclient import TestClient
@@ -421,8 +420,8 @@ def test_active_wire_map_retention_and_replacement_during_export(backend, reques
     for i in range(10):
         a, thumb_a, original = upload(10 + i)
         thumbnail_path_a = Path(registry.resolve(thumb_a.split("/")[-1])[0])
-        with ExitStack() as exporting:
-            lease = pin_session_wire_map(options, store, sid, resources=exporting)
+        with tempfile.TemporaryDirectory() as exporting:
+            lease = pin_session_wire_map(options, store, sid, directory=Path(exporting))
             pinned = Path(lease["cloisonne_wire_map_path"])
             cleaned = client.post("/api/convert/cleanup-session-files", json={"session_id": sid, "keep_file_ids": []})
             assert cleaned.status_code == 200
@@ -436,20 +435,155 @@ def test_active_wire_map_retention_and_replacement_during_export(backend, reques
             assert store.get_temp_file_paths(sid) == [] and not registry.get_session_entries(sid)
             assert pinned.read_bytes() == original
         assert not pinned.exists()
-    with ExitStack() as exporting:
+    with tempfile.TemporaryDirectory() as exporting:
         a, thumb_a, data = upload(8)
-        lease = pin_session_wire_map(options, store, sid, resources=exporting)
+        lease = pin_session_wire_map(options, store, sid, directory=Path(exporting))
         assert client.post("/api/session/close", json={"session_id": sid}).status_code == 200
         assert not a.exists() and client.get(thumb_a).status_code == 404
         assert Path(lease["cloisonne_wire_map_path"]).read_bytes() == data
     sid = store.create()
     store.put(sid, "preview_cache", {"target_w": 64, "target_h": 64})
-    with ExitStack() as exporting:
+    with tempfile.TemporaryDirectory() as exporting:
         a, thumb_a, data = upload(25)
-        lease = pin_session_wire_map(options, store, sid, resources=exporting)
+        lease = pin_session_wire_map(options, store, sid, directory=Path(exporting))
         monkeypatch.setattr(store, "_lease_seconds", -1)
         store.touch(sid)
         assert sid in _run_cleanup_pass(store, registry)[0]
         assert not a.exists() and client.get(thumb_a).status_code == 404
         assert Path(lease["cloisonne_wire_map_path"]).read_bytes() == data
+    client.close()
+
+
+def _convert_after_session_change(image, lut, params, gate):
+    """Pause the real child immediately before it opens any conversion input."""
+    import time
+    from api.workers.converter_workers import worker_generate_model
+
+    gate.with_suffix(".held").touch()
+    deadline = time.monotonic() + 60
+    while not gate.exists():
+        if time.monotonic() >= deadline:
+            raise TimeoutError("The test did not release its export worker")
+        time.sleep(.02)
+    return worker_generate_model(image, lut, params)
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_queued_export_download_survives_session_retirement(backend, request, tmp_path, monkeypatch):
+    import asyncio
+    import io
+    import time
+    from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+    from types import SimpleNamespace
+    from xml.etree import ElementTree as ET
+    from zipfile import ZipFile
+    from fastapi.testclient import TestClient
+    from PIL import Image, ImageDraw
+    from api.app import create_app, _run_cleanup_pass
+    from api.dependencies import get_file_registry, get_session_store, get_worker_pool
+    from api.file_registry import FileRegistry
+    from api.session_store import SessionStore
+
+    if backend == "postgres":
+        from api.file_registry_postgres import PostgresFileRegistryBackend
+        from api.session_store_postgres import PostgresSessionBackend
+        engine = request.getfixturevalue("postgres_engine")
+        store, registry = PostgresSessionBackend(engine=engine), PostgresFileRegistryBackend(engine=engine)
+    else:
+        store, registry = SessionStore(), FileRegistry()
+    app = create_app()
+    app.dependency_overrides[get_session_store] = lambda: store
+    app.dependency_overrides[get_file_registry] = lambda: registry
+    client = TestClient(app)
+    lut = ROOT / "tests/fixtures/lut_regression/bambulab_pla_basic_rybw.npy"
+
+    def upload(sid, x):
+        guide = Image.new("L", (32, 32), 255)
+        ImageDraw.Draw(guide).line((x, 0, x, 31), fill=0, width=2)
+        data = io.BytesIO()
+        guide.save(data, format="PNG")
+        response = client.post("/api/convert/upload-cloisonne-wire-map", data={"session_id": sid},
+                               files={"wire_map": ("guide.png", data.getvalue(), "image/png")})
+        assert response.status_code == 200, response.text
+        return response.json()["thumbnail_url"]
+
+    def downloaded_wire(response):
+        assert response.status_code == 200, response.text
+        download = client.get(response.json()["download_url"])
+        assert download.status_code == 200
+        with ZipFile(io.BytesIO(download.content)) as z:
+            config = ET.fromstring(z.read("Metadata/model_settings.config"))
+            wire = next(p.get("id") for p in config.findall(".//part")
+                        if p.find("metadata[@key='name']").get("value") == "Wire")
+            for name in z.namelist():
+                if name.endswith(".model"):
+                    mesh = ET.fromstring(z.read(name)).find(f".//{{*}}object[@id='{wire}']/{{*}}mesh")
+                    if mesh is not None:
+                        return [v.attrib for v in mesh.findall("{*}vertices/{*}vertex")], [
+                            f.attrib for f in mesh.findall("{*}triangles/{*}triangle")]
+        pytest.fail("Missing Wire mesh")
+
+    baseline = None
+    with ProcessPoolExecutor(1) as workers, ThreadPoolExecutor(1) as http:
+        for action in ("control", "replace", "clear", "close", "expire"):
+            sid = store.create()
+            source = tmp_path / f"{sid}.png"
+            Image.new("RGB", (32, 32), "blue").save(source)
+            store.put(sid, "preview_cache", {"target_w": 32, "target_h": 32, "target_width_mm": 32.})
+            store.put(sid, "image_path", str(source))
+            store.register_temp_file(sid, str(source))
+            store.put(sid, "lut_path", str(lut))
+            thumb = upload(sid, 9)
+            source_guide = Path(store.get(sid)["cloisonne_wire_map_path"])
+            gate = tmp_path / action
+            pinned = []
+
+            async def submit(_fn, image, table, params):
+                pinned.extend([Path(image), Path(params["cloisonne_wire_map_path"])])
+                result = await asyncio.get_running_loop().run_in_executor(
+                    workers, _convert_after_session_change, image, table, params, gate)
+                return result, {}
+
+            app.dependency_overrides[get_worker_pool] = lambda: SimpleNamespace(submit_timed=submit)
+            pending = http.submit(client.post, "/api/convert/generate", json={"session_id": sid, "params": {
+                "lut_name": "test_lut", "target_width_mm": 32, "printer_id": "bambu-x1c",
+                "enable_cloisonne": True, "cloisonne_wire_source": "custom", "cloisonne_fill_mode": "empty",
+            }})
+            try:
+                deadline = time.monotonic() + 60
+                while not gate.with_suffix(".held").exists():
+                    if pending.done():
+                        pytest.fail(str(pending.result().text))
+                    assert time.monotonic() < deadline
+                    time.sleep(.02)
+                if action == "replace":
+                    upload(sid, 23)
+                elif action == "clear":
+                    assert client.delete(f"/api/convert/cloisonne-wire-map/{sid}").status_code == 204
+                elif action == "close":
+                    assert client.post("/api/session/close", json={"session_id": sid}).status_code == 200
+                elif action == "expire":
+                    with monkeypatch.context() as patch:
+                        patch.setattr(store, "_lease_seconds", -1)
+                        store.touch(sid)
+                        assert sid in _run_cleanup_pass(store, registry)[0]
+                if action != "control":
+                    assert not source_guide.exists() and client.get(thumb).status_code == 404
+                if action in {"close", "expire"}:
+                    assert not source.exists()
+                assert all(p.is_file() for p in pinned)
+            finally:
+                gate.touch()
+            result = pending.result(timeout=60)
+            actual = downloaded_wire(result)
+            assert all(actual)
+            if baseline is None:
+                baseline = actual
+            assert actual == baseline
+            assert not pinned[-1].parent.exists()
+            assert not any(p.exists() for p in pinned)
+            client.post("/api/session/close", json={"session_id": sid})
+            for key in ("download_url", "preview_3d_url"):
+                if url := result.json().get(key):
+                    registry.cleanup_file(url.rsplit("/", 1)[1])
     client.close()

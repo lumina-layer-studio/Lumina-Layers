@@ -32,7 +32,7 @@ COLORS = [(255, 0, 0), (0, 0, 0), (255, 255, 255)]
 
 def _write_piece(path: Path, *, slicer: str, printer: str, density: int,
                  modifier: bool, user_source: bool = True, layer_height_mm: float = 0.08,
-                 prime_volume: str | None = None) -> None:
+                 prime_volume: str | None = None, size: float = 16.) -> None:
     target = select_metadata_target(slicer=slicer, printer_id=printer,
         nozzle_size='0.4', device_profile_id=None, build_plate_id=None)
     materials = [{'name': name, 'colour': '#%02X%02X%02X' % color, 'material_type': 'PLA'}
@@ -65,10 +65,10 @@ def _write_piece(path: Path, *, slicer: str, printer: str, density: int,
     if user_source:
         writer._custom_template = project
     writer._set_project_palette(PALETTE, dict(zip(PALETTE, COLORS)))
-    color = trimesh.creation.box(extents=(16, 16, .4))
-    color.apply_translation((8, 8, .2))
-    backing = trimesh.creation.box(extents=(16, 16, 4.8))
-    backing.apply_translation((8, 8, 2.8))
+    color = trimesh.creation.box(extents=(size, size, .4))
+    color.apply_translation((size / 2, size / 2, .2))
+    backing = trimesh.creation.box(extents=(size, size, 4.8))
+    backing.apply_translation((size / 2, size / 2, 2.8))
     writer.add_mesh(color, PALETTE[0], COLORS[0])
     writer.add_mesh(backing, PALETTE[2], COLORS[2])
     writer.export()
@@ -306,3 +306,48 @@ def test_separated_custom_puzzle_keeps_assembly_coordinates(tmp_path, slicer, pr
     assert printed[1] - printed[0] >= 16 + 6
     assert assembled == [0, 13]
     assert placement["placement_applied"]
+
+@pytest.mark.parametrize("slicer", ["OrcaSlicer", "BambuStudio"])
+@pytest.mark.parametrize("piece_size", [140., 260.])
+def test_custom_puzzle_checks_the_native_bed_before_writing(tmp_path, slicer, piece_size):
+    from core.errors import WipeTowerLayoutError
+
+    printer = "bambu-x1c"
+    source, output = tmp_path / "source.3mf", tmp_path / "puzzle.3mf"
+    _write_piece(source, slicer=slicer, printer=printer, density=100, modifier=False, size=piece_size)
+    target = select_metadata_target(slicer=slicer, printer_id=printer,
+                                    nozzle_size="0.4", device_profile_id=None, build_plate_id=None)
+    slots = tuple(MaterialSlot(**slot) for slot in read_source_metadata(source, target=target)["slots"])
+    args = dict(piece_sources=[PuzzlePiece3MFSource(label, str(source), x, 0)
+                               for label, x in (("A1", 0), ("A2", piece_size))],
+                piece_slots=[slots, slots], output_path=str(output), slot_names=PALETTE,
+                preview_colors=dict(zip(PALETTE, COLORS)), slot_index_by_name=None,
+                printer_id=printer, nozzle_size="0.4", device_profile_id=None, build_plate_id=None,
+                metadata_target=target, overview_png_bytes=None, separate_print_positions=True)
+    if piece_size > 256:
+        with pytest.raises(WipeTowerLayoutError, match="260.0.*256.0.*large-format"):
+            assemble_puzzle_3mf(**args)
+        assert not output.exists()
+        return
+
+    assemble_puzzle_3mf(**args)
+    with zipfile.ZipFile(output) as archive:
+        model = ET.fromstring(archive.read("3D/3dmodel.model"))
+        metadata = ET.fromstring(archive.read("Metadata/model_settings.config"))
+        config = json.loads(archive.read("Metadata/project_settings.config"))
+        plates = metadata.findall("plate")
+        assert len(plates) == 2
+        assert len(config["wipe_tower_x"]) == len(config["wipe_tower_y"]) == 2
+        build = {v.get("objectid"): list(map(float, v.get("transform").split())) for v in
+                 model.findall("m:build/m:item", _NS)}
+        for i, plate in enumerate(plates):
+            assert plate.find("metadata[@key='plater_id']").get("value") == str(i + 1)
+            instance, = plate.findall("model_instance")
+            placement = build[instance.find("metadata[@key='object_id']").get("value")]
+            assert 0 <= placement[9] - i * 307.2 <= 256 - piece_size
+            assert 0 <= placement[10] <= 256 - piece_size
+            for item in plate.findall("metadata"):
+                if item.get("key").endswith("_file"):
+                    assert item.get("value") in archive.namelist()
+        assembled = [float(a.get("transform").split()[9]) for a in metadata.findall("assemble/assemble_item")]
+        assert assembled == [0, piece_size]

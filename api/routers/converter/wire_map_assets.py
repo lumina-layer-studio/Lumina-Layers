@@ -1,16 +1,6 @@
 """Ownership of the active wire guide and immutable per-export inputs."""
 
-import asyncio
-from collections.abc import AsyncIterator, Awaitable
-from contextlib import ExitStack
-import errno
-import os
 from pathlib import Path
-import shutil
-import tempfile
-from typing import TypeVar
-
-from anyio import CancelScope
 
 from api.errors import preview_session_expired, to_http_exception
 from api.file_registry import FileRegistry
@@ -18,6 +8,7 @@ from api.schemas.converter import CloisonneOptions
 from api.session_store import SessionStore, session_asset_lock
 from core.errors import WireMapRequiredError
 
+from .export_inputs import link_or_copy
 from .generation_params import session_wire_map_params
 
 
@@ -47,53 +38,21 @@ def retire_wire_map(store: SessionStore, registry: FileRegistry, sid: str, old_p
         registry.cleanup_file(old_thumbnail)
 
 
-_Result = TypeVar("_Result")
-
-
-async def await_input_consumer(worker: Awaitable[_Result]) -> _Result:
-    """Drain a running worker before its request releases the input workspace."""
-    pending = asyncio.ensure_future(worker)
-    try:
-        return await asyncio.shield(pending)
-    except asyncio.CancelledError:
-        with CancelScope(shield=True):
-            while not pending.done():
-                try:
-                    await asyncio.shield(pending)
-                except asyncio.CancelledError:
-                    continue
-        raise
-
-
-async def export_resources() -> AsyncIterator[ExitStack]:
-    with ExitStack() as stack:
-        yield stack
-
-
 def pin_wire_map(path: str, directory: Path) -> str:
     """A filesystem link keeps the selected bytes alive until the export workspace closes."""
     source = Path(path)
     target = directory / ("guide" + source.suffix)
     try:
-        os.link(source, target, follow_symlinks=False)
-    except OSError as exc:
-        if exc.errno in {errno.EXDEV, errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS}:
-            shutil.copyfile(source, target)
-            return str(target)
-        if exc.errno != errno.ENOENT:
-            raise
+        return link_or_copy(source, target)
+    except FileNotFoundError as exc:
         raise to_http_exception(WireMapRequiredError(), "cloisonne") from exc
-    return str(target)
 
 
 def pin_session_wire_map(request: CloisonneOptions, store: SessionStore, sid: str, *,
-                         resources: ExitStack | None = None, directory: Path | None = None) -> dict:
+                         directory: Path) -> dict:
     if not request.enable_cloisonne or request.cloisonne_wire_source != "custom":
         return {}
     with session_asset_lock(sid):
         params = session_wire_map_params(request, store.get(sid) or {})
         source = params["cloisonne_wire_map_path"]
-        if directory is None:
-            assert resources is not None
-            directory = Path(resources.enter_context(tempfile.TemporaryDirectory(dir=Path(source).parent)))
         return {"cloisonne_wire_map_path": pin_wire_map(source, directory)}

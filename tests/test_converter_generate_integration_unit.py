@@ -5,6 +5,8 @@ from __future__ import annotations
 import io
 import json
 import logging
+import os
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import numpy as np
@@ -482,3 +484,34 @@ def test_cleanup_keeps_same_custom_guide_for_second_export(generate_harness, tmp
         thumb = generate_harness["registry"].resolve(uploaded.json()["thumbnail_url"].split("/")[-1])
         assert thumb and Path(thumb[0]).exists()
     assert seen == [(.64, payload.getvalue()), (.72, payload.getvalue())]
+
+
+def test_export_input_copy_fallback_keeps_nested_relief_inputs(tmp_path, monkeypatch):
+    import errno
+    from api.routers.converter.export_inputs import ExportInputs
+
+    owned = tmp_path / "session"
+    owned.mkdir()
+    workspace = tmp_path / "export"
+    workspace.mkdir()
+    heightmap = owned / "height.png"
+    heightmap.write_bytes(b"heightmap")
+    materials = owned / "materials"
+    materials.mkdir()
+    (materials / "material.json").write_text("{}")
+    shared_lut = tmp_path / "shared.npy"
+    shared_lut.touch()
+
+    def cross_device(*_args):
+        raise OSError(errno.EXDEV, "different filesystems")
+
+    monkeypatch.setattr(os, "link", cross_device)
+    inputs = ExportInputs(workspace, [str(owned)])
+    params = inputs.worker_params({"heightmap_path": str(heightmap),
+                                  "converter_params": {"heightmap_path": str(heightmap), "materials_dir": str(materials)}})
+    assert inputs.pin(str(shared_lut), lut=True) == str(shared_lut)
+    assert params["heightmap_path"] == params["converter_params"]["heightmap_path"]
+    heightmap.unlink()
+    (materials / "material.json").unlink()
+    assert Path(params["heightmap_path"]).read_bytes() == b"heightmap"
+    assert (Path(params["converter_params"]["materials_dir"]) / "material.json").read_text() == "{}"

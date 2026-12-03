@@ -30,7 +30,8 @@ from pydantic import BaseModel, StrictBool, TypeAdapter, ValidationError
 
 from core.color_modes import is_five_color_extended_mode
 from core.pipeline.svg_opacity import should_use_opacity_safe_svg_raster_fallback
-from api.project_export import embed_generated_project, revision_bytes
+from core.projects.export import embed_project_in_generated_file
+from api.project_export import revision_bytes
 from api.dependencies import get_file_registry, get_session_store, get_worker_pool
 from api.editor_commit import get_editor_content_revision
 from api.export_device_validation import validate_export_device_selection
@@ -123,7 +124,8 @@ from core.material_dynamic_solver import (
 from core.single_stage import record_material_usage
 from utils.bambu_3mf_writer import read_wipe_tower_placement_warnings
 from utils.lut_manager import LUTManager
-from .wire_map_assets import await_input_consumer, export_resources, pin_session_wire_map
+from .export_inputs import ExportInputs, await_input_consumer, export_resources
+from .wire_map_assets import pin_session_wire_map
 from .generation_params import (
     build_cloisonne_options, build_generation_worker_params,
     validate_cloisonne_options, validate_tiled_wire_source, session_wire_map_params,
@@ -178,6 +180,13 @@ def _assert_editor_snapshot_current(
                         "being assembled; refresh the selection and try again."
                     ),
                 )
+
+
+def _export_input_files(directory: Path, store: SessionStore, registry: FileRegistry, sid: str) -> ExportInputs:
+    return ExportInputs(directory, [
+        *store.get_temp_file_paths(sid),
+        *(entry["path"] for entry in registry.get_session_entries(sid).values() if entry.get("path")),
+    ])
 
 
 def _snapshot_generation_session(session_data: dict) -> dict:
@@ -1957,7 +1966,7 @@ async def convert_generate(
 
     # 1. Session validation and immutable input snapshot (main thread).
     request = body.params
-    revision_bytes(request.project_revision_file_id, registry)
+    project_revision = revision_bytes(request.project_revision_file_id, registry)
     (
         session_data,
         committed_content_revision,
@@ -1974,7 +1983,8 @@ async def convert_generate(
         ),
     )
     validate_cloisonne_options(request, (str(session_data.get("image_path") or ""),))
-    wire_map_params = pin_session_wire_map(request, store, body.session_id, resources=resources)
+    workspace = Path(resources.enter_context(tempfile.TemporaryDirectory(prefix="export_inputs_", dir=TEMP_DIR)))
+    wire_map_params = pin_session_wire_map(request, store, body.session_id, directory=workspace)
     cache, cache_ref = _require_preview_cache_for_generate(session_data)
     validate_export_device_selection(
         printer_id=request.printer_id,
@@ -2587,7 +2597,10 @@ async def convert_generate(
     # object. Cache arrays are already represented by immutable artifact/temp
     # paths at this point; this copy prevents later free-colour, recipe, or
     # material-list mutations from changing an enqueued generation request.
-    worker_params = deepcopy(worker_params)
+    inputs = _export_input_files(workspace, store, registry, body.session_id)
+    image_path = inputs.pin(image_path)
+    lut_path = inputs.pin(lut_path, lut=True)
+    worker_params = inputs.worker_params(deepcopy(worker_params))
 
     # Re-read the authoritative editor revision after all scalar fields and
     # immutable worker paths have been assembled. If an edit landed during
@@ -2608,7 +2621,7 @@ async def convert_generate(
             lut_path,
             worker_params,
         )
-        result, worker_pool_timing = await (await_input_consumer(work) if wire_map_params else work)
+        result, worker_pool_timing = await await_input_consumer(work)
     except _EXPORT_INPUT_ERRORS as exc:
         raise to_http_exception(exc, "3MF inputs") from exc
     except ModelSurfaceError as exc:
@@ -2632,7 +2645,7 @@ async def convert_generate(
     status_msg: str = result.get("status_msg", "")
     glb_reuses_preview_path = _paths_refer_to_same_file(
         glb_path,
-        preview_glb_path,
+        worker_params.get("preview_glb_path"),
     )
 
     if not threemf_path or not os.path.exists(threemf_path):
@@ -2682,7 +2695,8 @@ async def convert_generate(
                 preserved_name = generate_preserved_upload_3mf_filename(session_data.get("source_basename"))
                 if preserved_name:
                     download_filename = str(Path(preserved_name).with_suffix(Path(threemf_path).suffix))
-            embed_generated_project(threemf_path, request.project_revision_file_id, registry)
+            if project_revision is not None:
+                embed_project_in_generated_file(threemf_path, project_revision)
             download_id = registry.register_path(
                 str(uuid.uuid4()),
                 threemf_path,
@@ -2721,7 +2735,7 @@ async def convert_generate(
                 )
                 if current_preview is not None and _paths_refer_to_same_file(
                     current_preview[1],
-                    glb_path,
+                    preview_glb_path,
                 ):
                     preview_3d_url = current_preview[0]
             log.debug(
@@ -3049,6 +3063,7 @@ async def _generate_large_format_svg_native(
     tile_height_mm: float,
     request,
     session_data: dict,
+    project_revision: bytes | None = None,
     sid: str,
     store: SessionStore,
     registry: FileRegistry,
@@ -3100,7 +3115,7 @@ async def _generate_large_format_svg_native(
         shared_params["heightmap_path"] = native_heightmap_path
     try:
         try:
-            result = await pool.submit(
+            result = await await_input_consumer(pool.submit(
                 worker_generate_large_format_svg_native,
                 image_path,
                 lut_path,
@@ -3112,7 +3127,7 @@ async def _generate_large_format_svg_native(
                     "tile_width_mm": tile_width_mm,
                     "tile_height_mm": tile_height_mm,
                 },
-            )
+            ))
         finally:
             _remove_temp_path(native_heightmap_path)
     except _EXPORT_INPUT_ERRORS as exc:
@@ -3147,7 +3162,8 @@ async def _generate_large_format_svg_native(
     zip_registered = False
     try:
         try:
-            embed_generated_project(zip_path, getattr(request, "project_revision_file_id", None), registry)
+            if project_revision is not None:
+                embed_project_in_generated_file(zip_path, project_revision)
             download_id = registry.register_path(
                 str(uuid.uuid4()),
                 zip_path,
@@ -3311,6 +3327,7 @@ async def _generate_large_format_raster(
     tile_height_mm: float,
     request,
     session_data: dict,
+    project_revision: bytes | None = None,
     sid: str,
     store: SessionStore,
     registry: FileRegistry,
@@ -3790,7 +3807,7 @@ async def _generate_large_format_raster(
 
         for future_index, (label, fut) in enumerate(zip(tile_labels, futures)):
             try:
-                result = await (await_input_consumer(fut) if custom_wire_params else fut)
+                result = await await_input_consumer(fut)
                 glb_path = result.get("glb_path")
                 if glb_path and os.path.exists(glb_path):
                     cleanup_paths.add(glb_path)
@@ -3805,7 +3822,7 @@ async def _generate_large_format_raster(
                 else:
                     failed_tiles.append(tile_ids[future_index])
                     errors.append(f"{label}: generation failed — {result.get('status_msg', 'unknown')}")
-            except MemoryError:
+            except (MemoryError, asyncio.CancelledError):
                 _discard_pending_awaitables(futures, future_index + 1)
                 raise
             except BrokenProcessPool as e:
@@ -3838,7 +3855,8 @@ async def _generate_large_format_raster(
             for label, tp in successful_paths:
                 zf.write(tp, f"{label}.3mf")
         try:
-            embed_generated_project(zip_path, getattr(request, "project_revision_file_id", None), registry)
+            if project_revision is not None:
+                embed_project_in_generated_file(zip_path, project_revision)
             download_id = registry.register_path(
                 str(uuid.uuid4()),
                 zip_path,
@@ -3898,7 +3916,7 @@ async def convert_generate_large_format(
                 "Large-format tiling does not support keychain loops. Turn off the keychain loop and generate again."
             ),
         )
-    revision_bytes(request.project_revision_file_id, registry)
+    project_revision = revision_bytes(request.project_revision_file_id, registry)
     # 1. Session validation and immutable input snapshot
     (
         session_data,
@@ -3914,7 +3932,8 @@ async def convert_generate_large_format(
             "refresh the editor state and try again."
         ),
     )
-    session_data = {**session_data, **pin_session_wire_map(request, store, body.session_id, resources=resources)}
+    workspace = Path(resources.enter_context(tempfile.TemporaryDirectory(prefix="export_inputs_", dir=TEMP_DIR)))
+    session_data.update(pin_session_wire_map(request, store, body.session_id, directory=workspace))
     if _should_use_model_surface_overlay(session_data):
         # Tiles are cut from flat artwork, so the uploaded model would be lost.
         raise HTTPException(
@@ -4086,6 +4105,15 @@ async def convert_generate_large_format(
     # The session object is already detached, so this check only decides
     # whether that immutable snapshot is still current before any worker is
     # submitted.
+    inputs = _export_input_files(workspace, store, registry, body.session_id)
+    image_path = inputs.pin(image_path)
+    lut_path = inputs.pin(lut_path, lut=True)
+    matched_rgb_path = inputs.pin(matched_rgb_path)
+    mask_solid_path = inputs.pin(mask_solid_path)
+    material_matrix_path = inputs.pin(material_matrix_path)
+    quantized_image_path = inputs.pin(quantized_image_path)
+    recipe_override_masks_path = inputs.pin(recipe_override_masks_path)
+    session_data["project_materials_dir"] = inputs.pin(session_data.get("project_materials_dir"))
     _assert_editor_snapshot_current(
         store,
         body.session_id,
@@ -4128,6 +4156,7 @@ async def convert_generate_large_format(
         if bool(policy.get("native_tiling_supported", False)):
             try:
                 result = await _generate_large_format_svg_native(
+                    project_revision=project_revision,
                     image_path=image_path,
                     lut_path=lut_path,
                     source_basename=source_basename,
@@ -4224,6 +4253,7 @@ async def convert_generate_large_format(
                     SVG_LARGE_FORMAT_GENERATE_FALLBACK_WARNING
                 ]
                 result = await _generate_large_format_raster(
+                    project_revision=project_revision,
                     image_path=None,
                     svg_fallback_path=image_path,
                     lut_path=lut_path,
@@ -4273,6 +4303,7 @@ async def convert_generate_large_format(
                 raise native_fallback_error from fallback_exc
     else:
         result = await _generate_large_format_raster(
+            project_revision=project_revision,
             image_path=image_path,
             lut_path=lut_path,
             source_basename=source_basename,
@@ -4694,7 +4725,7 @@ async def convert_batch(
                 "recoverable": True,
             })
         cloisonne_options = build_cloisonne_options(wire_request)
-    revision_bytes(project_revision_file_id, registry)
+    project_revision = revision_bytes(project_revision_file_id, registry)
     if backing_output != "same_project":
         raise HTTPException(status_code=422, detail="Independent backing projects are available for single-model generation, not batch merging.")
     validate_export_device_selection(
@@ -5207,7 +5238,8 @@ async def convert_batch(
                 )
             )
 
-        embed_generated_project(str(merged_3mf_path), project_revision_file_id, registry)
+        if project_revision is not None:
+            embed_project_in_generated_file(str(merged_3mf_path), project_revision)
         # Step 4: FileRegistry registration
         stage = "file_registry"
         download_id = registry.register_path(

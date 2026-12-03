@@ -36,6 +36,7 @@ from api.app import app
 from api.dependencies import get_file_registry, get_session_store, get_worker_pool
 from api.file_registry import FileRegistry
 from api.preview_cache_artifacts import externalize_preview_cache
+from api.routers.converter.export_inputs import export_resources
 from api.routers.converter.generate import _generate_large_format_raster
 from api.routers.converter.generate import _generate_large_format_svg_native
 from api.routers.converter.generate import _rasterize_svg_fallback_tile
@@ -106,6 +107,14 @@ async def _timed_submit_via_generate_mock(
     **kwargs: object,
 ) -> tuple[object, dict[str, float]]:
     return await _mock_pool.submit(*args, **kwargs), {}
+
+
+@pytest.fixture(autouse=True)
+def _inspect_submitted_files(monkeypatch):
+    """Keep worker inputs readable for assertions on the mocked pool's recorded call."""
+    with ExitStack() as stack:
+        monkeypatch.setitem(app.dependency_overrides, export_resources, lambda: stack)
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -1303,7 +1312,7 @@ class TestGenerateParameterCompleteness:
         assert captured["hex_colors"] == ["#ff0000", "#00ff00"]
         submitted_image_path = _mock_pool.submit.call_args.args[1]
         submitted_params = _mock_pool.submit.call_args.args[3]
-        assert submitted_image_path == captured["svg_path"]
+        assert Path(submitted_image_path).read_bytes() == Path(captured["svg_path"]).read_bytes()
         assert submitted_params["modeling_mode"] == CoreModelingMode.VECTOR
         assert submitted_params["vector_parse_clip_cache_path"] is None
 
@@ -1786,10 +1795,10 @@ class TestGenerateParameterCompleteness:
 
         assert response.status_code == 200, response.text
         submitted_params = _mock_pool.submit.call_args.args[3]
-        assert submitted_params["matched_rgb_path"] == cache_ref["fields"]["matched_rgb"]["path"]
-        assert submitted_params["height_identity_rgb_path"] == cache_ref["fields"]["height_identity_rgb"]["path"]
-        assert submitted_params["mask_solid_path"] == cache_ref["fields"]["mask_solid"]["path"]
-        assert submitted_params["material_matrix_path"] == cache_ref["fields"]["material_matrix"]["path"]
+        assert Path(submitted_params["matched_rgb_path"]).read_bytes() == Path(cache_ref["fields"]["matched_rgb"]["path"]).read_bytes()
+        assert Path(submitted_params["height_identity_rgb_path"]).read_bytes() == Path(cache_ref["fields"]["height_identity_rgb"]["path"]).read_bytes()
+        assert Path(submitted_params["mask_solid_path"]).read_bytes() == Path(cache_ref["fields"]["mask_solid"]["path"]).read_bytes()
+        assert Path(submitted_params["material_matrix_path"]).read_bytes() == Path(cache_ref["fields"]["material_matrix"]["path"]).read_bytes()
 
     def test_generate_artifact_cache_rejects_relief_height_below_manifest_depth(
         self,
@@ -1932,9 +1941,9 @@ class TestGenerateParameterCompleteness:
         assert response.status_code == 200, response.text
         submitted_params = _mock_pool.submit.call_args.args[3]
         assert submitted_params["reuse_preview_analysis"] is True
-        assert submitted_params["matched_rgb_path"] == cache_ref["fields"]["matched_rgb"]["path"]
-        assert submitted_params["mask_solid_path"] == cache_ref["fields"]["mask_solid"]["path"]
-        assert submitted_params["material_matrix_path"] == cache_ref["fields"]["material_matrix"]["path"]
+        assert Path(submitted_params["matched_rgb_path"]).read_bytes() == Path(cache_ref["fields"]["matched_rgb"]["path"]).read_bytes()
+        assert Path(submitted_params["mask_solid_path"]).read_bytes() == Path(cache_ref["fields"]["mask_solid"]["path"]).read_bytes()
+        assert Path(submitted_params["material_matrix_path"]).read_bytes() == Path(cache_ref["fields"]["material_matrix"]["path"]).read_bytes()
         assert submitted_params["color_layers"] == 5
         assert submitted_params["layer_height_mm"] == pytest.approx(0.08)
 
@@ -2027,7 +2036,7 @@ class TestGenerateParameterCompleteness:
         assert response.status_code == 200, response.text
         submitted_params = _mock_pool.submit.call_args.args[3]
         assert submitted_params["reuse_preview_analysis"] is True
-        assert submitted_params["preview_glb_path"] == str(preview_glb_path)
+        assert Path(submitted_params["preview_glb_path"]).read_bytes() == Path(str(preview_glb_path)).read_bytes()
 
         loop_response = client.post(
             "/api/convert/generate",
@@ -2134,9 +2143,9 @@ class TestGenerateParameterCompleteness:
         assert response.status_code == 200, response.text
         submitted_params = _mock_pool.submit.call_args.args[3]
         assert submitted_params["reuse_preview_analysis"] is True
-        assert submitted_params["matched_rgb_path"] == cache_ref["fields"]["matched_rgb"]["path"]
-        assert submitted_params["mask_solid_path"] == cache_ref["fields"]["mask_solid"]["path"]
-        assert submitted_params["material_matrix_path"] == cache_ref["fields"]["material_matrix"]["path"]
+        assert Path(submitted_params["matched_rgb_path"]).read_bytes() == Path(cache_ref["fields"]["matched_rgb"]["path"]).read_bytes()
+        assert Path(submitted_params["mask_solid_path"]).read_bytes() == Path(cache_ref["fields"]["mask_solid"]["path"]).read_bytes()
+        assert Path(submitted_params["material_matrix_path"]).read_bytes() == Path(cache_ref["fields"]["material_matrix"]["path"]).read_bytes()
 
     def test_generate_does_not_reuse_preview_analysis_when_params_mismatch(
         self,
@@ -2412,6 +2421,7 @@ class TestGenerateParameterCompleteness:
 
     def test_preserve_upload_filename_does_not_rename_generated_color_card(
         self,
+        tmp_path: Path,
     ) -> None:
         sid: str = _create_session_with_preview_and_files(_test_store)
         _test_store.put(sid, "source_basename", "poster")
@@ -2432,11 +2442,13 @@ class TestGenerateParameterCompleteness:
             }
         )
 
+        card = tmp_path / "generated-color-card.svg"
+        card.write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
         with (
             patch("os.path.exists", return_value=True),
             patch(
                 "core.color_card.generate_color_card_svg",
-                return_value="/tmp/generated-color-card.svg",
+                return_value=str(card),
             ),
         ):
             response = client.post(
@@ -2608,7 +2620,7 @@ class TestNativeVectorPreviewGlbReuse:
         assert response.status_code == 200, response.text
         submitted_params = _mock_pool.submit.call_args.args[3]
         assert submitted_params["reuse_preview_analysis"] is False
-        assert submitted_params["preview_glb_path"] == preview_path
+        assert Path(submitted_params["preview_glb_path"]).read_bytes() == Path(preview_path).read_bytes()
         assert response.json()["preview_3d_url"] == f"/api/files/{preview_id}"
         assert set(_test_registry.get_session_entries(sid)) == {preview_id}
         assert os.path.exists(preview_path)
@@ -2744,7 +2756,7 @@ class TestNativeVectorPreviewGlbReuse:
 
         assert response.status_code == 200, response.text
         submitted_params = _mock_pool.submit.call_args.args[3]
-        assert submitted_params["preview_glb_path"] == preview_path
+        assert Path(submitted_params["preview_glb_path"]).read_bytes() == Path(preview_path).read_bytes()
         assert response.json()["preview_3d_url"] == f"/api/files/{preview_id}"
         assert set(_test_registry.get_session_entries(sid)) == {preview_id}
 
@@ -2895,7 +2907,7 @@ class TestNativeVectorPreviewGlbReuse:
 
         assert response.status_code == 200, response.text
         submitted_params = _mock_pool.submit.call_args.args[3]
-        assert submitted_params["preview_glb_path"] == preview_path
+        assert Path(submitted_params["preview_glb_path"]).read_bytes() == Path(preview_path).read_bytes()
         assert response.json()["preview_3d_url"] == f"/api/files/{preview_id}"
 
     def test_native_vector_generate_reuses_preview_glb_for_equivalent_legacy_replacement_record(
@@ -2939,7 +2951,7 @@ class TestNativeVectorPreviewGlbReuse:
 
         assert response.status_code == 200, response.text
         submitted_params = _mock_pool.submit.call_args.args[3]
-        assert submitted_params["preview_glb_path"] == preview_path
+        assert Path(submitted_params["preview_glb_path"]).read_bytes() == Path(preview_path).read_bytes()
         assert response.json()["preview_3d_url"] == f"/api/files/{preview_id}"
 
     def test_native_vector_generate_rejects_expired_preview_glb(
@@ -4989,9 +5001,9 @@ class TestLargeFormatCachedAnalysisRouting:
 
             assert response.status_code == 200, response.text
             kwargs = native_helper.call_args.kwargs
-            assert kwargs["matched_rgb_path"] == cache_ref["fields"]["matched_rgb"]["path"]
-            assert kwargs["mask_solid_path"] == cache_ref["fields"]["mask_solid"]["path"]
-            assert kwargs["material_matrix_path"] == cache_ref["fields"]["material_matrix"]["path"]
+            assert Path(kwargs["matched_rgb_path"]).read_bytes() == Path(cache_ref["fields"]["matched_rgb"]["path"]).read_bytes()
+            assert Path(kwargs["mask_solid_path"]).read_bytes() == Path(cache_ref["fields"]["mask_solid"]["path"]).read_bytes()
+            assert Path(kwargs["material_matrix_path"]).read_bytes() == Path(cache_ref["fields"]["material_matrix"]["path"]).read_bytes()
             assert np.array_equal(np.load(kwargs["matched_rgb_path"]), matched_rgb)
             assert np.array_equal(np.load(kwargs["mask_solid_path"]), mask_solid)
             assert np.array_equal(np.load(kwargs["material_matrix_path"]), material_matrix)
@@ -9593,9 +9605,9 @@ def test_generate_route_reuses_material_archive_artifact_cache_for_hifi(tmp_path
 
     assert response.status_code == 200, response.text
     submitted_params = _mock_pool.submit.call_args.args[3]
-    assert submitted_params["matched_rgb_path"] == cache_ref["fields"]["matched_rgb"]["path"]
-    assert submitted_params["mask_solid_path"] == cache_ref["fields"]["mask_solid"]["path"]
-    assert submitted_params["material_matrix_path"] == cache_ref["fields"]["material_matrix"]["path"]
+    assert Path(submitted_params["matched_rgb_path"]).read_bytes() == Path(cache_ref["fields"]["matched_rgb"]["path"]).read_bytes()
+    assert Path(submitted_params["mask_solid_path"]).read_bytes() == Path(cache_ref["fields"]["mask_solid"]["path"]).read_bytes()
+    assert Path(submitted_params["material_matrix_path"]).read_bytes() == Path(cache_ref["fields"]["material_matrix"]["path"]).read_bytes()
 
 
 def test_generate_route_rejects_material_archive_missing_artifact_field(tmp_path) -> None:

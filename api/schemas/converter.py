@@ -695,6 +695,21 @@ class ConvertGenerateRequest(LutSourceSelection, SvgHoleCompensationOptions):
         return normalize_svg_pixels_per_mm(value)
 
     material_source: Literal["lut", "material_archive"] = "lut"
+    plate_z_boundaries_um: tuple[int, ...] | None = Field(
+        None,
+        description="Explicit physical build-plate Z boundaries in integer micrometres (starting at 0, strictly increasing).",
+    )
+
+    @field_validator("plate_z_boundaries_um", mode="before")
+    @classmethod
+    def validate_plate_z_boundaries_um(cls, value: object) -> tuple[int, ...] | None:
+        if value is None:
+            return None
+        from core.plate_z_plan import validate_plate_z_boundaries
+
+        if isinstance(value, (str, bytes, bytearray, dict)):
+            raise ValueError("Plate Z boundaries must be a sequence of integer micrometres.")
+        return validate_plate_z_boundaries(value)  # type: ignore[arg-type]
 
     @model_validator(mode="after")
     def validate_sparse_backing_contract(self) -> "ConvertGenerateRequest":
@@ -729,6 +744,54 @@ class ConvertGenerateRequest(LutSourceSelection, SvgHoleCompensationOptions):
         校验动态耗材层数范围与色相兼容性。
         """
         return _validate_dynamic_material_model(self)  # type: ignore[return-value]
+
+
+class PlateObjectPlacement(BaseModel):
+    """Per-object placement and confirmed generation request for whole-plate export."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    object_id: str = Field(..., min_length=1)
+    name: str = Field(..., min_length=1)
+    session_id: str = Field(..., min_length=1)
+    x_mm: float = Field(..., allow_inf_nan=False)
+    y_mm: float = Field(..., allow_inf_nan=False)
+    width_mm: float = Field(..., gt=0.0, allow_inf_nan=False)
+    height_mm: float = Field(..., gt=0.0, allow_inf_nan=False)
+    rotation_deg: float = Field(0.0, allow_inf_nan=False)
+    params: ConvertGenerateRequest
+
+
+class PlateGenerateRequest(BaseModel):
+    """Request model for generating one merged whole-plate 3MF via write_layout."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    plate_width_mm: float = Field(..., gt=0.0, allow_inf_nan=False)
+    plate_depth_mm: float = Field(..., gt=0.0, allow_inf_nan=False)
+    plate_z_boundaries_um: tuple[int, ...] | None = Field(default=None)
+    objects: List[PlateObjectPlacement] = Field(..., min_length=1)
+
+    @field_validator("plate_z_boundaries_um", mode="before")
+    @classmethod
+    def validate_plate_z_boundaries_um(cls, value: object) -> tuple[int, ...] | None:
+        if value is None:
+            return None
+        from core.plate_z_plan import validate_plate_z_boundaries
+
+        if isinstance(value, (str, bytes, bytearray, dict)):
+            raise ValueError("Plate Z boundaries must be a sequence of integer micrometres.")
+        return validate_plate_z_boundaries(value)  # type: ignore[arg-type]
+
+    @model_validator(mode="after")
+    def validate_unique_object_ids(self) -> "PlateGenerateRequest":
+        seen: set[str] = set()
+        for item in self.objects:
+            oid = item.object_id.strip()
+            if not oid or oid in seen:
+                raise ValueError("Plate objects must have unique non-empty object_id values.")
+            seen.add(oid)
+        return self
 
 
 class LargeFormatGenerateRequest(BaseModel):

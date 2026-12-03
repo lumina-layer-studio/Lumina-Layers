@@ -954,6 +954,7 @@ class Slicer3MFWriter:
         coating_regions: _CoatingRegions | None = None,
         metadata_date: date | None = None,
         metadata_title: str | None = None,
+        plate_z_boundaries_um: Sequence[int] | None = None,
     ):
         """Initialize a writer for an exact native target or saved user project.
         初始化使用精确原生目标或已保存用户项目的 3MF 写入器。
@@ -1052,6 +1053,24 @@ class Slicer3MFWriter:
         self.enable_base_layer_height_modifier = backing.layer_modifier
         self.requested_backing_infill_density_percent = backing.requested_density
         self.effective_backing_infill_density_percent = backing.density
+        from core.plate_z_plan import PlateZPlanError, validate_plate_z_boundaries, plate_z_process_settings
+
+        self.plate_z_boundaries_um = (
+            validate_plate_z_boundaries(plate_z_boundaries_um)
+            if plate_z_boundaries_um is not None
+            else None
+        )
+        if self.plate_z_boundaries_um is not None:
+            if self.enable_relief or self.effective_backing_infill_density_percent != 100:
+                raise PlateZPlanError("Explicit plate Z export currently requires flat, solid backing.")
+            required_settings = plate_z_process_settings(self.plate_z_boundaries_um)
+            requested_settings = dict(settings or {})
+            for key, value in requested_settings.items():
+                canonical_key = "initial_layer_height" if key == "initial_layer_print_height" else key
+                if canonical_key in required_settings and value is not None:
+                    if not math.isclose(float(value), float(required_settings[canonical_key]), abs_tol=1e-9):
+                        raise PlateZPlanError(f"Process setting {key} conflicts with the explicit plate Z plan.")
+            settings = {**requested_settings, **required_settings}
         self.settings = export_process_settings(
             self.slicer, self.DEFAULT_SETTINGS, settings, self.effective_backing_infill_density_percent,
         )
@@ -1590,7 +1609,15 @@ class Slicer3MFWriter:
                 material_palette, build_translation,
                 sidecar_bed_type=metadata_defaults["sidecar_bed_value"],
             )
-        if (project.coating_layers and project.coating_layers.ranges) or (
+        if self.plate_z_boundaries_um is not None:
+            from core.plate_z_plan import plate_z_layer_ranges
+
+            component_inputs["layer_config_ranges"] = plate_z_layer_ranges(
+                self.plate_z_boundaries_um,
+                min_layer_height_mm=project_layout["min_layer_height"],
+                max_layer_height_mm=project_layout["max_layer_height"],
+            )
+        elif (project.coating_layers and project.coating_layers.ranges) or (
             not self.enable_relief and (
                 self.enable_base_layer_height_modifier
                 or self.effective_backing_infill_density_percent < 100
@@ -2085,6 +2112,7 @@ def export_scene_with_slicer_metadata(
     source_slot_indices: Mapping[str, int] | None = None,
     external_spool_material: str | None = None,
     coating_height_mm: float = 0.0,
+    plate_z_boundaries_um: Sequence[int] | None = None,
 ):
     """Export a Trimesh scene as the selected slicer's native 3MF project.
     将 Trimesh 场景导出为所选切片软件的原生 3MF 工程。
@@ -2237,6 +2265,7 @@ def export_scene_with_slicer_metadata(
         color_height_mm=float(color_height_mm),
         face_orientation=face_orientation,
         backing_infill_density_percent=backing_infill_density_percent,
+        plate_z_boundaries_um=plate_z_boundaries_um,
     )
     if resolved_project_slot_names:
         writer._set_project_palette(resolved_project_slot_names, preview_colors, source_slot_indices)

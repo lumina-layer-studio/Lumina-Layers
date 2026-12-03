@@ -1578,3 +1578,32 @@ def test_custom_wire_map_tracks_each_piece_crop_and_inversion(puzzle_harness, tm
     assert response.status_code == 200, response.text
     assert response.json()["piece_count"] == 2
     assert [bool(ink) for box, ink in sorted(occupancy)] == [True, False]
+
+
+@pytest.mark.parametrize("slicer", ["BambuStudio", "OrcaSlicer"])
+def test_plate_limit_precedes_piece_workers_for_opaque_oversized_puzzle(puzzle_harness, tmp_path, slicer):
+    store = puzzle_harness["store"]
+    sid = _seed_puzzle_generate_session(store, tmp_path)
+    store.put(sid, "cloisonne_wire_map_path", str(tmp_path / "puzzle.png"))
+    body = _generate_puzzle_body(sid)
+    body["params"].update(rows=6, cols=7, seed=0, target_height_mm=212)
+    body["params"]["params"].update(target_width_mm=212, printer_id="bambu-a1-mini", slicer=slicer,
+                                    enable_cloisonne=True, cloisonne_wire_source="custom")
+    result = puzzle_harness["client"].post("/api/convert/generate-puzzle", json=body)
+    assert result.status_code == 422, result.text
+    detail = result.json()["detail"]
+    assert detail["reason"] == "plate_limit_exceeded" and detail["recoverable"]
+    assert (detail["required_plates"], detail["max_plates"]) == (42, 36)
+    assert "减少" in detail["message"] and "Reduce" in detail["message"]
+    puzzle_harness["pool"].submit.assert_not_called()
+
+
+def test_piece_solid_error_reports_the_piece_label(puzzle_harness, tmp_path):
+    from core.errors import CloisonneSolidError
+    sid = _seed_puzzle_generate_session(puzzle_harness["store"], tmp_path)
+    puzzle_harness["pool"].submit = AsyncMock(side_effect=CloisonneSolidError("无法闭合 / NotManifold"))
+    result = puzzle_harness["client"].post("/api/convert/generate-puzzle", json=_generate_puzzle_body(sid))
+    assert result.status_code == 422, result.text
+    detail = result.json()["detail"]
+    assert detail["piece"] == "A1" and "A1" in detail["message"] and "NotManifold" in detail["message"]
+    assert detail["code"] == "cloisonne_invalid_solid" and detail["recoverable"]

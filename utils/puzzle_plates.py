@@ -13,11 +13,11 @@ if TYPE_CHECKING:
     from core.wipe_tower_placement import WipeTowerPlacementResult
     from utils.merged_bambu_3mf_writer import _SourceAssembly
 
-from core.errors import WipeTowerLayoutError
+from core.errors import PuzzleLayoutError, WipeTowerLayoutError
 
 
 PUZZLE_CLEARANCE_MM = 6.0
-_MAX_NATIVE_PLATES = 36
+MAX_NATIVE_PLATES = 36
 
 
 def _puzzle_packings(
@@ -39,7 +39,7 @@ def _puzzle_packings(
         row_height = max(row_height, depth)
     if shelf != transforms:
         yield shelf, False
-    if 1 < len(pieces) <= _MAX_NATIVE_PLATES:
+    if 1 < len(pieces) <= MAX_NATIVE_PLATES:
         # All plates share one validated envelope and native tower profile.
         max_width = max(width for width, _ in sizes)
         max_depth = max(depth for _, depth in sizes)
@@ -48,6 +48,16 @@ def _puzzle_packings(
             transform[9] = (max_width - width) / 2 - piece.min_x
             transform[10] = (max_depth - depth) / 2 - piece.min_y
         yield separate, True
+
+
+def puzzle_plate_limit_error(piece_count: int) -> PuzzleLayoutError:
+    return PuzzleLayoutError(
+        f"{piece_count} 块拼图无法安全放入单盘，按每块一盘需要 {piece_count} 盘，上限为 {MAX_NATIVE_PLATES} 盘。"
+        "请减少行列分格、分工程导出或使用大幅面分块。 / "
+        f"The {piece_count} pieces do not fit on one plate. One plate per piece needs {piece_count} plates "
+        f"and the limit is {MAX_NATIVE_PLATES}. Reduce the row or column count, split the project or use large-format tiling.",
+        "plate_limit_exceeded", piece_count=piece_count, required_plates=piece_count, max_plates=MAX_NATIVE_PLATES,
+    )
 
 
 def checked_puzzle_layout(
@@ -60,6 +70,7 @@ def checked_puzzle_layout(
         raise WipeTowerLayoutError(f"{printer} 缺少可打印床面。请选择有效机型。 / Select a printer with a printable bed.")
     xs, ys = zip(*area)
     width, depth = max(xs) - min(xs), max(ys) - min(ys)
+    fixed_tower = None
     for candidate, split in _puzzle_packings(pieces, transforms, width):
         if split and slicer not in {"OrcaSlicer", "BambuStudio"}:
             break
@@ -72,7 +83,11 @@ def checked_puzzle_layout(
         # The native solver validates both outer footprints against the actual
         # printable polygon, extruder-specific areas and bed exclusions.
         placement, _ = solve(candidate)
-        if placement is None or placement.requires_manual_adjustment:
+        if placement is None:
+            continue
+        if placement.requires_manual_adjustment:
+            if placement.reason == "no_safe_layout_with_fixed_tower":
+                fixed_tower = placement.tower_outer_bounds
             continue
         dx, dy = placement.model_translation
         origins = []
@@ -88,11 +103,32 @@ def checked_puzzle_layout(
         return positioned, placement, origins
     max_width = max(piece.max_x - piece.min_x for piece in pieces)
     max_depth = max(piece.max_y - piece.min_y for piece in pieces)
-    raise WipeTowerLayoutError(
+    if max_width > width or max_depth > depth:
+        raise PuzzleLayoutError(
+            f"拼块所需尺寸最大为 {max_width:.1f} × {max_depth:.1f} mm，超出 {printer} 的 "
+            f"{width:.1f} × {depth:.1f} mm 可打印床面。请缩小尺寸、增加分格或使用大幅面分块。 / "
+            f"Piece dimensions reach {max_width:.1f} × {max_depth:.1f} mm and exceed the "
+            f"{width:.1f} × {depth:.1f} mm {printer} bed. Reduce the size, add grid divisions or use large-format tiling.",
+            "piece_exceeds_bed", piece_size_mm=[max_width, max_depth], bed_size_mm=[width, depth],
+        )
+    if fixed_tower is not None:
+        bounds = f"X {fixed_tower.left:.1f}–{fixed_tower.right:.1f}, Y {fixed_tower.bottom:.1f}–{fixed_tower.top:.1f} mm"
+        raise PuzzleLayoutError(
+            f"固定擦料塔外沿（{bounds}）与 {printer} 可打印区域或拼块间距冲突。请开启自动摆塔，或将塔移至床面内的空位。 / "
+            f"The fixed tower envelope ({bounds}) has no safe clearance on the {width:.1f} × {depth:.1f} mm bed. "
+            "Enable automatic tower placement or move the tower to a clear position inside the printable bed.",
+            "fixed_tower_clearance", tower_bounds_mm=[fixed_tower.left, fixed_tower.bottom, fixed_tower.right, fixed_tower.top],
+            bed_size_mm=[width, depth],
+        )
+    if len(pieces) > MAX_NATIVE_PLATES and slicer in {"OrcaSlicer", "BambuStudio"}:
+        raise puzzle_plate_limit_error(len(pieces))
+    raise PuzzleLayoutError(
         f"拼块所需包围尺寸 {max_width:.1f} × {max_depth:.1f} mm，机型 {printer} 热床 {width:.1f} × {depth:.1f} mm，"
         "无法留足打印及擦料塔间距。请缩小尺寸、增加分格或使用大幅面分块。 / "
         f"Pieces require up to {max_width:.1f} × {max_depth:.1f} mm on the {width:.1f} × {depth:.1f} mm {printer} bed. "
-        "Reduce the size, add grid divisions or use large-format tiling to leave clearance for printing and the tower."
+        "Reduce the size, add grid divisions or use large-format tiling to leave clearance for printing and the tower.",
+        "placement_clearance",
+        piece_size_mm=[max_width, max_depth], bed_size_mm=[width, depth],
     )
 
 

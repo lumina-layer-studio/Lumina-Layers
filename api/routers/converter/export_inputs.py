@@ -1,7 +1,7 @@
 """Private, request-lifetime filesystem inputs for queued exports."""
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import ExitStack
 import os
 from pathlib import Path
@@ -11,23 +11,35 @@ from typing import TypeVar
 from anyio import CancelScope
 
 from api.errors import preview_session_expired
+from api.worker_pool import WorkerQueueCancellation, worker_queue_cancellation
 
 
 _Result = TypeVar("_Result")
 
 
-async def await_input_consumer(worker: Awaitable[_Result]) -> _Result:
-    """Drain a running worker before its request releases the input workspace."""
-    pending = asyncio.ensure_future(worker)
+async def await_input_consumer(
+    worker: Awaitable[_Result], *, discard: Callable[[_Result], None] | None = None,
+) -> _Result:
+    """Withdraw queued work or drain a running child before releasing its inputs."""
+    cancellation = WorkerQueueCancellation()
+    token = worker_queue_cancellation.set(cancellation)
+    try:
+        pending = asyncio.ensure_future(worker)
+    finally:
+        worker_queue_cancellation.reset(token)
     try:
         return await asyncio.shield(pending)
     except asyncio.CancelledError:
+        cancellation.cancel_queued()
+        # Repeated request cancellation must not interrupt file ownership.
         with CancelScope(shield=True):
             while not pending.done():
                 try:
-                    await asyncio.shield(pending)
+                    await asyncio.wait((pending,))
                 except asyncio.CancelledError:
                     continue
+            if not pending.cancelled() and pending.exception() is None and discard is not None:
+                discard(pending.result())
         raise
 
 

@@ -55,7 +55,8 @@ from api.workers.converter_workers import (
     _submit_puzzle_worker,
 )
 from config import ModelingMode as CoreModelingMode
-from config import LUTMetadata, MIN_PRINTABLE_ALPHA, TEMP_DIR, get_source_kind
+from config import LUTMetadata, MIN_PRINTABLE_ALPHA, TEMP_DIR, get_printer_profile, get_source_kind
+from core.errors import CloisonneSolidError
 from core.mesh_generators import rasterize_boundary_geometry
 from core.preview_analysis_cache import REQUIRED_PREVIEW_ANALYSIS_REUSE
 from core.projects.export import embed_project_in_generated_file
@@ -79,6 +80,7 @@ from core.material_dynamic_solver import (
     DynamicMaterialCandidateError,
     DynamicMaterialSolverError,
 )
+from utils.puzzle_plates import MAX_NATIVE_PLATES, puzzle_plate_limit_error
 from utils.bambu_3mf_writer import read_wipe_tower_placement_warnings
 from utils.fatcat_metadata import select_metadata_target
 from utils.merged_bambu_3mf_writer import MaterialSlot as WriterMaterialSlot, MergedWriteError
@@ -432,6 +434,27 @@ def _resolve_layout(
     return layout, layout_cache_key
 
 
+def _check_opaque_puzzle_plate_limit(layout: PuzzleLayout, source_rgba: np.ndarray, printer: str) -> None:
+    if layout.actual_piece_count <= MAX_NATIVE_PLATES or not np.all(source_rgba[..., 3] == 255):
+        return
+    bed = get_printer_profile(printer)
+    sx, sy = layout.total_width_mm / layout.width_px, layout.total_height_mm / layout.height_px
+    # Keep only opaque interiors past the cutter clearance and a pixel
+    # diagonal on both grids. Their sum is a lower bound on occupied area.
+    inset = (_PUZZLE_BOUNDARY_INSET_MM + np.sqrt(2) / _PUZZLE_WORKER_PIXELS_PER_MM) / min(sx, sy) + np.sqrt(2)
+    area = 0.
+    for piece in layout.pieces:
+        x0, y0, x1, y1 = piece.bbox_mm
+        if x1 - x0 > bed.bed_width or y1 - y0 > bed.bed_depth:
+            return  # The exact final footprint can report an oversized individual piece.
+        interior = Polygon(piece.polygon_px, piece.holes_px).buffer(-inset)
+        if interior.is_empty:
+            return  # This piece might be skipped during printable-cell extraction.
+        area += interior.area * sx * sy
+    if area > bed.bed_width * bed.bed_depth:
+        raise to_http_exception(puzzle_plate_limit_error(layout.actual_piece_count), "puzzle layout")
+
+
 def _crop_piece_arrays(
     source_rgba: np.ndarray,
     matched_rgb: np.ndarray,
@@ -714,14 +737,14 @@ async def _iter_puzzle_piece_results(
     batch_size = max(1, int(pool.max_workers))
     for start in range(0, len(jobs), batch_size):
         batch_jobs = jobs[start : start + batch_size]
-        pending = asyncio.gather(
-            *(
-                pool.submit(_submit_puzzle_worker, job.image_path, job.lut_path, job.params)
-                for job in batch_jobs
-            ),
-            return_exceptions=True,
-        )
-        results = await await_input_consumer(pending)
+
+        async def run_batch() -> list[dict[str, Any] | BaseException]:
+            return await asyncio.gather(
+                *(pool.submit(_submit_puzzle_worker, job.image_path, job.lut_path, job.params) for job in batch_jobs),
+                return_exceptions=True,
+            )
+
+        results = await await_input_consumer(run_batch())
 
         # gather keeps input order even when workers finish out of order.
         for job, result in zip(batch_jobs, results):
@@ -998,6 +1021,9 @@ async def _generate_puzzle_in_workspace(
         and source_rgba.shape[:2] != material_puzzle_analysis[0].shape[:2]
     ):
         raise preview_session_expired(_MATERIAL_PUZZLE_ANALYSIS_UNAVAILABLE_DETAIL)
+
+    if custom_wire_params and material_puzzle_analysis is None and metadata_target.slicer_id in {"BambuStudio", "OrcaSlicer"}:
+        _check_opaque_puzzle_plate_limit(layout, source_rgba, generate_params.printer_id)
 
     free_color_set = _resolve_free_color_set(session_data, generate_params)
     relief_global_max_height = _resolve_relief_global_max_height(session_data, generate_params)
@@ -1357,6 +1383,10 @@ async def _generate_puzzle_in_workspace(
             errors.append(f"{piece.label}: {exc or type(exc).__name__}")
         except (DynamicMaterialCandidateError, DynamicMaterialSolverError) as exc:
             _handle_core_error(exc, "puzzle piece generation")
+        except CloisonneSolidError as exc:
+            error = to_http_exception(exc, "puzzle piece geometry")
+            error.detail.update(piece=piece.label, message=f"拼块 / Piece {piece.label} · {exc.detail}")
+            raise error from exc
         except _EXPORT_INPUT_ERRORS as exc:
             raise to_http_exception(exc, "puzzle piece layout") from exc
         except BrokenProcessPool as exc:

@@ -65,6 +65,12 @@ class CloisonneChamberError(CoreValidationError, ValueError):
         self.error_type = "cloisonne_no_printable_chamber"
 
 
+class CloisonneSolidError(CoreValidationError):
+    def __init__(self, detail: str):
+        super().__init__(detail)
+        self.error_type = "cloisonne_invalid_solid"
+
+
 class CloisonneBudgetError(CoreValidationError):
     def __init__(self, detail: str):
         super().__init__(detail)
@@ -268,6 +274,13 @@ class WipeTowerLayoutError(CoreValidationError):
     def __init__(self, detail: str):
         super().__init__(detail)
         self.error_type = "wipe_tower_layout_unavailable"
+
+
+class PuzzleLayoutError(WipeTowerLayoutError):
+    def __init__(self, detail: str, reason: str = "", **measurements: object):
+        super().__init__(detail)
+        self.reason = reason
+        self.measurements = measurements
 
 
 class CoreDependencyError(CoreError):

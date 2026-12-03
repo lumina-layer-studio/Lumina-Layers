@@ -3,7 +3,7 @@
 from concurrent.futures import Future as ConcurrentFuture
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
-from contextvars import Context, copy_context
+from contextvars import Context, ContextVar, copy_context
 from multiprocessing.connection import wait as wait_for_process_exit
 from multiprocessing.context import SpawnContext
 from multiprocessing.process import BaseProcess
@@ -31,6 +31,24 @@ from core.task_parallelism_runtime import (
 )
 
 T = TypeVar("T")
+
+
+class WorkerQueueCancellation:
+    """Withdraw queued submissions without interrupting a child that owns files."""
+
+    def __init__(self) -> None:
+        self.cancelled = False
+        self.futures: list[ConcurrentFuture[Any]] = []
+
+    def cancel_queued(self) -> None:
+        self.cancelled = True
+        for future in self.futures:
+            future.cancel()
+
+
+worker_queue_cancellation: ContextVar[WorkerQueueCancellation | None] = ContextVar(
+    "worker_queue_cancellation", default=None,
+)
 
 _log = get_logger(__name__)
 
@@ -570,6 +588,9 @@ class WorkerPoolManager:
             if include_timing else _run_in_worker_with_context
         )
         submitted_ns = time.perf_counter_ns()
+        cancellation = worker_queue_cancellation.get()
+        if cancellation is not None and cancellation.cancelled:
+            raise asyncio.CancelledError
         # Capture and submit under the same lock. A shutdown cannot move this
         # request into a new service generation while it waits in the queue.
         with self._pool_lock:
@@ -595,6 +616,8 @@ class WorkerPoolManager:
                 raise
             executor_future.add_done_callback(lambda _completed: self._complete_task(token))
 
+        if cancellation is not None:
+            cancellation.futures.append(executor_future)
         future = asyncio.wrap_future(executor_future, loop=loop)
         # A disconnected caller does not own a running process's lifetime.
         # Consume a late exception even if nobody remains to await its result.

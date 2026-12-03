@@ -9,6 +9,7 @@ from scipy.spatial import cKDTree
 from shapely.geometry.base import BaseGeometry
 
 from core.cloisonne import CloisonneDesign
+from core.errors import CloisonneSolidError
 from core.export_materials import cloisonne_wire_material_name
 from core.vector_layer_geometry import _printable_polygon_parts
 from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm
@@ -30,9 +31,7 @@ def _cap_triangles(shape: BaseGeometry) -> np.ndarray:
     return coords
 
 
-def _wire_solid(shape: BaseGeometry, height: float, bevel: float) -> m3d.Manifold:
-    if bevel <= 0:
-        return _section(shape).extrude(height)
+def _bevel_solid(shape: BaseGeometry, height: float, bevel: float) -> m3d.Manifold:
     # One indexed shell. Welding two tangent extrusions can leave coincident
     # internal walls, which show up as zero-area rings in a slicer's section.
     shape = shapely.orient_polygons(shape)
@@ -59,9 +58,34 @@ def _wire_solid(shape: BaseGeometry, height: float, bevel: float) -> m3d.Manifol
     return m3d.Manifold(m3d.Mesh64(vertices, indices.astype(np.uint64).reshape(-1, 3)))
 
 
+def _wire_solid(shape: BaseGeometry, height: float, bevel: float) -> m3d.Manifold:
+    if not shape.is_valid:
+        raise _solid_error(shapely.is_valid_reason(shape))
+    try:
+        if bevel <= 0:
+            return _section(shape).extrude(height)
+        solid = _bevel_solid(shape, height, bevel)
+        if solid.status() == m3d.Error.NotManifold and shapely.get_precision(shape) > 0:
+            # A fixed-grid overlay can collapse a short crown edge on the shoulder
+            # alone. Overlay the same outlines in double precision so cap and
+            # shoulder triangulations retain the same boundary vertices.
+            solid = _bevel_solid(shapely.set_precision(shape, 0.), height, bevel)
+        return solid
+    except (shapely.errors.GEOSException, ValueError) as exc:
+        raise _solid_error(str(exc)) from exc
+
+
+def _solid_error(reason: str) -> CloisonneSolidError:
+    return CloisonneSolidError(
+        f"掐丝实体无法闭合（{reason}）。请简化细小轮廓或调整丝宽。 / "
+        f"The cloisonné solid could not be closed ({reason}). Simplify fine contours or adjust the wire width."
+    )
+
+
 def _mesh(solid: m3d.Manifold) -> trimesh.Trimesh:
-    if solid.status() != m3d.Error.NoError or solid.is_empty():
-        raise ValueError(f"Invalid cloisonné solid ({solid.status()})")
+    status = solid.status()
+    if status != m3d.Error.NoError or solid.is_empty():
+        raise _solid_error(status.name if status != m3d.Error.NoError else "empty")
     data = solid.to_mesh64()
     return trimesh.Trimesh(vertices=data.vert_properties[:, :3], faces=data.tri_verts,
                            process=False)

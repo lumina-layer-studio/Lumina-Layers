@@ -876,3 +876,28 @@ def test_non_custom_optical_crop_retains_native_closing_radius(tmp_path, source,
     assert result[0], result[3]
     with ZipFile(dest) as package:
         assert json.loads(package.read("Metadata/project_settings.config")).get("slice_closing_radius") != "0.0001"
+
+
+@pytest.mark.parametrize("piece", ["A2", "D2"])
+def test_clipped_puzzle_bevel_keeps_a_closed_sloping_crown(piece):
+    import shapely
+    from core.cloisonne_mesh import _mesh, _wire_solid
+    # Actual S06 wire footprints for the 212 mm, seed-zero 6 × 7 halo puzzle.
+    fixture = Path(__file__).parent / "fixtures/cloisonne/puzzle_wire_6x7.json"
+    shape = shapely.set_precision(shapely.geometry.shape(json.loads(fixture.read_text())[piece]), .0001)
+    solid = _wire_solid(shape, .8, .06).simplify(.0002)
+    mesh = _mesh(solid)
+    assert mesh.is_volume and np.all(np.bincount(mesh.edges_unique_inverse) == 2)
+    assert solid.slice(.799).area() < solid.slice(.741).area() < solid.slice(.73).area()
+    predicates = pytest.importorskip("igl.predicates", reason="optional exact mesh audit")
+    import igl
+    vertices = mesh.vertices.astype(np.float32).astype(np.float64)
+    assert igl.is_vertex_manifold(mesh.faces).all()
+    assert not len(predicates.find_self_intersections(vertices, mesh.faces)[1])
+
+
+def test_invalid_wire_geometry_has_an_actionable_domain_error():
+    from core.cloisonne_mesh import _wire_solid
+    from core.errors import CloisonneSolidError
+    with pytest.raises(CloisonneSolidError, match="Self-intersection"):
+        _wire_solid(Polygon([(0, 0), (1, 1), (0, 1), (1, 0)]), .8, .06)

@@ -32,7 +32,7 @@ COLORS = [(255, 0, 0), (0, 0, 0), (255, 255, 255)]
 
 def _write_piece(path: Path, *, slicer: str, printer: str, density: int,
                  modifier: bool, user_source: bool = True, layer_height_mm: float = 0.08,
-                 prime_volume: str | None = None, size: float = 16.) -> None:
+                 prime_volume: str | None = None, size: float = 16., fixed_tower_y: float | None = None) -> None:
     target = select_metadata_target(slicer=slicer, printer_id=printer,
         nozzle_size='0.4', device_profile_id=None, build_plate_id=None)
     materials = [{'name': name, 'colour': '#%02X%02X%02X' % color, 'material_type': 'PLA'}
@@ -55,13 +55,15 @@ def _write_piece(path: Path, *, slicer: str, printer: str, density: int,
     project['precise_outer_wall'] = '1'
     if prime_volume is not None:
         project['prime_volume'] = prime_volume
+    if fixed_tower_y is not None:
+        project.update(wipe_tower_x=['10'], wipe_tower_y=[str(fixed_tower_y)])
     writer = BambuStudio3MFWriter(output_path=str(path), settings={
         'layer_height': layer_height_mm, 'initial_layer_print_height': layer_height_mm,
     },
         printer_id=printer, slicer=slicer, nozzle_size='0.4',
         base_height_mm=4.8, color_height_mm=0.4, face_orientation='down',
         backing_infill_density_percent=density,
-        enable_base_layer_height_modifier=modifier)
+        enable_base_layer_height_modifier=modifier, enable_wipe_tower_auto_placement=fixed_tower_y is None)
     if user_source:
         writer._custom_template = project
     writer._set_project_palette(PALETTE, dict(zip(PALETTE, COLORS)))
@@ -308,13 +310,18 @@ def test_separated_custom_puzzle_keeps_assembly_coordinates(tmp_path, slicer, pr
     assert placement["placement_applied"]
 
 @pytest.mark.parametrize("slicer", ["OrcaSlicer", "BambuStudio"])
-@pytest.mark.parametrize("piece_size", [140., 260.])
-def test_custom_puzzle_checks_the_native_bed_before_writing(tmp_path, slicer, piece_size):
-    from core.errors import WipeTowerLayoutError
+@pytest.mark.parametrize(("printer", "piece_size", "auto_tower", "reason"), [
+    ("bambu-x1c", 140., True, None),
+    ("bambu-x1c", 260., True, "piece_exceeds_bed"),
+    ("bambu-a1-mini", 200., True, "piece_exceeds_bed"),
+    ("bambu-x1c", 32., False, "fixed_tower_clearance"),
+])
+def test_custom_puzzle_checks_the_native_bed_before_writing(tmp_path, slicer, printer, piece_size, auto_tower, reason):
+    from core.errors import PuzzleLayoutError
 
-    printer = "bambu-x1c"
     source, output = tmp_path / "source.3mf", tmp_path / "puzzle.3mf"
-    _write_piece(source, slicer=slicer, printer=printer, density=100, modifier=False, size=piece_size)
+    _write_piece(source, slicer=slicer, printer=printer, density=100, modifier=False, size=piece_size,
+                 fixed_tower_y=None if auto_tower else 255.)
     target = select_metadata_target(slicer=slicer, printer_id=printer,
                                     nozzle_size="0.4", device_profile_id=None, build_plate_id=None)
     slots = tuple(MaterialSlot(**slot) for slot in read_source_metadata(source, target=target)["slots"])
@@ -324,9 +331,15 @@ def test_custom_puzzle_checks_the_native_bed_before_writing(tmp_path, slicer, pi
                 preview_colors=dict(zip(PALETTE, COLORS)), slot_index_by_name=None,
                 printer_id=printer, nozzle_size="0.4", device_profile_id=None, build_plate_id=None,
                 metadata_target=target, overview_png_bytes=None, separate_print_positions=True)
-    if piece_size > 256:
-        with pytest.raises(WipeTowerLayoutError, match="260.0.*256.0.*large-format"):
-            assemble_puzzle_3mf(**args)
+    if reason:
+        with pytest.raises(PuzzleLayoutError) as error:
+            assemble_puzzle_3mf(**args, enable_wipe_tower_auto_placement=auto_tower)
+        assert error.value.reason == reason
+        if reason == "fixed_tower_clearance":
+            assert "自动摆塔" in error.value.detail and "Enable automatic tower placement" in error.value.detail
+        else:
+            assert error.value.measurements["piece_size_mm"] == [piece_size, piece_size]
+            assert "增加分格" in error.value.detail and "add grid divisions" in error.value.detail
         assert not output.exists()
         return
 

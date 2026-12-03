@@ -10,6 +10,7 @@ import httpx
 from fastapi import HTTPException
 from api.structured_logging import get_logger
 from core.errors import (
+    PuzzleLayoutError,
     CoreDependencyError,
     is_allocation_error,
     CachedPreviewAnalysisError,
@@ -281,6 +282,11 @@ def to_http_exception(exc: Exception, context: str) -> HTTPException:
         return HTTPException(status_code=status, detail={"code": exc.error_type, "message": exc.detail, "recoverable": True})
     if isinstance(exc, MaterialArchiveUnavailableError):
         return HTTPException(status_code=422, detail={"code": exc.error_type, "message": exc.detail})
+    if isinstance(exc, PuzzleLayoutError):
+        return HTTPException(422, detail={
+            "code": exc.error_type, "reason": exc.reason, "message": exc.detail,
+            "recoverable": True, **exc.measurements,
+        })
     if isinstance(exc, CoreValidationError):
         guidance = {
             "cloisonne_no_printable_chamber": "请增大画幅、减小丝宽或选择含可见图形的原图。",

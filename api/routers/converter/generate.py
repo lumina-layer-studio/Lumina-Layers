@@ -608,6 +608,14 @@ def _paths_refer_to_same_file(left: str | None, right: str | None) -> bool:
             return False
 
 
+def _discard_generated_model(result: dict, shared_preview: str | None = None) -> None:
+    """Release only the output files produced by this worker invocation."""
+    _remove_temp_path(result.get("threemf_path"))
+    glb = result.get("glb_path")
+    if glb and not _paths_refer_to_same_file(glb, shared_preview):
+        _remove_temp_path(glb)
+
+
 def _cache_field_path_or_tempfile(
     *,
     cache: dict,
@@ -2621,7 +2629,9 @@ async def convert_generate(
             lut_path,
             worker_params,
         )
-        result, worker_pool_timing = await await_input_consumer(work)
+        result, worker_pool_timing = await await_input_consumer(
+            work, discard=lambda completed: _discard_generated_model(completed[0], worker_params.get("preview_glb_path")),
+        )
     except _EXPORT_INPUT_ERRORS as exc:
         raise to_http_exception(exc, "3MF inputs") from exc
     except ModelSurfaceError as exc:
@@ -3127,7 +3137,7 @@ async def _generate_large_format_svg_native(
                     "tile_width_mm": tile_width_mm,
                     "tile_height_mm": tile_height_mm,
                 },
-            ))
+            ), discard=lambda completed: _remove_temp_path(completed.get("zip_path")))
         finally:
             _remove_temp_path(native_heightmap_path)
     except _EXPORT_INPUT_ERRORS as exc:
@@ -3807,7 +3817,7 @@ async def _generate_large_format_raster(
 
         for future_index, (label, fut) in enumerate(zip(tile_labels, futures)):
             try:
-                result = await await_input_consumer(fut)
+                result = await await_input_consumer(fut, discard=_discard_generated_model)
                 glb_path = result.get("glb_path")
                 if glb_path and os.path.exists(glb_path):
                     cleanup_paths.add(glb_path)

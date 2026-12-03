@@ -897,3 +897,70 @@ class TestMaxTasksPerChild:
             assert call.kwargs["max_workers"] == 1
             assert call.kwargs["max_tasks_per_child"] == 20
             assert call.kwargs["mp_context"].get_start_method() == "spawn"
+
+
+def _held_export(directory: Path, preview: Path | None = None):
+    (directory / "started").touch()
+    deadline = time.monotonic() + 30
+    while not (directory / "release").exists():
+        if time.monotonic() > deadline:
+            raise TimeoutError("Export test did not release its child")
+        time.sleep(.01)
+    mesh = directory / "finished.3mf"
+    mesh.write_bytes((directory / "input").read_bytes())
+    glb = preview or directory / "finished.glb"
+    if preview is None:
+        glb.write_bytes(b"finished preview")
+    return {"threemf_path": str(mesh), "glb_path": str(glb)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queued,shared", [(True, False), (False, False), (False, True)])
+async def test_cancel_export_with_a_single_real_worker(tmp_path, queued, shared):
+    from api.routers.converter.export_inputs import await_input_consumer
+    from api.routers.converter.generate import _discard_generated_model
+
+    pool = WorkerPoolManager(max_workers=1)
+    pool.start()
+    active = tmp_path / "active"
+    active.mkdir()
+    (active / "input").write_bytes(b"artwork")
+    preview = tmp_path / "original.glb"
+    preview.write_bytes(b"shared preview")
+
+    async def wait_until(predicate):
+        async with asyncio.timeout(20):
+            while not predicate():
+                await asyncio.sleep(.01)
+
+    blocker = None
+    try:
+        if queued:
+            blocker = asyncio.create_task(pool.submit(_held_export, active))
+            await wait_until((active / "started").exists)
+        directory = tmp_path / "queued" if queued else active
+        directory.mkdir(exist_ok=True)
+        task = asyncio.create_task(await_input_consumer(
+            pool.submit(_held_export, directory, preview if shared else None),
+            discard=lambda result: _discard_generated_model(result, str(preview)),
+        ))
+        if queued:
+            await wait_until(lambda: pool.outstanding_tasks == 2)
+        else:
+            await wait_until((directory / "started").exists)
+        task.cancel()
+        if not queued:
+            await asyncio.sleep(0)
+            assert not task.done()
+            (directory / "release").touch()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 10)
+        if queued:
+            assert not (directory / "started").exists() and pool.outstanding_tasks == 1
+        assert not (directory / "finished.3mf").exists() and not (directory / "finished.glb").exists()
+        assert preview.read_bytes() == b"shared preview"
+    finally:
+        (active / "release").touch()
+        if blocker is not None:
+            await blocker
+        pool.shutdown(wait=True)

@@ -319,7 +319,7 @@ export default function PuzzleSettings() {
                   <p key={`${warning}-${index}`}>
                     {warning === "wipe_tower_manual_adjustment_required"
                       ? t("wipe_tower_manual_adjustment_title")
-                      : warning}
+                      : t(warning)}
                   </p>
                 ))}
               </div>

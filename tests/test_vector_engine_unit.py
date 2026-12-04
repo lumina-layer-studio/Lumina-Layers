@@ -539,9 +539,13 @@ class TestVectorPublicApiCompatibility:
 
 class TestVectorFridgeMagnetBuildMeshRegression:
 
-    def test_build_mesh_reduces_board_volume_when_fridge_magnet_mode_enabled(self):
+    @pytest.mark.parametrize("face", ["up", "down"])
+    @pytest.mark.parametrize(("layer_height", "shell", "depth"), [(.08, .40, .80), (.06, .42, .84), (.12, .48, .84)])
+    def test_build_mesh_seals_the_magnet_inside_the_backing(self, face, layer_height, shell, depth):
         processor = _make_parse_only_processor()
         processor.color_mode = "4-Color"
+        processor.face_orientation = face
+        processor.layer_height_mm = layer_height
         analysis = VectorAnalysis(
             shape_data=[],
             clipped_shapes=[{"geometry": box(0, 0, 20, 20), "color": (255, 0, 0), "draw_order": 0}],
@@ -559,7 +563,7 @@ class TestVectorFridgeMagnetBuildMeshRegression:
 
         processor.enable_fridge_magnet = False
         processor.fridge_magnets = []
-        scene_without_cavity = processor.build_mesh(analysis=analysis, thickness_mm=1.2, structure_mode="Single-sided")
+        scene_without_cavity = processor.build_mesh(analysis=analysis, thickness_mm=1.6, structure_mode="Single-sided")
         board_without_cavity = scene_without_cavity.geometry["Board"]
 
         processor.enable_fridge_magnet = True
@@ -571,17 +575,25 @@ class TestVectorFridgeMagnetBuildMeshRegression:
                 "diameter_mm": 8.0,
                 "width_mm": None,
                 "height_mm": None,
-                "thickness_mm": 0.4,
+                "thickness_mm": 0.8,
                 "center_x_mm": 0.0,
                 "center_y_mm": 0.0,
             }
         ]
-        scene_with_cavity = processor.build_mesh(analysis=analysis, thickness_mm=1.2, structure_mode="Single-sided")
+        scene_with_cavity = processor.build_mesh(analysis=analysis, thickness_mm=1.6, structure_mode="Single-sided")
         board_with_cavity = scene_with_cavity.geometry["Board"]
 
         assert board_with_cavity.volume < board_without_cavity.volume
         assert board_with_cavity.bounds[0][0] == pytest.approx(board_without_cavity.bounds[0][0])
         assert board_with_cavity.bounds[1][0] == pytest.approx(board_without_cavity.bounds[1][0])
+
+        base_z = board_with_cavity.bounds[0, 2]
+        base_height = board_with_cavity.extents[2]
+        floor = shell if face == "up" else base_height - shell - depth
+        roof = floor + depth
+        for height, expected_contours in [(floor-.01, 1), (floor+.01, 2), (roof-.01, 2), (roof+.01, 1)]:
+            section = board_with_cavity.section(plane_origin=[0, 0, base_z + height], plane_normal=[0, 0, 1])
+            assert len(section.discrete) == expected_contours
 
     @pytest.mark.parametrize(
         ("magnet", "expected_footprint_area"),
@@ -1087,11 +1099,16 @@ class TestVectorPreviewBackingMaskRegression:
 
 class TestVectorCoatingBuildMeshRegression:
 
-    @pytest.mark.parametrize("enable_relief", [False, True])
+    @pytest.mark.parametrize(("color_mode", "enable_relief"), [
+        ("4-Color", True), ("5-Color Extended", False), ("4-Color", False),
+        ("6-Color", False), ("8-Color", False), ("Material Archive", False),
+    ])
     @pytest.mark.parametrize("with_outline", [False, True])
-    def test_face_up_coating_follows_the_optical_surface(self, with_outline: bool, enable_relief: bool) -> None:
+    def test_face_up_coating_follows_the_optical_surface(self, with_outline: bool, color_mode: str, enable_relief: bool) -> None:
         processor = _make_parse_only_processor()
-        processor.color_mode = "4-Color" if enable_relief else "5-Color Extended"
+        processor.color_mode = color_mode
+        processor.material_source = "material_archive" if color_mode == "Material Archive" else "lut"
+        processor.face_orientation = "up" if not enable_relief and color_mode != "5-Color Extended" else None
         processor.enable_coating = True
         processor.coating_height_mm = PrinterConfig.LAYER_HEIGHT
         processor.enable_outline = with_outline

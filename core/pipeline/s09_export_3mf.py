@@ -232,6 +232,7 @@ def run(ctx: dict) -> dict:
             base_height_mm=plan.base_height_mm,
             color_height_mm=plan.color_height_mm,
             face_orientation=plan.structure.face,
+            backing_planes_mm=plan.backing_planes_mm,
             backing_infill_density_percent=plan.backing.requested_density,
             cover_source=_cover_path,
             coating_height_mm=plan.coating_height_mm,

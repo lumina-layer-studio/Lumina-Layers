@@ -1,5 +1,6 @@
 import { useRef, useEffect, useMemo, useState, useCallback } from "react";
 import { ScissorsIcon } from "@heroicons/react/24/outline";
+import { effectiveViewingFace, viewingFaceLock } from "../../stores/converter/sources";
 import { useShallow } from "zustand/react/shallow";
 import {
   useConverterStore,
@@ -158,6 +159,7 @@ function localizeLargeFormatWarning(
   if (warning === WIPE_TOWER_MANUAL_WARNING_CODE) {
     return t("wipe_tower_manual_adjustment_warning");
   }
+  if (warning === "anycubic_save_copy_fine_layer_notice") return t(warning);
   return warning;
 }
 
@@ -1212,6 +1214,10 @@ export default function BasicSettings() {
     : enable_relief
       ? t("basic_backing_infill_disabled_relief")
       : null;
+  const viewingFace = useConverterStore(effectiveViewingFace);
+  const faceLock = useConverterStore(viewingFaceLock);
+  const setFaceOrientation = useConverterStore((s) => s.setFaceOrientation);
+  const faceReason = faceLock ? t(`face_${faceLock}`) : null;
   const structureModeDisabledReason = modelSurfaceEnabled
     ? t("basic_structure_mode_disabled_model_surface")
     : enable_relief
@@ -1771,6 +1777,19 @@ export default function BasicSettings() {
             {t("basic_structure_mode_five_color_hint")}
           </p>
         )}
+      </Block>
+
+      <Block>
+        <RadioGroup
+          label={t("viewing_face")}
+          tooltip={t("viewing_face_hint")}
+          value={viewingFace}
+          options={[{ value: "down", label: t("face_down") }, { value: "up", label: t("face_up") }]}
+          columns={2}
+          disabled={faceReason !== null}
+          onChange={(value) => setFaceOrientation(value === "up" ? "up" : "down")}
+        />
+        {faceReason && <p className="-mt-2 text-xs leading-5 text-[var(--text-secondary)]">{faceReason}</p>}
       </Block>
 
       <Block>

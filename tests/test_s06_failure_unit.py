@@ -104,7 +104,7 @@ def test_missing_or_rejected_heightmap_does_not_succeed(
     ("settings", "builder"),
     [
         ({}, "_build_voxel_matrix"),
-        ({"enable_relief": True, "color_height_map": {}}, "_build_voxel_matrix"),
+        ({"enable_relief": True, "color_height_map": {}}, "_build_voxel_matrix_faceup"),
         ({"enable_relief": True, "color_height_map": {"#ffffff": 2.4}}, "_build_relief_voxel_matrix"),
         ({"enable_cloisonne": True, "enable_relief": True, "height_mode": "heightmap"}, "_build_cloisonne_voxel_matrix"),
         ({"color_mode": "5-Color Extended", "enable_cloisonne": True, "enable_relief": True, "height_mode": "heightmap"}, "_build_cloisonne_voxel_matrix"),

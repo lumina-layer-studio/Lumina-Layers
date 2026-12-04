@@ -1492,6 +1492,7 @@ beforeEach(() => {
 
       useConverterStore.setState({
         enable_fridge_magnet: true,
+        face_orientation: "down",
         fridge_magnets: fridgeMagnets,
         selectedFridgeMagnetId: "magnet-1",
         modelBounds,
@@ -1524,6 +1525,10 @@ beforeEach(() => {
       expect(capturedFridgeMagnet3DProps?.onUpdateMagnetCenter).toBe(
         useConverterStore.getState().updateFridgeMagnetCenter,
       );
+      const faceDownProxy = capturedFridgeMagnet3DProps;
+      act(() => useConverterStore.setState({ face_orientation: "up" }));
+      expect(capturedFridgeMagnet3DProps).toEqual(faceDownProxy);
+      act(() => useConverterStore.setState({ face_orientation: "down" }));
     });
 
   });

@@ -15,6 +15,7 @@ Design rules:
 """
 
 import logging
+from typing import Literal
 
 from config import SVG_PIXELS_PER_MM_DEFAULT
 
@@ -964,6 +965,7 @@ def worker_batch_convert_item(
     external_spool_material: str | None = None,
     materials_dir: str | None = None,
     cloisonne_options: dict | None = None,
+    face_orientation: Literal["down", "up"] | None = None,
 ) -> dict:
     """Execute a single batch conversion item in a worker process.
     在工作进程中执行单个批量转换项。
@@ -1067,6 +1069,7 @@ def worker_batch_convert_item(
         spacer_thick=spacer_thick,
         backing_infill_density_percent=backing_infill_density_percent,
         structure_mode=structure_mode,
+        face_orientation=face_orientation,
         color_mode=color_mode,
         color_layers=color_layers,
         layer_height_mm=layer_height_mm,
@@ -1472,6 +1475,7 @@ def worker_generate_model_surface_overlay(
     # Keep the worker entry point safe when called outside the HTTP router.
     # A model surface has one display side; a second colour stack would be
     # embedded behind the uploaded body and reappear in upper slicer layers.
+    converter_params["face_orientation"] = "down"
     converter_params["structure_mode"] = "Single-sided"
     converter_params["enable_relief"] = False
     converter_params["enable_cloisonne"] = False
@@ -1681,7 +1685,7 @@ def worker_generate_large_format_svg_native(
     )
     from utils.bambu_3mf_writer import (
         export_scene_with_bambu_metadata,
-        read_wipe_tower_placement_warnings,
+        read_export_warnings,
     )
 
     log = get_logger(__name__)
@@ -1925,6 +1929,7 @@ def worker_generate_large_format_svg_native(
         layer_height_mm=layer_height_mm,
     )
 
+    vector_processor.face_orientation = worker_ctx["bambu_face_orientation"]
     vector_processor.enable_outline = bool(params.get("enable_outline", False))
     vector_processor.outline_width_mm = float(params.get("outline_width", 2.0))
     vector_processor.enable_coating = bool(params.get("enable_coating", False))
@@ -1959,7 +1964,8 @@ def worker_generate_large_format_svg_native(
     except (TypeError, ValueError):
         requested_backing_color_id = 0
 
-    layer_height_setting = f"{layer_height_mm:g}"
+    tile_plan = resolve_export_plan(worker_ctx)
+    tile_layer_settings = tile_plan.layer_settings()
 
     successful_paths: list[tuple[str, str]] = []
     tile_warnings: list[str] = []
@@ -2168,10 +2174,8 @@ def worker_generate_large_format_svg_native(
                 output_path=tile_3mf_path,
                 slot_names=slot_export_names,
                 preview_colors=preview_colors,
-                settings={
-                    "layer_height": layer_height_setting,
-                    "initial_layer_height": layer_height_setting,
-                },
+                settings=tile_layer_settings,
+                backing_planes_mm=tile_plan.backing_planes_mm,
                 color_mode=tile_processor.color_mode,
                 printer_id=params.get("printer_id", "bambu-h2d"),
                 slicer=params.get("slicer", "BambuStudio"),
@@ -2208,7 +2212,7 @@ def worker_generate_large_format_svg_native(
                     False if material_source == "material_archive" else None
                 ),
             )
-            for warning_code in read_wipe_tower_placement_warnings(tile_3mf_path):
+            for warning_code in read_export_warnings(tile_3mf_path):
                 if warning_code not in tile_warnings:
                     tile_warnings.append(warning_code)
             successful_paths.append(

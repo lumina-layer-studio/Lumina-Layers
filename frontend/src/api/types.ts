@@ -170,6 +170,7 @@ export type ConvertGenerateRequest = ConvertPreviewRequest & {
   project_revision_file_id?: string;
   spacer_thick: number;
   backing_infill_density_percent?: number;
+  face_orientation?: "down" | "up";
   structure_mode: StructureMode;
   separate_backing: boolean;
   backing_output?: BackingOutput;
@@ -2082,6 +2083,7 @@ export interface WarningEntry {
     | "plate-overflow"
     | "preview-limited"
     | "wipe_tower_manual_adjustment_required"
+    | "anycubic_save_copy_fine_layer_notice"
     | (string & {});
   /** Server-rendered human-readable text; only used as fallback. */
   message: string;
@@ -2151,6 +2153,7 @@ export interface BatchConvertParams {
   target_width_mm: number;
   spacer_thick: number;
   backing_infill_density_percent?: number;
+  face_orientation?: "down" | "up";
   structure_mode: string;
   color_mode: string;
   modeling_mode: string;
@@ -2286,6 +2289,7 @@ export interface RecipeSwatchRequest {
   block_size_mm?: number;
   gap_mm?: number;
   cols?: number;
+  face_orientation?: "down" | "up";
   structure_mode?: string;
   printer_id?: string;
   slicer?: string;
@@ -2317,6 +2321,7 @@ export interface MaterialRecipeSwatchRequest {
   block_size_mm?: number;
   gap_mm?: number;
   cols?: number;
+  face_orientation?: "down" | "up";
   structure_mode?: string;
   printer_id?: string;
   slicer?: string;

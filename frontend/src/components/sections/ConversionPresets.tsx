@@ -38,6 +38,7 @@ export default function ConversionPresets() {
   const summary = (p: ConversionParameters) => [
     t(p.source_version === "material" ? "conversion_preset_material" : "conversion_preset_lut"),
     t(p.structure_mode === StructureMode.SINGLE_SIDED ? "conversion_preset_single" : "conversion_preset_double"),
+    ...(p.structure_mode === StructureMode.SINGLE_SIDED ? [t(p.face_orientation === "up" ? "face_up" : "face_down")] : []),
     `${t("conversion_preset_long_edge")} ${p.size_mm} mm`,
     ...(p.source_version === "material" ? [`${t(p.materialDynamicLayerCountEnabled ? "conversion_preset_dynamic" : "conversion_preset_fixed")} ${p.materialDynamicLayerCountEnabled ? `${p.materialMinLayerCount}–${p.materialMaxLayerCount}` : p.materialLayerCount} ${t("conversion_preset_layers")}`] : []),
     ...(p.source_version === "material" ? [`${t("conversion_preset_layer_height")} ${p.materialLayerHeightMm} mm`] : []),

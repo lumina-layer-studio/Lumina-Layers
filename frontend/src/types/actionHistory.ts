@@ -106,6 +106,7 @@ export interface AdvancedParamsDimensions {
  * 包含结构与建模模式，以及会影响最终 3MF 输出的开关与阈值。
  */
 export interface AdvancedParamsGeneration {
+  face_orientation?: "down" | "up";
   structure_mode: string;
   modeling_mode: string;
   color_layers: number | null;

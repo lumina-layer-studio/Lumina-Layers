@@ -15,6 +15,7 @@ import { discardResourceCalibration, useMaterialTrialStore } from "../stores/con
 import { useMaterialGuideStore } from "../stores/materialGuideStore";
 import TutorialTour from "../components/tutorial/TutorialTour";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import CoatingSettings from "../components/sections/CoatingSettings";
 import BasicSettings from "../components/sections/BasicSettings";
 import BedSizeSelector from "../components/sections/BedSizeSelector";
 import { useConverterStore } from "../stores/converter";
@@ -260,6 +261,8 @@ beforeEach(() => {
     bedSizes: [],
     largeFormatEnabled: false,
     spacer_thick: 0.64,
+    face_orientation: "down",
+    enable_cloisonne: false,
     structure_mode: StructureModeEnum.SINGLE_SIDED,
     modeling_mode: ModelingModeEnum.HIGH_FIDELITY,
     enable_relief: false,
@@ -1050,6 +1053,36 @@ describe("BasicSettings", () => {
     expect(useConverterStore.getState().enableCrop).toBe(true);
     expect(screen.queryByRole("button", { name: "裁切与旋转" })).not.toBeInTheDocument();
     expect(screen.queryByText("图像旋转")).not.toBeInTheDocument();
+  });
+
+  it("restores the single-sided preference and updates the coating hint", () => {
+    useConverterStore.setState({ enable_coating: true, enable_fridge_magnet: false });
+    render(<><BasicSettings /><CoatingSettings /></>);
+    const up = screen.getByRole("radio", { name: "朝上" });
+    fireEvent.click(up);
+    expect(up).toBeChecked();
+    expect(screen.getByText(/观看面朝上打印/)).toBeVisible();
+    fireEvent.click(screen.getByRole("radio", { name: "双面" }));
+    expect(up).toBeDisabled();
+    expect(screen.queryByText(/观看面朝上打印/)).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: "单面" }));
+    expect(up).toBeEnabled();
+    expect(up).toBeChecked();
+  });
+
+  it.each([
+    { enable_relief: true },
+    { enable_cloisonne: true },
+    { color_mode: ColorModeEnum.FIVE_COLOR_EXT },
+  ])("shows a fixed top face without overwriting the preference (%o)", (mode) => {
+    useConverterStore.setState(mode);
+    render(<BasicSettings />);
+    const up = screen.getByRole("radio", { name: "朝上" });
+    expect(up).toBeDisabled();
+    expect(up).toBeChecked();
+    act(() => useConverterStore.setState({ enable_cloisonne: false, enable_relief: false, color_mode: ColorModeEnum.FOUR_COLOR_RYBW }));
+    expect(up).toBeEnabled();
+    expect(screen.getByRole("radio", { name: "朝下" })).toBeChecked();
   });
 
   it("keeps structure and backing-infill controls visible but disabled in model texture mode", () => {

@@ -314,6 +314,7 @@ export function computeCoatingPreviewLayers({
   coatingHeightMm,
   layerHeightMm,
   structureMode,
+  faceUp = false,
   enableRelief,
   spacerThickMm,
   visibleColorHeightMm,
@@ -321,6 +322,7 @@ export function computeCoatingPreviewLayers({
   coatingHeightMm: number;
   layerHeightMm: number;
   structureMode: string;
+  faceUp?: boolean;
   enableRelief: boolean;
   spacerThickMm: number;
   visibleColorHeightMm: number;
@@ -333,6 +335,10 @@ export function computeCoatingPreviewLayers({
 
   const colorHeight = finiteNonNegative(visibleColorHeightMm);
   const spacerHeight = finiteNonNegative(spacerThickMm);
+  if (faceUp) {
+    const top = spacerHeight + colorHeight;
+    return [{ zMin: roundMillimetres(top), zMax: roundMillimetres(top + coatingHeight) }];
+  }
   const doubleSided = structureMode.includes("Double") && !enableRelief;
   const lowerSurface = doubleSided ? -colorHeight : 0;
   const layers: CoatingPreviewLayer[] = [{

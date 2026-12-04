@@ -3,6 +3,7 @@ import { useMemo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useGLTF } from "@react-three/drei";
 import { configureGltfTransport } from "../utils/gltfTransport";
 import * as THREE from "three";
+import { effectiveViewingFace } from "../stores/converter/sources";
 import { useConverterStore } from "../stores/converter";
 import {
   cloneObjectTreeWithOwnedResources,
@@ -731,6 +732,7 @@ function InteractiveModelViewer({
   coatingHeightMm = 0.08,
   printingLayerHeightMm = 0.08,
 }: InteractiveModelViewerProps) {
+  const faceUp = useConverterStore((state) => effectiveViewingFace(state) === "up");
   const { scene } = useGLTF(url, true, true, configureGltfTransport);
   const groupRef = useRef<THREE.Group>(null);
   useGltfCacheLifecycle(url, useGLTF.clear);
@@ -1316,6 +1318,7 @@ function InteractiveModelViewer({
           onReadyChange={setHeightmapReady}
         />
         <CoatingPreview3D
+          faceUp={faceUp}
           enabled={applyQuickPreviewGeometry && enableCoating}
           backingMesh={backingMesh}
           coatingHeightMm={coatingHeightMm}

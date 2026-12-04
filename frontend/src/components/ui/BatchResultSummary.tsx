@@ -127,6 +127,9 @@ export default function BatchResultSummary({ result }: BatchResultSummaryProps) 
             </StatusBanner>
           );
         }
+        if (w.code === "anycubic_save_copy_fine_layer_notice") {
+          return <StatusBanner key={w.code} tone="info">{t(w.code)}</StatusBanner>;
+        }
         if (w.code === "wipe_tower_manual_adjustment_required") {
           return (
             <StatusBanner

@@ -1125,6 +1125,29 @@ class TestBatchWorkerPoolSubmit:
         }
         assert {key: worker_args.get(key) for key in expected_options} == expected_options
 
+    @pytest.mark.parametrize("wire_enabled,preference", [(False, "up"), (True, "down")])
+    def test_batch_preserves_wire_options_and_single_sided_preference(
+        self, wire_enabled: bool, preference: str,
+    ) -> None:
+        _mock_pool.submit = AsyncMock(return_value=_make_worker_result("art.png", 30.0, 20.0))
+        with (
+            patch("api.routers.converter.generate.LUTManager.get_lut_path", return_value="/tmp/fake.npy"),
+            patch("utils.merged_bambu_3mf_writer.MergedBambu3MFWriter.write", _noop_3mf_write),
+        ):
+            response = client.post("/api/convert/batch", files=[("images", _make_test_image_buf())], data={
+                "lut_name": "test_lut", "structure_mode": "Single-sided", "face_orientation": preference,
+                "enable_cloisonne": str(wire_enabled).lower(), "cloisonne_wire_source": "lineart",
+            })
+        assert response.status_code == 200
+        worker, *args = _mock_pool.submit.call_args.args
+        params = inspect.signature(worker).bind(*args).arguments
+        assert params["face_orientation"] == preference
+        if wire_enabled:
+            assert params["cloisonne_options"]["enable_cloisonne"] is True
+            assert params["cloisonne_options"]["cloisonne_wire_source"] == "lineart"
+        else:
+            assert params["cloisonne_options"] is None
+
     @pytest.mark.parametrize("portable", [False, True])
     def test_batch_submits_material_archive_source_to_worker(self, portable: bool, tmp_path: Path) -> None:
         """Batch endpoint forwards material-archive source params to worker."""
@@ -1852,8 +1875,8 @@ class TestBatchMergeFlow:
                 _noop_3mf_write,
             ),
             patch(
-                "api.routers.converter.generate.read_wipe_tower_placement_warnings",
-                return_value=["wipe_tower_manual_adjustment_required"],
+                "api.routers.converter.generate.read_export_warnings",
+                return_value=["wipe_tower_manual_adjustment_required", "anycubic_save_copy_fine_layer_notice"],
             ),
         ):
             response = client.post(
@@ -1865,7 +1888,8 @@ class TestBatchMergeFlow:
         assert response.status_code == 200
         body = response.json()
         assert body["download_url"] is not None
-        assert body["warnings"] == [
+        assert body["warnings"][1]["code"] == "anycubic_save_copy_fine_layer_notice"
+        assert body["warnings"][:1] == [
             {
                 "code": "wipe_tower_manual_adjustment_required",
                 "message": (
@@ -2418,6 +2442,10 @@ class TestBatchMergeFlow:
 
         with (
             patch(
+                "api.routers.converter.generate.read_export_warnings",
+                return_value=["anycubic_save_copy_fine_layer_notice"],
+            ),
+            patch(
                 "api.routers.converter.generate.LUTManager.get_lut_path",
                 return_value="/tmp/fake.npy",
             ),
@@ -2447,7 +2475,9 @@ class TestBatchMergeFlow:
         body = response.json()
         assert body["status"] == "partial"
         assert body["download_url"] is None
-        assert body["warnings"][0]["code"] == "merge-unavailable"
+        assert [entry["code"] for entry in body["warnings"]] == [
+            "merge-unavailable", "anycubic_save_copy_fine_layer_notice",
+        ]
         assert all(item["download_url"] for item in body["results"])
         assert private_path not in response.text
         assert "Permission denied" not in response.text

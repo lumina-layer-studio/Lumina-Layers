@@ -6524,6 +6524,16 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "控制深层背板的填充率，平面拼图也可使用。靠近观赏面的保护区域始终保持 100% 实心；浮雕模式固定为 100%。",
     en: "Controls infill in the deeper backing, including flat puzzles. The protected zone next to the viewing surface always stays 100% solid; relief mode stays at 100%.",
   },
+  viewing_face: { zh: "观赏面朝向", en: "Viewing Face" },
+  face_down: { zh: "朝下", en: "Face Down" },
+  face_up: { zh: "朝上", en: "Face Up" },
+  viewing_face_hint: {
+    zh: "朝下（推荐）时，图案自动水平镜像，成品正面呈现打印板的光滑或纹理效果。朝上时，图案按原方向打印在顶层，可直接观察图案成形并保留顶面纹理。",
+    en: "Face Down (recommended) mirrors the image horizontally and gives the artwork the finish of the build plate. Face Up prints the artwork on top in its original orientation, so the pattern stays visible during printing and takes on the top layer finish.",
+  },
+  face_double: { zh: "双面打印的正反两面均为观赏面", en: "Both sides are viewing surfaces in double-sided mode." },
+  face_fixed_up: { zh: "当前模式将图案打印在顶层，观赏面固定朝上", en: "This mode prints the artwork on top, fixing the viewing face upwards." },
+  face_model_surface: { zh: "观赏面由所选模型表面决定", en: "The selected model surface determines the viewing face." },
   basic_structure_mode: {
     zh: "单面/双面打印",
     en: "Single/Double-sided Printing",
@@ -6677,6 +6687,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   large_format_partial_result: {
     zh: "仅部分切片生成成功。下载包缺少以下切片：{tiles}。请重新生成这些部分后再拼装。",
     en: "Only some tiles were generated. The download is missing: {tiles}. Generate these tiles again before assembling the model.",
+  },
+  anycubic_save_copy_fine_layer_notice: {
+    zh: "请保留 Lumina 生成的原始 3MF，并直接用它切片和导出 G-code。在 AnycubicSlicerNext 中另存项目后，重开副本可能会恢复系统默认的最低层高，丢失 0.04 mm 等精细层。",
+    en: "Keep the original 3MF from Lumina and use it to slice and export G-code. Reopening a copy saved in AnycubicSlicerNext can restore the printer’s default minimum layer height and omit fine layers such as 0.04 mm.",
   },
   wipe_tower_manual_adjustment_title: {
     zh: "打印前请手动检查摆放",

@@ -182,6 +182,28 @@ def test_real_puzzle_can_disable_final_tower_planning(tmp_path, slicer, printer)
     assert _ranges(output) is not None
 
 
+def test_anycubic_puzzle_preserves_machine_scope_for_thin_layers(tmp_path: Path) -> None:
+    slicer, printer = "AnycubicSlicerNext", "anycubic-kobra-x"
+    source, output = tmp_path / "piece.3mf", tmp_path / "puzzle.3mf"
+    _write_piece(source, slicer=slicer, printer=printer, density=100, modifier=False,
+                 layer_height_mm=.04, user_source=False)
+    target = select_metadata_target(slicer=slicer, printer_id=printer, nozzle_size="0.4",
+                                    device_profile_id=None, build_plate_id=None)
+    slots = tuple(MaterialSlot(**slot) for slot in read_source_metadata(source, target=target)["slots"])
+    assemble_puzzle_3mf(
+        piece_sources=[PuzzlePiece3MFSource(name, str(source), x, 0) for name, x in (("A1", 0), ("A2", 20))],
+        piece_slots=[slots, slots], output_path=str(output), slot_names=PALETTE,
+        preview_colors=dict(zip(PALETTE, COLORS)), slot_index_by_name=None, printer_id=printer,
+        nozzle_size="0.4", device_profile_id=None, build_plate_id=None, metadata_target=target, overview_png_bytes=None,
+    )
+    project = _project(output)
+    scopes = project["different_settings_to_system"]
+    assert project["min_layer_height"] == ["0.04"]
+    assert len(scopes) == len(project["filament_colour"]) + 2
+    assert "min_layer_height" in scopes[-1].split(";")
+    assert all("min_layer_height" not in scope.split(";") for scope in scopes[:-1])
+
+
 def test_orca_puzzle_places_tower_using_native_default_or_selected_prime_volume(tmp_path: Path) -> None:
     slicer, printer = "OrcaSlicer", "bambu-p1s"
     target = select_metadata_target(

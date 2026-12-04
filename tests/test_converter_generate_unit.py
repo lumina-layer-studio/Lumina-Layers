@@ -202,6 +202,28 @@ def test_generate_response_exposes_worker_pool_timing() -> None:
     assert performance["endpoint_post_worker_ms"] >= 0.0
 
 
+@pytest.mark.parametrize(("extra", "expected"), [({}, "down"), ({"face_orientation": "up"}, "up")])
+def test_generate_single_viewing_face_reaches_worker(extra, expected) -> None:
+    from core.print_layers import resolve_export_plan
+
+    sid = _create_session_with_preview_and_files(_test_store)
+    _mock_pool.submit = AsyncMock(return_value={"threemf_path": "/tmp/out.3mf", "glb_path": None, "status_msg": "OK"})
+    with patch("os.path.exists", return_value=True):
+        response = client.post("/api/convert/generate", json={
+            "session_id": sid, "params": {"lut_name": "test_lut", "structure_mode": "Single-sided", **extra},
+        })
+    assert response.status_code == 200, response.text
+    assert resolve_export_plan(_mock_pool.submit.call_args.args[3]).structure.face == expected
+
+
+def test_generate_invalid_viewing_face_is_rejected_before_work() -> None:
+    response = client.post("/api/convert/generate", json={
+        "session_id": "test", "params": {"lut_name": "test_lut", "face_orientation": "sideways"},
+    })
+    assert response.status_code == 422
+    assert any(error["loc"][-1] == "face_orientation" for error in response.json()["detail"])
+
+
 def test_generate_rejects_stale_editor_content_revision_before_worker() -> None:
     """Generation must not combine a stale editor snapshot with current cache."""
 
@@ -315,15 +337,15 @@ def test_generate_response_forwards_embedded_wipe_tower_warning() -> None:
     with (
         patch("os.path.exists", return_value=True),
         patch(
-            "api.routers.converter.generate.read_wipe_tower_placement_warnings",
-            return_value=["wipe_tower_manual_adjustment_required"],
+            "api.routers.converter.generate.read_export_warnings",
+            return_value=["wipe_tower_manual_adjustment_required", "anycubic_save_copy_fine_layer_notice"],
         ),
     ):
         response = client.post("/api/convert/generate", json=payload)
 
     assert response.status_code == 200, response.text
     assert response.json()["warnings"] == [
-        "wipe_tower_manual_adjustment_required"
+        "wipe_tower_manual_adjustment_required", "anycubic_save_copy_fine_layer_notice",
     ]
 
 
@@ -348,7 +370,7 @@ async def test_large_format_raster_forwards_embedded_tile_warning(tmp_path) -> N
     warning_code = "wipe_tower_manual_adjustment_required"
     try:
         with patch(
-            "api.routers.converter.generate.read_wipe_tower_placement_warnings",
+            "api.routers.converter.generate.read_export_warnings",
             return_value=[warning_code],
         ):
             result = await _generate_large_format_raster(

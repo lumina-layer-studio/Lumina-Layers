@@ -40,7 +40,10 @@ from core.mesh_export_parts import (
     get_mesh_export_part_ranges,
     mesh_export_parts_are_conditional,
 )
-from core.print_layers import BackingProcess
+from core.print_layers import (
+    BackingProcess, MAX_LAYER_HEIGHT_NOZZLE_RATIO,
+    compatible_backing_layer_height_mm as _resolve_compatible_base_layer_height_mm,
+)
 from core.backing_infill import (
     get_viewing_surface_solid_z_ranges,
     resolve_effective_backing_infill_density_percent,
@@ -60,6 +63,7 @@ from utils.bambu_3mf_cover import (
 )
 from utils.slicer_3mf_metadata import complete_native_metadata
 from utils.slicer_3mf_support import (
+    complete_anycubic_purge_volumes,
     DEFAULT_EXPORT_SETTINGS, export_process_settings,
     resolve_export_device as _resolve_export_device,
     build_wipe_tower_placement_request as _build_wipe_tower_placement_request,
@@ -88,6 +92,8 @@ from utils.fatcat_metadata import (
     select_user_template_metadata_target,
     patch_wipe_tower,
     read_project_layout,
+    has_machine_layer_minimum,
+    register_machine_layer_minimum,
     read_project_material_slots,
     read_placement_warnings,
     serialize_layer_config_ranges,
@@ -101,8 +107,6 @@ log = get_logger(__name__)
 
 # Lazy import: avoid loading the native 3MF extension until export is requested.
 _n3mf = None
-_LAYER_HEIGHT_GRID_MM = 0.02
-_MAX_LAYER_HEIGHT_NOZZLE_RATIO = 0.7
 _COATING_Z_TOLERANCE_MM = 1e-7
 
 _LayerHeightRange = tuple[float, float, float]
@@ -332,89 +336,6 @@ def _queue_n3mf_mesh_object(
     return int(object_id)
 
 
-def _resolve_compatible_base_layer_height_mm(
-    *,
-    base_height_mm: float,
-    nozzle_mm: float,
-    fine_layer_height_mm: float,
-    fixed_first_layer_height_mm: float = 0.0,
-    min_layer_height_mm: float | None = None,
-    max_layer_height_mm: float | None = None,
-) -> float | None:
-    """Return a safe coarse height that ends exactly at the backing boundary."""
-    base_height = float(base_height_mm)
-    nozzle = float(nozzle_mm)
-    fine_layer_height = float(fine_layer_height_mm)
-    fixed_first_layer_height = float(fixed_first_layer_height_mm)
-    if not all(
-        math.isfinite(value)
-        for value in (base_height, nozzle, fine_layer_height, fixed_first_layer_height)
-    ):
-        return None
-    if (
-        base_height <= 0
-        or nozzle <= 0
-        or fine_layer_height < 0
-        or fixed_first_layer_height < 0
-        or fixed_first_layer_height >= base_height
-    ):
-        return None
-
-    base_ticks = round(base_height / _LAYER_HEIGHT_GRID_MM)
-    fixed_first_layer_ticks = round(fixed_first_layer_height / _LAYER_HEIGHT_GRID_MM)
-    if base_ticks <= 0:
-        return None
-    if abs(base_height - base_ticks * _LAYER_HEIGHT_GRID_MM) > 1e-9:
-        return None
-    if abs(
-        fixed_first_layer_height
-        - fixed_first_layer_ticks * _LAYER_HEIGHT_GRID_MM
-    ) > 1e-9:
-        return None
-
-    adjustable_ticks = base_ticks - fixed_first_layer_ticks
-    minimum_adjustable_layers = 1 if fixed_first_layer_ticks else 2
-
-    lower_bound = fine_layer_height
-    if min_layer_height_mm is not None:
-        minimum = float(min_layer_height_mm)
-        if not math.isfinite(minimum) or minimum <= 0:
-            return None
-        lower_bound = max(lower_bound, minimum - 1e-9)
-
-    upper_bound = nozzle * _MAX_LAYER_HEIGHT_NOZZLE_RATIO
-    if max_layer_height_mm is not None:
-        maximum = float(max_layer_height_mm)
-        if not math.isfinite(maximum) or maximum <= 0:
-            return None
-        upper_bound = min(upper_bound, maximum)
-    if upper_bound <= fine_layer_height:
-        return None
-
-    candidate_tick_values: list[int] = []
-    for candidate_ticks in range(
-        1,
-        adjustable_ticks // minimum_adjustable_layers + 1,
-    ):
-        if adjustable_ticks % candidate_ticks:
-            continue
-        candidate = candidate_ticks * _LAYER_HEIGHT_GRID_MM
-        if candidate <= fine_layer_height + 1e-9:
-            continue
-        if candidate < lower_bound - 1e-9 or candidate > upper_bound + 1e-9:
-            continue
-        candidate_tick_values.append(candidate_ticks)
-
-    if not candidate_tick_values:
-        return None
-    nominal_ticks = nozzle * 0.5 / _LAYER_HEIGHT_GRID_MM
-    selected_ticks = min(
-        candidate_tick_values,
-        key=lambda candidate_ticks: (abs(candidate_ticks - nominal_ticks), candidate_ticks),
-    )
-    return selected_ticks * _LAYER_HEIGHT_GRID_MM
-
-
 def build_layer_config_ranges_data(
     *,
     base_height_mm: float,
@@ -430,6 +351,7 @@ def build_layer_config_ranges_data(
     backing_infill_density_percent: int = 100,
     solid_depth_mm: float | None = None,
     coating_layer_ranges: tuple[_LayerHeightRange, ...] = (),
+    backing_planes_mm: tuple[float, ...] = (),
 ) -> dict[str, Any] | None:
     """Calculate object-height process overrides without choosing XML fields.
     计算对象高度工艺区间，不在业务计算层决定 XML 字段格式。
@@ -495,6 +417,7 @@ def build_layer_config_ranges_data(
         return None
 
     overrides: list[tuple[float, float, dict[str, float | int | bool]]] = []
+    coarse_lh = None
     if base_height > 0 and enable_base_layer_height_modifier and normalized_face != "double":
         coarse_min_z = 0.0 if normalized_face == "up" else color_height
         coarse_max_z = coarse_min_z + base_height
@@ -513,6 +436,7 @@ def build_layer_config_ranges_data(
                 nozzle_mm=nozzle,
                 fine_layer_height_mm=fine_layer_height,
                 fixed_first_layer_height_mm=first_layer_overlap,
+                backing_planes_mm=backing_planes_mm,
                 min_layer_height_mm=min_layer_height_mm,
                 max_layer_height_mm=max_layer_height_mm,
             )
@@ -541,6 +465,19 @@ def build_layer_config_ranges_data(
             face=normalized_face,
             solid_depth_mm=solid_depth_mm,
         ):
+            # Protect the complete layer intersecting the density boundary.
+            # Changing process settings mid-layer can also shift the optical stack.
+            if normalized_face == "up" and initial_layer_height is not None:
+                step = coarse_lh or fine_layer_height
+                if min_z < initial_layer_height:
+                    min_z = 0.0
+                elif step > 0:
+                    steps = math.floor((min_z - initial_layer_height) / step + 1e-8)
+                    min_z = round(initial_layer_height + steps * step, 9)
+            elif normalized_face == "down" and fine_layer_height > 0:
+                step = coarse_lh or fine_layer_height
+                steps = math.ceil((max_z - color_height) / step - 1e-8)
+                max_z = min(color_height + base_height, round(color_height + steps * step, 9))
             overrides.append(
                 (min_z, max_z, {"infill_density_percent": 100})
             )
@@ -853,6 +790,29 @@ def _plan_top_coating_ranges(
     return ranges
 
 
+def _allow_authored_layer_height(
+    settings: dict[str, Any], height: float, layout: ProjectLayout, slicer_id: str,
+) -> None:
+    """Keep this project's layer lookup minimum compatible with its authored planes."""
+    minima = settings.get("min_layer_height")
+    minimum_changed = False
+    if isinstance(minima, list):
+        for index, value in enumerate(minima):
+            try:
+                if not 0 < float(value) <= height:
+                    minima[index] = f"{height:g}"
+                    minimum_changed = True
+            except (TypeError, ValueError):
+                continue
+    elif isinstance(minima, (float, int)):
+        settings["min_layer_height"] = min(minima or height, height)
+        minimum_changed = settings["min_layer_height"] != minima
+    elif minima is None and slicer_id in {"BambuStudio", "OrcaSlicer"}:
+        settings["min_layer_height"] = [f"{height:g}"] * len(layout["nozzle_diameters"])
+    if minimum_changed or slicer_id != "AnycubicSlicerNext":
+        register_machine_layer_minimum(settings, slicer_id=slicer_id)
+
+
 def _align_project_coating_layers(
     project: dict[str, Any],
     layout: ProjectLayout,
@@ -865,7 +825,7 @@ def _align_project_coating_layers(
     main = layout["layer_height"]
     thickness = coating.thickness_mm
     native_max = layout["max_layer_height"]
-    max_height = min(nozzle_mm * _MAX_LAYER_HEIGHT_NOZZLE_RATIO, native_max or math.inf)
+    max_height = min(nozzle_mm * MAX_LAYER_HEIGHT_NOZZLE_RATIO, native_max or math.inf)
     minimum = min(0.04, main, layout["min_layer_height"] or 0.04)
     layer_height = _fit_coating_layer_height(thickness, minimum, max_height, main)
     if layer_height is None:
@@ -892,25 +852,9 @@ def _align_project_coating_layers(
             ranges.insert(0, (0.0, thickness, layer_height))
 
     range_minimum = min((height for _, _, height in ranges), default=main)
-    if range_minimum < main:
-        # Bambu/Orca use half the project minimum as their layer-range lookup
-        # offset. If it is larger than the film layer, that lookup can skip
-        # the entire film. Opt into the requested minimum in this project only.
-        native_minima = native_settings.get("min_layer_height")
-        if isinstance(native_minima, list):
-            minima = list(native_minima)
-            for index, value in enumerate(native_minima):
-                try:
-                    if not 0 < float(value) <= range_minimum:
-                        minima[index] = f"{range_minimum:g}"
-                except (TypeError, ValueError):
-                    pass  # Preserve unknown template values for the native reader.
-            native_settings["min_layer_height"] = minima
-        elif isinstance(native_minima, (float, int)):
-            native_settings["min_layer_height"] = min(native_minima or range_minimum, range_minimum)
-        elif native_minima is None and slicer_id in {"BambuStudio", "OrcaSlicer"}:
-            native_settings["min_layer_height"] = [f"{range_minimum:g}"] * len(layout["nozzle_diameters"])
     finest = min(range_minimum, layer_height) if coating.on_build_plate else range_minimum
+    if finest < main:
+        _allow_authored_layer_height(native_settings, finest, layout, slicer_id)
     return _CoatingLayerPlan(tuple(ranges), finest)
 
 
@@ -953,6 +897,7 @@ class Slicer3MFWriter:
         native_filament_profiles: Mapping[str, str] | None = None,
         external_spool_material: str | None = None,
         coating_regions: _CoatingRegions | None = None,
+        backing_planes_mm: tuple[float, ...] = (),
         metadata_date: date | None = None,
         metadata_title: str | None = None,
     ):
@@ -1037,6 +982,7 @@ class Slicer3MFWriter:
         self.watermark = watermark
         self.enable_relief = bool(enable_relief)
         self.coating_regions = coating_regions
+        self.backing_planes_mm = backing_planes_mm
         self.enable_wipe_tower_auto_placement = bool(
             enable_wipe_tower_auto_placement
         )
@@ -1479,7 +1425,34 @@ class Slicer3MFWriter:
         # call.  The placement result is then patched through Fat Cat's
         # existing explicit tower-field API instead of composing the whole
         # project a second time.
+        complete_anycubic_purge_volumes(final_project, self.slicer)
         project_layout = read_project_layout(final_project, slicer_id=self.slicer)
+        fine = project_layout["layer_height"]
+        first = project_layout["initial_layer_height"]
+        maximum = min(
+            float(self.nozzle_size) * MAX_LAYER_HEIGHT_NOZZLE_RATIO,
+            project_layout["max_layer_height"] or math.inf,
+        )
+        if fine > maximum + 1e-8:
+            raise ValueError(
+                f"光学层高 {fine:g} mm 超过当前喷嘴上限 {maximum:g} mm。 / "
+                f"Optical layer height {fine:g} mm exceeds the selected nozzle limit of {maximum:g} mm."
+            )
+        reset_first = first is not None and first > maximum + 1e-8
+        minimum = min(fine, first) if first and first > 0 else fine
+        lower_minimum = project_layout["min_layer_height"] is not None and minimum < project_layout["min_layer_height"]
+        if reset_first or lower_minimum:
+            native_settings = final_project
+            if self.slicer == "PrusaSlicer" and final_project.get("config_containers"):
+                native_settings = final_project["config_containers"][0]["configuration"]["print_settings"]
+            if reset_first:
+                key = process_setting_aliases(self.slicer).get("initial_layer_height", "initial_layer_height")
+                native_settings[key] = (
+                    {"is_percent": False, "value": fine} if native_settings is not final_project else f"{fine:g}"
+                )
+            if lower_minimum:
+                _allow_authored_layer_height(native_settings, minimum, project_layout, self.slicer)
+            project_layout = read_project_layout(final_project, slicer_id=self.slicer)
         coating_layers = None
         if self.coating_regions is not None:
             coating_layers = _align_project_coating_layers(
@@ -1501,7 +1474,7 @@ class Slicer3MFWriter:
         if tower_changes:
             final_project = patch_wipe_tower(
                 final_project, tower_changes,
-                composed_project["wipe_tower_dialect"],
+                composed_project["wipe_tower_dialect"], slicer_id=self.slicer,
             )
         build_item_properties = composed_project.get("build_item_properties")
         if not isinstance(build_item_properties, dict) or any(
@@ -1653,6 +1626,7 @@ class Slicer3MFWriter:
                 backing_infill_density_percent=(
                     100 if self.enable_relief else self.effective_backing_infill_density_percent
                 ),
+                backing_planes_mm=self.backing_planes_mm,
                 coating_layer_ranges=project.coating_layers.ranges if project.coating_layers else (),
             )
             if layer_ranges is not None:
@@ -2047,19 +2021,11 @@ class Slicer3MFWriter:
 BambuStudio3MFWriter = Slicer3MFWriter
 
 
-def read_wipe_tower_placement_warnings(
-    threemf_path: str | os.PathLike[str],
-) -> list[str]:
-    """Read stable wipe-tower warning codes embedded in a generated 3MF.
+ANYCUBIC_FINE_LAYER_NOTICE = "anycubic_save_copy_fine_layer_notice"
 
-    读取生成 3MF 内嵌的稳定擦料塔警告代码。旧文件或无警告文件返回空列表。
 
-    Args:
-        threemf_path: Generated 3MF path. (生成的 3MF 路径)
-
-    Returns:
-        list[str]: Warning codes requiring user attention. (需要用户处理的警告代码)
-    """
+def read_export_warnings(threemf_path: str | os.PathLike[str]) -> list[str]:
+    """Collect download notices from native projects, including independent plates in a ZIP."""
 
     def package_warnings(package: zipfile.ZipFile) -> list[str]:
         from utils.fatcat_metadata import detect_template_source
@@ -2070,10 +2036,18 @@ def read_wipe_tower_placement_warnings(
             package.read(common[role]).decode("utf-8") if common[role] in members else None
             for role in ("source_model", "slice_info")
         ))
-        metadata_path = template_import_parts(source["source_slicer"] or "BambuStudio")["wipe_tower_placement"]
-        if metadata_path not in package.namelist():
-            return []
-        return read_placement_warnings(package.read(metadata_path).decode("utf-8"))
+        slicer = source["source_slicer"] or "BambuStudio"
+        paths = template_import_parts(slicer)
+        placement = paths["wipe_tower_placement"]
+        warnings = read_placement_warnings(package.read(placement).decode("utf-8")) if placement in members else []
+        if slicer == "AnycubicSlicerNext" and paths["project_settings"] in members:
+            try:
+                settings = json.loads(package.read(paths["project_settings"]))
+            except (ValueError, UnicodeDecodeError):
+                return warnings
+            if isinstance(settings, dict) and has_machine_layer_minimum(settings, slicer_id=slicer):
+                warnings.append(ANYCUBIC_FINE_LAYER_NOTICE)
+        return warnings
 
     try:
         with zipfile.ZipFile(os.fspath(threemf_path), "r") as package:
@@ -2087,6 +2061,11 @@ def read_wipe_tower_placement_warnings(
     except (OSError, zipfile.BadZipFile, KeyError, UnicodeDecodeError, ValueError):
         return []
     return list(dict.fromkeys(warnings))
+
+
+def read_wipe_tower_placement_warnings(threemf_path: str | os.PathLike[str]) -> list[str]:
+    """Keep the placement-only contract for calibration and legacy callers."""
+    return [code for code in read_export_warnings(threemf_path) if code != ANYCUBIC_FINE_LAYER_NOTICE]
 
 
 def export_scene_with_slicer_metadata(
@@ -2120,6 +2099,7 @@ def export_scene_with_slicer_metadata(
     source_slot_indices: Mapping[str, int] | None = None,
     external_spool_material: str | None = None,
     coating_height_mm: float = 0.0,
+    backing_planes_mm: tuple[float, ...] = (),
 ):
     """Export a Trimesh scene as the selected slicer's native 3MF project.
     将 Trimesh 场景导出为所选切片软件的原生 3MF 工程。
@@ -2197,6 +2177,8 @@ def export_scene_with_slicer_metadata(
         ]))
         source_indices = {name: index for index, name in enumerate(source_palette)}
         source_indices.update(source_slot_indices or {})
+        split_settings = dict(settings or {})
+        split_settings["initial_layer_height"] = split_settings.get("layer_height", DEFAULT_EXPORT_SETTINGS["layer_height"])
         named_colors = dict(preview_colors)
         for index, name in enumerate(source_palette):
             named_colors[name] = _resolve_preview_color_for_slot_name(
@@ -2209,9 +2191,9 @@ def export_scene_with_slicer_metadata(
             exporter=partial(
                 export_scene_with_slicer_metadata, preview_colors=named_colors,
                 source_slot_indices=source_indices,
-                settings=settings, color_mode=color_mode, printer_id=printer_id,
+                settings=split_settings, color_mode=color_mode, printer_id=printer_id,
                 slicer=slicer, nozzle_size=nozzle_size, watermark=watermark,
-                enable_base_layer_height_modifier=enable_base_layer_height_modifier,
+                enable_base_layer_height_modifier=False,
                 enable_wipe_tower_auto_placement=enable_wipe_tower_auto_placement,
                 enable_relief=enable_relief, face_orientation=face_orientation,
                 backing_infill_density_percent=backing_infill_density_percent,
@@ -2267,6 +2249,7 @@ def export_scene_with_slicer_metadata(
         coating_regions=_describe_coating_regions(scene, coating_height_mm, face_orientation),
         enable_relief=bool(enable_relief),
         enable_base_layer_height_modifier=bool(enable_base_layer_height_modifier),
+        backing_planes_mm=backing_planes_mm,
         enable_wipe_tower_auto_placement=bool(enable_wipe_tower_auto_placement),
         base_height_mm=float(base_height_mm),
         color_height_mm=float(color_height_mm),

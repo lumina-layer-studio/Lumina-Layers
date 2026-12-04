@@ -584,6 +584,19 @@ describe("FridgeMagnet3D helpers", () => {
     expect(clampFridgeMagnetCenter(0, 0, modelBounds, rectDimensions!)).toEqual({ x: 0, y: 0 });
   });
 
+  it("renders the 0.8 mm magnet between Z 0.4 and 1.2 mm", () => {
+    const magnet = { ...roundMagnet, thickness_mm: 0.8 };
+    const { container } = render(
+      <FridgeMagnet3D enabled modelBounds={{ ...modelBounds, maxZ: 2 }}
+        magnets={[magnet]} selectedMagnetId={null}
+        onSelectMagnet={vi.fn()} onUpdateMagnetCenter={vi.fn()} />,
+    );
+    const proxy = container.querySelector('group[name="fridge-magnet-proxy-magnet-round"]');
+    const centerZ = Number(proxy?.getAttribute("position")?.split(",")[2]);
+    expect(centerZ - magnet.thickness_mm / 2).toBeCloseTo(0.4);
+    expect(centerZ + magnet.thickness_mm / 2).toBeCloseTo(1.2);
+  });
+
   it("places the proxy at the backing-side cavity center instead of above the model", () => {
     const roundPosition = getFridgeMagnetProxyPosition(roundMagnet);
     const rectPosition = getFridgeMagnetProxyPosition(rectMagnet);

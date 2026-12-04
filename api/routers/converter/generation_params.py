@@ -58,6 +58,7 @@ def build_common_generation_params(request: ConvertGenerateRequest) -> dict:
     return {
         "spacer_thick": request.spacer_thick,
         "backing_infill_density_percent": request.backing_infill_density_percent,
+        "face_orientation": request.face_orientation,
         "structure_mode": request.structure_mode.value,
         "color_mode": request.color_mode.value,
         "loop_width": request.loop_width,

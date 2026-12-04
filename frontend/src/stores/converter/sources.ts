@@ -696,6 +696,24 @@ export function converterWireProcess(state: ConverterState, settings = useSettin
   });
 }
 
+export function viewingFaceLock(state: ConverterState): "fixed_up" | "model_surface" | "double" | null {
+  if (state.modelSurfaceEnabled) return "model_surface";
+  if (effectiveConverterColorMode(state) === ColorModeEnum.FIVE_COLOR_EXT || state.enable_cloisonne || state.enable_relief) {
+    return "fixed_up";
+  }
+  if (!state.enable_fridge_magnet && state.structure_mode === StructureMode.DOUBLE_SIDED) return "double";
+  return null;
+}
+
+export function effectiveViewingFace(state: ConverterState): "up" | "down" | "double" {
+  switch (viewingFaceLock(state)) {
+    case "fixed_up": return "up";
+    case "double": return "double";
+    case "model_surface": return "down";
+    default: return state.face_orientation ?? "down";
+  }
+}
+
 export function resolveEffectiveConverterSpec(
   state: ConverterState,
   settings: SettingsState,

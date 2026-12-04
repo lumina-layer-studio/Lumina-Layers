@@ -174,6 +174,7 @@ export interface ConverterDocumentState {
   target_height_mm: number;
   spacer_thick: number;
   backing_infill_density_percent: number;
+  face_orientation: "down" | "up";
   structure_mode: StructureMode;
   color_mode: ColorMode;
   modeling_mode: ModelingMode;
@@ -574,6 +575,7 @@ export interface ConverterActions {
   setTargetHeightMm: (height: number) => void;
   setSpacerThick: (thick: number) => void;
   setBackingInfillDensityPercent: (density: number) => void;
+  setFaceOrientation: (face: "down" | "up") => void;
   setStructureMode: (mode: StructureMode) => void;
   setColorMode: (mode: ColorMode) => void;
   setModelingMode: (mode: ModelingMode) => void;

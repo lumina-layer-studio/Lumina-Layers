@@ -30,9 +30,11 @@ from config import TEMP_DIR
 from utils.bambu_3mf_writer import (
     export_scene_with_bambu_metadata,
     read_wipe_tower_placement_warnings,
+    read_export_warnings,
 )
 from utils.merged_bambu_3mf_writer import (
     MergedBambu3MFWriter,
+    MergedWriteError,
     MergedItem,
     MaterialSlot,
 )
@@ -121,6 +123,7 @@ def _make_source_3mf(
     base_height_mm: float = 0.8,
     color_height_mm: float = 2.4,
     mesh_override: trimesh.Trimesh | None = None,
+    coating_height: float = 0.,
 ) -> Path:
     """Create a minimal real Bambu 3MF with one slot."""
     os.makedirs(TEMP_DIR, exist_ok=True)
@@ -139,12 +142,19 @@ def _make_source_3mf(
     box.metadata["bambu_material_name"] = "Bambu PLA Black"
     scene.add_geometry(box, geom_name="Bambu PLA Black")
 
+    if coating_height:
+        film = trimesh.creation.box(extents=[width_mm, depth_mm, coating_height])
+        film.apply_translation([offset_x + width_mm / 2, offset_y + depth_mm / 2, height_mm + coating_height / 2])
+        film.metadata["bambu_material_name"] = "Coating"
+        scene.add_geometry(film, geom_name="Coating")
+
     fd, path = tempfile.mkstemp(suffix=".3mf", dir=TEMP_DIR, prefix="integ_src_")
     os.close(fd)
     export_scene_with_bambu_metadata(
         scene=scene,
         output_path=path,
-        slot_names=["Bambu PLA Black"],
+        slot_names=["Bambu PLA Black", "Coating"] if coating_height else ["Bambu PLA Black"],
+        coating_height_mm=coating_height,
         preview_colors={"Bambu PLA Black": (16, 16, 16, 255)},
         settings={},
         color_mode="4-Color",
@@ -154,10 +164,55 @@ def _make_source_3mf(
         enable_wipe_tower_auto_placement=enable_wipe_tower_auto_placement,
         base_height_mm=base_height_mm,
         color_height_mm=color_height_mm,
-        face_orientation="down",
+        face_orientation="up" if coating_height else "down",
         backing_infill_density_percent=backing_infill_density_percent,
     )
     return Path(path)
+
+
+@pytest.mark.parametrize(("slicer", "printer"), [
+    ("OrcaSlicer", "bambu-p1s"), ("BambuStudio", "bambu-p1s"), ("AnycubicSlicerNext", "anycubic-kobra-x"),
+])
+@pytest.mark.parametrize(("first_film", "first_height", "compatible"), [
+    (.04, 2., True), (.08, 2., False), (.04, 1.6, False),
+])
+def test_shared_tower_requires_matching_film_layers(
+    tmp_path: Path, slicer: str, printer: str, first_film: float, first_height: float, compatible: bool,
+) -> None:
+    from utils.merged_bambu_3mf_writer import read_merge_source_info
+
+    sources = [
+        _make_source_3mf(slicer=slicer, printer_id=printer, coating_height=film, height_mm=height)
+        for film, height in ((first_film, first_height), (.04, 2.))
+    ]
+    try:
+        items = [
+            MergedItem(source.name, source,
+                       tuple(MaterialSlot(**row) for row in read_merge_source_info(source)[1]), 30 * i, 40.0)
+            for i, source in enumerate(sources)
+        ]
+        out = tmp_path / "merged-film.3mf"
+        if not compatible:
+            with pytest.raises(MergedWriteError, match="same layer height ranges"):
+                MergedBambu3MFWriter().write(items, out, plate_width_mm=256, plate_depth_mm=256)
+            assert not out.exists()
+            return
+        MergedBambu3MFWriter().write(items, out, plate_width_mm=256, plate_depth_mm=256)
+        with zipfile.ZipFile(out) as archive:
+            project = json.loads(archive.read("Metadata/project_settings.config"))
+            ranges = ET.fromstring(archive.read("Metadata/layer_config_ranges.xml"))
+            assert len(ranges.findall("object")) == 2
+            for obj in ranges.findall("object"):
+                assert any(float(val.text) == .04 for val in obj.findall("range/option[@opt_key='layer_height']"))
+        assert project["min_layer_height"] == ["0.04"]
+        assert ("anycubic_save_copy_fine_layer_notice" in read_export_warnings(out)) == (slicer == "AnycubicSlicerNext")
+        scopes = project["different_settings_to_system"]
+        assert len(scopes) == len(project["filament_colour"]) + 2
+        assert "min_layer_height" in scopes[-1].split(";")
+        assert all("min_layer_height" not in scope.split(";") for scope in scopes[:-1])
+    finally:
+        for source in sources:
+            source.unlink(missing_ok=True)
 
 
 def _replace_project_difference_index(

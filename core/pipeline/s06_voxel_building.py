@@ -17,6 +17,7 @@ import numpy as np
 from core.errors import CloisonneChamberError
 
 from config import PrinterConfig, get_source_kind
+from core.color_similarity import parse_hex_color
 from core.print_layers import magnet_layer_counts, resolve_export_plan
 
 _log = get_logger(__name__)
@@ -473,8 +474,7 @@ def _build_voxel_matrix_faceup(
     compact_backing: bool = False,
     layer_height_mm: float = PrinterConfig.LAYER_HEIGHT,
 ) -> tuple[np.ndarray, dict]:
-    """Face-up voxel matrix for 5-Color Extended mode.
-    面朝上体素矩阵（5-Color Extended 模式）。
+    """Build a flat face-up stack on the backing.
 
     Orientation: backing at the bottom (print-bed side), viewing surface at the
     top.  The model is printed right-side-up -- no post-print flipping required.
@@ -863,17 +863,6 @@ def run(ctx: dict) -> dict:
                 material_matrix[:, :, :0], mask_solid, spacer_thick, effective_backing_color_id,
                 backing_mask=ctx["backing_mask"], compact_backing=True, layer_height_mm=layer_height_mm,
             )
-
-        # ========== 5-Color Extended: force single-sided face-up ==========
-        elif plan.five_color and not enable_cloisonne:
-            _log.debug(f"5-Color Extended: forcing single-sided face-up")
-            full_matrix, backing_metadata = _build_voxel_matrix_faceup(
-                material_matrix, mask_solid, spacer_thick, effective_backing_color_id,
-                backing_mask=ctx.get("backing_mask"),
-                compact_backing=True,
-                layer_height_mm=layer_height_mm,
-            )
-
         # ========== Cloisonne Mode ==========
         elif enable_cloisonne:
             _log.debug(f"Cloisonne Mode ENABLED")
@@ -921,6 +910,28 @@ def run(ctx: dict) -> dict:
                 spacer_thick,
                 wire_height_mm,
                 effective_backing_color_id,
+                backing_mask=ctx.get("backing_mask"),
+                compact_backing=True,
+                layer_height_mm=layer_height_mm,
+            )
+
+        elif plan.five_color or plan.flat_face_up or (enable_relief and height_mode == "color" and not color_height_map):
+            if plan.flat_face_up and ctx.get("free_color_set"):
+                # Assign the optical voxels to their own slot before adding the backing.
+                material_matrix = material_matrix.astype(np.int32, copy=True)
+                slots = list(ctx["slot_names"])
+                colors = dict(ctx["preview_colors"])
+                for rgb in sorted({parse_hex_color(value) for value in ctx["free_color_set"]}):
+                    mask = mask_solid & np.all(matched_rgb == rgb, axis=-1)
+                    if np.any(mask):
+                        slot = len(slots)
+                        slots.append("Free_%02x%02x%02x" % rgb)
+                        colors[slot] = [*rgb, 255]
+                        material_matrix[mask] = np.where(material_matrix[mask] >= 0, slot, -1)
+                ctx.update(slot_names=slots, preview_colors=colors, free_colors_in_optical_stack=True)
+
+            full_matrix, backing_metadata = _build_voxel_matrix_faceup(
+                material_matrix, mask_solid, spacer_thick, effective_backing_color_id,
                 backing_mask=ctx.get("backing_mask"),
                 compact_backing=True,
                 layer_height_mm=layer_height_mm,

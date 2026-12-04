@@ -16,7 +16,7 @@ from PIL import Image
 from api.workers.converter_workers import worker_batch_convert_item
 from core.batch_layout import XYBBox, layout_shelf_by_row
 from utils.bambu_3mf_writer import export_scene_with_bambu_metadata
-from utils.merged_bambu_3mf_writer import MaterialSlot, MergedBambu3MFWriter, MergedItem
+from utils.merged_bambu_3mf_writer import MaterialSlot, MergedBambu3MFWriter, MergedItem, MergedWriteError
 
 
 def _source_artifacts(tmp_path: Path) -> tuple[Path, Path, Path]:
@@ -115,7 +115,7 @@ def test_batch_uses_complete_exported_geometry_for_placement(
     "invalid", "bad 0 0 0 1 0 0 0 1 0 0 0", "nan 0 0 0 1 0 0 0 1 0 0 0",
     "1 0 0 0 inf 0 0 0 1 0 0 0", "0 0 0 0 0 0 0 0 0 0 0 0",
 ])
-def test_unreadable_export_fails_only_its_batch_item_and_cleans_artifacts(
+def test_unreadable_export_raises_and_cleans_only_its_own_artifacts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, transform: str,
 ) -> None:
     monkeypatch.setattr("config.TEMP_DIR", str(tmp_path))
@@ -124,13 +124,10 @@ def test_unreadable_export_fails_only_its_batch_item_and_cleans_artifacts(
     other_download = tmp_path / "existing-final.3mf"
     other_download.write_bytes(b"previous successful download")
 
-    result = _run_worker(image_path, source, glb)
+    # The worker propagates the reader's typed failure after cleaning both artifacts.
+    with pytest.raises(MergedWriteError, match="transform|footprint"):
+        _run_worker(image_path, source, glb)
 
-    assert result["threemf_path"] is None
-    assert result["preview_glb_path"] is None
-    assert result["metadata_sidecar_path"] is None
-    assert result["xy_bbox_mm"] == (0.0, 0.0)
-    assert "footprint" in result["status_msg"].lower()
     assert not source.exists()
     assert not glb.exists()
     assert not list(tmp_path.glob("batch-geometry-*"))
@@ -264,7 +261,9 @@ def test_api_footprint_failure_keeps_successful_download_after_session_close(
         if failure_count:
             failure_count -= 1
             failed_paths.append(Path(path))
-            raise RuntimeError("injected unreadable batch footprint")
+            # Invalid item input is recoverable. Unknown runtime failures have
+            # separate HTTP 500 coverage in test_converter_batch_unit.
+            raise ValueError("injected invalid item footprint")
         return inspection(path, **kwargs)
 
     monkeypatch.setattr(merged_bambu_3mf_writer, "read_merge_source_info", failing_inspection)

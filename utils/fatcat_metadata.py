@@ -1040,6 +1040,42 @@ def template_projection_error(
     return TemplateLayoutError(details)
 
 
+def _machine_difference_index(project: Mapping[str, Any], slicer_id: str | None) -> int | None:
+    scopes = project.get("different_settings_to_system")
+    if slicer_id == "AnycubicSlicerNext":
+        # PresetBundle reads process at 0, one scope per filament colour,
+        # then the printer. Native templates may omit trailing empty scopes.
+        colors = project.get("filament_colour")
+        return len(colors) + 1 if isinstance(colors, list) and colors else None
+    return len(scopes) - 1 if isinstance(scopes, list) and len(scopes) >= 2 else None
+
+
+def has_machine_layer_minimum(project: Mapping[str, Any], *, slicer_id: str) -> bool:
+    index = _machine_difference_index(project, slicer_id)
+    scopes = project.get("different_settings_to_system")
+    if index is None or not isinstance(scopes, list) or index >= len(scopes):
+        return False
+    return isinstance(scopes[index], str) and "min_layer_height" in scopes[index].split(";")
+
+
+def register_machine_layer_minimum(project: dict[str, Any], *, slicer_id: str | None = None) -> None:
+    """Preserve an authored minimum when the slicer reloads its system printer."""
+    index = _machine_difference_index(project, slicer_id)
+    if index is None:
+        return
+    scopes = project.get("different_settings_to_system", [])
+    if not isinstance(scopes, list):
+        return
+    scopes = scopes.copy()
+    if index >= len(scopes):
+        scopes.extend([""] * (index + 1 - len(scopes)))
+    if isinstance(scopes[index], str):
+        keys = scopes[index].split(";")
+        if "min_layer_height" not in keys:
+            scopes[index] = ";".join([*(key for key in keys if key), "min_layer_height"])
+            project["different_settings_to_system"] = scopes
+
+
 def read_project_layout(
     project: Mapping[str, object], *, slicer_id: str,
 ) -> ProjectLayout:
@@ -1055,7 +1091,18 @@ def read_project_layout(
         )
     except sdk.ProjectValidationError as exc:
         raise _project_validation_error(exc.detail) from exc
-    return cast(ProjectLayout, _parse_native_json(raw))
+    layout = cast(ProjectLayout, _parse_native_json(raw))
+    if slicer_id == "QIDIStudio":
+        # QIDI 2.7 defaults to a square rib tower even when the project omits
+        # these keys. Its native filament preset can restore a 45 mm³ purge.
+        rib_wall = str(project.get("prime_tower_rib_wall", "1")).lower() in {"1", "true"}
+        layout["uses_rib_wall"] = layout["tower_square_rib_body"] = rib_wall
+        layout["tower_wall_types"] = ["rib", "rectangle"]
+        layout["tower_rib_width"] = float(project.get("prime_tower_rib_width", 8)) if rib_wall else 0.0
+        if "prime_tower_infill_gap" not in project:
+            layout["tower_infill_spacing_ratio"] = 1.5
+        layout["purge_volume"] = max(45.0, layout["purge_volume"])
+    return layout
 
 
 def read_placement_warnings(payload: str | None) -> list[str]:
@@ -1354,6 +1401,7 @@ def patch_wipe_tower(
     project: Mapping[str, Any],
     settings: Mapping[str, Any],
     dialect: Mapping[str, Any],
+    *, slicer_id: str | None = None,
 ) -> dict[str, Any]:
     """Apply computed tower placement and native style through FatCat's API.
 
@@ -1361,6 +1409,10 @@ def patch_wipe_tower(
     不重新合成整份项目设置。
     """
 
+    if slicer_id == "QIDIStudio" and settings.get("wall_type") and "wall_type" not in dialect:
+        dialect = {**dialect, "wall_type": {
+            "key": "prime_tower_rib_wall", "values": {"rectangle": "0", "rib": "1"},
+        }}
     fatcat = _load_fatcat()
     raw = fatcat.patch_wipe_tower(
         json.dumps(dict(project), ensure_ascii=False, separators=(",", ":")),

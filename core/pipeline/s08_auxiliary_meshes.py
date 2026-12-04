@@ -562,7 +562,7 @@ def run(ctx: dict) -> dict:
         _log.debug(f"wire: {time.perf_counter() - _s08_t_wire:.3f}s")
 
     # ========== Free Color Mesh Extraction ==========
-    if free_color_set and not ctx.get("cloisonne_parts_built"):
+    if free_color_set and not ctx.get("cloisonne_parts_built") and not ctx.get("free_colors_in_optical_stack"):
         _s08_t_free = time.perf_counter()
         _free_set = {c.lower() for c in free_color_set if c}
         if _free_set:

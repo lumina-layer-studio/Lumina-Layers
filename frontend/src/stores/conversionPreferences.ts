@@ -13,7 +13,7 @@ export const DEFAULT_PRESET_OPTIONS: PresetOptions = { advanced: false, outline:
 type OptionalParameterKey = typeof PRESET_OPTION_KEYS[keyof typeof PRESET_OPTION_KEYS][number];
 
 export type ConversionParameters = Pick<ConverterState,
-  "source_version" | "structure_mode" | "base_spacer_thick" |
+  "source_version" | "face_orientation" | "structure_mode" | "base_spacer_thick" |
   "backing_infill_density_percent" | "selectedMaterialDirNames" |
   "materialBackingMaterialDirName" | "materialLayerCount" |
   "materialLayerHeightMm" | "materialDynamicLayerCountEnabled" |
@@ -70,6 +70,7 @@ export function captureConversionParameters(state: ConverterState): ConversionPa
   return {
     source_version: state.source_version,
     structure_mode: state.structure_mode,
+    face_orientation: state.face_orientation,
     size_axis: "long_edge",
     size_mm: Math.max(state.target_width_mm, state.target_height_mm),
     base_spacer_thick: state.base_spacer_thick,
@@ -141,7 +142,7 @@ function normalizeParameters(value: unknown): ConversionParameters | null {
     ...PRESET_OPTION_KEYS.advanced, ...PRESET_OPTION_KEYS.outline];
   // Older records contain only one dimension, so retain its value as the long edge.
   return { ...Object.fromEntries(keys.filter(key => p[key] !== undefined).map(key => [key, Array.isArray(p[key]) ? [...p[key]] : p[key]])),
-    size_axis: "long_edge" } as ConversionParameters;
+    face_orientation: p.face_orientation === "up" ? "up" : "down", size_axis: "long_edge" } as ConversionParameters;
 }
 
 export function normalizeConversionPreferences(value: unknown): ConversionPreferences {
@@ -184,6 +185,7 @@ export function applyConversionParameters(getState: () => ConverterState & Conve
   if (getState().materialDynamicLayerCountEnabled !== p.materialDynamicLayerCountEnabled) state.setMaterialDynamicLayerCountEnabled(p.materialDynamicLayerCountEnabled);
   if (getState().base_spacer_thick !== p.base_spacer_thick) state.setSpacerThick(p.base_spacer_thick);
   if (getState().backing_infill_density_percent !== p.backing_infill_density_percent) state.setBackingInfillDensityPercent(p.backing_infill_density_percent);
+  if (getState().face_orientation !== p.face_orientation) state.setFaceOrientation(p.face_orientation ?? "down");
   if (getState().structure_mode !== p.structure_mode) state.setStructureMode(p.structure_mode);
   if (p.enable_coating !== undefined && getState().enable_coating !== p.enable_coating) state.setEnableCoating(p.enable_coating);
   if (p.coating_height_mm !== undefined && getState().coating_height_mm !== p.coating_height_mm) state.setCoatingHeightMm(p.coating_height_mm);

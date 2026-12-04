@@ -151,6 +151,7 @@ describe("buildAdvancedParams — groups populated when toggles enabled", () => 
     const result = buildAdvancedParams(
       makeState({
         generateWarnings: [
+          "anycubic_save_copy_fine_layer_notice",
           "wipe_tower_manual_adjustment_required",
           "wipe_tower_manual_adjustment_required",
         ],

@@ -81,7 +81,7 @@ from core.material_dynamic_solver import (
     DynamicMaterialSolverError,
 )
 from utils.puzzle_plates import MAX_NATIVE_PLATES, puzzle_plate_limit_error
-from utils.bambu_3mf_writer import read_wipe_tower_placement_warnings
+from utils.bambu_3mf_writer import read_export_warnings
 from utils.fatcat_metadata import select_metadata_target
 from utils.merged_bambu_3mf_writer import MaterialSlot as WriterMaterialSlot, MergedWriteError
 from .export_inputs import ExportInputs, await_input_consumer
@@ -1510,7 +1510,7 @@ async def _generate_puzzle_in_workspace(
             expected_selection_revision=committed_selection_revision,
             allow_missing_session=True,
         )
-        for warning_code in read_wipe_tower_placement_warnings(
+        for warning_code in read_export_warnings(
             combined_3mf_path
         ):
             if warning_code not in warnings:

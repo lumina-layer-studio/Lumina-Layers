@@ -12,6 +12,7 @@ from utils.bambu_3mf_writer import (
     Slicer3MFWriter,
     export_scene_with_slicer_metadata,
     load_export_project_settings,
+    read_export_warnings,
     read_wipe_tower_placement_warnings,
 )
 from utils.merged_bambu_3mf_writer import (
@@ -29,5 +30,6 @@ __all__ = [
     "MergedWriteError",
     "export_scene_with_slicer_metadata",
     "load_export_project_settings",
+    "read_export_warnings",
     "read_wipe_tower_placement_warnings",
 ]

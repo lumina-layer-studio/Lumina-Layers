@@ -961,6 +961,45 @@ class _MergedGeometry:
     assembly_ids: dict[int, int]
 
 
+def _object_layer_ranges(piece: _SourceAssembly) -> list[tuple[float, float, float]]:
+    """Compare Z and layer height independently of object IDs and infill settings."""
+    xml = piece.metadata_parts.get("Metadata/layer_config_ranges.xml")
+    if not xml:
+        return []
+    default_height = round(piece.source_metadata["layout"]["layer_height"], 7)
+    ranges = []
+    for span in ET.fromstring(xml).findall("./object/range"):
+        value = span.findtext("option[@opt_key='layer_height']")
+        if value is None:
+            continue
+        height = round(float(value), 7)
+        if height != default_height:
+            start = round(float(span.attrib["min_z"]), 7)
+            end = round(float(span.attrib["max_z"]), 7)
+            ranges.append((start, end, height))
+
+    # Infill-only boundaries may split a continuous run of the same layer height.
+    result: list[tuple[float, float, float]] = []
+    for start, end, height in sorted(ranges):
+        if result and result[-1][1:] == (start, height):
+            start = result.pop()[0]
+        result.append((start, end, height))
+    return result
+
+
+def _check_shared_plate_layer_ranges(assemblies: Sequence[_SourceAssembly]) -> None:
+    if len(assemblies) < 2:
+        return
+    first = _object_layer_ranges(assemblies[0])
+    for piece in assemblies[1:]:
+        if _object_layer_ranges(piece) != first:
+            raise MergedWriteError(
+                "同一擦料塔盘上的所有对象必须使用相同的变层高区间。请统一层高区间或分盘切片。 / "
+                "All objects sharing a prime tower must use the same layer height ranges. "
+                "Match their ranges or slice them on separate plates."
+            )
+
+
 def _merge_source_layer_limits(assemblies: Sequence[_SourceAssembly], slicer: str) -> list[dict[str, Any]]:
     """Align only the authored machine minimum before the SDK compares source settings."""
     projects = [piece.project_settings for piece in assemblies]
@@ -980,7 +1019,7 @@ def _merge_source_layer_limits(assemblies: Sequence[_SourceAssembly], slicer: st
             return projects
         limits.append(values)
 
-    # A plate can use different optical or coating heights on the same nozzle.
+    # Compatible objects can originate from profiles with different machine limits.
     try:
         if not all(0 < float(value) < math.inf for values in limits for value in values):
             return projects
@@ -1292,6 +1331,9 @@ class MergedSlicer3MFWriter:
         """Resolve hardware and apply one layout to the composed source project."""
         from config import normalize_slicer_software_id
 
+        # The merged process requests a prime tower even with automatic placement off.
+        if not separate_print_positions:
+            _check_shared_plate_layer_ranges(assemblies)
         project_result = self._compose_project(items, assemblies, metadata_target, source_materials)
         final_project = json.loads(project_result["project_settings_json"])
         resolved_slicer = normalize_slicer_software_id(metadata_target.slicer_id)
@@ -1352,6 +1394,8 @@ class MergedSlicer3MFWriter:
             build_transforms, placement, plate_origins = checked_puzzle_layout(
                 assemblies, build_transforms, layout, resolved_printer_id, resolved_slicer, solve,
             )
+            if not plate_origins:  # The puzzle layout fits on a single shared plate.
+                _check_shared_plate_layer_ranges(assemblies)
         else:
             placement, group_translation = solve(build_transforms)
             items, build_transforms = self._translate_sources(items, build_transforms, group_translation)

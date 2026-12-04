@@ -115,7 +115,7 @@ function buildGeneration(
   options: BuildAdvancedParamsOptions,
 ): AdvancedParamsGeneration {
   const isMaterialSource = state.source_version === "material";
-  const wipeTowerWarningCodes = [...state.generateWarnings];
+  const wipeTowerWarningCodes = state.generateWarnings.filter((code) => code.startsWith("wipe_tower_"));
   return {
     structure_mode: state.structure_mode,
     face_orientation: state.face_orientation,

@@ -1685,7 +1685,7 @@ def worker_generate_large_format_svg_native(
     )
     from utils.bambu_3mf_writer import (
         export_scene_with_bambu_metadata,
-        read_wipe_tower_placement_warnings,
+        read_export_warnings,
     )
 
     log = get_logger(__name__)
@@ -2212,7 +2212,7 @@ def worker_generate_large_format_svg_native(
                     False if material_source == "material_archive" else None
                 ),
             )
-            for warning_code in read_wipe_tower_placement_warnings(tile_3mf_path):
+            for warning_code in read_export_warnings(tile_3mf_path):
                 if warning_code not in tile_warnings:
                     tile_warnings.append(warning_code)
             successful_paths.append(

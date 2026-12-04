@@ -30,9 +30,11 @@ from config import TEMP_DIR
 from utils.bambu_3mf_writer import (
     export_scene_with_bambu_metadata,
     read_wipe_tower_placement_warnings,
+    read_export_warnings,
 )
 from utils.merged_bambu_3mf_writer import (
     MergedBambu3MFWriter,
+    MergedWriteError,
     MergedItem,
     MaterialSlot,
 )
@@ -171,11 +173,18 @@ def _make_source_3mf(
 @pytest.mark.parametrize(("slicer", "printer"), [
     ("OrcaSlicer", "bambu-p1s"), ("BambuStudio", "bambu-p1s"), ("AnycubicSlicerNext", "anycubic-kobra-x"),
 ])
-def test_merged_project_retains_the_finest_authored_machine_minimum(tmp_path: Path, slicer: str, printer: str) -> None:
+@pytest.mark.parametrize(("first_film", "first_height", "compatible"), [
+    (.04, 2., True), (.08, 2., False), (.04, 1.6, False),
+])
+def test_shared_tower_requires_matching_film_layers(
+    tmp_path: Path, slicer: str, printer: str, first_film: float, first_height: float, compatible: bool,
+) -> None:
     from utils.merged_bambu_3mf_writer import read_merge_source_info
 
-    sources = [_make_source_3mf(slicer=slicer, printer_id=printer, coating_height=film)
-               for film in (.08, .04)]
+    sources = [
+        _make_source_3mf(slicer=slicer, printer_id=printer, coating_height=film, height_mm=height)
+        for film, height in ((first_film, first_height), (.04, 2.))
+    ]
     try:
         items = [
             MergedItem(source.name, source,
@@ -183,10 +192,20 @@ def test_merged_project_retains_the_finest_authored_machine_minimum(tmp_path: Pa
             for i, source in enumerate(sources)
         ]
         out = tmp_path / "merged-film.3mf"
+        if not compatible:
+            with pytest.raises(MergedWriteError, match="same layer height ranges"):
+                MergedBambu3MFWriter().write(items, out, plate_width_mm=256, plate_depth_mm=256)
+            assert not out.exists()
+            return
         MergedBambu3MFWriter().write(items, out, plate_width_mm=256, plate_depth_mm=256)
         with zipfile.ZipFile(out) as archive:
             project = json.loads(archive.read("Metadata/project_settings.config"))
-        assert float(project["min_layer_height"][0]) == pytest.approx(.04)
+            ranges = ET.fromstring(archive.read("Metadata/layer_config_ranges.xml"))
+            assert len(ranges.findall("object")) == 2
+            for obj in ranges.findall("object"):
+                assert any(float(val.text) == .04 for val in obj.findall("range/option[@opt_key='layer_height']"))
+        assert project["min_layer_height"] == ["0.04"]
+        assert ("anycubic_save_copy_fine_layer_notice" in read_export_warnings(out)) == (slicer == "AnycubicSlicerNext")
         scopes = project["different_settings_to_system"]
         assert len(scopes) == len(project["filament_colour"]) + 2
         assert "min_layer_height" in scopes[-1].split(";")

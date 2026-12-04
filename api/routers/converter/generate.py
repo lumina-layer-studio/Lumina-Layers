@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Annotated, Literal, NamedTuple
 from api.errors import internal_processing_error, preview_session_expired, resource_error, to_http_exception
 from api.project_resources import stage_project_resources, discard_project_resources
@@ -122,7 +123,7 @@ from core.material_dynamic_solver import (
     DynamicMaterialSolverError,
 )
 from core.single_stage import record_material_usage
-from utils.bambu_3mf_writer import read_wipe_tower_placement_warnings
+from utils.bambu_3mf_writer import ANYCUBIC_FINE_LAYER_NOTICE, read_export_warnings
 from utils.lut_manager import LUTManager
 from .export_inputs import ExportInputs, await_input_consumer, export_resources
 from .wire_map_assets import pin_session_wire_map
@@ -303,6 +304,10 @@ BATCH_WIPE_TOWER_MANUAL_ADJUSTMENT_MESSAGE: str = (
     "文件已继续生成，但当前模型和擦料塔无法在所选热床上同时安全摆放。"
     "请务必在切片软件中手动移动模型，或调整擦料塔的宽度和位置后再打印。"
 )
+BATCH_EXPORT_NOTICE_MESSAGES = {
+    WIPE_TOWER_MANUAL_WARNING_CODE: BATCH_WIPE_TOWER_MANUAL_ADJUSTMENT_MESSAGE,
+    ANYCUBIC_FINE_LAYER_NOTICE: "请保留并直接切片 Lumina 原始 3MF。AnycubicSlicerNext 另存的副本重开后可能恢复系统最低层高。",
+}
 LARGE_FORMAT_GENERATION_FAILED_DETAIL: str = (
     "Large-format generation failed. Try again or check the server log for details."
 )
@@ -340,6 +345,14 @@ LARGE_FORMAT_MODEL_SURFACE_UNSUPPORTED_DETAIL: str = (
 )
 _MODEL_SURFACE_DEFAULT_POCKET_DEPTH_MM: float = 0.4
 _SELECT_ALL_COLOR_REGION_PREFIX = "__select_all_color__:"
+
+
+def _batch_export_notices(paths: Iterable[Path]) -> list[WarningEntry]:
+    codes = dict.fromkeys(code for path in paths for code in read_export_warnings(path))
+    return [
+        WarningEntry(code=code, message=BATCH_EXPORT_NOTICE_MESSAGES[code])
+        for code in codes if code in BATCH_EXPORT_NOTICE_MESSAGES
+    ]
 
 
 def _failure_log_message(exc: Exception) -> str:
@@ -2688,7 +2701,7 @@ async def convert_generate(
             _remove_temp_path(glb_path)
         raise
 
-    placement_warnings = read_wipe_tower_placement_warnings(threemf_path)
+    export_warnings = read_export_warnings(threemf_path)
 
     # Register output files via FileRegistry
     sid = body.session_id
@@ -2835,7 +2848,7 @@ async def convert_generate(
         download_url=f"/api/files/{download_id}",
         preview_3d_url=preview_3d_url,
         threemf_disk_path=None,
-        warnings=placement_warnings,
+        warnings=export_warnings,
         performance_timing=performance_timing,
         editor_content_revision=committed_content_revision,
         selection_revision=committed_selection_revision,
@@ -3827,7 +3840,7 @@ async def _generate_large_format_raster(
                 if tp and os.path.exists(tp):
                     successful_paths.append((label, tp))
                     cleanup_paths.add(tp)
-                    for warning_code in read_wipe_tower_placement_warnings(tp):
+                    for warning_code in read_export_warnings(tp):
                         if warning_code not in tile_warnings:
                             tile_warnings.append(warning_code)
                 else:
@@ -5240,15 +5253,7 @@ async def convert_batch(
             build_plate_id=build_plate_id,
         )
 
-        for warning_code in read_wipe_tower_placement_warnings(merged_3mf_path):
-            if warning_code != WIPE_TOWER_MANUAL_WARNING_CODE:
-                continue
-            warnings.append(
-                WarningEntry(
-                    code=warning_code,
-                    message=BATCH_WIPE_TOWER_MANUAL_ADJUSTMENT_MESSAGE,
-                )
-            )
+        warnings.extend(_batch_export_notices([merged_3mf_path]))
 
         if project_revision is not None:
             embed_project_in_generated_file(str(merged_3mf_path), project_revision)
@@ -5302,7 +5307,7 @@ async def convert_batch(
             warnings=[WarningEntry(
                 code="merge-unavailable",
                 message="The merged project could not be written. Completed models are available individually.",
-            )],
+            ), *_batch_export_notices(retained_paths)],
         )
 
     preview_items: list[BatchPreviewItem] = []

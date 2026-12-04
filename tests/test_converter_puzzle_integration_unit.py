@@ -71,7 +71,7 @@ def stub_metadata_reads_for_stub_worker_packages(monkeypatch):
     monkeypatch.setattr(puzzle_router, '_batch_extract_slots_from_3mf', lambda *args, **kwargs: [
         {'slot_id': 0, 'slot_name': 'White', 'preview_color': '#FFFFFF', 'material_id': 'PLA'},
     ])
-    monkeypatch.setattr(puzzle_router, 'read_wipe_tower_placement_warnings', lambda path: [])
+    monkeypatch.setattr(puzzle_router, 'read_export_warnings', lambda path: [])
     # Scheduling fixtures have sentinel LUTs/material names, not native files.
     monkeypatch.setattr(puzzle_router, 'require_material_selection', lambda *args, **kwargs: {"materials": [
         {"name": name, "material_type": "PLA", "selected_profile_name": None} for name in ["White", "Red", "Blue"]

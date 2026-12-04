@@ -1875,8 +1875,8 @@ class TestBatchMergeFlow:
                 _noop_3mf_write,
             ),
             patch(
-                "api.routers.converter.generate.read_wipe_tower_placement_warnings",
-                return_value=["wipe_tower_manual_adjustment_required"],
+                "api.routers.converter.generate.read_export_warnings",
+                return_value=["wipe_tower_manual_adjustment_required", "anycubic_save_copy_fine_layer_notice"],
             ),
         ):
             response = client.post(
@@ -1888,7 +1888,8 @@ class TestBatchMergeFlow:
         assert response.status_code == 200
         body = response.json()
         assert body["download_url"] is not None
-        assert body["warnings"] == [
+        assert body["warnings"][1]["code"] == "anycubic_save_copy_fine_layer_notice"
+        assert body["warnings"][:1] == [
             {
                 "code": "wipe_tower_manual_adjustment_required",
                 "message": (
@@ -2441,6 +2442,10 @@ class TestBatchMergeFlow:
 
         with (
             patch(
+                "api.routers.converter.generate.read_export_warnings",
+                return_value=["anycubic_save_copy_fine_layer_notice"],
+            ),
+            patch(
                 "api.routers.converter.generate.LUTManager.get_lut_path",
                 return_value="/tmp/fake.npy",
             ),
@@ -2470,7 +2475,9 @@ class TestBatchMergeFlow:
         body = response.json()
         assert body["status"] == "partial"
         assert body["download_url"] is None
-        assert body["warnings"][0]["code"] == "merge-unavailable"
+        assert [entry["code"] for entry in body["warnings"]] == [
+            "merge-unavailable", "anycubic_save_copy_fine_layer_notice",
+        ]
         assert all(item["download_url"] for item in body["results"])
         assert private_path not in response.text
         assert "Permission denied" not in response.text

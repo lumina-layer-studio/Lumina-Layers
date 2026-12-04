@@ -92,6 +92,7 @@ from utils.fatcat_metadata import (
     select_user_template_metadata_target,
     patch_wipe_tower,
     read_project_layout,
+    has_machine_layer_minimum,
     register_machine_layer_minimum,
     read_project_material_slots,
     read_placement_warnings,
@@ -794,18 +795,22 @@ def _allow_authored_layer_height(
 ) -> None:
     """Keep this project's layer lookup minimum compatible with its authored planes."""
     minima = settings.get("min_layer_height")
+    minimum_changed = False
     if isinstance(minima, list):
         for index, value in enumerate(minima):
             try:
                 if not 0 < float(value) <= height:
                     minima[index] = f"{height:g}"
+                    minimum_changed = True
             except (TypeError, ValueError):
                 continue
     elif isinstance(minima, (float, int)):
         settings["min_layer_height"] = min(minima or height, height)
+        minimum_changed = settings["min_layer_height"] != minima
     elif minima is None and slicer_id in {"BambuStudio", "OrcaSlicer"}:
         settings["min_layer_height"] = [f"{height:g}"] * len(layout["nozzle_diameters"])
-    register_machine_layer_minimum(settings, slicer_id=slicer_id)
+    if minimum_changed or slicer_id != "AnycubicSlicerNext":
+        register_machine_layer_minimum(settings, slicer_id=slicer_id)
 
 
 def _align_project_coating_layers(
@@ -2016,19 +2021,11 @@ class Slicer3MFWriter:
 BambuStudio3MFWriter = Slicer3MFWriter
 
 
-def read_wipe_tower_placement_warnings(
-    threemf_path: str | os.PathLike[str],
-) -> list[str]:
-    """Read stable wipe-tower warning codes embedded in a generated 3MF.
+ANYCUBIC_FINE_LAYER_NOTICE = "anycubic_save_copy_fine_layer_notice"
 
-    读取生成 3MF 内嵌的稳定擦料塔警告代码。旧文件或无警告文件返回空列表。
 
-    Args:
-        threemf_path: Generated 3MF path. (生成的 3MF 路径)
-
-    Returns:
-        list[str]: Warning codes requiring user attention. (需要用户处理的警告代码)
-    """
+def read_export_warnings(threemf_path: str | os.PathLike[str]) -> list[str]:
+    """Collect download notices from native projects, including independent plates in a ZIP."""
 
     def package_warnings(package: zipfile.ZipFile) -> list[str]:
         from utils.fatcat_metadata import detect_template_source
@@ -2039,10 +2036,18 @@ def read_wipe_tower_placement_warnings(
             package.read(common[role]).decode("utf-8") if common[role] in members else None
             for role in ("source_model", "slice_info")
         ))
-        metadata_path = template_import_parts(source["source_slicer"] or "BambuStudio")["wipe_tower_placement"]
-        if metadata_path not in package.namelist():
-            return []
-        return read_placement_warnings(package.read(metadata_path).decode("utf-8"))
+        slicer = source["source_slicer"] or "BambuStudio"
+        paths = template_import_parts(slicer)
+        placement = paths["wipe_tower_placement"]
+        warnings = read_placement_warnings(package.read(placement).decode("utf-8")) if placement in members else []
+        if slicer == "AnycubicSlicerNext" and paths["project_settings"] in members:
+            try:
+                settings = json.loads(package.read(paths["project_settings"]))
+            except (ValueError, UnicodeDecodeError):
+                return warnings
+            if isinstance(settings, dict) and has_machine_layer_minimum(settings, slicer_id=slicer):
+                warnings.append(ANYCUBIC_FINE_LAYER_NOTICE)
+        return warnings
 
     try:
         with zipfile.ZipFile(os.fspath(threemf_path), "r") as package:
@@ -2056,6 +2061,11 @@ def read_wipe_tower_placement_warnings(
     except (OSError, zipfile.BadZipFile, KeyError, UnicodeDecodeError, ValueError):
         return []
     return list(dict.fromkeys(warnings))
+
+
+def read_wipe_tower_placement_warnings(threemf_path: str | os.PathLike[str]) -> list[str]:
+    """Keep the placement-only contract for calibration and legacy callers."""
+    return [code for code in read_export_warnings(threemf_path) if code != ANYCUBIC_FINE_LAYER_NOTICE]
 
 
 def export_scene_with_slicer_metadata(

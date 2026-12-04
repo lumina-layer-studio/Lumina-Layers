@@ -337,15 +337,15 @@ def test_generate_response_forwards_embedded_wipe_tower_warning() -> None:
     with (
         patch("os.path.exists", return_value=True),
         patch(
-            "api.routers.converter.generate.read_wipe_tower_placement_warnings",
-            return_value=["wipe_tower_manual_adjustment_required"],
+            "api.routers.converter.generate.read_export_warnings",
+            return_value=["wipe_tower_manual_adjustment_required", "anycubic_save_copy_fine_layer_notice"],
         ),
     ):
         response = client.post("/api/convert/generate", json=payload)
 
     assert response.status_code == 200, response.text
     assert response.json()["warnings"] == [
-        "wipe_tower_manual_adjustment_required"
+        "wipe_tower_manual_adjustment_required", "anycubic_save_copy_fine_layer_notice",
     ]
 
 
@@ -370,7 +370,7 @@ async def test_large_format_raster_forwards_embedded_tile_warning(tmp_path) -> N
     warning_code = "wipe_tower_manual_adjustment_required"
     try:
         with patch(
-            "api.routers.converter.generate.read_wipe_tower_placement_warnings",
+            "api.routers.converter.generate.read_export_warnings",
             return_value=[warning_code],
         ):
             result = await _generate_large_format_raster(

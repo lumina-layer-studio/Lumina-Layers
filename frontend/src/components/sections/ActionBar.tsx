@@ -420,6 +420,10 @@ export default function ActionBar() {
           </StatusBanner>
         )}
 
+      {downloadUrl && generateWarnings.includes("anycubic_save_copy_fine_layer_notice") && (
+        <StatusBanner tone="info">{t("anycubic_save_copy_fine_layer_notice")}</StatusBanner>
+      )}
+
       <div data-tutorial="print-output">
         <Checkbox
           label={t("project_embed")}

@@ -32,7 +32,7 @@ def generate_harness(monkeypatch):
     pool.submit = AsyncMock()
     # These canary tests use sentinel worker output, not native file fixtures.
     monkeypatch.setattr(generate_router, "require_material_selection", lambda *args, **kwargs: {"materials": []})
-    monkeypatch.setattr(generate_router, "read_wipe_tower_placement_warnings", lambda path: [])
+    monkeypatch.setattr(generate_router, "read_export_warnings", lambda path: [])
     monkeypatch.setattr(generate_router, "_resolve_batch_plate_dimensions", lambda *args, **kwargs: (256.0, 256.0))
 
     test_app = FastAPI()

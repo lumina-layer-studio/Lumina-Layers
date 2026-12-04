@@ -75,6 +75,15 @@ describe("BatchResultSummary", () => {
     cleanup();
   });
 
+  it.each(["zh", "en"] as const)("localizes the Anycubic notice in %s", async (language) => {
+    currentLang = language;
+    const BatchResultSummary = await importComponent();
+    render(<BatchResultSummary result={{
+      ...propsA, warnings: [{ code: "anycubic_save_copy_fine_layer_notice", message: "raw fallback" }],
+    }} />);
+    expect(screen.getByText(translations.anycubic_save_copy_fine_layer_notice[language])).toBeInTheDocument();
+  });
+
   describe("Props A: download_url non-empty + warnings empty", () => {
     it("renders download button with correct text and href", async () => {
       const BatchResultSummary = await importComponent();

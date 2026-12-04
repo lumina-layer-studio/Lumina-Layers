@@ -694,12 +694,33 @@ def test_anycubic_coating_fifth_tool_has_a_complete_native_purge_table(tmp_path)
     with zipfile.ZipFile(output) as archive:
         project = json.loads(archive.read("Metadata/project_settings.config"))
     _assert_bambu_default_flush_volumes(project, material_count=5, toolhead_count=1)
+    assert "anycubic_save_copy_fine_layer_notice" in writer_module.read_export_warnings(output)
     assert project["min_layer_height"] == ["0.04"]
     scopes = project["different_settings_to_system"]
     assert len(scopes) == 7
     assert "layer_height" in scopes[0].split(";")
     assert all("min_layer_height" not in scope.split(";") for scope in scopes[:-1])
     assert "min_layer_height" in scopes[6].split(";")
+
+
+@pytest.mark.parametrize(("slicer", "printer", "main", "film", "warn"), [
+    ("AnycubicSlicerNext", "anycubic-kobra-x", .08, .04, True),
+    ("AnycubicSlicerNext", "anycubic-kobra-x", .06, None, True),
+    ("AnycubicSlicerNext", "anycubic-kobra-x", .08, None, False),
+    ("AnycubicSlicerNext", "anycubic-kobra-x", .12, .08, False),
+    ("BambuStudio", "bambu-p1s", .08, .04, False),
+    ("OrcaSlicer", "bambu-p1s", .08, .04, False),
+])
+def test_export_notice_follows_native_machine_minimum(tmp_path, slicer, printer, main, film, warn):
+    output = tmp_path / "fine.3mf"
+    writer = BambuStudio3MFWriter(
+        str(output), slicer=slicer, printer_id=printer, face_orientation="up",
+        settings={"layer_height": str(main)},
+        coating_regions=writer_module._CoatingRegions(film, False, ((1., 1. + film),)) if film else None,
+    )
+    _add_rybw_meshes(writer)
+    writer.export()
+    assert ("anycubic_save_copy_fine_layer_notice" in writer_module.read_export_warnings(output)) == warn
 
 
 def _add_rybw_meshes(writer: BambuStudio3MFWriter) -> None:

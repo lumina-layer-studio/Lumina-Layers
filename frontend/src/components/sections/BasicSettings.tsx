@@ -159,6 +159,7 @@ function localizeLargeFormatWarning(
   if (warning === WIPE_TOWER_MANUAL_WARNING_CODE) {
     return t("wipe_tower_manual_adjustment_warning");
   }
+  if (warning === "anycubic_save_copy_fine_layer_notice") return t(warning);
   return warning;
 }
 

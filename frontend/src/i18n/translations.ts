@@ -6688,6 +6688,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "仅部分切片生成成功。下载包缺少以下切片：{tiles}。请重新生成这些部分后再拼装。",
     en: "Only some tiles were generated. The download is missing: {tiles}. Generate these tiles again before assembling the model.",
   },
+  anycubic_save_copy_fine_layer_notice: {
+    zh: "请保留 Lumina 生成的原始 3MF，并直接用它切片和导出 G-code。在 AnycubicSlicerNext 中另存项目后，重开副本可能会恢复系统默认的最低层高，丢失 0.04 mm 等精细层。",
+    en: "Keep the original 3MF from Lumina and use it to slice and export G-code. Reopening a copy saved in AnycubicSlicerNext can restore the printer’s default minimum layer height and omit fine layers such as 0.04 mm.",
+  },
   wipe_tower_manual_adjustment_title: {
     zh: "打印前请手动检查摆放",
     en: "Check the layout before printing",

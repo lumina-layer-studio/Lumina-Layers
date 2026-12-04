@@ -2083,6 +2083,7 @@ export interface WarningEntry {
     | "plate-overflow"
     | "preview-limited"
     | "wipe_tower_manual_adjustment_required"
+    | "anycubic_save_copy_fine_layer_notice"
     | (string & {});
   /** Server-rendered human-readable text; only used as fallback. */
   message: string;

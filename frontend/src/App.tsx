@@ -10,6 +10,7 @@ import { useVectorPreviewRenderer } from "./hooks/useVectorPreviewRenderer";
 import { useAnnouncement } from "./hooks/useAnnouncement";
 import { usePuzzleLayoutPreview } from "./hooks/usePuzzleLayoutPreview";
 import { useSessionLease } from "./hooks/useSessionLease";
+import { usePlateSessionLease } from "./hooks/usePlateSessionLease";
 import { useColorcheckerArtifactLease } from "./hooks/useColorcheckerArtifactLease";
 import { useActionHistoryBootstrap } from "./hooks/useActionHistoryBootstrap";
 import { useReproMode } from "./hooks/useReproMode";
@@ -36,7 +37,7 @@ import { useProjectSessionStore } from "./stores/projectSessionStore";
 import { LanguageToggle } from "./components/LanguageToggle";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { TutorialHost } from "./components/tutorial/TutorialHost";
-import { WidgetWorkspace } from "./components/widget/WidgetWorkspace";
+import StudioWorkspacePage from "./studio/StudioWorkspacePage";
 import { useWidgetStore, WIDGET_REGISTRY, TAB_WIDGET_MAP, CONVERTER_SUB_TAB_WIDGET_MAP } from "./stores/widgetStore";
 import TabNavBar, { hasSubTabs } from "./components/widget/TabNavBar";
 import SubTabBar from "./components/widget/SubTabBar";
@@ -241,6 +242,7 @@ function AppContent({ connected }: { connected: boolean | null }) {
   const singleStageSessionId = useSingleStageStore((s) => s.sessionId);
   const expireConverterSession = useConverterStore((s) => s.expireSession);
   useSessionLease(converterSessionId, "converter", converterKeepFileIds, expireConverterSession);
+  usePlateSessionLease(converterSessionId);
   useSessionLease(singleStageSessionId, "single_stage");
   useActionHistoryBootstrap();
   useAutoPreview();
@@ -554,10 +556,10 @@ function AppContent({ connected }: { connected: boolean | null }) {
         )}
 
         <div className="relative min-h-0 flex-1">
-        {/* Converter: WidgetWorkspace + Scene3D */}
+        {/* Converter: StudioWorkspacePage (multi-object plate) + Scene3D */}
         {activeTab === 'converter' && (
           <div className="h-full min-h-0">
-            <WidgetWorkspace>
+            <StudioWorkspacePage>
               <SceneErrorBoundary
                 fallback={
                   <div className="absolute inset-0 flex items-center justify-center bg-slate-50 dark:bg-slate-950">
@@ -569,7 +571,7 @@ function AppContent({ connected }: { connected: boolean | null }) {
                   <Scene3D deferInitialization={deferredConverterEntry !== null} suspended={infoOpen} />
                 </Suspense>
               </SceneErrorBoundary>
-            </WidgetWorkspace>
+            </StudioWorkspacePage>
           </div>
         )}
 

@@ -1,4 +1,5 @@
-import { useRef, useEffect, useMemo, useState, useCallback } from "react";
+import { useRef, useEffect, useMemo, useState, useCallback, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { ScissorsIcon } from "@heroicons/react/24/outline";
 import { useShallow } from "zustand/react/shallow";
 import {
@@ -287,7 +288,18 @@ function ColorModeDots({ mode }: { mode: string }) {
   );
 }
 
-export default function BasicSettings() {
+export interface BasicSettingsStudioSlots {
+  input: HTMLElement | null;
+  source: HTMLElement | null;
+  object: HTMLElement | null;
+}
+
+export default function BasicSettings({ studioSlots }: { studioSlots?: BasicSettingsStudioSlots } = {}) {
+  const renderGroup = (group: keyof BasicSettingsStudioSlots, content: ReactNode) => {
+    if (!studioSlots) return content;
+    const container = studioSlots[group];
+    return container ? createPortal(content, container, group) : null;
+  };
   const { t, lang } = useI18n();
   const filamentMarket = useFilamentMarket();
   const lutLoadError = useConverterStore((state) => state.legacyCatalogError || state.lutListError);
@@ -1221,8 +1233,8 @@ export default function BasicSettings() {
         : null;
 
   return (
-    <div className="flex flex-col gap-4">
-      <Block label={t("basic_group_input")} tutorial="image-upload">
+    <div className={studioSlots ? "contents" : "flex flex-col gap-4"}>
+      {renderGroup("input", <Block label={t("basic_group_input")} tutorial="image-upload">
         <div hidden={!uploaderExpanded}>
           <UnifiedUploader
             singlePreview={imageThumbnailUrl ?? undefined}
@@ -1299,8 +1311,9 @@ export default function BasicSettings() {
           onClose={() => setCropModalOpen(false)}
           isLoading={isCropping || isLoading}
         />
-      </Block>
+      </Block>)}
 
+      {renderGroup("source", <>
       <ConversionPresets />
 
       <Block label={t("basic_group_color_source")} tutorial="color-source" className="gap-5">
@@ -1593,7 +1606,9 @@ export default function BasicSettings() {
 
         <QuantizeColorsControl />
       </Block>
+      </>)}
 
+      {renderGroup("object", <>
       <Block label={t("basic_block_size_and_base_plate")} className="gap-y-4">
         <div className="flex flex-col gap-3">
           <div className="flex flex-col gap-3">
@@ -1795,6 +1810,7 @@ export default function BasicSettings() {
         onCancel={handleImportCancel}
         isLoading={importLoading}
       />
+      </>)}
     </div>
   );
 }

@@ -24,6 +24,7 @@ import PlateLayerPreviewSection, {
 import PreExportChecklist from "./PreExportChecklist";
 import {
   GlobalBackingSeparationSection,
+  GlobalPlateGeometryAndSizeSection,
   GlobalViewDisplaySection,
   ScopedInheritableColorSection,
   ScopedInheritableCoreSection,
@@ -309,6 +310,7 @@ export default function ObjectInspector({ onObjectContainer }: { onObjectContain
             <>
               <div className="studio-inspector-empty">{t("inspector_global_banner")}</div>
               <ScopedInheritableCoreSection mode="global" />
+              <GlobalPlateGeometryAndSizeSection />
               <GlobalViewDisplaySection />
             </>
           ) : (

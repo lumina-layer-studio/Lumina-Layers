@@ -1040,13 +1040,40 @@ def template_projection_error(
     return TemplateLayoutError(details)
 
 
-def register_machine_layer_minimum(project: dict[str, Any]) -> None:
-    """Preserve an authored minimum when the slicer reloads its system printer."""
+def _machine_difference_index(project: Mapping[str, Any], slicer_id: str | None) -> int | None:
     scopes = project.get("different_settings_to_system")
-    if isinstance(scopes, list) and len(scopes) >= 2 and isinstance(scopes[-1], str):
-        keys = scopes[-1].split(";")
+    if slicer_id == "AnycubicSlicerNext":
+        # PresetBundle reads process at 0, one scope per filament colour,
+        # then the printer. Native templates may omit trailing empty scopes.
+        colors = project.get("filament_colour")
+        return len(colors) + 1 if isinstance(colors, list) and colors else None
+    return len(scopes) - 1 if isinstance(scopes, list) and len(scopes) >= 2 else None
+
+
+def has_machine_layer_minimum(project: Mapping[str, Any], *, slicer_id: str) -> bool:
+    index = _machine_difference_index(project, slicer_id)
+    scopes = project.get("different_settings_to_system")
+    if index is None or not isinstance(scopes, list) or index >= len(scopes):
+        return False
+    return isinstance(scopes[index], str) and "min_layer_height" in scopes[index].split(";")
+
+
+def register_machine_layer_minimum(project: dict[str, Any], *, slicer_id: str | None = None) -> None:
+    """Preserve an authored minimum when the slicer reloads its system printer."""
+    index = _machine_difference_index(project, slicer_id)
+    if index is None:
+        return
+    scopes = project.get("different_settings_to_system", [])
+    if not isinstance(scopes, list):
+        return
+    scopes = scopes.copy()
+    if index >= len(scopes):
+        scopes.extend([""] * (index + 1 - len(scopes)))
+    if isinstance(scopes[index], str):
+        keys = scopes[index].split(";")
         if "min_layer_height" not in keys:
-            scopes[-1] = ";".join([*(key for key in keys if key), "min_layer_height"])
+            scopes[index] = ";".join([*(key for key in keys if key), "min_layer_height"])
+            project["different_settings_to_system"] = scopes
 
 
 def read_project_layout(

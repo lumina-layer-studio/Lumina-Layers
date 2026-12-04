@@ -35,6 +35,7 @@ from utils.fatcat_metadata import (
     metadata_resource_specs,
     patch_wipe_tower,
     read_project_layout,
+    has_machine_layer_minimum,
     register_machine_layer_minimum,
 )
 from utils.slicer_3mf_support import (
@@ -960,6 +961,38 @@ class _MergedGeometry:
     assembly_ids: dict[int, int]
 
 
+def _merge_source_layer_limits(assemblies: Sequence[_SourceAssembly], slicer: str) -> list[dict[str, Any]]:
+    """Align only the authored machine minimum before the SDK compares source settings."""
+    projects = [piece.project_settings for piece in assemblies]
+    if not any(has_machine_layer_minimum(project, slicer_id=slicer) for project in projects):
+        return projects
+
+    first = projects[0]
+    nozzles = first.get("nozzle_diameter")
+    if not isinstance(nozzles, list) or not nozzles:
+        return projects
+    limits = []
+    for project in projects:
+        values = project.get("min_layer_height")
+        if (project.get("printer_settings_id") != first.get("printer_settings_id")
+                or project.get("nozzle_diameter") != nozzles
+                or not isinstance(values, list) or len(values) != len(nozzles)):
+            return projects
+        limits.append(values)
+
+    # A plate can use different optical or coating heights on the same nozzle.
+    try:
+        if not all(0 < float(value) < math.inf for values in limits for value in values):
+            return projects
+        minimum = [min(per_nozzle, key=float) for per_nozzle in zip(*limits)]
+    except (TypeError, ValueError):
+        return projects  # Preserve the SDK's native validation for malformed profiles.
+    normalized = [{**project, "min_layer_height": minimum} for project in projects]
+    for project in normalized:
+        register_machine_layer_minimum(project, slicer_id=slicer)
+    return normalized
+
+
 class MergedSlicer3MFWriter:
     """Merge source geometry and tuning into one native slicer project.
 
@@ -1230,11 +1263,12 @@ class MergedSlicer3MFWriter:
         metadata_target: MetadataTarget, source_materials: Sequence[Mapping[str, object]] | None,
     ) -> ProjectComposition:
         """Compose actual source projects and their material selections once."""
+        projects = _merge_source_layer_limits(assemblies, metadata_target.slicer_id)
         project_request = build_merged_project_settings_request(
             target=metadata_target,
             sources=[
-                (str(index), assembly.project_settings, item.slots)
-                for index, (assembly, item) in enumerate(zip(assemblies, items))
+                (str(index), project, item.slots)
+                for index, (project, item) in enumerate(zip(projects, items))
             ],
             source_metadata={str(index): assembly.source_metadata for index, assembly in enumerate(assemblies)},
         )
@@ -1244,7 +1278,7 @@ class MergedSlicer3MFWriter:
                 "machine_uid": metadata_target.machine_uid,
                 "nozzle_uid": metadata_target.nozzle_uid,
             })
-        return compose_project_settings(assemblies[0].project_settings, project_request)
+        return compose_project_settings(projects[0], project_request)
 
     def _prepare_export_project(
         self, items: Sequence[MergedItem], assemblies: Sequence[_SourceAssembly],
@@ -1272,20 +1306,23 @@ class MergedSlicer3MFWriter:
             key=lambda piece: piece.source_metadata["layout"]["min_layer_height"] or math.inf,
         )
         finest_minimum = finest_piece.source_metadata["layout"]["min_layer_height"]
-        if (
+        lower_minimum = (
             finest_minimum is not None
             and 0 < finest_minimum < (layout["min_layer_height"] or math.inf)
             and "min_layer_height" in finest_piece.project_settings
-        ):
+        )
+        if lower_minimum:
             # Keep the native value shape (one setting per nozzle in Bambu/Orca).
             native_minimum = finest_piece.project_settings["min_layer_height"]
             final_project["min_layer_height"] = native_minimum
             layout_settings["min_layer_height"] = native_minimum
             layout = read_project_layout(layout_settings, slicer_id=resolved_slicer)
         # Batch and puzzle use one machine profile for all source objects.
-        scopes = finest_piece.project_settings.get("different_settings_to_system")
-        if scopes and "min_layer_height" in scopes[-1].split(";"):
-            register_machine_layer_minimum(final_project)
+        if lower_minimum or any(
+            has_machine_layer_minimum(piece.project_settings, slicer_id=resolved_slicer)
+            for piece in assemblies if piece.source_metadata["layout"]["min_layer_height"] == finest_minimum
+        ):
+            register_machine_layer_minimum(final_project, slicer_id=resolved_slicer)
         source_layout = assemblies[0].source_metadata["layout"]
         source_nozzles = source_layout["nozzle_diameters"]
         source_nozzle = nozzle_size or (source_nozzles[0] if source_nozzles else None)

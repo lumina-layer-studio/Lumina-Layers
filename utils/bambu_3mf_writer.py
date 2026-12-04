@@ -805,7 +805,7 @@ def _allow_authored_layer_height(
         settings["min_layer_height"] = min(minima or height, height)
     elif minima is None and slicer_id in {"BambuStudio", "OrcaSlicer"}:
         settings["min_layer_height"] = [f"{height:g}"] * len(layout["nozzle_diameters"])
-    register_machine_layer_minimum(settings)
+    register_machine_layer_minimum(settings, slicer_id=slicer_id)
 
 
 def _align_project_coating_layers(

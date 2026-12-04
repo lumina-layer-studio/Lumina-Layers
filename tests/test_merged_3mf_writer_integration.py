@@ -168,11 +168,14 @@ def _make_source_3mf(
     return Path(path)
 
 
-def test_merged_project_retains_the_finest_authored_machine_minimum(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("slicer", "printer"), [
+    ("OrcaSlicer", "bambu-p1s"), ("BambuStudio", "bambu-p1s"), ("AnycubicSlicerNext", "anycubic-kobra-x"),
+])
+def test_merged_project_retains_the_finest_authored_machine_minimum(tmp_path: Path, slicer: str, printer: str) -> None:
     from utils.merged_bambu_3mf_writer import read_merge_source_info
 
-    sources = [_make_source_3mf(slicer="OrcaSlicer", printer_id="bambu-p1s", coating_height=.04)
-               for _ in range(2)]
+    sources = [_make_source_3mf(slicer=slicer, printer_id=printer, coating_height=film)
+               for film in (.08, .04)]
     try:
         items = [
             MergedItem(source.name, source,
@@ -184,7 +187,10 @@ def test_merged_project_retains_the_finest_authored_machine_minimum(tmp_path: Pa
         with zipfile.ZipFile(out) as archive:
             project = json.loads(archive.read("Metadata/project_settings.config"))
         assert float(project["min_layer_height"][0]) == pytest.approx(.04)
-        assert "min_layer_height" in project["different_settings_to_system"][-1].split(";")
+        scopes = project["different_settings_to_system"]
+        assert len(scopes) == len(project["filament_colour"]) + 2
+        assert "min_layer_height" in scopes[-1].split(";")
+        assert all("min_layer_height" not in scope.split(";") for scope in scopes[:-1])
     finally:
         for source in sources:
             source.unlink(missing_ok=True)

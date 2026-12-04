@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 import zipfile
+from collections.abc import Collection
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -307,20 +308,14 @@ def test_native_image_vectorizer_preserves_preview_canvas_glb_anchor(
     )
 
 
+def _optical_volumes(scene: trimesh.Scene, slot_names: Collection[str]) -> dict[str, float]:
+    return {name: abs(float(mesh.volume)) for name, mesh in scene.geometry.items() if name in slot_names}
+
+
 def test_native_analysis_builds_single_double_and_auxiliary_meshes() -> None:
     processor, analysis = _analyze()
 
     processor.enable_fridge_magnet = False
-    processor.enable_coating = False
-    baseline = processor.build_mesh(
-        analysis,
-        thickness_mm=1.2,
-        structure_mode="Single-sided",
-    )
-    baseline_board_volume = abs(float(baseline.geometry["Board"].volume))
-
-    processor.enable_fridge_magnet = True
-    processor.fridge_magnets = [_magnet()]
     processor.enable_coating = True
     processor.coating_height_mm = 0.08
     processor.enable_outline = True
@@ -330,11 +325,7 @@ def test_native_analysis_builds_single_double_and_auxiliary_meshes() -> None:
         thickness_mm=1.2,
         structure_mode="Single-sided",
     )
-    single_color_volumes = {
-        name: abs(float(mesh.volume))
-        for name, mesh in single.geometry.items()
-        if name in analysis.slot_names
-    }
+    single_color_volumes = _optical_volumes(single, analysis.slot_names)
     double = processor.build_mesh(
         analysis,
         thickness_mm=1.2,
@@ -342,16 +333,14 @@ def test_native_analysis_builds_single_double_and_auxiliary_meshes() -> None:
     )
 
     assert {"Board", "Coating"}.issubset(single.geometry)
-    assert abs(float(single.geometry["Board"].volume)) < baseline_board_volume
     assert len(single.geometry["Coating"].split(only_watertight=False)) == 1
     assert len(double.geometry["Coating"].split(only_watertight=False)) == 2
     assert all(mesh.is_watertight for mesh in single.geometry.values())
     assert all(mesh.is_watertight for mesh in double.geometry.values())
-    for name, volume in single_color_volumes.items():
-        assert abs(float(double.geometry[name].volume)) == pytest.approx(
-            2.0 * volume,
-            rel=1e-6,
-        )
+    assert single_color_volumes
+    assert _optical_volumes(double, analysis.slot_names) == pytest.approx(
+        {name: 2 * volume for name, volume in single_color_volumes.items()}, rel=1e-6,
+    )
 
     domain = LayeredCoordinateDomain.from_metadata(
         double.metadata[LAYERED_COORDINATE_DOMAIN_KEY]
@@ -366,6 +355,24 @@ def test_native_analysis_builds_single_double_and_auxiliary_meshes() -> None:
         24.0,
         abs=0.001,
     )
+
+
+def test_native_double_with_magnet_exports_single_sided_optics_and_cavity() -> None:
+    processor, analysis = _analyze()
+    processor.enable_coating = True
+    processor.coating_height_mm = 0.08
+    processor.enable_fridge_magnet = False
+    single = processor.build_mesh(analysis, thickness_mm=1.2, structure_mode="Single-sided")
+
+    processor.enable_fridge_magnet = True
+    processor.fridge_magnets = [_magnet()]
+    normalized = processor.build_mesh(analysis, thickness_mm=1.2, structure_mode="Double-sided")
+
+    assert len(normalized.geometry["Coating"].split(only_watertight=False)) == 1
+    assert 0 < abs(normalized.geometry["Board"].volume) < abs(single.geometry["Board"].volume)
+    expected = _optical_volumes(single, analysis.slot_names)
+    assert expected
+    assert _optical_volumes(normalized, analysis.slot_names) == pytest.approx(expected, rel=1e-6)
 
 
 def test_native_svg_build_mesh_retains_per_material_optical_volume() -> None:

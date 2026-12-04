@@ -682,7 +682,10 @@ def _assert_bambu_default_flush_volumes(
 
 def test_anycubic_coating_fifth_tool_has_a_complete_native_purge_table(tmp_path):
     output = tmp_path / "kobra-x.3mf"
-    writer = BambuStudio3MFWriter(str(output), slicer="AnycubicSlicerNext", printer_id="anycubic-kobra-x")
+    writer = BambuStudio3MFWriter(
+        str(output), slicer="AnycubicSlicerNext", printer_id="anycubic-kobra-x", face_orientation="up",
+        coating_regions=writer_module._CoatingRegions(.04, False, ((.08, .12),)),
+    )
     _add_rybw_meshes(writer)
     film = trimesh.creation.box(extents=[7, 1, .04])
     film.apply_translation([3, 0, .06])
@@ -691,6 +694,12 @@ def test_anycubic_coating_fifth_tool_has_a_complete_native_purge_table(tmp_path)
     with zipfile.ZipFile(output) as archive:
         project = json.loads(archive.read("Metadata/project_settings.config"))
     _assert_bambu_default_flush_volumes(project, material_count=5, toolhead_count=1)
+    assert project["min_layer_height"] == ["0.04"]
+    scopes = project["different_settings_to_system"]
+    assert len(scopes) == 7
+    assert "layer_height" in scopes[0].split(";")
+    assert all("min_layer_height" not in scope.split(";") for scope in scopes[:-1])
+    assert "min_layer_height" in scopes[6].split(";")
 
 
 def _add_rybw_meshes(writer: BambuStudio3MFWriter) -> None:

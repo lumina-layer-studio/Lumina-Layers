@@ -15,12 +15,14 @@ import uuid
 import cv2
 from collections.abc import Mapping
 from contextlib import suppress
+from functools import lru_cache
+from io import BytesIO
 from ipaddress import ip_address
 from pathlib import Path
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from PIL import Image
 from starlette.concurrency import run_in_threadpool
 
@@ -871,8 +873,21 @@ def get_printers() -> PrinterListResponse:
     return PrinterListResponse(status="success", printers=printers)
 
 
+@lru_cache(maxsize=96)
+def _trimmed_registry_png(path: Path, _mtime_ns: int) -> bytes | None:
+    """Discard only fully transparent margins. Keep the original file for a full canvas."""
+    with Image.open(path) as source:
+        artwork = source.convert("RGBA")
+    bounds = artwork.getchannel("A").getbbox()
+    if bounds is None or bounds == (0, 0, *artwork.size):
+        return None
+    output = BytesIO()
+    artwork.crop(bounds).save(output, format="PNG")
+    return output.getvalue()
+
+
 @router.get("/machine-registry/assets/{asset_path:path}")
-def get_machine_registry_asset(asset_path: str) -> FileResponse:
+def get_machine_registry_asset(asset_path: str, trim: bool = False) -> Response:
     """Serve a generated machine-registry image asset.
     返回生成机器注册表中的图片资产。
     """
@@ -890,6 +905,10 @@ def get_machine_registry_asset(asset_path: str) -> FileResponse:
         raise HTTPException(status_code=404, detail="Machine registry asset not found")
     if not requested.exists() or not requested.is_file():
         raise HTTPException(status_code=404, detail="Machine registry asset not found")
+    if trim and media_type in {"image/png", "image/webp"}:
+        trimmed = _trimmed_registry_png(requested, requested.stat().st_mtime_ns)
+        if trimmed is not None:
+            return Response(content=trimmed, media_type="image/png")
     return FileResponse(path=requested, media_type=media_type)
 
 

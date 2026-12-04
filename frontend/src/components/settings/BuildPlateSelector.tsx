@@ -102,16 +102,18 @@ export default function BuildPlateSelector({
                   : "bg-[var(--surface-well)] hover:border-[var(--surface-card-outline)] hover:bg-[var(--nav-chip-hover)]"
               }`}
             >
-              <span className="flex h-[clamp(6rem,10vw,14rem)] w-full items-center justify-center overflow-hidden rounded-lg px-2 py-2">
-                <img
-                  src={plate.image_url}
-                  alt=""
-                  aria-hidden="true"
-                  className="max-h-full max-w-full object-contain"
-                  loading="lazy"
-                />
-              </span>
-              <span className="mt-2 min-h-10 text-xs font-medium leading-5 text-slate-800 dark:text-slate-100">
+              {plate.image_url && (
+                <span className="flex h-[clamp(6rem,10vw,14rem)] w-full items-center justify-center p-2">
+                  <img
+                    src={plate.image_url}
+                    alt=""
+                    aria-hidden="true"
+                    className="max-h-full max-w-full object-contain object-center"
+                    loading="lazy"
+                  />
+                </span>
+              )}
+              <span className={`min-h-10 text-xs font-medium leading-5 text-slate-800 dark:text-slate-100 ${plate.image_url ? "mt-2" : "pr-6"}`}>
                 {displayName}
               </span>
               <span

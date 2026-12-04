@@ -493,7 +493,7 @@ describe("SettingsPanel information architecture", () => {
       "rounded-none",
       "bg-transparent",
     );
-    expect(summaryImage).toHaveClass("p-0");
+    expect(summaryImage).toHaveClass("object-contain", "object-center", "p-1");
 
     const changeDeviceButton = screen.getByRole("button", { name: "更改设备" });
     await waitFor(() => {
@@ -508,11 +508,11 @@ describe("SettingsPanel information architecture", () => {
     });
 
     expect(chooserImage.parentElement).toHaveClass(
-      "aspect-square",
+      "size-[5.5rem]",
       "rounded-none",
       "bg-transparent",
     );
-    expect(chooserImage).toHaveClass("p-0");
+    expect(chooserImage).toHaveClass("object-contain", "object-center", "p-1");
   });
 
   it("keeps manual slicer setup collapsed until requested", async () => {

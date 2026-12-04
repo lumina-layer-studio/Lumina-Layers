@@ -2,11 +2,11 @@ import CloseButton from "../ui/CloseButton";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
-import { getMachineRegistryAssetUrl } from "../../api/system";
 import type { PrinterInfo, SlicerOption } from "../../api/types";
 import { useI18n } from "../../i18n/context";
 import { getPrinterNozzleSizeOptions } from "../../utils/settingsOptionIds";
 import SlicerLogo from "../slicer/SlicerLogo";
+import PrinterThumbnail from "./PrinterThumbnail";
 import Button from "../ui/Button";
 import Dropdown from "../ui/Dropdown";
 import {
@@ -240,9 +240,7 @@ export default function MachineSelectionDialog({
                   <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                     {group.printers.map((printer) => {
                       const isSelected = printer.id === printerModel;
-                      const thumbnailUrl = printer.thumbnail
-                        ? getMachineRegistryAssetUrl(printer.thumbnail)
-                        : null;
+                      const thumbnail = printer.thumbnail?.trim();
                       const nozzleOptions = getPrinterNozzleSizeOptions(
                         printer,
                         slicerSoftware,
@@ -264,22 +262,20 @@ export default function MachineSelectionDialog({
                             data-testid={`machine-adapter-card-${printer.id}`}
                             onClick={() => onPrinterChange(printer.id)}
                             disabled={printersLoading}
-                            className="grid min-h-[7.25rem] w-full grid-cols-[5.5rem_minmax(0,1fr)] gap-3 rounded-lg text-left transition-opacity focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-45"
+                            className="grid min-h-[7.25rem] w-full grid-cols-[5.5rem_minmax(0,1fr)] items-center gap-3 rounded-lg text-left transition-opacity focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-45"
                           >
                             <span
                               className={cx(
-                                "flex aspect-square w-[5.5rem] items-center justify-center overflow-hidden",
-                                thumbnailUrl
+                                "flex size-[5.5rem] items-center justify-center",
+                                thumbnail
                                   ? "rounded-none bg-transparent"
                                   : "rounded-lg bg-[var(--surface-card)]",
                               )}
                             >
-                              {thumbnailUrl ? (
-                                <img
-                                  src={thumbnailUrl}
+                              {thumbnail ? (
+                                <PrinterThumbnail
+                                  path={thumbnail}
                                   alt={printer.display_name}
-                                  className="h-full w-full object-contain p-0"
-                                  loading="lazy"
                                 />
                               ) : (
                                 <span className="text-lg font-semibold text-slate-400 dark:text-slate-500">

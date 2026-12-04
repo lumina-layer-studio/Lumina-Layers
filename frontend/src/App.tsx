@@ -38,6 +38,7 @@ import { LanguageToggle } from "./components/LanguageToggle";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { TutorialHost } from "./components/tutorial/TutorialHost";
 import StudioWorkspacePage from "./studio/StudioWorkspacePage";
+import StudioProjectToolbar from "./studio/ProjectToolbar";
 import { useWidgetStore, WIDGET_REGISTRY, TAB_WIDGET_MAP, CONVERTER_SUB_TAB_WIDGET_MAP } from "./stores/widgetStore";
 import TabNavBar, { hasSubTabs } from "./components/widget/TabNavBar";
 import SubTabBar from "./components/widget/SubTabBar";
@@ -535,7 +536,7 @@ function AppContent({ connected }: { connected: boolean | null }) {
           headerNavAlignment === "left"
             ? { paddingLeft: headerNavFit.primaryTabsInsetPx }
             : { paddingLeft: headerNavFit.paddingLeft, paddingRight: headerNavFit.paddingRight }
-        }>{activeTab === "converter" ? null : subTabNavigation}</ProjectWorkspace>
+        }>{activeTab === "converter" ? <StudioProjectToolbar inline /> : subTabNavigation}</ProjectWorkspace>
       </div>}
 
       <main inert={infoOpen || projectOpening} aria-hidden={infoOpen || undefined} aria-busy={projectOpening || undefined}
@@ -559,7 +560,7 @@ function AppContent({ connected }: { connected: boolean | null }) {
         {/* Converter: StudioWorkspacePage (multi-object plate) + Scene3D */}
         {activeTab === 'converter' && (
           <div className="h-full min-h-0">
-            <StudioWorkspacePage>
+            <StudioWorkspacePage hideToolbar={!reproMode.enabled}>
               <SceneErrorBoundary
                 fallback={
                   <div className="absolute inset-0 flex items-center justify-center bg-slate-50 dark:bg-slate-950">

@@ -19,7 +19,13 @@ import ProjectLayoutCanvas from "./ProjectLayoutCanvas";
 import "./studio.css";
 
 /** Desktop presentation over the multi-object plate engine and converter contracts. */
-export default function StudioWorkspacePage({ children }: { children: ReactNode }) {
+export default function StudioWorkspacePage({
+  children,
+  hideToolbar = false,
+}: {
+  children: ReactNode;
+  hideToolbar?: boolean;
+}) {
   useConverterDataInit();
   const { dropImportIntent } = useConverterDropRouting();
   const { t } = useI18n();
@@ -108,7 +114,9 @@ export default function StudioWorkspacePage({ children }: { children: ReactNode 
           }
         }}
       />
-      <ProjectToolbar onImport={() => importInputRef.current?.click()} />
+      {!hideToolbar && (
+        <ProjectToolbar onImport={() => importInputRef.current?.click()} />
+      )}
       {contentCommitStatus === "unknown" && (
         <div
           role="alert"

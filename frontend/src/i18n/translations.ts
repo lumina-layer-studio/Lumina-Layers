@@ -12940,6 +12940,9 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   layout_view: { zh: "排版", en: "Layout" },
   layout_width: { zh: "宽度 (mm)", en: "Width (mm)" },
   layout_working_image: { zh: "工作图排版", en: "Working artwork layout" },
+  layout_zoom_in: { zh: "放大视图", en: "Zoom in" },
+  layout_zoom_out: { zh: "缩小视图", en: "Zoom out" },
+  layout_reset_view: { zh: "重置视图", en: "Reset view" },
   layout_x_direction: { zh: "X →", en: "X →" },
   layout_y_direction: { zh: "Y ↑", en: "Y ↑" },
   mat_versions_secondary_badge: {

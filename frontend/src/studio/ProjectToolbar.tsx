@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { useStore } from "zustand";
 import {
   ArrowUturnLeftIcon,
@@ -7,19 +8,23 @@ import {
 import Button from "../components/ui/Button";
 import { useI18n } from "../i18n/context";
 import { hasUnsavedChanges } from "../plate/store";
-import { getProjectWorkspace } from "../plate/workspace";
+import { getProjectWorkspace, importProjectImages } from "../plate/workspace";
+import { ACCEPT_IMAGE_FORMATS } from "../stores/converter";
 
 export default function ProjectToolbar({
   onImport,
   importLabel,
   disabled = false,
+  inline = false,
 }: {
-  onImport: () => void;
+  onImport?: () => void;
   importLabel?: string;
   disabled?: boolean;
+  inline?: boolean;
 }) {
   const workspace = getProjectWorkspace();
   const { t } = useI18n();
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const name = useStore(workspace.project, (state) => state.document.name);
   const dirty = useStore(
     workspace.project,
@@ -34,12 +39,80 @@ export default function ProjectToolbar({
   const projectBusy = useStore(workspace.ui, (state) => state.busy);
   const busy = disabled || projectBusy;
 
+  const triggerImport = () => {
+    if (onImport) {
+      onImport();
+      return;
+    }
+    fileInputRef.current?.click();
+  };
+
+  const hiddenInput = !onImport ? (
+    <input
+      ref={fileInputRef}
+      type="file"
+      multiple
+      accept={ACCEPT_IMAGE_FORMATS}
+      className="hidden"
+      aria-label={t("project_import_object")}
+      onChange={(event) => {
+        const files = event.target.files ? Array.from(event.target.files) : [];
+        event.target.value = "";
+        if (files.length > 0) {
+          void importProjectImages(files);
+        }
+      }}
+    />
+  ) : null;
+
+  const actions = (
+    <div className="studio-toolbar-actions shrink-0 flex-nowrap">
+      <Button
+        size="sm"
+        variant="secondary"
+        data-testid="project-toolbar-import-btn"
+        label={importLabel ?? t("project_import_objects")}
+        leadingIcon={<PlusIcon className="size-4" />}
+        disabled={busy}
+        onClick={triggerImport}
+      />
+      <Button
+        size="icon"
+        label={t("btn_undo")}
+        icon={<ArrowUturnLeftIcon className="size-4" />}
+        disabled={busy || !canUndo}
+        onClick={() => void workspace.undo()}
+      />
+      <Button
+        size="icon"
+        label={t("btn_redo")}
+        icon={<ArrowUturnRightIcon className="size-4" />}
+        disabled={busy || !canRedo}
+        onClick={() => void workspace.redo()}
+      />
+    </div>
+  );
+
+  if (inline) {
+    return (
+      <div
+        className="flex min-w-0 items-center gap-2"
+        role="toolbar"
+        aria-label={t("project_objects")}
+      >
+        {hiddenInput}
+        {actions}
+      </div>
+    );
+  }
+
   return (
     <div
       className="studio-project-toolbar flex-nowrap overflow-x-auto"
       role="toolbar"
       aria-label={t("project_objects")}
     >
+      {hiddenInput}
       <div className="flex min-w-0 shrink-0 items-center gap-2">
         <strong className="studio-project-name" title={name}>
           {name}
@@ -55,31 +128,7 @@ export default function ProjectToolbar({
           </span>
         )}
       </div>
-      <div className="studio-toolbar-actions shrink-0 flex-nowrap">
-        <Button
-          size="sm"
-          variant="secondary"
-          data-testid="project-toolbar-import-btn"
-          label={importLabel ?? t("project_import_objects")}
-          leadingIcon={<PlusIcon className="size-4" />}
-          disabled={busy}
-          onClick={onImport}
-        />
-        <Button
-          size="icon"
-          label={t("btn_undo")}
-          icon={<ArrowUturnLeftIcon className="size-4" />}
-          disabled={busy || !canUndo}
-          onClick={() => void workspace.undo()}
-        />
-        <Button
-          size="icon"
-          label={t("btn_redo")}
-          icon={<ArrowUturnRightIcon className="size-4" />}
-          disabled={busy || !canRedo}
-          onClick={() => void workspace.redo()}
-        />
-      </div>
+      {actions}
     </div>
   );
 }

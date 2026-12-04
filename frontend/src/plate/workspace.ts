@@ -817,6 +817,14 @@ export function createProjectWorkspace() {
             const file = assets.get(object.workingImage.assetId);
             if (file.type === "image/svg+xml" || /\.svg$/i.test(file.name)) {
               configured.converterSettings.base.modeling_mode = ModelingMode.VECTOR;
+              const plateGlobalMode =
+                project.getState().document.plate.globalObjectDefaults?.modeling_mode;
+              if (plateGlobalMode !== undefined && plateGlobalMode !== ModelingMode.VECTOR) {
+                configured.parameterOverrides = {
+                  ...configured.parameterOverrides,
+                  modeling_mode: ModelingMode.VECTOR,
+                };
+              }
             }
             return configured;
           },
@@ -982,6 +990,29 @@ export function createProjectWorkspace() {
           nextConverterSettings.features.color_ops.free_color_set = [];
         }
 
+        const nextOverrides = latestObject.parameterOverrides
+          ? { ...latestObject.parameterOverrides }
+          : undefined;
+        const replaceGlobalMode = latestDoc.plate.globalObjectDefaults?.modeling_mode;
+        let resolvedReplaceOverrides = nextOverrides;
+        if (isSvg) {
+          if (replaceGlobalMode !== undefined && replaceGlobalMode !== ModelingMode.VECTOR) {
+            resolvedReplaceOverrides = {
+              ...(nextOverrides ?? {}),
+              modeling_mode: ModelingMode.VECTOR,
+            };
+          }
+        } else if (resolvedReplaceOverrides?.modeling_mode === ModelingMode.VECTOR) {
+          if (replaceGlobalMode === undefined || replaceGlobalMode === ModelingMode.VECTOR) {
+            resolvedReplaceOverrides = {
+              ...resolvedReplaceOverrides,
+              modeling_mode: ModelingMode.HIGH_FIDELITY,
+            };
+          } else {
+            delete resolvedReplaceOverrides.modeling_mode;
+          }
+        }
+
         const nextRevision = latestObject.workingImage.revision + 1;
         const replaceCommand: ProjectCommand = {
           type: "replace-object-source",
@@ -999,6 +1030,7 @@ export function createProjectWorkspace() {
             workingImage: { assetId: nextAssetId, revision: nextRevision },
             editorCheckpointAssetId: null,
             colorEdits: [],
+            ...(resolvedReplaceOverrides ? { parameterOverrides: resolvedReplaceOverrides } : {}),
             ...(nextConverterSettings ? { converterSettings: nextConverterSettings } : {}),
           },
         };

@@ -5,6 +5,7 @@ import axios from "axios";
 import type {
   ConvertPreviewRequest,
   ConvertGenerateRequest,
+  PlateGenerateRequest,
   ExportMaterialSelection,
   PreviewResponse,
   GenerateResponse,
@@ -106,6 +107,18 @@ export async function convertGenerate(
       preserve_upload_filename_for_3mf: preserveUploadFilenameFor3mf,
       params,
     },
+    { timeout: 0 },
+  );
+  return response.data;
+}
+
+/** Generate one merged whole-plate 3MF from confirmed object sessions and layout transforms. */
+export async function convertGeneratePlate(
+  body: PlateGenerateRequest,
+): Promise<GenerateResponse> {
+  const response = await apiClient.post<GenerateResponse>(
+    "/convert/generate-plate",
+    body,
     { timeout: 0 },
   );
   return response.data;
@@ -453,9 +466,23 @@ export interface LayerImageInfo {
   url: string;
 }
 
+export interface LayerImagePaletteEntry {
+  channel_idx: number;
+  name: string;
+  rgb: number[];
+  hex: string;
+}
+
 export interface LayerImagesResponse {
   session_id: string;
   layers: LayerImageInfo[];
+  layer_order?: string;
+  total_layers?: number;
+  layer_height_mm?: number;
+  palette?: LayerImagePaletteEntry[];
+  preview_colors?: Record<string, number[]>;
+  editor_content_revision?: number;
+  content_version?: number;
 }
 
 /** 获取分层材料预览图 */

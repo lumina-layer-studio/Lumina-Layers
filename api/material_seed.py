@@ -167,6 +167,11 @@ def _material_catalog_row(archive: zipfile.ZipFile, package: dict[str, Any]) -> 
     payload = json.loads(archive.read(f"materials/{directory}/material.json"))
     if not isinstance(payload, dict):
         raise ValueError("Material archive must be a JSON object")
+    if material_runs.is_box_archive(payload):
+        stage_file = material_package._safe_manifest_relative_path(payload.get("stage_a_params_file") or "stage_A_parameters.json")
+        params = json.loads(archive.read(f"materials/{directory}/{stage_file.as_posix()}"))
+        if isinstance(params, dict):
+            payload = material_runs.box_display_archive(payload, params)
     display = material_package._display_payload_from_material_archive(payload, directory)
     display.update(filament_display(package))
     if isinstance(package.get("display"), dict):

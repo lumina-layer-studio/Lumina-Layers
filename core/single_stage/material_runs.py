@@ -94,6 +94,10 @@ def _build_verification_run(
         "material_summary": material_files._json_clone(material_summary),
         "source": material_files._json_clone(source_summary),
     }
+    meta = params_payload.get("meta")
+    if isinstance(meta, dict) and meta.get("source") == "lumina_box_gradient_card":
+        # FilamentScope puts its channel diagnostics in the companion Stage A file.
+        run["fit_summary"]["warnings"] = _warning_strings(fit_summary.get("warnings"), meta.get("warnings"))
     if samples is not None:
         run["samples"] = samples
     return run
@@ -149,11 +153,55 @@ def _normalize_fit_samples_payload(value: Any) -> dict[str, Any] | None:
     }
 
 
-def _printed_board_thickness(archive: dict[str, Any]) -> float | None:
+def is_box_archive(archive: dict[str, Any]) -> bool:
+    source = archive.get("source")
+    manifest = source.get("box_manifest") if isinstance(source, dict) else None
+    return isinstance(manifest, dict) and manifest.get("kind") == "lumina_box_gradient_card"
+
+
+def box_display_archive(archive: dict[str, Any], stage_a: dict[str, Any]) -> dict[str, Any]:
+    """Read the material type and printed strip depth recorded in the Box companion file."""
+    if not is_box_archive(archive):
+        return archive
+    view = dict(archive)
+    source = stage_a.get("source")
+    manifest = source.get("manifest") if isinstance(source, dict) else None
+    if not material_files._clean_optional_archive_text(view.get("material_type")):
+        display = archive.get("display")
+        material_type = material_files._clean_optional_archive_text(
+            display.get("material_type") if isinstance(display, dict) else None
+        )
+        if not material_type and isinstance(manifest, dict):
+            material_type = material_files._clean_optional_archive_text(manifest.get("material_default"))
+        if material_type:
+            view["material_type"] = material_type
+
+    meta = stage_a.get("meta")
+    box = meta.get("box") if isinstance(meta, dict) else None
+    ladders = box.get("ladders") if isinstance(box, dict) else None
+    if isinstance(ladders, dict):
+        depths: list[float] = []
+        for side in ("black", "white"):
+            ladder = ladders.get(side)
+            size = ladder.get("card_mm") if isinstance(ladder, dict) else None
+            if (isinstance(size, list) and len(size) == 3 and type(size[2]) in (int, float)
+                    and 0 < size[2] <= SINGLE_STAGE_SPEC.board_height_mm):
+                depths.append(size[2])
+        if len(depths) == 2 and depths[0] == depths[1]:
+            view["board_thickness_mm"] = depths[0]
+    return view
+
+
+def _printed_board_thickness(archive: dict[str, Any], max_sample_mm: float) -> float | None:
     source = archive.get("source")
     manifest = source.get("kit_manifest") if isinstance(source, dict) else None
     spec = manifest.get("spec") if isinstance(manifest, dict) else None
     if not isinstance(spec, dict):
+        if is_box_archive(archive):
+            # Older Box strips only recorded the thickness of the measured colour layers.
+            depth = archive.get("board_thickness_mm", max_sample_mm)
+            if type(depth) in (int, float) and 0 < depth <= SINGLE_STAGE_SPEC.board_height_mm:
+                return round(depth, 4)
         return None
     height, base, steps = (spec.get(key) for key in ("layer_height_mm", "base_mm", "max_step_layers"))
     short_edge = SINGLE_STAGE_SPEC.board_height_mm
@@ -186,8 +234,12 @@ def measured_gradient_preview(archive: dict[str, Any]) -> dict[str, Any]:
         observations = np.asarray([samples["black_linear"], samples["white_linear"]])
         if (
             not np.isfinite(thickness).all() or (thickness < 0).any()
-            or not np.isfinite(observations).all() or (observations < 0).any() or (observations > 1).any()
+            or not np.isfinite(observations).all()
         ):
+            continue
+        # Spectrometer readings may extend outside display RGB. The sRGB conversion
+        # below clips individual channels without changing the stored fit samples.
+        if not is_box_archive(archive) and ((observations < 0).any() or (observations > 1).any()):
             continue
         _, ordered = np.unique(thickness, return_index=True)
         if len(ordered) < 2:
@@ -195,7 +247,7 @@ def measured_gradient_preview(archive: dict[str, Any]) -> dict[str, Any]:
         indices = ordered[preview_step_indices(len(ordered))]
         colors = material_calibration._linear_to_srgb_uint8(observations[:, indices])
         swatches = {"source": "measured", "black": colors[0].tolist(), "white": colors[1].tolist()}
-        depth = _printed_board_thickness(archive)
+        depth = _printed_board_thickness(archive, float(thickness.max()))
         if depth is not None:
             swatches["board_thickness_mm"] = depth
         return {"preview_swatches": swatches}
@@ -205,19 +257,18 @@ def measured_gradient_preview(archive: dict[str, Any]) -> dict[str, Any]:
 def _load_existing_verification_runs(
     material_dir: Path,
     archive_payload: dict[str, Any],
+    params_payload: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     stored_runs = archive_payload.get("verification_runs")
     if isinstance(stored_runs, list) and stored_runs:
         return [material_files._json_clone(run) for run in stored_runs if isinstance(run, dict)]
 
-    stage_a_filename = str(archive_payload.get("stage_a_params_file") or "stage_A_parameters.json")
-    stage_a_path = material_dir / stage_a_filename
-    if not stage_a_path.exists():
-        return []
-    try:
-        params_payload = json.loads(stage_a_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-        return []
+    if params_payload is None:
+        try:
+            stage_a_path = material_files._resolve_stage_a_params_path(material_dir, archive_payload)
+            params_payload = material_files._load_json_object(stage_a_path, "Invalid Stage A parameters")
+        except ValueError:
+            return []
     try:
         seeded_run = _build_verification_run(
             params_payload=params_payload,
@@ -390,6 +441,14 @@ def _collect_run_image_sources(
         if tag is not None:
             seen.add(tag)
     return seen
+
+
+def _warning_strings(*groups: object) -> list[str]:
+    warnings: list[str] = []
+    for group in groups:
+        if isinstance(group, list):
+            warnings.extend(text.strip() for text in group if isinstance(text, str) and text.strip())
+    return list(dict.fromkeys(warnings))
 
 
 def _collect_run_warnings(verification_runs: list[dict[str, Any]]) -> list[str]:
@@ -1462,6 +1521,7 @@ def _summarize_verification_runs(
         history_items.append(
             {
                 "verification_index": index,
+                "warnings": _warning_strings(run_fit_summary.get("warnings")),
                 "captured_at": run.get("captured_at"),
                 "mean_delta_e": mean_delta_e,
                 "rmse_linear": rmse_linear,

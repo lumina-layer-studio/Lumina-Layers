@@ -520,6 +520,8 @@ describe("MaterialLibraryPanel", () => {
           layer_height_mm: 0.04,
           mean_delta_e: 1.23,
           verification_count: 3,
+          display: { preview_swatches: { black: ["#010203", "#102030"], white: ["#fefefe", "#789abc"], board_thickness_mm: 3 } },
+          warnings: ["Fit needs more samples"],
           verification_history: [
             {
               verification_index: 1,
@@ -527,6 +529,7 @@ describe("MaterialLibraryPanel", () => {
               mean_delta_e: 1.5,
               rmse_linear: 0.015,
               estimated_rgb: [96, 112, 132],
+              warnings: ["B: low signal"],
               estimated_k: [1.1, 1.2, 1.3],
               e_values: [0.21, 0.31, 0.41],
               k_values: [1.1, 1.2, 1.3],
@@ -553,11 +556,18 @@ describe("MaterialLibraryPanel", () => {
     });
 
     fireEvent.click(screen.getAllByTestId("material-library-item")[0]);
+    const details = within(screen.getByTestId("material-library-details"));
+    expect(details.getByText(/卡片预览厚度|card preview thickness/i).nextElementSibling).toHaveTextContent("3.00 mm");
+    const warningList = details.getByText("Fit needs more samples").closest("details");
+    expect(warningList).not.toHaveAttribute("open");
+    fireEvent.click(details.getByText(/校准警告|calibration warnings/i));
+    expect(warningList).toHaveAttribute("open");
     fireEvent.click(screen.getByRole("button", { name: /展开验证历史|show verification history/i }));
 
     expect(screen.getByTestId("material-library-history-dialog")).toBeInTheDocument();
     expect(screen.getByText(/第 1 次验证|Run 1/i)).toBeInTheDocument();
     expect(screen.getByText("0.0150")).toBeInTheDocument();
+    expect(within(screen.getByTestId("material-library-history-item")).getByText("B: low signal")).toBeInTheDocument();
     expect(screen.getByText(/0.210, 0.310, 0.410/)).toBeInTheDocument();
     expect(screen.getByText(/White identity \/ Black rotate_90_cw|白底 identity \/ 黑底 rotate_90_cw/i)).toBeInTheDocument();
 

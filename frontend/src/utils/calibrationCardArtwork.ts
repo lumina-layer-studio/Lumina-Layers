@@ -19,20 +19,18 @@ function boardFace(preview: CalibrationPreview, side: 0 | 1): string {
   const colors = side === 0 ? preview.black : preview.white;
   const base = side === 0 ? "#222426" : "#f5f5f1";
   const outline = side === 0 ? "#787b7e" : "#969893";
-  const cellColors = new Map<number, string>();
-  if (preview.kind === "illustrative" && colors.length === 1) {
-    stepLayers.forEach((_, i) => cellColors.set(i, colors[Math.floor(i * colors.length / stepLayers.length)]));
-  } else if (preview.kind !== "unknown") {
-    colors.forEach((color, i) => cellColors.set(Math.round(i * (stepLayers.length - 1) / (colors.length - 1)), color));
-  }
+  const cellCount = colors.length >= 6 && colors.length % 3 === 0 ? colors.length : stepLayers.length;
+  const rows = cellCount / 3;
+  // Each column ends at y=66, with a one-millimetre margin and gap.
+  const rowPitch = (cardPair.height - 1) / rows;
   const singleColor = preview.kind === "illustrative" && colors.length === 1;
-  const cells = stepLayers.map((layers, i) => {
-    const x = 1 + (2 - Math.floor(i / 6)) * 11;
-    const y = 1 + (i % 6) * 11;
-    const color = cellColors.get(i);
+  const cells = Array.from({ length: cellCount }, (_, i) => {
+    const x = 1 + (2 - Math.floor(i / rows)) * 11;
+    const y = 1 + (i % rows) * rowPitch;
+    const color = preview.kind === "unknown" ? undefined : colors[Math.round(i * (colors.length - 1) / (cellCount - 1))];
     const ink = color ? `fill="${color}"` : `fill="none" stroke="${outline}" stroke-opacity=".48" stroke-width=".4"`;
-    const opacity = singleColor ? ` opacity="${Math.sqrt(layers / 25).toFixed(3)}"` : "";
-    return `<path d="M${x} ${y}h10v10h-10Z" ${ink}${opacity}/>`;
+    const opacity = singleColor ? ` opacity="${Math.sqrt(stepLayers[i] / 25).toFixed(3)}"` : "";
+    return `<path d="M${x} ${y}h10v${rowPitch - 1}h-10Z" ${ink}${opacity}/>`;
   }).join("");
   return `<g transform="translate(${cardPair.left[side]} ${cardPair.top})"><rect width="${cardPair.width}" height="${cardPair.height}" fill="${base}" stroke="${outline}" stroke-width=".45"/>${cells}</g>`;
 }

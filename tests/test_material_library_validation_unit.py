@@ -6,6 +6,7 @@ import json
 import logging
 from pathlib import Path
 import shutil
+import zipfile
 
 import pytest
 
@@ -45,6 +46,97 @@ def _listed_names(root: Path) -> set[str]:
         item["directory_name"]
         for item in material_library.list_saved_stage_a_material_archives(materials_dir=str(root))
     }
+
+
+@pytest.mark.parametrize("recorded_depth, expected_depth, display_type", [
+    (3, 3, None), (None, 1, None), (3, 3, "PETG"),
+])
+def test_box_material_library_and_contribution_preserve_measured_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    recorded_depth: int | None, expected_depth: int, display_type: str | None,
+) -> None:
+    from fastapi.testclient import TestClient
+    from api.app import create_app
+    from api.material_seed import _material_catalog_row
+
+    monkeypatch.setattr(material_files, "MATERIALS_DIR", str(tmp_path))
+    archive, stage = _write_material(tmp_path, "Example/Blue")
+    steps = [0, 1, 2, 3, 4, 6, 8, 12, 25]
+    payload = json.loads(archive.read_bytes())
+    if display_type:
+        payload["display"] = {"material_type": display_type}
+    payload.update({
+        "source": {"box_manifest": {"kind": "lumina_box_gradient_card"}},
+        "fit_summary": {"warnings": ["Check patch order"]},
+        "fluorescence": {"warnings": ["Black substrate emission"]},
+        "material_summary": {"layer_height_mm": 0.04, "fit_samples": {
+            "thickness_mm": [step * 0.04 for step in steps],
+            "black_linear": [[step / 25, 0, 0] for step in steps],
+            "white_linear": [[1, 1 - step / 25, 1] for step in steps],
+        }},
+    })
+    archive.write_text(json.dumps(payload), encoding="utf-8")
+    params = json.loads(stage.read_bytes())
+    ladder = {"card_mm": [230, 30, recorded_depth]} if recorded_depth else {}
+    params.update({
+        "meta": {"source": "lumina_box_gradient_card", "warnings": ["Check patch order", "B: low signal"],
+                 "box": {"ladders": {"black": ladder, "white": ladder}}},
+        "source": {"manifest": {"material_default": "PLA"}},
+    })
+    stage.write_text(json.dumps(params), encoding="utf-8")
+
+    client = TestClient(create_app(), base_url="http://127.0.0.1")
+    response = client.get("/api/extractor/gradient-card-materials")
+    assert response.status_code == 200, response.text
+    item, = response.json()["materials"]
+    swatches = item["display"]["preview_swatches"]
+    assert len(swatches["black"]) == len(swatches["white"]) == 9
+    assert swatches["black"][0] == [0, 0, 0] and swatches["white"][-1] == [255, 0, 255]
+    assert swatches.get("board_thickness_mm") == expected_depth
+    assert item["layer_height_mm"] == 0.04 and item["material_type"] == (display_type or "PLA")
+    run, = item["verification_history"]
+    assert run["warnings"] == ["Check patch order", "B: low signal"]
+    assert item["warnings"] == ["Check patch order", "B: low signal", "Black substrate emission"]
+    assert run["e_values"] == [0.2, 0.3, 0.4]
+
+    prepared = client.post("/api/contributions/prepare", json={"kind": "materials", "key": "Example/Blue"},
+                           headers={"X-Lumina-Contribution": "1"})
+    assert prepared.status_code == 200, prepared.text
+    assert prepared.json()["display"]["preview_swatches"] == swatches
+    assert prepared.json()["display"]["material_type"] == (display_type or "PLA")
+
+    # Offline catalogs read the pair from a ZIP before the material is installed.
+    collection = tmp_path / "collection.zip"
+    with zipfile.ZipFile(collection, "w") as bundle:
+        bundle.write(archive, "materials/Example/Blue/material.json")
+        bundle.write(stage, "materials/Example/Blue/stage_A_parameters.json")
+    with zipfile.ZipFile(collection) as bundle:
+        catalog = _material_catalog_row(bundle, {
+            "local_directory": "Example/Blue", "material_id": "sample", "revision_id": "one", "channel": "community",
+        })
+    assert catalog["display"]["preview_swatches"] == swatches
+    assert catalog["material_type"] == (display_type or "PLA")
+
+
+@pytest.mark.parametrize("is_box, nonfinite, measured", [
+    (True, False, True), (False, False, False), (True, True, False),
+])
+def test_spectrometer_projects_out_of_gamut_readings_only_for_display(
+    is_box: bool, nonfinite: bool, measured: bool,
+) -> None:
+    from core.single_stage.material_runs import measured_gradient_preview
+
+    readings = [[-0.01, 1.3, 0.5], [0.0, float("nan") if nonfinite else 0.0, 1.0]]
+    archive = {"source": {"box_manifest": {"kind": "lumina_box_gradient_card"}} if is_box else {},
+               "material_summary": {"fit_samples": {"thickness_mm": [0, 1],
+                                    "white_linear": readings, "black_linear": readings}}}
+    preview = measured_gradient_preview(archive)
+    if measured:
+        for side in ("white", "black"):
+            assert preview["preview_swatches"][side] == [[0, 255, 188], [0, 0, 255]]
+    else:
+        assert preview == {}
+    assert readings[0] == [-0.01, 1.3, 0.5]
 
 
 @pytest.fixture(autouse=True)

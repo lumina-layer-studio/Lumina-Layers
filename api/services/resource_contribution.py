@@ -34,6 +34,8 @@ def configured_contribution_server() -> str:
             or not parsed.path.endswith("/api/material-registry/v1")
             or (parsed.scheme != "https" and parsed.hostname not in {"127.0.0.1", "localhost", "::1"})):
         raise ContributionError(503, "The contribution server URL is invalid.")
+    if parsed.hostname.removesuffix(".") == "materials.luminastudio.com.cn":
+        raise ContributionError(503, "The configured contribution server is a read-only mirror. Use a writable registry.")
     return value
 
 

@@ -35,7 +35,7 @@ from core.native_reference import (
 from tests.structured_error_assertions import assert_internal_error
 
 client: TestClient = TestClient(app)
-_PRIVATE_ERROR_PATH = "/Users/min/private/lut-secret.json"
+_PRIVATE_ERROR_PATH = "/example/private/lut-secret.json"
 _UNSAFE_ERROR_FRAGMENTS = (
     _PRIVATE_ERROR_PATH,
     "/Users/",
@@ -44,8 +44,8 @@ _UNSAFE_ERROR_FRAGMENTS = (
     "BAD_METADATA",
     "lut-secret.json",
 )
-_PRIVATE_WINDOWS_LUT_PATH = r"C:\Users\min\private\native-secret.json"
-_PRIVATE_LUT_NAME = r"C:\Users\min\private\missing-lut.json"
+_PRIVATE_WINDOWS_LUT_PATH = r"C:\Users\example\private\native-secret.json"
+_PRIVATE_LUT_NAME = r"C:\Users\example\private\missing-lut.json"
 _LUT_NOT_FOUND_PUBLIC_DETAIL = "Selected LUT was not found or is unavailable."
 
 
@@ -1878,13 +1878,13 @@ class TestMergeFailureLanguage:
     @patch(
         "api.routers.lut.LUTMerger.load_lut_with_stacks",
         side_effect=ValueError(
-            "cannot load /Users/min/private/primary.json: corrupt stack data"
+            "cannot load /example/private/primary.json: corrupt stack data"
         ),
     )
     @patch("api.routers.lut.LUTMerger.detect_color_mode", return_value=("8-Color", 2738))
     @patch(
         "api.routers.lut.LUTManager.get_lut_path",
-        return_value="/Users/min/private/primary.json",
+        return_value="/example/private/primary.json",
     )
     def test_merge_loader_failure_uses_public_error_language(
         self,
@@ -1902,7 +1902,7 @@ class TestMergeFailureLanguage:
         assert response.status_code == 500
         detail = response.json()["detail"]
         assert_internal_error(detail, "lut")
-        assert "/Users/min/private/primary.json" not in str(detail)
+        assert "/example/private/primary.json" not in str(detail)
         assert "corrupt stack data" not in str(detail)
 
 
@@ -2083,7 +2083,7 @@ class TestCompareFailureLanguage:
     @patch(
         "api.routers.lut.LUTMerger.load_lut_with_stacks",
         side_effect=ValueError(
-            "cannot parse /Users/min/private/a.json: invalid JSON"
+            "cannot parse /example/private/a.json: invalid JSON"
         ),
     )
     @patch(
@@ -2092,7 +2092,7 @@ class TestCompareFailureLanguage:
     )
     @patch(
         "api.routers.lut.LUTManager.get_lut_path",
-        side_effect=["/Users/min/private/a.json", "/Users/min/private/b.json"],
+        side_effect=["/example/private/a.json", "/example/private/b.json"],
     )
     def test_compare_loader_failure_uses_public_error_language(
         self,
@@ -2110,7 +2110,7 @@ class TestCompareFailureLanguage:
         assert response.status_code == 500
         detail = response.json()["detail"]
         assert_internal_error(detail, "lut")
-        assert "/Users/min/private/a.json" not in str(detail)
+        assert "/example/private/a.json" not in str(detail)
         assert "invalid JSON" not in str(detail)
 
 

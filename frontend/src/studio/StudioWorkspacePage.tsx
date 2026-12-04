@@ -158,17 +158,18 @@ export default function StudioWorkspacePage({ children }: { children: ReactNode 
             </div>
             <span className="studio-muted">{currentName ?? t("project_no_selection")}</span>
           </div>
-          <div className="studio-viewport-stage">
+          <div className="studio-canvas-boundary">
             <div
-              className="studio-viewport-panel"
+              className="studio-view-panel"
               hidden={view !== "layout"}
               data-testid="studio-layout-stage"
             >
               <ProjectLayoutCanvas />
             </div>
             <div
-              className="studio-viewport-panel"
-              hidden={view !== "preview"}
+              className="studio-view-panel"
+              data-inactive={view !== "preview" ? "true" : undefined}
+              aria-hidden={view !== "preview"}
               data-testid="studio-preview-stage"
               style={{
                 ...(viewDisplay.backgroundColor
@@ -183,8 +184,8 @@ export default function StudioWorkspacePage({ children }: { children: ReactNode 
         </section>
         <ObjectInspector onObjectContainer={setObjectContainer} />
       </div>
-      <footer className="studio-status-bar">
-        <span>{bedLabel}</span>
+      <footer className="studio-statusbar">
+        <span className="studio-device-label">{bedLabel}</span>
         <span>
           {t("project_objects")}: {objects.length}
         </span>

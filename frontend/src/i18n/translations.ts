@@ -13122,4 +13122,71 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "正在生成预测预览…",
     en: "Generating predicted preview…",
   },
+
+  // Additional studio/plate i18n keys (dotted & nested)
+  project_plate_puzzle_unsupported: {
+    zh: "对象「{names}」已启用拼图定制；当前整盘多对象合包导出暂不支持拼图分块。请先关闭拼图开关后再整盘导出，或移出其余对象后单独生成拼图 3MF。",
+    en: "Puzzle mode is enabled on \"{names}\". Whole-plate multi-object export does not support Puzzle objects yet; disable Puzzle for whole-plate export or isolate this object to generate a standalone Puzzle 3MF.",
+  },
+  project_plate_z_puzzle_unsupported: {
+    zh: "对象「{names}」已启用拼图定制。请关闭拼图以使用锁定的 Z 计划，或将该对象单独放在盘上并恢复自动分层后生成拼图。",
+    en: "Puzzle mode is enabled on \"{names}\". Turn off Puzzle to use the locked Z-plan, or isolate the Puzzle object and reset to automatic layers to export it.",
+  },
+  project_to_pending: { zh: "移出盘", en: "Move off plate" },
+  project_to_plate: { zh: "放入盘", en: "Place on plate" },
+  stack_build_plate_badge: {
+    zh: "打印床 Z=0",
+    en: "Bed Z=0",
+  },
+  stack_face_double_label: {
+    zh: "双面（上下双观赏面，中间底板）",
+    en: "Double-sided (Dual viewing faces, middle backing)",
+  },
+  stack_face_down_label: {
+    zh: "面朝下（观赏面在 Z=0 打印床侧）",
+    en: "Face-down (Viewing surface at Z=0 build plate)",
+  },
+  stack_face_orientation_label: {
+    zh: "打印朝向",
+    en: "Print Orientation",
+  },
+  stack_face_up_label: {
+    zh: "面朝上（观赏面在顶部）",
+    en: "Face-up (Viewing surface on top)",
+  },
+  stack_no_active_object: {
+    zh: "当前未选中任何对象，请在左侧列表或排盘画布中选择对象以查看其层堆叠。",
+    en: "No active object selected. Select an object from the list or plate canvas to inspect its layer stack.",
+  },
+  stack_padding_badge: {
+    zh: "补层",
+    en: "Padding",
+  },
+  stack_physical_order_label: {
+    zh: "物理打印 Z 序（Z=0 向上）",
+    en: "Physical Z Order (Z=0 ↑)",
+  },
+  stack_stale_preview_notice: {
+    zh: "层数、层高或色彩模式已变更，当前堆叠基于旧预览采样，请重新生成预览以同步。",
+    en: "Layer count, layer height, or color mode changed; stack reflects the previous preview. Re-run preview to sync.",
+  },
+  stack_top_face_badge: {
+    zh: "顶面",
+    en: "Top Face",
+  },
+  stack_total_height_label: {
+    zh: "物理总高度",
+    en: "Total Physical Height",
+  },
+  stack_viewing_face_badge: {
+    zh: "观赏面",
+    en: "Viewing Face",
+  },
+  stack_z_plan_locked_badge: {
+    zh: "已锁定盘面 Z",
+    en: "Locked Plate Z",
+  },
+  "studio.tab.advanced": { zh: "高级设置", en: "Advanced" },
+  "studio.tab.color": { zh: "颜色", en: "Color" },
+  "studio.tab.config": { zh: "配置", en: "Config" },
 };

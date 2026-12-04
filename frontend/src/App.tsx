@@ -505,7 +505,7 @@ function AppContent({ connected }: { connected: boolean | null }) {
           ref={headerToolsRef}
           className="desktop-titlebar-controls col-start-3 row-start-1 flex w-max items-center gap-2 justify-self-end"
         >
-          <WidgetToggles />
+          {activeTab !== "converter" && <WidgetToggles />}
           <HeaderMenu
             backendStatus={connected === null ? "checking" : connected ? "ok" : "fail"}
             reproTicketId={reproMode.enabled ? reproMode.ticketId : null}
@@ -535,7 +535,7 @@ function AppContent({ connected }: { connected: boolean | null }) {
           headerNavAlignment === "left"
             ? { paddingLeft: headerNavFit.primaryTabsInsetPx }
             : { paddingLeft: headerNavFit.paddingLeft, paddingRight: headerNavFit.paddingRight }
-        }>{subTabNavigation}</ProjectWorkspace>
+        }>{activeTab === "converter" ? null : subTabNavigation}</ProjectWorkspace>
       </div>}
 
       <main inert={infoOpen || projectOpening} aria-hidden={infoOpen || undefined} aria-busy={projectOpening || undefined}

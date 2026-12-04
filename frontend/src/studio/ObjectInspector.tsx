@@ -56,7 +56,6 @@ export default function ObjectInspector({ onObjectContainer }: { onObjectContain
   const plate = useStore(workspace.project, state => state.document.plate);
   const selectedObjectId = useStore(workspace.project, state => state.selectedObjectId);
   const current = useStore(workspace.project, state => state.document.objects.find(object => object.id === state.selectedObjectId));
-  const objectCount = useStore(workspace.project, state => state.document.objects.length);
   const busy = useStore(workspace.ui, state => state.busy);
   const imageFile = useConverterStore(state => state.imageFile);
   const previewImageUrl = useConverterStore(state => state.previewImageUrl);
@@ -100,6 +99,8 @@ export default function ObjectInspector({ onObjectContainer }: { onObjectContain
   });
   const [plateViewerRequest, setPlateViewerRequest] = useState<PlateLayerPreviewExternalRequest | null>(null);
   const [checklistAutoOpen, setChecklistAutoOpen] = useState(false);
+  const [previewActionSlot, setPreviewActionSlot] = useState<HTMLDivElement | null>(null);
+  const [outputActionSlot, setOutputActionSlot] = useState<HTMLDivElement | null>(null);
   const tabButtons = useRef<Array<HTMLButtonElement | null>>([]);
   const id = useId();
   const handleTabKeys = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -456,33 +457,17 @@ export default function ObjectInspector({ onObjectContainer }: { onObjectContain
               <img src={activeObjectOwnedPreviewUrl} alt={current?.name ?? imageFile?.name ?? t("action_preview")} />
             </div>
           )}
+          <ActionBar
+            studioMode
+            previewContainer={previewActionSlot}
+            outputContainer={outputActionSlot}
+          />
         </div>
       </div>
 
       <div className="studio-inspector-footer">
-        {objectCount > 0 && (
-          <div className="studio-footer-secondary-row">
-            <Button
-              size="sm"
-              variant="secondary"
-              data-testid="studio-preview-plate-btn"
-              label={t("plate_layer_preview_generate_btn")}
-              disabled={busy}
-              onClick={() => void workspace.previewPlate({ forceActive: true, forcePeers: false, switchTo3D: true })}
-            />
-            <Button
-              size="sm"
-              variant="primary"
-              data-testid="studio-export-plate-btn"
-              label={t("action_generate")}
-              disabled={busy}
-              onClick={() => void workspace.exportPlate()}
-            />
-          </div>
-        )}
-        <div className="studio-output-actions">
-          <ActionBar />
-        </div>
+        <div ref={setPreviewActionSlot} className="studio-preview-action-slot" />
+        <div ref={setOutputActionSlot} className="studio-output-actions" />
       </div>
     </aside>
   );

@@ -34,6 +34,7 @@ import { useI18n } from "../i18n/context";
 import { filamentIdentity } from "../utils/filamentIdentity";
 import { prepareFeedbackImage } from "../utils/feedbackImages";
 import { resourceColorMode } from "../utils/resourcePresentation";
+import { openCommunityLink } from "../integrations/communityLink";
 import Button from "./ui/Button";
 import { CommunityConnection } from "./CommunityAccount";
 import ContributionQueue from "./ContributionQueue";
@@ -817,6 +818,7 @@ function ContributionFormDialog({
     { key: string; role: PrintImageRole; data: string }[]
   >([]);
   const [error, setError] = useState("");
+  const [linkError, setLinkError] = useState(false);
   const [receipt, setReceipt] = useState<ContributionReceipt | null>(null);
   const [profileSelections, setProfileSelections] = useState<Record<number, string>>({});
   const [updatesResourceId, setUpdatesResourceId] = useState("");
@@ -1119,6 +1121,7 @@ function ContributionFormDialog({
                 href={`${connection.web_url}/#/${kind === "luts" ? "luts" : "submissions"}`}
                 target="_blank"
                 rel="noreferrer"
+                onClick={(event) => openCommunityLink(event, setLinkError)}
                 className={`${actionLinkClass} ghost-control -ml-2.5 min-h-8 px-2.5 py-1 text-xs`}
               >
                 <ArrowTopRightOnSquareIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -1148,6 +1151,7 @@ function ContributionFormDialog({
       }
     >
       <CommunityConnection disabled={busy} compact />
+      {linkError && <StatusBanner tone="error" role="alert">{t("contribution_browser_error")}</StatusBanner>}
 
       {error && (
         <StatusBanner tone="error" role="alert">

@@ -63,7 +63,8 @@ export function useDialogFocusTrap(
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Tab") {
+      // A nested native modal owns its focus cycle until it closes.
+      if (event.key !== "Tab" || (event.target instanceof Element && event.target.closest("dialog:modal"))) {
         return;
       }
       const dialog = containerRef.current;

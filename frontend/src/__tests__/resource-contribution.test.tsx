@@ -1,5 +1,5 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as api from "../api/contributions";
 import { ContributionDialog } from "../components/ResourceContribution";
 import { useCommunityStore } from "../stores/communityStore";
@@ -67,6 +67,48 @@ beforeEach(() => {
   vi.mocked(api.submitContribution).mockResolvedValue({ kind: "materials", status: "pending" });
   vi.mocked(api.checkOriginalSource).mockResolvedValue({ eligible: false });
   vi.mocked(prepareFeedbackImage).mockResolvedValue("cHJpbnQtcGhvdG8=");
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+it.each([
+  ["materials", "#/submissions"],
+  ["luts", "#/luts"],
+] as const)("opens the %s submission page through the desktop bridge", async (kind, route) => {
+  const openCommunityPage = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("electronAPI", { openCommunityPage });
+  render(<ContributionDialog kind={kind} resourceKey="Brand/Red" onClose={vi.fn()} />);
+  const link = await screen.findByRole("link", { name: "contribution_web_history" });
+  expect(fireEvent.click(link)).toBe(false);
+  expect(openCommunityPage).toHaveBeenCalledExactlyOnceWith(`http://localhost:8018/${route}`);
+});
+
+it("shows the browser error when the desktop handoff fails", async () => {
+  vi.stubGlobal("electronAPI", { openCommunityPage: vi.fn().mockRejectedValue(new Error("browser unavailable")) });
+  render(<ContributionDialog kind="materials" resourceKey="Brand/Red" onClose={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("link", { name: "contribution_web_history" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("contribution_browser_error");
+});
+
+it("keeps the native new-tab link on the web", async () => {
+  render(<ContributionDialog kind="materials" resourceKey="Brand/Red" onClose={vi.fn()} />);
+  const link = await screen.findByRole("link", { name: "contribution_web_history" });
+  expect(link).toHaveAttribute("target", "_blank");
+  expect(link).toHaveAttribute("href", "http://localhost:8018/#/submissions");
+  expect(fireEvent.click(link)).toBe(true);
+});
+
+it("reads the bundled bilingual terms and closes only the license dialog", async () => {
+  const close = vi.fn();
+  render(<ContributionDialog kind="materials" resourceKey="Brand/Red" onClose={close} />);
+  fireEvent.click(await screen.findByRole("button", { name: "resources_data_license" }));
+  const reader = screen.getByRole("dialog", { name: "resources_data_license" });
+  expect(within(reader).getByText("Lumina 数据使用说明与协议 1.0")).toBeVisible();
+  expect(within(reader).getByText(/The license is worldwide/)).toBeVisible();
+  fireEvent.click(within(reader).getByRole("button", { name: "common_close" }));
+  expect(reader).not.toBeInTheDocument();
+  await waitFor(() => expect(screen.getByRole("dialog", { name: "contribution_open" })).toBeVisible());
+  expect(close).not.toHaveBeenCalled();
 });
 
 it("withdraws a pending review only after confirmation and reloads the account history", async () => {
@@ -246,21 +288,21 @@ it("keeps the approval account and all close actions locked while submitting", a
 it("requires an origin choice and confirms permission again when that choice changes", async () => {
   render(<ContributionDialog kind="materials" resourceKey="Brand/Red" onClose={vi.fn()} />);
   await screen.findByDisplayValue("Red");
-  expect(screen.getByRole("link", { name: "resources_data_license" })).toHaveAttribute("href", "/data-license.html");
-  expect(screen.queryByRole("link", { name: "resources_lumina_license" })).toBeNull();
+  expect(screen.getByRole("button", { name: "resources_data_license" })).toHaveAttribute("aria-haspopup", "dialog");
+  expect(screen.queryByRole("button", { name: "resources_lumina_license" })).toBeNull();
   await waitFor(() => expect(screen.getByText("resources_license_unspecified")).toBeVisible());
   await attachPrintPhoto();
   fireEvent.click(screen.getByRole("checkbox"));
   expect(screen.getByRole("button", { name: "contribution_submit" })).toBeDisabled();
   chooseOrigin();
-  expect(screen.getByRole("link", { name: "resources_lumina_license" })).toHaveAttribute("href", "/data-license.html");
+  expect(screen.getByRole("button", { name: "resources_lumina_license" })).toHaveAttribute("aria-haspopup", "dialog");
   expect(screen.getByRole("checkbox", { name: "contribution_original_consent" })).not.toBeChecked();
   expect(screen.getByRole("checkbox")).not.toBeChecked();
   fireEvent.click(screen.getByRole("checkbox"));
   expect(screen.getByRole("button", { name: "contribution_submit" })).toBeEnabled();
   chooseOrigin("contribution_origin_adapted");
   expect(screen.getByRole("checkbox", { name: "contribution_consent" })).not.toBeChecked();
-  expect(screen.queryByRole("link", { name: "resources_lumina_license" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "resources_lumina_license" })).toBeNull();
   expect(screen.getByText("resources_license_unspecified")).toBeVisible();
   expect(screen.getByRole("checkbox")).not.toBeChecked();
   expect(screen.getByRole("button", { name: "contribution_submit" })).toBeDisabled();
@@ -284,13 +326,14 @@ it.each([undefined, "CC-BY-4.0", "LicenseRef-Lumina-Data-1.0"])("shows the actua
   });
   render(<ContributionDialog kind="materials" resourceKey="Brand/Red" onClose={vi.fn()} />);
   await waitFor(() => expect(screen.getByDisplayValue("Original maker")).toBeVisible());
-  expect(screen.getByRole("link", { name: "resources_data_license" })).toHaveAttribute("href", "/data-license.html");
+  expect(screen.getByRole("button", { name: "resources_data_license" })).toHaveAttribute("aria-haspopup", "dialog");
   if (!license) {
     expect(screen.getByText("resources_license_unspecified")).toBeVisible();
-    expect(screen.queryByRole("link", { name: "resources_lumina_license" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "resources_lumina_license" })).toBeNull();
+  } else if (license === "CC-BY-4.0") {
+    expect(screen.getByRole("link", { name: license })).toHaveAttribute("href", "https://creativecommons.org/licenses/by/4.0/");
   } else {
-    expect(screen.getByRole("link", { name: license === "CC-BY-4.0" ? license : "resources_lumina_license" }))
-      .toHaveAttribute("href", license === "CC-BY-4.0" ? "https://creativecommons.org/licenses/by/4.0/" : "/data-license.html");
+    expect(screen.getByRole("button", { name: "resources_lumina_license" })).toHaveAttribute("aria-haspopup", "dialog");
   }
 });
 

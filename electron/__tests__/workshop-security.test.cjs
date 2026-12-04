@@ -11,6 +11,7 @@ const {
   isAllowedWikiIpcSender,
   isAllowedWikiUrl,
   isWorkshopFrameProcessIsolated,
+  resolveCommunityPageUrl,
   resolveWorkshopRuntimeRequest,
   shouldBlockWorkshopNavigation,
   shouldBlockWorkshopRedirect,
@@ -309,6 +310,24 @@ describe("Workshop desktop runtime security", () => {
       }),
       true,
     );
+  });
+
+  it("opens only the configured contribution pages and still denies anonymous popups to them", () => {
+    const root = "https://registry.example/community/";
+    const server = root + "api/material-registry/v1";
+    for (const route of ["#/submissions", "#/luts"]) {
+      const targetUrl = root + route;
+      assert.equal(resolveCommunityPageUrl(targetUrl, server), targetUrl);
+      assert.equal(isAllowedWorkshopPopup({ openerUrl: null, targetUrl }), false);
+    }
+    for (const target of [
+      root + "#/submissions?x=1", root + "#/luts/extra", root + "#/evil",
+      root + "?x=1#/submissions", "https://registry.example/#/luts",
+      "https://example.com/community/#/submissions", "https://user@registry.example/community/#/luts",
+      "http://registry.example/community/#/submissions",
+    ]) {
+      assert.equal(resolveCommunityPageUrl(target, server), null, target);
+    }
   });
 
   it("denies module popups, permissions, and downloads", () => {

@@ -300,8 +300,9 @@ function resolveCommunityPageUrl(value, registryUrl) {
   const webPath = registry.pathname.slice(0, -CONTRIBUTION_API_PATH.length) + "/";
   const secureUrl = target.protocol === "https:" ||
     (target.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(target.hostname));
-  const accountRoute = target.hash === "#/account" || /^#\/studio-connect\?code=[A-Za-z0-9_-]+$/.test(target.hash);
-  return secureUrl && target.pathname === webPath && accountRoute ? target.href : null;
+  const communityRoute = ["#/account", "#/submissions", "#/luts"].includes(target.hash) ||
+    /^#\/studio-connect\?code=[A-Za-z0-9_-]+$/.test(target.hash);
+  return secureUrl && target.pathname === webPath && communityRoute ? target.href : null;
 }
 
 /**

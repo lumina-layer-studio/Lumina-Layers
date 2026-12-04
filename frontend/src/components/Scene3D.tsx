@@ -20,7 +20,11 @@ import { computeFitDistance } from "./ModelViewer";
 import InteractiveModelViewer, {
   resolvePreviewColorLayerHeightMm,
 } from "./InteractiveModelViewer";
+import PlatePreviewModels from "./PlatePreviewModels";
 import BedPlatform from "./BedPlatform";
+import { useStore } from "zustand";
+import { usePlatePreviewStore } from "../plate/platePreview";
+import { getProjectWorkspace } from "../plate/workspace";
 import SceneErrorBoundary from "./SceneErrorBoundary";
 import Button from "./ui/Button";
 import { SceneAssetReady, SceneTransitionBridge } from "./SceneTransitionBridge";
@@ -993,6 +997,19 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
     };
   }, [cancelOrbitPanPointer]);
 
+  // Multi-object plate preview state
+  const platePreviewRunning = usePlatePreviewStore((s) => s.isRunning);
+  const platePreviewProgress = usePlatePreviewStore((s) => s.progress);
+  const platePreviewError = usePlatePreviewStore((s) => s.error);
+  const projectWorkspace = getProjectWorkspace();
+  const projectObjects = useStore(projectWorkspace.project, (s) => s.document.objects);
+  const projectPlate = useStore(projectWorkspace.project, (s) => s.document.plate);
+  const selectedProjectObjectId = useStore(projectWorkspace.project, (s) => s.selectedObjectId);
+  const placedPlateObjects = useMemo(
+    () => projectObjects.filter((obj) => obj.placement === "plate"),
+    [projectObjects],
+  );
+
   // Witty Loading Messages (Req 1.4 & Enhancements)
   const isLoading = useConverterStore((s) => s.isLoading);
   const enableWittyLoading = useSettingsStore((s) => s.enableWittyLoading);
@@ -1121,6 +1138,11 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
     Boolean(modelSurfacePreviewUrl) &&
     Boolean(modelSurfaceFile) &&
     batchPreviewItems.length === 0;
+  const showPlatePreview =
+    !showModelSurfaceSelector &&
+    batchPreviewItems.length === 0 &&
+    !effectiveModelUrl &&
+    placedPlateObjects.length > 0;
   const modelSurfaceArtworkAsset = useMemo(
     () =>
       resolveModelSurfaceArtworkAsset({
@@ -1735,6 +1757,16 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
             onBedGridVisibleChange={setModelSurfaceBedGridVisible}
             onReadyChange={handleModelReadyChange}
           />
+        ) : showPlatePreview ? (
+          <PlatePreviewModels
+            objects={placedPlateObjects}
+            plate={projectPlate}
+            selectedObjectId={selectedProjectObjectId}
+            previewActive={!suspended}
+            onPreviewCanvasBoundsChange={handlePreviewCanvasBoundsChange}
+            onReadyChange={handleModelReadyChange}
+            isSpacePanActive={isSpacePanActive}
+          />
         ) : batchPreviewItems.length > 0 ? (
           <Suspense fallback={null}>
             <BatchPreviewModels
@@ -1887,6 +1919,40 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
           </Html>
         )}
       </Canvas></SceneErrorBoundary>}
+      {showPlatePreview && (platePreviewRunning || isLoading || platePreviewError) && (
+        <div
+          role={platePreviewError ? "alert" : "status"}
+          data-testid="scene3d-plate-preview-status"
+          className="md3-reveal absolute left-3 top-3 z-20 flex max-w-[min(420px,calc(100%-160px))] items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium shadow-sm backdrop-blur-sm"
+          style={{
+            borderColor: platePreviewError ? "var(--error-border)" : "var(--surface-outline)",
+            background: "color-mix(in srgb, var(--surface-panel-strong) 92%, transparent)",
+            color: platePreviewError ? "var(--error-text)" : "var(--surface-text)",
+          }}
+        >
+          {(platePreviewRunning || isLoading) && (
+            <span className="inline-block h-2.5 w-2.5 shrink-0 animate-spin rounded-full border-2 border-[var(--md-primary)] border-t-transparent" />
+          )}
+          <span className="truncate">
+            {platePreviewRunning && platePreviewProgress
+              ? t("plate_preview_progress")
+                  .replace("{completed}", String(platePreviewProgress.completed))
+                  .replace("{total}", String(platePreviewProgress.total))
+              : isLoading
+                ? t("viewer_overall_status_loading")
+                : platePreviewError}
+          </span>
+          {!platePreviewRunning && !isLoading && platePreviewError && (
+            <button
+              type="button"
+              onClick={() => void projectWorkspace.previewPlate({ forceActive: true, forcePeers: false, switchTo3D: true })}
+              className="ml-1 shrink-0 rounded-full bg-[var(--md-pink)] px-2 py-0.5 text-[11px] font-semibold text-[var(--md-on-pink)]"
+            >
+              {t("viewer_retry_scene")}
+            </button>
+          )}
+        </div>
+      )}
       {environmentFailed && (
         <div
           role="status"

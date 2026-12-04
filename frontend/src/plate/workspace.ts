@@ -373,7 +373,7 @@ export function createProjectWorkspace() {
 
   let artifactExternallyInvalidated = false;
   let localInvalidationRevision = 0;
-  let platePresetBatchDepth = 0;
+  const platePresetBatchDepth = 0;
   let pendingPlateSync: { bed: boolean; preferPrinter: boolean; presets: boolean } | null = null;
   let lastPlatePresetKey = capturePlatePresetKey(state, initialSettings);
 

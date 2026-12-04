@@ -30,7 +30,7 @@ dependencies = [
     "msgpack",
     "psutil>=5.9.8",
     "uv==0.13.7",
-    "neroued-vectorizer>=0.1.1",
+    "neroued-vectorizer>=0.3.0",
     "neroued-3mf==0.4.2",
     "fatcat-metadata==0.1.12",
 ]

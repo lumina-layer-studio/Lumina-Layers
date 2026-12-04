@@ -178,7 +178,7 @@ Precompiled dependencies for the complete application cover:
 | --- | --- |
 | Windows | x64 |
 | Linux | x86-64, glibc 2.28 or newer |
-| macOS | Apple Silicon (arm64), macOS 14 or newer |
+| macOS | Apple Silicon (arm64), macOS 15 or newer |
 
 Intel Mac, Linux ARM, Alpine/musl, Windows ARM, 32-bit, and free-threaded Python are outside this complete dependency set. This is the intersection of the required dependencies, not a claim of physical printing tests on every platform or device.
 
@@ -256,7 +256,7 @@ The desktop window starts its own Python backend and frontend, so do not also ru
 
 The [project Wiki](https://wiki.luminastudio.com.cn/) contains guides and updates; the [multi-brand slicer guide](https://wiki.luminastudio.com.cn/zh/docs/tutorials/slicer-guide) covers print setup.
 
-Share a print or ask for help through the QQ and Discord links above. For a software problem, the built-in feedback tool helps us reproduce it: include what you did, the version, and relevant files. Reports are saved under local `feedback/` before submission to the official service. To keep them on your device, set `LUMINA_FEEDBACK_SERVER_URL=off` in `.env.local`. See [.env.example](.env.example) and [bug report details](docs/bug-report-reproducibility.md).
+Share a print or ask for help through the QQ and Discord links above. For a software problem, use the built-in feedback tool and include what you did, the version, and relevant files so I can reproduce it. Reports are saved under local `feedback/` before submission to the official service. To keep them on your device, set `LUMINA_FEEDBACK_SERVER_URL=off` in `.env.local`. See [.env.example](.env.example) and [bug report details](docs/bug-report-reproducibility.md).
 
 Lumina Studio is a non-profit open-source community project. If it has helped you and you would like to keep the work going, you can support it on Afdian or Patreon. Support goes towards development, testing, documentation, packaging, and community maintenance. The [sponsors page](https://www.luminastudio.com.cn/sponsors) lists supporters and material-brand adaptation information.
 

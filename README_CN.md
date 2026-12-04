@@ -178,7 +178,7 @@ LUT 可以是 `.npy`、带键 `.json`、`.npz` 或 `.msgpack`。挑预设时也�
 | --- | --- |
 | Windows | x64 |
 | Linux | x86-64，glibc 2.28 或更高 |
-| macOS | Apple Silicon（arm64），macOS 14 或更高 |
+| macOS | Apple Silicon（arm64），macOS 15 或更高 |
 
 Intel Mac、Linux ARM、Alpine/musl、Windows ARM、32 位和 free-threaded Python 目前还没有适配整套应用的预编译包，暂时不能按这套步骤直接安装。上表说明的是安装支持范围，各平台和机型的实机打印仍要分别验证。
 
@@ -256,9 +256,9 @@ pnpm --dir electron start
 
 使用教程和更新记录见 [项目 Wiki](https://wiki.luminastudio.com.cn/)；打印参数可参考 [多品牌切片设置教程](https://wiki.luminastudio.com.cn/zh/docs/tutorials/slicer-guide)。
 
-有作品想晒、有问题想聊，欢迎来上面的 QQ 或 Discord。遇到软件问题，尽量用内置反馈功能，把怎么操作的、用的版本和相关素材一起带上，这样我们更容易复现。报告会先存到本地 `feedback/`，再提交官方反馈服务；如果只想留在本机，在 `.env.local` 中设置 `LUMINA_FEEDBACK_SERVER_URL=off` 即可。配置模板见 [.env.example](.env.example)，报告内容见 [问题反馈说明](docs/bug-report-reproducibility.md)。
+有作品想晒、有问题想聊，欢迎来上面的 QQ 或 Discord。遇到软件问题，尽量用内置反馈功能，把怎么操作的、用的版本和相关素材一起带上，这样我更容易复现。报告会先存到本地 `feedback/`，再提交官方反馈服务；如果只想留在本机，在 `.env.local` 中设置 `LUMINA_FEEDBACK_SERVER_URL=off` 即可。配置模板见 [.env.example](.env.example)，报告内容见 [问题反馈说明](docs/bug-report-reproducibility.md)。
 
-Lumina Studio 是非营利性开源社区项目。如果这个工具帮到了你，也愿意支持我们继续做下去，可以通过爱发电或 Patreon 赞助。支持会用在开发、测试、文档、打包和社区维护上。支持名单和品牌适配情况见 [赞助与支持页面](https://www.luminastudio.com.cn/sponsors)。
+Lumina Studio 是非营利性开源社区项目。如果这个工具帮到了你，也愿意支持我继续做下去，可以通过爱发电或 Patreon 赞助。支持会用在开发、测试、文档、打包和社区维护上。支持名单和品牌适配情况见 [赞助与支持页面](https://www.luminastudio.com.cn/sponsors)。
 
 ## 许可与商业使用
 

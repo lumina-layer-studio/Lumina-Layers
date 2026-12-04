@@ -10,7 +10,7 @@ import { motion } from "framer-motion";
 import { useState, useEffect, useCallback } from "react";
 import { useI18n } from "../i18n/context";
 import { apiErrorToVisibleMessage } from "../api/client";
-import { clearCache, getMachineRegistryAssetUrl, getPrinters, getSlicers } from "../api/system";
+import { clearCache, getPrinters, getSlicers } from "../api/system";
 import {
   MATERIAL_DELTA_E00_TOLERANCE_MAX,
   MATERIAL_DELTA_E00_TOLERANCE_MIN,
@@ -50,6 +50,7 @@ import Slider from "./ui/Slider";
 import Switch from "./ui/Switch";
 import SlicerLogo from "./slicer/SlicerLogo";
 import MachineSelectionDialog from "./settings/MachineSelectionDialog";
+import PrinterThumbnail from "./settings/PrinterThumbnail";
 import BuildPlateSelector from "./settings/BuildPlateSelector";
 import Custom3mfTemplateSettings from "./settings/Custom3mfTemplateSettings";
 import GeneratedFileDirectorySetting from "./settings/GeneratedFileDirectorySetting";
@@ -333,7 +334,7 @@ export default function SettingsPanel() {
     ) ?? null;
   const selectedSlicer =
     slicers.find((slicer) => slicer.id === resolvedSlicerSoftware) ?? null;
-  const selectedPrinterThumbnailUrl = getMachineRegistryAssetUrl(selectedPrinter?.thumbnail);
+  const selectedPrinterThumbnail = selectedPrinter?.thumbnail?.trim();
   const availableBuildPlates = selectedDeviceProfile?.build_plates ?? [];
   const buildPlateSelection = resolveBuildPlateSelection(
     selectedDeviceProfile?.machine_profile_id ?? "",
@@ -688,18 +689,16 @@ export default function SettingsPanel() {
               >
                 <div className="flex min-w-0 items-center gap-4">
                   <div
-                    className={`flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden ${
-                      selectedPrinterThumbnailUrl
+                    className={`flex size-24 shrink-0 items-center justify-center ${
+                      selectedPrinterThumbnail
                         ? "rounded-none bg-transparent"
                         : "rounded-[8px] bg-[var(--surface-card)]"
                     }`}
                   >
-                    {selectedPrinterThumbnailUrl ? (
-                      <img
-                        src={selectedPrinterThumbnailUrl}
+                    {selectedPrinterThumbnail ? (
+                      <PrinterThumbnail
+                        path={selectedPrinterThumbnail}
                         alt={selectedPrinter?.display_name ?? ""}
-                        className="h-full w-full object-contain p-0"
-                        loading="lazy"
                       />
                     ) : (
                       <span className="text-sm font-semibold text-slate-400 dark:text-slate-500">

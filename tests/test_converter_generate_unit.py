@@ -350,19 +350,28 @@ def test_generate_response_forwards_embedded_wipe_tower_warning() -> None:
 
 
 @pytest.mark.asyncio
-async def test_large_format_raster_forwards_embedded_tile_warning(tmp_path) -> None:
+@pytest.mark.parametrize("pixels, total, tile", [
+    ((10, 10), (10.0, 10.0), (10.0, 10.0)),
+    ((720, 1280), (148.0, 263.1), (150.0, 263.0)),
+])
+async def test_large_format_raster_forwards_embedded_tile_warning(tmp_path, pixels, total, tile) -> None:
     image_path = tmp_path / "source.png"
     lut_path = tmp_path / "source.npy"
     tile_path = tmp_path / "tile.3mf"
-    Image.fromarray(np.zeros((10, 10, 3), dtype=np.uint8)).save(image_path)
+    source = Image.frombytes("L", pixels, bytes(i % 251 for i in range(pixels[0] * pixels[1])))
+    source.save(image_path)
     lut_path.write_bytes(b"lut")
     tile_path.write_bytes(b"3mf")
     store = SessionStore(ttl=1800)
     registry = FileRegistry()
     pool = MagicMock(spec=WorkerPoolManager)
-    pool.submit = AsyncMock(
-        return_value={"threemf_path": str(tile_path), "glb_path": None, "status_msg": "ok"}
-    )
+    async def generate_tile(worker, path, lut, params):
+        with Image.open(path) as cropped:
+            assert cropped.size == source.size
+            assert cropped.tobytes() == source.tobytes()
+        return {"threemf_path": str(tile_path), "glb_path": None, "status_msg": "ok"}
+
+    pool.submit = AsyncMock(side_effect=generate_tile)
     request = LargeFormatConvertGenerateRequest(
         lut_name="test_lut",
         modeling_mode=ModelingMode.HIGH_FIDELITY,
@@ -380,10 +389,10 @@ async def test_large_format_raster_forwards_embedded_tile_warning(tmp_path) -> N
                 recipe_overrides=None,
                 recipe_override_masks_path=None,
                 material_matrix_path=None,
-                total_width_mm=10.0,
-                total_height_mm=10.0,
-                tile_width_mm=10.0,
-                tile_height_mm=10.0,
+                total_width_mm=total[0],
+                total_height_mm=total[1],
+                tile_width_mm=tile[0],
+                tile_height_mm=tile[1],
                 request=request,
                 session_data={},
                 sid="warning-session",
@@ -391,6 +400,7 @@ async def test_large_format_raster_forwards_embedded_tile_warning(tmp_path) -> N
                 registry=registry,
                 pool=pool,
             )
+        assert result["grid_cols"] == result["grid_rows"] == result["tile_count"] == 1
         assert result["warnings"] == [warning_code]
     finally:
         store.clear_all()
@@ -7324,9 +7334,9 @@ class TestLargeFormatDimensionsAndRouting:
         ),
         [
             ((20, 20), (2, 2), 10.0, 1.0),
-            ((100, 100), (100, 100), 10.000001, 10.0),
+            ((100, 100), (2, 100), 10.1, 5.0),
         ],
-        ids=("cache-grid-too-small", "rounded-tail-collapses"),
+        ids=("cache-grid-too-small", "rounded-cache-tail-collapses"),
     )
     @pytest.mark.asyncio
     async def test_large_format_cached_raster_rejects_collapsed_tile_bounds_before_submit(

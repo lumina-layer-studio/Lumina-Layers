@@ -147,6 +147,47 @@ variants. The host runs it as a **local process with the user's permissions**
   tasks), `WorkshopFrame.tsx` (handshake API ≤ host, `backend.tasks` feature,
   presence heartbeat), `workshop/backend/*` dialogs and storage view.
 
+### Stack results and swatch cards (Workshop API 1.3.0)
+
+An opt-in module may read the committed converter stack preview and export
+authoritative 1-to-1 swatch cards. Both capabilities are generic and contain no
+module IDs.
+
+- Permissions: `stack-result.read` gates `stackResult.read`;
+  `swatch-card.export` gates `swatchCard.generate` and `swatchCard.download`.
+  A manifest declaring either permission requires `workshopApi.min >= 1.3.0`;
+  modules that do not declare them keep negotiating 1.0.0–1.2.0 unchanged.
+- `stackResult.read` returns the committed session's `snapshotId`,
+  `contentRevision`, PNG preview bytes, unique `(matchedRgb, layerStackTopToBottom)`
+  entries with CIE L\*a\*b\* / L\*C\*h° coordinates, and a compact
+  `Uint16Array` pixel-ownership map. Binary payloads count toward the existing
+  64 MiB RPC budget.
+- `swatchCard.generate` accepts the closed `card` and `bundle` modes, caps a
+  card at 256 entries and 256 cards, and forwards the exact recipe matrix to the
+  existing zero-requantization pipeline. Generated `.3mf`/`.zip` artifacts are
+  registered with the host `FileRegistry` for the standard 3600 s TTL.
+- `swatchCard.download` runs in the top-level trusted document, so Electron's
+  `isAllowedWorkshopDownload` sees a trusted frame.
+- Optional `layout` fields (part of Workshop API 1.3.0): `layout` accepts optional
+  `separateBacking` (default `false`), `enableCoating` (default `false`), and
+  `coatingHeightMm` (`0.04..0.12`, default `0.08`). Requests that omit them are
+  serialized exactly as before.
+- Client-buffer download (part of Workshop API 1.3.0): `swatchCard.download` also accepts the
+  closed branch `{ fileName, mimeType, content }`, which cannot be combined with
+  `downloadToken`. Only ASCII `.html`/`.png`/`.svg` basenames paired with
+  `text/html;charset=utf-8`/`image/png`/`image/svg+xml` are accepted; `content`
+  must be a plain `ArrayBuffer` of 1 byte–16 MiB (above 16 MiB returns
+  `rpc-binary-too-large`, all other malformed input `rpc-payload-invalid`). The
+  host copies the bytes into a same-origin top-level `blob:` URL, clicks the
+  trusted `<a download>`, and revokes the URL after 60 s or on bridge dispose.
+  Bytes, blob URLs, and tokens never enter logs, diagnostics, or bug reports.
+- Host frontend: `frontend/src/api/swatchCard.ts` owns the HTTP contract;
+  `frontend/src/workshop/stackSwatchBridge.ts` owns the committed-session
+  guard (`editorRevision`/`previewCommitGuard`), module-scoped opaque
+  `snap_`/`dl_` tokens, one-generation-per-module limit, and trusted download.
+  Raw `session_id`, `/api/files/...` URLs, disk paths, and transient tokens are
+  never exposed to the sandbox or included in diagnostics/bug reports.
+
 ### API
 
 `api/routers/workshop.py` exposes `/api/workshop/v1`:
@@ -178,6 +219,11 @@ headers.
 - `frontend/src/workshop/runtime/handlers.ts`: host-owned capability handlers.
 - `frontend/src/workshop/projectStorage.ts`: module namespaces, 64 MiB record,
   256 MiB module quota, 1 MiB recipe quota, and snapshots.
+- `frontend/src/api/swatchCard.ts`: Workshop API 1.3.0 stack-snapshot and
+  swatch-card HTTP client.
+- `frontend/src/workshop/stackSwatchBridge.ts`: committed-session guard,
+  module-scoped `snap_`/`dl_` tokens, per-module generation limit, and trusted
+  top-level download.
 - `frontend/src/workshop/converterHandoff.ts`: PNG, dimensions, physical size,
   color-library identity, replacement confirmation, and atomic converter
   handoff.
@@ -294,6 +340,7 @@ LUMINA_WORKSHOP_SDK_PYTHON_SRC=/path/to/Lumina-Workshop-SDK/python/src \
   src/__tests__/workshop-runtime.test.tsx \
   src/__tests__/workshop-manager.test.tsx \
   src/__tests__/workshop-backend-rpc.test.ts \
+  src/__tests__/workshop-stack-swatch.test.ts \
   src/__tests__/workshop-backend-manager.test.tsx \
   src/__tests__/workshop-project-storage.test.ts \
   src/__tests__/workshop-handoff.test.ts \

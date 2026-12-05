@@ -56,16 +56,65 @@ export const WORKSHOP_MATERIAL_IMPORT_PERMISSION = "material.import";
 /** Ready-handshake feature that reports Workshop API 1.2.0. */
 export const WORKSHOP_MATERIAL_IMPORT_FEATURE = "materials.import";
 
+/**
+ * Workshop API 1.3.0 host extensions: read the committed converter stack
+ * preview and export authoritative 1-to-1 swatch cards. Both are declared
+ * opt-in permissions, exactly like `material.import`, so 1.0.0–1.2.0 modules
+ * keep negotiating unchanged.
+ * 宿主侧暂存 1.3.0 的「叠色结果读取」与「色卡导出」权限，旧模块零改动兼容。
+ */
+export const WORKSHOP_STACK_RESULT_PERMISSION = "stack-result.read";
+export const WORKSHOP_SWATCH_CARD_PERMISSION = "swatch-card.export";
+
+/** Ready-handshake feature that reports Workshop API 1.3.0. */
+export const WORKSHOP_STACK_RESULT_FEATURE = "converter.stackResult";
+
 export const WORKSHOP_PERMISSION_NAMES = [
   ...SDK_WORKSHOP_PERMISSION_NAMES,
   WORKSHOP_MATERIAL_IMPORT_PERMISSION,
+  WORKSHOP_STACK_RESULT_PERMISSION,
+  WORKSHOP_SWATCH_CARD_PERMISSION,
 ] as const;
 
 export type WorkshopPermissionName =
   | SdkWorkshopPermissionName
-  | typeof WORKSHOP_MATERIAL_IMPORT_PERMISSION;
+  | typeof WORKSHOP_MATERIAL_IMPORT_PERMISSION
+  | typeof WORKSHOP_STACK_RESULT_PERMISSION
+  | typeof WORKSHOP_SWATCH_CARD_PERMISSION;
 
-export type WorkshopRpcMethod = SdkWorkshopRpcMethod | "material.import";
+/** Host-owned Workshop API 1.3.0 stack-result / swatch-card methods. */
+export const WORKSHOP_STACK_SWATCH_RPC_METHODS = [
+  "stackResult.read",
+  "swatchCard.generate",
+  "swatchCard.download",
+] as const;
+
+export type WorkshopStackSwatchRpcMethod =
+  (typeof WORKSHOP_STACK_SWATCH_RPC_METHODS)[number];
+
+export type WorkshopRpcMethod =
+  | SdkWorkshopRpcMethod
+  | "material.import"
+  | WorkshopStackSwatchRpcMethod;
+
+/**
+ * Bounded client-buffer download identities. The authoritative
+ * definitions live beside the HTTP contract so `api/swatchCard.ts` owns the
+ * wire shape; RPC-layer consumers import them from here.
+ * 客户端缓冲下载类型的权威定义在 HTTP 契约模块，这里仅做类型转出。
+ */
+export type {
+  SwatchCardClientBufferDownloadRequest,
+  SwatchCardClientBufferMimeType,
+  SwatchCardDownloadMimeType,
+  SwatchCardDownloadRequest,
+  SwatchCardDownloadResponse,
+  SwatchCardLayoutRequest,
+  SwatchCardTokenDownloadRequest,
+} from "../api/swatchCard";
+
+/** Hard upper bound for one client-buffer download (16 MiB). */
+export const WORKSHOP_SWATCH_CLIENT_DOWNLOAD_MAX_BYTES = 16 * 1024 * 1024;
 
 /** One Stage-A material archive the module asks the host to import. */
 export interface WorkshopMaterialImportRequest {
@@ -128,12 +177,13 @@ export interface WorkshopRpcEventEnvelope {
 }
 
 /**
- * Workshop API implemented by this host. 1.1.0 adds module backends and
- * 1.2.0 adds material import; the pinned SDK package still exports 1.0.0,
- * which frontend-only modules keep negotiating.
+ * Workshop API implemented by this host. 1.1.0 adds module backends,
+ * 1.2.0 adds material import, and 1.3.0 adds committed stack-result reads and
+ * swatch-card export; the pinned SDK package still exports 1.0.0, which
+ * frontend-only modules keep negotiating.
  * 宿主实现的 Workshop API 版本；纯前端模块仍协商 1.0.0。
  */
-export const HOST_WORKSHOP_API_VERSION = "1.2.0";
+export const HOST_WORKSHOP_API_VERSION = "1.3.0";
 
 /** Ready-handshake feature a module lists to use backend task RPC. */
 export const WORKSHOP_BACKEND_FEATURE = "backend.tasks";
@@ -206,6 +256,7 @@ export const WORKSHOP_RPC_METHODS = [
   "colorLibrary.read",
   "handoff.image",
   "material.import",
+  ...WORKSHOP_STACK_SWATCH_RPC_METHODS,
   "ui.getState",
   "status.progress",
   "status.error",

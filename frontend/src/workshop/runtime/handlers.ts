@@ -21,6 +21,7 @@ import {
 } from "../colorLibrary";
 import { handoffWorkshopPayloadToConverter } from "../converterHandoff";
 import type { ManagedWorkshopProjectStorage } from "../projectStorage";
+import type { StackSwatchBridge } from "../stackSwatchBridge";
 import type { WorkshopDiagnosticSummary } from "../types";
 import { hasControlCharacter } from "./payloadValidation";
 import {
@@ -44,6 +45,8 @@ interface CreateManagerHandlersOptions {
   backend?: WorkshopBackendApi;
   /** Host confirmation for `material.import`; absent hosts reject it. */
   materialImport?: WorkshopMaterialImportServices;
+  /** Workshop API 1.3.0 stack-result / swatch-card bridge; absent rejects. */
+  stackSwatch?: StackSwatchBridge;
 }
 
 /** What the host confirmation dialog shows for one import request. */
@@ -521,6 +524,10 @@ export function createWorkshopManagerHandlers(
     },
 
     "lifecycle.ready": () => undefined,
+
+    ...(options.stackSwatch === undefined
+      ? {}
+      : options.stackSwatch.handlers),
 
     ...(options.materialImport === undefined
       ? {}

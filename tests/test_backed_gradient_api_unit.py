@@ -50,6 +50,7 @@ def manual(symbol="Y", backing="W", thickness=.08, identity=None):
 
 
 
+
 def test_capture_history_selection_export_and_local_origin(context):
     client, store, registry = context
     dataset = create(client)
@@ -86,15 +87,12 @@ def test_invalid_input_is_rejected_without_mutating_experiment(context, update):
     assert store.get(dataset["dataset_id"])["revision"] == 0
 
 
-def test_conditional_capture_reports_conflict_without_changing_the_active_slot(context):
-    client, _, _ = context
-    url = f"{URL}/datasets/{create(client)['dataset_id']}/captures"
-    newer = client.post(url, json=manual()).json()["record"]
-    frozen = {**manual(), "check_selected_record": True, "expected_selected_record_id": None}
-    for duplicate in (False, True):
-        response = client.post(url, json=frozen)
-        assert response.status_code == 200
-        receipt = response.json()
-        assert receipt["selection_conflict"] and receipt["deduplicated"] == duplicate
-        assert not receipt["record"]["selected"] and len(receipt["dataset"]["captures"]) == 2
-        assert receipt["dataset"]["selected_capture_ids"]["Y:W:0.08"] == newer["record_id"]
+def test_delete_dataset_removes_ordinary_capture_and_protects_ready_backings(context):
+    client, store, _ = context
+    dataset = create(client)
+    did = dataset["dataset_id"]
+    assert client.post(f"{URL}/datasets/{did}/captures", json=manual()).status_code == 200
+    deleted = client.delete(f"{URL}/datasets/{did}")
+    assert deleted.status_code == 200 and deleted.json() == {"status": "deleted", "dataset_id": did}
+    assert client.get(f"{URL}/datasets/{did}").status_code == 404
+    assert store.list() == []

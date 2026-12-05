@@ -10,7 +10,6 @@ from typing import Any, Callable, Literal, TypeVar
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
-from pydantic import model_validator
 from starlette.responses import FileResponse, JSONResponse
 
 from api.backed_gradient_jobs import (
@@ -22,7 +21,7 @@ from api.errors import ConflictDomainError, NotFoundDomainError, to_http_excepti
 from api.file_registry import FileRegistry
 from api.local_origin_guard import require_local_app_origin
 from api.schemas.backed_gradient import (
-    GradientCaptureRequest as CaptureReading, GradientDatasetCreate, GradientFitRequest, GradientSelectionRequest,
+    GradientCaptureRequest, GradientDatasetCreate, GradientFitRequest, GradientSelectionRequest,
     MaterialDatasetCreate, BackingDatasetCreate, MaterialFitRequest, MaterialArchiveSaveRequest,
     BackingMaterialDatasetCreate, BlackWhitePairCreate,
 )
@@ -40,22 +39,6 @@ router = APIRouter(prefix="/lumina-box/backed-gradient", tags=["Lumina Box"],
                    dependencies=[Depends(require_local_app_origin)])
 log = get_logger(__name__)
 _Result = TypeVar("_Result")
-_SELECTION_FIELDS = {"check_selected_record", "expected_selected_record_id"}
-
-
-class GradientCaptureRequest(CaptureReading):
-    """Optionally require the previous selection before making a new reading active."""
-
-    check_selected_record: bool = False
-    expected_selected_record_id: str | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def validate_capture(cls, value: Any) -> Any:
-        reading = ({k: v for k, v in value.items() if k not in _SELECTION_FIELDS}
-                   if isinstance(value, dict) else value)
-        super().validate_capture(reading)
-        return value
 
 
 def get_gradient_store() -> BackedGradientStore:
@@ -352,17 +335,10 @@ def save_capture(dataset_id: UUID, payload: GradientCaptureRequest, store: Backe
     Returns:
         Capture, duplicate status and updated experiment.（采集、重复状态及更新实验。）
     """
-    reading = payload.model_dump(exclude_none=True, exclude=_SELECTION_FIELDS)
-    record, duplicate, dataset = _perform("capture", lambda: store.save_capture(
-        str(dataset_id), reading, check_selected_record=payload.check_selected_record,
-        expected_selected_record_id=payload.expected_selected_record_id,
-    ))
+    record, duplicate, dataset = _perform("capture", lambda: store.save_capture(str(dataset_id), payload.model_dump(exclude_none=True)))
     log.info("Backed-gradient reading saved", extra={"event": "backed_gradient_capture_save_done", "dataset_id": str(dataset_id),
                                                    "record_id": record["record_id"], "deduplicated": duplicate})
-    response = {"record": record, "deduplicated": duplicate, "dataset": dataset}
-    if payload.check_selected_record and not record["selected"]:
-        response["selection_conflict"] = True
-    return response
+    return {"record": record, "deduplicated": duplicate, "dataset": dataset}
 
 
 @router.post("/datasets/{dataset_id}/selection")
@@ -397,6 +373,23 @@ def delete_capture(dataset_id: UUID, record_id: UUID, store: BackedGradientStore
     dataset = _perform("delete", lambda: store.delete_capture(str(dataset_id), str(record_id)))
     log.info("Backed-gradient reading deleted", extra={"event": "backed_gradient_capture_delete_done", "record_id": str(record_id)})
     return {"dataset": dataset}
+
+
+@router.delete("/datasets/{dataset_id}")
+def delete_dataset(dataset_id: UUID, store: BackedGradientStore = Depends(get_gradient_store)) -> dict[str, str]:
+    """Delete an entire capture dataset, protecting published backing materials.
+    删除整条采集记录，保护已发布的黑白底材。
+
+    Args:
+        dataset_id: Experiment UUID.（实验UUID。）
+        store: Independent storage.（独立存储。）
+
+    Returns:
+        Deleted dataset identifier.（已删除实验标识。）
+    """
+    _perform("delete_dataset", lambda: store.delete_dataset(str(dataset_id)))
+    log.info("Backed-gradient dataset deleted", extra={"event": "backed_gradient_dataset_delete_done", "dataset_id": str(dataset_id)})
+    return {"status": "deleted", "dataset_id": str(dataset_id)}
 
 
 @router.get("/datasets/{dataset_id}/export")

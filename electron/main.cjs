@@ -20,7 +20,6 @@ const path = require("path");
 const { pathToFileURL } = require("url");
 const { createSerialPortPicker } = require("./serial-port-picker.cjs");
 const { createConnectionDiagnosticsSaver } = require("./connection-diagnostics.cjs");
-const { boxLaunchHash, navigateExistingBoxWindow } = require("./box-navigation.cjs");
 const { createNativeSerialBridge } = require("./native-serial.cjs");
 const { createLauncherStartup } = require('./launcher-startup.cjs');
 const { createSplashController } = require('./splash-controller.cjs');
@@ -398,9 +397,8 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on("second-instance", (_event, argv) => {
+  app.on("second-instance", () => {
     if (win) {
-      navigateExistingBoxWindow(win.webContents, argv);
       if (win.isMinimized()) win.restore();
       win.focus();
     }
@@ -778,10 +776,8 @@ function createWindow() {
     void confirmQuit();
   });
 
-  const initialUrl = new URL(FRONTEND_URL);
-  initialUrl.hash = boxLaunchHash(process.argv);
-  trustedMainFrameUrl = initialUrl.href;
-  const initialLoad = win.loadURL(initialUrl.href);
+  trustedMainFrameUrl = new URL(FRONTEND_URL).href;
+  const initialLoad = win.loadURL(FRONTEND_URL);
   void initialLoad.catch(error => {
     logErr(`Main window load failed: ${error.code || error.name}`);
   });
@@ -806,7 +802,7 @@ function createWindow() {
       logErr("Frontend failed to load, retrying in 2s...");
       setTimeout(() => {
         if (win && !win.isDestroyed()) {
-          win.loadURL(initialUrl.href);
+          win.loadURL(FRONTEND_URL);
         }
       }, 2000);
     },

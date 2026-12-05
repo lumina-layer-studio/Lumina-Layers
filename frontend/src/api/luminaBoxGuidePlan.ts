@@ -1,5 +1,6 @@
 import { BACKED_GRADIENT_THICKNESSES, type BackedGradientDataset } from "./luminaBoxBackedGradient";
 import type { LuminaBoxMaterialDataset } from "./luminaBoxMaterials";
+import type { BoxXYZ } from "./luminaBoxMotion";
 import { backedGradientSlotKey, type BackedGradientTarget } from "../utils/luminaBoxBackedGradientCapture";
 
 export interface BoxGuideStep {
@@ -8,6 +9,15 @@ export interface BoxGuideStep {
   target: BackedGradientTarget;
   thickness: number;
   patchIndex: number;
+}
+
+export interface GuideSession {
+  captureId: string;
+  steps: BoxGuideStep[];
+  index: number;
+  lastCard?: string;
+  lastReflection?: BoxXYZ;
+  datasetIds?: string[];
 }
 
 export function boxGuideCardKey(step: BoxGuideStep): string {

@@ -1,17 +1,33 @@
+import { useState } from "react";
+import { TrashIcon } from "@heroicons/react/24/outline";
 import { useI18n } from "../i18n/context";
 import { buildBoxGuideSteps } from "../api/luminaBoxGuidePlan";
 import type { LuminaBoxMaterialDataset } from "../api/luminaBoxMaterials";
 import type { useLuminaBoxGuided } from "../hooks/useLuminaBoxGuided";
+import { interpolate } from "../utils/luminaBoxGuideProgress";
 import Button from "./ui/Button";
 import { cardClass, cardDividerClass, wellClass } from "./ui/panelPrimitives";
 
-type Props = Pick<ReturnType<typeof useLuminaBoxGuided>, "datasets" | "loading" | "phase" | "generate" | "setGenerate" | "startDataset">
-  & { disabled: boolean; fitViewport: boolean };
-export default function GuideHistory({ datasets, loading, phase, generate, setGenerate, startDataset, disabled, fitViewport }: Props) {
+type Props = Pick<ReturnType<typeof useLuminaBoxGuided>, "datasets" | "loading" | "phase" | "generate" | "setGenerate" | "startDataset" | "generateDataset" | "deleteDataset">
+  & { disabled: boolean; actionsDisabled?: boolean; fitViewport: boolean };
+export default function GuideHistory({ datasets, loading, phase, generate, setGenerate, startDataset, generateDataset, deleteDataset, disabled, actionsDisabled = disabled, fitViewport }: Props) {
   const { t } = useI18n();
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const historyItems = datasets.map((item: LuminaBoxMaterialDataset) => ({
     item, itemTotal: buildBoxGuideSteps([item], true).length, missing: buildBoxGuideSteps([item], false).length,
   }));
+
+  const handleDelete = async (item: LuminaBoxMaterialDataset) => {
+    if (deletingId || actionsDisabled) return;
+    if (typeof window !== "undefined" && !window.confirm(interpolate(t("box_setup_delete_confirm"), { name: item.name }))) return;
+    setDeletingId(item.dataset_id);
+    try {
+      await deleteDataset(item.dataset_id);
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   return (
     <div className={`${cardClass} flex min-h-[140px] flex-1 flex-col gap-2.5 p-4 text-xs text-slate-600 dark:text-slate-300 ${fitViewport ? "[@media(min-width:1024px)_and_(min-height:700px)]:min-h-0 [@media(min-width:1024px)_and_(min-height:700px)]:overflow-hidden" : ""}`}>
       <div className="flex items-center justify-between gap-2">
@@ -28,7 +44,7 @@ export default function GuideHistory({ datasets, loading, phase, generate, setGe
           {historyItems.map(({ item, itemTotal, missing }) => (
             <div
               key={item.dataset_id}
-              className={`${wellClass} flex items-center justify-between gap-3 px-3 py-2`}
+              className={`${wellClass} flex items-center justify-between gap-2 px-3 py-2`}
             >
               <div className="min-w-0">
                 <p className="truncate font-medium text-slate-900 dark:text-slate-100">{item.name}</p>
@@ -38,13 +54,36 @@ export default function GuideHistory({ datasets, loading, phase, generate, setGe
                   {itemTotal - missing}/{itemTotal}
                 </p>
               </div>
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={disabled}
-                label={t(missing ? "box_setup_continue" : "box_guide_remeasure")}
-                onClick={() => startDataset(item, missing === 0)}
-              />
+              <div className="flex shrink-0 items-center gap-1.5">
+                {missing === 0 && (item.workflow?.kind === "material" || item.workflow?.kind === "backing_material") && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={actionsDisabled || deletingId === item.dataset_id}
+                    label={t("box_guide_generate_profile")}
+                    onClick={() => generateDataset(item)}
+                  />
+                )}
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={disabled || deletingId === item.dataset_id}
+                  label={t(missing ? "box_setup_continue" : "box_guide_remeasure")}
+                  onClick={() => startDataset(item, missing === 0)}
+                />
+                {item.workflow?.kind !== "backing_material" && (
+                  <button
+                    type="button"
+                    disabled={actionsDisabled || deletingId === item.dataset_id}
+                    aria-label={`${t("box_setup_delete")} ${item.name}`}
+                    title={t("box_setup_delete")}
+                    onClick={() => { void handleDelete(item); }}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-red-500/10 hover:text-red-600 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-40 dark:text-slate-500 dark:hover:bg-red-500/15 dark:hover:text-red-400"
+                  >
+                    <TrashIcon className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
             </div>
           ))}
         </div>

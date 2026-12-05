@@ -1,12 +1,9 @@
-import { IDBFactory } from "fake-indexeddb";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { finishGuideProfiles } from "../api/luminaBoxGuideFit";
-import * as guidePersistence from "../api/luminaBoxGuidePersistence";
-import { restoreGuideCheckpoint } from "../api/luminaBoxGuidePersistence";
 import { BoxGuideReader } from "../api/luminaBoxGuided";
 import { buildBoxGuideSteps, isBoxGuideStepCurrent } from "../api/luminaBoxGuidePlan";
-import { listBackedGradientDatasets, loadBackedGradientDataset, saveBackedGradientCapture, selectBackedGradientCapture } from "../api/luminaBoxBackedGradient";
+import { listBackedGradientDatasets, loadBackedGradientDataset, saveBackedGradientCapture } from "../api/luminaBoxBackedGradient";
 import type { LuminaBoxMaterialDataset } from "../api/luminaBoxMaterials";
 import type { LuminaBoxMeasurement } from "../api/luminaBoxSerial";
 import type { PanelFrame } from "../api/luminaBoxPanel";
@@ -36,7 +33,7 @@ function backing(role: "W" | "K"): LuminaBoxMaterialDataset {
       backing_material_id: `material-${role}`, opposite_material_id: `material-${other}` } };
 }
 
-beforeEach(() => { localStorage.clear(); vi.stubGlobal("indexedDB", new IDBFactory()); vi.clearAllMocks(); });
+beforeEach(() => { localStorage.clear(); vi.clearAllMocks(); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("guided capture planning and stable readings", () => {
@@ -213,8 +210,8 @@ describe("hands-free capture saves", () => {
 
   async function mount() {
     const hook = renderHook(() => useLuminaBoxGuided());
-    await waitForGuide(() => expect(hook.result.current.checkpointStatus).toBe("ready"));
-    if (!hook.result.current.session) act(() => { hook.result.current.setGenerate(false); });
+    await waitForGuide(() => expect(hook.result.current.loading).toBe(false));
+    act(() => { hook.result.current.setGenerate(false); });
     return hook;
   }
 
@@ -228,59 +225,16 @@ describe("hands-free capture saves", () => {
     }
   }
 
-  it("holds USB, dataset creation and checkpoint writes until the saved session is hydrated", async () => {
-    const saved = await restoreGuideCheckpoint();
-    const session = { captureId: "recover", steps: buildBoxGuideSteps([dataset], false), index: 0, captureMode: "manual" as const, autoGenerate: false };
-    let deliver!: (value: typeof saved) => void;
-    vi.spyOn(guidePersistence, "restoreGuideCheckpoint").mockImplementationOnce(() => new Promise(resolve => { deliver = resolve; }));
-    const write = vi.spyOn(guidePersistence, "writeGuideCheckpoint");
-    const create = vi.fn(async () => ({ dataset }));
-    const hook = renderHook(useLuminaBoxGuided);
-    expect(hook.result.current.checkpointStatus).toBe("loading");
-    await act(async () => {
-      hook.result.current.startDataset(dataset);
-      await hook.result.current.startCreatedDataset(create);
-      hook.result.current.reset();
-      hook.result.current.setGenerate(true);
-      hook.result.current.resume();
-    });
-    expect(write).not.toHaveBeenCalled();
-    expect(create).not.toHaveBeenCalled();
-    expect(BoxGuideReader.prototype.startLive).not.toHaveBeenCalled();
-    await act(async () => { deliver({ ...saved, session, ownerCaptureId: session.captureId }); });
-    expect(hook.result.current).toMatchObject({ phase: "paused", checkpointStatus: "ready", session, captureMode: "manual", generate: false });
-    expect(write).not.toHaveBeenCalled();
-  });
-
-  it("stops a capture start before measuring or opening a port when durable storage is unavailable", async () => {
-    vi.stubGlobal("indexedDB", undefined);
-    const choose = vi.spyOn(useLuminaBoxGuidedSerialStore.getState(), "connectPanel");
-    useLuminaBoxGuidedSerialStore.setState({ status: "disconnected" });
-    const hook = await mount();
-    act(() => hook.result.current.startDataset(dataset));
-    await waitForGuide(() => expect(hook.result.current.phase).toBe("error"));
-    expect(hook.result.current.error).toBe("box_guide_storage_failed");
-    expect(choose).not.toHaveBeenCalled();
-    expect(BoxGuideReader.prototype.measure).not.toHaveBeenCalled();
-    expect(saveBackedGradientCapture).not.toHaveBeenCalled();
-    expect(localStorage.getItem("lumina-box-guide-checkpoint-v2")).toBeNull();
-  });
-
-  it("restores manual confirmation and readings-only through pause, unmount and resume", async () => {
+  it("persists manual capture mode and auto-generate preferences across remounts", async () => {
     const first = renderHook(useLuminaBoxGuided);
-    await waitForGuide(() => expect(first.result.current.checkpointStatus).toBe("ready"));
-    await act(async () => { first.result.current.setCaptureMode("manual"); first.result.current.setGenerate(false); });
-    act(() => first.result.current.startDataset(dataset));
-    await feed(2);
-    act(() => first.result.current.pause());
-    await feed(1);
-    expect((await restoreGuideCheckpoint()).session).toMatchObject({ captureMode: "manual", autoGenerate: false });
+    await waitForGuide(() => expect(first.result.current.loading).toBe(false));
+    act(() => { first.result.current.setCaptureMode("manual"); first.result.current.setGenerate(false); });
     first.unmount();
     useLuminaBoxGuidedSerialStore.setState({ status: "connected", panelFrame: { ...panel, receivedAt: Date.now(), live_supported: true } });
     const restored = renderHook(useLuminaBoxGuided);
-    await waitForGuide(() => expect(restored.result.current.checkpointStatus).toBe("ready"));
+    await waitForGuide(() => expect(restored.result.current.loading).toBe(false));
     expect(restored.result.current).toMatchObject({ captureMode: "manual", generate: false });
-    act(() => restored.result.current.resume());
+    act(() => restored.result.current.startDataset(dataset));
     await feed(12);
     expect(saveBackedGradientCapture).not.toHaveBeenCalled();
     act(() => restored.result.current.confirmPosition());
@@ -288,15 +242,6 @@ describe("hands-free capture saves", () => {
     expect(saveBackedGradientCapture).toHaveBeenCalledOnce();
     expect(finishGuideProfiles).not.toHaveBeenCalled();
     expect(restored.result.current.phase).toBe("done");
-  });
-
-  it("saves changed preferences mid-session and defaults legacy preferences to manual and readings-only", async () => {
-    localStorage.setItem("lumina-box-guide-session-v1", JSON.stringify({ captureId: "old", index: 0, steps: buildBoxGuideSteps([dataset], false) }));
-    const hook = renderHook(useLuminaBoxGuided);
-    await waitForGuide(() => expect(hook.result.current.checkpointStatus).toBe("ready"));
-    expect(hook.result.current).toMatchObject({ phase: "paused", captureMode: "manual", generate: false });
-    await act(async () => { hook.result.current.setCaptureMode("auto"); hook.result.current.setGenerate(true); });
-    expect((await restoreGuideCheckpoint()).session).toMatchObject({ captureMode: "auto", autoGenerate: true, index: 0 });
   });
 
   it("opens manual confirmation only after the initial 6.5 second lamp warmup", async () => {
@@ -315,78 +260,6 @@ describe("hands-free capture saves", () => {
     act(() => hook.result.current.confirmPosition());
     await feed(10);
     expect(saveBackedGradientCapture).toHaveBeenCalledOnce();
-    expect(hook.result.current.phase).toBe("done");
-  });
-
-  it.each(["keep", "recovered"] as const)("preserves both readings on a selection race until the operator chooses %s", async choice => {
-    const step = buildBoxGuideSteps([dataset], false)[0];
-    const request = { ...step.target, capture_id: "offline", overlay_mm: step.thickness, measurement: measurement(42, [12, 13, 14]) };
-    const slot = "W:K:0.08";
-    const server = await saveBackedGradientCapture(dataset.dataset_id, { ...request, capture_id: "recent", measurement: measurement(43, [75, 76, 77]) });
-    const newer = server.record.record_id;
-    const recovered = { ...server.record, record_id: "recovered", capture_id: "offline", measurement_id: request.measurement.measurement_id, selected: false };
-    vi.mocked(saveBackedGradientCapture).mockClear();
-    if (choice === "keep") {
-      // Both records reached disk before the earlier response was lost.
-      dataset = { ...dataset, captures: [...dataset.captures, recovered] };
-    } else {
-      delete dataset.selected_capture_ids[slot];
-      vi.mocked(saveBackedGradientCapture).mockImplementationOnce(async () => {
-        dataset = { ...dataset, captures: [...dataset.captures, recovered],
-          selected_capture_ids: { ...dataset.selected_capture_ids, [slot]: newer } };
-        return { record: recovered, dataset, deduplicated: false, selection_conflict: true };
-      });
-    }
-    localStorage.setItem("lumina-box-guide-checkpoint-v2", JSON.stringify({ session: { captureId: "offline", steps: [step], index: 0 },
-      pending: { datasetId: dataset.dataset_id, expectedSelectedRecordId: null, request } }));
-    const hook = await mount();
-    act(() => hook.result.current.resume());
-    await waitForGuide(() => expect(hook.result.current.phase).toBe("conflict"));
-    expect(hook.result.current).toMatchObject({ phase: "conflict", hasPending: true, session: { index: 0 } });
-    if (choice === "keep") expect(saveBackedGradientCapture).not.toHaveBeenCalled();
-    else expect(saveBackedGradientCapture).toHaveBeenCalledWith(dataset.dataset_id,
-      expect.objectContaining({ check_selected_record: true, expected_selected_record_id: null }));
-    expect(dataset.captures).toHaveLength(2);
-    expect(dataset.selected_capture_ids[slot]).toBe(newer);
-    vi.mocked(selectBackedGradientCapture).mockImplementation(async (_id, recordId) =>
-      dataset = { ...dataset, selected_capture_ids: { ...dataset.selected_capture_ids, [slot]: recordId } });
-    act(() => hook.result.current.resolveConflict(choice));
-    await waitForGuide(() => expect(hook.result.current.phase).toBe("done"));
-    expect(hook.result.current).toMatchObject({ phase: "done", hasPending: false });
-    expect(selectBackedGradientCapture).toHaveBeenCalledTimes(choice === "keep" ? 0 : 1);
-    expect(dataset.selected_capture_ids[slot]).toBe(choice === "keep" ? newer : recovered.record_id);
-    expect(dataset.captures).toHaveLength(2);
-    expect(saveBackedGradientCapture).toHaveBeenCalledTimes(choice === "keep" ? 0 : 1);
-  });
-
-  it("freezes the selected record at capture time when remeasuring an occupied slot", async () => {
-    dataset.selected_capture_ids["W:K:0.08"] = "prior-reading";
-    vi.mocked(saveBackedGradientCapture).mockRejectedValueOnce(new Error("Offline"));
-    const hook = await mount();
-    act(() => hook.result.current.startDataset(dataset, true));
-    await feed(12);
-    expect((await restoreGuideCheckpoint()).pending).toMatchObject({ expectedSelectedRecordId: "prior-reading" });
-    expect(saveBackedGradientCapture).toHaveBeenCalledWith(dataset.dataset_id,
-      expect.objectContaining({ check_selected_record: true, expected_selected_record_id: "prior-reading" }));
-    expect(hook.result.current.session?.index).toBe(0);
-  });
-
-  it("freezes the latest known selection from the previous slot's receipt", async () => {
-    delete dataset.selected_capture_ids["W:K:0.16"];
-    const save = vi.mocked(saveBackedGradientCapture);
-    const append = save.getMockImplementation()!;
-    save.mockImplementationOnce(async (id, request) => {
-      const receipt = await append(id, request);
-      dataset = { ...dataset, selected_capture_ids: { ...dataset.selected_capture_ids, "W:K:0.16": "new-selection" } };
-      return { ...receipt, dataset };
-    });
-    vi.mocked(BoxGuideReader.prototype.measure).mockImplementation(async patch =>
-      measurement(++sequence, patch === 0 ? [12, 13, 14] : [25, 26, 27], patch === 0 ? 0.08 : 0.16));
-    const hook = await mount();
-    act(() => hook.result.current.startDataset(dataset));
-    await feed(12);
-    await feed(12, [25, 26, 27]);
-    expect(save.mock.calls.map(([, request]) => request.expected_selected_record_id)).toEqual([null, "new-selection"]);
     expect(hook.result.current.phase).toBe("done");
   });
 
@@ -456,27 +329,7 @@ describe("hands-free capture saves", () => {
     expect(hook.result.current.outcome).toBe("readings");
   });
 
-  it.each(["before request", "lost reply", "index advanced", "orphan"])("reconciles the legacy %s snapshot once", async (boundary) => {
-    const step = buildBoxGuideSteps([dataset], false)[0];
-    const captureId = "legacy-run";
-    const request = { ...step.target, capture_id: captureId, measurement: measurement(21, [12,13,14]), overlay_mm: step.thickness };
-    if (boundary !== "before request") await saveBackedGradientCapture(dataset.dataset_id, request);
-    vi.mocked(saveBackedGradientCapture).mockClear();
-    if (boundary !== "orphan") localStorage.setItem("lumina-box-guide-session-v1", JSON.stringify({
-      captureId, steps: [step], index: boundary === "index advanced" ? 1 : 0,
-    }));
-    localStorage.setItem("lumina-box-guide-pending-v1", JSON.stringify({ datasetId: dataset.dataset_id, request }));
-    const hook = await mount();
-    act(() => hook.result.current.resume());
-    await waitForGuide(() => expect(hook.result.current.phase).toBe("done"));
-    expect(hook.result.current.hasPending).toBe(false);
-    expect(saveBackedGradientCapture).toHaveBeenCalledTimes(boundary === "before request" ? 1 : 0);
-    expect(dataset.captures).toHaveLength(1);
-    hook.unmount();
-    expect((await mount()).result.current.session).toBeNull();
-  });
-
-  it("does not connect or persist via a departed guide's retained start callback", async () => {
+  it("does not connect via a departed guide's retained start callback", async () => {
     const hook = await mount();
     const start = hook.result.current.startDataset;
     hook.unmount();
@@ -484,7 +337,6 @@ describe("hands-free capture saves", () => {
     useLuminaBoxGuidedSerialStore.setState({ status: "disconnected" });
     start(dataset);
     expect(connect).not.toHaveBeenCalled();
-    expect((await restoreGuideCheckpoint()).session).toBeNull();
   });
 
   it.each(["reset", "unmount"])("drops late dataset creation after %s without connecting", async boundary => {
@@ -498,7 +350,6 @@ describe("hands-free capture saves", () => {
     else act(() => hook.result.current.reset());
     await act(async () => { resolve({ dataset }); await task; });
     expect(choose).not.toHaveBeenCalled();
-    expect((await restoreGuideCheckpoint()).session).toBeNull();
   });
 
   it("stops on changing readings without saving or advancing the physical step", async () => {
@@ -511,24 +362,17 @@ describe("hands-free capture saves", () => {
     expect(hook.result.current.session?.index).toBe(0);
   });
 
-  it("restores an unconfirmed final save after remount and retries it with the BOX disconnected", async () => {
+  it("keeps the step at the current index when saving fails and succeeds on resume", async () => {
     const hook = await mount();
     vi.mocked(saveBackedGradientCapture).mockRejectedValueOnce(new Error("network timeout"));
     act(() => hook.result.current.startDataset(dataset));
     await feed(12);
     expect(hook.result.current.phase).toBe("error");
     expect(hook.result.current.session?.index).toBe(0);
-    const request = vi.mocked(saveBackedGradientCapture).mock.calls[0][1];
-    expect((await restoreGuideCheckpoint()).pending?.request.measurement?.measurement_id).toBe(request.measurement!.measurement_id);
-    hook.unmount();
-    useLuminaBoxGuidedSerialStore.setState({ status: "disconnected" });
-    const restored = await mount();
-    act(() => restored.result.current.resume());
-    await waitForGuide(() => expect(restored.result.current.phase).toBe("done"));
-    expect(vi.mocked(saveBackedGradientCapture).mock.calls[1][1]).toEqual(request);
-    expect(BoxGuideReader.prototype.measure).toHaveBeenCalledTimes(1);
-    expect(restored.result.current.phase).toBe("done");
-    expect((await restoreGuideCheckpoint()).pending).toBeNull();
+    act(() => hook.result.current.resume());
+    await feed(12);
+    expect(saveBackedGradientCapture).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.phase).toBe("done");
   });
 
   it("pauses before a stable stop and leaves live display active without saving", async () => {
@@ -584,7 +428,7 @@ describe("hands-free capture saves", () => {
     expect(saveBackedGradientCapture).toHaveBeenCalledOnce();
   });
 
-  it("restores the previous plateau after remount so resuming cannot count the stationary patch twice", async () => {
+  it("keeps the previous plateau across pause and resume so a stationary patch is not counted twice", async () => {
     delete dataset.selected_capture_ids["W:K:0.16"];
     const hook = await mount();
     vi.mocked(BoxGuideReader.prototype.measure).mockImplementation(async (patch) => measurement(++sequence,
@@ -594,15 +438,12 @@ describe("hands-free capture saves", () => {
     act(() => hook.result.current.pause());
     await act(async () => { await vi.advanceTimersByTimeAsync(200); });
     expect(saveBackedGradientCapture).toHaveBeenCalledOnce();
-    hook.unmount();
-    useLuminaBoxGuidedSerialStore.setState({ status: "connected", panelFrame: { ...panel, live_supported: true, receivedAt: Date.now() } });
-    const restored = await mount();
-    act(() => restored.result.current.resume());
+    act(() => hook.result.current.resume());
     await feed(15);
     expect(saveBackedGradientCapture).toHaveBeenCalledOnce();
-    expect(restored.result.current.session?.index).toBe(1);
+    expect(hook.result.current.session?.index).toBe(1);
     await feed(12, [25, 26, 27]);
     expect(saveBackedGradientCapture).toHaveBeenCalledTimes(2);
-    expect(restored.result.current.phase).toBe("done");
+    expect(hook.result.current.phase).toBe("done");
   });
 });

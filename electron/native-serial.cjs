@@ -10,7 +10,6 @@ const knownErrors = new Set([
   "serial_open_failed", "serial_write_failed", "serial_close_failed", "serial_list_failed", "serial_data_overflow",
   "serial_device_not_functioning",
 ]);
-const documentUrl = url => url.split("#", 1)[0];
 const errorCode = (error, fallback) => knownErrors.has(error?.message) ? error.message : fallback;
 
 /** Keep native port grants and process ownership confined to the trusted main frame.
@@ -43,7 +42,7 @@ function createNativeSerialBridge({ isTrustedIpcSender, pickPort, spawnWorker, o
 
   function validContext(event) {
     return isTrustedIpcSender(event) && grant?.owner === event.sender && grant.frame === event.senderFrame
-      && grant.url === documentUrl(event.senderFrame.url);
+      && grant.url === event.senderFrame.url;
   }
   function getGrant(event, connectionId) {
     if (!isTrustedIpcSender(event)) return { error: "untrusted_sender" };
@@ -82,14 +81,10 @@ function createNativeSerialBridge({ isTrustedIpcSender, pickPort, spawnWorker, o
     discovery = null;
     await Promise.all([...clients].map((client) => client.terminate()));
   }
-  function watchOwner(owner, url) {
+  function watchOwner(owner) {
     detachOwner();
     const revoke = () => { void dispose(); };
-    const navigation = (_event, nextUrl, inPlace, isMainFrame) => {
-      if (isMainFrame === false) return;
-      if (inPlace && typeof nextUrl === "string" && documentUrl(nextUrl) === url) return;
-      revoke();
-    };
+    const navigation = (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame !== false) revoke(); };
     owner.on("did-start-navigation", navigation);
     owner.on("destroyed", revoke);
     owner.on("render-process-gone", revoke);
@@ -105,11 +100,11 @@ function createNativeSerialBridge({ isTrustedIpcSender, pickPort, spawnWorker, o
     const controller = new AbortController();
     selecting = controller;
     const frame = event.senderFrame;
-    const url = documentUrl(frame.url);
-    watchOwner(event.sender, url);
+    const url = frame.url;
+    watchOwner(event.sender);
     try {
       const ports = await listPorts();
-      if (controller.signal.aborted || !isTrustedIpcSender(event) || event.senderFrame !== frame || documentUrl(frame.url) !== url) {
+      if (controller.signal.aborted || !isTrustedIpcSender(event) || event.senderFrame !== frame || frame.url !== url) {
         return { status: "cancelled" };
       }
       let selectedPath;
@@ -124,7 +119,7 @@ function createNativeSerialBridge({ isTrustedIpcSender, pickPort, spawnWorker, o
         else return { status: "ambiguous" };
       } else selectedPath = await pickPort(event, ports, controller.signal);
       if (!selectedPath || controller.signal.aborted || !isTrustedIpcSender(event)
-        || event.senderFrame !== frame || documentUrl(frame.url) !== url) return { status: "cancelled" };
+        || event.senderFrame !== frame || frame.url !== url) return { status: "cancelled" };
       if (!ports.some((port) => port.path === selectedPath)) return resultError("invalid_connection");
       const id = randomUUID();
       grant = { id, path: selectedPath, info: ports.find((port) => port.path === selectedPath), owner: event.sender, frame, url, worker: null };

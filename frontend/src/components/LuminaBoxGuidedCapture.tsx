@@ -7,10 +7,12 @@ import { useLuminaBoxGuidedSerialStore } from "../stores/luminaBoxGuidedSerialSt
 import { useLuminaBoxDeviceConnection, type BoxConnectionState } from "../hooks/useLuminaBoxDeviceConnection";
 import { useLuminaBoxMaterialSetup } from "../hooks/useLuminaBoxMaterialSetup";
 import LuminaBoxLiveReadout from "./LuminaBoxLiveReadout";
+import { BACKED_GRADIENT_THICKNESSES } from "../api/luminaBoxBackedGradient";
+import { backedGradientSlotKey } from "../utils/luminaBoxBackedGradientCapture";
 import { boxGuideCardKey } from "../api/luminaBoxGuidePlan";
 import DualCardProgress from "./LuminaBoxGuideProgress";
 import GuideHistory from "./LuminaBoxGuideHistory";
-import { captureTracks, previewTracks } from "../utils/luminaBoxGuideProgress";
+import { captureTracks, previewTracks, xyzPercentToSrgb } from "../utils/luminaBoxGuideProgress";
 import type { BoxRemote } from "./LuminaBoxDevicePanel";
 import type { BoxKey } from "../api/luminaBoxPanel";
 import { cardClass, wellClass } from "./ui/panelPrimitives";
@@ -127,14 +129,27 @@ export default function LuminaBoxGuidedCapture({
   const completed = displayedTracks.reduce((sum, item) => sum + item.savedCount, 0);
   const previous = session?.steps[session.index - 1];
   const previousPatch = previous && step && boxGuideCardKey(previous) === boxGuideCardKey(step) ? previous.patchIndex : 0;
-  if (guide.checkpointStatus === "loading" || guide.checkpointStatus === "error") {
-    return <section className="p-4 text-sm" aria-live="polite" aria-busy={guide.checkpointStatus === "loading"}>
-      {guide.checkpointStatus === "loading" ? t("box_setup_loading") : <>
-        <p role="alert">{t("box_guide_storage_failed")}</p>
-        <button type="button" className="mt-2 underline" onClick={guide.retryRestore}>{t("lumina_box_material_retry")}</button>
-      </>}
-    </section>;
-  }
+  const { patchColors, materialColor } = useMemo(() => {
+    const empty = { patchColors: undefined as (string | null)[] | undefined, materialColor: null as string | null };
+    if (!step) return empty;
+    const activeDataset = guide.datasets.find((item) => item.dataset_id === step.datasetId);
+    if (!activeDataset) return empty;
+    const capturesById = new Map(activeDataset.captures.map((item) => [item.record_id, item]));
+    const colors = BACKED_GRADIENT_THICKNESSES.map((thickness) => {
+      const slot = backedGradientSlotKey(step.target, thickness);
+      const record = capturesById.get(activeDataset.selected_capture_ids[slot]);
+      return record ? xyzPercentToSrgb(record.reflectance_percent_xyz) : null;
+    });
+    let thickest: { thickness: number; rgb: string } | null = null;
+    for (const recordId of Object.values(activeDataset.selected_capture_ids)) {
+      const record = capturesById.get(recordId);
+      if (!record || record.sample_role !== "coated") continue;
+      if (!thickest || record.overlay_mm > thickest.thickness) {
+        thickest = { thickness: record.overlay_mm, rgb: xyzPercentToSrgb(record.reflectance_percent_xyz) };
+      }
+    }
+    return { patchColors: colors, materialColor: thickest?.rgb ?? null };
+  }, [guide.datasets, step]);
   return (
     <section
       className={`flex min-h-full w-full flex-col gap-3 px-3 text-slate-900 dark:text-slate-100 sm:px-4 lg:px-6 pt-2.5 pb-3 ${fitViewport ? "[@media(min-width:1024px)_and_(min-height:700px)]:h-full [@media(min-width:1024px)_and_(min-height:700px)]:min-h-0 [@media(min-width:1024px)_and_(min-height:700px)]:overflow-hidden" : ""}`}
@@ -164,6 +179,8 @@ export default function LuminaBoxGuidedCapture({
                 enabled={controlsReady && !guide.busy}
                 onPress={handleScenePress}
                 showCard={!!session && session.index < session.steps.length}
+                patchColors={patchColors}
+                materialColor={materialColor}
               />
             </Suspense>
 
@@ -195,7 +212,12 @@ export default function LuminaBoxGuidedCapture({
           <GuideCaptureTask guide={guide} setup={setup} ready={ready} supported={supported}
             blockedReason={blockedReason} autoModeReason={autoModeReason} notice={notice} fitViewport={fitViewport}
             cardTracks={cardTracks} total={total} completed={completed} previousPatch={previousPatch} />
-          <GuideHistory {...guide} fitViewport={fitViewport} disabled={guide.busy || !!session || !ready || setup.creating} />
+          <GuideHistory
+            {...guide}
+            fitViewport={fitViewport}
+            disabled={guide.busy || !!session || !ready || setup.creating}
+            actionsDisabled={guide.busy || !!session || setup.creating}
+          />
         </div>
       </div>
 

@@ -226,14 +226,6 @@ describe("Lumina Box public workspace", () => {
     expect(guidedTab()).toHaveFocus();
   });
 
-  it("opens the unified virtual device for the earlier device-control link", () => {
-    window.location.hash = "#box-panel";
-    render(<LuminaBoxWorkspace />);
-    expect(screen.getByTestId("guided-capture-panel")).toBeInTheDocument();
-    expect(guidedTab()).toHaveAttribute("aria-selected", "true");
-    expect(screen.queryByTestId("lumina-box-workspace-panel")).not.toBeInTheDocument();
-  });
-
   it("cancels a pending switch on unmount without changing the next workspace or its focus", async () => {
     const pending = pendingDisconnect();
     useLuminaBoxBackedGradientSerialStore.setState({

@@ -1,6 +1,6 @@
 import { Component, memo, Suspense, useCallback, useMemo, useRef, useState, useEffect, type ComponentRef, type ReactNode } from "react";
 import { useThree } from "@react-three/fiber";
-import { OrbitControls } from "@react-three/drei";
+import { OrbitControls, useGLTF } from "@react-three/drei";
 import { MathUtils } from "three";
 import { ArrowPathIcon } from "@heroicons/react/24/outline";
 import type { BoxGuideStep } from "../api/luminaBoxGuidePlan";
@@ -8,8 +8,7 @@ import type { BoxGuidePhase } from "../hooks/useLuminaBoxGuided";
 import type { BoxKey } from "../api/luminaBoxPanel";
 import { useBoxDisplayVisible } from "../hooks/useBoxDisplayVisible";
 import LuminaBoxVirtualFace, { type VirtualBoxControls } from "./LuminaBoxVirtualFace";
-import GuideModel from "./LuminaBoxGuideModel";
-import { clearGuideModel, restartPendingGuideModel } from "./luminaBoxModelAsset";
+import GuideModel, { GUIDE_MODEL_URL } from "./LuminaBoxGuideModel";
 import BoxCanvas from "./LuminaBoxCanvas";
 import { useI18n } from "../i18n/context";
 import { wellClass } from "./ui/panelPrimitives";
@@ -21,12 +20,15 @@ export interface SceneProps extends VirtualBoxControls {
   sampleCount: number;
   previousPatch: number;
   showCard: boolean;
+  patchColors?: readonly (string | null)[];
+  materialColor?: string | null;
 }
 
 const KEYBOARD: Record<string, BoxKey> = { ArrowUp: "up", ArrowDown: "down", Enter: "ok", Escape: "back" };
-const CAMERA_TARGET: [number, number, number] = [0, -1.5, 4];
-const CAMERA_DIR_LEN = Math.hypot(20, -62, 128);
-const CAMERA_DIR: [number, number, number] = [20 / CAMERA_DIR_LEN, -62 / CAMERA_DIR_LEN, 128 / CAMERA_DIR_LEN];
+const CAMERA_TARGET: [number, number, number] = [0, 0, 2];
+// Gentle ~9 deg front tilt with zero horizontal parallax so card edges and notches align accurately with the housing exit wall.
+const CAMERA_DIR_LEN = Math.hypot(0, -24, 150);
+const CAMERA_DIR: [number, number, number] = [0, -24 / CAMERA_DIR_LEN, 150 / CAMERA_DIR_LEN];
 
 function GuideCamera({ revision }: { revision: number }) {
   const camera = useThree((state) => state.camera);
@@ -78,7 +80,6 @@ class SceneBoundary extends Component<{ children: ReactNode; fallback: ReactNode
 const LuminaBoxGuideScene = memo(function LuminaBoxGuideScene(props: SceneProps) {
   const { t } = useI18n();
   const [viewRevision, setViewRevision] = useState(0);
-  const keyPressRef = useRef<((key: BoxKey) => void) | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const visible = useBoxDisplayVisible(host);
   const [failure, setFailure] = useState<"context" | "model" | null>(null);
@@ -86,8 +87,7 @@ const LuminaBoxGuideScene = memo(function LuminaBoxGuideScene(props: SceneProps)
   const contextFailed = useCallback(() => setFailure("context"), []);
   const modelFailed = useCallback(() => setFailure("model"), []);
   const resetView = () => {
-    if (failure === "model") clearGuideModel();
-    else if (!failure) restartPendingGuideModel();
+    if (failure === "model") useGLTF.clear(GUIDE_MODEL_URL);
     if (failure) { setFailure(null); setAttempt(value => value + 1); }
     setViewRevision(value => value + 1);
   };
@@ -137,7 +137,7 @@ const LuminaBoxGuideScene = memo(function LuminaBoxGuideScene(props: SceneProps)
         event.preventDefault();
         event.stopPropagation();
         if (!event.repeat && props.enabled) {
-          if (props.onPress(key)) keyPressRef.current?.(key);
+          props.onPress(key);
         }
       }}
     >
@@ -169,7 +169,7 @@ const LuminaBoxGuideScene = memo(function LuminaBoxGuideScene(props: SceneProps)
       </div>
 
       {/* Bottom example disclaimer */}
-      {props.showCard && props.step?.target.material_symbol === "material" && (
+      {props.showCard && props.step?.target.material_symbol === "material" && !props.materialColor && (
         <div className="pointer-events-none absolute bottom-3 left-3 z-10 rounded-md bg-[var(--surface-panel-strong)]/80 px-2 py-0.5 text-[11px] text-slate-500 backdrop-blur-sm dark:text-slate-400">
           {t("box_guide_example_orange")}
         </div>
@@ -182,7 +182,7 @@ const LuminaBoxGuideScene = memo(function LuminaBoxGuideScene(props: SceneProps)
             <directionalLight position={[45, -80, 110]} intensity={2.3} />
             <directionalLight position={[-80, 40, 70]} intensity={0.85} />
             <Suspense fallback={null}>
-              <GuideModel onFailed={modelFailed} {...props} visible={visible} keyPressRef={keyPressRef} labels={keyLabels} />
+              <GuideModel {...props} visible={visible} labels={keyLabels} />
             </Suspense>
             <GuideCamera revision={viewRevision} />
           </SceneBoundary>

@@ -164,21 +164,3 @@ def test_noncanonical_import_id_is_rejected(store, dataset):
     document["dataset"]["dataset_id"] = dataset["dataset_id"].upper()
     with pytest.raises(CoreValidationError, match="canonical"):
         store.import_document(document)
-
-
-def test_conditional_replay_preserves_both_readings_and_the_newer_selection(store, dataset):
-    identity, slot = dataset["dataset_id"], "Y:W:0.08"
-    newer, _, _ = store.save_capture(identity, capture(measurement_id="later", values=[91, 92, 93]))
-    body = capture(measurement_id="frozen", values=[12, 13, 14])
-    old, duplicate, updated = store.save_capture(identity, body, check_selected_record=True, expected_selected_record_id=None)
-    assert not duplicate and not old["selected"] and old["selection_conflict"]
-    assert updated["selected_capture_ids"][slot] == newer["record_id"]
-    assert {tuple(row["reflectance_percent_xyz"]) for row in updated["captures"]} == {(91, 92, 93), (12, 13, 14)}
-    replay, duplicate, same = store.save_capture(identity, body, check_selected_record=True, expected_selected_record_id=None)
-    assert duplicate and replay["record_id"] == old["record_id"] and not replay["selected"]
-    assert len(same["captures"]) == 2 and same["revision"] == updated["revision"]
-    matched, _, latest = store.save_capture(identity, capture(measurement_id="matched"), check_selected_record=True,
-                                            expected_selected_record_id=newer["record_id"])
-    assert matched["selected"] and latest["selected_capture_ids"][slot] == matched["record_id"]
-    legacy, _, latest = store.save_capture(identity, capture(measurement_id="legacy"))
-    assert latest["selected_capture_ids"][slot] == legacy["record_id"] and "selection_conflict" not in legacy

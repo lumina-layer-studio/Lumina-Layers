@@ -55,15 +55,3 @@ export const useLuminaBoxMaterialNavigation = create<LuminaBoxMaterialNavigation
     useWidgetStore.getState().setActiveTab("converter");
   },
 }), { name: "lumina-box-material-navigation", partialize: (state) => ({ lastCaptureArchive: state.lastCaptureArchive }) }));
-
-
-export function openBoxLink(hash: string) {
-  const targets: Record<string, BoxWorkspaceTab> = {
-    "#box-panel": "guided", "#box-guide": "guided", "#box-materials": "material", "#box-stack": "stack-samples",
-  };
-  const tab = targets[hash];
-  if (tab) {
-    useLuminaBoxMaterialNavigation.setState({ requestedTab: tab });
-    useWidgetStore.getState().setActiveTab("lumina-box");
-  }
-}

@@ -12,8 +12,6 @@ export const BACKED_GRADIENT_CAPTURE_SYMBOLS: BackedGradientSymbol[] = [...BACKE
 export const BACKED_GRADIENT_PRIORITY_SYMBOLS: BackedGradientSymbol[] = ["R", "Y", "B", "W", "K"];
 
 export interface BackedGradientCaptureRequest {
-  check_selected_record?: boolean;
-  expected_selected_record_id?: string | null;
   capture_id: string;
   material_symbol: BackedGradientSymbol;
   backing: BackedGradientBacking;
@@ -235,7 +233,7 @@ export async function loadBackedGradientDataset(id: string): Promise<BackedGradi
 
 /** Save one stable capture without altering its raw device frame. / 保存单条采集并保留设备原帧。 */
 export async function saveBackedGradientCapture(id: string, data: BackedGradientCaptureRequest) {
-  return (await apiClient.post<{ record: BackedGradientCapture; deduplicated: boolean; selection_conflict?: boolean; dataset: BackedGradientDataset }>(
+  return (await apiClient.post<{ record: BackedGradientCapture; deduplicated: boolean; dataset: BackedGradientDataset }>(
     `${datasetUrl(id)}/captures`, data, options,
   )).data;
 }
@@ -248,6 +246,11 @@ export async function selectBackedGradientCapture(id: string, recordId: string):
 /** Delete only one capture. / 仅删除一条采集记录。 */
 export async function deleteBackedGradientCapture(id: string, recordId: string): Promise<BackedGradientDataset> {
   return (await apiClient.delete<{ dataset: BackedGradientDataset }>(`${datasetUrl(id)}/captures/${encodeURIComponent(recordId)}`, options)).data.dataset;
+}
+
+/** Delete an entire capture dataset (published backings remain protected). / 删除整条历史采集记录。 */
+export async function deleteBackedGradientDataset(id: string): Promise<void> {
+  await apiClient.delete(datasetUrl(id), options);
 }
 
 /** Export the complete portable dataset. / 导出完整可移植数据集。 */

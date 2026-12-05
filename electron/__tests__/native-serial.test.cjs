@@ -204,36 +204,6 @@ describe("native serial desktop bridge", () => {
     await Promise.all(pending);
   });
 
-  it("keeps the selected port across a same-document fragment change", async () => {
-    const f = fixture();
-    const id = await f.select();
-    assert.deepEqual(await f.bridge.open(f.event, id), { status: "ok" });
-    const next = f.event.senderFrame.url + "#box-materials";
-    f.owner.emit("did-start-navigation", {}, next, true, true);
-    f.event.senderFrame.url = next;
-    assert.deepEqual(await f.bridge.write(f.event, id, new Uint8Array([4])), { status: "ok" });
-    assert.equal(f.children[1].kills, 0);
-    await f.bridge.dispose();
-  });
-
-  it("routes a second Box launch into the existing renderer after its initial load", () => {
-    const { boxLaunchHash, navigateExistingBoxWindow } = require("../box-navigation.cjs");
-    const contents = new EventEmitter();
-    const sent = [];
-    let loading = true;
-    contents.isDestroyed = () => false;
-    contents.isLoadingMainFrame = () => loading;
-    contents.send = (...args) => sent.push(args);
-    assert.equal(boxLaunchHash(["app", "--box-guide"]), "#box-guide");
-    navigateExistingBoxWindow(contents, ["app", "--box-panel"]);
-    assert.deepEqual(sent, []);
-    contents.emit("did-finish-load");
-    loading = false;
-    navigateExistingBoxWindow(contents, ["app", "--box-stack"]);
-    navigateExistingBoxWindow(contents, ["app", "--unknown"]);
-    assert.deepEqual(sent, [["box-navigate", "#box-panel"], ["box-navigate", "#box-stack"]]);
-  });
-
   it("revokes grants and kills owned workers on main-frame navigation or renderer loss", async () => {
     for (const signal of ["did-start-navigation", "destroyed", "render-process-gone"]) {
       const f = fixture({ holdExit: true });

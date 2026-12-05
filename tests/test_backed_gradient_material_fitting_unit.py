@@ -335,3 +335,44 @@ def test_same_color_materials_are_distinct_group_evidence_without_color_labels(c
 def test_group_fit_rejects_invalid_time_allowance_before_reading_inputs(allowance):
     with pytest.raises(CoreValidationError, match="time allowance"):
         fitting.fit_backed_gradient_material_group({}, time_budget_seconds=allowance)
+
+
+def test_group_optimizer_penalizes_singular_wk_trial_steps(calibration, monkeypatch):
+    import time
+
+    model = BackedGradientMaterialModel(calibration)
+    backing_rows = [
+        {"record_id": f"base-{symbol}-{thickness}", "material_symbol": symbol, "backing": backing,
+         "overlay_mm": thickness, "reflectance_percent_xyz": model.predict_backed(component, backing, thickness).tolist()}
+        for symbol, backing, component in (("W", "K", calibration.white), ("K", "W", calibration.black))
+        for thickness in THICKNESSES_MM
+    ]
+    color = BackedGradientComponent("color", (3., 2., 1., 0., 0., 0., .7))
+    material = snapshot(calibration, color)
+    problem = fitting._GroupProblem({"reference": calibration.to_dict(), "backing_samples": backing_rows,
+                                     "materials": [material]})
+    vector = np.r_[calibration.white.coefficients, calibration.black.coefficients, color.coefficients]
+    singular = vector.copy()
+    singular[5] = singular[0] - 2.  # Make K less absorbing than W so bare contrast becomes singular.
+    singular[6] = singular[2] + 1.
+
+    with pytest.raises(CoreValidationError, match="singular"):
+        problem.residual(singular, problem.training_indices)
+
+    observed_penalties = []
+    real_least_squares = fitting.least_squares
+
+    def probe_least_squares(fun, x0, **kwargs):
+        observed_penalties.append(fun(singular))
+        return real_least_squares(fun, x0, **kwargs)
+
+    monkeypatch.setattr(fitting, "least_squares", probe_least_squares)
+    fitted, result = problem.optimize(vector, problem.training_indices, np.arange(len(vector)),
+                                      time.monotonic() + 30., evaluations=5)
+    assert result.success or result.nfev > 0
+    assert len(observed_penalties) == 1
+    expected_length = len(problem.training_indices) * 3 + 2
+    assert observed_penalties[0].shape == (expected_length,)
+    assert np.all(observed_penalties[0] == 10.)
+    assert np.isfinite(fitted).all()
+

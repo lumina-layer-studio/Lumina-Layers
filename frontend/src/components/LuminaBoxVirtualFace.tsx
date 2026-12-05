@@ -28,9 +28,9 @@ const LuminaBoxVirtualFace = memo(function LuminaBoxVirtualFace({
   const { t } = useI18n();
   const canvas = useRef<HTMLCanvasElement>(null);
   const surface = useCallback(() => canvas.current, []);
-  const feedback = useLuminaBoxOled(store, visible && !hideScreen, surface);
+  useLuminaBoxOled(store, visible && !hideScreen, surface);
   const handleKeyClick = (key: BoxKey) => {
-    if (onPress(key)) feedback.current?.(key);
+    onPress(key);
   };
   return (
     <div className="box-virtual-face" data-testid="box-virtual-face">

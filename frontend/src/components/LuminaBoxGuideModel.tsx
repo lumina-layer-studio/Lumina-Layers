@@ -1,13 +1,16 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { Html, useGLTF } from "@react-three/drei";
 import { Color, Group, MathUtils, Mesh, MeshStandardMaterial } from "three";
 import { BACKED_GRADIENT_THICKNESSES } from "../api/luminaBoxBackedGradient";
+import { boxGuideCardKey } from "../api/luminaBoxGuidePlan";
 import type { BoxKey } from "../api/luminaBoxPanel";
+import { xyzPercentToSrgb } from "../utils/luminaBoxGuideProgress";
 import type { SceneProps } from "./LuminaBoxGuideScene";
 import LuminaBoxVirtualFace from "./LuminaBoxVirtualFace";
-import { subscribeGuideModel, releaseGuideModelBytes } from "./luminaBoxModelAsset";
 import BoxOledMesh from "./LuminaBoxOledMesh";
+
+export const GUIDE_MODEL_URL = `${import.meta.env.BASE_URL}models/lumina-box-v04.glb`;
 
 const COLORS: Record<string, string> = {
   W: "#f3f0e8",
@@ -22,6 +25,9 @@ const COLORS: Record<string, string> = {
 };
 
 const PATCH_OUTLINE = new Float32Array([-10, -10, 0, 10, -10, 0, 10, 10, 0, -10, 10, 0]);
+// Exact 8 physical side-notch Y positions (mm from 0.08 mm leading edge) from the 3MF strip.
+const CARD_NOTCH_YS = [-20, -40, -60, -80, -100, -120, -140, -160] as const;
+const CARD_ROTATION: [number, number, number] = [0, 0, -Math.PI / 2];
 const HTML_POSITION: [number, number, number] = [0, 0, 18.95];
 const HTML_Z_INDEX: [number, number] = [2, 0];
 const HTML_STYLE = { pointerEvents: "none" } as const;
@@ -36,27 +42,22 @@ function prefersReducedMotion(): boolean {
 }
 
 interface GuideModelProps extends SceneProps {
-  keyPressRef: React.MutableRefObject<((key: BoxKey) => void) | null>;
   labels: Record<BoxKey, string>;
 }
 
-const LoadedGuideModel = memo(function LoadedGuideModel({
-  url,
+const GuideModel = memo(function GuideModel({
   step,
-  phase,
-  sampleCount,
-  previousPatch,
   showCard,
   store,
   enabled,
   onPress,
-  keyPressRef,
-  visible,
   labels,
-}: GuideModelProps & { url: string }) {
-  // Original v0.4 housing meshes and the 7-patch 3MF converted to GLB.
-  const { scene } = useGLTF(url);
-  useEffect(() => releaseGuideModelBytes(url), [url]);
+  visible,
+  patchColors,
+  materialColor,
+}: GuideModelProps) {
+  // Original v0.4 housing meshes and the 7-patch 3MF converted to Meshopt GLB.
+  const { scene } = useGLTF(GUIDE_MODEL_URL, false, true);
   const invalidate = useThree((state) => state.invalidate);
 
   const model = useMemo(() => {
@@ -75,13 +76,49 @@ const LoadedGuideModel = memo(function LoadedGuideModel({
   }, [scene]);
 
   const strip = useRef<Group>(null);
-  const started = useRef(0);
+  const activeCardKey = useRef<string | null>(null);
+  const cardKey = showCard && step ? boxGuideCardKey(step) : null;
   const patch = Math.max(0, step?.patchIndex ?? 0);
   const bare = step?.target.sample_role === "bare_backing";
   const target = bare ? 86.5 : 26.25 + patch * 20;
   const sampleHex = COLORS[step?.target.material_symbol ?? "W"] ?? COLORS.W;
   const baseHex = COLORS[step?.target.backing ?? "K"] ?? COLORS.K;
-  const shouldAnimate = showCard && (phase === "placing" || phase === "moving") && sampleCount < 2 && !prefersReducedMotion();
+
+  const liveColorRef = useRef<string | null>(null);
+
+  const applyCardColors = useCallback((liveCss: string | null) => {
+    const symbol = step?.target.material_symbol ?? "W";
+    const inferredSample = symbol === "material" ? (materialColor ?? liveCss ?? sampleHex) : sampleHex;
+    SCRATCH_BASE.set(baseHex);
+    SCRATCH_SAMPLE.set(inferredSample);
+    model.card.traverse((object) => {
+      if (!(object instanceof Mesh)) return;
+      const material = object.material as MeshStandardMaterial;
+      const index = Number(object.name.replace("card_patch_", ""));
+      const thickness = BACKED_GRADIENT_THICKNESSES[index] ?? 0.08;
+      const coverage = symbol === "K" ? 1 : 1 - Math.exp(-thickness * 2.5);
+      if (bare) {
+        if (liveCss && symbol !== "K") {
+          material.color.set(liveCss);
+        } else {
+          material.color.set(sampleHex);
+        }
+      } else if (object.name === "card_backing") {
+        material.color.copy(SCRATCH_BASE);
+      } else {
+        const savedCss = patchColors?.[index];
+        if (savedCss) {
+          material.color.set(savedCss);
+        } else if (index === patch && liveCss && symbol !== "K") {
+          material.color.set(liveCss);
+        } else {
+          material.color.copy(SCRATCH_BASE).lerp(SCRATCH_SAMPLE, coverage);
+        }
+      }
+      material.needsUpdate = true;
+    });
+    invalidate();
+  }, [model, bare, sampleHex, baseHex, step?.target.material_symbol, patch, patchColors, materialColor, invalidate]);
 
   useEffect(() => {
     model.housing.traverse((object) => {
@@ -99,26 +136,54 @@ const LoadedGuideModel = memo(function LoadedGuideModel({
         material.needsUpdate = true;
       }
     });
+    applyCardColors(liveColorRef.current);
+  }, [model, showCard, applyCardColors]);
 
-    SCRATCH_BASE.set(baseHex);
-    SCRATCH_SAMPLE.set(sampleHex);
-    model.card.traverse((object) => {
-      if (!(object instanceof Mesh)) return;
-      const material = object.material as MeshStandardMaterial;
-      const index = Number(object.name.replace("card_patch_", ""));
-      const thickness = BACKED_GRADIENT_THICKNESSES[index] ?? 0.08;
-      const coverage = step?.target.material_symbol === "K" ? 1 : 1 - Math.exp(-thickness * 2.5);
-      if (bare) {
-        material.color.copy(SCRATCH_SAMPLE);
-      } else if (object.name === "card_backing") {
-        material.color.copy(SCRATCH_BASE);
-      } else {
-        material.color.copy(SCRATCH_BASE).lerp(SCRATCH_SAMPLE, coverage);
+  useEffect(() => {
+    if (!showCard || !visible || !store) {
+      liveColorRef.current = null;
+      return;
+    }
+    const readLiveCss = (): string | null => {
+      const state = store.getState();
+      if (state.status !== "connected") return null;
+      const xyz = state.panelFrame?.live?.reflectance_xyz;
+      if (!xyz || xyz.length !== 3 || !xyz.every((value) => Number.isFinite(value))) return null;
+      if (Math.max(xyz[0], xyz[1], xyz[2]) < 1.5) return null;
+      return xyzPercentToSrgb(xyz);
+    };
+
+    let lastPaint = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const syncNow = () => {
+      const next = readLiveCss();
+      if (next === liveColorRef.current) return;
+      liveColorRef.current = next;
+      lastPaint = Date.now();
+      applyCardColors(next);
+    };
+
+    syncNow();
+    const unsubscribe = store.subscribe(() => {
+      const next = readLiveCss();
+      if (next === liveColorRef.current) return;
+      const elapsed = Date.now() - lastPaint;
+      if (elapsed >= 120) {
+        if (timer) { clearTimeout(timer); timer = null; }
+        syncNow();
+      } else if (!timer) {
+        timer = setTimeout(() => {
+          timer = null;
+          syncNow();
+        }, 120 - elapsed);
       }
-      material.needsUpdate = true;
     });
-    invalidate();
-  }, [model, showCard, bare, sampleHex, baseHex, step?.target.material_symbol, invalidate]);
+
+    return () => {
+      unsubscribe();
+      if (timer) clearTimeout(timer);
+    };
+  }, [showCard, visible, store, applyCardColors]);
 
   // Geometry and texture maps belong to the cached GLB.
   useEffect(() => () => {
@@ -133,17 +198,23 @@ const LoadedGuideModel = memo(function LoadedGuideModel({
     }
   }, [model]);
 
+  // Slide in from outside only once per card; advance smoothly between patches on the same card without re-entering.
   useEffect(() => {
-    started.current = performance.now();
+    if (!cardKey) {
+      activeCardKey.current = null;
+      return;
+    }
+    const isNewCard = activeCardKey.current !== cardKey;
+    activeCardKey.current = cardKey;
     if (strip.current) {
-      strip.current.position.y = phase === "placing"
-        ? -35
-        : phase === "moving"
-          ? 26.25 + previousPatch * 20
-          : target;
+      if (prefersReducedMotion()) {
+        strip.current.position.y = target;
+      } else if (isNewCard) {
+        strip.current.position.y = -35;
+      }
     }
     invalidate();
-  }, [phase, patch, previousPatch, target, invalidate]);
+  }, [cardKey, target, invalidate]);
 
   // Ensure Drei <Html transform> button overlay snaps to settled camera & viewport size
   // under frameloop="demand" without leaving any idle loop running.
@@ -163,54 +234,34 @@ const LoadedGuideModel = memo(function LoadedGuideModel({
     };
   }, [model, size.width, size.height, showCard, visible, invalidate]);
 
-  // On-demand animation driver: ticks ONLY while a strip push guide is active
-  // and the page is visible. Completely idle (0 GPU frames/s) otherwise!
-  useEffect(() => {
-    if (!visible || !shouldAnimate) return;
-    let rafId = 0;
-    let lastTick = 0;
-    const stepLoop = (now: number) => {
-      if (typeof document === "undefined" || !document.hidden) {
-        if (now - lastTick >= 32) {
-          lastTick = now;
-          invalidate();
-        }
-      }
-      rafId = window.requestAnimationFrame(stepLoop);
-    };
-    rafId = window.requestAnimationFrame(stepLoop);
-    return () => window.cancelAnimationFrame(rafId);
-  }, [visible, shouldAnimate, invalidate]);
-
   useFrame((_state, delta) => {
     if (!visible || !strip.current || !showCard) return;
-    const elapsed = (performance.now() - started.current) / 1000;
-    const moving = phase === "placing" || phase === "moving";
-    const fraction = MathUtils.clamp((elapsed % 3.6) / 2.4, 0, 1);
-    const eased = fraction * fraction * (3 - 2 * fraction);
-    const origin = phase === "placing" ? -35 : 26.25 + previousPatch * 20;
-    const destination = phase === "warming"
-      ? 26.25 + previousPatch * 20
-      : moving && sampleCount < 2 && !prefersReducedMotion()
-        ? MathUtils.lerp(origin, target, eased)
-        : target;
-    const nextY = MathUtils.damp(strip.current.position.y, destination, 10, Math.min(delta, 0.1));
-    strip.current.position.y = nextY;
-    if (Math.abs(nextY - destination) > 0.08 && !shouldAnimate) {
-      invalidate();
+    if (prefersReducedMotion()) {
+      if (strip.current.position.y !== target) {
+        strip.current.position.y = target;
+        invalidate();
+      }
+      return;
     }
+    const nextY = MathUtils.damp(strip.current.position.y, target, 8, Math.min(delta, 0.05));
+    if (Math.abs(nextY - target) <= 0.08) {
+      if (strip.current.position.y !== target) {
+        strip.current.position.y = target;
+        invalidate();
+      }
+      return;
+    }
+    strip.current.position.y = nextY;
+    invalidate();
   });
 
-  const handleFacePress = useCallback((key: BoxKey) => {
-    const accepted = onPress(key);
-    if (accepted) keyPressRef.current?.(key);
-    return accepted;
-  }, [keyPressRef, onPress]);
+  const handleFacePress = useCallback((key: BoxKey) => onPress(key), [onPress]);
+  const activeNotchIndex = !bare && patch > 0 ? patch - 1 : -1;
 
   return (
-    <group>
+    <group rotation={CARD_ROTATION}>
       <primitive object={model.housing} />
-      <BoxOledMesh visible={!!visible} store={store} keyPressRef={keyPressRef} />
+      <BoxOledMesh visible={!!visible} store={store} />
       <Html
         transform
         center
@@ -221,28 +272,44 @@ const LoadedGuideModel = memo(function LoadedGuideModel({
       >
         <LuminaBoxVirtualFace hideScreen enabled={enabled} labels={labels} onPress={handleFacePress} />
       </Html>
-      <group ref={strip} position={[0, target, 0]} visible={showCard}>
+      {showCard && !bare && (
+        /* Exit-wall alignment reference tick at y = +26.25 mm (matches leading edge on patch 1 and notches 1..6 on patches 2..7). */
+        <mesh position={[12.2, 26.25, 1.68]} renderOrder={4}>
+          <planeGeometry args={[2.2, 1.1]} />
+          <meshBasicMaterial color="#38bdf8" depthTest={false} toneMapped={false} />
+        </mesh>
+      )}
+      <group ref={strip} visible={showCard}>
         <primitive object={model.card} />
         {!bare && (
-          <lineLoop position={[0, -26.25 - patch * 20, 1.65]} renderOrder={2}>
-            <bufferGeometry>
-              <bufferAttribute attach="attributes-position" args={[PATCH_OUTLINE, 3]} />
-            </bufferGeometry>
-            <lineBasicMaterial color="#fff5db" depthTest={false} />
-          </lineLoop>
+          <>
+            <lineLoop position={[0, -26.25 - patch * 20, 1.65]} renderOrder={2}>
+              <bufferGeometry>
+                <bufferAttribute attach="attributes-position" args={[PATCH_OUTLINE, 3]} />
+              </bufferGeometry>
+              <lineBasicMaterial color="#fff5db" depthTest={false} />
+            </lineLoop>
+            {/* Leading 0.08 mm edge indicator (aligned flush with exit wall on patch 1). */}
+            <mesh position={[0, -0.5, 1.62]} renderOrder={3}>
+              <planeGeometry args={[16, 0.9]} />
+              <meshBasicMaterial color={patch === 0 ? "#38bdf8" : "#94a3b8"} depthTest={false} toneMapped={false} />
+            </mesh>
+            {/* High-contrast markers at all 8 physical side notches so notch-to-exit alignment is unmistakably visible. */}
+            {CARD_NOTCH_YS.map((notchY, idx) => (
+              <mesh key={notchY} position={[10.55, notchY, 1.62]} renderOrder={3}>
+                <planeGeometry args={[1.9, idx === activeNotchIndex ? 1.2 : 0.85]} />
+                <meshBasicMaterial
+                  color={idx === activeNotchIndex ? "#38bdf8" : "#cbd5e1"}
+                  depthTest={false}
+                  toneMapped={false}
+                />
+              </mesh>
+            ))}
+          </>
         )}
       </group>
     </group>
   );
 });
 
-export default function GuideModel({ onFailed, ...props }: GuideModelProps & { onFailed(): void }) {
-  const [url, setUrl] = useState<string>();
-  useEffect(() => {
-    let active = true;
-    const subscription = subscribeGuideModel();
-    void subscription.promise.then(value => { if (active) setUrl(value); }, () => { if (active) onFailed(); });
-    return () => { active = false; subscription.release(); };
-  }, [onFailed]);
-  return url ? <LoadedGuideModel {...props} url={url} /> : null;
-}
+export default GuideModel;

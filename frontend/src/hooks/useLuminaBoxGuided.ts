@@ -1,24 +1,55 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRandomUuid } from "../utils/randomId";
-import { listBackedGradientDatasets } from "../api/luminaBoxBackedGradient";
+import { deleteBackedGradientDataset, listBackedGradientDatasets, saveBackedGradientCapture } from "../api/luminaBoxBackedGradient";
 import { BoxGuideReader, boxGuideDelay } from "../api/luminaBoxGuided";
-import { boxGuideCardKey, buildBoxGuideSteps, isBoxGuideStepCurrent, type BoxGuideStep } from "../api/luminaBoxGuidePlan";
-import { reconcileCapture, restoreGuideCheckpoint, type CaptureConflict, type ConflictChoice, type GuideSession, type PendingCapture } from "../api/luminaBoxGuidePersistence";
-import { useLuminaBoxGuideCheckpoint } from "./useLuminaBoxGuideCheckpoint";
+import { boxGuideCardKey, buildBoxGuideSteps, isBoxGuideStepCurrent, type BoxGuideStep, type GuideSession } from "../api/luminaBoxGuidePlan";
 import { finishGuideProfiles, type GuideOutcome } from "../api/luminaBoxGuideFit";
 import { measureAlignedPatch } from "../api/luminaBoxGuideSampling";
 import type { LuminaBoxMaterialDataset } from "../api/luminaBoxMaterials";
 import type { LuminaBoxMeasurement } from "../api/luminaBoxSerial";
 import { useLuminaBoxGuidedSerialStore } from "../stores/luminaBoxGuidedSerialStore";
-import { backedGradientSlotKey, routeBackedGradientMeasurement } from "../utils/luminaBoxBackedGradientCapture";
+import { routeBackedGradientMeasurement } from "../utils/luminaBoxBackedGradientCapture";
 import type { BoxXYZ } from "../api/luminaBoxMotion";
 
 export type BoxGuidePhase = "idle" | "connecting" | "placing" | "moving" | "sampling" | "saving"
-  | "saved" | "generating" | "warming" | "confirm" | "manual" | "conflict" | "paused" | "done" | "error";
+  | "saved" | "generating" | "warming" | "confirm" | "manual" | "paused" | "done" | "error";
+
+const PREFS_KEY = "lumina-box-guide-preferences-v1";
+
+function loadGuidePreferences(): { captureMode: "auto" | "manual"; generate: boolean } {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(PREFS_KEY) ?? "null") as { captureMode?: unknown; generate?: unknown } | null;
+    return {
+      captureMode: parsed?.captureMode === "manual" ? "manual" : "auto",
+      generate: parsed?.generate === false ? false : true,
+    };
+  } catch {
+    return { captureMode: "auto", generate: true };
+  }
+}
+
+function saveGuidePreferences(captureMode: "auto" | "manual", generate: boolean) {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify({ captureMode, generate }));
+  } catch { /* Best effort. */ }
+}
 
 export function useLuminaBoxGuided() {
   const serialStatus = useLuminaBoxGuidedSerialStore(state => state.status);
   const boot = useLuminaBoxGuidedSerialStore(state => state.panelFrame?.boot ?? null);
+  const [initialPrefs] = useState(loadGuidePreferences);
+  const [captureMode, changeCaptureMode] = useState<"auto" | "manual">(initialPrefs.captureMode);
+  const [generate, changeGenerate] = useState(initialPrefs.generate);
+  const mode = useRef(captureMode);
+  const generateRef = useRef(generate);
+
+  const [session, setSessionState] = useState<GuideSession | null>(null);
+  const sessionRef = useRef<GuideSession | null>(null);
+  const setSession = useCallback((next: GuideSession | null) => {
+    sessionRef.current = next;
+    setSessionState(next);
+  }, []);
+
   const [completedIds, setCompletedIds] = useState<string[]>([]);
   const [outcome, setOutcome] = useState<GuideOutcome>("readings");
   const [datasets, setDatasets] = useState<LuminaBoxMaterialDataset[]>([]);
@@ -31,7 +62,6 @@ export function useLuminaBoxGuided() {
   const [usbBusy, setUsbBusy] = useState(false);
   const [monitorEnabled, setMonitorEnabled] = useState(true);
   const [monitorAttempt, setMonitorAttempt] = useState(0);
-  const [conflict, setConflict] = useState<CaptureConflict | null>(null);
   const [manualRequested, setManualRequested] = useState(false);
 
   const accepting = useRef(false);
@@ -44,17 +74,18 @@ export function useLuminaBoxGuided() {
   const active = useRef<AbortController | null>(null);
   const working = useRef(false);
   const mounted = useRef(false);
-  const onOwnershipLost = useCallback(() => {
-    setConflict(null);
-    setDisplayedStep(undefined);
-    active.current?.abort();
+
+  const setCaptureMode = useCallback((value: "auto" | "manual") => {
+    mode.current = value;
+    changeCaptureMode(value);
+    saveGuidePreferences(value, generateRef.current);
   }, []);
-  const onRestore = useCallback((run: GuideSession | null) => {
-    if (run) { setDatasetId(run.steps[0].datasetId); setPhase("paused"); }
+
+  const setGenerate = useCallback((value: boolean) => {
+    generateRef.current = value;
+    changeGenerate(value);
+    saveGuidePreferences(mode.current, value);
   }, []);
-  const { status: checkpointStatus, retryRestore, session, checkpoint, remember, mode, captureMode, setCaptureMode, generateRef, generate, setGenerate }
-    = useLuminaBoxGuideCheckpoint(working, onRestore, onOwnershipLost, setError);
-  const hydrated = checkpointStatus === "ready";
 
   const exclusive = useCallback(<T,>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> => {
     const task = usbTasks.current.then(async () => {
@@ -68,7 +99,7 @@ export function useLuminaBoxGuided() {
   }, []);
 
   useEffect(() => {
-    if (!hydrated || busy || !monitorEnabled || serialStatus !== "connected" || !boot) return;
+    if (busy || !monitorEnabled || serialStatus !== "connected" || !boot) return;
     const controller = new AbortController();
     void exclusive(controller.signal, () => new BoxGuideReader(useLuminaBoxGuidedSerialStore).startLive(controller.signal))
       .catch((cause) => {
@@ -76,7 +107,7 @@ export function useLuminaBoxGuided() {
       });
     return () => controller.abort();
     // USB setup runs once per connection or explicit return from manual control.
-  }, [hydrated, boot, serialStatus, busy, monitorEnabled, monitorAttempt, exclusive]);
+  }, [boot, serialStatus, busy, monitorEnabled, monitorAttempt, exclusive]);
 
   const updatePhase = useCallback((next: BoxGuidePhase) => {
     if (mounted.current) setPhase((prev) => (prev === next ? prev : next));
@@ -124,56 +155,34 @@ export function useLuminaBoxGuided() {
     throw new Error("box_guide_usb_timeout");
   }, []);
 
-  const commitPending = useCallback(async (signal: AbortSignal, selections: Map<string, Record<string, string>>, choice?: ConflictChoice) => {
-    if (!checkpoint.current.pending || !checkpoint.current.session) return true;
-    const result = await reconcileCapture(checkpoint.current.session, checkpoint.current.pending, signal, choice);
-    signal.throwIfAborted();
-    selections.set(result.dataset.dataset_id, result.dataset.selected_capture_ids);
-    setDatasets(previous => previous.map(item => item.dataset_id === result.dataset.dataset_id ? result.dataset : item));
-    setConflict(result.conflict);
-    if (result.conflict) { updatePhase("conflict"); return false; }
-    await remember(result.session, null, signal);
-    return true;
-  }, [checkpoint, remember, updatePhase]);
-
-  const execute = useCallback(async (run: GuideSession, choice?: ConflictChoice) => {
-    if (!mounted.current || !hydrated || working.current) return;
+  const execute = useCallback(async (run: GuideSession) => {
+    if (!mounted.current || working.current) return;
     working.current = true;
     const controller = new AbortController();
     active.current = controller;
     setBusy(true); setError(null); setSampleCount(0);
+    setSession(run);
     let failureKey = "box_guide_load_failed";
     try {
       updatePhase("connecting");
-      const needsPicker = !checkpoint.current.pending && run.index < run.steps.length;
-      if (!checkpoint.current.session) {
-        const stored = await restoreGuideCheckpoint(controller.signal);
-        if (!stored.ownerCaptureId) checkpoint.current = stored;
-      }
-      await remember(run, checkpoint.current.pending, controller.signal);
-      controller.signal.throwIfAborted();
+      const needsPicker = run.index < run.steps.length;
       if (needsPicker && useLuminaBoxGuidedSerialStore.getState().status === "disconnected") {
         useLuminaBoxGuidedSerialStore.getState().connectPanel();
       }
       const all = (await listBackedGradientDatasets()) as LuminaBoxMaterialDataset[];
       controller.signal.throwIfAborted();
       if (!run.steps.every((step) => all.some((item) => isBoxGuideStepCurrent(step, item)))) throw new Error("box_guide_invalid_target");
-      const selections = new Map(all.map(item => [item.dataset_id, item.selected_capture_ids]));
-      if (checkpoint.current.pending) {
-        failureKey = "box_guide_save_failed";
-        if (!await commitPending(controller.signal, selections, choice)) return;
-      }
       const reader = new BoxGuideReader(useLuminaBoxGuidedSerialStore);
       failureKey = "box_guide_usb_timeout";
-      if (checkpoint.current.session && checkpoint.current.session.index < run.steps.length) {
+      let current = run;
+      if (current.index < current.steps.length) {
         await connect(controller.signal);
         await exclusive(controller.signal, () => reader.startLive(controller.signal));
       }
       const connectedAt = useLuminaBoxGuidedSerialStore.getState().trace.filter((item) => item.event === "connect_started").at(-1)?.at ?? Date.now();
-      let previousCard: string | null = checkpoint.current.session?.lastCard ?? null;
-      let reference: BoxXYZ | undefined = checkpoint.current.session?.lastReflection;
-      while (checkpoint.current.session && checkpoint.current.session.index < run.steps.length) {
-        const current = checkpoint.current.session;
+      let previousCard: string | null = current.lastCard ?? null;
+      let reference: BoxXYZ | undefined = current.lastReflection;
+      while (current.index < current.steps.length) {
         const step = current.steps[current.index];
         if (mounted.current) setDisplayedStep(step);
         const sameCard = previousCard === boxGuideCardKey(step);
@@ -206,37 +215,39 @@ export function useLuminaBoxGuided() {
         }
         if (!measurement) throw new Error("box_guide_unstable");
         if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
-        const routed = routeBackedGradientMeasurement(step.target, run.captureId, measurement, new Date().toISOString(), {
+        const routed = routeBackedGradientMeasurement(step.target, current.captureId, measurement, new Date().toISOString(), {
           sampleName: step.target.sample_role === "bare_backing" ? "3 mm reference" : `${step.thickness.toFixed(2)} mm`, notes: "",
         });
         if (routed.result !== "ready" || Math.abs(routed.request.overlay_mm - step.thickness) > 0.00001) throw new Error("box_guide_invalid_target");
-        const slot = backedGradientSlotKey(step.target, step.thickness);
-        const expectedSelectedRecordId = selections.get(step.datasetId)?.[slot] ?? null;
-        const frozen: PendingCapture = { datasetId: step.datasetId, request: routed.request, expectedSelectedRecordId };
-        await remember(current, frozen, controller.signal);
         updatePhase("saving");
         failureKey = "box_guide_save_failed";
-        if (!await commitPending(controller.signal, selections)) return;
+        const saved = await saveBackedGradientCapture(step.datasetId, routed.request);
+        controller.signal.throwIfAborted();
+        setDatasets(previous => previous.map(item => item.dataset_id === saved.dataset.dataset_id ? saved.dataset as LuminaBoxMaterialDataset : item));
         previousCard = boxGuideCardKey(step);
         reference = measurement.mode === "transmit" ? undefined : measurement.reflectance_xyz;
-        if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
+        current = { ...current, index: current.index + 1, lastCard: previousCard, lastReflection: reference };
+        setSession(current);
         updatePhase("saved");
         await boxGuideDelay(400, controller.signal);
         failureKey = "box_guide_usb_timeout";
       }
       let result: GuideOutcome = "readings";
-      if (generateRef.current && !run.recoveryOnly) {
+      const targetIds = current.datasetIds?.length
+        ? current.datasetIds
+        : [...new Set(current.steps.map(step => step.datasetId))];
+      if (generateRef.current || current.steps.length === 0) {
         failureKey = "box_guide_fit_failed";
         updatePhase("generating");
-        result = await finishGuideProfiles([...new Set(run.steps.map(step => step.datasetId))], controller.signal);
+        result = await finishGuideProfiles(targetIds, controller.signal);
       }
       if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
-      setCompletedIds(run.datasetIds ?? [...new Set(run.steps.map(item => item.datasetId))]);
+      setCompletedIds(targetIds);
       setOutcome(result);
-      await remember(null, null, controller.signal);
+      setSession(null);
       updatePhase("done");
     } catch (cause) {
-      if (!checkpoint.current.session && controller.signal.aborted) updatePhase("idle");
+      if (!sessionRef.current && controller.signal.aborted) updatePhase("idle");
       else if (controller.signal.aborted) updatePhase("paused");
       else {
         const key = cause instanceof Error && cause.message.startsWith("box_guide_") ? cause.message : failureKey;
@@ -249,10 +260,10 @@ export function useLuminaBoxGuided() {
       if (active.current === controller) active.current = null;
       if (mounted.current) { setBusy(false); setManualRequested(false); setAcceptingConfirmation(false); }
     }
-  }, [checkpoint, commitPending, connect, exclusive, generateRef, hydrated, mode, remember, updatePhase]);
+  }, [connect, exclusive, setSession, updatePhase]);
 
   const startDataset = useCallback((dataset: LuminaBoxMaterialDataset, remeasure = false, partner?: LuminaBoxMaterialDataset) => {
-    if (!hydrated || !mounted.current || working.current || checkpoint.current.session || checkpoint.current.pending) return;
+    if (!mounted.current || working.current || sessionRef.current) return;
     const members = partner ? [dataset, partner] : [dataset];
     const steps = buildBoxGuideSteps(members, remeasure);
     runRevision.current += 1;
@@ -263,33 +274,63 @@ export function useLuminaBoxGuided() {
     setDisplayedStep(undefined);
     setOutcome("readings");
     if (!steps.length) { setPhase("done"); return; }
-    const run = { captureId: createRandomUuid(), steps, datasetIds: members.map(item => item.dataset_id), index: 0 };
-    setMonitorEnabled(true); void execute(run);
-  }, [checkpoint, execute, hydrated]);
+    const run: GuideSession = { captureId: createRandomUuid(), steps, datasetIds: members.map(item => item.dataset_id), index: 0 };
+    setMonitorEnabled(true);
+    void execute(run);
+  }, [execute]);
+
+  const generateDataset = useCallback((dataset: LuminaBoxMaterialDataset) => {
+    if (!mounted.current || working.current || sessionRef.current) return;
+    if (buildBoxGuideSteps([dataset], false).length > 0) return;
+    runRevision.current += 1;
+    ++revision.current;
+    setLoading(false);
+    setDatasetId(dataset.dataset_id);
+    setDatasets(previous => [...new Map([...previous, dataset].map(item => [item.dataset_id, item])).values()]);
+    setDisplayedStep(undefined);
+    setOutcome("readings");
+    const run: GuideSession = { captureId: createRandomUuid(), steps: [], datasetIds: [dataset.dataset_id], index: 0 };
+    void execute(run);
+  }, [execute]);
 
   const startCreatedDataset = useCallback(async (create: () => Promise<{
     dataset: LuminaBoxMaterialDataset; partner?: LuminaBoxMaterialDataset;
   } | null>) => {
-    if (!hydrated || !mounted.current) return;
+    if (!mounted.current) return;
     const ticket = ++runRevision.current;
     const result = await create();
     if (result && mounted.current && ticket === runRevision.current) startDataset(result.dataset, false, result.partner);
-  }, [hydrated, startDataset]);
+  }, [startDataset]);
 
   const pause = useCallback(() => active.current?.abort(), []);
-  const resume = useCallback(() => { if (checkpoint.current.session) { setMonitorEnabled(true); void execute(checkpoint.current.session); } }, [checkpoint, execute]);
-  const resolveConflict = useCallback((choice: ConflictChoice) => {
-    if (checkpoint.current.session && checkpoint.current.pending) void execute(checkpoint.current.session, choice);
-  }, [checkpoint, execute]);
+  const resume = useCallback(() => {
+    if (sessionRef.current) { setMonitorEnabled(true); void execute(sessionRef.current); }
+  }, [execute]);
   const reset = useCallback(() => {
-    if (!hydrated || working.current) return;
+    if (working.current) return;
     runRevision.current += 1;
-    void remember(null).then(() => {
-      if (mounted.current) { setConflict(null); setDisplayedStep(undefined); setPhase("idle"); setError(null); }
-    }).catch(cause => {
-      if (mounted.current) { setPhase("idle"); setError(cause.message); }
-    });
-  }, [hydrated, remember]);
+    setSession(null);
+    if (mounted.current) { setDisplayedStep(undefined); setPhase("idle"); setError(null); }
+  }, [setSession]);
+
+  const deleteDataset = useCallback(async (targetId: string) => {
+    if (working.current || sessionRef.current) return false;
+    try {
+      await deleteBackedGradientDataset(targetId);
+      if (!mounted.current) return false;
+      setDatasets((previous) => {
+        const next = previous.filter((item) => item.dataset_id !== targetId);
+        setDatasetId((current) => (current === targetId ? next[0]?.dataset_id ?? "" : current));
+        return next;
+      });
+      setCompletedIds((previous) => previous.filter((id) => id !== targetId));
+      setError(null);
+      return true;
+    } catch {
+      if (mounted.current) setError("box_setup_delete_failed");
+      return false;
+    }
+  }, []);
 
   const resumeLive = useCallback(() => {
     setError(null);
@@ -317,9 +358,9 @@ export function useLuminaBoxGuided() {
   const serial = useMemo(() => ({ status: serialStatus }), [serialStatus]);
 
   return {
-    serial, datasets, dataset, loading, checkpointStatus, retryRestore, session, phase, busy, error, outcome, completedIds,
+    serial, datasets, dataset, loading, session, phase, busy, error, outcome, completedIds,
     sampleCount, usbBusy, setMonitorEnabled, captureMode, setCaptureMode, manualRequested, acceptingConfirmation,
-    resumeLive, confirmPosition, generate, setGenerate, step, hasPending: !!checkpoint.current.pending,
-    startDataset, startCreatedDataset, pause, resume, reset, conflict, resolveConflict,
+    resumeLive, confirmPosition, generate, setGenerate, step,
+    startDataset, generateDataset, startCreatedDataset, deleteDataset, pause, resume, reset,
   };
 }

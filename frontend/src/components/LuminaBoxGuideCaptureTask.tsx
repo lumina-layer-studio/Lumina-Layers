@@ -63,12 +63,12 @@ export default function GuideCaptureTask({ guide, setup, ready, supported, block
       if (event.code !== "Space" || event.defaultPrevented || event.repeat || event.altKey || event.ctrlKey || event.metaKey
         || (event.target instanceof Element && event.target.closest("input,select,textarea,button,a[href],summary,[contenteditable],[role=button],[role=tab],[role=slider],[role=combobox],[role=checkbox],[role=switch]"))) return;
       const action = (needsManualAttention || guide.captureMode === "manual") && canConfirm ? confirmPosition : guide.busy ? pause
-        : !guide.conflict && session && (ready || guide.hasPending || captureComplete) ? resume : null;
+        : session && (ready || captureComplete) ? resume : null;
       if (action) { event.preventDefault(); action(); }
     };
     window.addEventListener("keydown", keydown);
     return () => window.removeEventListener("keydown", keydown);
-  }, [needsManualAttention, guide.captureMode, guide.conflict, canConfirm, confirmPosition, guide.busy, guide.hasPending, pause, session, ready, captureComplete, resume]);
+  }, [needsManualAttention, guide.captureMode, canConfirm, confirmPosition, guide.busy, pause, session, ready, captureComplete, resume]);
 
   const stabilityCount = Math.min(guide.sampleCount, 5);
 
@@ -190,8 +190,6 @@ export default function GuideCaptureTask({ guide, setup, ready, supported, block
                 {t(
                   phase === "done"
                     ? "box_guide_outcome_" + guide.outcome
-                    : phase === "conflict"
-                      ? "box_guide_selection_changed"
                     : captureComplete
                       ? "box_guide_retry_generation_detail"
                       : session
@@ -232,16 +230,11 @@ export default function GuideCaptureTask({ guide, setup, ready, supported, block
                   onClick={confirmPosition}
                 />
               </>
-            ) : guide.conflict ? (
-              <>
-                <Button label={t("box_guide_keep_selected")} disabled={!guide.conflict.selectedId} onClick={() => guide.resolveConflict("keep")} />
-                <Button variant="secondary" label={t("box_guide_use_recovered")} onClick={() => guide.resolveConflict("recovered")} />
-              </>
             ) : session ? (
               <>
                 <Button
                   label={t(captureComplete ? "box_guide_retry_generation" : "box_guide_resume")}
-                  disabled={!ready && !guide.hasPending && !captureComplete}
+                  disabled={!ready && !captureComplete}
                   onClick={resume}
                   className="min-w-[9.5rem]"
                 />
@@ -270,11 +263,6 @@ export default function GuideCaptureTask({ guide, setup, ready, supported, block
       {notice && (
         <StatusBanner tone="warning" role="status" className="box-capture-notice">
           <span className="text-xs leading-5">{t(notice)}</span>
-        </StatusBanner>
-      )}
-      {guide.hasPending && !guide.busy && (
-        <StatusBanner tone="warning" className="box-capture-notice">
-          <span className="text-xs leading-5">{t("box_guide_pending")}</span>
         </StatusBanner>
       )}
     </div>

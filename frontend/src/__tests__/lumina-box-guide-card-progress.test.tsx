@@ -101,7 +101,6 @@ function guideState(done = false) {
     sampleCount: 0,
     generate: false,
     error: null,
-    hasPending: false,
     manualRequested: false,
     acceptingConfirmation: true,
     loading: false,
@@ -114,6 +113,7 @@ function guideState(done = false) {
     setCaptureMode: vi.fn(),
     setGenerate: vi.fn(),
     startDataset: vi.fn(),
+    deleteDataset: vi.fn(),
   } as unknown as ReturnType<typeof useLuminaBoxGuided>;
 }
 
@@ -133,24 +133,17 @@ describe("completed strip and next-strip progress", () => {
     expect(guide.confirmPosition).toHaveBeenCalledOnce();
   });
 
-  it("makes both saved readings explicit choices and exposes preferences before resuming a legacy run", () => {
+  it("exposes capture mode and auto-generate preferences while paused", () => {
     const guide = guideState();
-    const resolveConflict = vi.fn();
     connection.frame = null;
     vi.mocked(useLuminaBoxGuided).mockReturnValue({ ...guide, phase: "paused", busy: false, captureMode: "manual", generate: false });
-    const view = render(<LuminaBoxGuidedCapture />);
+    render(<LuminaBoxGuidedCapture />);
     const modes = screen.getByRole("group", { name: translations.box_live_capture_mode.zh });
     expect(within(modes).getAllByRole("button").map(b => [b.hasAttribute("disabled"), b.getAttribute("aria-pressed")]))
       .toEqual([[false, "false"], [false, "true"]]);
     const generate = screen.getByRole("checkbox", { name: translations.box_guide_auto_generate.zh });
     expect(generate).toBeEnabled();
     expect(generate).not.toBeChecked();
-    vi.mocked(useLuminaBoxGuided).mockReturnValue({ ...guide, phase: "conflict", busy: false, conflict: { recoveredId: "old", selectedId: "new" }, resolveConflict });
-    view.rerender(<LuminaBoxGuidedCapture />);
-    expect(screen.getByText(translations.box_guide_selection_changed.zh)).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: translations.box_guide_keep_selected.zh }));
-    fireEvent.click(screen.getByRole("button", { name: translations.box_guide_use_recovered.zh }));
-    expect(resolveConflict.mock.calls).toEqual([["keep"], ["recovered"]]);
   });
 
   it("keeps the first seven visibly complete on dual tracks when switching to the white-backed card at patch one", async () => {

@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import type { BoxLiveObservation } from "../api/luminaBoxMotion";
 import { useLuminaBoxGuidedSerialStore } from "../stores/luminaBoxGuidedSerialStore";
 import { useI18n } from "../i18n/context";
+import { xyzPercentToSrgb } from "../utils/luminaBoxGuideProgress";
 import { wellClass } from "./ui/panelPrimitives";
 
 interface LiveReadoutProps {
@@ -15,23 +16,6 @@ interface LiveReadoutProps {
 }
 
 const THROTTLE_MS = 180;
-
-function xyzPercentToSrgb(xyz: readonly [number, number, number]): string {
-  const x = Math.max(0, xyz[0]) / 100;
-  const y = Math.max(0, xyz[1]) / 100;
-  const z = Math.max(0, xyz[2]) / 100;
-  const lin = [
-    3.2406 * x - 1.5372 * y - 0.4986 * z,
-    -0.9689 * x + 1.8758 * y + 0.0415 * z,
-    0.0557 * x - 0.2040 * y + 1.0570 * z,
-  ];
-  const rgb = lin.map((c) => {
-    const clamped = Math.max(0, Math.min(1, c));
-    const gamma = clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
-    return Math.round(Math.max(0, Math.min(1, gamma)) * 255);
-  });
-  return `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
-}
 
 /** Isolated leaf component for live XYZ telemetry.
  * Subscribes imperatively to the guided serial store and throttles visual

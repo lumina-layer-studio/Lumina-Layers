@@ -346,11 +346,16 @@ class _GroupProblem:
 
     def optimize(self, initial: np.ndarray, rows: np.ndarray, coordinates: np.ndarray,
                  deadline: float, evaluations: int = 350) -> tuple[np.ndarray, Any]:
+        residual_size = len(rows) * 3 + 2 * self.kinds.count("color")
+
         def residual(values: np.ndarray) -> np.ndarray:
             joint.shared._deadline_check(deadline)
             vector = initial.copy()
             vector[coordinates] = values
-            return self.residual(vector, rows)
+            try:
+                return self.residual(vector, rows)
+            except (CoreValidationError, FloatingPointError, np.linalg.LinAlgError):
+                return np.full(residual_size, 10.)
         bounds = self.bounds[0][coordinates], self.bounds[1][coordinates]
         pattern = self.jacobian_pattern(rows)[:, coordinates]
         structure = (pattern, group_columns(pattern))

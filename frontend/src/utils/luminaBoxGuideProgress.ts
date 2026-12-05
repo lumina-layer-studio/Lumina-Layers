@@ -1,11 +1,28 @@
 import { BACKED_GRADIENT_THICKNESSES } from "../api/luminaBoxBackedGradient";
-import { boxGuideCardKey, buildBoxGuideSteps, type BoxGuideStep } from "../api/luminaBoxGuidePlan";
-import type { GuideSession } from "../api/luminaBoxGuidePersistence";
+import { boxGuideCardKey, buildBoxGuideSteps, type BoxGuideStep, type GuideSession } from "../api/luminaBoxGuidePlan";
 import type { LuminaBoxMaterialDataset } from "../api/luminaBoxMaterials";
 import type { BoxMaterialDraft } from "../hooks/useLuminaBoxMaterialSetup";
 import { backedGradientSlotKey } from "./luminaBoxBackedGradientCapture";
 
 type Translate = (key: string) => string;
+/** Convert CIE 1931 percent XYZ (0..100+) into clamped CSS sRGB for live swatches and 3D preview cards. */
+export function xyzPercentToSrgb(xyz: readonly [number, number, number]): string {
+  const x = Math.max(0, xyz[0]) / 100;
+  const y = Math.max(0, xyz[1]) / 100;
+  const z = Math.max(0, xyz[2]) / 100;
+  const lin = [
+    3.2406 * x - 1.5372 * y - 0.4986 * z,
+    -0.9689 * x + 1.8758 * y + 0.0415 * z,
+    0.0557 * x - 0.2040 * y + 1.0570 * z,
+  ];
+  const rgb = lin.map((c) => {
+    const clamped = Math.max(0, Math.min(1, c));
+    const gamma = clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
+    return Math.round(Math.max(0, Math.min(1, gamma)) * 255);
+  });
+  return `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
+}
+
 export const interpolate = (text: string, values: Record<string, string | number>) =>
   text.replace(/\{(\w+)\}/g, (match, key: string) => String(values[key] ?? match));
 

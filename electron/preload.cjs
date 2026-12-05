@@ -4,11 +4,6 @@ contextBridge.exposeInMainWorld("electronAPI", {
   setLanguage: (lang, serialLabels) => ipcRenderer.send("set-language", lang, serialLabels),
   getAppVersion: () => ipcRenderer.invoke("get-app-version"),
   saveConnectionDiagnostics: (text) => ipcRenderer.invoke("save-connection-diagnostics", text),
-  onBoxNavigate: (listener) => {
-    const receive = (_event, hash) => listener(hash);
-    ipcRenderer.on("box-navigate", receive);
-    return () => ipcRenderer.removeListener("box-navigate", receive);
-  },
   nativeSerial: {
     requestPort: () => ipcRenderer.invoke("native-serial-request-port"),
     requestAutomaticPort: () => ipcRenderer.invoke("native-serial-auto-port"),

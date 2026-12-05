@@ -3214,6 +3214,20 @@ class TestGenerateWorkerException:
         assert_internal_error(response.json()["detail"], "export")
         assert "Worker crashed" not in response.text
 
+    def test_invalid_loop_material_survives_worker_boundary_as_422(self) -> None:
+        from core.errors import LoopMaterialError
+
+        sid = _create_session_with_preview_and_files(_test_store)
+        error = LoopMaterialError.unresolved(4, "invalid_material_id")
+        _mock_pool.submit = AsyncMock(side_effect=pickle.loads(pickle.dumps(error)))
+        with patch("os.path.exists", return_value=True):
+            response = client.post("/api/convert/generate", json={
+                "session_id": sid, "params": {"lut_name": "test_lut", "add_loop": True},
+            })
+        assert response.status_code == 422
+        assert response.json()["detail"]["code"] == "invalid_material_id"
+        assert "slot 4" in response.json()["detail"]["message"]
+
     def test_generate_broken_worker_pool_returns_retryable_503(self) -> None:
         sid: str = _create_session_with_preview_and_files(_test_store)
         payload = {

@@ -12,6 +12,7 @@ S08 — 附加网格生成（底板、掐丝、自由颜色、挂件环、涂层
 - _generate_outline_mesh / _parse_outline_slot 辅助函数
 """
 
+from core.errors import LoopMaterialError
 from api.structured_logging import get_logger
 import os
 import time
@@ -379,9 +380,7 @@ def _resolve_loop_material_style(
                 material_source=ctx.get("material_source", "lut"),
             ),
         )
-        raise ValueError(
-            "Loop material identity or preview color is unavailable"
-        )
+        raise LoopMaterialError.unresolved(resolution.material_id, resolution.source)
 
     loop_info["material_name"] = resolution.material_name
     loop_info["color_rgba"] = list(resolution.rgba)

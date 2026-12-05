@@ -133,6 +133,17 @@ class CoatingLayerHeightError(CoreValidationError):
     """The selected nozzle cannot divide the requested film into printable layers."""
 
 
+class LoopMaterialError(CoreValidationError, ValueError):
+    @classmethod
+    def unresolved(cls, material_id: int, reason: str) -> LoopMaterialError:
+        error = cls(
+            f"Loop material identity or preview color is unavailable for slot {material_id}. "
+            "Check the material palette and run preview again."
+        )
+        error.error_type = reason
+        return error
+
+
 class KeychainPlacementError(CoreValidationError):
     """The final ring cannot be printed as an attached part with an open bore."""
 

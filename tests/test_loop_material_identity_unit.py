@@ -174,10 +174,18 @@ def test_s12_loop_status_does_not_reindex_resolved_material(
     assert f"Loop: {expected_label}" in result["result_tuple"][3]
 
 
+@pytest.mark.parametrize("material_source", ["lut", "material_archive"])
 def test_loop_material_identity_survives_s05_s08_and_actual_3mf_export(
-    tmp_path: Path,
+    tmp_path: Path, material_source: str,
 ) -> None:
     slot_names = ["Archive White", "Archive Red", "Archive Yellow", "Archive Blue"]
+    if material_source == "lut":
+        from utils.lut_manager import LUTManager
+
+        path = tmp_path / "sample-CMYW.npy"
+        np.save(path, np.zeros((32, 32, 3), dtype=np.uint8))
+        _, _, metadata = LUTManager.load_lut_with_metadata(str(path))
+        slot_names = [entry.color for entry in metadata.palette]
     selected_rgba = [17, 34, 51, 255]
     preview_colors = {slot_names[3]: selected_rgba}
     s05_result = _run_s05_with_loop_material(
@@ -201,7 +209,7 @@ def test_loop_material_identity_survives_s05_s08_and_actual_3mf_export(
             "enable_coating": False,
             "enable_outline": False,
             "free_color_set": None,
-            "material_source": "material_archive",
+            "material_source": material_source,
             "material_base_channel_idx": 0,
         }
     )
@@ -238,10 +246,11 @@ def test_loop_material_identity_survives_s05_s08_and_actual_3mf_export(
 
 
 def test_s05_unresolved_loop_material_warns_once_without_private_fields(
-    caplog,
+    caplog, monkeypatch,
 ) -> None:
     private_material_name = "Private Custom Material"
     target_logger = logging.getLogger(s05_preview_generation._log.name)
+    monkeypatch.setattr(target_logger, "propagate", False)
     target_logger.addHandler(caplog.handler)
     caplog.set_level(logging.WARNING, logger=target_logger.name)
 
@@ -319,3 +328,28 @@ def test_existing_s11_material_preview_resolution_remains_compatible(
     rgba = s11_glb_preview._preview_rgba_for_material(cache, 3)
 
     assert rgba.tolist() == selected_rgba
+
+
+@pytest.mark.parametrize("family", ["CMYW", "RYBW"])
+def test_legacy_1296_palette_matches_loop_recipe(tmp_path, family):
+    from utils.lut_manager import LUTManager
+
+    path = tmp_path / f"sample-{family}.npy"
+    np.save(path, np.zeros((36, 36, 3), dtype=np.uint8))
+    _, _, metadata = LUTManager.load_lut_with_metadata(str(path))
+    mode = f"6-Color ({family}GK 1296)"
+    assert LUTManager.infer_color_mode(path.stem, str(path)) == metadata.color_mode == mode
+    palette = [entry.color for entry in metadata.palette]
+    result = _run_s05_with_loop_material(slot_names=palette, preview_colors=ColorSystem.get(mode)["preview"], material_id=4)
+    assert result["loop_info"]["material_name"] == palette[4]
+
+
+def test_invalid_loop_material_returns_actionable_422():
+    from api.errors import to_http_exception
+    from core.errors import CoreValidationError
+
+    with pytest.raises(CoreValidationError) as error:
+        _run_s05_with_loop_material(slot_names=["W", "C", "M", "Y"], preview_colors={}, material_id=4)
+    response = to_http_exception(error.value, "3MF inputs")
+    assert response.status_code == 422
+    assert response.detail["code"] == "invalid_material_id"

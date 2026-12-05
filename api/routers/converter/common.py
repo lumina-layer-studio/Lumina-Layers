@@ -126,14 +126,21 @@ MATERIAL_SOLVER_CACHE_UNAVAILABLE_DETAIL = (
 log = get_logger(__name__)
 
 
-def _validate_svg_hole_compensation(*, enabled, image_path, modeling_mode) -> None:
+def _validate_svg_hole_compensation(
+    *, enabled: bool, image_path: str, modeling_mode: object,
+    color_mode: object = None, material_source: str = "lut",
+) -> None:
     """Map unsupported SVG compensation scope to an actionable request error."""
+    from core.errors import CoreValidationError
     from core.svg_hole_compensation import validate_svg_compensation_scope
 
     try:
         validate_svg_compensation_scope(
             enabled=enabled, image_path=image_path, modeling_mode=modeling_mode,
+            color_mode=color_mode, material_source=material_source,
         )
+    except CoreValidationError as exc:
+        raise to_http_exception(exc, "SVG hole compensation") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

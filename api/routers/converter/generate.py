@@ -2028,6 +2028,7 @@ async def convert_generate(
         raise preview_session_expired(SOURCE_IMAGE_UNAVAILABLE_DETAIL)
     _validate_svg_hole_compensation(
         enabled=request.svg_hole_compensation_enabled,
+        color_mode=request.color_mode, material_source=session_material_source,
         image_path=image_path,
         modeling_mode=request.modeling_mode,
     )
@@ -3927,6 +3928,7 @@ async def convert_generate_large_format(
     )
     _validate_svg_hole_compensation(
         enabled=request.svg_hole_compensation_enabled,
+        color_mode=request.color_mode, material_source=session_material_source,
         image_path=image_path,
         modeling_mode=request.modeling_mode,
     )

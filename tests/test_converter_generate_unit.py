@@ -464,6 +464,41 @@ async def test_large_format_raster_memory_error_cancels_pending_tiles(tmp_path) 
         registry.clear_all()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enable_cloisonne", [False, True])
+async def test_large_format_svg_uses_crisp_colors_without_changing_cloisonne(
+    enable_cloisonne: bool,
+) -> None:
+    class RasterizationReached(Exception):
+        pass
+
+    request = SimpleNamespace(modeling_mode=ModelingMode.HIGH_FIDELITY,
+                              svg_pixels_per_mm=20.0, enable_cloisonne=enable_cloisonne)
+    with (
+        patch("api.routers.converter.generate.rasterize_svg",
+              side_effect=RasterizationReached) as ordinary,
+        patch("core.cloisonne.rasterize_cloisonne_svg",
+              side_effect=RasterizationReached) as cloisonne,
+        pytest.raises(RasterizationReached),
+    ):
+        await _generate_large_format_raster(
+            image_path="source.svg", lut_path="unused.npy", source_basename="source",
+            recipe_overrides=None, recipe_override_masks_path=None,
+            material_matrix_path=None, total_width_mm=300.0, total_height_mm=150.0,
+            tile_width_mm=150.0, tile_height_mm=150.0, request=request,
+            session_data={}, sid="unused", store=_test_store, registry=_test_registry,
+            pool=_mock_pool,
+        )
+    if enable_cloisonne:
+        ordinary.assert_not_called()
+        cloisonne.assert_called_once_with("source.svg", 300.0, 20.0)
+    else:
+        cloisonne.assert_not_called()
+        ordinary.assert_called_once_with(
+            "source.svg", 300.0, pixels_per_mm=20.0, anti_alias=False, _cache_result=False,
+        )
+
+
 def test_svg_fallback_rasterizes_one_global_tile_without_full_canvas(tmp_path) -> None:
     svg_path = tmp_path / "source.svg"
     svg_path.write_text(
@@ -495,6 +530,7 @@ def test_svg_fallback_rasterizes_one_global_tile_without_full_canvas(tmp_path) -
     try:
         assert captured["target_width_mm"] == 50.0
         assert captured["kwargs"]["crop_to_content"] is False
+        assert captured["kwargs"]["anti_alias"] is False
         assert captured["kwargs"]["_cache_result"] is False
         with Image.open(tile_path) as rendered:
             assert rendered.size == (40, 20)
@@ -578,6 +614,7 @@ height="{viewport_height}" viewBox="0 0 100 100"{preserve_attribute}>
         float(viewport_width),
         pixels_per_mm=density,
         crop_to_content=False,
+        anti_alias=False,
         _min_quality_px=1,
         _cache_result=False,
     )
@@ -628,6 +665,7 @@ def test_svg_fallback_physical_units_match_full_resvg_viewport_crop(tmp_path) ->
         100.0,
         pixels_per_mm=4.0,
         crop_to_content=False,
+        anti_alias=False,
         _min_quality_px=1,
         _cache_result=False,
     )

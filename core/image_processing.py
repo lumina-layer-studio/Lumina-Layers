@@ -245,7 +245,12 @@ class LuminaImageProcessor:
         if self.enable_cloisonne:
             from core.cloisonne import rasterize_cloisonne_svg
             return rasterize_cloisonne_svg(svg_path, target_width_mm, pixels_per_mm)
-        return rasterize_svg(svg_path, target_width_mm, pixels_per_mm)
+        return rasterize_svg(
+            svg_path,
+            target_width_mm,
+            pixels_per_mm,
+            anti_alias=False,
+        )
 
     def _extract_wireframe_mask(self, rgb_arr, target_w, pixel_scale, wire_width_mm=0.6):
         """Extract wireframe mask through shared wireframe_extractor helper.

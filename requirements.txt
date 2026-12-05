@@ -24,7 +24,7 @@ manifold3d>=3.4.0
 packaging>=25.0
 fastapi
 uvicorn
-httpx
+httpx[socks]
 cryptography>=44.0.0,<46.0.0
 numba
 msgpack

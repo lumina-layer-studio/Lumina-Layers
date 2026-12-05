@@ -28,6 +28,8 @@ from core.errors import CoreError, MaterialRegistryNetworkError, MaterialRegistr
 from core.public_resources import PUBLIC_REGISTRY_URL, material_registry_url, registry_read_token, is_static_catalog
 from core.registry_catalog_cache import CatalogAccessDenied, CatalogSnapshot, catalog_source_scope
 from core.registry_transport import (
+    RegistryProxyError,
+    registry_http_client,
     fallback_base,
     fetch_catalog,
     map_package_url,
@@ -788,7 +790,7 @@ def list_material_registry_catalog(
                                                limit=normalized_limit, offset=normalized_offset)
         return httpx.Response(200, json=page, headers=full_response.headers, request=full_response.request)
 
-    with httpx.Client(**client_kwargs) as client:
+    with registry_http_client(**client_kwargs) as client:
         try:
             catalog_response = fetch_catalog(
                 client=client, primary=normalized_registry_url, family="MATERIAL",
@@ -802,6 +804,8 @@ def list_material_registry_catalog(
             catalog_response.raise_for_status()
             catalog_payload = catalog_response.json()
             catalog_entries = _material_registry_catalog_entries(catalog_payload)
+        except RegistryProxyError as exc:
+            raise MaterialRegistryNetworkError(str(exc)) from exc
         except httpx.HTTPError as exc:
             if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {401, 403}:
                 raise CatalogAccessDenied(exc.response.status_code) from exc
@@ -1005,7 +1009,7 @@ def _install_material_registry_package(
     if transport is not None:
         client_kwargs["transport"] = transport
 
-    with httpx.Client(**client_kwargs) as client:
+    with registry_http_client(**client_kwargs) as client:
         try:
             temp_package_path = _download_material_registry_package_to_tempfile(
                 client=client, package_url=resolved_package_url, headers=headers,
@@ -1014,6 +1018,8 @@ def _install_material_registry_package(
             )
         except httpx.TimeoutException as exc:
             raise MaterialRegistryTimeoutError() from exc
+        except RegistryProxyError as exc:
+            raise MaterialRegistryNetworkError(str(exc)) from exc
         except httpx.HTTPError as exc:
             raise MaterialRegistryNetworkError() from exc
         except ValueError as exc:
@@ -1139,7 +1145,7 @@ def refresh_material_sync_from_registry(
     if transport is not None:
         client_kwargs["transport"] = transport
 
-    with httpx.Client(**client_kwargs) as client:
+    with registry_http_client(**client_kwargs) as client:
         try:
             catalog_response = _request_material_registry_refresh_catalog(
                 client=client,
@@ -1222,6 +1228,8 @@ def refresh_material_sync_from_registry(
             )
         except httpx.TimeoutException as exc:
             raise MaterialRegistryTimeoutError() from exc
+        except RegistryProxyError as exc:
+            raise MaterialRegistryNetworkError(str(exc)) from exc
         except httpx.HTTPError as exc:
             raise MaterialRegistryNetworkError() from exc
         except ValueError as exc:

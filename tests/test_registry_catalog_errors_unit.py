@@ -109,3 +109,31 @@ def test_configured_local_registry_catalog_remains_usable(
 
     assert response.status_code == 200
     assert response.json()["items" if family == "LUT" else "materials"] == []
+
+
+@pytest.mark.parametrize("has_snapshot", [False, True])
+def test_material_catalog_with_unusable_socks_proxy(
+    monkeypatch, registry_client, tmp_path, has_snapshot,
+):
+    import sys
+    from core.registry_catalog_cache import CatalogSnapshot
+    from core.single_stage import material_files
+
+    registry_url = "https://registry.invalid"
+    monkeypatch.setenv("ALL_PROXY", "socks5://127.0.0.1:1080")
+    monkeypatch.setitem(sys.modules, "socksio", None)
+    monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_URL", registry_url)
+    monkeypatch.setattr(material_files, "MATERIALS_DIR", str(tmp_path))
+    if has_snapshot:
+        snapshot = CatalogSnapshot(
+            tmp_path / "_sync/catalogs", registry_url, "/materials/catalog", [("channel", "official")],
+        )
+        snapshot.store(httpx.Response(200, json={"materials": [], "total_count": 0}))
+
+    response = registry_client.get("/api/material-sync/catalog", params={"refresh": True})
+    if has_snapshot:
+        assert response.status_code == 200
+        assert response.json()["cached"] is True
+    else:
+        assert response.status_code == 502
+        assert "proxy" in response.json()["detail"]["message"].lower()

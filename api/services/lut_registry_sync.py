@@ -33,6 +33,7 @@ from core.registry_catalog_cache import (
 )
 from core.public_resources import is_static_catalog, lut_registry_url, registry_read_token
 from core.registry_transport import (
+    registry_http_client,
     RegistryCatalogNotFoundError,
     _public_client,
     _retryable,
@@ -126,7 +127,7 @@ def get_registry_config() -> LutRegistryConfig:
 
 
 def _make_http_client() -> httpx.Client:
-    return httpx.Client(timeout=20.0, follow_redirects=False)
+    return registry_http_client(timeout=20.0, follow_redirects=False)
 
 
 def _headers(config: LutRegistryConfig) -> dict[str, str]:

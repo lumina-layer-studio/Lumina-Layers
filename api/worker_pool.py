@@ -11,6 +11,7 @@ from queue import Empty, Queue
 from pathlib import Path
 from typing import Any, Callable, Literal, TypeVar
 import asyncio
+import faulthandler
 import os
 import sys
 import threading
@@ -140,6 +141,12 @@ def _worker_init(progress: Any = None) -> None:
     if log_path:
         setup_file_logging(log_path=log_path)
     configure_structured_logging()
+    try:
+        if sys.stderr is not None and not faulthandler.is_enabled():
+            faulthandler.enable(file=sys.stderr)
+    except (AttributeError, OSError, ValueError):
+        # Desktop hosts may provide a stderr without an open file descriptor.
+        pass
     bind_worker_progress(progress)
 
 

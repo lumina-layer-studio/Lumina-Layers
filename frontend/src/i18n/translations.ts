@@ -781,6 +781,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "所选 3MF 模板的喷头分配不完整。请在 Bambu Studio 中为每种耗材指定喷头，或选择自动耗材分组，然后保存并重新导入模板。",
     en: "The selected 3MF template has incomplete nozzle assignments. In Bambu Studio, assign every material to a nozzle or choose automatic material grouping, then save and import the template again.",
   },
+  api_error_preview_worker_crashed: {
+    zh: "预览进程意外退出。图片过大或路径过于复杂时，内存可能不足。原图和当前设置已保留，请简化路径或降低图片分辨率后重试。",
+    en: "The preview process stopped unexpectedly. Complex paths or a large image may have exhausted memory. Your image and settings are intact. Simplify the paths or lower the image resolution and retry.",
+  },
   api_error_preview_expired: {
     zh: "当前预览已过期（图片与参数均已保留），请重新运行预览。",
     en: "The current preview has expired (your image and settings are intact). Run preview again.",

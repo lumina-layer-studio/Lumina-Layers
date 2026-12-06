@@ -91,6 +91,7 @@ except ImportError:  # Shapely < 2.1; keep the old union path available.
     disjoint_subset_union_all = None
 
 from api.structured_logging import get_logger
+from api.worker_diagnostics import report_worker_stage
 from config import PrinterConfig, ColorSystem, VectorConfig
 from core.print_layers import magnet_layer_counts, resolve_print_structure, resolve_coating_height_mm, resolve_layer_height_mm
 from core import geos_buffer_fast
@@ -4768,6 +4769,7 @@ class VectorProcessor:
             _log.debug("Parsed %s shapes. Scale: %.4f", len(shape_data), scale_factor)
             _log.debug("After occlusion clip: %s non-overlapping shapes", len(clipped_shapes))
         else:
+            report_worker_stage("svg_native_analysis")
             native_attempt_started = time.perf_counter()
             native_outcome = native_svg_adapter.analyze_native_svg(
                 svg_path,
@@ -4837,6 +4839,7 @@ class VectorProcessor:
                 )
                 self._parse_expand_stroke_to_fill = expand_stroke_to_fill
                 try:
+                    report_worker_stage("svg_parse")
                     shape_data, scale_factor, bbox = self._parse_svg(
                         svg_path, target_width_mm
                     )
@@ -4858,6 +4861,7 @@ class VectorProcessor:
                 )
 
                 t0 = time.perf_counter()
+                report_worker_stage("svg_occlusion", row_count=len(shape_data))
                 _pre_area = sum(
                     item["poly"].area
                     for item in shape_data
@@ -4881,6 +4885,7 @@ class VectorProcessor:
                     (_clip_area / _pre_area * 100) if _pre_area > 0 else 0.0,
                 )
 
+                report_worker_stage("svg_contour_normalize", row_count=len(clipped_shapes))
                 normalize_started = time.perf_counter()
                 post_clip = VectorProcessor._postprocess_clipped_shapes(
                     clipped_shapes
@@ -5085,6 +5090,7 @@ class VectorProcessor:
                     },
                 )
 
+        report_worker_stage("svg_color_matching", row_count=len(clipped_shapes))
         # Material-archive matcher needs to pre-solve every unique fill
         # colour before ``_match_colors`` runs its KDTree query, so the
         # KDTree is populated and ``lut_rgb`` / ``ref_stacks`` carry the

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 from concurrent.futures.process import BrokenProcessPool
+from subprocess import CalledProcessError
 import json
 import os
 import pickle
@@ -1332,7 +1333,7 @@ async def convert_preview(
         raise to_http_exception(exc, "preview inputs") from exc
     except (DynamicMaterialCandidateError, DynamicMaterialSolverError) as e:
         _handle_core_error(e, "preview generation")
-    except BrokenProcessPool as e:
+    except (BrokenProcessPool, CalledProcessError) as e:
         raise to_http_exception(e, "preview") from e
     except ROUTER_HANDLED_ERRORS as e:
         public_detail = _public_pipeline_validation_detail(

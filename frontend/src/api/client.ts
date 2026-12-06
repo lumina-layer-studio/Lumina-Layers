@@ -107,10 +107,12 @@ function recordApiFailure({
   readableMessage: string;
   suppressErrorTicket?: boolean;
 }): void {
+  const { code, recoverable } = extractApiErrorMeta(error);
+  const proxySetupFailed = code === "material_registry_proxy" || code === "lut_registry_proxy";
   postClientLog("api: request failed", {
     scope: "api",
     phase: "request-failed",
-    method: "error",
+    method: proxySetupFailed ? "warn" : "error",
     dedupeMs: 500,
     details: {
       method,
@@ -143,7 +145,6 @@ function recordApiFailure({
     }
   }
   // Keep recoverable failures in history without interrupting the current operation.
-  const { recoverable } = extractApiErrorMeta(error);
   if (!suppressErrorTicket && isTicketWorthyApiError(statusCode, url, recoverable)) {
     useErrorTicketPromptStore.getState().reportApiError({
       statusCode,

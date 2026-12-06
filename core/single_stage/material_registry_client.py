@@ -24,7 +24,10 @@ from urllib.parse import urljoin, urlsplit
 
 from api.structured_logging import get_logger
 from core.filament_display import catalog_thumbnail_metadata
-from core.errors import CoreError, MaterialRegistryNetworkError, MaterialRegistryTimeoutError, MaterialRegistryPackageError, MaterialSyncBusyError
+from core.errors import (
+    CoreError, MaterialRegistryNetworkError, MaterialRegistryPackageError,
+    MaterialRegistryProxyError, MaterialRegistryTimeoutError, MaterialSyncBusyError,
+)
 from core.public_resources import PUBLIC_REGISTRY_URL, material_registry_url, registry_read_token, is_static_catalog
 from core.registry_catalog_cache import CatalogAccessDenied, CatalogSnapshot, catalog_source_scope
 from core.registry_transport import (
@@ -305,7 +308,7 @@ def _request_material_registry_refresh_catalog(
 
 def _public_material_registry_refresh_failure_error(exc: BaseException) -> str:
     import httpx
-    if isinstance(exc, MaterialSyncBusyError):
+    if isinstance(exc, (MaterialSyncBusyError, MaterialRegistryProxyError, RegistryProxyError)):
         return str(exc)
     if isinstance(exc, (httpx.TimeoutException, MaterialRegistryTimeoutError)):
         return str(MaterialRegistryTimeoutError())
@@ -805,7 +808,7 @@ def list_material_registry_catalog(
             catalog_payload = catalog_response.json()
             catalog_entries = _material_registry_catalog_entries(catalog_payload)
         except RegistryProxyError as exc:
-            raise MaterialRegistryNetworkError(str(exc)) from exc
+            raise MaterialRegistryProxyError(str(exc)) from exc
         except httpx.HTTPError as exc:
             if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {401, 403}:
                 raise CatalogAccessDenied(exc.response.status_code) from exc
@@ -1019,7 +1022,7 @@ def _install_material_registry_package(
         except httpx.TimeoutException as exc:
             raise MaterialRegistryTimeoutError() from exc
         except RegistryProxyError as exc:
-            raise MaterialRegistryNetworkError(str(exc)) from exc
+            raise MaterialRegistryProxyError(str(exc)) from exc
         except httpx.HTTPError as exc:
             raise MaterialRegistryNetworkError() from exc
         except ValueError as exc:
@@ -1229,7 +1232,7 @@ def refresh_material_sync_from_registry(
         except httpx.TimeoutException as exc:
             raise MaterialRegistryTimeoutError() from exc
         except RegistryProxyError as exc:
-            raise MaterialRegistryNetworkError(str(exc)) from exc
+            raise MaterialRegistryProxyError(str(exc)) from exc
         except httpx.HTTPError as exc:
             raise MaterialRegistryNetworkError() from exc
         except ValueError as exc:

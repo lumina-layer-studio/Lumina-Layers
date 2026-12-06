@@ -411,6 +411,19 @@ describe("MaterialCloudSyncPanel", () => {
     expect(await screen.findByTestId("material-cloud-sync-error")).toHaveTextContent(message);
   });
 
+  it.each([
+    ["material_registry_proxy", "无法通过系统代理连接云端耗材库。请检查代理设置；如果从源码运行并使用 SOCKS 代理，请安装 httpx[socks] 后重试。"],
+    ["material_registry_network", "耗材下载连接失败，请检查网络后重试。"],
+  ])("shows the localized %s message when the catalog refresh fails", async (code, message) => {
+    render(<MaterialCloudSyncPanel />);
+    expect(await screen.findByText("Silk PETG")).toBeInTheDocument();
+    vi.mocked(fetchMaterialRegistryCatalog).mockRejectedValue({
+      response: { status: 502, data: { detail: { code, message: "server detail" } } },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /刷新云端目录/ }));
+    expect(await screen.findByTestId("material-cloud-sync-error")).toHaveTextContent(message);
+  });
+
   it("shows readable install failures without raw status-code wording", async () => {
     vi.mocked(installMaterialRegistryCatalogEntry).mockRejectedValueOnce(
       new Error("Request failed with status code 500"),

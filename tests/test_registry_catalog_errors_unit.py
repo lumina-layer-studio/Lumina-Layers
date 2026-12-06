@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from functools import partial
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -136,4 +137,32 @@ def test_material_catalog_with_unusable_socks_proxy(
         assert response.json()["cached"] is True
     else:
         assert response.status_code == 502
+        assert response.json()["detail"]["code"] == "material_registry_proxy"
         assert "proxy" in response.json()["detail"]["message"].lower()
+
+
+def test_lut_catalog_with_unusable_proxy(
+    monkeypatch: pytest.MonkeyPatch, registry_client: TestClient, tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("ALL_PROXY", "socks4://127.0.0.1:9")
+    monkeypatch.setenv("LUMINA_LUT_REGISTRY_URL", "https://registry.invalid")
+    monkeypatch.setattr(lut_registry_sync.LUTManager, "cloud_lut_sync_dir", lambda: tmp_path)
+
+    response = registry_client.get("/api/lut-registry/catalog", params={"refresh": True})
+
+    assert response.status_code == 502
+    assert response.json()["detail"]["code"] == "lut_registry_proxy"
+
+
+def test_material_catalog_connection_failure_keeps_network_code(
+    monkeypatch: pytest.MonkeyPatch, registry_client: TestClient,
+) -> None:
+    def disconnected(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_URL", "https://registry.invalid")
+    _use_registry_transport(monkeypatch, httpx.MockTransport(disconnected))
+    response = registry_client.get("/api/material-sync/catalog", params={"refresh": True})
+
+    assert response.status_code == 502
+    assert response.json()["detail"]["code"] == "material_registry_network"

@@ -11547,6 +11547,14 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "耗材库正在入库，请稍候重试。",
     en: "The material library is busy; please retry shortly.",
   },
+  mat_sync_proxy_error: {
+    zh: "无法通过系统代理连接云端耗材库。请检查代理设置；如果从源码运行并使用 SOCKS 代理，请安装 httpx[socks] 后重试。",
+    en: "The system proxy could not connect to the cloud material library. Check your proxy settings. If you run from source with a SOCKS proxy, install httpx[socks] and try again.",
+  },
+  lut_sync_proxy_error: {
+    zh: "无法通过系统代理连接云端 LUT 库。请检查代理设置；如果从源码运行并使用 SOCKS 代理，请安装 httpx[socks] 后重试。",
+    en: "The system proxy could not connect to the cloud LUT library. Check your proxy settings. If you run from source with a SOCKS proxy, install httpx[socks] and try again.",
+  },
   mat_sync_network_error: {
     zh: "耗材下载连接失败，请检查网络后重试。",
     en: "Material download failed; check your network and retry.",

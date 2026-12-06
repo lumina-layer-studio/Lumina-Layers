@@ -35,6 +35,7 @@ from core.public_resources import is_static_catalog, lut_registry_url, registry_
 from core.registry_transport import (
     registry_http_client,
     RegistryCatalogNotFoundError,
+    RegistryProxyError,
     _public_client,
     _retryable,
     fallback_base,
@@ -79,6 +80,10 @@ class LutRegistryRemoteError(LutRegistryError):
     def __init__(self, message: str, *, status_code: int = 502) -> None:
         super().__init__(message)
         self.status_code = status_code
+
+
+class LutRegistryProxyError(LutRegistryRemoteError):
+    """The configured system proxy could not be initialized."""
 
 
 class LutRegistryPackageError(LutRegistryError):
@@ -727,6 +732,8 @@ def _fetch_lut_catalog(
             "Check LUMINA_LUT_REGISTRY_URL, or LUMINA_MATERIAL_REGISTRY_URL "
             "when inherited, and use a Registry service that provides /luts/catalog."
         ) from exc
+    except RegistryProxyError as exc:
+        raise LutRegistryProxyError(str(exc)) from exc
     except httpx.HTTPError as exc:
         if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {401, 403}:
             raise LutRegistryRemoteError(
@@ -1425,6 +1432,8 @@ def _download_limited_package_once(
                 if total > expected_bytes:
                     raise LutRegistryPackageError("LUT package bytes exceed package_bytes")
                 chunks.append(chunk)
+    except RegistryProxyError as exc:
+        raise LutRegistryProxyError(str(exc)) from exc
     except httpx.HTTPError as exc:
         raise LutRegistryRemoteError(f"Failed to download LUT package: {exc}") from exc
 

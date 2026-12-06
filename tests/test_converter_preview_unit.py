@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures.process import BrokenProcessPool
+from subprocess import CalledProcessError
 import errno
 import inspect
 import io
@@ -2460,14 +2461,18 @@ class TestGeneralExceptionReturns500:
         assert log_extra["error_message"] == "Preview generation failed. Re-run preview and try again."
         assert private_path not in log_extra["error_message"]
 
+    @pytest.mark.parametrize("crash", [
+        BrokenProcessPool("worker was killed"),
+        CalledProcessError(3221225477, "preview"),
+    ])
     def test_preview_worker_crash_returns_503_without_replay(
-        self, tmp_path: Path,
+        self, tmp_path: Path, crash: Exception,
     ) -> None:
         buf = _make_test_image_buf()
         source = tmp_path / "uploaded.png"
         source.write_bytes(buf.getvalue())
         _mock_pool.submit = AsyncMock(
-            side_effect=BrokenProcessPool("worker was killed")
+            side_effect=crash
         )
 
         with (
@@ -2489,7 +2494,7 @@ class TestGeneralExceptionReturns500:
         assert response.status_code == 503
         assert _mock_pool.submit.await_count == 1
         assert not source.exists()
-        assert response.json()["detail"]["code"] == "processing_worker_unavailable"
+        assert response.json()["detail"]["code"] == "preview_worker_crashed"
         assert response.json()["detail"]["recoverable"] is True
 
     def test_preview_vector_source_mismatch_returns_actionable_422(self) -> None:
@@ -2838,6 +2843,21 @@ class TestConverterSourceUploadValidation:
             _test_store.close(session_id)
             _test_registry.cleanup_session(session_id)
         return response, pool
+
+    def test_oversize_vector_preview_rejected_before_submission(self, tmp_path: Path) -> None:
+        source = tmp_path / "illustration.svg"
+        source.write_text("<svg>" + '<path d="M0 0Z"/>' * 20_001 + "</svg>")
+        size = source.stat().st_size
+        response, pool = self._post_with_persisted_source(
+            source, upload_name=source.name, content_type="image/svg+xml",
+        )
+        assert response.status_code == 422
+        detail = response.json()["detail"]
+        assert detail["code"] == "svg_preview_budget_exceeded"
+        assert detail["file_bytes"] == size
+        assert detail["path_count"] == 20_001
+        assert detail["limit"] == 20_000
+        pool.submit_timed.assert_not_awaited()
 
     def test_corrupt_raster_returns_structured_422_before_worker(
         self,

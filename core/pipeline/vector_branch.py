@@ -38,6 +38,7 @@ from shapely.geometry.base import BaseGeometry
 import trimesh
 
 from api.structured_logging import get_logger
+from api.worker_diagnostics import report_worker_stage
 from config import BedManager
 from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm, resolve_export_plan, resolve_vector_line_width_mm
 from core.errors import CachedPreviewAnalysisError, CoreError
@@ -1389,6 +1390,7 @@ def _run_vector_preview_branch(ctx: dict) -> dict:
         t0 = time.perf_counter()
         structure = resolve_structure_plan(analysis)
         analysis.structure_plan = structure
+        report_worker_stage("svg_preview_cache_build")
         raster_cache = VectorProcessor.build_preview_cache(
             analysis,
             pixels_per_mm=10.0,

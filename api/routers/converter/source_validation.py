@@ -9,6 +9,8 @@ from xml.etree import ElementTree
 
 from PIL import Image, UnidentifiedImageError
 
+from core.svg_preview_budget import check_svg_preview_budget
+
 SOURCE_IMAGE_UNREADABLE_ERROR = "source_image_unreadable"
 SOURCE_IMAGE_TOO_LARGE_ERROR = "source_image_too_large"
 SOURCE_SVG_INVALID_ERROR = "source_svg_invalid"
@@ -61,16 +63,18 @@ class ConverterSourceValidationError(ValueError):
         }
 
 
-def _validate_svg_document(source_file: BinaryIO) -> None:
+def _validate_svg_document(path: Path, *, vector_preview: bool) -> None:
     try:
-        document = ElementTree.parse(source_file)
+        if vector_preview:
+            root_tag = check_svg_preview_budget(path)
+        else:
+            root_tag = ElementTree.parse(path).getroot().tag
     except ElementTree.ParseError as exc:
         raise ConverterSourceValidationError(
             SOURCE_SVG_INVALID_ERROR,
             SOURCE_SVG_INVALID_DETAIL,
         ) from exc
 
-    root_tag = str(document.getroot().tag)
     if root_tag not in {"svg", "{http://www.w3.org/2000/svg}svg"}:
         raise ConverterSourceValidationError(
             SOURCE_SVG_INVALID_ERROR,
@@ -103,7 +107,7 @@ def _validate_raster_document(source_file: BinaryIO) -> None:
         ) from exc
 
 
-def validate_converter_source(source_path: str | Path) -> None:
+def validate_converter_source(source_path: str | Path, *, vector_preview: bool = False) -> None:
     """Validate a persisted converter upload before worker submission.
 
     在提交工作进程前校验已持久化的转换器上传文件。
@@ -114,8 +118,8 @@ def validate_converter_source(source_path: str | Path) -> None:
     """
 
     path = Path(source_path)
-    with path.open("rb") as source_file:
-        if path.suffix.lower() == ".svg":
-            _validate_svg_document(source_file)
-        else:
+    if path.suffix.lower() == ".svg":
+        _validate_svg_document(path, vector_preview=vector_preview)
+    else:
+        with path.open("rb") as source_file:
             _validate_raster_document(source_file)

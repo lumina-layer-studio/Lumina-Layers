@@ -549,14 +549,19 @@ def worker_generate_preview(
         preview_cache_write,
     )
     from api.structured_logging import get_logger
+    from api.worker_diagnostics import report_worker_stage
     from config import ModelingMode
     from core.converter import generate_preview_cached
     from core.preview_sizing import preview_dimensions
+    from core.svg_preview_budget import check_svg_preview_budget
 
     log = get_logger(__name__)
 
     # Convert string modeling_mode to enum
     mode_enum = ModelingMode(modeling_mode)
+    if mode_enum == ModelingMode.VECTOR and image_path.lower().endswith(".svg"):
+        report_worker_stage("svg_preview_preflight")
+        check_svg_preview_budget(image_path)
     _t_worker_start = _time.perf_counter()
 
     log.debug(
@@ -707,6 +712,7 @@ def worker_generate_preview(
         # includes the actual pipeline error instead of an opaque fallback.
         raise RuntimeError(status_msg or "Preview generation failed")
 
+    report_worker_stage("preview_cache_write")
     _t_serial_start = _time.perf_counter()
 
     # Write preview image to a temp PNG file

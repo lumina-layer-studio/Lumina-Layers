@@ -1303,6 +1303,7 @@ export interface MaterialSyncStatusResponse {
   index_state: "missing" | "ready" | "invalid";
   last_sync_at?: string | null;
   registries: Record<string, unknown>;
+  restricted_directories?: string[];
   installed_count: number;
   installed: MaterialSyncInstalledEntry[];
   local_overrides_count: number;

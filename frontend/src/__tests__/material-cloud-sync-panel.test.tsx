@@ -168,6 +168,17 @@ afterEach(() => {
 });
 
 describe("MaterialCloudSyncPanel", () => {
+  it("lists folders that need inherited permissions", async () => {
+    vi.mocked(fetchMaterialSyncStatus).mockResolvedValue({
+      ...statusWith([]), restricted_directories: ["Brand/Red", "Brand/Blue"],
+    });
+    vi.mocked(fetchMaterialRegistryCatalog).mockImplementation(serveCatalog([]));
+    render(<MaterialCloudSyncPanel />);
+    const notice = await screen.findByText(/2 个耗材目录无法读取/);
+    expect(notice).toHaveTextContent("Brand/Red, Brand/Blue");
+    expect(notice).toHaveTextContent("恢复这些目录的父级权限继承");
+  });
+
   it("reuses the complete scoped index for repeated queries without additional catalog requests", async () => {
     const entry = makeEntry("bambu", "PLA Basic 黑色", {
       display: { brand: "Bambu Lab", material_name: "PLA Basic 黑色", material_type: "PLA" },

@@ -1,8 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
+import { filamentLogoSource } from "../data/filamentBrands";
+import lightLogo from "../assets/filament-brands/theme/liushuo.png";
+import darkLogo from "../assets/filament-brands/theme/liushuo-dark.png";
 import { filamentIdentity, filamentMatches, materialDisplayName } from "../utils/filamentIdentity";
 import { localLutIdentity } from "../utils/libraryFilamentIdentity";
 
 describe("filament packaging and search", () => {
+  it.each(["六朔", "Liushuo", "LIUSHUO"])("resolves %s to both Liushuo theme variants", (label) => {
+    const intl = filamentIdentity(label, "Basic PLA", "en");
+    expect(intl).toMatchObject({ brand: "Liushuo", logo: lightLogo });
+    expect(filamentIdentity(label, "Basic PLA", "zh").brand).toBe("六朔");
+    expect(filamentLogoSource(lightLogo, "light")).toBe(lightLogo);
+    expect(filamentLogoSource(lightLogo, "dark")).toBe(darkLogo);
+    expect(darkLogo).not.toBe(lightLogo);
+  });
+
   it("uses the original Polymaker artwork only for Panchroma PLA during the approved term", () => {
     const display = { series: "Panchroma", material_type: "PLA" };
     const logo = "https://www.luminastudio.com.cn/logos/polymaker-teal.svg";

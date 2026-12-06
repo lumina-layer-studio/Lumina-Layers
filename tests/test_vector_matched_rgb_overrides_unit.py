@@ -1914,6 +1914,7 @@ class TestRunVectorBranchWiring:
         assert "height_identity_rgb" in kwargs
         assert "mask_solid" in kwargs
         assert "material_matrix" in kwargs
+        assert kwargs["mask_supersample"] == _ve._MASK_SUPERSAMPLE
         # These arrays come from the preview cache, which is currently built
         # at 10 px/mm even when the generate request uses another SVG density.
         assert kwargs["pixels_per_mm"] == 10.0
@@ -2337,3 +2338,128 @@ class TestRunVectorBranchWiring:
             if record.levelno >= logging.INFO
         )
         assert all(not record.getMessage().lstrip().startswith("[") for record in caplog.records)
+
+
+def test_supersampled_override_projection_preserves_thin_compound_strokes_next_to_fills() -> None:
+    """Thin compound sub-polygons next to adjacent fills must use the preview
+    cache's supersampled pixel alignment rather than truncating vertices.
+    """
+    bg = box(0.0, 0.0, 10.0, 10.0)
+    # y_px in [30.8, 31.2]: falls strictly between row 30 (30.5) and row 31 (31.5)
+    # center sub-cells; int32 truncation would land it onto row 30/31 green fill.
+    stroke_a = box(1.0, 3.08, 9.0, 3.12)
+    # y_px in [50.8, 52.8]: hits only rows 51..52 in preview cache, while int32
+    # truncation would also include row 50 green fill.
+    stroke_b = box(1.0, 5.08, 9.0, 5.28)
+    compound_stroke = MultiPolygon([stroke_a, stroke_b])
+
+    img_processor = _build_fake_img_processor()
+    analysis = VectorAnalysis(
+        shape_data=[],
+        clipped_shapes=[
+            {"geometry": bg, "color": (0, 255, 0)},
+            {"geometry": compound_stroke, "color": (255, 0, 0)},
+        ],
+        matched_shapes=[
+            {
+                "geometry": bg,
+                "color": (0, 255, 0),
+                "matched_rgb": (0, 255, 0),
+                "lut_idx": 2,
+                "recipe": [2, 2, 2, 2, 2],
+            },
+            {
+                "geometry": compound_stroke,
+                "color": (255, 0, 0),
+                "matched_rgb": (255, 0, 0),
+                "lut_idx": 1,
+                "recipe": [1, 1, 1, 1, 1],
+            },
+        ],
+        silhouette=None,
+        scale_factor=1.0,
+        bbox=(0.0, 0.0, 10.0, 10.0),
+        color_conf={"slots": ["W", "R", "G", "B"], "preview": {}},
+        slot_names=["W", "R", "G", "B"],
+        num_channels=4,
+        num_layers=5,
+        preview_colors={
+            0: [255, 255, 255, 255],
+            1: [255, 0, 0, 255],
+            2: [0, 255, 0, 255],
+            3: [0, 0, 255, 255],
+        },
+    )
+
+    vp = _ve.VectorProcessor.__new__(_ve.VectorProcessor)
+    vp.img_processor = img_processor
+    vp.color_mode = "5-Color Extended"
+    cache = vp.build_preview_cache(analysis, pixels_per_mm=10.0)
+
+    # Confirm default mask_supersample=1 still reproduces legacy neighbor steal.
+    legacy_analysis = copy.deepcopy(analysis)
+    legacy_changed = apply_matched_rgb_overrides_to_analysis(
+        legacy_analysis,
+        matched_rgb=cache["matched_rgb"],
+        height_identity_rgb=cache["height_identity_rgb"],
+        material_matrix=cache["material_matrix"],
+        mask_solid=cache["mask_solid"],
+        img_processor=img_processor,
+        pixels_per_mm=10.0,
+        strict=True,
+    )
+    assert legacy_changed >= 1
+    assert any(
+        tuple(s["matched_rgb"]) == (0, 255, 0)
+        and s["geometry"].centroid.y < 4.0
+        for s in legacy_analysis.matched_shapes
+    )
+
+    # With _MASK_SUPERSAMPLE alignment, unedited strokes remain intact.
+    aligned_analysis = copy.deepcopy(analysis)
+    aligned_changed = apply_matched_rgb_overrides_to_analysis(
+        aligned_analysis,
+        matched_rgb=cache["matched_rgb"],
+        height_identity_rgb=cache["height_identity_rgb"],
+        material_matrix=cache["material_matrix"],
+        mask_solid=cache["mask_solid"],
+        img_processor=img_processor,
+        pixels_per_mm=10.0,
+        strict=True,
+        mask_supersample=_ve._MASK_SUPERSAMPLE,
+    )
+    assert aligned_changed == 0
+
+    # Editing only rows 51..52 in matched_rgb cleanly recolors stroke_b without
+    # picking up surrounding row 50/53 green pixels or altering stroke_a.
+    edited_rgb = cache["matched_rgb"].copy()
+    edited_material = cache["material_matrix"].copy()
+    edited_rgb[51:53, 10:91] = [0, 0, 255]
+    edited_material[51:53, 10:91] = [3, 3, 3, 3, 3]
+    edited_analysis = copy.deepcopy(analysis)
+    edited_changed = apply_matched_rgb_overrides_to_analysis(
+        edited_analysis,
+        matched_rgb=edited_rgb,
+        height_identity_rgb=cache["height_identity_rgb"],
+        material_matrix=edited_material,
+        mask_solid=cache["mask_solid"],
+        img_processor=img_processor,
+        pixels_per_mm=10.0,
+        strict=True,
+        prefer_cached_material_state=True,
+        mask_supersample=_ve._MASK_SUPERSAMPLE,
+    )
+    assert edited_changed == 1
+    blue_shapes = [
+        s for s in edited_analysis.matched_shapes
+        if tuple(s["matched_rgb"]) == (0, 0, 255)
+    ]
+    red_shapes = [
+        s for s in edited_analysis.matched_shapes
+        if tuple(s["matched_rgb"]) == (255, 0, 0)
+    ]
+    assert len(blue_shapes) == 1
+    assert blue_shapes[0]["geometry"].centroid.y > 4.5
+    assert len(red_shapes) == 1
+    assert red_shapes[0]["geometry"].centroid.y < 4.0
+

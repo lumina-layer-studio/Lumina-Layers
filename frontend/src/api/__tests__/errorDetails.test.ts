@@ -19,14 +19,11 @@ describe("structured converter failures", () => {
     localStorage.removeItem("lumina-settings");
   });
 
-  it.each([
-    ["svg_preview_budget_exceeded", 422, "original bitmap", "原始位图"],
-    ["preview_worker_crashed", 503, "settings are intact", "当前设置已保留"],
-  ] as const)("localizes %s in both languages", (code, status, english, chinese) => {
-    const error = httpError(status, { code, recoverable: true });
-    expect(converterFailure(error).error).toContain(english);
+  it("localizes a preview worker crash in both languages", () => {
+    const error = httpError(503, { code: "preview_worker_crashed", recoverable: true });
+    expect(converterFailure(error).error).toContain("image and settings are intact");
     useSettingsStore.setState({ language: "zh" });
-    expect(converterFailure(error).error).toContain(chinese);
+    expect(converterFailure(error).error).toContain("原图和当前设置已保留");
   });
 
   it("preserves preview recovery metadata and the source-specific recovery hint", () => {

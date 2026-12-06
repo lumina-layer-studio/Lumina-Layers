@@ -1173,7 +1173,7 @@ async def convert_preview(
         _t = time.perf_counter()
         temp_path = await ensure_png_tempfile(image)
         try:
-            await asyncio.to_thread(validate_converter_source, temp_path, vector_preview=modeling_mode == "vector")
+            await asyncio.to_thread(validate_converter_source, temp_path)
         except ConverterSourceValidationError as exc:
             log.warning(
                 "Converter source upload rejected",

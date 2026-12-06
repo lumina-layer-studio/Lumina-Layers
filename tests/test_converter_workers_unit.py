@@ -689,8 +689,6 @@ def test_worker_generate_preview_cleans_temp_artifacts_when_metadata_cannot_be_p
 
 
 def test_worker_generate_preview_splits_vector_parse_clip_cache_blob(tmp_path) -> None:
-    source = tmp_path / "image.svg"
-    source.write_text("<svg/>")
     preview_img = np.zeros((4, 6, 4), dtype=np.uint8)
     cache_payload = {
         "preview_rgba": preview_img.copy(),
@@ -707,7 +705,7 @@ def test_worker_generate_preview_splits_vector_parse_clip_cache_blob(tmp_path) -
         patch("config.TEMP_DIR", str(tmp_path)),
     ):
         result = worker_generate_preview(
-            image_path=str(source),
+            image_path="image.svg",
             lut_path="lut.npy",
             target_width_mm=60.0,
             color_mode="4-Color (RYBW)",

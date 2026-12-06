@@ -104,7 +104,6 @@ function formatValidationDetails(details: unknown[]): string | null {
 }
 
 const STRUCTURED_DETAIL_TRANSLATION_KEYS: ReadonlyMap<string, string> = new Map([
-  ["svg_preview_budget_exceeded", "api_error_svg_preview_budget"],
   ["preview_worker_crashed", "api_error_preview_worker_crashed"],
   ["preview_session_expired", "api_error_preview_expired"],
   ["processing_timeout", "api_error_processing_timeout"],

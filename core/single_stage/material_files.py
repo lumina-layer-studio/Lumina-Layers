@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from config import MATERIALS_DIR, TEMP_DIR
+from . import material_access
 
 _INVALID_WINDOWS_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 INTERNAL_MATERIAL_ROOT_NAMES = frozenset({"_sync", "_solver_cache"})
@@ -390,18 +391,32 @@ def _is_internal_material_directory(directory_name: str) -> bool:
 
 def _discover_saved_material_dirs(
     material_root: Path, *, include_internal: bool = False,
-    snapshot: _MaterialLibrarySnapshot | None = None,
+    snapshot: _MaterialLibrarySnapshot | None = None, denied: set[Path] | None = None,
 ) -> list[Path]:
     """Find archives, excluding internal stores by default and nested runs always."""
     archives: list[Path] = []
     if snapshot is not None:
         snapshot.directory_children[material_root] = None
-    for directory, subdirs, _ in material_root.walk():
+
+    def on_error(error: OSError) -> None:
+        if denied is not None and isinstance(error, PermissionError) and error.filename:
+            denied.add(Path(error.filename))
+
+    for directory, subdirs, files in material_root.walk(on_error=on_error):
+        if not include_internal:
+            subdirs[:] = [name for name in subdirs if not material_access.is_publication_stage(name)]
         archive = directory / "material.json"
         if snapshot is not None:
             snapshot.path_states[directory] = _material_library_path_state(directory)
             snapshot.path_states[archive] = _material_library_path_state(archive)
-        if archive.is_file():
+        try:
+            has_archive = "material.json" in files or archive.is_file()
+        except PermissionError:
+            if denied is not None:
+                denied.add(directory)
+            subdirs.clear()
+            continue
+        if has_archive:
             archives.append(directory)
             subdirs.clear()
             if snapshot is not None:
@@ -419,6 +434,55 @@ def _discover_saved_material_dirs(
                 snapshot.path_states[child] = _material_library_path_state(child)
                 snapshot.directory_children[child] = None
     return archives
+
+
+def accessible_material_dirs(
+    root: Path, *, indexed: set[Path], restricted: set[Path],
+    snapshot: _MaterialLibrarySnapshot | None = None,
+) -> list[Path]:
+    """Check actual read access and retry a denied object once after repair."""
+    denied: set[Path] = set()
+    archives = _discover_saved_material_dirs(root, snapshot=snapshot, denied=denied)
+    for directory in denied:
+        relative = directory.relative_to(root)
+        if relative in indexed and material_access.restore_inheritance(root, directory):
+            try:
+                if (directory / "material.json").is_file():
+                    archives.append(directory)
+                    continue
+            except OSError:
+                pass
+        restricted.add(directory)
+
+    readable: list[Path] = []
+    for directory in archives:
+        archive = directory / "material.json"
+        checked = archive
+        repaired: set[Path] = set()
+        while True:
+            try:
+                checked = archive
+                payload = json.loads(archive.read_bytes())
+                if isinstance(payload, dict):
+                    checked = _resolve_stage_a_params_path(directory, payload)
+                    with checked.open("rb") as reader:
+                        reader.read(1)
+            except PermissionError:
+                if checked not in repaired and material_access.restore_inheritance(root, checked):
+                    repaired.add(checked)
+                    continue
+                restricted.add(directory)
+                break
+            except (ValueError, OSError) as exc:
+                if isinstance(exc.__cause__, PermissionError):
+                    restricted.add(directory)
+                    break
+                # Existing validation handles malformed and missing files.
+            readable.append(directory)
+            break
+    for directory in restricted:
+        material_access.report_denied(root, directory)
+    return readable
 
 
 def _import_target_material_dir(target_root: Path, directory_name: str) -> Path:

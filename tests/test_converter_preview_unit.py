@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures.process import BrokenProcessPool
+from subprocess import CalledProcessError
 import errno
 import inspect
 import io
@@ -2460,14 +2461,18 @@ class TestGeneralExceptionReturns500:
         assert log_extra["error_message"] == "Preview generation failed. Re-run preview and try again."
         assert private_path not in log_extra["error_message"]
 
+    @pytest.mark.parametrize("crash", [
+        BrokenProcessPool("worker was killed"),
+        CalledProcessError(3221225477, "preview"),
+    ])
     def test_preview_worker_crash_returns_503_without_replay(
-        self, tmp_path: Path,
+        self, tmp_path: Path, crash: Exception,
     ) -> None:
         buf = _make_test_image_buf()
         source = tmp_path / "uploaded.png"
         source.write_bytes(buf.getvalue())
         _mock_pool.submit = AsyncMock(
-            side_effect=BrokenProcessPool("worker was killed")
+            side_effect=crash
         )
 
         with (
@@ -2489,7 +2494,7 @@ class TestGeneralExceptionReturns500:
         assert response.status_code == 503
         assert _mock_pool.submit.await_count == 1
         assert not source.exists()
-        assert response.json()["detail"]["code"] == "processing_worker_unavailable"
+        assert response.json()["detail"]["code"] == "preview_worker_crashed"
         assert response.json()["detail"]["recoverable"] is True
 
     def test_preview_vector_source_mismatch_returns_actionable_422(self) -> None:
@@ -2899,13 +2904,29 @@ class TestConverterSourceUploadValidation:
         pool.submit_timed.assert_not_awaited()
         assert not source.exists()
 
-    def test_generic_mime_and_raster_extension_mismatch_remain_accepted(
+    @pytest.mark.parametrize(
+        ("upload_name", "modeling_mode", "image_bytes"),
+        [
+            ("png-content.jpg", "high-fidelity", _make_test_image_buf().getvalue()),
+            (
+                "many-paths.svg",
+                "vector",
+                b'<svg xmlns="http://www.w3.org/2000/svg">'
+                + b'<path d="M0 0L1 0L0 1Z"/>' * 30_300
+                + b"</svg>",
+            ),
+        ],
+        ids=["generic-mime-mismatched-raster-extension", "svg-with-30300-paths"],
+    )
+    def test_valid_source_reaches_preview_worker(
         self,
         tmp_path: Path,
+        upload_name: str,
+        modeling_mode: str,
+        image_bytes: bytes,
     ) -> None:
         worker_result = _create_worker_result_files()
         _mock_pool.submit = AsyncMock(return_value=worker_result)
-        image_bytes = _make_test_image_buf().getvalue()
         session_id = None
 
         with (
@@ -2928,17 +2949,22 @@ class TestConverterSourceUploadValidation:
                 "/api/convert/preview",
                 files={
                     "image": (
-                        "png-content.jpg",
+                        upload_name,
                         image_bytes,
                         "application/octet-stream",
                     )
                 },
-                data={"lut_name": "test_lut", "color_mode": "4-Color"},
+                data={
+                    "lut_name": "test_lut",
+                    "color_mode": "4-Color",
+                    "modeling_mode": modeling_mode,
+                },
             )
 
         try:
             assert response.status_code == 200, response.text
             session_id = response.json()["session_id"]
+            _mock_pool.submit.assert_awaited_once()
         finally:
             if session_id is not None:
                 _test_store.close(session_id)

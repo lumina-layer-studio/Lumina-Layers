@@ -59,6 +59,50 @@ class CoreValidationError(CoreError):
         super().__init__(detail=detail, error_type="core_validation_error")
 
 
+class CloisonneChamberError(CoreValidationError, ValueError):
+    def __init__(self, detail: str):
+        super().__init__(detail)
+        self.error_type = "cloisonne_no_printable_chamber"
+
+
+class CloisonneSolidError(CoreValidationError):
+    def __init__(self, detail: str):
+        super().__init__(detail)
+        self.error_type = "cloisonne_invalid_solid"
+
+
+class CloisonneBudgetError(CoreValidationError):
+    def __init__(self, detail: str):
+        super().__init__(detail)
+        self.error_type = "cloisonne_geometry_budget_exceeded"
+
+
+class InvalidWireMapError(CoreValidationError):
+    def __init__(self, detail: str = (
+        "请选择有效的 PNG、JPEG、WebP、BMP 或独立矢量 SVG 掐丝图。 / "
+        "Choose a valid PNG, JPEG, WebP, BMP or self-contained vector SVG wire map."
+    )):
+        super().__init__(detail)
+        self.error_type = "cloisonne_invalid_wire_map"
+
+
+class WireMapRequiredError(CoreValidationError):
+    def __init__(self, detail: str = (
+        "请先上传自定义掐丝图，再生成模型。 / Upload a custom wire map before generating."
+    )):
+        super().__init__(detail)
+        self.error_type = "cloisonne_wire_map_required"
+
+
+class CloisonneHoleCompensationError(CoreValidationError):
+    def __init__(self, detail: str = (
+        "掐丝生成请关闭 SVG 小洞补偿，或关闭掐丝以使用补偿。 / "
+        "Disable SVG hole compensation to generate cloisonné, or disable cloisonné to compensate holes."
+    )):
+        super().__init__(detail)
+        self.error_type = "cloisonne_svg_hole_compensation_conflict"
+
+
 class InvalidSavedTemplateError(CoreValidationError, ValueError):
     """A saved template could be read but its document is damaged."""
 
@@ -71,6 +115,14 @@ class MaterialSyncBusyError(CoreError, RuntimeError):
 class MaterialRegistryNetworkError(CoreError, RuntimeError):
     def __init__(self, detail: str = "耗材下载连接失败，请检查网络后重试。 / Material download failed; check your network and retry."):
         super().__init__(detail, "material_registry_network")
+
+
+class MaterialRegistryProxyError(MaterialRegistryNetworkError):
+    """The system proxy could not be initialized for a registry request."""
+
+    def __init__(self, detail: str):
+        super().__init__(detail)
+        self.error_type = "material_registry_proxy"
 
 
 class MaterialRegistryTimeoutError(MaterialRegistryNetworkError):
@@ -87,6 +139,17 @@ class MaterialRegistryPackageError(CoreValidationError, ValueError):
 
 class CoatingLayerHeightError(CoreValidationError):
     """The selected nozzle cannot divide the requested film into printable layers."""
+
+
+class LoopMaterialError(CoreValidationError, ValueError):
+    @classmethod
+    def unresolved(cls, material_id: int, reason: str) -> LoopMaterialError:
+        error = cls(
+            f"Loop material identity or preview color is unavailable for slot {material_id}. "
+            "Check the material palette and run preview again."
+        )
+        error.error_type = reason
+        return error
 
 
 class KeychainPlacementError(CoreValidationError):
@@ -230,6 +293,13 @@ class WipeTowerLayoutError(CoreValidationError):
     def __init__(self, detail: str):
         super().__init__(detail)
         self.error_type = "wipe_tower_layout_unavailable"
+
+
+class PuzzleLayoutError(WipeTowerLayoutError):
+    def __init__(self, detail: str, reason: str = "", **measurements: object):
+        super().__init__(detail)
+        self.reason = reason
+        self.measurements = measurements
 
 
 class CoreDependencyError(CoreError):

@@ -32,6 +32,18 @@ describe("computeCoatingPreviewLayers", () => {
     })).toEqual([{ zMin: -0.08, zMax: 0 }]);
   });
 
+  it("places a face-up coating above the backing and the optical stack", () => {
+    expect(computeCoatingPreviewLayers({
+      coatingHeightMm: 0.08,
+      layerHeightMm: 0.08,
+      structureMode: "Single-sided",
+      faceUp: true,
+      enableRelief: false,
+      spacerThickMm: 1.2,
+      visibleColorHeightMm: 0.4,
+    })).toEqual([{ zMin: 1.6, zMax: 1.68 }]);
+  });
+
   it("wraps both exposed faces of a double-sided model", () => {
     expect(computeCoatingPreviewLayers({
       coatingHeightMm: 0.08,

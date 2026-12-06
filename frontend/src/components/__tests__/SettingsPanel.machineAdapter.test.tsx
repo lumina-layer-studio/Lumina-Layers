@@ -231,12 +231,16 @@ describe("SettingsPanel machine adapter registry UI", () => {
   it("renders registry thumbnail and normalizes selected device profile", async () => {
     renderPanel();
 
+    const summary = await screen.findByTestId("machine-adapter-summary");
+    const summaryImage = await within(summary).findByRole("img", { name: "Bambu Lab H2D" });
+
     await openMachineDialog();
     const h2dCard = await screen.findByTestId("machine-adapter-card-bambu-h2d");
     const image = within(h2dCard).getByAltText("Bambu Lab H2D");
+    expect(image.getAttribute("src")).toBe(summaryImage.getAttribute("src"));
     expect(image).toHaveAttribute(
       "src",
-      "/api/system/machine-registry/assets/slicers/BambuStudio/02.07.01.57/assets/bambu-lab-h2d_cover.png",
+      "/api/system/machine-registry/assets/slicers/BambuStudio/02.07.01.57/assets/bambu-lab-h2d_cover.png?trim=true",
     );
     expect(await screen.findByText(/Bambu Lab H2D 0\.4 nozzle/)).toBeInTheDocument();
 
@@ -356,7 +360,7 @@ describe("SettingsPanel machine adapter registry UI", () => {
       screen.getByAltText("Bambu Lab P1S"),
     ).toHaveAttribute(
       "src",
-      "/api/system/machine-registry/assets/slicers/BambuStudio/02.07.01.57/assets/bambu-lab-p1s_cover.png",
+      "/api/system/machine-registry/assets/slicers/BambuStudio/02.07.01.57/assets/bambu-lab-p1s_cover.png?trim=true",
     );
 
     fireEvent.click(p1sCard);

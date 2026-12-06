@@ -1,16 +1,14 @@
+import { selectVisibleCloisonneColorMeshes, sampleWireMapMask } from "../utils/cloisonneWirePreview";
+import { cloisonneWireGold } from "../utils/cloisonneWireMaterial";
 import { StrictMode, createElement } from "react";
 import { act, render } from "@testing-library/react";
 import { afterEach, describe, it, expect, vi } from "vitest";
 import * as THREE from "three";
 import {
   default as CloisonneWire3D,
-  WIRE_COLOR,
-  WIRE_METALNESS,
-  WIRE_ROUGHNESS,
   detectColorEdges,
   rasterizeColorMeshesToGrid,
   resetCloisonneWireGeometryDisposeForTests,
-  selectVisibleCloisonneColorMeshes,
 } from "../components/CloisonneWire3D";
 import { materializePositionAttributeForGeometryBake } from "../utils/threeQuantizedGeometry";
 import { createPreviewSpace } from "../utils/previewSpace";
@@ -186,33 +184,26 @@ describe("CloisonneWire3D — Unit Tests", () => {
     });
   });
 
-  // ---- Gold color constant ----
-
-  describe("gold color constant", () => {
-    it("WIRE_COLOR equals 0xDAA520 (#DAA520)", () => {
-      expect(WIRE_COLOR).toBe(0xdaa520);
-    });
-
-    it("WIRE_COLOR converts to correct RGB components", () => {
-      const r = (WIRE_COLOR >> 16) & 0xff;
-      const g = (WIRE_COLOR >> 8) & 0xff;
-      const b = WIRE_COLOR & 0xff;
-      expect(r).toBe(0xda); // 218
-      expect(g).toBe(0xa5); // 165
-      expect(b).toBe(0x20); // 32
-    });
+  it("reads dark and inverted light strokes while leaving transparent cells empty", () => {
+    const grid = new Int16Array(25);
+    const data = new Uint8ClampedArray(25 * 4);
+    data.set([0, 0, 0, 255], 6 * 4);
+    data.set([255, 255, 255, 255], 12 * 4);
+    const pixels = { width: 5, height: 5, data } as ImageData;
+    const uv = (x: number, y: number): [number, number] => [(x+.5)/5, (y+.5)/5];
+    const dark = sampleWireMapMask(pixels, false, grid, 5, 5, uv);
+    const light = sampleWireMapMask(pixels, true, grid, 5, 5, uv);
+    expect([dark[6],dark[12],dark[18]]).toEqual([1,0,0]);
+    expect([light[6],light[12],light[18]]).toEqual([0,1,0]);
   });
 
-  // ---- MeshStandardMaterial configuration ----
-
-  describe("MeshStandardMaterial configuration", () => {
-    it("WIRE_METALNESS equals 0.6", () => {
-      expect(WIRE_METALNESS).toBe(0.6);
-    });
-
-    it("WIRE_ROUGHNESS equals 0.3", () => {
-      expect(WIRE_ROUGHNESS).toBe(0.3);
-    });
+  it("uses the satin gold physical finish on the quick preview", () => {
+    const material = new THREE.MeshPhysicalMaterial(cloisonneWireGold);
+    expect(material.color.getHexString()).toBe("e8bd59");
+    expect(material.metalness).toBe(.9);
+    expect(material.roughness).toBe(.24);
+    expect(material.clearcoat).toBe(.3);
+    material.dispose();
   });
 
   // ---- Empty colorMeshes returns null ----

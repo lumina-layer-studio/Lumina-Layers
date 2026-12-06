@@ -10,6 +10,12 @@ writer writes the final package once.
 本文说明当前 3MF 导出边界及配置归属。Lumina 提供用户选择的设备和材料事实、几何、
 布局及明确的产品工艺值；FatCat 合成切片器项目元数据，固定版本的 `neroued-3mf` 单次写出最终包。
 
+## AnycubicSlicerNext 精细层高 / Fine layers
+
+在 AnycubicSlicerNext 2.0.0.7 中，请保留并直接打开 Lumina 原始 3MF 来切片和导出 G-code。若工程使用低于机型默认下限的层高（例如 0.04 mm 顶膜），另存项目后重新打开副本可能会恢复默认下限，导致精细层丢失。
+
+In AnycubicSlicerNext 2.0.0.7, keep the original Lumina 3MF and open it directly to slice and export G-code. Reopening a project copy saved by the slicer can restore the printer’s default minimum layer height and omit finer layers, including a 0.04 mm top coating.
+
 ## Code entry points / 代码入口
 
 New callers import from `utils.slicer_3mf_writer`:

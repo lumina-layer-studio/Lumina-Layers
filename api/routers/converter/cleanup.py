@@ -17,8 +17,10 @@ from api.schemas.converter import (
     CleanupSessionFilesRequest,
     CleanupSessionFilesResponse,
 )
-from api.session_store import SessionStore
+from api.session_store import SessionStore, session_asset_lock
 from api.structured_logging import get_logger
+
+from .wire_map_assets import wire_map_thumbnail_id
 
 router = APIRouter()
 log = get_logger(__name__)
@@ -49,7 +51,7 @@ def _collect_regeneration_input_paths(session_data: dict | None) -> set[str]:
     if not session_data:
         return set()
     keep_paths: set[str] = _collect_preview_cache_artifact_paths(session_data)
-    for key in ("image_path", "lut_path"):
+    for key in ("image_path", "lut_path", "cloisonne_wire_map_path"):
         path = session_data.get(key)
         if not isinstance(path, str) or not path:
             continue
@@ -69,12 +71,19 @@ def cleanup_session_files(
     """Delete intermediate files for a session, preserving specified file IDs.
     删除 session 的中间文件（预览 PNG、GLB 等），保留指定的文件 ID（如已下载的 3MF）。
     """
+    with session_asset_lock(body.session_id):
+        return _cleanup_session_files(body, registry, store)
+
+
+def _cleanup_session_files(body: CleanupSessionFilesRequest, registry: FileRegistry,
+                           store: SessionStore) -> CleanupSessionFilesResponse:
+    session = store.get(body.session_id) or {}
     keep_file_ids = set(body.keep_file_ids) if body.keep_file_ids else set()
+    if thumbnail_id := wire_map_thumbnail_id(session):
+        keep_file_ids.add(thumbnail_id)
     session_entries = registry.get_session_entries(body.session_id)
     valid_keep_file_ids: set[str] = set()
-    keep_paths: set[str] = _collect_regeneration_input_paths(
-        store.get(body.session_id)
-    )
+    keep_paths = _collect_regeneration_input_paths(session)
     for file_id in keep_file_ids:
         entry = session_entries.get(file_id)
         if entry is None:

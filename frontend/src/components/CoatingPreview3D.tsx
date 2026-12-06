@@ -9,6 +9,7 @@ export interface CoatingPreview3DProps {
   coatingHeightMm: number;
   layerHeightMm: number;
   structureMode: string;
+  faceUp: boolean;
   enableRelief: boolean;
   spacerThickMm: number;
   visibleColorHeightMm: number;
@@ -25,6 +26,7 @@ export default function CoatingPreview3D({
   coatingHeightMm,
   layerHeightMm,
   structureMode,
+  faceUp,
   enableRelief,
   spacerThickMm,
   visibleColorHeightMm,
@@ -77,6 +79,7 @@ export default function CoatingPreview3D({
     return computeCoatingPreviewLayers({
       coatingHeightMm,
       layerHeightMm,
+      faceUp,
       structureMode,
       enableRelief,
       spacerThickMm,
@@ -99,6 +102,7 @@ export default function CoatingPreview3D({
     backingMesh,
     coatingHeightMm,
     expandedGeometry,
+    faceUp,
     enableRelief,
     enabled,
     layerHeightMm,
@@ -114,7 +118,7 @@ export default function CoatingPreview3D({
       {descriptors.map((descriptor, index) => (
         <mesh
           key={`${index}-${descriptor.position[2]}`}
-          name={index === 0 ? "coating_bottom" : "coating_top"}
+          name={index === 0 && !faceUp ? "coating_bottom" : "coating_top"}
           geometry={geometry}
           material={material}
           dispose={null}

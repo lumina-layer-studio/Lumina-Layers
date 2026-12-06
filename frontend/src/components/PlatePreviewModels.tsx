@@ -33,7 +33,7 @@ import KeychainRing3D from "./KeychainRing3D";
 import FridgeMagnet3D from "./FridgeMagnet3D";
 import LargeFormatTileOverlay3D from "./LargeFormatTileOverlay3D";
 import { computePuzzleOverlayPlacement } from "./puzzleOverlay3DUtils";
-import type { PreviewModelBounds } from "./Scene3D";
+import type { PreviewSpaceBounds } from "../utils/previewSpace";
 
 const MAX_BACKING_MASK_DIM = 512;
 const EMPTY_STRING_RECORD: Record<string, string> = Object.freeze({});
@@ -313,7 +313,7 @@ interface PlateObject3DItemProps {
   isSpacePanActive: boolean;
   onSelectObject: (objectId: string) => void;
   onGlbError: (url: string) => void;
-  onActiveCanvasBoundsChange?: (sourceUrl: string, bounds: PreviewModelBounds | null) => void;
+  onActiveCanvasBoundsChange?: (sourceUrl: string, bounds: PreviewSpaceBounds | null) => void;
 }
 
 /**
@@ -343,10 +343,10 @@ const PlateObject3DItem = memo(function PlateObject3DItem({
   onActiveCanvasBoundsChange,
 }: PlateObject3DItemProps) {
   const [hovered, setHovered] = useState(false);
-  const localModelBounds: PreviewModelBounds | null = null;
+  const localModelBounds: PreviewSpaceBounds | null = null;
   const [localCanvasBoundsState, setLocalCanvasBoundsState] = useState<{
     url: string;
-    bounds: PreviewModelBounds;
+    bounds: PreviewSpaceBounds;
   } | null>(null);
   const isSelectedRef = useRef(isSelected);
   isSelectedRef.current = isSelected;
@@ -541,7 +541,7 @@ const PlateObject3DItem = memo(function PlateObject3DItem({
   );
 
   const handleCanvasBounds = useCallback(
-    (sourceUrl: string, bounds: PreviewModelBounds | null) => {
+    (sourceUrl: string, bounds: PreviewSpaceBounds | null) => {
       setLocalCanvasBoundsState((curr) => {
         if (bounds) return { url: sourceUrl, bounds };
         return curr?.url === sourceUrl ? null : curr;
@@ -611,7 +611,7 @@ const PlateObject3DItem = memo(function PlateObject3DItem({
     ) {
       return null;
     }
-    let displayCanvasBounds: PreviewModelBounds | null = null;
+    let displayCanvasBounds: PreviewSpaceBounds | null = null;
     if (activeCanvasBounds) {
       const min = previewSpace.toDisplayPoint({
         x: activeCanvasBounds.minX,
@@ -689,7 +689,7 @@ const PlateObject3DItem = memo(function PlateObject3DItem({
 
   // Fallback bounds from ObjectTransform so even while GLB builds, KeychainRing3D /
   // FridgeMagnet3D can still render cleanly at the object's footprint!
-  const effectiveOverlayBounds: PreviewModelBounds = useMemo(() => {
+  const effectiveOverlayBounds: PreviewSpaceBounds = useMemo(() => {
     if (previewSpace?.displayBounds) {
       return previewSpace.displayBounds;
     }
@@ -842,7 +842,7 @@ export interface PlatePreviewModelsProps {
   plate: PlatePlan;
   selectedObjectId: string | null;
   previewActive: boolean;
-  onPreviewCanvasBoundsChange?: (sourceUrl: string, bounds: PreviewModelBounds | null) => void;
+  onPreviewCanvasBoundsChange?: (sourceUrl: string, bounds: PreviewSpaceBounds | null) => void;
   onReadyChange?: (ready: boolean) => void;
   isSpacePanActive: boolean;
 }

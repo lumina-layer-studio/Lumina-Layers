@@ -24,7 +24,7 @@ manifold3d>=3.4.0
 packaging>=25.0
 fastapi
 uvicorn
-httpx
+httpx[socks]
 cryptography>=44.0.0,<46.0.0
 numba
 msgpack
@@ -33,7 +33,7 @@ psutil>=5.9.8
 # Creative Workshop module backends: private, hash-verified environments.
 uv==0.13.7
 # Vectorizer (C++ image-to-SVG)
-neroued-vectorizer>=0.1.1
+neroued-vectorizer>=0.3.0
 # 3MF writer (C++ streaming 3MF with Production Extension).
 # Official PyPI release includes Production layout and Windows native paths.
 neroued-3mf==0.4.2

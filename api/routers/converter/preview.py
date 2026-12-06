@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 from concurrent.futures.process import BrokenProcessPool
+from subprocess import CalledProcessError
 import json
 import os
 import pickle
@@ -57,9 +58,10 @@ from api.schemas.responses import (
     AutoDetectColorsResponse,
     CropResponse,
     HeightmapUploadResponse,
+    WireMapUploadResponse,
     PreviewResponse,
 )
-from api.session_store import SessionStore
+from api.session_store import SessionStore, session_asset_lock
 from api.structured_logging import bind_session_id, get_logger
 from api.visible_region_cache import schedule_visible_region_cache_prewarm
 from api.worker_pool import WorkerPoolManager
@@ -90,6 +92,7 @@ from core.material_dynamic_solver import (
 from core.vector_large_format import inspect_svg_large_format_support, normalize_large_format_source_basename
 from utils.lut_manager import LUTManager
 
+from .wire_map_assets import retire_wire_map, swap_wire_map
 from .async_glb import get_glb_status, schedule_glb_build
 from .common import (
     EPHEMERAL_PREVIEW_TTL_SECONDS,
@@ -1216,6 +1219,7 @@ async def convert_preview(
         is_svg_upload = str(temp_path).lower().endswith(".svg")
         _validate_svg_hole_compensation(
             enabled=svg_hole_compensation_enabled,
+            color_mode=color_mode, material_source=material_source,
             image_path=temp_path,
             modeling_mode=modeling_mode,
         )
@@ -1329,7 +1333,7 @@ async def convert_preview(
         raise to_http_exception(exc, "preview inputs") from exc
     except (DynamicMaterialCandidateError, DynamicMaterialSolverError) as e:
         _handle_core_error(e, "preview generation")
-    except BrokenProcessPool as e:
+    except (BrokenProcessPool, CalledProcessError) as e:
         raise to_http_exception(e, "preview") from e
     except ROUTER_HANDLED_ERRORS as e:
         public_detail = _public_pipeline_validation_detail(
@@ -2708,3 +2712,87 @@ async def upload_heightmap(
         color_height_map=color_height_map,
         warnings=warnings,
     )
+
+
+def _wire_map_target_size(session: dict) -> tuple[float, float]:
+    if session.get("preview_cache") is not None:
+        cache, _ = _require_preview_cache_for_layer_images(session)
+        if cache.get("target_w") and cache.get("target_h"):
+            return cache["target_w"], cache["target_h"]
+        rgb = _require_preview_cache_for_heightmap(session).get("matched_rgb")
+        if rgb is not None:
+            return rgb.shape[1], rgb.shape[0]
+    path = session.get("image_path")
+    if path and Path(path).is_file():
+        if Path(path).suffix.lower() == ".svg":
+            ratio = _parse_svg_aspect_ratio(str(path))
+            if ratio:
+                return 1., ratio
+        else:
+            with Image.open(path) as image:
+                return image.size
+    raise preview_session_expired("请先预览主图。 / Preview the artwork before uploading a wire map.")
+
+
+@router.post("/upload-cloisonne-wire-map")
+async def upload_cloisonne_wire_map(
+    wire_map: UploadFile = File(...), session_id: str = Form(...),
+    store: SessionStore = Depends(get_session_store), registry: FileRegistry = Depends(get_file_registry),
+) -> WireMapUploadResponse:
+    from core.cloisonne_wire_map import FORMATS, wire_map_thumbnail
+    from core.errors import CloisonneBudgetError, InvalidWireMapError
+
+    session = _require_session(store, session_id)
+    target_w, target_h = _wire_map_target_size(session)
+    filename = wire_map.filename or ""
+    suffix = Path(filename).suffix.lower()
+    if not suffix and wire_map.content_type == "image/svg+xml":
+        suffix = ".svg"
+    if (not filename or filename != Path(filename).name or "\\" in filename or "\0" in filename
+            or suffix not in {*FORMATS, ".svg"}):
+        raise to_http_exception(InvalidWireMapError(), "upload_wire_map")
+
+    path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=TEMP_DIR, prefix="wire_map_", suffix=suffix, delete=False) as file:
+            path = Path(file.name)
+            while chunk := await wire_map.read(1024 * 1024):
+                if file.tell() + len(chunk) > 64 * 1024 * 1024:
+                    raise CloisonneBudgetError("Reduce the wire map file to 64 MiB or less.")
+                file.write(chunk)
+        thumbnail, size = await asyncio.to_thread(wire_map_thumbnail, path)
+        kind = "svg" if suffix == ".svg" else "raster"
+        with session_asset_lock(session_id):
+            thumb_id = registry.register_bytes(session_id, _image_to_png_bytes(thumbnail), "wire_map_thumb.png")
+            url = f"/api/files/{thumb_id}"
+            try:
+                retired = swap_wire_map(store, session_id, {
+                    "cloisonne_wire_map_path": str(path), "cloisonne_wire_map_kind": kind,
+                    "cloisonne_wire_map_size": size, "cloisonne_wire_map_filename": filename,
+                    "cloisonne_wire_map_thumbnail_url": url,
+                })
+            except Exception:
+                registry.cleanup_file(thumb_id)
+                raise
+            path = None
+            retire_wire_map(store, registry, session_id, *retired)
+        w, h = size
+        warnings = []
+        if HeightmapLoader._check_aspect_ratio(w, h, target_w, target_h, max_deviation=.05):
+            warnings.append("掐丝图与主图比例相差超过 5%，生成时会拉伸对齐。 / "
+                            "Aspect ratios differ by more than 5%. The wire map will stretch to fit the artwork.")
+        return WireMapUploadResponse(thumbnail_url=url, original_size=size, kind=kind, warnings=warnings)
+    except CoreError as exc:
+        raise to_http_exception(exc, "upload_wire_map") from exc
+    finally:
+        if path is not None:
+            path.unlink(missing_ok=True)
+
+
+@router.delete("/cloisonne-wire-map/{session_id}", status_code=204)
+def clear_cloisonne_wire_map(session_id: str, store: SessionStore = Depends(get_session_store),
+                             registry: FileRegistry = Depends(get_file_registry)) -> None:
+    with session_asset_lock(session_id):
+        _require_session(store, session_id)
+        retired = swap_wire_map(store, session_id, {})
+        retire_wire_map(store, registry, session_id, *retired)

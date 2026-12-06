@@ -432,6 +432,21 @@ def test_qidi_auto_layout_respects_real_template_bed_exclusions(
     assert _layout_is_safe(placement, request)
 
 
+def test_q2_rib_tower_reserves_native_sliced_footprint() -> None:
+    writer = BambuStudio3MFWriter("qidi.3mf", printer_id="qidi-q2", slicer="QIDIStudio")
+    _add_material_boxes(writer, width=32.0, depth=14.7)
+    request = _placement_request(writer)
+    assert request.tower_square_rib_body
+    assert request.tower_rib_width == 8
+    assert request.tower_infill_spacing_ratio == 1.5
+    assert request.purge_volume >= 45
+    placement = writer._get_wipe_tower_placement()
+    assert placement and not placement.requires_manual_adjustment
+    # Q2 0.4 mm, four materials: the native CLI deposits up to 59.5 mm
+    # from the tower origin on the 270 mm plate.
+    assert placement.tower_x + 59.5 < 270
+
+
 def test_p1s_auto_layout_uses_compact_right_side_tower() -> None:
     writer = BambuStudio3MFWriter(
         "p1s-auto-layout.3mf",

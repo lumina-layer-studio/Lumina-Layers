@@ -151,6 +151,7 @@ describe("buildAdvancedParams — groups populated when toggles enabled", () => 
     const result = buildAdvancedParams(
       makeState({
         generateWarnings: [
+          "anycubic_save_copy_fine_layer_notice",
           "wipe_tower_manual_adjustment_required",
           "wipe_tower_manual_adjustment_required",
         ],
@@ -316,6 +317,10 @@ describe("buildAdvancedParams — groups populated when toggles enabled", () => 
     expect(result.outline).toEqual({ enable_outline: true, outline_width: 1.5 });
     expect(result.cloisonne).toEqual({
       enable_cloisonne: true,
+      cloisonne_wire_source: "structural",
+      cloisonne_fill_mode: "printed",
+      cloisonne_enamel_mode: "auto",
+      cloisonne_wire_profile: "bevel",
       wire_width_mm: 0.4,
       wire_height_mm: 0.4,
     });
@@ -465,6 +470,10 @@ describe("buildAdvancedParams — groups populated when toggles enabled", () => 
     });
     expect(result.cloisonne).toEqual({
       enable_cloisonne: false,
+      cloisonne_wire_source: null,
+      cloisonne_fill_mode: null,
+      cloisonne_enamel_mode: null,
+      cloisonne_wire_profile: null,
       wire_width_mm: null,
       wire_height_mm: null,
     });
@@ -1004,6 +1013,10 @@ const arbConverterState: fc.Arbitrary<ConverterState> = fc
     outline_width: arbPositiveFinite,
 
     enable_cloisonne: fc.boolean(),
+    cloisonne_wire_source: fc.constantFrom("structural", "lineart", "svg", "palette"),
+    cloisonne_fill_mode: fc.constantFrom("printed", "empty"),
+    cloisonne_enamel_mode: fc.constantFrom("auto", "optical", "flat"),
+    cloisonne_wire_profile: fc.constantFrom("bevel", "flat"),
     wire_width_mm: arbPositiveFinite,
     wire_height_mm: arbPositiveFinite,
 
@@ -1134,6 +1147,10 @@ describe("Property P6: disabled toggle null consistency (Validates: Requirements
           expect(full.outline.outline_width).toBeNull();
         }
         if (full.cloisonne.enable_cloisonne === false) {
+          expect(full.cloisonne.cloisonne_wire_source).toBeNull();
+          expect(full.cloisonne.cloisonne_fill_mode).toBeNull();
+          expect(full.cloisonne.cloisonne_enamel_mode).toBeNull();
+          expect(full.cloisonne.cloisonne_wire_profile).toBeNull();
           expect(full.cloisonne.wire_width_mm).toBeNull();
           expect(full.cloisonne.wire_height_mm).toBeNull();
         }

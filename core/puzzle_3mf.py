@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
-from core.export_materials import resolve_preview_color_for_slot
+from core.export_materials import cloisonne_wire_material_name, resolve_preview_color_for_slot
 
 if TYPE_CHECKING:
     from utils.fatcat_metadata import MetadataTarget
@@ -60,6 +60,7 @@ def assemble_puzzle_3mf(
     material_types: Mapping[str, str | None] | None = None,
     native_filament_profiles: Mapping[str, str] | None = None,
     external_spool_material: str | None = None,
+    separate_print_positions: bool = False,
 ) -> str:
     """Write puzzle metadata through Fat Cat while retaining Lumina placement.
 
@@ -103,23 +104,24 @@ def assemble_puzzle_3mf(
 
     from utils.slicer_3mf_writer import MergedSlicer3MFWriter, MergedItem
 
-    coating = next(
-        (slot for slots in piece_slots for slot in slots if slot.slot_name == "Coating"),
-        None,
-    )
-    if slot_names and coating is not None:
-        slot_names = list(dict.fromkeys([*slot_names, coating.slot_name]))
-        preview_colors = {
-            **(preview_colors or {}),
-            coating.slot_name: _resolve_preview_rgb_for_material_name(
-                coating.slot_name, coating.slot_id, None, coating.preview_color,
-            ),
-        }
+    auxiliary_names = ("Coating", cloisonne_wire_material_name(slot_names or ()))
+    if slot_names:
+        slot_names = list(slot_names)
+        preview_colors = dict(preview_colors or {})
+        for name in auxiliary_names:
+            slot = next((s for slots in piece_slots for s in slots if s.slot_name == name), None)
+            if slot is not None:
+                if name not in slot_names:
+                    slot_names.append(name)
+                preview_colors[name] = _resolve_preview_rgb_for_material_name(
+                    name, slot.slot_id, None, slot.preview_color,
+                )
     selected_piece_slots = _select_puzzle_palette_slots(
         piece_slots=piece_slots,
         slot_names=slot_names,
         preview_colors=preview_colors,
         slot_index_by_name=slot_index_by_name,
+        auxiliary_names=auxiliary_names,
     )
 
     # MergedItem translations are bbox minima; puzzle offsets use build_transforms below.
@@ -148,6 +150,7 @@ def assemble_puzzle_3mf(
         items,
         Path(output_path),
         build_transforms=build_transforms,
+        **({"separate_print_positions": True} if separate_print_positions else {}),
         overview_png_bytes=overview_png_bytes,
         metadata_target=metadata_target,
         printer_id=printer_id,
@@ -174,6 +177,7 @@ def _select_puzzle_palette_slots(
     slot_names: list[str] | None,
     preview_colors: dict[object, object] | None,
     slot_index_by_name: Mapping[str, int] | None,
+    auxiliary_names: tuple[str, ...] = ("Coating",),
 ) -> list[tuple[Any, ...]]:
     """Select each source's slots in the final global puzzle palette order.
 
@@ -195,7 +199,7 @@ def _select_puzzle_palette_slots(
     source_indexes = slot_index_by_name or {
         name: index for index, name in enumerate(palette)
     }
-    optical_palette_size = len(palette) - ("Coating" in palette)
+    optical_palette_size = sum(name not in auxiliary_names for name in palette)
     selected_by_piece: list[tuple[Any, ...]] = []
     for source_slots in piece_slots:
         slots_by_index = {int(slot.slot_id): slot for slot in source_slots}
@@ -205,7 +209,7 @@ def _select_puzzle_palette_slots(
         for output_index, name in enumerate(palette):
             source_index = int(source_indexes.get(name, output_index))
             source_slot = next((slot for slot in source_slots if slot.slot_name == name), None)
-            if source_slot is None and name != "Coating" and len(source_slots) >= optical_palette_size:
+            if source_slot is None and name not in auxiliary_names and len(source_slots) >= optical_palette_size:
                 # Full piece palettes retain unused slots as "Slot N".
                 # ColorSystem.map indexes layer codes, which can differ from
                 # the exported palette order. Never borrow another named slot.

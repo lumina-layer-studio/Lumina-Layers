@@ -1,6 +1,56 @@
 """Translate generation requests into the existing worker parameter contract."""
 
-from api.schemas.converter import ConvertGenerateRequest
+from pathlib import Path
+
+from fastapi import HTTPException
+
+from api.errors import to_http_exception
+from api.schemas.converter import CloisonneOptions, ConvertGenerateRequest
+from core.errors import CloisonneHoleCompensationError, WireMapRequiredError
+
+
+def build_cloisonne_options(request: CloisonneOptions) -> dict:
+    return {
+        "enable_cloisonne": request.enable_cloisonne,
+        "wire_width_mm": request.wire_width_mm,
+        "wire_height_mm": request.wire_height_mm,
+        "cloisonne_fill_mode": request.cloisonne_fill_mode,
+        "cloisonne_wire_source": request.cloisonne_wire_source,
+        "cloisonne_enamel_mode": request.cloisonne_enamel_mode,
+        "cloisonne_wire_profile": request.cloisonne_wire_profile,
+        **({"cloisonne_wire_map_invert": request.cloisonne_wire_map_invert} if request.cloisonne_wire_source == "custom" else {}),
+    }
+
+
+def validate_cloisonne_options(request: CloisonneOptions, sources: tuple[str, ...] = ()) -> None:
+    if not request.enable_cloisonne:
+        return
+    if request.svg_hole_compensation_enabled:
+        raise to_http_exception(CloisonneHoleCompensationError(), "cloisonne")
+    if request.cloisonne_wire_source == "svg" and any(not path.lower().endswith(".svg") for path in sources):
+        raise HTTPException(422, detail=(
+            "原生 SVG 金丝需要每张图都是 SVG。 / Native SVG wire source requires an SVG input for each item."
+        ))
+
+
+def session_wire_map_params(request: CloisonneOptions, session_data: dict) -> dict:
+    if not request.enable_cloisonne or request.cloisonne_wire_source != "custom":
+        return {}
+    path = session_data.get("cloisonne_wire_map_path")
+    if not path or not Path(path).is_file() or Path(path).is_symlink():
+        raise to_http_exception(WireMapRequiredError(), "cloisonne")
+    return {"cloisonne_wire_map_path": path}
+
+
+def validate_tiled_wire_source(request: ConvertGenerateRequest) -> None:
+    validate_cloisonne_options(request)
+    if request.enable_cloisonne and request.cloisonne_wire_source == "svg":
+        raise HTTPException(status_code=422, detail={
+            "code": "cloisonne_svg_tiling_unsupported",
+            "message": "原生 SVG 金丝请使用单件生成，分块请改选结构线。 / "
+                       "Generate a single piece for native SVG wire or select structural wire for tiles.",
+            "recoverable": True,
+        })
 
 
 def build_common_generation_params(request: ConvertGenerateRequest) -> dict:
@@ -8,6 +58,7 @@ def build_common_generation_params(request: ConvertGenerateRequest) -> dict:
     return {
         "spacer_thick": request.spacer_thick,
         "backing_infill_density_percent": request.backing_infill_density_percent,
+        "face_orientation": request.face_orientation,
         "structure_mode": request.structure_mode.value,
         "color_mode": request.color_mode.value,
         "loop_width": request.loop_width,
@@ -26,9 +77,7 @@ def build_common_generation_params(request: ConvertGenerateRequest) -> dict:
         "enable_cleanup": request.enable_cleanup,
         "enable_outline": request.enable_outline,
         "outline_width": request.outline_width,
-        "enable_cloisonne": request.enable_cloisonne,
-        "wire_width_mm": request.wire_width_mm,
-        "wire_height_mm": request.wire_height_mm,
+        **build_cloisonne_options(request),
         "enable_coating": request.enable_coating,
         "coating_height_mm": request.coating_height_mm,
         "coating_material": request.coating_material.model_dump() if request.coating_material else None,

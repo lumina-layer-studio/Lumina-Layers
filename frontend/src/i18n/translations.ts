@@ -781,6 +781,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "所选 3MF 模板的喷头分配不完整。请在 Bambu Studio 中为每种耗材指定喷头，或选择自动耗材分组，然后保存并重新导入模板。",
     en: "The selected 3MF template has incomplete nozzle assignments. In Bambu Studio, assign every material to a nozzle or choose automatic material grouping, then save and import the template again.",
   },
+  api_error_preview_worker_crashed: {
+    zh: "预览进程意外退出。图片过大或路径过于复杂时，内存可能不足。原图和当前设置已保留，请简化路径或降低图片分辨率后重试。",
+    en: "The preview process stopped unexpectedly. Complex paths or a large image may have exhausted memory. Your image and settings are intact. Simplify the paths or lower the image resolution and retry.",
+  },
   api_error_preview_expired: {
     zh: "当前预览已过期（图片与参数均已保留），请重新运行预览。",
     en: "The current preview has expired (your image and settings are intact). Run preview again.",
@@ -6524,6 +6528,16 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "控制深层背板的填充率，平面拼图也可使用。靠近观赏面的保护区域始终保持 100% 实心；浮雕模式固定为 100%。",
     en: "Controls infill in the deeper backing, including flat puzzles. The protected zone next to the viewing surface always stays 100% solid; relief mode stays at 100%.",
   },
+  viewing_face: { zh: "观赏面朝向", en: "Viewing Face" },
+  face_down: { zh: "朝下", en: "Face Down" },
+  face_up: { zh: "朝上", en: "Face Up" },
+  viewing_face_hint: {
+    zh: "朝下（推荐）时，图案自动水平镜像，成品正面呈现打印板的光滑或纹理效果。朝上时，图案按原方向打印在顶层，可直接观察图案成形并保留顶面纹理。",
+    en: "Face Down (recommended) mirrors the image horizontally and gives the artwork the finish of the build plate. Face Up prints the artwork on top in its original orientation, so the pattern stays visible during printing and takes on the top layer finish.",
+  },
+  face_double: { zh: "双面打印的正反两面均为观赏面", en: "Both sides are viewing surfaces in double-sided mode." },
+  face_fixed_up: { zh: "当前模式将图案打印在顶层，观赏面固定朝上", en: "This mode prints the artwork on top, fixing the viewing face upwards." },
+  face_model_surface: { zh: "观赏面由所选模型表面决定", en: "The selected model surface determines the viewing face." },
   basic_structure_mode: {
     zh: "单面/双面打印",
     en: "Single/Double-sided Printing",
@@ -6677,6 +6691,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   large_format_partial_result: {
     zh: "仅部分切片生成成功。下载包缺少以下切片：{tiles}。请重新生成这些部分后再拼装。",
     en: "Only some tiles were generated. The download is missing: {tiles}. Generate these tiles again before assembling the model.",
+  },
+  anycubic_save_copy_fine_layer_notice: {
+    zh: "请保留 Lumina 生成的原始 3MF，并直接用它切片和导出 G-code。在 AnycubicSlicerNext 中另存项目后，重开副本可能会恢复系统默认的最低层高，丢失 0.04 mm 等精细层。",
+    en: "Keep the original 3MF from Lumina and use it to slice and export G-code. Reopening a copy saved in AnycubicSlicerNext can restore the printer’s default minimum layer height and omit fine layers such as 0.04 mm.",
   },
   wipe_tower_manual_adjustment_title: {
     zh: "打印前请手动检查摆放",
@@ -6949,24 +6967,150 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     en: "Enable Cloisonné",
   },
   cloisonne_enable_hint: {
-    zh: "沿色块边界生成凸起线条，形成类似掐丝珐琅的分隔效果。",
-    en: "Raises lines along color boundaries to create a cloisonné-style separated look.",
+    zh: "将主轮廓、线稿或 SVG 路径立成直插底板的凸起金丝，支持多色直打填釉或留空槽手工滴胶（启用后会关闭浮雕与 SVG 补洞）。",
+    en: "Raises structural contours, line art, or SVG paths into full-depth gold walls for multi-color printed enamel or hollow resin filling (disables relief and SVG hole compensation).",
+  },
+  cloisonne_wire_source: {
+    zh: "金丝来源",
+    en: "Wire Source",
+  },
+  cloisonne_wire_source_hint: {
+    zh: "决定金丝按什么规律走线。普通插画和照片推荐「结构轮廓」，黑白线稿选「线稿中心」，上传 SVG 时可选「原生 SVG」。",
+    en: "Controls how gold wire paths are extracted. Use Structural for illustrations and photos, Line Art for ink drawings, or Native SVG for uploaded SVG files.",
+  },
+  cloisonne_wire_source_structural: {
+    zh: "结构轮廓",
+    en: "Structural",
+  },
+  cloisonne_wire_source_lineart: {
+    zh: "线稿中心",
+    en: "Line Art",
+  },
+  cloisonne_wire_source_svg: {
+    zh: "原生 SVG",
+    en: "Native SVG",
+  },
+  cloisonne_wire_source_custom: { zh: "自定义掐丝图", en: "Custom Map" },
+  cloisonne_wire_source_desc_custom: { zh: "用单独上传的线稿布丝，釉色取自主图。", en: "Use a separate drawing for the wire and the artwork for the enamel." },
+  cloisonne_wire_source_desc_custom_empty: {
+    zh: "用单独上传的线稿布丝，空槽滴胶仅打印白底板与金色围堰。",
+    en: "Use a separate drawing for the wire; Hollow mode prints only the white base and gold walls.",
+  },
+  wire_map_image: { zh: "上传掐丝图", en: "Wire Map Image" },
+  wire_map_clear: { zh: "清除", en: "Clear" },
+  wire_map_invert: { zh: "黑底白线反色", en: "Invert light-on-dark lines" },
+  wire_map_invert_hint: { zh: "默认沿深色线条布丝。黑底白线的图请开启反色。", en: "Use this for white lines on a dark background." },
+  wire_map_required: { zh: "请先上传掐丝图，再生成模型。", en: "Upload a wire map before generating." },
+  wire_map_pending: { zh: "已选择文件，预览主图后会自动上传。", en: "File selected. Preview the artwork to upload it." },
+  wire_map_uploading: { zh: "正在上传掐丝图…", en: "Uploading wire map…" },
+  wire_map_upload_failed: { zh: "掐丝图上传失败，请重新选择文件。", en: "Wire map upload failed. Select the file again." },
+  wire_map_clear_failed: { zh: "清除失败，请重试。", en: "Could not clear the wire map. Try again." },
+  cloisonne_wire_source_palette: {
+    zh: "传统色区",
+    en: "Color Regions",
+  },
+  cloisonne_wire_source_desc_structural: {
+    zh: "仅沿主结构大轮廓起金丝，保留脸部和渐变内部平滑过渡。",
+    en: "Places gold wire along major structural outlines while keeping faces and gradients unbroken.",
+  },
+  cloisonne_wire_source_desc_lineart: {
+    zh: "提取白底或彩底暗墨笔画中心线起丝，避免双边套描。",
+    en: "Traces dark ink stroke centerlines on white or colored drawings without double walls.",
+  },
+  cloisonne_wire_source_desc_svg: {
+    zh: "直接按上传的 SVG 闭合边界与开放描边起丝。",
+    en: "Builds gold walls directly from the uploaded SVG's shapes, holes, and open strokes.",
+  },
+  cloisonne_wire_source_desc_palette: {
+    zh: "沿全部量化色块共享边起丝，适合平涂徽章或传统色块画。",
+    en: "Traces every shared quantized color boundary; best for flat badges and poster art.",
+  },
+  cloisonne_fill_mode: {
+    zh: "填釉工艺",
+    en: "Fill Craft",
+  },
+  cloisonne_fill_mode_hint: {
+    zh: "「多色直打」连同彩色釉面一次打完；「空槽滴胶」只打底板与高金丝空槽，适合手工点彩砂或滴胶。",
+    en: "Printed builds full multi-color enamel alongside the gold walls; Hollow prints only the base and raised gold cells for resin or sand inlay.",
+  },
+  cloisonne_fill_mode_printed: {
+    zh: "多色直打",
+    en: "Printed",
+  },
+  cloisonne_fill_mode_empty: {
+    zh: "空槽滴胶",
+    en: "Hollow",
+  },
+  cloisonne_enamel_mode: {
+    zh: "釉面着色",
+    en: "Enamel Shading",
+  },
+  cloisonne_enamel_mode_hint: {
+    zh: "「自动匹配」在结构/线稿/SVG 模式下保留釉室内多色光学混色，在传统色区下用单室平涂；也可手动指定。",
+    en: "Auto keeps multi-layer optical mixing inside cells for Structural, Line Art, and SVG modes, and uses flat fills for Color Regions.",
+  },
+  cloisonne_enamel_mode_auto: {
+    zh: "自动匹配",
+    en: "Auto",
+  },
+  cloisonne_enamel_mode_optical: {
+    zh: "光学混色",
+    en: "Optical",
+  },
+  cloisonne_enamel_mode_flat: {
+    zh: "单室平涂",
+    en: "Flat Fill",
+  },
+  cloisonne_wire_profile: {
+    zh: "金丝截面",
+    en: "Wire Profile",
+  },
+  cloisonne_wire_profile_hint: {
+    zh: "「斜肩光带」在丝冠做双斜角以增强丝绸金反光；「平顶丝壁」保留等宽平顶截面。",
+    en: "Beveled shapes a dual-chamfered crown to catch light on silk gold filament; Flat Top keeps a uniform rectangular wall.",
+  },
+  cloisonne_wire_profile_bevel: {
+    zh: "斜肩光带",
+    en: "Beveled",
+  },
+  cloisonne_wire_profile_flat: {
+    zh: "平顶丝壁",
+    en: "Flat Top",
   },
   cloisonne_wire_width: {
     zh: "金属丝宽度",
     en: "Wire Width",
   },
   cloisonne_wire_width_hint: {
-    zh: "掐丝珐琅金属丝的水平宽度（毫米）。值越大金属丝越粗，掐丝效果越明显。",
-    en: "Horizontal width of the cloisonné wire (in mm). Larger values produce thicker wires with more pronounced cloisonné effect.",
+    zh: "拖动线宽可自定义金丝。点击恢复工艺推荐可随喷嘴与截面自动调整。",
+    en: "Adjust the width to customize the wire. Select Match process to follow the nozzle and profile.",
+  },
+  cloisonne_classic: { zh: "经典墙 (Classic)", en: "Classic walls" },
+  cloisonne_arachne: { zh: "A 墙 (Arachne)", en: "Arachne walls" },
+  cloisonne_process_spec: { zh: "{nozzle} mm 喷嘴 · {layer} mm 层高", en: "{nozzle} mm nozzle · {layer} mm layer" },
+  cloisonne_auto_match: { zh: "自动匹配", en: "Auto" },
+  cloisonne_match_process: { zh: "恢复工艺推荐", en: "Match process" },
+  cloisonne_width_recommendation: { zh: "推荐 {width} mm", en: "Suggested {width} mm" },
+  cloisonne_bevel_threshold: { zh: "斜面起效 > {width} mm", en: "Bevel > {width} mm" },
+  cloisonne_bevel_flat_hint: { zh: "当前宽度将打印为平顶。", en: "This width prints with a flat top." },
+  cloisonne_wall_floor: { zh: "实际单墙至少 {width} mm。", en: "Printed wall minimum is {width} mm." },
+  cloisonne_one_layer: { zh: "1 层", en: "1 layer" },
+  cloisonne_layers: { zh: "{n} 层", en: "{n} layers" },
+  cloisonne_wire_width_too_narrow: {
+    zh: "当前 {nozzle} mm 喷嘴下丝宽过细，至少需调至 {min} mm 或换用更小喷嘴。",
+    en: "Too narrow for a {nozzle} mm nozzle. Increase wire width to at least {min} mm or switch to a smaller nozzle.",
   },
   cloisonne_wire_height: {
-    zh: "金属丝高度",
+    zh: "凸丝高度",
     en: "Wire Height",
   },
   cloisonne_wire_height_hint: {
-    zh: "掐丝珐琅金属丝的垂直高度（毫米）。值越大金属丝凸起越高，立体感越强。",
-    en: "Vertical height of the cloisonné wire (in mm). Larger values produce taller wire protrusion with stronger three-dimensional appearance.",
+    zh: "高出釉面或底板的凸起高度（mm），导出时会自动取整到最近的打印层高。",
+    en: "Gold wire protrusion above the enamel or base (mm), snapped to the nearest print layer height on export.",
+  },
+  cloisonne_preview_note: {
+    zh: "快速预览示意丝路。生成后可查看成品网格、金丝高光与模拟釉色。",
+    en: "Quick preview sketches the wire paths. Generate to see the finished mesh, gold highlights and simulated enamel.",
   },
   cloisonne_wip: {
     zh: "此功能正在施工中，部分效果可能不完整",
@@ -11407,6 +11551,14 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "耗材库正在入库，请稍候重试。",
     en: "The material library is busy; please retry shortly.",
   },
+  mat_sync_proxy_error: {
+    zh: "无法通过系统代理连接云端耗材库。请检查代理设置；如果从源码运行并使用 SOCKS 代理，请安装 httpx[socks] 后重试。",
+    en: "The system proxy could not connect to the cloud material library. Check your proxy settings. If you run from source with a SOCKS proxy, install httpx[socks] and try again.",
+  },
+  lut_sync_proxy_error: {
+    zh: "无法通过系统代理连接云端 LUT 库。请检查代理设置；如果从源码运行并使用 SOCKS 代理，请安装 httpx[socks] 后重试。",
+    en: "The system proxy could not connect to the cloud LUT library. Check your proxy settings. If you run from source with a SOCKS proxy, install httpx[socks] and try again.",
+  },
   mat_sync_network_error: {
     zh: "耗材下载连接失败，请检查网络后重试。",
     en: "Material download failed; check your network and retry.",
@@ -11442,6 +11594,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   mat_sync_catalog_state_local_available: {
     zh: "本地已有版本",
     en: "Local revision available",
+  },
+  mat_sync_access_denied: {
+    zh: "{count} 个耗材目录无法读取。以管理员身份下载后可能出现此问题。请恢复这些目录的父级权限继承，或用普通权限重新导入耗材。",
+    en: "{count} material folders cannot be read. This can happen after downloading as administrator. Restore inherited permissions on the listed folders or import the materials again with a standard account.",
   },
   mat_sync_catalog_state_local_missing: {
     zh: "本地文件缺失",

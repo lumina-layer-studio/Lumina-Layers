@@ -335,7 +335,19 @@ def _run_material_archive_branch(ctx: dict) -> dict:
                 ctx.get("svg_pixels_per_mm", SVG_PIXELS_PER_MM_DEFAULT)
             )
         try:
-            img = Image.fromarray(rasterize_svg(image_path, target_width_mm, pixels_per_mm=PIXELS_PER_MM))
+            if ctx.get("enable_cloisonne"):
+                from core.cloisonne import rasterize_cloisonne_svg
+
+                rgba = rasterize_cloisonne_svg(image_path, target_width_mm, PIXELS_PER_MM)
+            else:
+                rgba = rasterize_svg(
+                    image_path,
+                    target_width_mm,
+                    pixels_per_mm=PIXELS_PER_MM,
+                    anti_alias=False,
+                )
+            img = Image.fromarray(rgba)
+            del rgba
         except ImportError:
             ctx["error"] = (
                 "[P03] SVG 光栅化需要 resvg-py，请执行 pip install resvg-py。"
@@ -1062,6 +1074,7 @@ def run(ctx: dict) -> dict:
         auto_dynamic_range=auto_dynamic_range,
         svg_pixels_per_mm=svg_pixels_per_mm,
     )
+    processor.enable_cloisonne = ctx.get("enable_cloisonne", False)
     processor.enable_cleanup = enable_cleanup
 
     result = processor.process_image(

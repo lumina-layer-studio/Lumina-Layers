@@ -1,5 +1,5 @@
-import { ColorMode } from "../../api/types";
-import { effectiveConverterColorMode, useConverterStore } from "../../stores/converter";
+import { effectiveViewingFace } from "../../stores/converter/sources";
+import { useConverterStore } from "../../stores/converter";
 import { useI18n } from "../../i18n/context";
 import Checkbox from "../ui/Checkbox";
 import Slider from "../ui/Slider";
@@ -9,7 +9,7 @@ export default function CoatingSettings() {
   const { t } = useI18n();
   const enable_coating = useConverterStore((s) => s.enable_coating);
   const coating_height_mm = useConverterStore((s) => s.coating_height_mm);
-  const faceUp = useConverterStore((s) => s.enable_relief || effectiveConverterColorMode(s) === ColorMode.FIVE_COLOR_EXT);
+  const faceUp = useConverterStore((s) => effectiveViewingFace(s) === "up");
   const setEnableCoating = useConverterStore((s) => s.setEnableCoating);
   const setCoatingHeightMm = useConverterStore((s) => s.setCoatingHeightMm);
 

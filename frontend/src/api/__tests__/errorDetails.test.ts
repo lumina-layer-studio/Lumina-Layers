@@ -19,6 +19,13 @@ describe("structured converter failures", () => {
     localStorage.removeItem("lumina-settings");
   });
 
+  it("localizes a preview worker crash in both languages", () => {
+    const error = httpError(503, { code: "preview_worker_crashed", recoverable: true });
+    expect(converterFailure(error).error).toContain("image and settings are intact");
+    useSettingsStore.setState({ language: "zh" });
+    expect(converterFailure(error).error).toContain("原图和当前设置已保留");
+  });
+
   it("preserves preview recovery metadata and the source-specific recovery hint", () => {
     const failure = converterFailure(httpError(409, {
       code: "preview_session_expired",

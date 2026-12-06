@@ -457,7 +457,7 @@ def test_writer_forwards_layer_heights_and_strict_printer_limits(tmp_path, monke
     writer.export()
 
     assert captured["fine_layer_height_mm"] == pytest.approx(0.06)
-    assert captured["initial_layer_height_mm"] == pytest.approx(0.20)
+    assert captured["initial_layer_height_mm"] == pytest.approx(0.06)
     assert captured["min_layer_height_mm"] == pytest.approx(0.06)
     assert captured["max_layer_height_mm"] == pytest.approx(0.12)
 
@@ -578,3 +578,57 @@ def test_layer_config_property_divisibility_bounds_and_z_order(
     else:
         assert min_z == pytest.approx(color)
         assert max_z == pytest.approx(color + base)
+
+
+@pytest.mark.parametrize(("face", "boundary"), [("up", 1.26), ("down", 3.46)])
+def test_density_change_rounds_outward_to_a_printed_layer(face, boundary):
+    data = writer_module.build_layer_config_ranges_data(
+        base_height_mm=4.32, color_height_mm=.4, nozzle_mm=.4, face=face,
+        fine_layer_height_mm=.08, initial_layer_height_mm=.18 if face == "up" else .08,
+        backing_infill_density_percent=20, max_layer_height_mm=.18,
+    )
+    ranges = [r for r in data["ranges"] if r.get("infill_density_percent") == 100]
+    actual = min(r["min_z"] for r in ranges) if face == "up" else max(r["max_z"] for r in ranges)
+    assert actual == pytest.approx(boundary)
+
+
+def test_export_uses_authored_optical_minimum_across_the_project(tmp_path):
+    import json
+    output = tmp_path / "six-hundredths.3mf"
+    writer = _make_writer(str(output), settings={"layer_height": "0.06", "initial_layer_height": "0.06"},
+                          base_height_mm=1.02, color_height_mm=.3, face_orientation="down")
+    writer.add_mesh(_make_box_mesh(), "Slot 1", (255, 0, 0))
+    writer.export()
+    with zipfile.ZipFile(output) as archive:
+        project = json.loads(archive.read("Metadata/project_settings.config"))
+    assert all(0 < float(value) <= .06 for value in project["min_layer_height"])
+    assert float(project["layer_height"]) == pytest.approx(.06)
+    assert "min_layer_height" in project["different_settings_to_system"][-1].split(";")
+
+
+
+def test_writer_rejects_optical_layers_exceeding_the_nozzle_limit(tmp_path):
+    writer = _make_writer(str(tmp_path / "oversized.3mf"), settings={"layer_height": "0.20"},
+                          nozzle_size="0.2")
+    writer.add_mesh(_make_box_mesh(), "Slot 1", (255, 0, 0))
+    with pytest.raises(ValueError, match="Optical layer height"):
+        writer.export()
+
+
+def test_flash_quarter_mm_nozzle_keeps_the_first_optical_plane(tmp_path) -> None:
+    import json
+    from core.print_layers import resolve_export_plan
+
+    plan = resolve_export_plan(dict(structure_mode="Single-sided", face_orientation="up",
+                                    nozzle_size="0.25", layer_height_mm=.12, spacer_thick=1.44))
+    output = tmp_path / "ad5x.3mf"
+    export_scene_with_bambu_metadata(
+        scene=_make_scene(), output_path=str(output), slot_names=["Slot 1"],
+        preview_colors={"Slot 1": (255, 0, 0)}, settings=plan.layer_settings(),
+        slicer="FlashStudio", printer_id="flashforge-ad5x", nozzle_size="0.25",
+        face_orientation="up", base_height_mm=plan.base_height_mm, color_height_mm=.60,
+    )
+    with zipfile.ZipFile(output) as archive:
+        project = json.loads(archive.read("Metadata/project_settings.config"))
+        assert float(project["initial_layer_print_height"]) == pytest.approx(.12)
+        assert "Metadata/layer_config_ranges.xml" not in archive.namelist()

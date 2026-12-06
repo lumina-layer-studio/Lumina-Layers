@@ -12,6 +12,7 @@ from api.services.lut_registry_sync import (
     LutRegistryConfigError,
     LutRegistryError,
     LutRegistryPackageError,
+    LutRegistryProxyError,
     LutRegistryRemoteError,
     fetch_remote_catalog,
     install_lut_package,
@@ -41,6 +42,10 @@ class LutRegistryRestoreRequest(BaseModel):
 
 
 def _to_http_exception(exc: LutRegistryError) -> HTTPException:
+    if isinstance(exc, LutRegistryProxyError):
+        return HTTPException(status_code=exc.status_code, detail={
+            "code": "lut_registry_proxy", "message": str(exc), "recoverable": True,
+        })
     return HTTPException(status_code=exc.status_code, detail=str(exc))
 
 

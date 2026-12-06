@@ -21,7 +21,7 @@ Add a unit test that builds a `VectorProcessor` fixture with `enable_coating=Tru
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `/Users/min/CascadeProjects/Lumina-studio/.venv/bin/python -m pytest tests/test_vector_outline_pipeline_properties.py::test_vector_coating_covers_outline_expanded_footprint -q`
+Run: `./.venv/bin/python -m pytest tests/test_vector_outline_pipeline_properties.py::test_vector_coating_covers_outline_expanded_footprint -q`
 
 Expected: FAIL because current `VectorProcessor.build_mesh()` uses the backing/silhouette footprint for `Coating` and does not know outline is enabled.
 
@@ -37,7 +37,7 @@ Set `vec_processor.enable_outline` and `vec_processor.outline_width_mm` before p
 
 - [ ] **Step 2: Run the focused test**
 
-Run: `/Users/min/CascadeProjects/Lumina-studio/.venv/bin/python -m pytest tests/test_vector_outline_pipeline_properties.py::test_vector_coating_covers_outline_expanded_footprint -q`
+Run: `./.venv/bin/python -m pytest tests/test_vector_outline_pipeline_properties.py::test_vector_coating_covers_outline_expanded_footprint -q`
 
 Expected: PASS.
 
@@ -49,7 +49,7 @@ Expected: PASS.
 
 - [ ] **Step 1: Run existing backend regression tests**
 
-Run: `/Users/min/CascadeProjects/Lumina-studio/.venv/bin/python -m pytest tests/test_vector_outline_pipeline_properties.py tests/test_segmented_glb_unit.py -q`
+Run: `./.venv/bin/python -m pytest tests/test_vector_outline_pipeline_properties.py tests/test_segmented_glb_unit.py -q`
 
 Expected: PASS.
 
@@ -62,7 +62,7 @@ Expected: no output and exit code 0.
 ### Task 4: Validate With User SVG
 
 **Files:**
-- Read-only input: `/Users/min/Downloads/描边后矢量化.svg`
+- Place the supplied read-only input at `.scratch/描边后矢量化.svg`
 
 - [ ] **Step 1: Generate or inspect vector geometry from the provided SVG**
 

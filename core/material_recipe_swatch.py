@@ -280,6 +280,7 @@ def generate_material_recipe_swatch(
     nozzle_size: str = "0.4",
     device_profile_id: str | None = None,
     build_plate_id: str | None = None,
+    face_orientation: str | None = None,
 ) -> tuple[Optional[str], Optional[Image.Image], str]:
     """Generate a 3MF with colored swatch blocks for material-archive recipes.
     生成包含彩色色块的 3MF 文件，用于耗材档案配方验证。
@@ -437,7 +438,13 @@ def generate_material_recipe_swatch(
     if not valid_slot_names:
         return None, None, "No valid meshes generated"
 
-    if not is_double:
+    face_up = not is_double and face_orientation == "up"
+    if face_up:
+        flip_z = np.diag([1., 1., -1., 1.])
+        flip_z[2, 3] = z_total
+        for mesh in scene.geometry.values():
+            mesh.apply_transform(flip_z)
+    elif not is_double:
         mirror = np.array([
             [-1, 0, 0, board_w],
             [0, 1, 0, 0],
@@ -464,7 +471,8 @@ def generate_material_recipe_swatch(
                 "layer_height": str(layer_h),
                 "initial_layer_height": str(layer_h),
                 "wall_loops": "1",
-                "top_shell_layers": "0",
+                "top_shell_layers": "1" if face_up else "0",
+                **({"top_surface_pattern": "monotonicline"} if face_up else {}),
                 "bottom_shell_layers": "1",
                 "bottom_surface_pattern": "monotonicline",
                 "elefant_foot_compensation": "0",
@@ -472,6 +480,7 @@ def generate_material_recipe_swatch(
                 "sparse_infill_pattern": "zig-zag",
             },
             color_mode="Merged",
+            face_orientation="double" if is_double else ("up" if face_up else "down"),
             printer_id=printer_id,
             slicer=slicer,
             nozzle_size=nozzle_size,

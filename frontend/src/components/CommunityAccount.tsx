@@ -1,7 +1,8 @@
-import { useEffect, useState, type MouseEvent } from "react";
+import { useEffect, useState } from "react";
 import { ArrowPathIcon, ArrowTopRightOnSquareIcon, UserCircleIcon } from "@heroicons/react/24/outline";
 import { useCommunityStore } from "../stores/communityStore";
 import { useI18n } from "../i18n/context";
+import { openCommunityLink } from "../integrations/communityLink";
 import Button from "./ui/Button";
 import DisclosureSummary from "./ui/DisclosureSummary";
 import ResourceDialog from "./ui/ResourceDialog";
@@ -47,17 +48,6 @@ export function CommunityConnection({
     }
   };
 
-  const openWebLink = (event: MouseEvent<HTMLAnchorElement>) => {
-    const openCommunityPage = (window as Window & {
-      electronAPI?: { openCommunityPage?: (url: string) => Promise<void> };
-    }).electronAPI?.openCommunityPage;
-    const url = event.currentTarget.getAttribute("href");
-    if (!openCommunityPage || !url) return;
-    event.preventDefault();
-    setLinkError(false);
-    void openCommunityPage(url).catch(() => setLinkError(true));
-  };
-
   return (
     <div className="flex min-w-0 flex-col gap-3">
       {connection?.state === "connected" ? (
@@ -100,7 +90,7 @@ export function CommunityConnection({
                 href={connection.web_url + "/#/account"}
                 target="_blank"
                 rel="noreferrer"
-                onClick={openWebLink}
+                onClick={(event) => openCommunityLink(event, setLinkError)}
               >
                 <ArrowTopRightOnSquareIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 {t(needsVerification ? "community_verify_email" : "community_web_account")}
@@ -141,7 +131,7 @@ export function CommunityConnection({
             aria-disabled={busy || undefined}
             target="_blank"
             rel="noreferrer"
-            onClick={openWebLink}
+            onClick={(event) => openCommunityLink(event, setLinkError)}
           >
             <ArrowTopRightOnSquareIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>{t("contribution_browser")}</span>

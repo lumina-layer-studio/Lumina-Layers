@@ -445,7 +445,7 @@ def test_material_sync_status_unavailable_returns_safe_detail(
     monkeypatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    private_path = "/Users/min/private/materials/_sync/index.json"
+    private_path = "/example/private/materials/_sync/index.json"
 
     def _fake_get_material_sync_status() -> dict[str, object]:
         raise PermissionError(errno.EACCES, "Permission denied", private_path)
@@ -602,7 +602,7 @@ def test_material_sync_install_import_os_error_returns_safe_detail(
 ) -> None:
     package_path = tmp_path / "material_package.zip"
     _write_v2_material_package(package_path)
-    private_path = "/Users/min/private/materials/BrandA/pla-basic/material.json"
+    private_path = "/example/private/materials/BrandA/pla-basic/material.json"
 
     def _fake_import_saved_stage_a_material_archives(
         *,
@@ -658,7 +658,7 @@ def test_material_sync_install_import_missing_file_returns_safe_404(
 ) -> None:
     package_path = tmp_path / "material_package.zip"
     _write_v2_material_package(package_path)
-    private_path = "/Users/min/private/materials/BrandA/pla-basic/material.json"
+    private_path = "/example/private/materials/BrandA/pla-basic/material.json"
 
     def _fake_import_saved_stage_a_material_archives(
         *,
@@ -712,22 +712,22 @@ def test_material_sync_install_import_missing_file_returns_safe_404(
         (
             ValueError(
                 "Material bundle file hash mismatch: "
-                "/Users/min/private/materials/BrandA/pla-basic/material.json"
+                "/example/private/materials/BrandA/pla-basic/material.json"
             ),
             "ValueError",
             (
-                "/Users/min/private/materials/BrandA/pla-basic/material.json",
+                "/example/private/materials/BrandA/pla-basic/material.json",
                 "hash mismatch",
             ),
         ),
         (
             TypeError(
                 "Material bundle manifest parser failed for "
-                "/Users/min/private/materials/BrandA/pla-basic/material.json"
+                "/example/private/materials/BrandA/pla-basic/material.json"
             ),
             "TypeError",
             (
-                "/Users/min/private/materials/BrandA/pla-basic/material.json",
+                "/example/private/materials/BrandA/pla-basic/material.json",
                 "parser failed",
             ),
         ),
@@ -891,7 +891,7 @@ def test_material_sync_catalog_invalid_channel_returns_safe_detail(
     monkeypatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    private_channel = "/Users/min/private/team"
+    private_channel = "/example/private/team"
     loggers = _capture_material_sync_logs(caplog)
     monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_URL", "https://registry.test/v1")
     monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_CHANNELS", private_channel)
@@ -925,7 +925,7 @@ def test_material_sync_install_from_registry_invalid_channel_returns_safe_detail
     monkeypatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    private_channel = "/Users/min/private/team"
+    private_channel = "/example/private/team"
     loggers = _capture_material_sync_logs(caplog)
     monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_URL", "https://registry.test/v1")
     monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_CHANNELS", private_channel)
@@ -986,7 +986,7 @@ def test_material_sync_refresh_invalid_channel_returns_safe_detail(
     monkeypatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    private_channel = "/Users/min/private/team"
+    private_channel = "/example/private/team"
     loggers = _capture_material_sync_logs(caplog)
     monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_URL", "https://registry.test/v1")
     monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_CHANNELS", private_channel)
@@ -1851,41 +1851,41 @@ def test_material_sync_install_from_registry_maps_invalid_package_to_502(
         (
             FileNotFoundError(
                 "Saved material archive not found in "
-                "/Users/min/private/materials/BrandA/pla-basic/material.json"
+                "/example/private/materials/BrandA/pla-basic/material.json"
             ),
             502,
             (
-                "/Users/min/private/materials/BrandA/pla-basic/material.json",
+                "/example/private/materials/BrandA/pla-basic/material.json",
                 "Saved material archive",
             ),
         ),
         (
-            PermissionError(errno.EACCES, "Permission denied", "/Users/min/private/materials/BrandA/pla-basic/material.json"),
+            PermissionError(errno.EACCES, "Permission denied", "/example/private/materials/BrandA/pla-basic/material.json"),
             403,
             (
-                "/Users/min/private/materials/BrandA/pla-basic/material.json",
+                "/example/private/materials/BrandA/pla-basic/material.json",
                 "Permission denied",
             ),
         ),
         (
             ValueError(
                 "Material bundle file hash mismatch: "
-                "/Users/min/private/materials/BrandA/pla-basic/material.json"
+                "/example/private/materials/BrandA/pla-basic/material.json"
             ),
             502,
             (
-                "/Users/min/private/materials/BrandA/pla-basic/material.json",
+                "/example/private/materials/BrandA/pla-basic/material.json",
                 "hash mismatch",
             ),
         ),
         (
             TypeError(
                 "Material bundle manifest parser failed for "
-                "/Users/min/private/materials/BrandA/pla-basic/material.json"
+                "/example/private/materials/BrandA/pla-basic/material.json"
             ),
             502,
             (
-                "/Users/min/private/materials/BrandA/pla-basic/material.json",
+                "/example/private/materials/BrandA/pla-basic/material.json",
                 "parser failed",
             ),
         ),
@@ -3592,7 +3592,7 @@ def test_material_sync_rollback_os_error_returns_safe_detail(
     monkeypatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    private_path = "/Users/min/private/materials/_sync/index.json"
+    private_path = "/example/private/materials/_sync/index.json"
 
     def _fake_rollback_material_sync_revision(
         *,
@@ -3693,7 +3693,7 @@ def test_material_sync_rollback_value_error_returns_safe_detail(
     monkeypatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    private_path = "/Users/min/private/materials/_sync/index.json"
+    private_path = "/example/private/materials/_sync/index.json"
     raw_detail = f"Material sync index is invalid: {private_path}"
 
     def _fake_rollback_material_sync_revision(

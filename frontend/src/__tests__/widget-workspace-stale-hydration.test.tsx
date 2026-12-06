@@ -145,9 +145,13 @@ describe('WidgetWorkspace stale same-version layout regression', () => {
     expect(screen.getByTestId('w-content-basic-settings')).toBeInTheDocument();
     expect(screen.getByTestId('w-content-action-bar')).toBeInTheDocument();
 
-    // Legacy layouts cannot expose the retired panel or its dock entry.
-    expect(screen.queryByTestId('w-content-cloisonne-settings')).not.toBeInTheDocument();
-    expect(screen.queryByText('掐丝珐琅设置')).not.toBeInTheDocument();
+    // v10 migration normalizes legacy cloisonne-settings onto the right dock,
+    // collapsed and visible, rather than leaving it on the left dock.
+    expect(screen.getByText('掐丝珐琅设置')).toBeInTheDocument();
+    const rightDockIds = Array.from(
+      screen.getByTestId('right-dock').querySelectorAll('[data-widget-id]'),
+    ).map((el) => el.getAttribute('data-widget-id'));
+    expect(rightDockIds).toContain('cloisonne-settings');
 
     // The backfilled panel takes the TOP of the left dock: DOM order inside
     // the left dock mirrors WIDGET_REGISTRY order (model before basic).

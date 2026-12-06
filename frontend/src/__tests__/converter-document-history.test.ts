@@ -390,3 +390,30 @@ it("undoes locking fixed colour layers without changing the dynamic range", asyn
     materialLayersUnlocked: false, materialLayerCount: 10, materialMinLayerCount: 12, materialMaxLayerCount: 20,
   });
 });
+
+it("restores manual wire dimensions and the matching mode across history and legacy imports", async () => {
+  converter.getState().setEnableCloisonne(true);
+  converter.getState().setWireWidthMm(.58);
+  converter.getState().setWireHeightMm(.36);
+  converter.getState().resetCloisonneWireToProcessMatch();
+  expect(converter.getState()).toMatchObject({ wire_width_mm: .74, wire_height_mm: .4, cloisonne_wire_auto_match: true });
+  await history.undo();
+  expect(converter.getState()).toMatchObject({ wire_width_mm: .58, wire_height_mm: .36, cloisonne_wire_auto_match: false });
+  await history.redo();
+  expect(converter.getState()).toMatchObject({ wire_width_mm: .74, wire_height_mm: .4, cloisonne_wire_auto_match: true });
+  converter.getState().importRecipeState({ enable_cloisonne: true, wire_width_mm: .62, wire_height_mm: .52 },
+    new File(["old"], "previous.png"));
+  converter.getState().setCloisonneFillMode("empty");
+  expect(converter.getState()).toMatchObject({ wire_width_mm: .62, wire_height_mm: .52, cloisonne_wire_auto_match: false });
+});
+
+it.each([
+  [.58, .36, false], [.4, .4, true],
+] as const)("restores inactive legacy wire settings at %s by %s mm", (width, height, auto) => {
+  converter.getState().importRecipeState({ enable_cloisonne: false, wire_width_mm: width, wire_height_mm: height },
+    new File(["old"], "previous.png"));
+  converter.getState().setEnableCloisonne(true);
+  expect(converter.getState()).toMatchObject({
+    wire_width_mm: auto ? .74 : width, wire_height_mm: auto ? .4 : height, cloisonne_wire_auto_match: auto,
+  });
+});

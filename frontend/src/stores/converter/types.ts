@@ -8,6 +8,10 @@ import type {
   BatchResponse,
   BackingOutput,
   BedSizeItem,
+  CloisonneEnamelMode,
+  CloisonneFillMode,
+  CloisonneWireProfile,
+  CloisonneWireSource,
   ColorMode,
   ColorReplacementItem,
   DynamicMaterialRecipe,
@@ -170,6 +174,7 @@ export interface ConverterDocumentState {
   target_height_mm: number;
   spacer_thick: number;
   backing_infill_density_percent: number;
+  face_orientation: "down" | "up";
   structure_mode: StructureMode;
   color_mode: ColorMode;
   modeling_mode: ModelingMode;
@@ -219,6 +224,11 @@ export interface ConverterDocumentState {
   enable_outline: boolean;
   outline_width: number;
   enable_cloisonne: boolean;
+  cloisonne_wire_source: CloisonneWireSource;
+  cloisonne_fill_mode: CloisonneFillMode;
+  cloisonne_enamel_mode: CloisonneEnamelMode;
+  cloisonne_wire_profile: CloisonneWireProfile;
+  cloisonne_wire_auto_match: boolean;
   wire_width_mm: number;
   wire_height_mm: number;
   enable_coating: boolean;
@@ -240,6 +250,8 @@ export interface ConverterDocumentState {
   irregularityStrength: number;
   minNeckWidthMm: number;
   autoHeightMode: AutoHeightMode;
+  cloisonne_wire_map_invert: boolean;
+  cloisonneWireMapFile: File | null;
   heightmapFile: File | null;
   batchMode: boolean;
   batchFiles: File[];
@@ -279,6 +291,12 @@ export interface ConverterViewState {
 }
 
 export interface ConverterRuntimeState {
+  cloisonneWireMapThumbnailUrl: string | null;
+  cloisonneWireMapWarning: string | null;
+  cloisonneWireMapUploading: boolean;
+  cloisonneWireMapSessionId: string | null;
+  syncedWireMap: { sessionId: string; file: File | null; thumbnailUrl: string | null; warning: string | null } | null;
+
   nativeMaterialSelection: ExportMaterialSelection | null;
   nativeMaterialSelectionAction: NativeMaterialSelectionAction | null;
   nativeMaterialSelectionLoading: boolean;
@@ -557,6 +575,7 @@ export interface ConverterActions {
   setTargetHeightMm: (height: number) => void;
   setSpacerThick: (thick: number) => void;
   setBackingInfillDensityPercent: (density: number) => void;
+  setFaceOrientation: (face: "down" | "up") => void;
   setStructureMode: (mode: StructureMode) => void;
   setColorMode: (mode: ColorMode) => void;
   setModelingMode: (mode: ModelingMode) => void;
@@ -610,6 +629,11 @@ export interface ConverterActions {
   setEnableOutline: (enabled: boolean) => void;
   setOutlineWidth: (width: number) => void;
   setEnableCloisonne: (enabled: boolean) => void;
+  setCloisonneWireSource: (source: CloisonneWireSource) => void;
+  setCloisonneFillMode: (mode: CloisonneFillMode) => void;
+  setCloisonneEnamelMode: (mode: CloisonneEnamelMode) => void;
+  setCloisonneWireProfile: (profile: CloisonneWireProfile) => void;
+  resetCloisonneWireToProcessMatch: () => void;
   setWireWidthMm: (width: number) => void;
   setWireHeightMm: (height: number) => void;
   setEnableCoating: (enabled: boolean) => void;
@@ -714,6 +738,11 @@ export interface ConverterActions {
   setAutoHeightMode: (mode: AutoHeightMode) => void;
 
   // 高度图
+  setCloisonneWireMapInvert: (invert: boolean) => void;
+  setCloisonneWireMapFile: (file: File | null) => void;
+  syncCloisonneWireMap: () => Promise<boolean>;
+  uploadCloisonneWireMap: () => Promise<void>;
+  clearCloisonneWireMap: () => Promise<void>;
   setHeightmapFile: (file: File | null) => void;
   uploadHeightmap: () => Promise<void>;
 
@@ -970,5 +999,6 @@ export interface ConverterActions {
     partial: Partial<ConverterState>,
     imageFile: File,
     heightmapFile?: File | null,
+    wireMapFile?: File | null,
   ) => void;
 }

@@ -115,9 +115,10 @@ function buildGeneration(
   options: BuildAdvancedParamsOptions,
 ): AdvancedParamsGeneration {
   const isMaterialSource = state.source_version === "material";
-  const wipeTowerWarningCodes = [...state.generateWarnings];
+  const wipeTowerWarningCodes = state.generateWarnings.filter((code) => code.startsWith("wipe_tower_"));
   return {
     structure_mode: state.structure_mode,
+    face_orientation: state.face_orientation,
     modeling_mode: state.modeling_mode,
     color_layers: state.color_layers,
     layer_height_mm: state.layer_height_mm,
@@ -207,12 +208,21 @@ function buildCloisonne(state: ConverterState): AdvancedParamsCloisonne {
   if (!state.enable_cloisonne) {
     return {
       enable_cloisonne: false,
+      cloisonne_wire_source: null,
+      cloisonne_fill_mode: null,
+      cloisonne_enamel_mode: null,
+      cloisonne_wire_profile: null,
       wire_width_mm: null,
       wire_height_mm: null,
     };
   }
   return {
     enable_cloisonne: true,
+    cloisonne_wire_source: state.cloisonne_wire_source,
+    ...(state.cloisonne_wire_source === "custom" && { cloisonne_wire_map_invert: state.cloisonne_wire_map_invert }),
+    cloisonne_fill_mode: state.cloisonne_fill_mode,
+    cloisonne_enamel_mode: state.cloisonne_enamel_mode,
+    cloisonne_wire_profile: state.cloisonne_wire_profile,
     wire_width_mm: state.wire_width_mm,
     wire_height_mm: state.wire_height_mm,
   };

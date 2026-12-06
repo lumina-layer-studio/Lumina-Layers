@@ -249,10 +249,8 @@ vi.mock("@react-three/fiber", () => ({
 }));
 
 // Must import Scene3D after mocks are set up
-import Scene3D, {
-  computePreviewCameraOrbitConfig,
-  computeScaledPreviewBounds,
-} from "../components/Scene3D";
+import Scene3D from "../components/Scene3D";
+import { computePreviewCameraOrbitConfig, computeScaledPreviewBounds } from "../utils/previewSpace";
 
 describe("Scene3D", () => {
   it('saves screenshot PNG bytes and distinguishes cancellation and failures', async () => {
@@ -304,6 +302,7 @@ beforeEach(() => {
     // Reset store to defaults
       useConverterStore.setState({
         isLoading: false,
+        enable_cloisonne: false,
         modelUrl: null,
         previewGlbUrl: null,
         batchPreviewItems: [],
@@ -1139,6 +1138,22 @@ beforeEach(() => {
       expect(capturedInteractiveViewerProps?.sourceRole).toBe("quick-preview");
     });
 
+    it("keeps palette-boundary wires out of a custom map's quick artwork preview", () => {
+      useConverterStore.setState({ enable_cloisonne: true, cloisonne_wire_source: "custom",
+        modelUrl: null, previewGlbUrl: "/api/files/quick.glb" });
+      render(<Scene3D />);
+      expect(capturedInteractiveViewerProps).toMatchObject({ sourceRole: "quick-preview", enableCloisonne: false });
+    });
+
+    it("shows the finished cloisonné body ahead of an existing quick preview", () => {
+      useConverterStore.setState({ enable_cloisonne: true, modelUrl: "/api/files/wire.glb",
+        previewGlbUrl: "/api/files/quick.glb", puzzleEnabled: true, puzzleOverlayUrl: "/api/files/overlay" });
+      render(<Scene3D />);
+      expect(capturedInteractiveViewerProps).toMatchObject({
+        url: "/api/files/wire.glb", sourceRole: "generated", puzzleOverlayEnabled: false,
+      });
+    });
+
     it("marks final generated GLBs separately even when a preview URL remains", () => {
       useConverterStore.setState({
         previewGlbUrl: "/api/files/old-quick-preview.glb",
@@ -1477,6 +1492,7 @@ beforeEach(() => {
 
       useConverterStore.setState({
         enable_fridge_magnet: true,
+        face_orientation: "down",
         fridge_magnets: fridgeMagnets,
         selectedFridgeMagnetId: "magnet-1",
         modelBounds,
@@ -1509,6 +1525,10 @@ beforeEach(() => {
       expect(capturedFridgeMagnet3DProps?.onUpdateMagnetCenter).toBe(
         useConverterStore.getState().updateFridgeMagnetCenter,
       );
+      const faceDownProxy = capturedFridgeMagnet3DProps;
+      act(() => useConverterStore.setState({ face_orientation: "up" }));
+      expect(capturedFridgeMagnet3DProps).toEqual(faceDownProxy);
+      act(() => useConverterStore.setState({ face_orientation: "down" }));
     });
 
   });

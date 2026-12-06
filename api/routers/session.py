@@ -14,7 +14,7 @@ from api.schemas.session import (
     SessionHeartbeatResponse,
     SessionRequest,
 )
-from api.session_store import SessionStore
+from api.session_store import SessionStore, session_asset_lock
 
 router = APIRouter(prefix="/api/session", tags=["Session"])
 SESSION_CLOSE_KEEP_FILE_TTL_SECONDS = 3600
@@ -46,6 +46,11 @@ def close_session(
     """Close a session immediately and clean its registered files.
     立即关闭指定 Session，并清理其注册文件。
     """
+    with session_asset_lock(body.session_id):
+        return _close_session(body, store, registry)
+
+
+def _close_session(body: SessionRequest, store: SessionStore, registry: FileRegistry) -> SessionCloseResponse:
     session_entries = registry.get_session_entries(body.session_id)
     keep_file_ids = set(body.keep_file_ids or [])
     valid_keep_file_ids: set[str] = set()

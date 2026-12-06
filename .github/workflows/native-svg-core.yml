@@ -12,6 +12,7 @@ on:
       - "utils/bambu_3mf_writer.py"
       - "tests/fixtures/native_svg/**"
       - "tests/test_native_svg_*.py"
+      - "tests/test_svg_rasterizer_crisp_edges_unit.py"
       - "scripts/benchmark_native_svg_analysis.py"
       - "scripts/build_native_svg_supported_fixture.py"
       - "scripts/verify_native_svg_slicer_outputs.py"
@@ -160,6 +161,7 @@ jobs:
           tests/test_native_svg_packaging_contract_unit.py
           tests/test_vector_native_svg_selection_unit.py
           tests/test_svg_hole_compensation_unit.py
+          tests/test_svg_rasterizer_crisp_edges_unit.py
           tests/test_svg_compensation_analysis_unit.py
           tests/test_svg_compensation_transport_unit.py
           tests/test_svg_compensation_packaging_unit.py

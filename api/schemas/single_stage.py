@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from api.schemas.lut import PaletteEntrySchema
@@ -192,6 +194,7 @@ class MaterialRecipeSwatchRequest(BaseModel):
     block_size_mm: float = Field(15.0, ge=5.0, le=50.0, description="Block size (mm).")
     gap_mm: float = Field(2.0, ge=0.5, le=10.0, description="Grid gap (mm).")
     cols: int = Field(0, ge=0, le=20, description="Columns per row; 0 = auto.")
+    face_orientation: Literal["down", "up"] | None = None
     structure_mode: str = Field("Single-sided", description="Single-sided / Double-sided.")
     printer_id: str = Field("bambu-h2d", description="Printer profile ID.")
     slicer: str = Field("BambuStudio", description="Slicer software ID.")

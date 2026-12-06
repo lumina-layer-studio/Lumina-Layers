@@ -118,6 +118,8 @@ def test_double_sided_raster_exports_exact_coats_and_layer_settings(
     assert float(top_range.get("max_z")) == pytest.approx(top_z + coat_height)
     top_layer = float(top_range.findtext("option[@opt_key='layer_height']"))
     assert coat_height / top_layer == pytest.approx(round(coat_height / top_layer))
+    if top_layer < main_height:
+        assert "min_layer_height" in project["different_settings_to_system"][-1].split(";")
     assert float(project["min_layer_height"][0]) <= top_layer <= float(project["max_layer_height"][0])
 
 

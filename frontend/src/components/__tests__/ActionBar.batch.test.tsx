@@ -7,6 +7,8 @@ import ActionBar from "../sections/ActionBar";
 import { translations } from "../../i18n/translations";
 import { useSettingsStore } from "../../stores/settingsStore";
 
+import * as i18n from "../../i18n/context";
+
 let capturedSlicerSelectorProps: Record<string, unknown> | null = null;
 
 // Mock child components with complex dependencies
@@ -123,6 +125,20 @@ describe("ActionBar — auto batch mode", () => {
     expect(
       screen.getByText(/模型尺寸、原生工艺和擦料塔均已保留/),
     ).toBeInTheDocument();
+  });
+
+  it.each(["zh", "en"] as const)("shows the fine-layer notice alongside the layout warning in %s", (language) => {
+    vi.spyOn(i18n, "useI18n").mockReturnValue({
+      lang: language,
+      t: (key) => translations[key]?.[language] ?? key,
+    });
+    useConverterStore.setState({
+      downloadUrl: "/api/files/fine.3mf",
+      generateWarnings: ["anycubic_save_copy_fine_layer_notice", "wipe_tower_manual_adjustment_required"],
+    });
+    render(<ActionBar />);
+    expect(screen.getByText(translations.anycubic_save_copy_fine_layer_notice[language])).toBeInTheDocument();
+    expect(screen.getByText(translations.wipe_tower_manual_adjustment_warning[language])).toBeInTheDocument();
   });
 
   // --- BatchMode (batchFiles has items → batchMode true) ---

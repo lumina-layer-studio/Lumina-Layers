@@ -10,11 +10,16 @@ Pipeline shared utility functions.
 - LUT HTML 网格生成函数
 """
 
-from api.structured_logging import get_logger
-import os
+import json
 import math
-import numpy as np
+import os
 from typing import Any, List, Dict, Tuple, Optional
+
+import numpy as np
+from shapely.geometry import Polygon
+from shapely.geometry.base import BaseGeometry
+
+from api.structured_logging import get_logger
 
 from config import PrinterConfig, ColorSystem, ModelingMode
 
@@ -747,3 +752,26 @@ def _resolve_click_selection_hexes(cache, default_hex):
     q_hex = cached_q_hex if isinstance(cached_q_hex, str) else fallback_hex
     m_hex = cached_m_hex if isinstance(cached_m_hex, str) else q_hex
     return m_hex, q_hex
+
+
+def load_piece_boundary(boundary_path: str | None) -> BaseGeometry | None:
+    """Load optional puzzle boundary geometry from a JSON payload.
+    从 JSON 载荷加载可选的拼图边界几何。
+    """
+    if not boundary_path:
+        return None
+
+    with open(boundary_path, "r", encoding="utf-8") as handle:
+        payload = json.load(handle)
+
+    polygon_px = payload.get("polygon_px") or []
+    holes_px = payload.get("holes_px") or []
+    if len(polygon_px) < 3:
+        raise ValueError("piece_boundary_geometry_path is missing a valid polygon_px ring.")
+
+    geometry = Polygon(polygon_px, holes=holes_px)
+    if not geometry.is_valid:
+        geometry = geometry.buffer(0)
+    if geometry.is_empty:
+        raise ValueError("Loaded piece boundary geometry is empty after normalization.")
+    return geometry

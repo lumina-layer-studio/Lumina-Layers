@@ -41,6 +41,7 @@ def test_s09_passes_full_slot_names_to_exporter(
         color_height_mm: float = 0.0,
         face_orientation: str = "down",
         backing_infill_density_percent: int = 100,
+        backing_planes_mm: tuple[float, ...] = (),
         cover_source: object | None = None,
         coating_height_mm: float = 0.0,
         device_profile_id: str | None = None,
@@ -154,6 +155,20 @@ def _make_minimal_s09_ctx(tmp_path, **extra_ctx) -> dict:
     }
     ctx.update(extra_ctx)
     return ctx
+
+
+@pytest.mark.parametrize(("centered", "face"), [(True, "up"), (False, "up"), (True, "down")])
+def test_custom_enamel_maps_bed_vertices_back_to_the_artwork(tmp_path, monkeypatch, centered, face):
+    ctx = _make_minimal_s09_ctx(tmp_path, enable_cloisonne=True, cloisonne_parts_built=True,
+                                cloisonne_wire_source="custom", center_on_bed=centered, bambu_face_orientation=face)
+    mesh = ctx["scene"].geometry["Slot 1"]
+    mesh.apply_translation([3, 7, 0])
+    original = mesh.vertices.copy()
+    monkeypatch.setattr(s09_export_3mf, "MODELS_DIR", str(tmp_path))
+    monkeypatch.setattr(s09_export_3mf, "export_scene_with_bambu_metadata", lambda **kwargs: kwargs["output_path"])
+    s09_export_3mf.run(ctx)
+    restored = trimesh.transform_points(mesh.vertices, ctx["cloisonne_bed_to_artwork"])
+    assert restored == pytest.approx(original)
 
 
 def test_s09_records_actual_x_mirror_transform_metadata(tmp_path) -> None:

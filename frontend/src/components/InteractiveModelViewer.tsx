@@ -3,6 +3,7 @@ import { useMemo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useGLTF } from "@react-three/drei";
 import { configureGltfTransport } from "../utils/gltfTransport";
 import * as THREE from "three";
+import { effectiveViewingFace } from "../stores/converter/sources";
 import { useConverterStore } from "../stores/converter";
 import {
   cloneObjectTreeWithOwnedResources,
@@ -19,6 +20,7 @@ import {
   summarizeObjectTree,
 } from "../utils/threeDebug";
 import { postClientLog } from "../utils/clientLog";
+import { cloisonneWireGold } from "../utils/cloisonneWireMaterial";
 import { createMatteMaterialFromStandard } from "../utils/threeMatteMaterial";
 import PuzzleOverlay3D from "./PuzzleOverlay3D";
 import { useGltfCacheLifecycle } from "./useGltfCacheLifecycle";
@@ -78,6 +80,9 @@ export interface InteractiveModelViewerProps {
   structureMode?: string;  // "Double-sided" | "Single-sided"
   enableOutline?: boolean;   // 是否启用外轮廓预览，默认 false
   outlineWidth?: number;     // 外轮廓厚度 (mm)，默认 2.0
+  wireMapUrl?: string | null;
+  invertWireMap?: boolean;
+  hollowCloisonne?: boolean;
   enableCloisonne?: boolean;   // 是否启用景泰蓝预览，默认 false
   wireWidthMm?: number;        // 金丝宽度 (mm)，默认 0.4
   wireHeightMm?: number;       // 金丝高度 (mm)，默认 0.1
@@ -124,7 +129,7 @@ export function applyInteractiveModelPreviewMaterials(
   root: THREE.Object3D,
   sourceRole: InteractiveModelSourceRole,
 ): void {
-  if (!shouldApplyQuickPreviewGeometry(sourceRole)) return;
+  if (sourceRole === "batch") return;
 
   root.traverse((child) => {
     if (
@@ -141,7 +146,11 @@ export function applyInteractiveModelPreviewMaterials(
       : [previousMaterial];
     const replacedMaterials: THREE.Material[] = [];
     const previewMaterials = materials.map((material: THREE.Material) => {
-      if (material instanceof THREE.MeshStandardMaterial) {
+      if (sourceRole === "generated" && material.name === cloisonneWireGold.name) {
+        replacedMaterials.push(material);
+        return new THREE.MeshPhysicalMaterial(cloisonneWireGold);
+      }
+      if (sourceRole === "quick-preview" && material instanceof THREE.MeshStandardMaterial) {
         replacedMaterials.push(material);
         return createMatteMaterialFromStandard(material);
       }
@@ -149,7 +158,7 @@ export function applyInteractiveModelPreviewMaterials(
     });
     if (replacedMaterials.length === 0) return;
 
-    for (const material of replacedMaterials) {
+    for (const material of new Set(replacedMaterials)) {
       disposeMaterial(material);
     }
     child.material = Array.isArray(previousMaterial)
@@ -704,6 +713,7 @@ function InteractiveModelViewer({
   enableOutline = false,
   outlineWidth = 2.0,
   enableCloisonne = false,
+  wireMapUrl, invertWireMap, hollowCloisonne = false,
   wireWidthMm = 0.4,
   wireHeightMm = 0.1,
   enableFridgeMagnet = false,
@@ -722,6 +732,7 @@ function InteractiveModelViewer({
   coatingHeightMm = 0.08,
   printingLayerHeightMm = 0.08,
 }: InteractiveModelViewerProps) {
+  const faceUp = useConverterStore((state) => effectiveViewingFace(state) === "up");
   const { scene } = useGLTF(url, true, true, configureGltfTransport);
   const groupRef = useRef<THREE.Group>(null);
   useGltfCacheLifecycle(url, useGLTF.clear);
@@ -1287,13 +1298,13 @@ function InteractiveModelViewer({
       >
         <primitive object={nonColorObject} />
         {/* Double-sided: mirror color layers below the backing plate (Z < 0) */}
-        {mirrorMeshes.map((mesh) => (
+        {!hollowCloisonne && mirrorMeshes.map((mesh) => (
           <primitive key={mesh.uuid} object={mesh} />
         ))}
         {/* White backing plate — GLB-extracted shape or rectangular fallback (Z ∈ [0, spacerThick]) */}
         {backingMesh && <primitive object={backingMesh} />}
         {/* Color layers on top of backing plate (Z ≥ spacerThick) */}
-        {colorMeshes.map((mesh) => (
+        {!hollowCloisonne && colorMeshes.map((mesh) => (
           <primitive key={mesh.uuid} object={mesh} />
         ))}
         <HeightmapReliefSurface3D
@@ -1307,6 +1318,7 @@ function InteractiveModelViewer({
           onReadyChange={setHeightmapReady}
         />
         <CoatingPreview3D
+          faceUp={faceUp}
           enabled={applyQuickPreviewGeometry && enableCoating}
           backingMesh={backingMesh}
           coatingHeightMm={coatingHeightMm}
@@ -1347,6 +1359,7 @@ function InteractiveModelViewer({
       {/* 景泰蓝金色线条预览 */}
       <CloisonneWire3D
         enabled={applyQuickPreviewGeometry && enableCloisonne}
+        wireMapUrl={wireMapUrl} invertWireMap={invertWireMap} hollow={hollowCloisonne}
         wireWidthMm={wireWidthMm}
         wireHeightMm={wireHeightMm}
         colorMeshes={colorMeshes}

@@ -106,6 +106,7 @@ export interface AdvancedParamsDimensions {
  * 包含结构与建模模式，以及会影响最终 3MF 输出的开关与阈值。
  */
 export interface AdvancedParamsGeneration {
+  face_orientation?: "down" | "up";
   structure_mode: string;
   modeling_mode: string;
   color_layers: number | null;
@@ -186,6 +187,11 @@ export interface AdvancedParamsOutline {
  */
 export interface AdvancedParamsCloisonne {
   enable_cloisonne: boolean;
+  cloisonne_wire_source: string | null;
+  cloisonne_wire_map_invert?: boolean | null;
+  cloisonne_fill_mode: string | null;
+  cloisonne_enamel_mode: string | null;
+  cloisonne_wire_profile: string | null;
   wire_width_mm: number | null;
   wire_height_mm: number | null;
 }

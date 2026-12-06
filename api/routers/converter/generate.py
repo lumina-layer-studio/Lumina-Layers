@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Annotated, Literal, NamedTuple
 from api.errors import internal_processing_error, preview_session_expired, resource_error, to_http_exception
 from api.project_resources import stage_project_resources, discard_project_resources
 
 import asyncio
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from copy import deepcopy
 import json
 import math
@@ -30,7 +31,8 @@ from pydantic import BaseModel, StrictBool, TypeAdapter, ValidationError
 
 from core.color_modes import is_five_color_extended_mode
 from core.pipeline.svg_opacity import should_use_opacity_safe_svg_raster_fallback
-from api.project_export import embed_generated_project, revision_bytes
+from core.projects.export import embed_project_in_generated_file
+from api.project_export import revision_bytes
 from api.dependencies import get_file_registry, get_session_store, get_worker_pool
 from api.editor_commit import get_editor_content_revision
 from api.export_device_validation import validate_export_device_selection
@@ -44,6 +46,7 @@ from api.preview_cache_artifacts import (
 )
 from api.replacement_history import replacement_history_lock
 from api.schemas.converter import (
+    CloisonneOptions,
     CoatingMaterialReference,
     ColorMode,
     ConvertGenerateRequest,
@@ -120,9 +123,14 @@ from core.material_dynamic_solver import (
     DynamicMaterialSolverError,
 )
 from core.single_stage import record_material_usage
-from utils.bambu_3mf_writer import read_wipe_tower_placement_warnings
+from utils.bambu_3mf_writer import ANYCUBIC_FINE_LAYER_NOTICE, read_export_warnings
 from utils.lut_manager import LUTManager
-from .generation_params import build_generation_worker_params
+from .export_inputs import ExportInputs, await_input_consumer, export_resources
+from .wire_map_assets import pin_session_wire_map
+from .generation_params import (
+    build_cloisonne_options, build_generation_worker_params,
+    validate_cloisonne_options, validate_tiled_wire_source, session_wire_map_params,
+)
 from api.recipe_override_resolution import (
     _backfill_recipe_override_virtual_materials,
     _native_palette_length_for_virtual_recovery,
@@ -173,6 +181,13 @@ def _assert_editor_snapshot_current(
                         "being assembled; refresh the selection and try again."
                     ),
                 )
+
+
+def _export_input_files(directory: Path, store: SessionStore, registry: FileRegistry, sid: str) -> ExportInputs:
+    return ExportInputs(directory, [
+        *store.get_temp_file_paths(sid),
+        *(entry["path"] for entry in registry.get_session_entries(sid).values() if entry.get("path")),
+    ])
 
 
 def _snapshot_generation_session(session_data: dict) -> dict:
@@ -289,6 +304,10 @@ BATCH_WIPE_TOWER_MANUAL_ADJUSTMENT_MESSAGE: str = (
     "文件已继续生成，但当前模型和擦料塔无法在所选热床上同时安全摆放。"
     "请务必在切片软件中手动移动模型，或调整擦料塔的宽度和位置后再打印。"
 )
+BATCH_EXPORT_NOTICE_MESSAGES = {
+    WIPE_TOWER_MANUAL_WARNING_CODE: BATCH_WIPE_TOWER_MANUAL_ADJUSTMENT_MESSAGE,
+    ANYCUBIC_FINE_LAYER_NOTICE: "请保留并直接切片 Lumina 原始 3MF。AnycubicSlicerNext 另存的副本重开后可能恢复系统最低层高。",
+}
 LARGE_FORMAT_GENERATION_FAILED_DETAIL: str = (
     "Large-format generation failed. Try again or check the server log for details."
 )
@@ -326,6 +345,14 @@ LARGE_FORMAT_MODEL_SURFACE_UNSUPPORTED_DETAIL: str = (
 )
 _MODEL_SURFACE_DEFAULT_POCKET_DEPTH_MM: float = 0.4
 _SELECT_ALL_COLOR_REGION_PREFIX = "__select_all_color__:"
+
+
+def _batch_export_notices(paths: Iterable[Path]) -> list[WarningEntry]:
+    codes = dict.fromkeys(code for path in paths for code in read_export_warnings(path))
+    return [
+        WarningEntry(code=code, message=BATCH_EXPORT_NOTICE_MESSAGES[code])
+        for code in codes if code in BATCH_EXPORT_NOTICE_MESSAGES
+    ]
 
 
 def _failure_log_message(exc: Exception) -> str:
@@ -423,6 +450,7 @@ def _prepare_model_surface_converter_params(
     # A surface overlay has exactly one viewing side. Reusing the regular
     # double-sided voxel layout would add a second colour stack behind the
     # uploaded model and make it reappear in later slicer layers.
+    converter_params["face_orientation"] = "down"
     converter_params["structure_mode"] = StructureMode.SINGLE_SIDED.value
     target_width_mm = session_data.get("surface_target_width_mm")
     if target_width_mm is not None:
@@ -592,6 +620,14 @@ def _paths_refer_to_same_file(left: str | None, right: str | None) -> bool:
             return os.path.realpath(left) == os.path.realpath(right)
         except (OSError, ValueError, TypeError):
             return False
+
+
+def _discard_generated_model(result: dict, shared_preview: str | None = None) -> None:
+    """Release only the output files produced by this worker invocation."""
+    _remove_temp_path(result.get("threemf_path"))
+    glb = result.get("glb_path")
+    if glb and not _paths_refer_to_same_file(glb, shared_preview):
+        _remove_temp_path(glb)
 
 
 def _cache_field_path_or_tempfile(
@@ -1257,15 +1293,10 @@ def _can_reuse_planar_vector_preview_glb(
 ) -> tuple[bool, str]:
     """Decide whether a native Vector generate may reuse its quick GLB.
 
-    The segmented asset owns browser geometry while relief, coating,
-    attachments, outlines, and cloisonne remain live viewer state. Reuse still
-    fails closed for a different source, preview provenance/edit identity, or
-    model-surface workflow.
-
-    分段资产负责浏览器几何；浮雕、涂层、附件、描边和景泰蓝继续由前端
-    实时表达。源文件、预览来源/编辑身份不一致或模型覆面流程仍安全拒绝。
+    A generated cloisonné assembly owns its metal, floor and enamel geometry.
     """
-
+    if request.enable_cloisonne:
+        return False, "cloisonne_enabled"
     if core_modeling_mode != CoreModelingMode.VECTOR:
         return False, "modeling_mode_not_vector"
     if not is_native_svg:
@@ -1943,6 +1974,7 @@ async def convert_generate(
     store: SessionStore = Depends(get_session_store),
     registry: FileRegistry = Depends(get_file_registry),
     pool: WorkerPoolManager = Depends(get_worker_pool),
+    resources: ExitStack = Depends(export_resources),
 ) -> GenerateResponse:
     """Generate a printable 3MF model via process pool.
     通过进程池生成可打印的 3MF 模型。
@@ -1956,7 +1988,7 @@ async def convert_generate(
 
     # 1. Session validation and immutable input snapshot (main thread).
     request = body.params
-    revision_bytes(request.project_revision_file_id, registry)
+    project_revision = revision_bytes(request.project_revision_file_id, registry)
     (
         session_data,
         committed_content_revision,
@@ -1972,6 +2004,9 @@ async def convert_generate(
             "refresh the editor state and try again."
         ),
     )
+    validate_cloisonne_options(request, (str(session_data.get("image_path") or ""),))
+    workspace = Path(resources.enter_context(tempfile.TemporaryDirectory(prefix="export_inputs_", dir=TEMP_DIR)))
+    wire_map_params = pin_session_wire_map(request, store, body.session_id, directory=workspace)
     cache, cache_ref = _require_preview_cache_for_generate(session_data)
     validate_export_device_selection(
         printer_id=request.printer_id,
@@ -1993,6 +2028,7 @@ async def convert_generate(
         raise preview_session_expired(SOURCE_IMAGE_UNAVAILABLE_DETAIL)
     _validate_svg_hole_compensation(
         enabled=request.svg_hole_compensation_enabled,
+        color_mode=request.color_mode, material_source=session_material_source,
         image_path=image_path,
         modeling_mode=request.modeling_mode,
     )
@@ -2512,6 +2548,7 @@ async def convert_generate(
         "recipe_override_masks_path": recipe_override_masks_path,
         "height_mode": height_mode,
         "heightmap_path": heightmap_path,
+        **wire_map_params,
         "free_color_set": free_color_set,
         "matched_rgb_path": matched_rgb_path,
         "original_matched_rgb_path": original_matched_rgb_path,
@@ -2583,7 +2620,10 @@ async def convert_generate(
     # object. Cache arrays are already represented by immutable artifact/temp
     # paths at this point; this copy prevents later free-colour, recipe, or
     # material-list mutations from changing an enqueued generation request.
-    worker_params = deepcopy(worker_params)
+    inputs = _export_input_files(workspace, store, registry, body.session_id)
+    image_path = inputs.pin(image_path)
+    lut_path = inputs.pin(lut_path, lut=True)
+    worker_params = inputs.worker_params(deepcopy(worker_params))
 
     # Re-read the authoritative editor revision after all scalar fields and
     # immutable worker paths have been assembled. If an edit landed during
@@ -2598,11 +2638,14 @@ async def convert_generate(
     # 3. CPU computation offloaded to process pool (only paths and scalars)
     worker_t0 = time.perf_counter()
     try:
-        result, worker_pool_timing = await pool.submit_timed(
+        work = pool.submit_timed(
             worker_fn,
             image_path,
             lut_path,
             worker_params,
+        )
+        result, worker_pool_timing = await await_input_consumer(
+            work, discard=lambda completed: _discard_generated_model(completed[0], worker_params.get("preview_glb_path")),
         )
     except _EXPORT_INPUT_ERRORS as exc:
         raise to_http_exception(exc, "3MF inputs") from exc
@@ -2627,7 +2670,7 @@ async def convert_generate(
     status_msg: str = result.get("status_msg", "")
     glb_reuses_preview_path = _paths_refer_to_same_file(
         glb_path,
-        preview_glb_path,
+        worker_params.get("preview_glb_path"),
     )
 
     if not threemf_path or not os.path.exists(threemf_path):
@@ -2659,12 +2702,13 @@ async def convert_generate(
             _remove_temp_path(glb_path)
         raise
 
-    placement_warnings = read_wipe_tower_placement_warnings(threemf_path)
+    export_warnings = read_export_warnings(threemf_path)
 
     # Register output files via FileRegistry
     sid = body.session_id
     preview_3d_url: str | None = None
     download_id: str | None = None
+    generated_glb_id = None
     registration_complete = False
     try:
         try:
@@ -2676,7 +2720,8 @@ async def convert_generate(
                 preserved_name = generate_preserved_upload_3mf_filename(session_data.get("source_basename"))
                 if preserved_name:
                     download_filename = str(Path(preserved_name).with_suffix(Path(threemf_path).suffix))
-            embed_generated_project(threemf_path, request.project_revision_file_id, registry)
+            if project_revision is not None:
+                embed_project_in_generated_file(threemf_path, project_revision)
             download_id = registry.register_path(
                 str(uuid.uuid4()),
                 threemf_path,
@@ -2715,7 +2760,7 @@ async def convert_generate(
                 )
                 if current_preview is not None and _paths_refer_to_same_file(
                     current_preview[1],
-                    glb_path,
+                    preview_glb_path,
                 ):
                     preview_3d_url = current_preview[0]
             log.debug(
@@ -2726,6 +2771,11 @@ async def convert_generate(
                     "preview_url_current": preview_3d_url is not None,
                 },
             )
+        elif request.enable_cloisonne and glb_path and os.path.isfile(glb_path):
+            generated_glb_id = registry.register_path(
+                str(uuid.uuid4()), glb_path, ttl_seconds=BATCH_DOWNLOAD_TTL_SECONDS,
+            )
+            preview_3d_url = f"/api/files/{generated_glb_id}"
         registration_complete = True
     finally:
         if download_id is None:
@@ -2733,7 +2783,7 @@ async def convert_generate(
         elif not registration_complete:
             with suppress(Exception):
                 registry.cleanup_file(download_id)
-        if glb_path and not glb_reuses_preview_path:
+        if glb_path and not glb_reuses_preview_path and generated_glb_id is None:
             _remove_temp_path(glb_path)
 
     api_total = time.perf_counter() - api_t0
@@ -2799,7 +2849,7 @@ async def convert_generate(
         download_url=f"/api/files/{download_id}",
         preview_3d_url=preview_3d_url,
         threemf_disk_path=None,
-        warnings=placement_warnings,
+        warnings=export_warnings,
         performance_timing=performance_timing,
         editor_content_revision=committed_content_revision,
         selection_revision=committed_selection_revision,
@@ -2990,36 +3040,34 @@ def _resolve_large_format_source_basename(session_data: dict, image_path: str) -
     return normalize_large_format_source_basename(os.path.splitext(os.path.basename(image_path))[0])
 
 
-def _validated_large_format_axis_boundaries(
-    *,
-    total_mm: float,
-    tile_mm: float,
-    source_pixels: int,
-    cache_pixels: int,
-) -> tuple[list[int], list[int]]:
-    """Project every physical tile boundary onto source and cache grids."""
+def _raster_tile_axis(total_mm: float, tile_mm: float, pixels: int) -> list[tuple[float, float, int, int]]:
+    """Return physical spans and disjoint pixel intervals for printable tiles."""
+    count = resolve_large_format_axis_count(total_mm, tile_mm)
+    tiles = []
+    start_mm = 0.0
+    start_px = 0
+    for index in range(count):
+        end_mm = min((index + 1) * tile_mm, total_mm)
+        end_px = round(end_mm / total_mm * pixels)
+        if pixels and end_px == start_px:
+            continue
+        if index + 1 == count or (pixels and end_px == pixels):
+            end_mm = total_mm
+            end_px = pixels
+        tiles.append((start_mm, end_mm, start_px, end_px))
+        start_mm, start_px = end_mm, end_px
+        if end_mm == total_mm:
+            break
+    return tiles
 
-    tile_count = resolve_large_format_axis_count(total_mm, tile_mm)
-    physical_boundaries_mm = [
-        min(index * tile_mm, total_mm)
-        for index in range(tile_count + 1)
-    ]
 
-    def _project(pixel_extent: int) -> list[int]:
-        return [
-            min(int(round(boundary_mm * pixel_extent / total_mm)), pixel_extent)
-            for boundary_mm in physical_boundaries_mm
-        ]
-
-    source_boundaries = _project(source_pixels)
-    cache_boundaries = _project(cache_pixels)
-    if any(
-        current <= previous
-        for boundaries in (source_boundaries, cache_boundaries)
-        for previous, current in zip(boundaries, boundaries[1:])
-    ):
+def _cache_axis_boundaries(
+    tiles: list[tuple[float, float, int, int]], total_mm: float, pixels: int,
+) -> list[int]:
+    boundaries = [0, *(round(end / total_mm * pixels) for _, end, _, _ in tiles)]
+    if any(end <= start for start, end in zip(boundaries, boundaries[1:])):
         raise preview_session_expired(LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL)
-    return source_boundaries, cache_boundaries
+    return boundaries
 
 
 async def _generate_large_format_svg_native(
@@ -3038,6 +3086,7 @@ async def _generate_large_format_svg_native(
     tile_height_mm: float,
     request,
     session_data: dict,
+    project_revision: bytes | None = None,
     sid: str,
     store: SessionStore,
     registry: FileRegistry,
@@ -3089,7 +3138,7 @@ async def _generate_large_format_svg_native(
         shared_params["heightmap_path"] = native_heightmap_path
     try:
         try:
-            result = await pool.submit(
+            result = await await_input_consumer(pool.submit(
                 worker_generate_large_format_svg_native,
                 image_path,
                 lut_path,
@@ -3101,7 +3150,7 @@ async def _generate_large_format_svg_native(
                     "tile_width_mm": tile_width_mm,
                     "tile_height_mm": tile_height_mm,
                 },
-            )
+            ), discard=lambda completed: _remove_temp_path(completed.get("zip_path")))
         finally:
             _remove_temp_path(native_heightmap_path)
     except _EXPORT_INPUT_ERRORS as exc:
@@ -3136,7 +3185,8 @@ async def _generate_large_format_svg_native(
     zip_registered = False
     try:
         try:
-            embed_generated_project(zip_path, getattr(request, "project_revision_file_id", None), registry)
+            if project_revision is not None:
+                embed_project_in_generated_file(zip_path, project_revision)
             download_id = registry.register_path(
                 str(uuid.uuid4()),
                 zip_path,
@@ -3266,6 +3316,7 @@ def _rasterize_svg_fallback_tile(
             max(x1_mm - x0_mm, 1e-9),
             pixels_per_mm=float(pixels_per_mm),
             crop_to_content=False,
+            anti_alias=False,
             _min_quality_px=1,
             _cache_result=False,
         )
@@ -3300,6 +3351,7 @@ async def _generate_large_format_raster(
     tile_height_mm: float,
     request,
     session_data: dict,
+    project_revision: bytes | None = None,
     sid: str,
     store: SessionStore,
     registry: FileRegistry,
@@ -3321,13 +3373,21 @@ async def _generate_large_format_raster(
             density = SVG_PIXELS_PER_MM_DEFAULT
             if request.modeling_mode.value == "high-fidelity":
                 density = normalize_svg_pixels_per_mm(request.svg_pixels_per_mm)
-            rgba = await asyncio.to_thread(
-                rasterize_svg,
-                image_path,
-                total_width_mm,
-                pixels_per_mm=density,
-                _cache_result=False,
-            )
+            if request.enable_cloisonne:
+                from core.cloisonne import rasterize_cloisonne_svg
+                try:
+                    rgba = await asyncio.to_thread(rasterize_cloisonne_svg, image_path, total_width_mm, density)
+                except CoreValidationError as exc:
+                    raise to_http_exception(exc, "large-format SVG") from exc
+            else:
+                rgba = await asyncio.to_thread(
+                    rasterize_svg,
+                    image_path,
+                    total_width_mm,
+                    pixels_per_mm=density,
+                    anti_alias=False,
+                    _cache_result=False,
+                )
             full_img = Image.fromarray(rgba)
         else:
             with Image.open(image_path) as img:
@@ -3497,35 +3557,14 @@ async def _generate_large_format_raster(
             )
             raise preview_session_expired(LARGE_FORMAT_RECIPE_OVERRIDE_LOAD_FAILED_DETAIL) from exc
 
-    px_per_mm_x = px_w / total_width_mm if px_w else 0.0
-    px_per_mm_y = px_h / total_height_mm if px_h else 0.0
-    cols, rows = resolve_large_format_grid_shape(
-        total_width_mm=total_width_mm,
-        total_height_mm=total_height_mm,
-        tile_width_mm=tile_width_mm,
-        tile_height_mm=tile_height_mm,
-    )
-    source_x_boundaries: list[int] | None = None
-    source_y_boundaries: list[int] | None = None
+    x_tiles = _raster_tile_axis(total_width_mm, tile_width_mm, px_w)
+    y_tiles = _raster_tile_axis(total_height_mm, tile_height_mm, px_h)
+    cols, rows = len(x_tiles), len(y_tiles)
     cache_x_boundaries: list[int] | None = None
     cache_y_boundaries: list[int] | None = None
-    if cached_analysis_requested:
-        source_x_boundaries, cache_x_boundaries = (
-            _validated_large_format_axis_boundaries(
-                total_mm=total_width_mm,
-                tile_mm=tile_width_mm,
-                source_pixels=px_w,
-                cache_pixels=spatial_target_w,
-            )
-        )
-        source_y_boundaries, cache_y_boundaries = (
-            _validated_large_format_axis_boundaries(
-                total_mm=total_height_mm,
-                tile_mm=tile_height_mm,
-                source_pixels=px_h,
-                cache_pixels=spatial_target_h,
-            )
-        )
+    if full_material_matrix is not None:
+        cache_x_boundaries = _cache_axis_boundaries(x_tiles, total_width_mm, spatial_target_w)
+        cache_y_boundaries = _cache_axis_boundaries(y_tiles, total_height_mm, spatial_target_h)
     shared_params = _resolve_large_format_shared_params(
         session_data,
         request,
@@ -3545,14 +3584,18 @@ async def _generate_large_format_raster(
         final_material_matrix_authority_mask_path=None,
     )
     shared_params["reuse_preview_analysis"] = False
+    if request.enable_cloisonne:
+        # Keep a named floor on every tile, including flat palette enamel.
+        shared_params["separate_backing"] = True
     if (
         (
-            svg_fallback_path is not None
+            request.enable_cloisonne or svg_fallback_path is not None
             or (image_path is not None and str(image_path).lower().endswith(".png"))
         )
         and shared_params["modeling_mode"] == CoreModelingMode.VECTOR
     ):
         shared_params["modeling_mode"] = CoreModelingMode.HIGH_FIDELITY
+    custom_wire_params = session_wire_map_params(request, session_data)
     hm_gray = (
         session_data.get("heightmap_grayscale")
         if (request.enable_relief and (request.height_mode or "color") == "heightmap")
@@ -3563,15 +3606,9 @@ async def _generate_large_format_raster(
         futures = []
         tile_labels: list[str] = []
         tile_ids: list[str] = []
-        for r in range(rows):
-            for c in range(cols):
-                x0_mm = c * tile_width_mm
-                y0_mm = r * tile_height_mm
-                x1_mm = min(x0_mm + tile_width_mm, total_width_mm)
-                y1_mm = min(y0_mm + tile_height_mm, total_height_mm)
+        for r, (y0_mm, y1_mm, source_px_y0, source_px_y1) in enumerate(y_tiles):
+            for c, (x0_mm, x1_mm, source_px_x0, source_px_x1) in enumerate(x_tiles):
                 cur_tile_w = x1_mm - x0_mm
-
-                source_px_x0 = source_px_x1 = source_px_y0 = source_px_y1 = 0
                 if svg_fallback_path is not None:
                     tile_path = _rasterize_svg_fallback_tile(
                         svg_path=svg_fallback_path,
@@ -3586,34 +3623,21 @@ async def _generate_large_format_raster(
                         ),
                     )
                     route_local_cleanup_paths.add(tile_path)
-                elif source_x_boundaries is not None:
-                    source_px_x0 = source_x_boundaries[c]
-                    source_px_x1 = source_x_boundaries[c + 1]
-                else:
-                    source_px_x0 = int(round(x0_mm * px_per_mm_x))
-                    source_px_x1 = min(int(round(x1_mm * px_per_mm_x)), px_w)
-                if source_y_boundaries is not None:
-                    source_px_y0 = source_y_boundaries[r]
-                    source_px_y1 = source_y_boundaries[r + 1]
-                else:
-                    source_px_y0 = int(round(y0_mm * px_per_mm_y))
-                    source_px_y1 = min(int(round(y1_mm * px_per_mm_y)), px_h)
-
                 heightmap_px_x0 = heightmap_px_x1 = heightmap_px_y0 = heightmap_px_y1 = 0
                 if hm_gray is not None:
                     hm_height, hm_width = hm_gray.shape[:2]
                     heightmap_px_x0 = max(
-                        0, min(hm_width, int(round(x0_mm * hm_width / total_width_mm)))
+                        0, min(hm_width - 1, int(round(x0_mm * hm_width / total_width_mm)))
                     )
                     heightmap_px_x1 = max(
-                        heightmap_px_x0,
+                        heightmap_px_x0 + 1,
                         min(hm_width, int(round(x1_mm * hm_width / total_width_mm))),
                     )
                     heightmap_px_y0 = max(
-                        0, min(hm_height, int(round(y0_mm * hm_height / total_height_mm)))
+                        0, min(hm_height - 1, int(round(y0_mm * hm_height / total_height_mm)))
                     )
                     heightmap_px_y1 = max(
-                        heightmap_px_y0,
+                        heightmap_px_y0 + 1,
                         min(hm_height, int(round(y1_mm * hm_height / total_height_mm))),
                     )
 
@@ -3629,6 +3653,11 @@ async def _generate_large_format_raster(
                     route_local_cleanup_paths.add(tile_path)
 
                 tile_params = dict(shared_params, target_width_mm=cur_tile_w)
+                if custom_wire_params:
+                    tile_params.update(custom_wire_params, cloisonne_tiled_export=True, cloisonne_wire_map_box=(
+                        x0_mm / total_width_mm, y0_mm / total_height_mm,
+                        x1_mm / total_width_mm, y1_mm / total_height_mm,
+                    ))
                 if hm_gray is not None:
                     hm_tile = hm_gray[
                         heightmap_px_y0:heightmap_px_y1,
@@ -3639,39 +3668,9 @@ async def _generate_large_format_raster(
                     Image.fromarray(hm_tile).save(hm_tile_path)
                     route_local_cleanup_paths.add(hm_tile_path)
                     tile_params["heightmap_path"] = hm_tile_path
-                if full_material_matrix is not None and spatial_target_w > 0 and spatial_target_h > 0:
-                    if cache_x_boundaries is not None:
-                        spatial_x0 = cache_x_boundaries[c]
-                        spatial_x1 = cache_x_boundaries[c + 1]
-                    else:
-                        spatial_x0 = int(
-                            round(x0_mm * (spatial_target_w / total_width_mm))
-                        )
-                        spatial_x1 = min(
-                            int(
-                                round(
-                                    x1_mm
-                                    * (spatial_target_w / total_width_mm)
-                                )
-                            ),
-                            spatial_target_w,
-                        )
-                    if cache_y_boundaries is not None:
-                        spatial_y0 = cache_y_boundaries[r]
-                        spatial_y1 = cache_y_boundaries[r + 1]
-                    else:
-                        spatial_y0 = int(
-                            round(y0_mm * (spatial_target_h / total_height_mm))
-                        )
-                        spatial_y1 = min(
-                            int(
-                                round(
-                                    y1_mm
-                                    * (spatial_target_h / total_height_mm)
-                                )
-                            ),
-                            spatial_target_h,
-                        )
+                if full_material_matrix is not None:
+                    spatial_x0, spatial_x1 = cache_x_boundaries[c:c + 2]
+                    spatial_y0, spatial_y1 = cache_y_boundaries[r:r + 2]
                     material_matrix_tile = full_material_matrix[
                         spatial_y0:spatial_y1,
                         spatial_x0:spatial_x1,
@@ -3763,7 +3762,7 @@ async def _generate_large_format_raster(
 
         for future_index, (label, fut) in enumerate(zip(tile_labels, futures)):
             try:
-                result = await fut
+                result = await await_input_consumer(fut, discard=_discard_generated_model)
                 glb_path = result.get("glb_path")
                 if glb_path and os.path.exists(glb_path):
                     cleanup_paths.add(glb_path)
@@ -3772,13 +3771,13 @@ async def _generate_large_format_raster(
                 if tp and os.path.exists(tp):
                     successful_paths.append((label, tp))
                     cleanup_paths.add(tp)
-                    for warning_code in read_wipe_tower_placement_warnings(tp):
+                    for warning_code in read_export_warnings(tp):
                         if warning_code not in tile_warnings:
                             tile_warnings.append(warning_code)
                 else:
                     failed_tiles.append(tile_ids[future_index])
                     errors.append(f"{label}: generation failed — {result.get('status_msg', 'unknown')}")
-            except MemoryError:
+            except (MemoryError, asyncio.CancelledError):
                 _discard_pending_awaitables(futures, future_index + 1)
                 raise
             except BrokenProcessPool as e:
@@ -3811,7 +3810,8 @@ async def _generate_large_format_raster(
             for label, tp in successful_paths:
                 zf.write(tp, f"{label}.3mf")
         try:
-            embed_generated_project(zip_path, getattr(request, "project_revision_file_id", None), registry)
+            if project_revision is not None:
+                embed_project_in_generated_file(zip_path, project_revision)
             download_id = registry.register_path(
                 str(uuid.uuid4()),
                 zip_path,
@@ -3855,12 +3855,14 @@ async def convert_generate_large_format(
     store: SessionStore = Depends(get_session_store),
     registry: FileRegistry = Depends(get_file_registry),
     pool: WorkerPoolManager = Depends(get_worker_pool),
+    resources: ExitStack = Depends(export_resources),
 ) -> LargeFormatGenerateResponse:
     """Split image into tiles, generate a 3MF per tile, and package into ZIP.
     将图片切割为网格切片，每片生成 3MF，打包为 ZIP。
     """
     lf = body.params
     request = lf.params
+    validate_tiled_wire_source(request)
     if request.add_loop:
         raise HTTPException(
             status_code=422,
@@ -3869,7 +3871,7 @@ async def convert_generate_large_format(
                 "Large-format tiling does not support keychain loops. Turn off the keychain loop and generate again."
             ),
         )
-    revision_bytes(request.project_revision_file_id, registry)
+    project_revision = revision_bytes(request.project_revision_file_id, registry)
     # 1. Session validation and immutable input snapshot
     (
         session_data,
@@ -3885,6 +3887,8 @@ async def convert_generate_large_format(
             "refresh the editor state and try again."
         ),
     )
+    workspace = Path(resources.enter_context(tempfile.TemporaryDirectory(prefix="export_inputs_", dir=TEMP_DIR)))
+    session_data.update(pin_session_wire_map(request, store, body.session_id, directory=workspace))
     if _should_use_model_surface_overlay(session_data):
         # Tiles are cut from flat artwork, so the uploaded model would be lost.
         raise HTTPException(
@@ -3920,11 +3924,13 @@ async def convert_generate_large_format(
     elif not lut_path or not os.path.exists(lut_path):
         raise preview_session_expired(LUT_DATA_UNAVAILABLE_DETAIL)
     is_svg_vector = (
-        str(image_path).lower().endswith(".svg")
+        not request.enable_cloisonne
+        and str(image_path).lower().endswith(".svg")
         and request.modeling_mode.value == "vector"
     )
     _validate_svg_hole_compensation(
         enabled=request.svg_hole_compensation_enabled,
+        color_mode=request.color_mode, material_source=session_material_source,
         image_path=image_path,
         modeling_mode=request.modeling_mode,
     )
@@ -4055,6 +4061,15 @@ async def convert_generate_large_format(
     # The session object is already detached, so this check only decides
     # whether that immutable snapshot is still current before any worker is
     # submitted.
+    inputs = _export_input_files(workspace, store, registry, body.session_id)
+    image_path = inputs.pin(image_path)
+    lut_path = inputs.pin(lut_path, lut=True)
+    matched_rgb_path = inputs.pin(matched_rgb_path)
+    mask_solid_path = inputs.pin(mask_solid_path)
+    material_matrix_path = inputs.pin(material_matrix_path)
+    quantized_image_path = inputs.pin(quantized_image_path)
+    recipe_override_masks_path = inputs.pin(recipe_override_masks_path)
+    session_data["project_materials_dir"] = inputs.pin(session_data.get("project_materials_dir"))
     _assert_editor_snapshot_current(
         store,
         body.session_id,
@@ -4097,6 +4112,7 @@ async def convert_generate_large_format(
         if bool(policy.get("native_tiling_supported", False)):
             try:
                 result = await _generate_large_format_svg_native(
+                    project_revision=project_revision,
                     image_path=image_path,
                     lut_path=lut_path,
                     source_basename=source_basename,
@@ -4193,6 +4209,7 @@ async def convert_generate_large_format(
                     SVG_LARGE_FORMAT_GENERATE_FALLBACK_WARNING
                 ]
                 result = await _generate_large_format_raster(
+                    project_revision=project_revision,
                     image_path=None,
                     svg_fallback_path=image_path,
                     lut_path=lut_path,
@@ -4242,6 +4259,7 @@ async def convert_generate_large_format(
                 raise native_fallback_error from fallback_exc
     else:
         result = await _generate_large_format_raster(
+            project_revision=project_revision,
             image_path=image_path,
             lut_path=lut_path,
             source_basename=source_basename,
@@ -4562,6 +4580,7 @@ async def convert_batch(
         False,
         description="Emit backing as a separate object / 将底板作为独立对象输出",
     ),
+    face_orientation: Literal["down", "up"] | None = Form(None),
     structure_mode: str = Form("Double-sided", description="打印结构模式"),
     color_mode: str = Form("4-Color (RYBW)", description="颜色模式"),
     modeling_mode: str = Form("high-fidelity", description="建模模式"),
@@ -4618,6 +4637,14 @@ async def convert_batch(
     backing_output: Literal["same_project", "separate_project"] = Form("same_project"),
     enable_outline: bool = Form(False, description="启用外边框"),
     outline_width: float = Form(2.0, ge=0.5, le=10.0, allow_inf_nan=False, description="外边框宽度 (mm)"),
+    enable_cloisonne: Annotated[bool, Form()] = False,
+    cloisonne_wire_width_mm: Annotated[float, Form()] = 0.4,
+    cloisonne_wire_height_mm: Annotated[float, Form()] = 0.4,
+    cloisonne_wire_source: Annotated[str, Form()] = "palette",
+    cloisonne_wire_map_invert: Annotated[bool, Form()] = False,
+    cloisonne_fill_mode: Annotated[str, Form()] = "printed",
+    cloisonne_enamel_mode: Annotated[str, Form()] = "auto",
+    cloisonne_wire_profile: Annotated[str, Form()] = "bevel",
 ) -> BatchResponse:
     """Batch-convert multiple images via process pool.
     通过进程池批量转换多张图像。
@@ -4635,7 +4662,27 @@ async def convert_batch(
         separate_backing: Emit the backing as a separate mesh object when true.
             (为 true 时将底板作为独立网格对象输出。)
     """
-    revision_bytes(project_revision_file_id, registry)
+    cloisonne_options = None
+    if enable_cloisonne:
+        try:
+            wire_request = CloisonneOptions(
+                enable_cloisonne=True, wire_width_mm=cloisonne_wire_width_mm,
+                wire_height_mm=cloisonne_wire_height_mm, nozzle_size=nozzle_size,
+                cloisonne_fill_mode=cloisonne_fill_mode, cloisonne_wire_source=cloisonne_wire_source,
+                cloisonne_wire_profile=cloisonne_wire_profile, cloisonne_enamel_mode=cloisonne_enamel_mode,
+                svg_hole_compensation_enabled=svg_hole_compensation_enabled,
+            )
+        except ValidationError as exc:
+            raise HTTPException(422, detail=exc.errors(include_context=False, include_input=False)) from exc
+        validate_cloisonne_options(wire_request, tuple(upload.filename or "" for upload in images))
+        if wire_request.cloisonne_wire_source == "custom":
+            raise HTTPException(422, detail={
+                "code": "cloisonne_custom_wire_map_batch_unsupported",
+                "message": "自定义掐丝图请使用单图生成。 / Switch to a single image to use a custom wire map.",
+                "recoverable": True,
+            })
+        cloisonne_options = build_cloisonne_options(wire_request)
+    project_revision = revision_bytes(project_revision_file_id, registry)
     if backing_output != "same_project":
         raise HTTPException(status_code=422, detail="Independent backing projects are available for single-model generation, not batch merging.")
     validate_export_device_selection(
@@ -4941,6 +4988,8 @@ async def convert_batch(
         outline_width,
         external_spool_material,
         project_resources.materials_dir if project_resources else None,
+        cloisonne_options,
+        face_orientation,
     )
     batch_size = max(1, int(pool.max_workers))
     workers_completed = False
@@ -5136,17 +5185,10 @@ async def convert_batch(
             build_plate_id=build_plate_id,
         )
 
-        for warning_code in read_wipe_tower_placement_warnings(merged_3mf_path):
-            if warning_code != WIPE_TOWER_MANUAL_WARNING_CODE:
-                continue
-            warnings.append(
-                WarningEntry(
-                    code=warning_code,
-                    message=BATCH_WIPE_TOWER_MANUAL_ADJUSTMENT_MESSAGE,
-                )
-            )
+        warnings.extend(_batch_export_notices([merged_3mf_path]))
 
-        embed_generated_project(str(merged_3mf_path), project_revision_file_id, registry)
+        if project_revision is not None:
+            embed_project_in_generated_file(str(merged_3mf_path), project_revision)
         # Step 4: FileRegistry registration
         stage = "file_registry"
         download_id = registry.register_path(
@@ -5197,7 +5239,7 @@ async def convert_batch(
             warnings=[WarningEntry(
                 code="merge-unavailable",
                 message="The merged project could not be written. Completed models are available individually.",
-            )],
+            ), *_batch_export_notices(retained_paths)],
         )
 
     preview_items: list[BatchPreviewItem] = []

@@ -105,20 +105,25 @@ class HeightmapLoader:
         return height_mm.astype(np.float32)
 
     @staticmethod
-    def _check_aspect_ratio(heightmap_w: int, heightmap_h: int, target_w: int, target_h: int) -> str | None:
+    def _check_aspect_ratio(heightmap_w: int, heightmap_h: int, target_w: float, target_h: float,
+                            *, max_deviation: float | None = None) -> str | None:
         """检查高度图与目标尺寸的宽高比偏差。
 
         偏差计算: |w1/h1 - w2/h2| / (w2/h2)
-        偏差超过 20% 时返回警告信息，否则返回 None。
+        默认容许 20% 偏差，调用方可指定其他阈值。
         """
         if heightmap_h == 0 or target_h == 0:
             return "[WARNING] ⚠️ Invalid dimensions: height cannot be zero for aspect-ratio check."
 
-        hm_ratio = heightmap_w / heightmap_h
-        target_ratio = target_w / target_h
-        deviation = abs(hm_ratio - target_ratio) / target_ratio
-
-        if deviation > 0.2:
+        if max_deviation is None:
+            # Preserve the original heightmap threshold, including its floating-point boundary.
+            target_ratio = target_w / target_h
+            deviation = abs(heightmap_w / heightmap_h - target_ratio) / target_ratio
+            max_deviation = .2
+        else:
+            # Compare integer pixel grids without introducing rounding at the wire map threshold.
+            deviation = abs(heightmap_w * target_h - target_w * heightmap_h) / (target_w * heightmap_h)
+        if deviation > max_deviation:
             return (
                 f"⚠️ Aspect ratio deviation is {deviation:.0%}; this may distort relief details "
                 f"(heightmap: {heightmap_w}x{heightmap_h}, target: {target_w}x{target_h})."

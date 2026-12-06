@@ -12,6 +12,7 @@ Validates:
 import errno
 import json
 import logging
+from io import BytesIO
 from pathlib import Path
 import shutil
 import sys
@@ -19,6 +20,7 @@ from unittest.mock import patch, MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from api.app import app
 
@@ -677,6 +679,47 @@ class TestGetPrinters:
         assert response.status_code == 200
         assert response.content == b"fake-thumbnail"
         assert response.headers["content-type"].startswith("image/png")
+
+    def test_printer_artwork_fits_visible_pixels_without_resampling(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        original = Image.new("RGBA", (180, 180))
+        original.paste((8, 32, 64, 255), (51, 26, 124, 150))
+        original.putpixel((50, 27), (20, 30, 40, 1))
+        source = tmp_path / "printer.png"
+        original.save(source)
+        monkeypatch.setenv("LUMINA_MACHINE_REGISTRY_DIR", str(tmp_path))
+
+        url = "/api/system/machine-registry/assets/printer.png"
+        response = client.get(url, params={"trim": "true"})
+        assert response.status_code == 200
+        with Image.open(BytesIO(response.content)) as artwork:
+            assert artwork.size == (74, 124)
+            assert artwork.convert("RGBA").tobytes() == original.crop((50, 26, 124, 150)).tobytes()
+        assert client.get(url).content == source.read_bytes()
+
+    def test_bundled_picker_mappings_return_complete_visible_artwork(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        root = Path(__file__).resolve().parents[1] / "machine_registry"
+        monkeypatch.setenv("LUMINA_MACHINE_REGISTRY_DIR", str(root))
+        printers = client.get("/api/system/printers").json()["printers"]
+        paths = {printer["thumbnail"] for printer in printers}
+        assert paths and "" not in paths
+        for path in paths:
+            url = f"/api/system/machine-registry/assets/{path}"
+            response = client.get(url, params={"trim": "true"})
+            assert response.status_code == 200, path
+            if response.headers["content-type"].startswith("image/svg+xml"):
+                assert response.content == (root / path).read_bytes(), path
+                continue
+            with Image.open(root / path) as source, Image.open(BytesIO(response.content)) as preview:
+                original = source.convert("RGBA")
+                bounds = original.getchannel("A").getbbox()
+                assert bounds is not None, path
+                expected = original.crop(bounds)
+                assert preview.size == expected.size, path
+                assert preview.convert("RGBA").tobytes() == expected.tobytes(), path
 
     def test_machine_registry_serves_selected_device_native_bed_model(
         self,

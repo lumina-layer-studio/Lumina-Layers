@@ -59,6 +59,7 @@ describe("recipe round-trip properties", () => {
         maxLength: 3,
       }),
       color_layers: fc.option(fc.integer({ min: 1, max: 12 }), { nil: null }),
+      face_orientation: fc.constantFrom("down" as const, "up" as const),
       layer_height_mm: fc.option(fc.constantFrom(0.04, 0.06, 0.08, 0.12), { nil: null }),
       model_enable: fc.boolean(),
       model_only: fc.boolean(),
@@ -224,6 +225,7 @@ describe("recipe round-trip properties", () => {
         expect(restored.selectedNativeBrandKey).toBe(overrides.selectedNativeBrandKey);
         expect(restored.selectedNativeDbNames).toEqual(overrides.selectedNativeDbNames);
         expect(restored.color_layers).toBe(overrides.color_layers);
+        expect(restored.face_orientation).toBe(overrides.face_orientation);
         expect(restored.layer_height_mm).toBe(overrides.layer_height_mm);
         expect(restored.model_enable).toBe(overrides.model_enable);
         expect(restored.model_only).toBe(overrides.model_only);

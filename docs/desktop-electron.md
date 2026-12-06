@@ -17,7 +17,7 @@ PATH 中的 Python。更新依赖时应使用实际启动后端的解释器，�
 ## 2. 原生 3MF 依赖
 
 本分支支持普通 64 位 CPython 3.12～3.14：Windows x64、Linux x86-64
-（glibc 2.28+）和 Apple Silicon macOS 14+。Intel Mac、Linux ARM、Alpine、
+（glibc 2.28+）和 Apple Silicon macOS 15+。Intel Mac、Linux ARM、Alpine、
 Windows ARM、32 位或 free-threaded Python 尚无完整应用所需的 wheel 组合。
 
 3MF 导出链路使用两个独立依赖：
@@ -90,8 +90,8 @@ python scripts/build_3mf_native_wheels.py `
 SVG 运行时固定使用独立项目发布的 `lumina-svg-core==0.3.5`（AGPLv3）。
 `requirements.txt` 会从公开 PyPI 选择匹配 Python、系统和架构的安装包。
 支持 Python 3.12～3.14；Linux x86-64 要求 glibc 2.28+，Mac 的 Python 3.12/3.13
-安装包要求 macOS 12+，3.14 要求 macOS 14+。完整 Lumina 应用仍要求 macOS 14+，
-由全部原生依赖的支持交集决定。已有开发环境也按下面的统一依赖安装命令更新。
+安装包要求 macOS 12+，3.14 要求 macOS 14+。完整应用的位图矢量化依赖
+`neroued-vectorizer>=0.3.0` 在 Mac 上需要 Apple Silicon 和 macOS 15+。已有开发环境也按下面的统一依赖安装命令更新。
 
 ## 3. 环境准备
 

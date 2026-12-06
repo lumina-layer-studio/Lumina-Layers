@@ -47,7 +47,7 @@ import { currentPreviewGlbRender } from "../utils/vectorPreviewRenderer";
 import { useSettingsStore } from "../stores/settingsStore";
 import { resolveConverterSettings } from "../stores/converter/project";
 import { computeScaleFactor } from "../utils/scaleUtils";
-import { createPreviewSpace, type PreviewSpaceBounds } from "../utils/previewSpace";
+import { computePreviewCameraOrbitConfig, createPreviewSpace, type PreviewSpaceBounds } from "../utils/previewSpace";
 import { useKeychainAnchor } from "../hooks/useKeychainAnchor";
 import { resolveCameraClippingPlanes } from "../utils/cameraDepthPrecision";
 import { useI18n } from "../i18n/context";
@@ -89,65 +89,6 @@ interface Scene3DProps {
   deferInitialization?: boolean;
   /** Pause rendering behind modal pages without discarding the scene state. */
   suspended?: boolean;
-}
-
-export interface PreviewModelBounds {
-  minX: number;
-  maxX: number;
-  minY: number;
-  maxY: number;
-  maxZ: number;
-}
-
-export interface ScaledPreviewBounds {
-  width: number;
-  height: number;
-  depth: number;
-  radius: number;
-}
-
-export interface PreviewCameraOrbitConfig {
-  near: number;
-  far: number;
-  minDistance: number;
-  maxDistance: number;
-}
-
-export function computeScaledPreviewBounds(
-  modelBounds: PreviewModelBounds,
-  scaleX: number,
-  scaleY: number,
-): ScaledPreviewBounds {
-  const displayBounds = createPreviewSpace(
-    modelBounds,
-    scaleX,
-    scaleY,
-  ).displayBounds;
-  const width = Math.max(0, displayBounds.maxX - displayBounds.minX);
-  const height = Math.max(0, displayBounds.maxY - displayBounds.minY);
-  const depth = Math.max(0, modelBounds.maxZ);
-  return {
-    width,
-    height,
-    depth,
-    radius: Math.sqrt(width * width + height * height + depth * depth) / 2,
-  };
-}
-
-export function computePreviewCameraOrbitConfig(
-  modelBounds: PreviewModelBounds,
-  scaleX: number,
-  scaleY: number,
-): PreviewCameraOrbitConfig {
-  const bounds = computeScaledPreviewBounds(modelBounds, scaleX, scaleY);
-  const radius = Math.max(bounds.radius, 1);
-  const maxDistance = Math.max(2000, radius * 10);
-  return {
-    near: Math.max(0.1, Math.min(5, radius / 2000)),
-    far: Math.max(2000, maxDistance + radius * 4),
-    minDistance: Math.max(2, Math.min(10, radius / 50)),
-    maxDistance,
-  };
 }
 
 interface ActiveOrbitPanPointer {
@@ -380,7 +321,7 @@ function PreviewCameraRangeBridge({
   scaleY,
 }: {
   active: boolean;
-  modelBounds: PreviewModelBounds | null;
+  modelBounds: PreviewSpaceBounds | null;
   scaleX: number;
   scaleY: number;
 }) {
@@ -1019,8 +960,12 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const batchPreviewItems = useConverterStore((s) => s.batchPreviewItems);
   const previewGlbUrl = useConverterStore((s) => s.previewGlbUrl);
   const previewRender = useConverterStore(currentPreviewGlbRender);
-  const effectiveModelUrl =
-    modelUrl ?? (previewGlbUrl ? null : storeModelUrl);
+  const enableCloisonne = useConverterStore((s) => s.enable_cloisonne);
+  const customWireMap = useConverterStore((s) => s.cloisonne_wire_source === "custom");
+  const wireMapUrl = useConverterStore((s) => s.cloisonneWireMapThumbnailUrl);
+  const invertWireMap = useConverterStore((s) => s.cloisonne_wire_map_invert);
+  const hollowCloisonne = useConverterStore((s) => s.enable_cloisonne && s.cloisonne_fill_mode === "empty");
+  const effectiveModelUrl = modelUrl ?? (enableCloisonne || !previewGlbUrl ? storeModelUrl : null);
   const retryScene = () => {
     const urls = batchPreviewItems.length > 0
       ? batchPreviewItems.map((item) => item.url)
@@ -1070,7 +1015,6 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const structureMode = useConverterStore((s) => s.structure_mode);
   const enableOutline = useConverterStore((s) => s.enable_outline);
   const outlineWidth = useConverterStore((s) => s.outline_width);
-  const enableCloisonne = useConverterStore((s) => s.enable_cloisonne);
   const wireWidthMm = useConverterStore((s) => s.wire_width_mm);
   const wireHeightMm = useConverterStore((s) => s.wire_height_mm);
   const enableCoating = useConverterStore((s) => s.enable_coating);
@@ -1206,7 +1150,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
     if (!largeFormatEnabled || !largeFormatTileOverlayVisible || !modelPreviewSpace) {
       return null;
     }
-    let displayCanvasBounds: PreviewModelBounds | null = null;
+    let displayCanvasBounds: PreviewSpaceBounds | null = null;
     if (activePreviewCanvasBounds) {
       const min = modelPreviewSpace.toDisplayPoint({
         x: activePreviewCanvasBounds.minX,
@@ -1808,7 +1752,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
               wireHeightMm={wireHeightMm}
               enableFridgeMagnet={enableFridgeMagnet}
               rasterCellSize={rasterCellSize}
-              puzzleOverlayEnabled={puzzleEnabled && Boolean(puzzleOverlayUrl)}
+              puzzleOverlayEnabled={!enableCloisonne && puzzleEnabled && Boolean(puzzleOverlayUrl)}
               puzzleOverlayUrl={puzzleOverlayUrl}
               colorLayerHeightMm={colorLayerHeightMm}
               onPreviewCanvasBoundsChange={handlePreviewCanvasBoundsChange}
@@ -1830,7 +1774,10 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
               structureMode={structureMode}
               enableOutline={enableOutline}
               outlineWidth={outlineWidth}
-              enableCloisonne={enableCloisonne}
+              enableCloisonne={enableCloisonne && (!customWireMap || Boolean(wireMapUrl))}
+              wireMapUrl={customWireMap ? wireMapUrl : null}
+              invertWireMap={invertWireMap}
+              hollowCloisonne={hollowCloisonne}
               wireWidthMm={wireWidthMm}
               wireHeightMm={wireHeightMm}
               enableFridgeMagnet={enableFridgeMagnet}

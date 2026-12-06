@@ -265,7 +265,7 @@ describe("widget store stale same-version hydration", () => {
       version?: number;
       state?: { widgets?: Record<string, unknown> };
     };
-    expect(stored.version).toBe(9);
+    expect(stored.version).toBe(10);
     const persistedOrder = Object.keys(stored.state?.widgets ?? {});
     expect(persistedOrder.indexOf("model-surface-settings")).toBeLessThan(
       persistedOrder.indexOf("basic-settings"),
@@ -278,7 +278,7 @@ describe("widget store stale same-version hydration", () => {
     );
   });
 
-  it("repairs a same-version v9 record whose model-surface-settings entry trails basic-settings via merge-path promotion", async () => {
+  it("repairs a same-version v10 record whose model-surface-settings entry trails basic-settings via merge-path promotion", async () => {
     // Shape of a v9 payload written by the pre-fix merge path: migrate already
     // backfilled the id behind basic-settings and that order was persisted.
     localStorage.setItem(
@@ -313,7 +313,7 @@ describe("widget store stale same-version hydration", () => {
           },
           activeTab: "converter",
         },
-        version: 9,
+        version: 10,
       }),
     );
 

@@ -71,7 +71,7 @@ def stub_metadata_reads_for_stub_worker_packages(monkeypatch):
     monkeypatch.setattr(puzzle_router, '_batch_extract_slots_from_3mf', lambda *args, **kwargs: [
         {'slot_id': 0, 'slot_name': 'White', 'preview_color': '#FFFFFF', 'material_id': 'PLA'},
     ])
-    monkeypatch.setattr(puzzle_router, 'read_wipe_tower_placement_warnings', lambda path: [])
+    monkeypatch.setattr(puzzle_router, 'read_export_warnings', lambda path: [])
     # Scheduling fixtures have sentinel LUTs/material names, not native files.
     monkeypatch.setattr(puzzle_router, 'require_material_selection', lambda *args, **kwargs: {"materials": [
         {"name": name, "material_type": "PLA", "selected_profile_name": None} for name in ["White", "Red", "Blue"]
@@ -519,6 +519,14 @@ def test_puzzle_3mf_preserves_backing_only_regions_and_through_holes(
     elif case in {"five_color", "cloisonne"}:
         unpainted_limits = bare_piece_limits = [0, 1.2]
         painted_limits = [0, 1.2, 1.2 + optical_depth]
+        if case == "cloisonne":
+            with ZipFile(path) as model:
+                settings = ElementTree.fromstring(model.read("Metadata/model_settings.config"))
+                project = json.loads(model.read("Metadata/project_settings.config"))
+            assert project["filament_colour"] == ["#FFFFFF", "#FF0000", "#DAA520", "#DAA520"]
+            used = [{int(m.attrib["value"]) for m in obj.findall("part/metadata[@key='extruder']")}
+                    for obj in settings.findall("object")]
+            assert used == [{1, 2, 4}, {1}]
     else:
         unpainted_limits = bare_piece_limits = [optical_depth, optical_depth + 1.2]
         painted_limits = [0, *unpainted_limits, 2 * optical_depth + 1.2]
@@ -1536,3 +1544,66 @@ class TestMaterialPuzzlePreviewReuse:
         assert response.status_code == 409
         assert "material_backing_material_index" in response.json()["detail"]["fields"]
         pool.submit.assert_not_called()
+
+
+def test_custom_wire_map_tracks_each_piece_crop_and_inversion(puzzle_harness, tmp_path):
+    from core.cloisonne_wire_map import custom_wire_guide
+
+    sid = _seed_puzzle_generate_session(puzzle_harness["store"], tmp_path)
+    pixels = np.zeros((80, 120), np.uint8)
+    pixels[:, 24:28] = 255
+    path = tmp_path / "edges.png"
+    Image.fromarray(pixels).save(path)
+    puzzle_harness["store"].put(sid, "cloisonne_wire_map_path", str(path))
+    body = _generate_puzzle_body(sid)
+    body["params"].update(rows=1, cols=2)
+    body["params"]["params"].update(enable_cloisonne=True, cloisonne_wire_source="custom", cloisonne_wire_map_invert=True)
+    occupancy = []
+
+    async def worker(_fn, image_path, _lut, params):
+        with Image.open(image_path) as img:
+            guide = custom_wire_guide(params, (img.height, img.width))
+        occupancy.append((params["cloisonne_wire_map_box"], np.any(guide < 64)))
+        out = Path(params["export_only_3mf_path"])
+        out.write_bytes(b"piece")
+        return {"threemf_path": str(out), "glb_path": None, "status_msg": "ok", "x_mirrored": False, "mirror_span_mm": 1.}
+
+    def assembly(*, output_path, **_kwargs):
+        Path(output_path).write_bytes(b"assembly")
+        return output_path
+
+    puzzle_harness["pool"].submit = AsyncMock(side_effect=worker)
+    with patch("api.routers.converter.puzzle.assemble_puzzle_3mf", side_effect=assembly):
+        response = puzzle_harness["client"].post("/api/convert/generate-puzzle", json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["piece_count"] == 2
+    assert [bool(ink) for box, ink in sorted(occupancy)] == [True, False]
+
+
+@pytest.mark.parametrize("slicer", ["BambuStudio", "OrcaSlicer"])
+def test_plate_limit_precedes_piece_workers_for_opaque_oversized_puzzle(puzzle_harness, tmp_path, slicer):
+    store = puzzle_harness["store"]
+    sid = _seed_puzzle_generate_session(store, tmp_path)
+    store.put(sid, "cloisonne_wire_map_path", str(tmp_path / "puzzle.png"))
+    body = _generate_puzzle_body(sid)
+    body["params"].update(rows=6, cols=7, seed=0, target_height_mm=212)
+    body["params"]["params"].update(target_width_mm=212, printer_id="bambu-a1-mini", slicer=slicer,
+                                    enable_cloisonne=True, cloisonne_wire_source="custom")
+    result = puzzle_harness["client"].post("/api/convert/generate-puzzle", json=body)
+    assert result.status_code == 422, result.text
+    detail = result.json()["detail"]
+    assert detail["reason"] == "plate_limit_exceeded" and detail["recoverable"]
+    assert (detail["required_plates"], detail["max_plates"]) == (42, 36)
+    assert "减少" in detail["message"] and "Reduce" in detail["message"]
+    puzzle_harness["pool"].submit.assert_not_called()
+
+
+def test_piece_solid_error_reports_the_piece_label(puzzle_harness, tmp_path):
+    from core.errors import CloisonneSolidError
+    sid = _seed_puzzle_generate_session(puzzle_harness["store"], tmp_path)
+    puzzle_harness["pool"].submit = AsyncMock(side_effect=CloisonneSolidError("无法闭合 / NotManifold"))
+    result = puzzle_harness["client"].post("/api/convert/generate-puzzle", json=_generate_puzzle_body(sid))
+    assert result.status_code == 422, result.text
+    detail = result.json()["detail"]
+    assert detail["piece"] == "A1" and "A1" in detail["message"] and "NotManifold" in detail["message"]
+    assert detail["code"] == "cloisonne_invalid_solid" and detail["recoverable"]

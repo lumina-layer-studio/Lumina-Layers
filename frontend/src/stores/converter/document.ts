@@ -23,6 +23,7 @@ const fields: Record<keyof ConverterDocumentState, true> = {
   target_height_mm: true,
   spacer_thick: true,
   backing_infill_density_percent: true,
+  face_orientation: true,
   structure_mode: true,
   color_mode: true,
   modeling_mode: true,
@@ -71,6 +72,11 @@ const fields: Record<keyof ConverterDocumentState, true> = {
   enable_outline: true,
   outline_width: true,
   enable_cloisonne: true,
+  cloisonne_wire_source: true,
+  cloisonne_fill_mode: true,
+  cloisonne_enamel_mode: true,
+  cloisonne_wire_profile: true,
+  cloisonne_wire_auto_match: true,
   wire_width_mm: true,
   wire_height_mm: true,
   enable_coating: true,
@@ -93,6 +99,8 @@ const fields: Record<keyof ConverterDocumentState, true> = {
   minNeckWidthMm: true,
   autoHeightMode: true,
   heightmapFile: true,
+  cloisonneWireMapFile: true,
+  cloisonne_wire_map_invert: true,
   batchMode: true,
   batchFiles: true,
 };
@@ -113,4 +121,14 @@ export function equalDocumentValue(left: unknown, right: unknown): boolean {
 }
 export function sameConverterDocument(left: ConverterDocumentState, right: ConverterDocumentState): boolean {
   return DOCUMENT_KEYS.every(key => equalDocumentValue(left[key], right[key]));
+}
+
+
+const sceneInputs = [
+  ...DOCUMENT_KEYS, "sessionId", "previewRequestRevision", "previewSubmissionSequence", "previewImageUrl",
+  "recipe_overrides", "colorRemapMap", "replacement_regions", "free_color_set",
+] as const;
+
+export function generatedSceneInputsChanged(state: ConverterState, patch: Partial<ConverterState>): boolean {
+  return sceneInputs.some((key) => Object.hasOwn(patch, key) && !equalDocumentValue(state[key], patch[key]));
 }

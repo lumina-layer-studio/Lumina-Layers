@@ -440,6 +440,7 @@ class MaterialSyncStatusResponse(BaseModel):
     index_state: Literal["missing", "ready", "invalid"]
     last_sync_at: str | None = None
     registries: dict[str, Any] = Field(default_factory=dict)
+    restricted_directories: list[str] = Field(default_factory=list)
     installed_count: int = 0
     installed: list[MaterialSyncInstalledEntryResponse] = Field(default_factory=list)
     local_overrides_count: int = 0
@@ -1337,6 +1338,13 @@ class ManualFixResponse(BaseModel):
     message: str
     lut_preview_url: str
     lut_layout: Optional["LutCardLayoutResponse"] = None
+
+
+class WireMapUploadResponse(BaseModel):
+    thumbnail_url: str
+    original_size: tuple[int, int]
+    kind: Literal["raster", "svg"]
+    warnings: list[str]
 
 
 class HeightmapUploadResponse(BaseModel):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
+import xml.etree.ElementTree as ET
 import zipfile
 
 from fastapi.testclient import TestClient
@@ -188,8 +189,26 @@ def test_generate_plate_mixed_raster_and_svg_survives_session_cleanup(tmp_path: 
         with zipfile.ZipFile(merged_out, "r") as zf:
             names = set(zf.namelist())
             assert "3D/3dmodel.model" in names
-            model_xml = zf.read("3D/3dmodel.model").decode("utf-8", errors="ignore")
-            assert model_xml.count("<item ") >= 2
+            model = ET.fromstring(zf.read("3D/3dmodel.model"))
+            build_items = model.findall("./{*}build/{*}item")
+            assert len(build_items) == 2
+            for item, source, expected_center, expected_rotation in zip(
+                build_items,
+                (src_png_3mf, src_svg_3mf),
+                ((70.0, 120.0), (160.0, 120.0)),
+                ((1.0, 0.0, 0.0, 1.0), (0.0, 1.0, -1.0, 0.0)),
+            ):
+                bounds, _ = read_layout_source_bounds_and_slots(source)
+                center = [(bounds[0] + bounds[1]) / 2, (bounds[2] + bounds[3]) / 2]
+                matrix = [float(value) for value in item.attrib["transform"].split()]
+                actual_center = (
+                    matrix[0] * center[0] + matrix[3] * center[1] + matrix[9],
+                    matrix[1] * center[0] + matrix[4] * center[1] + matrix[10],
+                )
+                assert actual_center == pytest.approx(expected_center, abs=1e-5)
+                assert (matrix[0], matrix[1], matrix[3], matrix[4]) == pytest.approx(
+                    expected_rotation, abs=1e-5,
+                )
 
 
 def test_generate_plate_rejects_out_of_bounds_object() -> None:

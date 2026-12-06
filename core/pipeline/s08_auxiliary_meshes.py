@@ -12,6 +12,7 @@ S08 — 附加网格生成（底板、掐丝、自由颜色、挂件环、涂层
 - _generate_outline_mesh / _parse_outline_slot 辅助函数
 """
 
+from core.errors import LoopMaterialError
 from api.structured_logging import get_logger
 import os
 import time
@@ -379,9 +380,7 @@ def _resolve_loop_material_style(
                 material_source=ctx.get("material_source", "lut"),
             ),
         )
-        raise ValueError(
-            "Loop material identity or preview color is unavailable"
-        )
+        raise LoopMaterialError.unresolved(resolution.material_id, resolution.source)
 
     loop_info["material_name"] = resolution.material_name
     loop_info["color_rgba"] = list(resolution.rgba)
@@ -502,7 +501,11 @@ def run(ctx: dict) -> dict:
         _s08_t_backing = time.perf_counter()
         _log.debug(f"Attempting to generate separate backing mesh (mat_id=-2)...")
         try:
-            backing_mesh = mesher.generate_mesh(full_matrix, mat_id=-2, height_px=target_h, **volume_kwargs)
+            backing_mesh = ctx.get("cloisonne_vector_backing_mesh")
+            if backing_mesh is None:
+                backing_mesh = mesher.generate_mesh(full_matrix, mat_id=-2, height_px=target_h, **volume_kwargs)
+                if backing_mesh is not None:
+                    backing_mesh.apply_transform(transform)
 
             _log.debug(f"Backing mesh result: {backing_mesh}")
             if backing_mesh is not None:
@@ -512,8 +515,6 @@ def run(ctx: dict) -> dict:
                 _log.warning("Backing mesh is empty, skipping separate backing object")
                 _log.debug(f"Continuing with other material meshes...")
             else:
-                backing_mesh.apply_transform(transform)
-
                 backing_name = "Backing"
                 backing_mesh.visual.face_colors = base_aux_color
                 backing_mesh.metadata["name"] = backing_name
@@ -540,7 +541,7 @@ def run(ctx: dict) -> dict:
         _log.debug(f"backing: {time.perf_counter() - _s08_t_backing:.3f}s")
 
     # ========== Cloisonné Wire Mesh ==========
-    if enable_cloisonne and backing_metadata.get("is_cloisonne"):
+    if enable_cloisonne and backing_metadata.get("is_cloisonne") and not ctx.get("cloisonne_parts_built"):
         _s08_t_wire = time.perf_counter()
         _log.debug(f"Generating cloisonné wire mesh (mat_id=-3)...")
         try:
@@ -560,7 +561,7 @@ def run(ctx: dict) -> dict:
         _log.debug(f"wire: {time.perf_counter() - _s08_t_wire:.3f}s")
 
     # ========== Free Color Mesh Extraction ==========
-    if free_color_set:
+    if free_color_set and not ctx.get("cloisonne_parts_built") and not ctx.get("free_colors_in_optical_stack"):
         _s08_t_free = time.perf_counter()
         _free_set = {c.lower() for c in free_color_set if c}
         if _free_set:
@@ -661,7 +662,9 @@ def run(ctx: dict) -> dict:
             face_orientation = ctx.get("bambu_face_orientation") or ("double" if is_double_sided else "down")
             coat_face_up = face_orientation == "up"
             coating_pad_px = 0
-            if coat_face_up:
+            if ctx.get("cloisonne_parts_built"):
+                coating_mesh = ctx["cloisonne_coating_mesh"]
+            elif coat_face_up:
                 outline_width_px = boundary_outline_width_px
                 if boundary_geometry is None and enable_outline:
                     outline_width_px = max(1, int(round(outline_width / pixel_scale)))
@@ -798,12 +801,24 @@ def run(ctx: dict) -> dict:
                     ctx["preview_outline_mesh"] = outline_mesh.copy()
                 valid_slot_names.append(outline_name)
                 _log.debug(f"Outline added as standalone '{outline_name}' object")
+                if ctx.get("cloisonne_parts_built") and "Coating" in scene.geometry:
+                    from core.cloisonne_mesh import coat_external_frame
+
+                    scene.geometry["Coating"] = coat_external_frame(
+                        scene.geometry["Coating"], outline_mesh,
+                        resolve_coating_height_mm(ctx.get("coating_height_mm")),
+                    )
                 outline_added = True
             else:
                 _log.warning("Outline mesh is empty, skipping")
         except S08_HANDLED_ERRORS as e:
             _log.exception(f"Outline generation failed: {e}")
         _log.debug(f"outline: {time.perf_counter() - _s08_t_outline:.3f}s")
+
+    if loop_added and ctx.get("cloisonne_parts_built"):
+        from core.cloisonne_mesh import fit_keychain_loop
+
+        scene.geometry["Keychain_Loop"] = fit_keychain_loop(scene)
 
     ctx["scene"] = scene
     ctx["valid_slot_names"] = valid_slot_names

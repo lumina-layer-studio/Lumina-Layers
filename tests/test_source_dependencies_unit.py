@@ -25,7 +25,7 @@ def runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         "--only-binary=fatcat-metadata,neroued-3mf,lumina-svg-core,neroued-vectorizer\n"
         "fastapi\nuvicorn\nnumpy\nPillow\npillow-heif>=0.18.0\nrawpy>=0.21.0\n"
         f"fatcat-metadata=={FATCAT_VERSION}\nneroued-3mf=={FATCAT_WRITER_VERSION}\n"
-        "lumina-svg-core==0.3.5\nneroued-vectorizer>=0.1.1\n",
+        "lumina-svg-core==0.3.5\nneroued-vectorizer>=0.3.0\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(source_dependencies, "REQUIREMENTS", requirements)
@@ -42,7 +42,7 @@ def runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         "fastapi": "0.115.0", "uvicorn": "0.35.0", "numpy": "2.2.0",
         "Pillow": "11.0.0", "fatcat-metadata": FATCAT_VERSION,
         "neroued-3mf": FATCAT_WRITER_VERSION, "lumina-svg-core": "0.3.5",
-        "neroued-vectorizer": "0.1.1",
+        "neroued-vectorizer": "0.3.0",
     }
 
     def version(name: str) -> str:
@@ -129,7 +129,7 @@ def test_old_fatcat_reports_required_and_installed_versions(runtime) -> None:
 @pytest.mark.parametrize(
     "requirement, distribution, installed",
     [
-        ("neroued-vectorizer>=0.1.1", "neroued-vectorizer", "0.0.1"),
+        ("neroued-vectorizer>=0.3.0", "neroued-vectorizer", "0.2.0"),
         ("shapely>=2.1.0", "shapely", "1.8.5"),
         ("cryptography>=44.0.0,<46.0.0", "cryptography", "47.0.0"),
     ],

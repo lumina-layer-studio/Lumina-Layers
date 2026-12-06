@@ -12,8 +12,27 @@ from utils.fatcat_metadata import (
     build_project_settings_request,
     compose_model_metadata,
     compose_project_settings,
+    register_machine_layer_minimum,
     select_metadata_target,
 )
+
+
+@pytest.mark.parametrize("scopes", [[], ["layer_height"], ["layer_height", "filament_flow_ratio"]])
+def test_anycubic_machine_override_expands_trailing_scopes_without_moving_keys(scopes: list[str]) -> None:
+    project = {"filament_colour": ["#111111", "#222222"], "different_settings_to_system": scopes.copy()}
+    register_machine_layer_minimum(project, slicer_id="AnycubicSlicerNext")
+    register_machine_layer_minimum(project, slicer_id="AnycubicSlicerNext")
+    assert project["different_settings_to_system"] == scopes + [""] * (3 - len(scopes)) + ["min_layer_height"]
+
+
+@pytest.mark.parametrize("slicer", [
+    "BambuStudio", "OrcaSlicer", "QIDIStudio", "FlashStudio", "CrealityPrint", "ElegooSlicer",
+])
+def test_machine_minimum_preserves_existing_multiscope_overrides(slicer: str) -> None:
+    scopes = ["layer_height", "filament_flow_ratio", "filament_colour", "max_layer_height"]
+    project = {"different_settings_to_system": scopes.copy()}
+    register_machine_layer_minimum(project, slicer_id=slicer)
+    assert project["different_settings_to_system"] == [*scopes[:3], "max_layer_height;min_layer_height"]
 
 
 def test_root_external_metadata_uses_fatcat_explicit_scope_not_name_suffix() -> None:

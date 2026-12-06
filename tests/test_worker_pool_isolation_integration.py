@@ -121,6 +121,22 @@ def _gamut_worker_crash() -> None:
     os._exit(23)
 
 
+def _svg_occlusion_crash(source: str) -> None:
+    import faulthandler
+    from unittest.mock import patch
+
+    from api.workers.converter_workers import worker_generate_preview
+    from core.native_svg_adapter import NativeSvgFallback
+
+    assert faulthandler.is_enabled()
+    lut = Path("tests/fixtures/lut_regression/bambulab_pla_basic_rybw.npy")
+    with (
+        patch("core.native_svg_adapter.analyze_native_svg", return_value=NativeSvgFallback("legacy", "")),
+        patch("core.vector_engine.VectorProcessor._clip_occlusion", side_effect=lambda *_a, **_kw: os._exit(23)),
+    ):
+        worker_generate_preview(source, str(lut), 10, "4-Color (RYBW)", "vector", 5, 0.08, 16, False)
+
+
 async def _started(marker: Path) -> int:
     async with asyncio.timeout(20):
         while True:
@@ -177,8 +193,9 @@ def test_crash_preserves_running_and_queued_jobs_without_replay(
         pool.shutdown(wait=True)
 
 
+@pytest.mark.parametrize("phase", ["gamut_hull", "svg_occlusion"])
 def test_crash_log_identifies_the_original_request(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str,
 ) -> None:
     from api import worker_pool
     from api.structured_logging import (
@@ -194,19 +211,27 @@ def test_crash_log_identifies_the_original_request(
     pool.start()
     request_token = set_request_id("preview-request")
     session_token = set_session_id("preview-session")
+    source = tmp_path / "preview.svg"
+    source.write_text('<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4"/></svg>')
     try:
         with pytest.raises(BrokenProcessPool):
-            asyncio.run(pool.submit(_gamut_worker_crash))
+            if phase == "svg_occlusion":
+                asyncio.run(pool.submit(_svg_occlusion_crash, str(source)))
+            else:
+                asyncio.run(pool.submit(_gamut_worker_crash))
         payload = json.loads(output.getvalue())
         assert payload["request_id"] == "preview-request"
         assert payload["session_id"] == "preview-session"
-        assert payload["worker_name"] == "_gamut_worker_crash"
+        assert payload["worker_name"] == ("_svg_occlusion_crash" if phase == "svg_occlusion" else "_gamut_worker_crash")
         assert payload["surviving_workers"] == 0
         assert payload["worker_pid"] > 0
         assert payload["worker_exit_code"] == 23
-        assert payload["worker_phase"] == "gamut_hull"
-        assert payload["worker_cache_state"] == "warm"
-        assert payload["worker_row_count"] == 1_368_639
+        assert payload["worker_phase"] == phase
+        if phase == "gamut_hull":
+            assert payload["worker_cache_state"] == "warm"
+            assert payload["worker_row_count"] == 1_368_639
+        else:
+            assert payload["worker_row_count"] == 1
     finally:
         reset_request_id(request_token)
         reset_session_id(session_token)

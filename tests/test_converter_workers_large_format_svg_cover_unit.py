@@ -233,7 +233,7 @@ def test_worker_collects_embedded_wipe_tower_warnings_without_false_positive() -
         patch("core.vector_large_format.slice_vector_analysis_into_tiles", return_value=[_make_tile("R1C1"), _make_tile("R1C2")]),
         patch("api.workers.converter_workers._rasterize_tile_for_cover", return_value=None),
         patch("utils.bambu_3mf_writer.export_scene_with_bambu_metadata", side_effect=_fake_export),
-        patch("utils.bambu_3mf_writer.read_wipe_tower_placement_warnings", side_effect=_read_warning),
+        patch("utils.bambu_3mf_writer.read_export_warnings", side_effect=_read_warning),
     ):
         result = worker_generate_large_format_svg_native("image.svg", "lut.npy", _params_2x1())
 

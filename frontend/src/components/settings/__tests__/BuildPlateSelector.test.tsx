@@ -30,13 +30,14 @@ function renderSelector(
   onSelect = vi.fn(),
   language: "zh" | "en" = "zh",
   selectedId = "textured-pei-plate",
+  options = plates,
 ) {
   return render(
     <I18nProvider>
       <BuildPlateSelector
         label="打印板"
         hint="hint"
-        plates={plates}
+        plates={options}
         selectedId={selectedId}
         onSelect={onSelect}
         language={language}
@@ -63,6 +64,16 @@ describe("BuildPlateSelector", () => {
     );
     fireEvent.click(option);
     expect(onSelect).toHaveBeenCalledWith("textured-pei-plate");
+  });
+
+  it("keeps native sheets without artwork selectable by name", () => {
+    const sheet = { id: "prusa-sheet:satin", display_name: "Satin", display_name_zh: "", image_url: "" };
+    const onSelect = vi.fn();
+    renderSelector(onSelect, "en", sheet.id, [sheet]);
+    const option = screen.getByRole("radio", { name: "Satin" });
+    expect(option.querySelector("img")).toBeNull();
+    fireEvent.click(option);
+    expect(onSelect).toHaveBeenCalledWith(sheet.id);
   });
 
   it("exposes the selected plate after a controlled selection changes", () => {

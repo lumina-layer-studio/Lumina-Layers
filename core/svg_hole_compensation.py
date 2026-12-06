@@ -56,7 +56,8 @@ class SvgHoleCompensationResult:
 
 
 def validate_svg_compensation_scope(
-    *, enabled: bool, image_path: str, modeling_mode: object
+    *, enabled: bool, image_path: str, modeling_mode: object, enable_cloisonne: bool = False,
+    color_mode: object = None, material_source: str = "lut",
 ) -> None:
     """Require an SVG input in vector mode only when compensation is enabled.
     仅在启用补偿时要求输入为矢量模式的 SVG。
@@ -75,6 +76,9 @@ def validate_svg_compensation_scope(
     """
     if not enabled:
         return
+    if enable_cloisonne:
+        from core.errors import CloisonneHoleCompensationError
+        raise CloisonneHoleCompensationError()
     if (
         Path(image_path).suffix.lower() != ".svg"
         or getattr(modeling_mode, "value", modeling_mode) != "vector"
@@ -82,6 +86,18 @@ def validate_svg_compensation_scope(
         raise ValueError(
             "SVG hole compensation requires an SVG in vector mode / "
             "SVG 孔洞补偿需要矢量模式的 SVG 输入"
+        )
+
+    from core.pipeline.svg_opacity import should_use_opacity_safe_svg_raster_fallback
+    if should_use_opacity_safe_svg_raster_fallback(
+        image_path=image_path, color_mode=color_mode, modeling_mode=modeling_mode,
+        material_source=material_source,
+    ):
+        from core.errors import CoreValidationError
+        raise CoreValidationError(
+            "此 SVG 的半透明颜色需要光栅合成，请关闭 SVG 小洞补偿后重新预览。 / "
+            "Disable SVG hole compensation and run preview again. "
+            "This SVG needs raster compositing for translucent colors."
         )
 
 

@@ -295,3 +295,102 @@ def test_filtered_archive_logs_relative_directory_and_validation_reason(
     assert record.error_type == "ValueError"
     assert "stage_a_params_file" in record.error_message
     assert str(tmp_path) not in record.error_message
+
+
+@pytest.mark.parametrize("recover", [False, True])
+def test_denied_stage_file_is_reported_or_repaired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recover: bool, caplog: pytest.LogCaptureFixture,
+) -> None:
+    from core.single_stage import material_access, material_sync
+
+    archive, stage = _write_material(tmp_path, "Brand/旧耗材")
+    material_sync._write_material_sync_index(tmp_path, {
+        "installed": {"material-id": {"local_directory": "Brand/旧耗材"}},
+    })
+    original_open = Path.open
+    blocked = True
+
+    def open_file(path: Path, *args, **kwargs):
+        if path == stage and blocked:
+            raise PermissionError(str(path))
+        return original_open(path, *args, **kwargs)
+
+    def repair(root: Path, path: Path) -> bool:
+        nonlocal blocked
+        assert root == tmp_path and path == stage
+        blocked = not recover
+        return recover
+
+    monkeypatch.setattr(Path, "open", open_file)
+    monkeypatch.setattr(material_access, "restore_inheritance", repair)
+    material_access._log.addHandler(caplog.handler)
+    try:
+        status = material_sync.get_material_sync_status(materials_dir=str(tmp_path))
+    finally:
+        material_access._log.removeHandler(caplog.handler)
+    assert bool(status["installed_count"]) is recover
+    assert status["installed"][0]["material_file_exists"] is recover
+    assert status["restricted_directories"] == ([] if recover else ["Brand/旧耗材"])
+    assert _listed_names(tmp_path) == ({"Brand/旧耗材"} if recover else set())
+    if not recover:
+        assert any(getattr(r, "event", "") == "material_library_access_denied" for r in caplog.records)
+        blocked = False
+        assert material_sync.get_material_sync_status(materials_dir=str(tmp_path))["installed_count"] >= 1
+    assert archive.is_file()
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_publish_material_from_restricted_staging(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, windows: bool) -> None:
+    from core.single_stage import material_access
+
+    archive, stage = _write_material(tmp_path, "staging/材料", "calibration/data.json")
+    stage.chmod(0o400)
+    destination = tmp_path / "published"
+    monkeypatch.setattr(material_access, "_WINDOWS", windows)
+    material_access.publish_material(archive.parent, destination)
+    assert (destination / "calibration/data.json").read_bytes() == _stage_a_bytes()
+    assert archive.exists() == windows
+    assert not list(tmp_path.glob(material_access.PUBLISH_PREFIX + "*"))
+
+
+def test_windows_publication_through_import_and_picker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.single_stage import material_access, material_sync
+
+    source = tmp_path / "source"
+    library = tmp_path / "library"
+    name = "品牌/材料"
+    _write_material(source, name)
+    exported = material_library.export_saved_stage_a_material_archives(
+        directory_names=[name], materials_dir=str(source), output_path=str(tmp_path / "sample.zip"),
+    )
+    monkeypatch.setattr(material_access, "_WINDOWS", True)
+    material_library.import_saved_stage_a_material_archives(archive_path=exported.archive_path, materials_dir=str(library))
+    assert _listed_names(library) == {name}
+    assert material_sync.get_material_sync_status(materials_dir=str(library))["installed_count"] == 1
+
+
+def test_acl_repair_only_resets_one_contained_object(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+    from core.single_stage import material_access
+
+    target = tmp_path / "材料" / "material.json"
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        return SimpleNamespace(returncode=0)
+
+    attributes = SimpleNamespace(st_file_attributes=0, st_mode=0o100600, st_nlink=1)
+    monkeypatch.setattr(material_access, "_WINDOWS", True)
+    monkeypatch.setenv("SystemRoot", "Windows")
+    monkeypatch.setattr(Path, "lstat", lambda path: attributes)
+    monkeypatch.setattr(material_access.subprocess, "CREATE_NO_WINDOW", 0, raising=False)
+    monkeypatch.setattr(material_access.subprocess, "run", run)
+    assert material_access.restore_inheritance(tmp_path, target)
+    attributes.st_nlink = 2
+    assert not material_access.restore_inheritance(tmp_path, target)
+    attributes.st_file_attributes = material_access.stat.FILE_ATTRIBUTE_REPARSE_POINT
+    assert not material_access.restore_inheritance(tmp_path, target)
+    assert not material_access.restore_inheritance(tmp_path, tmp_path.parent)
+    assert not material_access.restore_inheritance(tmp_path, tmp_path)
+    assert calls == [[str(Path("Windows/System32/icacls.exe")), str(target), "/reset", "/L"]]

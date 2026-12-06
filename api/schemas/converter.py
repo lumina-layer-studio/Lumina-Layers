@@ -10,9 +10,10 @@ including preview, generate, batch, color replacement, and color merging.
 from __future__ import annotations
 
 from enum import Enum
+from math import ceil, isfinite
 from typing import Dict, List, Literal, Optional, Set, Tuple
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from api.dynamic_material_settings import normalize_dynamic_material_settings
 from api.schemas.dynamic_material import DynamicMaterialResultResponse
@@ -24,6 +25,7 @@ from config import (
     SVG_PIXELS_PER_MM_DEFAULT,
     SVG_PIXELS_PER_MM_MAX,
     SVG_PIXELS_PER_MM_MIN,
+    cloisonne_wire_width_limits,
     normalize_svg_pixels_per_mm,
 )
 
@@ -451,7 +453,46 @@ class CoatingMaterialReference(BaseModel):
     key: str = Field(min_length=1)
 
 
-class ConvertGenerateRequest(LutSourceSelection, SvgHoleCompensationOptions):
+class CloisonneOptions(SvgHoleCompensationOptions):
+    enable_cloisonne: bool = Field(False, description="启用掐丝珐琅")
+    cloisonne_fill_mode: Literal["printed", "empty"] = Field(
+        "printed", description="彩料直打，或保留带底空槽供手工点填",
+    )
+    cloisonne_wire_source: Literal["palette", "structural", "lineart", "svg", "custom"] = Field(
+        "palette", description="金丝来自传统色区、彩图主结构、暗色线稿中心线或原生 SVG 路径",
+    )
+    cloisonne_wire_map_invert: bool = False
+    cloisonne_enamel_mode: Literal["auto", "optical", "flat"] = Field(
+        "auto", description="自动沿用传统色区填釉或在新线源保留逐像素配方，也可指定光学叠色或单室平涂",
+    )
+    cloisonne_wire_profile: Literal["bevel", "flat"] = Field(
+        "bevel", description="金丝的倒角或平顶截面",
+    )
+    wire_width_mm: float = Field(0.4, ge=0.2, le=1.2, description=(
+        "金丝设计宽度 (mm)。名义壁宽至少为喷嘴的 1.125 倍。全域最大局部厚度上限为"
+        "请求丝宽的 2.2 倍。若名义壁宽已超过上限，请调大丝宽或减小喷嘴。"
+    ))
+    wire_height_mm: float = Field(0.4, ge=0.04, le=1.0, description="釉面以上的凸丝高度 (mm)，取最近的整层，至少一层")
+    nozzle_size: str = Field("0.4", validate_default=True, description="Printer nozzle size")
+
+    @field_validator("nozzle_size")
+    @classmethod
+    def validate_cloisonne_nozzle(cls, value: str, info: ValidationInfo) -> str:
+        if not info.data.get("enable_cloisonne"):
+            return value
+        message = "Cloisonné nozzle_size must be a finite positive diameter in mm"
+        try:
+            diameter = float(value.strip().lower().removesuffix("mm"))
+        except ValueError as exc:
+            raise ValueError(message) from exc
+        if not isfinite(diameter) or diameter <= 0:
+            raise ValueError(message)
+        if "wire_width_mm" in info.data:
+            cloisonne_wire_width_limits(info.data["wire_width_mm"], diameter)
+        return str(diameter)
+
+
+class ConvertGenerateRequest(LutSourceSelection, CloisonneOptions):
     project_revision_file_id: str | None = Field(None, max_length=128, description="Explicit frozen project revision to embed in the final output")
     """Request model for generating a final 3MF model.
     生成最终 3MF 模型的请求模型。
@@ -555,6 +596,7 @@ class ConvertGenerateRequest(LutSourceSelection, SvgHoleCompensationOptions):
         le=PrinterConfig.BACKING_INFILL_DENSITY_MAX_PERCENT,
         description="深层底板填充率 (%)",
     )
+    face_orientation: Literal["down", "up"] | None = None
     structure_mode: StructureMode = Field(StructureMode.DOUBLE_SIDED, description="打印结构模式")
     color_mode: ColorMode = Field(ColorMode.FOUR_COLOR_RYBW, description="颜色模式")
     modeling_mode: ModelingMode = Field(ModelingMode.HIGH_FIDELITY, description="建模模式")
@@ -632,9 +674,6 @@ class ConvertGenerateRequest(LutSourceSelection, SvgHoleCompensationOptions):
     )
     enable_outline: bool = Field(False, description="启用描边")
     outline_width: float = Field(2.0, ge=0.5, le=10.0, description="描边宽度 (mm)")
-    enable_cloisonne: bool = Field(False, description="启用掐丝珐琅")
-    wire_width_mm: float = Field(0.4, ge=0.2, le=1.2, description="金属丝宽度 (mm)")
-    wire_height_mm: float = Field(0.4, ge=0.04, le=1.0, description="金属丝高度 (mm)")
     enable_coating: bool = Field(False, description="启用涂层")
     coating_height_mm: float = Field(0.08, ge=0.04, le=0.12, description="涂层高度 (mm)")
     coating_material: CoatingMaterialReference | None = Field(
@@ -652,7 +691,6 @@ class ConvertGenerateRequest(LutSourceSelection, SvgHoleCompensationOptions):
         default_factory=dict,
         description="Exact native filament preset selections keyed by exported material name",
     )
-    nozzle_size: str = Field("0.4", description="Printer nozzle size")
     device_profile_id: Optional[str] = Field(
         None,
         description="Generated machine registry device profile ID",

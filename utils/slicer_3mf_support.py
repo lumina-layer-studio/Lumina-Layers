@@ -62,6 +62,23 @@ _ANYCUBIC_TOWER_MIN_DEPTH_MM = 57.5
 _ELEGOO_CC2_PREFERRED_TOP_EDGE_CLEARANCE_MM = 32.0
 
 
+def complete_anycubic_purge_volumes(project: dict[str, Any], slicer: str) -> None:
+    """Extend Anycubic's implicit four-tool purge table when a fifth material is used."""
+    if slicer != "AnycubicSlicerNext":
+        return
+    count = len(project.get("filament_settings_id") or ())
+    if count <= 4:
+        return
+    # A missing table in AnycubicSlicerNext 2.0.0.7 restores a fixed 4 x 4
+    # default. WipeTower2::prime indexes it with the actual zero-based tool ID.
+    project.setdefault("flush_volumes_vector", ["140"] * (2 * count))
+    if "flush_volumes_matrix" not in project:
+        project["flush_volumes_matrix"] = [
+            "0" if source == destination else "280"
+            for source in range(count) for destination in range(count)
+        ]
+
+
 def _resolve_machine_registry_root() -> str:
     """Return the shared absolute machine-registry resource root.
 
@@ -296,7 +313,7 @@ def build_wipe_tower_placement_request(
         ),
         extruder_count=layout["extruder_count"],
         nozzle_change_volume=layout.get("nozzle_change_volume", 0.0),
-        separate_material_bands=slicer == "BambuStudio",
+        separate_material_bands=slicer in {"BambuStudio", "QIDIStudio"},
         filament_change_volume=layout["filament_change_volume"],
         model_tower_clearance=8.0,
         edge_clearance=0.0 if uses_native_tower_envelope else 2.0,

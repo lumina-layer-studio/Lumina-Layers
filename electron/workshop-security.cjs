@@ -21,6 +21,7 @@ const DEVICE_PROFILE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/;
 const WIKI_HOST = "wiki.luminastudio.com.cn";
 const WIKI_DOC_PATH_PATTERN = /^\/(?:zh|en)\/docs(?:\/|$)/;
 const CONTRIBUTION_API_PATH = "/api/material-registry/v1";
+const READ_ONLY_MIRROR_HOST = "materials.luminastudio.com.cn";
 const NON_NETWORK_RESOURCE_TYPES = new Set([
   "font",
   "image",
@@ -292,6 +293,7 @@ function resolveCommunityPageUrl(value, registryUrl) {
   const registry = parseUrl(registryUrl);
   const target = parseUrl(value);
   if (!registry || !target ||
+      registry.hostname.replace(/\.$/, "") === READ_ONLY_MIRROR_HOST ||
       registry.username || registry.password || registry.search || registry.hash ||
       !registry.pathname.endsWith(CONTRIBUTION_API_PATH) ||
       target.origin !== registry.origin || target.username || target.password || target.search) {
@@ -300,8 +302,9 @@ function resolveCommunityPageUrl(value, registryUrl) {
   const webPath = registry.pathname.slice(0, -CONTRIBUTION_API_PATH.length) + "/";
   const secureUrl = target.protocol === "https:" ||
     (target.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(target.hostname));
-  const accountRoute = target.hash === "#/account" || /^#\/studio-connect\?code=[A-Za-z0-9_-]+$/.test(target.hash);
-  return secureUrl && target.pathname === webPath && accountRoute ? target.href : null;
+  const communityRoute = ["#/account", "#/submissions", "#/luts"].includes(target.hash) ||
+    /^#\/studio-connect\?code=[A-Za-z0-9_-]+$/.test(target.hash);
+  return secureUrl && target.pathname === webPath && communityRoute ? target.href : null;
 }
 
 /**

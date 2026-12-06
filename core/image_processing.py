@@ -134,6 +134,7 @@ class LuminaImageProcessor:
         self.auto_dynamic_range = bool(auto_dynamic_range)
         self.svg_pixels_per_mm = normalize_svg_pixels_per_mm(svg_pixels_per_mm)
         self.hue_matcher = None
+        self.enable_cloisonne = False
         self.enable_cleanup = True
         self._last_unique_colors = 0
         self._last_pixel_skip_count = 0
@@ -241,7 +242,15 @@ class LuminaImageProcessor:
         """Rasterize SVG input through shared svg_rasterizer helper.
         通过 svg_rasterizer 辅助函数栅格化 SVG 输入。
         """
-        return rasterize_svg(svg_path, target_width_mm, pixels_per_mm)
+        if self.enable_cloisonne:
+            from core.cloisonne import rasterize_cloisonne_svg
+            return rasterize_cloisonne_svg(svg_path, target_width_mm, pixels_per_mm)
+        return rasterize_svg(
+            svg_path,
+            target_width_mm,
+            pixels_per_mm,
+            anti_alias=False,
+        )
 
     def _extract_wireframe_mask(self, rgb_arr, target_w, pixel_scale, wire_width_mm=0.6):
         """Extract wireframe mask through shared wireframe_extractor helper.

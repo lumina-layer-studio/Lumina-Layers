@@ -252,8 +252,9 @@ class PostgresSessionBackend(SessionStore):
                 .on_conflict_do_nothing(index_elements=["session_id", "path"])
             )
 
-    def update_active_with_temp_file(self, session_id: str, values: Mapping[str, Any], path: str) -> bool:
-        """Publish fields and register their temporary file in the same transaction."""
+    def update_active_fields(self, session_id: str, values: Mapping[str, Any], *,
+                             temp_path: str | None = None, retire_path: str | None = None, remove: tuple[str, ...] = ()) -> bool:
+        """Publish or clear fields atomically and optionally register a session-owned file."""
         session_uuid = self._session_uuid(session_id)
         with self._engine.begin() as conn:
             active_session = (_SESSIONS.c.id == session_uuid) & (_SESSIONS.c.state == "active")
@@ -261,6 +262,8 @@ class PostgresSessionBackend(SessionStore):
             if row is None:
                 return False
             data = decode_session_value(row._mapping["data"] or {})
+            for key in remove:
+                data.pop(key, None)
             data.update(values)
             now = self._now()
             conn.execute(
@@ -268,11 +271,16 @@ class PostgresSessionBackend(SessionStore):
                     data=encode_session_value(data), last_seen_at=now, expires_at=self._expiry_from(now),
                 )
             )
-            conn.execute(
-                pg_insert(_SESSION_TEMP_FILES)
-                .values(session_id=session_uuid, path=path)
-                .on_conflict_do_nothing(index_elements=["session_id", "path"])
-            )
+            if retire_path is not None:
+                conn.execute(delete(_SESSION_TEMP_FILES).where(
+                    _SESSION_TEMP_FILES.c.session_id == session_uuid, _SESSION_TEMP_FILES.c.path == retire_path,
+                ))
+            if temp_path is not None:
+                conn.execute(
+                    pg_insert(_SESSION_TEMP_FILES)
+                    .values(session_id=session_uuid, path=temp_path)
+                    .on_conflict_do_nothing(index_elements=["session_id", "path"])
+                )
             return True
 
     def touch(self, session_id: str) -> float | None:

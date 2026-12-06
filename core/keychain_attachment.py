@@ -227,6 +227,19 @@ def validate_keychain_export(scene: trimesh.Scene, *, separate_backing: bool = F
         body = _project_mesh(mesh, transform, window)
         if min(z_max, bounds[:, 2].max()) > max(z_min, bounds[:, 2].min()):
             joined = joined or ring.intersection(body).area > _AREA_EPSILON_MM2
+            if not joined and ring_mesh.metadata.get("lumina_print_role") == "fitted_keychain_loop":
+                # Machined mating parts share a vertical face. Check a real
+                # section of each solid within their common Z interval.
+                from core.cloisonne_mesh import _from_mesh
+                from core.cloisonne_optics import _polygons
+
+                z = (min(z_max, bounds[:, 2].max()) + max(z_min, bounds[:, 2].min())) / 2
+                sections = []
+                for part, matrix in ((mesh, transform), (ring_mesh, ring_transform)):
+                    solid = _from_mesh(part).transform(matrix[:3, :])
+                    sections.append(_polygons(solid.slice(z)))
+                interface = sections[0].boundary.intersection(sections[1].boundary.buffer(.0002))
+                joined = interface.length >= KEYCHAIN_JOINT_INSET_MM
         bore = bore.difference(body)
     if not joined:
         raise KeychainPlacementError.detached()

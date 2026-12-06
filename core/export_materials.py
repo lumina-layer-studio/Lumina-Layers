@@ -24,6 +24,18 @@ class ExportMaterial:
     rgb: RGB
 
 
+def cloisonne_wire_material_name(slot_names: Sequence[str]) -> str:
+    """Allocate the same dedicated wire identity for a piece and its assembly."""
+    if "Wire" not in slot_names:
+        return "Wire"
+    name = "Cloisonne Wire"
+    suffix = 2
+    while name in slot_names:
+        name = f"Cloisonne Wire ({suffix})"
+        suffix += 1
+    return name
+
+
 def resolve_coating_material(
     reference: Mapping[str, str] | None,
     *,

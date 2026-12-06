@@ -36,6 +36,7 @@ from api.app import app
 from api.dependencies import get_file_registry, get_session_store, get_worker_pool
 from api.file_registry import FileRegistry
 from api.preview_cache_artifacts import externalize_preview_cache
+from api.routers.converter.export_inputs import export_resources
 from api.routers.converter.generate import _generate_large_format_raster
 from api.routers.converter.generate import _generate_large_format_svg_native
 from api.routers.converter.generate import _rasterize_svg_fallback_tile
@@ -106,6 +107,14 @@ async def _timed_submit_via_generate_mock(
     **kwargs: object,
 ) -> tuple[object, dict[str, float]]:
     return await _mock_pool.submit(*args, **kwargs), {}
+
+
+@pytest.fixture(autouse=True)
+def _inspect_submitted_files(monkeypatch):
+    """Keep worker inputs readable for assertions on the mocked pool's recorded call."""
+    with ExitStack() as stack:
+        monkeypatch.setitem(app.dependency_overrides, export_resources, lambda: stack)
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -191,6 +200,28 @@ def test_generate_response_exposes_worker_pool_timing() -> None:
     assert performance["worker_execution_ms"] == 800.0
     assert performance["result_delivery_ms"] == 30.0
     assert performance["endpoint_post_worker_ms"] >= 0.0
+
+
+@pytest.mark.parametrize(("extra", "expected"), [({}, "down"), ({"face_orientation": "up"}, "up")])
+def test_generate_single_viewing_face_reaches_worker(extra, expected) -> None:
+    from core.print_layers import resolve_export_plan
+
+    sid = _create_session_with_preview_and_files(_test_store)
+    _mock_pool.submit = AsyncMock(return_value={"threemf_path": "/tmp/out.3mf", "glb_path": None, "status_msg": "OK"})
+    with patch("os.path.exists", return_value=True):
+        response = client.post("/api/convert/generate", json={
+            "session_id": sid, "params": {"lut_name": "test_lut", "structure_mode": "Single-sided", **extra},
+        })
+    assert response.status_code == 200, response.text
+    assert resolve_export_plan(_mock_pool.submit.call_args.args[3]).structure.face == expected
+
+
+def test_generate_invalid_viewing_face_is_rejected_before_work() -> None:
+    response = client.post("/api/convert/generate", json={
+        "session_id": "test", "params": {"lut_name": "test_lut", "face_orientation": "sideways"},
+    })
+    assert response.status_code == 422
+    assert any(error["loc"][-1] == "face_orientation" for error in response.json()["detail"])
 
 
 def test_generate_rejects_stale_editor_content_revision_before_worker() -> None:
@@ -306,32 +337,41 @@ def test_generate_response_forwards_embedded_wipe_tower_warning() -> None:
     with (
         patch("os.path.exists", return_value=True),
         patch(
-            "api.routers.converter.generate.read_wipe_tower_placement_warnings",
-            return_value=["wipe_tower_manual_adjustment_required"],
+            "api.routers.converter.generate.read_export_warnings",
+            return_value=["wipe_tower_manual_adjustment_required", "anycubic_save_copy_fine_layer_notice"],
         ),
     ):
         response = client.post("/api/convert/generate", json=payload)
 
     assert response.status_code == 200, response.text
     assert response.json()["warnings"] == [
-        "wipe_tower_manual_adjustment_required"
+        "wipe_tower_manual_adjustment_required", "anycubic_save_copy_fine_layer_notice",
     ]
 
 
 @pytest.mark.asyncio
-async def test_large_format_raster_forwards_embedded_tile_warning(tmp_path) -> None:
+@pytest.mark.parametrize("pixels, total, tile", [
+    ((10, 10), (10.0, 10.0), (10.0, 10.0)),
+    ((720, 1280), (148.0, 263.1), (150.0, 263.0)),
+])
+async def test_large_format_raster_forwards_embedded_tile_warning(tmp_path, pixels, total, tile) -> None:
     image_path = tmp_path / "source.png"
     lut_path = tmp_path / "source.npy"
     tile_path = tmp_path / "tile.3mf"
-    Image.fromarray(np.zeros((10, 10, 3), dtype=np.uint8)).save(image_path)
+    source = Image.frombytes("L", pixels, bytes(i % 251 for i in range(pixels[0] * pixels[1])))
+    source.save(image_path)
     lut_path.write_bytes(b"lut")
     tile_path.write_bytes(b"3mf")
     store = SessionStore(ttl=1800)
     registry = FileRegistry()
     pool = MagicMock(spec=WorkerPoolManager)
-    pool.submit = AsyncMock(
-        return_value={"threemf_path": str(tile_path), "glb_path": None, "status_msg": "ok"}
-    )
+    async def generate_tile(worker, path, lut, params):
+        with Image.open(path) as cropped:
+            assert cropped.size == source.size
+            assert cropped.tobytes() == source.tobytes()
+        return {"threemf_path": str(tile_path), "glb_path": None, "status_msg": "ok"}
+
+    pool.submit = AsyncMock(side_effect=generate_tile)
     request = LargeFormatConvertGenerateRequest(
         lut_name="test_lut",
         modeling_mode=ModelingMode.HIGH_FIDELITY,
@@ -339,7 +379,7 @@ async def test_large_format_raster_forwards_embedded_tile_warning(tmp_path) -> N
     warning_code = "wipe_tower_manual_adjustment_required"
     try:
         with patch(
-            "api.routers.converter.generate.read_wipe_tower_placement_warnings",
+            "api.routers.converter.generate.read_export_warnings",
             return_value=[warning_code],
         ):
             result = await _generate_large_format_raster(
@@ -349,10 +389,10 @@ async def test_large_format_raster_forwards_embedded_tile_warning(tmp_path) -> N
                 recipe_overrides=None,
                 recipe_override_masks_path=None,
                 material_matrix_path=None,
-                total_width_mm=10.0,
-                total_height_mm=10.0,
-                tile_width_mm=10.0,
-                tile_height_mm=10.0,
+                total_width_mm=total[0],
+                total_height_mm=total[1],
+                tile_width_mm=tile[0],
+                tile_height_mm=tile[1],
                 request=request,
                 session_data={},
                 sid="warning-session",
@@ -360,6 +400,7 @@ async def test_large_format_raster_forwards_embedded_tile_warning(tmp_path) -> N
                 registry=registry,
                 pool=pool,
             )
+        assert result["grid_cols"] == result["grid_rows"] == result["tile_count"] == 1
         assert result["warnings"] == [warning_code]
     finally:
         store.clear_all()
@@ -433,6 +474,41 @@ async def test_large_format_raster_memory_error_cancels_pending_tiles(tmp_path) 
         registry.clear_all()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enable_cloisonne", [False, True])
+async def test_large_format_svg_uses_crisp_colors_without_changing_cloisonne(
+    enable_cloisonne: bool,
+) -> None:
+    class RasterizationReached(Exception):
+        pass
+
+    request = SimpleNamespace(modeling_mode=ModelingMode.HIGH_FIDELITY,
+                              svg_pixels_per_mm=20.0, enable_cloisonne=enable_cloisonne)
+    with (
+        patch("api.routers.converter.generate.rasterize_svg",
+              side_effect=RasterizationReached) as ordinary,
+        patch("core.cloisonne.rasterize_cloisonne_svg",
+              side_effect=RasterizationReached) as cloisonne,
+        pytest.raises(RasterizationReached),
+    ):
+        await _generate_large_format_raster(
+            image_path="source.svg", lut_path="unused.npy", source_basename="source",
+            recipe_overrides=None, recipe_override_masks_path=None,
+            material_matrix_path=None, total_width_mm=300.0, total_height_mm=150.0,
+            tile_width_mm=150.0, tile_height_mm=150.0, request=request,
+            session_data={}, sid="unused", store=_test_store, registry=_test_registry,
+            pool=_mock_pool,
+        )
+    if enable_cloisonne:
+        ordinary.assert_not_called()
+        cloisonne.assert_called_once_with("source.svg", 300.0, 20.0)
+    else:
+        cloisonne.assert_not_called()
+        ordinary.assert_called_once_with(
+            "source.svg", 300.0, pixels_per_mm=20.0, anti_alias=False, _cache_result=False,
+        )
+
+
 def test_svg_fallback_rasterizes_one_global_tile_without_full_canvas(tmp_path) -> None:
     svg_path = tmp_path / "source.svg"
     svg_path.write_text(
@@ -464,6 +540,7 @@ def test_svg_fallback_rasterizes_one_global_tile_without_full_canvas(tmp_path) -
     try:
         assert captured["target_width_mm"] == 50.0
         assert captured["kwargs"]["crop_to_content"] is False
+        assert captured["kwargs"]["anti_alias"] is False
         assert captured["kwargs"]["_cache_result"] is False
         with Image.open(tile_path) as rendered:
             assert rendered.size == (40, 20)
@@ -547,6 +624,7 @@ height="{viewport_height}" viewBox="0 0 100 100"{preserve_attribute}>
         float(viewport_width),
         pixels_per_mm=density,
         crop_to_content=False,
+        anti_alias=False,
         _min_quality_px=1,
         _cache_result=False,
     )
@@ -597,6 +675,7 @@ def test_svg_fallback_physical_units_match_full_resvg_viewport_crop(tmp_path) ->
         100.0,
         pixels_per_mm=4.0,
         crop_to_content=False,
+        anti_alias=False,
         _min_quality_px=1,
         _cache_result=False,
     )
@@ -1303,7 +1382,7 @@ class TestGenerateParameterCompleteness:
         assert captured["hex_colors"] == ["#ff0000", "#00ff00"]
         submitted_image_path = _mock_pool.submit.call_args.args[1]
         submitted_params = _mock_pool.submit.call_args.args[3]
-        assert submitted_image_path == captured["svg_path"]
+        assert Path(submitted_image_path).read_bytes() == Path(captured["svg_path"]).read_bytes()
         assert submitted_params["modeling_mode"] == CoreModelingMode.VECTOR
         assert submitted_params["vector_parse_clip_cache_path"] is None
 
@@ -1786,10 +1865,10 @@ class TestGenerateParameterCompleteness:
 
         assert response.status_code == 200, response.text
         submitted_params = _mock_pool.submit.call_args.args[3]
-        assert submitted_params["matched_rgb_path"] == cache_ref["fields"]["matched_rgb"]["path"]
-        assert submitted_params["height_identity_rgb_path"] == cache_ref["fields"]["height_identity_rgb"]["path"]
-        assert submitted_params["mask_solid_path"] == cache_ref["fields"]["mask_solid"]["path"]
-        assert submitted_params["material_matrix_path"] == cache_ref["fields"]["material_matrix"]["path"]
+        assert Path(submitted_params["matched_rgb_path"]).read_bytes() == Path(cache_ref["fields"]["matched_rgb"]["path"]).read_bytes()
+        assert Path(submitted_params["height_identity_rgb_path"]).read_bytes() == Path(cache_ref["fields"]["height_identity_rgb"]["path"]).read_bytes()
+        assert Path(submitted_params["mask_solid_path"]).read_bytes() == Path(cache_ref["fields"]["mask_solid"]["path"]).read_bytes()
+        assert Path(submitted_params["material_matrix_path"]).read_bytes() == Path(cache_ref["fields"]["material_matrix"]["path"]).read_bytes()
 
     def test_generate_artifact_cache_rejects_relief_height_below_manifest_depth(
         self,
@@ -1932,9 +2011,9 @@ class TestGenerateParameterCompleteness:
         assert response.status_code == 200, response.text
         submitted_params = _mock_pool.submit.call_args.args[3]
         assert submitted_params["reuse_preview_analysis"] is True
-        assert submitted_params["matched_rgb_path"] == cache_ref["fields"]["matched_rgb"]["path"]
-        assert submitted_params["mask_solid_path"] == cache_ref["fields"]["mask_solid"]["path"]
-        assert submitted_params["material_matrix_path"] == cache_ref["fields"]["material_matrix"]["path"]
+        assert Path(submitted_params["matched_rgb_path"]).read_bytes() == Path(cache_ref["fields"]["matched_rgb"]["path"]).read_bytes()
+        assert Path(submitted_params["mask_solid_path"]).read_bytes() == Path(cache_ref["fields"]["mask_solid"]["path"]).read_bytes()
+        assert Path(submitted_params["material_matrix_path"]).read_bytes() == Path(cache_ref["fields"]["material_matrix"]["path"]).read_bytes()
         assert submitted_params["color_layers"] == 5
         assert submitted_params["layer_height_mm"] == pytest.approx(0.08)
 
@@ -2027,7 +2106,7 @@ class TestGenerateParameterCompleteness:
         assert response.status_code == 200, response.text
         submitted_params = _mock_pool.submit.call_args.args[3]
         assert submitted_params["reuse_preview_analysis"] is True
-        assert submitted_params["preview_glb_path"] == str(preview_glb_path)
+        assert Path(submitted_params["preview_glb_path"]).read_bytes() == Path(str(preview_glb_path)).read_bytes()
 
         loop_response = client.post(
             "/api/convert/generate",
@@ -2134,9 +2213,9 @@ class TestGenerateParameterCompleteness:
         assert response.status_code == 200, response.text
         submitted_params = _mock_pool.submit.call_args.args[3]
         assert submitted_params["reuse_preview_analysis"] is True
-        assert submitted_params["matched_rgb_path"] == cache_ref["fields"]["matched_rgb"]["path"]
-        assert submitted_params["mask_solid_path"] == cache_ref["fields"]["mask_solid"]["path"]
-        assert submitted_params["material_matrix_path"] == cache_ref["fields"]["material_matrix"]["path"]
+        assert Path(submitted_params["matched_rgb_path"]).read_bytes() == Path(cache_ref["fields"]["matched_rgb"]["path"]).read_bytes()
+        assert Path(submitted_params["mask_solid_path"]).read_bytes() == Path(cache_ref["fields"]["mask_solid"]["path"]).read_bytes()
+        assert Path(submitted_params["material_matrix_path"]).read_bytes() == Path(cache_ref["fields"]["material_matrix"]["path"]).read_bytes()
 
     def test_generate_does_not_reuse_preview_analysis_when_params_mismatch(
         self,
@@ -2412,6 +2491,7 @@ class TestGenerateParameterCompleteness:
 
     def test_preserve_upload_filename_does_not_rename_generated_color_card(
         self,
+        tmp_path: Path,
     ) -> None:
         sid: str = _create_session_with_preview_and_files(_test_store)
         _test_store.put(sid, "source_basename", "poster")
@@ -2432,11 +2512,13 @@ class TestGenerateParameterCompleteness:
             }
         )
 
+        card = tmp_path / "generated-color-card.svg"
+        card.write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
         with (
             patch("os.path.exists", return_value=True),
             patch(
                 "core.color_card.generate_color_card_svg",
-                return_value="/tmp/generated-color-card.svg",
+                return_value=str(card),
             ),
         ):
             response = client.post(
@@ -2608,7 +2690,7 @@ class TestNativeVectorPreviewGlbReuse:
         assert response.status_code == 200, response.text
         submitted_params = _mock_pool.submit.call_args.args[3]
         assert submitted_params["reuse_preview_analysis"] is False
-        assert submitted_params["preview_glb_path"] == preview_path
+        assert Path(submitted_params["preview_glb_path"]).read_bytes() == Path(preview_path).read_bytes()
         assert response.json()["preview_3d_url"] == f"/api/files/{preview_id}"
         assert set(_test_registry.get_session_entries(sid)) == {preview_id}
         assert os.path.exists(preview_path)
@@ -2712,7 +2794,6 @@ class TestNativeVectorPreviewGlbReuse:
                 ],
             },
             {"enable_outline": True, "outline_width": 2.0},
-            {"enable_cloisonne": True},
         ],
         ids=[
             "relief",
@@ -2720,7 +2801,6 @@ class TestNativeVectorPreviewGlbReuse:
             "keychain-loop",
             "fridge-magnet",
             "outline",
-            "cloisonne",
         ],
     )
     def test_native_vector_generate_reuses_preview_glb_for_live_settings(
@@ -2746,9 +2826,25 @@ class TestNativeVectorPreviewGlbReuse:
 
         assert response.status_code == 200, response.text
         submitted_params = _mock_pool.submit.call_args.args[3]
-        assert submitted_params["preview_glb_path"] == preview_path
+        assert Path(submitted_params["preview_glb_path"]).read_bytes() == Path(preview_path).read_bytes()
         assert response.json()["preview_3d_url"] == f"/api/files/{preview_id}"
         assert set(_test_registry.get_session_entries(sid)) == {preview_id}
+
+    def test_generated_cloisonne_preview_survives_source_close(self, tmp_path):
+        sid, out_path, quick_path, preview_id, _ = self._seed_ready_vector_preview(tmp_path)
+        generated = tmp_path / "generated.glb"
+        generated.write_bytes(b"new wire preview")
+        _mock_pool.submit = AsyncMock(return_value={
+            "threemf_path": out_path, "glb_path": str(generated), "status_msg": "OK",
+        })
+        response = client.post("/api/convert/generate", json=self._payload(sid, enable_cloisonne=True))
+        assert response.status_code == 200
+        assert _mock_pool.submit.call_args.args[3]["preview_glb_path"] is None
+        url = response.json()["preview_3d_url"]
+        assert url != f"/api/files/{preview_id}"
+        assert client.post("/api/session/close", json={"session_id": sid}).status_code == 200
+        assert client.get(url).content == generated.read_bytes()
+        assert client.get(response.json()["download_url"]).status_code == 200
 
     def test_native_vector_generate_rejects_parameter_mismatch_for_preview_glb(
         self,
@@ -2881,7 +2977,7 @@ class TestNativeVectorPreviewGlbReuse:
 
         assert response.status_code == 200, response.text
         submitted_params = _mock_pool.submit.call_args.args[3]
-        assert submitted_params["preview_glb_path"] == preview_path
+        assert Path(submitted_params["preview_glb_path"]).read_bytes() == Path(preview_path).read_bytes()
         assert response.json()["preview_3d_url"] == f"/api/files/{preview_id}"
 
     def test_native_vector_generate_reuses_preview_glb_for_equivalent_legacy_replacement_record(
@@ -2925,7 +3021,7 @@ class TestNativeVectorPreviewGlbReuse:
 
         assert response.status_code == 200, response.text
         submitted_params = _mock_pool.submit.call_args.args[3]
-        assert submitted_params["preview_glb_path"] == preview_path
+        assert Path(submitted_params["preview_glb_path"]).read_bytes() == Path(preview_path).read_bytes()
         assert response.json()["preview_3d_url"] == f"/api/files/{preview_id}"
 
     def test_native_vector_generate_rejects_expired_preview_glb(
@@ -3155,6 +3251,20 @@ class TestGenerateWorkerException:
         assert response.status_code == 500
         assert_internal_error(response.json()["detail"], "export")
         assert "Worker crashed" not in response.text
+
+    def test_invalid_loop_material_survives_worker_boundary_as_422(self) -> None:
+        from core.errors import LoopMaterialError
+
+        sid = _create_session_with_preview_and_files(_test_store)
+        error = LoopMaterialError.unresolved(4, "invalid_material_id")
+        _mock_pool.submit = AsyncMock(side_effect=pickle.loads(pickle.dumps(error)))
+        with patch("os.path.exists", return_value=True):
+            response = client.post("/api/convert/generate", json={
+                "session_id": sid, "params": {"lut_name": "test_lut", "add_loop": True},
+            })
+        assert response.status_code == 422
+        assert response.json()["detail"]["code"] == "invalid_material_id"
+        assert "slot 4" in response.json()["detail"]["message"]
 
     def test_generate_broken_worker_pool_returns_retryable_503(self) -> None:
         sid: str = _create_session_with_preview_and_files(_test_store)
@@ -4975,9 +5085,9 @@ class TestLargeFormatCachedAnalysisRouting:
 
             assert response.status_code == 200, response.text
             kwargs = native_helper.call_args.kwargs
-            assert kwargs["matched_rgb_path"] == cache_ref["fields"]["matched_rgb"]["path"]
-            assert kwargs["mask_solid_path"] == cache_ref["fields"]["mask_solid"]["path"]
-            assert kwargs["material_matrix_path"] == cache_ref["fields"]["material_matrix"]["path"]
+            assert Path(kwargs["matched_rgb_path"]).read_bytes() == Path(cache_ref["fields"]["matched_rgb"]["path"]).read_bytes()
+            assert Path(kwargs["mask_solid_path"]).read_bytes() == Path(cache_ref["fields"]["mask_solid"]["path"]).read_bytes()
+            assert Path(kwargs["material_matrix_path"]).read_bytes() == Path(cache_ref["fields"]["material_matrix"]["path"]).read_bytes()
             assert np.array_equal(np.load(kwargs["matched_rgb_path"]), matched_rgb)
             assert np.array_equal(np.load(kwargs["mask_solid_path"]), mask_solid)
             assert np.array_equal(np.load(kwargs["material_matrix_path"]), material_matrix)
@@ -7276,9 +7386,9 @@ class TestLargeFormatDimensionsAndRouting:
         ),
         [
             ((20, 20), (2, 2), 10.0, 1.0),
-            ((100, 100), (100, 100), 10.000001, 10.0),
+            ((100, 100), (2, 100), 10.1, 5.0),
         ],
-        ids=("cache-grid-too-small", "rounded-tail-collapses"),
+        ids=("cache-grid-too-small", "rounded-cache-tail-collapses"),
     )
     @pytest.mark.asyncio
     async def test_large_format_cached_raster_rejects_collapsed_tile_bounds_before_submit(
@@ -9579,9 +9689,9 @@ def test_generate_route_reuses_material_archive_artifact_cache_for_hifi(tmp_path
 
     assert response.status_code == 200, response.text
     submitted_params = _mock_pool.submit.call_args.args[3]
-    assert submitted_params["matched_rgb_path"] == cache_ref["fields"]["matched_rgb"]["path"]
-    assert submitted_params["mask_solid_path"] == cache_ref["fields"]["mask_solid"]["path"]
-    assert submitted_params["material_matrix_path"] == cache_ref["fields"]["material_matrix"]["path"]
+    assert Path(submitted_params["matched_rgb_path"]).read_bytes() == Path(cache_ref["fields"]["matched_rgb"]["path"]).read_bytes()
+    assert Path(submitted_params["mask_solid_path"]).read_bytes() == Path(cache_ref["fields"]["mask_solid"]["path"]).read_bytes()
+    assert Path(submitted_params["material_matrix_path"]).read_bytes() == Path(cache_ref["fields"]["material_matrix"]["path"]).read_bytes()
 
 
 def test_generate_route_rejects_material_archive_missing_artifact_field(tmp_path) -> None:

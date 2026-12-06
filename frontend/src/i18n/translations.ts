@@ -6,6 +6,11 @@
 import splashTranslations from '../../../electron/splash-text.json';
 import { projectTranslations } from './projects';
 export const translations: Record<string, Record<"zh" | "en", string>> = {
+  common_axis_x: { zh: "X", en: "X" },
+  common_axis_y: { zh: "Y", en: "Y" },
+  common_axis_z: { zh: "Z", en: "Z" },
+  common_unit_mm_symbol: { zh: "mm", en: "mm" },
+  model_surface_rotation_tooltip: { zh: "旋转角度提示", en: "Rotation angle" },
   ...splashTranslations,
   common_loading: { zh: "正在加载…", en: "Loading…" },
   resources_materials: { zh: "耗材档案", en: "Material profiles" },

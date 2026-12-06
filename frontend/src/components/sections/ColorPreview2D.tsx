@@ -1596,7 +1596,7 @@ export default function ColorPreview2D({
     return (
       <div
         data-testid="selection-brush-cursor"
-        className="pointer-events-none absolute z-30 rounded-full border border-pink-400 bg-pink-300/15 shadow-[0_0_0_1px_rgba(255,255,255,0.8)]"
+        className="pointer-events-none absolute z-30 rounded-full border border-pink-400 bg-pink-300/15 shadow-[var(--selection-brush-shadow)]"
         style={{
           width: `${diameter}px`,
           height: `${diameter}px`,

@@ -226,8 +226,8 @@ export default tseslint.config(
       'src/components/lightingConfig.ts',
     ],
     rules: {
-      'lumina/no-hardcoded-ui-text': 'warn',
-      'lumina/no-raw-ui-colors': 'warn',
+      'lumina/no-hardcoded-ui-text': 'error',
+      'lumina/no-raw-ui-colors': 'error',
     },
   },
 )

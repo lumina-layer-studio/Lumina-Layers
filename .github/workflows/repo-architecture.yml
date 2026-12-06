@@ -1,0 +1,69 @@
+name: Repository static boundaries
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  boundaries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify accepted and rejected fixtures
+        run: python -m unittest tests.test_repo_architecture_rules tests.test_pr_metadata_guard
+      - name: Check contribution metadata
+        if: github.event_name == 'pull_request'
+        run: python scripts/check_pr_metadata.py "$GITHUB_EVENT_PATH"
+      - name: Enforce repository boundaries
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python scripts/repo_architecture_check.py --base "$BASE_SHA" --head HEAD
+      - name: Check new commit titles
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python scripts/check_pr_metadata.py --base "$BASE_SHA" --head "$HEAD_SHA"
+
+  frontend-guardrails:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: frontend/package.json
+      - run: pnpm --dir frontend install --frozen-lockfile
+      - name: Verify positive and negative lint fixtures
+        run: node --test frontend/scripts/lint-guardrails-selftest.mjs frontend/scripts/announcement-selftest.mjs frontend/scripts/token-debt-selftest.mjs frontend/scripts/agent-ui-rules-selftest.mjs
+      - name: Enforce announcement data contract
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: node frontend/scripts/announcement-check.mjs "$BASE_SHA" HEAD
+      - name: Enforce frontend lint
+        run: pnpm --dir frontend lint
+      - name: Reject increases in the existing token debt metric
+        working-directory: frontend
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: node scripts/token-debt-report.mjs "$BASE_SHA" HEAD
+      - name: Reject new native help bubbles
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: node frontend/scripts/agent-ui-rules.mjs --base "$BASE_SHA" --head HEAD

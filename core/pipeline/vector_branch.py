@@ -1693,6 +1693,7 @@ def _run_vector_branch(ctx: dict) -> dict:
     try:
         from core.vector_engine import (
             VectorProcessor,
+            _MASK_SUPERSAMPLE,
             _concatenate_meshes_fast,
             apply_matched_rgb_overrides_to_analysis,
             apply_recipe_overrides_to_analysis,
@@ -1851,6 +1852,7 @@ def _run_vector_branch(ctx: dict) -> dict:
                         and str(ctx.get("material_source") or "lut")
                         == "material_archive"
                     ),
+                    mask_supersample=_MASK_SUPERSAMPLE,
                 )
                 matched_override_metrics = getattr(
                     analysis,

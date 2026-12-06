@@ -2915,20 +2915,117 @@ def _paint_raster_contours(
     return region.astype(bool)
 
 
+def _paint_supersampled_roi_mask(
+    polys: list[Any],
+    *,
+    canvas_shape: tuple[int, int],
+    coord_scale: float | tuple[float, float],
+    supersample: int,
+) -> tuple[slice, slice, np.ndarray] | None:
+    """Rasterize polygons on a bbox-local supersampled grid matching preview cache."""
+    if isinstance(coord_scale, tuple):
+        scale_x, scale_y = float(coord_scale[0]), float(coord_scale[1])
+    else:
+        scale_x = scale_y = float(coord_scale)
+
+    valid_polys: list[tuple[np.ndarray, list[np.ndarray]]] = []
+    min_x = float("inf")
+    min_y = float("inf")
+    max_x = float("-inf")
+    max_y = float("-inf")
+    for poly in polys:
+        if poly.is_empty:
+            continue
+        ext_coords = np.asarray(poly.exterior.coords)
+        if len(ext_coords) < 3:
+            continue
+        xs = ext_coords[:, 0] * scale_x
+        ys = ext_coords[:, 1] * scale_y
+        min_x = min(min_x, float(xs.min()))
+        min_y = min(min_y, float(ys.min()))
+        max_x = max(max_x, float(xs.max()))
+        max_y = max(max_y, float(ys.max()))
+        holes = [
+            np.asarray(interior.coords)
+            for interior in poly.interiors
+            if len(interior.coords) >= 3
+        ]
+        valid_polys.append((ext_coords, holes))
+
+    if not valid_polys:
+        return None
+
+    height, width = (int(canvas_shape[0]), int(canvas_shape[1]))
+    x0 = max(0, int(np.floor(min_x)) - 1)
+    y0 = max(0, int(np.floor(min_y)) - 1)
+    x1 = min(width, int(np.ceil(max_x)) + 1)
+    y1 = min(height, int(np.ceil(max_y)) + 1)
+    if x0 >= x1 or y0 >= y1:
+        empty = np.zeros((0, 0), dtype=bool)
+        return slice(0, 0), slice(0, 0), empty
+
+    bw = x1 - x0
+    bh = y1 - y0
+    ss = int(supersample)
+    sub = np.zeros((bh * ss, bw * ss), dtype=np.uint8)
+
+    def _sub_pts(coords: np.ndarray) -> np.ndarray | None:
+        pts = np.column_stack(
+            [
+                (coords[:, 0] * scale_x - x0) * ss,
+                (coords[:, 1] * scale_y - y0) * ss,
+            ]
+        )
+        if len(pts) < 3:
+            return None
+        return np.round(pts).astype(np.int32)
+
+    for ext_coords, holes in valid_polys:
+        ext_sub = _sub_pts(ext_coords)
+        if ext_sub is None:
+            continue
+        cv2.fillPoly(sub, [ext_sub], 255)
+        for hole_coords in holes:
+            hole_sub = _sub_pts(hole_coords)
+            if hole_sub is not None:
+                cv2.fillPoly(sub, [hole_sub], 0)
+
+    off = ss // 2
+    roi_mask = sub[off::ss, off::ss][:bh, :bw].astype(bool)
+    return slice(y0, y1), slice(x0, x1), roi_mask
+
+
 def _rasterize_geometry_roi_mask(
     geom,
     *,
     canvas_shape: tuple[int, int],
     coord_scale: float | tuple[float, float],
+    supersample: int = 1,
 ) -> tuple[slice, slice, np.ndarray] | None:
     """Rasterize inside a conservative pixel ROI.
 
-    The integer contours are identical to the legacy path. The one-pixel
-    padding is deliberately conservative so OpenCV edge coverage remains
-    unchanged after translating contours into local coordinates.
+    The integer contours are identical to the legacy path when
+    ``supersample <= 1``. Passing ``supersample=_MASK_SUPERSAMPLE`` mirrors
+    ``VectorProcessor.build_preview_cache`` so thin strokes align with
+    preview-cache pixels. The one-pixel padding is deliberately conservative
+    so OpenCV edge coverage remains unchanged after translating contours into
+    local coordinates.
 
-    整数轮廓与旧实现完全一致，只把画布裁到带一像素余量的包围盒。
+    整数轮廓在 ``supersample <= 1`` 时与旧实现完全一致，只把画布裁到带一像素
+    余量的包围盒；传入与预览缓存相同的超采样倍率时则按中心子格采样以对齐细线像素。
     """
+    ss = max(1, int(supersample))
+    if ss > 1:
+        polys = _iter_raster_polygon_components(geom)
+        if not polys:
+            return None
+        return _paint_supersampled_roi_mask(
+            polys,
+            canvas_shape=canvas_shape,
+            coord_scale=coord_scale,
+            supersample=ss,
+        )
+
     contours = _geometry_raster_contours(
         geom,
         coord_scale=coord_scale,
@@ -3089,6 +3186,7 @@ def _apply_matched_rgb_overrides_to_analysis_impl(
     strict: bool = False,
     metrics_out: dict[str, Any],
     prefer_cached_material_state: bool = False,
+    mask_supersample: int = 1,
 ) -> int:
     """Propagate region-level ``matched_rgb`` edits into ``matched_shapes``.
     把 ``cache.matched_rgb`` 上的像素级改色回写到 ``analysis.matched_shapes``。
@@ -3529,6 +3627,7 @@ def _apply_matched_rgb_overrides_to_analysis_impl(
             geom,
             canvas_shape=(h_px, w_px),
             coord_scale=coord_scale,
+            supersample=mask_supersample,
         )
         if roi_result is None:
             return None
@@ -3797,6 +3896,7 @@ def apply_matched_rgb_overrides_to_analysis(
     source_grid_shape: tuple[int, int] | None = None,
     strict: bool = False,
     prefer_cached_material_state: bool = False,
+    mask_supersample: int = 1,
 ) -> int:
     """Project cached pixel edits into vector shapes with an exact local ROI.
 
@@ -3825,6 +3925,7 @@ def apply_matched_rgb_overrides_to_analysis(
             strict=strict,
             metrics_out=metrics,
             prefer_cached_material_state=prefer_cached_material_state,
+            mask_supersample=mask_supersample,
         )
     finally:
         analysis.matched_rgb_override_metrics = dict(metrics)

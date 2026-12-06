@@ -1676,6 +1676,7 @@ def worker_generate_large_format_svg_native(
     from core.print_layers import resolve_coating_height_mm
     from core.vector_structure import resolve_structure_plan
     from core.vector_engine import (
+        _MASK_SUPERSAMPLE,
         _concatenate_meshes_fast,
         apply_matched_rgb_overrides_to_analysis,
         apply_recipe_overrides_to_analysis,
@@ -1804,6 +1805,7 @@ def worker_generate_large_format_svg_native(
                     worker_ctx.get("material_dynamic_layer_count_enabled", False)
                     and material_source == "material_archive"
                 ),
+                mask_supersample=_MASK_SUPERSAMPLE,
             )
         except (
             OSError,

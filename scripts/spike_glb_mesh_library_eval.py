@@ -22,15 +22,15 @@ D. ``pyclipper`` (polygonize-only research) — Clipper2 union over per-pixel
 
 Outputs
 -------
-- ``progress/glb-preview-mesh-library-spike.md``  human report
-- ``progress/glb-preview-mesh-library-spike.json``  machine-readable metrics
+- ``progress/glb-preview-synthetic-mesh-library-spike.md`` generated human report
+- ``progress/glb-preview-synthetic-mesh-library-spike.json``  machine-readable metrics
 
 Constraints honoured
 --------------------
 - No edits to production paths
 - No edits to ``requirements.txt`` (install commands recorded in the report)
 - No restoration of any rolled-back ``core/glb`` NEW_KERNEL
-- No GLB written to ``OUTPUT_DIR``; we only verify trimesh/GLB consumability
+- No GLB written to ``OUTPUT_DIR``; I only verify trimesh/GLB consumability
   in-memory with ``Scene.export(file_type='glb')``
 """
 
@@ -56,7 +56,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 DEFAULT_IMAGE = str(_REPO_ROOT / "test_images" / "LUT_Stress_Test_HD.png")
 # NOTE: the spike was originally driven against
-# /Users/min/Downloads/9DCCD9AB393A882ECB61703FF607F690.jpg (an off-repo
+# a local reference image (an off-repo
 # 1294x2250 reference). To keep this archived script runnable for any
 # developer cloning the repo, the default is now the in-repo benchmark
 # synthetic image; pass --image=<path> to reproduce the original spike numbers.
@@ -142,7 +142,7 @@ class AggregateResult:
 
     Sums ``polygonize_s`` / ``extrusion_s`` / ``total_s`` and per-color vertex
     + face counts across every distinct color in a single image. Mirrors the
-    per-color loop inside ``generate_segmented_glb`` so we get a realistic
+    per-color loop inside ``generate_segmented_glb`` so I get a realistic
     "how slow is the whole preview build" number rather than a top-K average.
     所有颜色累加，模拟 generate_segmented_glb 的真实负载。
     """
@@ -163,7 +163,7 @@ class AggregateResult:
 class EndToEndResult:
     """End-to-end ``generate_segmented_glb`` benchmark for one kernel.
 
-    All times come straight from ``cache['_segmented_glb_timings']`` so we
+    All times come straight from ``cache['_segmented_glb_timings']`` so I
     measure exactly what production measures. Files are written to a temp
     directory the script owns; nothing under ``OUTPUT_DIR`` is touched.
     端到端使用真实生产函数；timings 直接读 cache，不增加额外测量误差。
@@ -213,7 +213,7 @@ def _per_color_masks_topk(
 ) -> List[Tuple[str, np.ndarray]]:
     """Pick the top-K pixel-count colors and yield (label, bool_mask) pairs.
 
-    We deliberately keep this separate from ``s11`` so the spike can run
+    I deliberately keep this separate from ``s11`` so the spike can run
     without invoking the production GLB code path.
     """
     unique_codes, inverse, counts = _flat_unique_color_codes(matched_rgb, mask_solid)
@@ -346,7 +346,7 @@ def _build_synthetic_high_fragmentation(
 ) -> Tuple[str, np.ndarray]:
     """Many small-to-medium connected components: ≥50 colors, 500-1500 components.
 
-    We deliberately build the *binary* mask for one representative color and
+    I deliberately build the *binary* mask for one representative color and
     let the kernel measure its polygonize+extrusion cost — the multi-color
     aspect for s11 is a per-color loop, so single-color benchmarks already
     capture the per-mask cost. The component density is what matters here.
@@ -437,7 +437,7 @@ def _is_consumable_by_trimesh(mesh) -> Tuple[bool, Optional[int]]:
         scene = mesh if isinstance(mesh, trimesh.Scene) else trimesh.Scene(mesh)
         data = scene.export(file_type="glb")
         return True, len(data) if data is not None else None
-    except Exception:  # noqa: BLE001 — we only care if it throws
+    except Exception:  # noqa: BLE001 — I only care if it throws
         return False, None
 
 
@@ -463,7 +463,7 @@ def candidate_shapely_fallback(
     """Re-implement ``_build_color_extruded_mesh`` from s11 in isolation.
 
     NOTE: this is a *copy* of the production logic kept inside this spike
-    script; we intentionally do not import the production helper so the
+    script; I intentionally do not import the production helper so the
     benchmark has no production-side overhead and so the spike never
     accidentally drifts the production code path.
     """
@@ -558,7 +558,7 @@ def _rasterio_shapes_to_shapely_polygons(mask: np.ndarray):
     """Run ``rasterio.features.shapes`` and rebuild Shapely Polygons.
 
     ``rasterio`` returns shapes in *image* (origin-top-left, y grows
-    downward) coordinates with pixel-corner accuracy. We flip Y to match the
+    downward) coordinates with pixel-corner accuracy. I flip Y to match the
     s11 world-space convention so the resulting mesh is interchangeable with
     the production output.
     """
@@ -763,7 +763,7 @@ def candidate_rasterio_manifold3d(
         total_area += max(0.0, outer_a - hole_a)
     out["polygons_xy_area"] = total_area
 
-    # CrossSection accepts a sequence of contours; with FillRule.EvenOdd we
+    # CrossSection accepts a sequence of contours; with FillRule.EvenOdd I
     # don't need to worry about per-ring winding direction. Per-component
     # construction keeps holes correctly paired with their outer ring.
     t = time.perf_counter()
@@ -1321,7 +1321,7 @@ def render_markdown(
         "fixture (mask sum = polygon area = mesh volume / total_layers). The "
         "in-memory `Scene.export(file_type='glb')` succeeded for every "
         "non-failing run, so `glb_ok = yes` is the trimesh writer signing off "
-        "on the mesh topology — we do not write the GLB to disk because the "
+        "on the mesh topology — I do not write the GLB to disk because the "
         "spike must not touch `OUTPUT_DIR`."
     )
     lines.append("")
@@ -1450,16 +1450,16 @@ def _render_conclusions(rows: List[CandidateResult]) -> str:
     )
     out.append("")
     out.append(
-        "   **Implications**: Linux/macOS/Windows-amd64 (≥99 % of our user base) are "
+        "   **Implications**: Linux/macOS/Windows-amd64 (≥99 % of the user base) are "
         "covered by official PyPI wheels for both deps. The single gap is **Windows arm64 "
         "× manifold3d** — the dispatcher already handles this by falling back to "
         "`shapely_v1` automatically when the v2 import fails, so Windows arm64 users "
-        "stay on the proven path until upstream ships a wheel. We also keep cp310/cp311 "
+        "stay on the proven path until upstream ships a wheel. I also keep cp310/cp311 "
         "support reachable by pinning `rasterio<=1.4.4` if the team decides to keep "
         "older Python alive."
     )
     out.append("")
-    out.append("6. **Recommended minimum if we proceed.**")
+    out.append("6. **Recommended minimum if I proceed.**")
     if speedups.get("rasterio_manifold3d") and speedups["rasterio_manifold3d"] >= 1.5:
         out.append(
             "   - Promote `rasterio + manifold3d` into a follow-up formal spec. "
@@ -1552,7 +1552,7 @@ def _run_end_to_end_for_kernel(
     The cache is deep-copied so successive runs see a clean state (the prod
     function mutates ``cache['color_contours']`` and ``_segmented_glb_timings``).
     The GLB is written to ``output_dir`` (a temp directory the script owns)
-    so we never touch ``OUTPUT_DIR``.
+    so I never touch ``OUTPUT_DIR``.
     """
     import copy
 

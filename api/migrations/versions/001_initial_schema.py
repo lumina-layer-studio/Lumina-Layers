@@ -9,7 +9,7 @@ late-stage drift.
 建立 PR A4-2 / A4-3 即将使用的表; A4-1 阶段表为空载 (无应用代码读写),
 后续 PR 可直接落入实现而无 schema 漂移风险.
 
-Schema rationale (mirrors progress/server-architecture.md §4.4):
+Schema rationale:
 - ``sessions``: 1:1 maps to current ``api/session_store.py`` in-memory state.
   Adds explicit ``state`` column ('active' / 'closing' / 'retired')
   replacing the in-memory ``_closing_sessions`` / ``_retired_sessions``

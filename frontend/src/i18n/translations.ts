@@ -6954,8 +6954,8 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   // TODO(vector-outline): canonical key names reserved by the acceptance
   // design decision matrix rows D5 / D6. Copy is intentionally a concise
   // placeholder; refine in a follow-up spec when D5 / D6 detection is wired
-  // and we have real product copy. See
-  // `progress/svg-vector-outline-acceptance-checkpoint.md` Open Question OQ-2.
+  // and I have real product copy. See
+  // `tests/test_vector_outline_pipeline_properties.py` Open Question OQ-2.
   // 仅作占位文案；当 D5/D6 真正命中并需要正式提示时再单独立 spec 完善。
   outline_enable_unsupported_alpha_unavailable: {
     zh: "无法在透明通道不可用的素材上启用外轮廓",

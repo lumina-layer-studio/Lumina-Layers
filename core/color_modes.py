@@ -6,8 +6,7 @@ Replaces six string-matching dispatch sites previously scattered across
 ``_MODE_PRIORITY`` / ``_MODE_MAX_MATERIAL``), ``core.extractor._generate_recipes``,
 ``core.pipeline.processing_ops.lut_loader``, and
 ``core.pipeline.pipeline_utils.detect_lut_color_mode``. See
-``progress/pipeline-refactor-design.md`` §2.1 + §5 for the diagnosis and
-target architecture.
+``tests/test_lut_pipeline_orthogonality_unit.py`` for cross-pipeline regression coverage.
 
 Phase 1 scope (this commit):
 - Single ``ColorMode`` value object capturing per-mode invariants.
@@ -238,7 +237,7 @@ class ColorMode:
 #   core/lut_merger.py::_MODE_PRIORITY  (priority)
 #   core/lut_merger.py::_MODE_MAX_MATERIAL (n_materials - 1)
 #   core/pipeline/pipeline_utils.py::detect_lut_color_mode (size ranges)
-# See ``progress/pipeline-refactor-design.md`` §2.1 for cross-file diagnosis.
+# Cross-pipeline coverage: ``tests/test_lut_pipeline_orthogonality_unit.py``.
 _REGISTRY: tuple[ColorMode, ...] = (
     ColorMode(
         name="bw",

@@ -1509,7 +1509,7 @@ export default function ColorPreview2D({
       canvas.height = previewPixelHeight;
     }
     // The brush size is in *display* pixels (what the user sees on screen).
-    // The draft canvas is in preview image pixel space, so we convert display
+    // The draft canvas is in preview image pixel space, so I convert display
     // pixels to image pixels. The image is letterboxed (object-fit contain)
     // inside the container, so the correct denominator is the *fitted* image
     // width on screen, not the full container width — otherwise the stroke is

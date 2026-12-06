@@ -3,7 +3,7 @@
  * Vector + 关闭描边 路径下的配方往返保留属性测试。
  *
  * Spec: SVG vector outline support preservation notes
- * (`progress/svg-vector-outline-preservation-baseline.md`).
+ * (`tests/test_raster_outline_preservation_properties.py`).
  * Task 2.4 — Frontend store 持久化 + recipe round-trip preservation.
  *
  * Property 2 (Preservation, Requirements 3.2): for any input where the bug
@@ -223,7 +223,7 @@ function runRoundTrip(state: ConverterState) {
     LOCAL_LUTS,
   );
 
-  // Merge restored partial state into DEFAULT_STATE so we can re-export.
+  // Merge restored partial state into DEFAULT_STATE so I can re-export.
   // restoreConverterRecipe returns Partial<ConverterState>; the export adapter
   // reads only the fields it cares about, so merging onto DEFAULT_STATE is safe.
   const merged: ConverterState = { ...DEFAULT_STATE, ...restored } as ConverterState;

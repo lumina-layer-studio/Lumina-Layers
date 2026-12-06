@@ -16,7 +16,6 @@ on:
       - "scripts/benchmark_native_svg_analysis.py"
       - "scripts/build_native_svg_supported_fixture.py"
       - "scripts/verify_native_svg_slicer_outputs.py"
-      - "docs/native-svg-fast-path-validation.md"
       - "progress/native-svg-fast-path-benchmark.json"
       - "progress/native-svg-slicer-reality.json"
       - "requirements.txt"

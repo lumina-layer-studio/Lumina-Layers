@@ -11583,6 +11583,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "本地已有版本",
     en: "Local revision available",
   },
+  mat_sync_access_denied: {
+    zh: "{count} 个耗材目录无法读取。以管理员身份下载后可能出现此问题。请恢复这些目录的父级权限继承，或用普通权限重新导入耗材。",
+    en: "{count} material folders cannot be read. This can happen after downloading as administrator. Restore inherited permissions on the listed folders or import the materials again with a standard account.",
+  },
   mat_sync_catalog_state_local_missing: {
     zh: "本地文件缺失",
     en: "Local files missing",

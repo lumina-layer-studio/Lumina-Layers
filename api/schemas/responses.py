@@ -440,6 +440,7 @@ class MaterialSyncStatusResponse(BaseModel):
     index_state: Literal["missing", "ready", "invalid"]
     last_sync_at: str | None = None
     registries: dict[str, Any] = Field(default_factory=dict)
+    restricted_directories: list[str] = Field(default_factory=list)
     installed_count: int = 0
     installed: list[MaterialSyncInstalledEntryResponse] = Field(default_factory=list)
     local_overrides_count: int = 0

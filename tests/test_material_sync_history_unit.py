@@ -7,7 +7,7 @@ from core.single_stage import material_sync
 
 
 def test_history_uses_install_date_not_rollback_update_date(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(material_sync, "_local_material_sync_entries", lambda _root: [])
+    monkeypatch.setattr(material_sync, "_local_material_sync_entries", lambda _root, _directories: [])
     sync = tmp_path / "_sync"
     sync.mkdir()
     old = {"revision_id": "old", "installed_at": "2026-09-01T00:00:00Z", "updated_at": "2026-10-25T00:00:00Z"}

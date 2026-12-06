@@ -18,6 +18,7 @@ from api.structured_logging import get_logger
 from core.errors import MaterialSyncBusyError
 from core.filament_display import filament_display
 from . import (
+    material_access,
     material_files,
     material_package,
     material_registry_client,
@@ -847,7 +848,7 @@ class PreparedMaterialArchive:
                 destination_dir.parent.mkdir(parents=True, exist_ok=True)
                 # Prepared on this same filesystem, so readers see either no
                 # directory or the complete validated material, never half a copy.
-                publication_dir.replace(destination_dir)
+                material_access.publish_material(publication_dir, destination_dir)
                 created_material_dirs.append(destination_dir)
                 if package is not None:
                     if selected_material_id:
@@ -1065,8 +1066,13 @@ def list_saved_stage_a_material_archives(
     snapshot = material_files._MaterialLibrarySnapshot()
     sync_metadata_by_directory = material_sync._material_sync_metadata_by_directory(target_root)
 
+    restricted: set[Path] = set()
+    directories = material_files.accessible_material_dirs(
+        target_root, indexed={Path(name) for name in sync_metadata_by_directory},
+        restricted=restricted, snapshot=snapshot,
+    )
     for material_dir in sorted(
-        material_files._discover_saved_material_dirs(target_root, snapshot=snapshot),
+        directories,
         key=lambda path: (snapshot.path_states.get(path) or (0,))[0],
         reverse=True,
     ):
@@ -1114,5 +1120,8 @@ def list_saved_stage_a_material_archives(
                     item["display"]["preview_swatches"] = local_swatches
         items.append(item)
     material_registry_client._apply_official_registry_metadata(items)
-    material_files._store_material_library_cache(target_root, items, snapshot=snapshot)
+    if restricted:
+        material_sync._invalidate_material_sync_status_cache(target_root)
+    else:
+        material_files._store_material_library_cache(target_root, items, snapshot=snapshot)
     return items

@@ -117,6 +117,14 @@ class MaterialRegistryNetworkError(CoreError, RuntimeError):
         super().__init__(detail, "material_registry_network")
 
 
+class MaterialRegistryProxyError(MaterialRegistryNetworkError):
+    """The system proxy could not be initialized for a registry request."""
+
+    def __init__(self, detail: str):
+        super().__init__(detail)
+        self.error_type = "material_registry_proxy"
+
+
 class MaterialRegistryTimeoutError(MaterialRegistryNetworkError):
     def __init__(self, detail: str = "耗材下载连接超时，请检查网络后重试。 / Material download timed out; check your network and retry."):
         super().__init__(detail)
@@ -131,6 +139,17 @@ class MaterialRegistryPackageError(CoreValidationError, ValueError):
 
 class CoatingLayerHeightError(CoreValidationError):
     """The selected nozzle cannot divide the requested film into printable layers."""
+
+
+class LoopMaterialError(CoreValidationError, ValueError):
+    @classmethod
+    def unresolved(cls, material_id: int, reason: str) -> LoopMaterialError:
+        error = cls(
+            f"Loop material identity or preview color is unavailable for slot {material_id}. "
+            "Check the material palette and run preview again."
+        )
+        error.error_type = reason
+        return error
 
 
 class KeychainPlacementError(CoreValidationError):

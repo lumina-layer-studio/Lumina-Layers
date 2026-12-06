@@ -624,7 +624,15 @@ class LUTManager:
             return LUTManager._infer_color_mode_from_json(file_path)
 
         # .npy — 无元数据，按文件名关键词匹配
-        return LUTManager._infer_color_mode_by_name(display_name, file_path)
+        mode = LUTManager._infer_color_mode_by_name(display_name, file_path)
+        if ext == ".npy" and mode.startswith("4-Color") and os.path.isfile(file_path):
+            try:
+                samples = np.load(file_path, mmap_mode="r", allow_pickle=False)
+            except (OSError, ValueError, EOFError):
+                return mode
+            if samples.size == 1296 * 3:
+                return "6-Color (RYBWGK 1296)" if "RYBW" in mode else "6-Color (CMYWGK 1296)"
+        return mode
 
     @staticmethod
     def _infer_color_mode_from_json(file_path: str) -> str:

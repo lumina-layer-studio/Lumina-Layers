@@ -12,6 +12,7 @@ import numpy as np
 from PIL import Image
 from typing import Optional, Dict, Tuple
 
+from core.errors import LoopMaterialError
 from api.structured_logging import get_logger
 from core.geometry_utils import keychain_loop_footprint
 from core.keychain_attachment import LoopProfile, solve_raster_loop
@@ -271,9 +272,7 @@ def run(ctx: dict) -> dict:
                         material_source=ctx.get("material_source", "lut"),
                     ),
                 )
-                raise ValueError(
-                    "Loop material identity or preview color is unavailable"
-                )
+                raise LoopMaterialError.unresolved(resolution.material_id, resolution.source)
             loop_info["material_name"] = resolution.material_name
             loop_info["color_rgba"] = list(resolution.rgba)
             loop_info["color_source"] = resolution.source

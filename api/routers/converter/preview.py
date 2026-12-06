@@ -1218,6 +1218,7 @@ async def convert_preview(
         is_svg_upload = str(temp_path).lower().endswith(".svg")
         _validate_svg_hole_compensation(
             enabled=svg_hole_compensation_enabled,
+            color_mode=color_mode, material_source=material_source,
             image_path=temp_path,
             modeling_mode=modeling_mode,
         )

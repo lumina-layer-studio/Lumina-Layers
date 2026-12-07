@@ -25,6 +25,7 @@ from api.selection_state import pack_applied_region_mask, resolve_recipe_overrid
 from api.session_value_codec import decode_session_value
 from api.editor_snapshot_archive import read_snapshot, write_snapshot
 from core.edit_projection import EditProjectionGrid
+from core.pipeline.svg_opacity import should_use_opacity_safe_svg_raster_fallback
 from config import normalize_svg_pixels_per_mm
 from core.material_lut_synthesis import infer_material_archive_base_channel_idx
 from utils.lut_manager import LUTManager
@@ -217,6 +218,7 @@ def _read_document(payload: bytes | BinaryIO) -> dict[str, Any]:
 
 def editor_project_preview_params(
     payload: bytes | BinaryIO, *, image_path: str, modeling_mode: str,
+    material_source: str = "lut", color_mode: str = "",
 ) -> dict[str, float]:
     """Keep the saved editing grid while document/print dimensions change.
 
@@ -225,11 +227,17 @@ def editor_project_preview_params(
     Source/material/footprint validation still runs when the checkpoint restores.
     """
     binding = _read_document(payload)["binding"]
+    # Recipes retain the requested mode; checkpoints bind to the actual renderer.
+    # Resolve from the incoming source and settings, never from archive claims.
+    effective_mode = "high-fidelity" if should_use_opacity_safe_svg_raster_fallback(
+        image_path=image_path, modeling_mode=modeling_mode,
+        material_source=material_source, color_mode=color_mode,
+    ) else modeling_mode
     if (binding.get("source_sha256") != _source_sha256({"image_path": image_path})
-            or binding.get("modeling_mode") != modeling_mode):
+            or binding.get("modeling_mode") != effective_mode):
         raise ValueError("Project edit source or mode does not match the current preview")
     params = {"target_width_mm": float(binding["target_width_mm"])}
-    if image_path.lower().endswith(".svg") and modeling_mode == "high-fidelity" and binding.get("svg_pixels_per_mm") is not None:
+    if image_path.lower().endswith(".svg") and effective_mode == "high-fidelity" and binding.get("svg_pixels_per_mm") is not None:
         # Alpha cropping changes pixel_scale; it cannot recover the rasterizer
         # density. Older assets use the recipe's density supplied by the caller.
         params["svg_pixels_per_mm"] = normalize_svg_pixels_per_mm(binding["svg_pixels_per_mm"])

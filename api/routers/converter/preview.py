@@ -1207,6 +1207,7 @@ async def convert_preview(
                 editor_params = await asyncio.to_thread(
                     editor_project_preview_params, project_editor.file,
                     image_path=temp_path, modeling_mode=modeling_mode,
+                    material_source=material_source, color_mode=color_mode,
                 )
             except ValueError as exc:
                 raise editor_project_error(exc) from exc

@@ -4,12 +4,44 @@ from __future__ import annotations
 import tempfile
 import unittest
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 from scripts.repo_architecture_check import check_file, check_repository, check_changed_annotations, check_registry_assets
 
 
 class RepositoryRuleTests(unittest.TestCase):
+    def test_git_rename_preserves_annotation_baseline_and_rejects_changes(self) -> None:
+        checker = Path(__file__).resolve().parents[1] / "scripts/repo_architecture_check.py"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def git(*args: str) -> str:
+                return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+            git("init", "-b", "main")
+            git("config", "user.name", "Fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            (root / "core").mkdir()
+            source = "# retained context\n" * 20 + "def legacy(value):\n    return value\n"
+            (root / "core/old name.py").write_text(source)
+            git("add", ".")
+            git("commit", "-qm", "test: baseline")
+            base = git("rev-parse", "HEAD")
+            git("mv", "core/old name.py", "core/new name.py")
+            def check(committed: bool) -> subprocess.CompletedProcess[str]:
+                return subprocess.run([sys.executable, str(checker), "--root", str(root), "--base", base,
+                                       *(["--head", "HEAD"] if committed else [])], capture_output=True, text=True)
+            self.assertEqual(check(False).returncode, 0)
+            git("commit", "-qm", "test: rename")
+            self.assertEqual(check(True).returncode, 0)
+            for changed in (source.replace("return value", "return value + 1"), source + "def added(other):\n    return other\n"):
+                (root / "core/new name.py").write_text(changed)
+                git("add", ".")
+                git("commit", "-qm", "test: changed function")
+                result = check(True)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("changed_function_annotations", result.stdout)
+
     def test_registry_assets_are_existing_relative_paths(self) -> None:
         def fixture(asset: str, nozzle: dict | None = None) -> dict[str, bytes]:
             registry = {"slicers": [{"machines": [{"thumbnail": asset, "nozzles": [nozzle or {}]}], "build_plates": [{"image": "plates/bed.png"}]}]}

@@ -192,6 +192,24 @@ def check_registry_assets(contents: dict[str, bytes], symlinks: dict[str, str] |
     return failures
 
 
+def renamed_paths(root: Path, base: str, head: str | None = None) -> dict[str, str]:
+    fields = subprocess.check_output(
+        ["git", "diff", "--find-renames", "--name-status", "-z", base, *([head] if head else []), "--"],
+        cwd=root,
+    ).decode("utf-8").split("\0")
+    result = {}
+    index = 0
+    while index < len(fields) and fields[index]:
+        status, old_path = fields[index:index + 2]
+        index += 2
+        if status.startswith(("R", "C")):
+            new_path = fields[index]
+            index += 1
+            if status.startswith("R"):
+                result[new_path] = old_path
+    return result
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", default="HEAD", help="Compare functions against this commit; defaults to HEAD for local edits")
@@ -215,11 +233,13 @@ def main() -> int:
         symlinks = {path: contents[path].decode("utf-8") for path in symlink_paths}
     else:
         symlinks = {path: str((root / path).readlink()) for path in files if (root / path).is_symlink()}
+    renames = renamed_paths(root, base, args.head)
     failures = check_registry_assets(contents, symlinks)
     for path, data in contents.items():
         failures.extend(check_file(path, data))
         if Path(path).parts[0] in {"api", "core"} and path.endswith(".py"):
-            before = subprocess.check_output(["git", "show", f"{base}:{path}"], cwd=root).decode("utf-8") if path in base_paths else ""
+            old_path = renames.get(path, path)
+            before = subprocess.check_output(["git", "show", f"{base}:{old_path}"], cwd=root).decode("utf-8") if old_path in base_paths else ""
             try:
                 after = data.decode("utf-8")
             except UnicodeDecodeError:

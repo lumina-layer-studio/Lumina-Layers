@@ -13,8 +13,8 @@ test('existing history and current Beijing-day insertion are accepted', () => {
   assert.equal(beijingDate(new Date('2026-12-06T15:59:59Z')), '2026-12-06');
 });
 
-test('invalid dates, future dates, backdating, duplicates and ascending history fail', () => {
-  for (const versions of [['v1.2.3'], ['2026-02-30'], ['2026-12-08'], ['2026-12-06'], ['2026-12-07', '2026-12-07'], ['2026-12-01', '2026-12-07']]) {
+test('invalid dates, future dates, duplicates and ascending history fail', () => {
+  for (const versions of [['v1.2.3'], ['2026-02-30'], ['2026-12-08'], ['2026-12-07', '2026-12-07'], ['2026-12-01', '2026-12-07']]) {
     assert.ok(checkAnnouncements(versions.map(entry), old, '2026-12-07').length, versions.join(','));
   }
 });
@@ -45,4 +45,38 @@ test('new copy rejects explicit internal references, emoji and exclamation stack
     assert.ok(checkAnnouncements([candidate], old, '2026-12-07').length, copy);
     assert.deepEqual(checkAnnouncements([candidate], [candidate], '2026-12-07'), []);
   }
+});
+
+// Exercise the exact CLI used by pull_request merge refs and main pushes.
+test('publication survives a later feature commit, merge ref and main push', async () => {
+  const { gitFixture } = await import('./git-guard-fixture.mjs');
+  const repo = gitFixture();
+  const filename = 'frontend/src/data/announcements.ts';
+  const write = entries => repo.write(filename, `export const ANNOUNCEMENTS = ${JSON.stringify(entries)};`);
+  const check = (base, head) => {
+    const result = repo.run('./announcement-check.mjs', [base, head, repo.root]);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  };
+  try {
+    write(old);
+    const base = repo.commit();
+    repo.git('checkout', '-b', 'feature');
+    write([entry('2026-12-02'), ...old]);
+    const feature = repo.commit('2026-12-02T12:00:00Z');
+    check(base, feature);
+    repo.write('note.txt', 'unrelated feature change');
+    const later = repo.commit('2026-12-03T12:00:00Z');
+    check(base, later);
+    repo.git('checkout', 'main');
+    repo.write('main.txt', 'unrelated main change');
+    const beforePush = repo.commit('2026-12-03T12:00:00Z');
+    repo.git('merge', '--no-ff', '--no-commit', 'feature');
+    const merge = repo.commit('2026-12-03T13:00:00Z');
+    check(beforePush, merge);
+    check(base, merge);
+    repo.write('after.txt', 'later main push');
+    const afterPush = repo.commit('2026-12-04T12:00:00Z');
+    check(merge, afterPush);
+    check(base, afterPush);
+  } finally { repo.close(); }
 });

@@ -27,6 +27,7 @@ import {
 } from "./viewCube";
 
 interface ViewCubeLabels {
+  axes: { x: string; y: string; z: string };
   group: string;
   viewTop: string;
   viewBottom: string;
@@ -62,7 +63,6 @@ function ViewCubeOverlay({
   showLabels: boolean;
   onView: (view: ViewDirection) => void;
 }) {
-  const { t } = useI18n();
   const faceButtonClass =
     "pointer-events-none absolute left-2 top-2 z-40 flex h-16 w-16 items-center justify-center border border-slate-300/70 bg-slate-100/62 text-[11px] font-semibold text-slate-800 shadow-[0_8px_18px_rgba(15,23,42,0.14)] backdrop-blur-sm transition dark:border-slate-500/65 dark:bg-slate-700/52 dark:text-slate-100 dark:shadow-[0_10px_22px_rgba(0,0,0,0.34)]";
   const activeFaceButtonClass =
@@ -227,19 +227,19 @@ function ViewCubeOverlay({
                     data-view-cube-axis-label="x"
                     className="pointer-events-none absolute bottom-[-1px] right-[2px] text-xs font-bold text-rose-500"
                   >
-                    {t("common_axis_x")}
+                    {labels.axes.x}
                   </span>
                   <span
                     data-view-cube-axis-label="y"
                     className="pointer-events-none absolute left-[47px] top-[25px] text-xs font-bold text-lime-600 dark:text-lime-400"
                   >
-                    {t("common_axis_y")}
+                    {labels.axes.y}
                   </span>
                   <span
                     data-view-cube-axis-label="z"
                     className="pointer-events-none absolute left-[5px] top-[7px] text-xs font-bold text-blue-500"
                   >
-                    {t("common_axis_z")}
+                    {labels.axes.z}
                   </span>
                 </>
               ) : null}
@@ -407,6 +407,7 @@ export function ModelViewNavigator({
     setActiveView(nextActiveView);
   }, [commandedView]);
   const viewCubeLabels: ViewCubeLabels = {
+    axes: { x: t("common_axis_x"), y: t("common_axis_y"), z: t("common_axis_z") },
     group: t("model_surface_view_cube"),
     viewTop: t("model_surface_view_top"),
     viewBottom: t("model_surface_view_bottom"),

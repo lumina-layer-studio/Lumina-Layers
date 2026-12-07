@@ -16,3 +16,20 @@ test('equal or reduced debt is accepted without a frozen numeric allowance', () 
   assert.equal(debtIncreased(original, original), false);
   assert.equal(debtIncreased(original, { colors: 0, text: 0 }), false);
 });
+
+test('Git rename preserves existing debt and still rejects net additions', async () => {
+  const { gitFixture } = await import('./git-guard-fixture.mjs');
+  const repo = gitFixture();
+  const source = '// retained context\n'.repeat(20) + 'export const View = () => <div className="bg-white">Hello</div>;\n';
+  try {
+    repo.write('frontend/src/Old name.tsx', source);
+    const base = repo.commit();
+    repo.git('mv', 'frontend/src/Old name.tsx', 'frontend/src/New name.tsx');
+    const check = head => repo.run('./token-debt-report.mjs', [base, ...(head ? [head] : [])], `${repo.root}/frontend`);
+    assert.equal(check(null).status, 0);
+    assert.equal(check(repo.commit()).status, 0);
+    repo.write('frontend/src/New name.tsx', source + 'const extra = "#abc";');
+    const result = check(repo.commit());
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+  } finally { repo.close(); }
+});

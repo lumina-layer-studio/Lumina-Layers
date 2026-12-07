@@ -14,3 +14,25 @@ test('duplicating an old native title cannot consume the same exception twice', 
   const old='<button title={tip}/>';
   assert.equal(newNativeHelp(old, `<>${old}${old}</>`).length,1);
 });
+
+test('Git rename preserves legacy titles but rejects added and modified controls', async () => {
+  const { gitFixture } = await import('./git-guard-fixture.mjs');
+  const repo = gitFixture();
+  const source = '// retained context\n'.repeat(20) + 'export const View = () => <button title={tip}/>;\n';
+  try {
+    repo.write('frontend/src/Old name.tsx', source);
+    const base = repo.commit();
+    repo.git('mv', 'frontend/src/Old name.tsx', 'frontend/src/New name.tsx');
+    const check = head => repo.run('./agent-ui-rules.mjs', ['--root', repo.root, '--base', base, ...(head ? ['--head', head] : [])]);
+    assert.equal(check(null).status, 0);
+    const renamed = repo.commit();
+    assert.equal(check(renamed).status, 0);
+    for (const changed of [source.replace('title={tip}', 'title={other}'), source + 'const added = <input title={tip}/>;']) {
+      repo.write('frontend/src/New name.tsx', changed);
+      const head = repo.commit();
+      const result = check(head);
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.match(result.stderr, /native_help_title/);
+    }
+  } finally { repo.close(); }
+});

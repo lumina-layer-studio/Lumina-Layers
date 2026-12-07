@@ -30,7 +30,6 @@ export function beijingDate(now = new Date()) {
 
 export function checkAnnouncements(entries, previous, today = beijingDate()) {
   const errors = [];
-  const oldVersions = new Set(previous.map(entry => entry.version));
   const strings = value => typeof value === 'string' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(strings) : [];
   const oldCopy = new Set(strings(previous));
   const localized = (text, label) => {
@@ -50,7 +49,6 @@ export function checkAnnouncements(entries, previous, today = beijingDate()) {
     if (!parsed || !Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) errors.push(`${date}: invalid calendar date`);
     if (date > today) errors.push(`${date}: future announcement`);
     if (last !== null && date >= last) errors.push(`${date}: dates must be unique and descending`);
-    if (!oldVersions.has(date) && date !== today) errors.push(`${date}: new entries must use today's Beijing date`);
     localized(entry.title, `${date} title`);
     if (!Array.isArray(entry.sections)) errors.push(`${date}: sections must be an array`);
     else for (const section of entry.sections) {
@@ -70,6 +68,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const filename = 'frontend/src/data/announcements.ts';
   const oldSource = execFileSync('git', ['show', `${base}:${filename}`], { cwd: root, encoding: 'utf8' });
   const source = args[1] ? execFileSync('git', ['show', `${args[1]}:${filename}`], { cwd: root, encoding: 'utf8' }) : fs.readFileSync(path.join(root, filename), 'utf8');
+  // Past publication dates remain valid through review, merge and later pushes.
   const now = args[1] ? new Date(execFileSync('git', ['show', '-s', '--format=%cI', args[1]], { cwd: root, encoding: 'utf8' }).trim()) : new Date();
   const errors = checkAnnouncements(entriesFromSource(source), entriesFromSource(oldSource), beijingDate(now));
   for (const error of errors) console.error(error);

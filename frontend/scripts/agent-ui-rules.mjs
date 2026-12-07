@@ -3,6 +3,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
+import { renamedPaths } from './git-renames.mjs';
 
 export function nativeHelpAttributes(source) {
   const ast = ts.createSourceFile('component.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -39,10 +40,12 @@ export function main(args = process.argv.slice(2)) {
   const git = (...argv) => execFileSync('git', ['-C', root, ...argv], { encoding: 'utf8' });
   const oldPaths = new Set(git('ls-tree', '-rz', '--name-only', base).split('\0'));
   const paths = head ? git('ls-tree', '-rz', '--name-only', head).split('\0') : git('ls-files', '-z', '--cached', '--others', '--exclude-standard').split('\0');
+  const renames = renamedPaths(root, base, head);
   let failures = 0;
   for (const file of new Set(paths.filter(p => p.startsWith('frontend/src/') && /\.[jt]sx$/.test(p)))) {
     if (!head && !fs.existsSync(path.join(root, file))) continue;
-    const before = oldPaths.has(file) ? git('show', `${base}:${file}`) : '';
+    const oldPath = renames.get(file) ?? file;
+    const before = oldPaths.has(oldPath) ? git('show', `${base}:${oldPath}`) : '';
     const after = head ? git('show', `${head}:${file}`) : fs.readFileSync(path.join(root, file), 'utf8');
     const added = newNativeHelp(before, after);
     for (const node of added) console.error(`${file}: native_help_title: Use shared help components for new or modified native title controls: ${node.slice(0, 160)}`);

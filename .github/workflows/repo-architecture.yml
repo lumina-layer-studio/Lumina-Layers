@@ -52,7 +52,8 @@ jobs:
       - run: pnpm --dir frontend install --frozen-lockfile
       - name: Verify positive and negative lint fixtures
         run: node --test frontend/scripts/lint-guardrails-selftest.mjs frontend/scripts/announcement-selftest.mjs frontend/scripts/token-debt-selftest.mjs frontend/scripts/agent-ui-rules-selftest.mjs
-      - name: Enforce announcement data contract
+      # Publication dates may precede review/merge; validate content without requiring same-day creation.
+      - name: Enforce announcement publication data
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: node frontend/scripts/announcement-check.mjs "$BASE_SHA" HEAD

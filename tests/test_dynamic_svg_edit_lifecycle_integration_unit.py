@@ -807,3 +807,79 @@ def test_dynamic_svg_global_replacement_rebuilds_exact_recipe_after_fresh_previe
         store.clear_all()
         registry.clear_all()
         app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize("snapshot_version", [1, 2])
+def test_opacity_material_svg_snapshot_reopens_and_refreshes(
+    monkeypatch: pytest.MonkeyPatch, snapshot_version: int,
+) -> None:
+    """Replay the logical vector recipe against its effective raster checkpoint."""
+    from api.selection_state import pack_applied_region_mask
+    from api.preview_cache_artifacts import hydrate_preview_cache_for_worker
+
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="6" height="4"><rect width="6" height="4" fill="red" fill-opacity="0.5"/></svg>'
+    monkeypatch.setattr(material_lut_synthesis, "MATERIALS_DIR", str(_FIXTURE_MATERIALS))
+    monkeypatch.setattr(replace_router, "_schedule_or_run_overridden_glb_build", lambda *args, **kwargs: None)
+    app = create_app()
+    store = SessionStore(ttl=1800)
+    registry = FileRegistry()
+    pool = _InlineWorkerPool()
+    app.dependency_overrides[get_session_store] = lambda: store
+    app.dependency_overrides[get_file_registry] = lambda: registry
+    app.dependency_overrides[get_worker_pool] = lambda: pool
+    form = _preview_form_data()
+    form.update(target_width_mm="0.6", svg_pixels_per_mm="10", material_max_layer_count="30", material_layer_count="30", material_layer_height_mm="0.04")
+    client = TestClient(app, raise_server_exceptions=False)
+    try:
+        payload: bytes | None = None
+        expected: np.ndarray | None = None
+        for iteration in range(3):
+            files = {"image": ("opacity.svg", svg, "image/svg+xml")}
+            if payload is not None:
+                files["project_editor"] = ("editor.zip", payload, "application/zip")
+            response = client.post("/api/convert/preview", data=form, files=files)
+            assert response.status_code == 200, response.text
+            sid = response.json()["session_id"]
+            if payload is not None:
+                restored = client.post(f"/api/convert/editor-project/{sid}/restore", files={"file": ("editor.zip", payload, "application/zip")}, data={"operation_id": f"reopen-{iteration}"})
+                assert restored.status_code == 200, restored.text
+            session = store.get(sid)
+            cache = hydrate_preview_cache_for_worker(session["preview_cache"], mmap=False)
+            assert session["modeling_mode"] == "vector"
+            assert cache["modeling_mode"] == "high-fidelity"
+            assert cache["material_matrix"].shape[2] == 30
+            if expected is not None:
+                np.testing.assert_array_equal(cache["material_matrix"], expected)
+                np.testing.assert_array_equal(session["editor_selection_mask"], mask)
+                assert session["recipe_overrides"][0]["recipe"] == [(iteration - 1) % 4] * 5
+            baseline = cache["original_material_matrix"].copy()
+            detected = client.post("/api/convert/region-detect", json={"session_id": sid, "x": 0, "y": 0})
+            assert detected.status_code == 200, detected.text
+            replaced = client.post("/api/convert/region-replace", json={"session_id": sid, "replacement_color": ["#686868", "#787878", "#898989"][iteration]})
+            assert replaced.status_code == 200, replaced.text
+            session = store.get(sid)
+            cache = hydrate_preview_cache_for_worker(session["preview_cache"], mmap=False)
+            np.testing.assert_array_equal(cache["original_material_matrix"], baseline)
+            mask = np.zeros(cache["material_matrix"].shape[:2], dtype=bool)
+            mask[0, 0] = True
+            cache["material_matrix"][mask] = -1
+            cache["material_matrix"][0, 0, :5] = iteration % 4
+            np.testing.assert_array_equal(cache["original_material_matrix"], baseline)
+            session["preview_cache"] = cache
+            session["editor_selection_mask"] = mask
+            session["recipe_overrides"] = [{"region_id": "saved-region", "recipe": [iteration % 4] * 5, "layer_order": "Top2Bottom"}]
+            session["recipe_override_applied_masks"] = {"saved-region": pack_applied_region_mask(mask)}
+            expected = cache["material_matrix"].copy()
+            exported = client.get(f"/api/convert/editor-project/{sid}")
+            assert exported.status_code == 200, exported.text
+            payload = exported.content
+            if snapshot_version == 1:
+                import gzip
+                from test_editor_project_unit import _legacy_document
+                payload = gzip.compress(json.dumps(_legacy_document(payload)).encode())
+            store.close(sid)
+    finally:
+        client.close()
+        store.clear_all()
+        registry.clear_all()
+        app.dependency_overrides.clear()

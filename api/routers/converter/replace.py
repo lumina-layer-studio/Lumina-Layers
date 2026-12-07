@@ -7,15 +7,18 @@ from contextlib import contextmanager
 from copy import deepcopy
 import os
 import sys
+import tempfile
 import time
-from typing import Any, NoReturn
+from typing import Any, BinaryIO, Iterator, NoReturn
 
 import cv2
 import numpy as np
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
-from api.errors import preview_session_expired
+from starlette.responses import StreamingResponse
+from starlette.types import Receive, Scope, Send
+from api.errors import editor_project_error, preview_session_expired
 from api.editor_project import (
-    EDITOR_PROJECT_MAX_BYTES, build_editor_project, decode_editor_project,
+    write_editor_project, decode_editor_project,
 )
 from api.dependencies import get_file_registry, get_session_store
 from api.dynamic_material_response import dynamic_material_result_from_cache
@@ -1742,7 +1745,7 @@ def reset_replacements(
             previous_rgb = np.asarray(cache.get("matched_rgb")).copy()
 
             # Restore matched_rgb from the pristine original saved at preview time.
-            # region-replace mutates cache["matched_rgb"] in-place, so we must
+            # region-replace mutates cache["matched_rgb"] in-place, so reset must
             # use the untouched copy to truly reset.
             original_rgb: np.ndarray | None = session_data.get(
                 "original_matched_rgb"
@@ -2304,8 +2307,8 @@ def color_highlight(
             raise HTTPException(status_code=400, detail="No valid color hex values provided.")
 
         # Optional region-scope constraint. When the Gradient Groups panel
-        # asks us to highlight the colours inside one specific sub-region,
-        # we clip the scan to the *exact* pixel mask of that sub-region so
+        # requests highlighting the colours inside one specific sub-region,
+        # clip the scan to the *exact* pixel mask of that sub-region so
         # unrelated same-colour pixels elsewhere on the canvas stay dark —
         # fixes the "clicking a sub-region lights up the whole group" UX
         # bug. Preferred path: ``gradient_group_index`` + ``gradient_region_index``
@@ -2793,6 +2796,26 @@ def _selection_after_content_commit(
         )
 
 
+class _EditorProjectResponse(StreamingResponse):
+    """Close the task-owned spool even if the client disconnects before reading."""
+
+    def __init__(self, stream: BinaryIO, size: int) -> None:
+        self.stream = stream
+        super().__init__(self._chunks(), media_type="application/zip", headers={
+            "Cache-Control": "no-store", "Content-Length": str(size),
+        })
+
+    def _chunks(self) -> Iterator[bytes]:
+        while chunk := self.stream.read(1024 * 1024):
+            yield chunk
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.stream.close()
+
+
 @router.get("/editor-project/{session_id}")
 def export_editor_project(
     session_id: str,
@@ -2814,15 +2837,22 @@ def export_editor_project(
             and selection_revision != get_selection_revision(session)
         ):
             raise HTTPException(status_code=409, detail="Editor changed while saving; wait for editing to finish and save again.")
+        stream = tempfile.TemporaryFile(mode="w+b")
         try:
-            payload = build_editor_project(session)
-        except (ValueError, OSError) as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            try:
+                write_editor_project(session, stream)
+            except (ValueError, OSError) as exc:
+                raise editor_project_error(exc, exporting=True) from exc
+            size = stream.tell()
+            stream.seek(0)
+        except BaseException:
+            stream.close()
+            raise
     log.info("Project edits exported", extra={
         "event": "converter_project_edits_exported", "session_id": session_id,
-        "asset_bytes": len(payload),
+        "asset_bytes": size,
     })
-    return Response(payload, media_type="application/gzip", headers={"Cache-Control": "no-store"})
+    return _EditorProjectResponse(stream, size)
 
 
 @router.post("/editor-project/{session_id}/restore", response_model=EditorCommitStatusResponse)
@@ -2837,18 +2867,16 @@ def restore_editor_project(
 
     将项目编辑内容与真实空间掩码恢复到新预览；不覆盖已有编辑会话。
     """
-    try:
-        payload = file.file.read(EDITOR_PROJECT_MAX_BYTES + 1)
-    finally:
-        file.file.close()
     with _replacement_selection_lock(session_id):
         session = _require_session(store, session_id)
         if get_editor_content_revision(session) != 0 or get_selection_revision(session) != 0:
             raise HTTPException(status_code=409, detail="Project edits can only initialize a fresh preview session.")
         try:
-            checkpoint = decode_editor_project(payload, session, allow_resize=True)
+            checkpoint = decode_editor_project(file.file, session, allow_resize=True)
         except (ValueError, OSError) as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise editor_project_error(exc) from exc
+        finally:
+            file.file.close()
         begin_editor_commit(session_id, store, session, operation_id=operation_id, operation="project_restore")
         cache = checkpoint.pop("preview_cache_arrays")
         restore_replacement_checkpoint(session_id, store, session, checkpoint)
@@ -3174,13 +3202,13 @@ def region_replace(
         # Two mask sources are supported. When the Gradient Groups panel
         # routes a "replace inside this banded region only" click, the
         # payload carries ``gradient_group_index`` + ``gradient_region_index``
-        # and we rebuild the mask from the cached per-pixel region_id_map.
-        # Otherwise we fall back to the legacy click-detected flood-fill mask
+        # and the mask is rebuilt from the cached per-pixel region_id_map.
+        # Otherwise use the legacy click-detected flood-fill mask
         # that ``region_detect`` stashed under ``selected_region_mask``.
         # Rebuilding from region_id_map lets one gradient sub-region be
         # edited without touching other regions that happen to share the
         # same quantised hex — that was the "replace cyan band → whole body
-        # turns red" bug we are fixing.
+        # turns red" bug addressed here.
         # 支持两种 mask 来源：渐变区域（优先，使用缓存 region_id_map）和
         # 点击检测区域（legacy）。渐变区域路径让单个子区域换色不会污染
         # 共用同一量化 hex 的其它区域——修复"换一条 cyan 带 → 全身皮肤
@@ -3366,7 +3394,7 @@ def region_replace(
         contours_data: dict | None = cache.get("color_contours")
 
         # Only clear the one-shot click-detected region mask, and only when
-        # that was the actual source we consumed. The cached
+        # that was the actual source consumed. The cached
         # ``gradient_region_id_map`` is derived reusable metadata and must
         # survive so the user can replace several banded regions in a row
         # without re-running ``/preview`` between each one.
@@ -3604,7 +3632,7 @@ def region_requantize(
         # so the UI surfaces working buttons for them; without this
         # widening, ``requantize_gradient_regions`` silently skips them
         # and the user sees "click did nothing" because matched_rgb
-        # never changes. We stamp each unmappable target's encoding
+        # never changes. Stamp each unmappable target's encoding
         # across its parent group's pixels in a *working copy* of
         # region_id_map so the core function picks them up. The on-disk
         # session map is left untouched.
@@ -3635,8 +3663,8 @@ def region_requantize(
             # 避免互相覆盖造成结果依赖循环顺序。
             if g_int in already_widened_groups:
                 continue
-            # Lazy materialise an actual copy only when we are about to
-            # mutate it.
+            # Lazily materialise an actual copy only immediately before the next
+            # mutation.
             if working_region_id_arr is region_id_arr:
                 working_region_id_arr = region_id_arr.astype(
                     np.uint32, copy=True
@@ -3736,7 +3764,7 @@ def region_requantize(
         # ``matched_rgb``. Without this the panel still shows the pre-
         # quantize groups and subsequent /region-requantize or /region-
         # replace calls would address stale region ids. Best-effort: a
-        # failure here is logged inside the helper and we ship an empty
+        # failure here is logged inside the helper and produces an empty
         # ``gradient_groups`` so the client can keep going.
         # 二次量化后 matched_rgb 分布变了，必须重跑 gradient-group 分析
         # 让面板与 region_id_map 同步刷新，否则面板显示旧分组，后续再量化
@@ -4506,13 +4534,13 @@ def _resolve_recipe_source_metadata(
     kinds:
 
     - **LUT-backed sessions** — ``session_data["lut_path"]`` points to a real
-      calibration file. We resolve it via
+      calibration file. Resolve it via
       :meth:`LUTManager.load_lut_with_metadata` and return the real
       palette + pure-stack arrays so downstream forward-model prediction and
       pure-stack fallbacks work as they always have.
     - **Material-archive sessions** — ``session_data["material_source"] ==
       "material_archive"`` and ``lut_path`` is the sentinel literal
-      ``"__material_archive__"`` (no file on disk). We synthesise a stub
+      ``"__material_archive__"`` (no file on disk). Synthesise a stub
       :class:`LUTMetadata` from ``selected_materials`` /
       ``material_layer_count`` / ``material_layer_height_mm`` so the
       apply / predict endpoints still get a palette length, layer order, and
@@ -4889,8 +4917,8 @@ def _extend_cache_palette_with_virtuals(
     # ``cache["preview_colors"]`` or ``cache["slot_names"]`` — those keys are
     # only populated for Merged LUTs. The ``/layer-images`` endpoint reads
     # ``preview_colors`` with priority and only falls back to
-    # ``color_conf.preview`` when it's missing. If we seeded ``preview_colors``
-    # with a fresh empty dict here and only wrote virtuals into it, the
+    # ``color_conf.preview`` when it's missing. Seeding ``preview_colors``
+    # with a fresh empty dict here and writing only virtuals into it means the
     # endpoint would switch from the complete ``color_conf`` fallback to an
     # incomplete virtuals-only ``preview_colors`` mid-session, and every
     # native layer would render as background grey — exactly the "分层预览
@@ -5372,7 +5400,7 @@ def apply_recipe_override(
         )
 
         # Custom recipes must still apply when the bundle has no forward model
-        # (e.g. material archives / native LUTs). In that case we synthesise a
+        # (e.g. material archives / native LUTs). In that case synthesise a
         # deterministic preview color from the LUT's pure-stack recipe of the
         # topmost visible layer so the material_matrix update still produces
         # visible feedback instead of hard-failing the whole request.
@@ -5409,9 +5437,9 @@ def apply_recipe_override(
                 used_virtual_preview = True
 
         if not used_virtual_preview:
-            # For predictive runtimes we can only call in when every recipe
+            # Call predictive runtimes only when every recipe
             # index actually lives in the LUT's palette; virtual indices have
-            # no forward-model representation yet, so we fall through to the
+            # no forward-model representation yet, so use the
             # user-intent / pure-stack fallback instead of erroring out.
             # 前向模型只认识真实 LUT 通道；recipe 含虚拟索引时直接走兜底。
             # Only treat an index as "virtual" when the caller explicitly
@@ -5432,7 +5460,7 @@ def apply_recipe_override(
             # fallback chain pick a deterministic preview colour from
             # ``preview_colors``. ``is_material_archive`` is the source-of-
             # truth here (driven by ``session_data["material_source"]``);
-            # we cannot infer the source from ``_rgb`` / ``_stacks`` being
+            # the source cannot be inferred from ``_rgb`` / ``_stacks`` being
             # ``None`` because legacy tests legitimately monkeypatch the
             # LUT loader to return ``stacks=None`` while still wiring the
             # predictive path.
@@ -5593,7 +5621,7 @@ def apply_recipe_override(
             #   (b) Pixels INSIDE the object silhouette (``mask_solid``) that
             #       the user did not override must keep a real material at
             #       the new layers so the extended region stays continuous
-            #       with the backing slab. If we pad them with ``-1`` too
+            #       with the backing slab. Padding them with ``-1`` too means
             #       they become "air" and the user sees their 6th layer
             #       collapse into an empty silhouette outside the override
             #       — the "第 6 层空层" bug.
@@ -6053,7 +6081,7 @@ def region_recipe(
     报告的 "永远默认全白" bug。
 
     ``material_matrix`` is stored in ``Top2Bottom`` convention (layer 0 =
-    viewing surface) everywhere in the pipeline; we sample directly and
+    viewing surface) everywhere in the pipeline; sample directly and
     reorder only when the caller asks for ``Bottom2Top``.
 
     Raises:

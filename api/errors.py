@@ -147,6 +147,17 @@ def resource_error(exc: BaseException, stage: str) -> HTTPException | None:
     })
 
 
+def editor_project_error(exc: ValueError | OSError, *, exporting: bool = False) -> HTTPException:
+    """Keep actionable storage errors when wrapping editor archive failures."""
+    mapped = resource_error(exc, "project")
+    if mapped is not None:
+        return mapped
+    return HTTPException(status_code=422, detail={
+        "code": "editor_project_export_failed" if exporting else "editor_project_invalid",
+        "message": str(exc), "recoverable": False, "stage": "project",
+    })
+
+
 def to_http_exception(exc: Exception, context: str) -> HTTPException:
     """Map domain/unknown exceptions to stable HTTPException.
 

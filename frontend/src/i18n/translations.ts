@@ -766,6 +766,18 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "请求缺少必填数据或包含无效值。",
     en: "The request is missing required data or contains invalid values.",
   },
+  api_error_editor_project_export_failed: {
+    zh: "无法保存编辑快照。当前编辑仍保留在画布中；请保留窗口，检查预览和可用存储后再保存。",
+    en: "The editor snapshot could not be saved. Current edits remain on the canvas; keep this window open, check the preview and available storage, then save again.",
+  },
+  api_error_editor_project_invalid: {
+    zh: "编辑快照损坏、格式不受支持，或与当前原图及预览不匹配。请使用完整工程及对应原图重新打开。",
+    en: "The editor snapshot is damaged, unsupported, or does not match the current source and preview. Reopen the complete project with its matching source image.",
+  },
+  project_recovery_paused: {
+    zh: "自动恢复保存已暂停，当前修改尚未保存。继续编辑或手动保存后会重试。原因：{message}",
+    en: "Recovery saving is paused; current changes are not saved. Editing again or saving manually will retry. Reason: {message}",
+  },
   api_error_material_archive_unavailable: {
     zh: "所选耗材已不可用或缺少校准数据。请从耗材库重新选择，或导入完整的耗材档案。",
     en: "A selected material is unavailable or missing calibration data. Choose a material from your library or import a complete material archive.",

@@ -6,9 +6,11 @@ import { parseRecipeFile, restoreConverterRecipe } from "../recipe/importRecipe"
 import { embedRecipeInPng } from "../recipe/pngMetadata";
 
 describe("portable editor project assets", () => {
-  it.each(["json", "png"])("retains original SVG and editor bytes through %s", async (format) => {
+  it.each([["json", "v1"], ["png", "v1"], ["json", "v2"], ["png", "v2"]])("retains original SVG and editor bytes through %s (%s)", async (format, version) => {
     const source = new File(['<svg xmlns="http://www.w3.org/2000/svg"><rect width="6" height="4"/></svg>'], "source.svg", { type: "image/svg+xml" });
-    const editor = new File([new Uint8Array([31, 139, 8, 0, 1, 2, 3])], "editor.json.gz", { type: "application/gzip" });
+    const editor = version === "v1"
+      ? new File([new Uint8Array([31, 139, 8, 0, 1, 2, 3])], "editor.json.gz", { type: "application/gzip" })
+      : new File([new Uint8Array([80, 75, 3, 4, 1, 2, 3])], "editor.zip", { type: "application/zip" });
     const assets = await buildRecipeAssets(source, null, editor);
     const converter = exportConverterRecipe({ ...DEFAULT_STATE, enable_coating: true, coating_height_mm: 0.08 }, DEFAULT_SETTINGS);
     expect(converter.coating).toEqual({ enable_coating: true, coating_height_mm: 0.08 });

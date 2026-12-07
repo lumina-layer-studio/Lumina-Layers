@@ -256,6 +256,12 @@ def _saved_material_library_item_from_archive(
         relative_directory_name=relative_directory_name,
     )
     usage_payload = material_files._load_usage_payload(material_dir)
+    raw_warnings = fit_summary.get("warnings")
+    warnings = (
+        list(dict.fromkeys(str(w).strip() for w in raw_warnings if str(w).strip()))
+        if isinstance(raw_warnings, list)
+        else []
+    )
     return {
         "display": {
             **filament_display(archive_payload),
@@ -276,6 +282,7 @@ def _saved_material_library_item_from_archive(
         "estimated_rgb": estimated_rgb_values,
         "layer_height_mm": material_summary.get("layer_height_mm"),
         "mean_delta_e": overall_validation.get("mean_delta_e"),
+        "warnings": warnings,
         "verification_count": verification_count,
         "verification_history": verification_history,
         # Usage statistics (sidecar file, never gates main flow):

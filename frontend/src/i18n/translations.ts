@@ -11851,6 +11851,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "目录名",
     en: "Directory",
   },
+  mat_gradient_library_warnings: {
+    zh: "校准提示",
+    en: "Calibration notes",
+  },
   mat_gradient_library_brand_label: {
     zh: "品牌",
     en: "Brand",

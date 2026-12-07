@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useI18n } from "../../i18n/context";
 import { calibrationPreview, type LutBoardPreview } from "../../utils/calibrationPreview";
-import { calibrationCardTexture, cardPair, lutBoardTexture, lutFace, lutStack, materialFaces, type CardFootprint } from "../../utils/calibrationCardArtwork";
+import { calibrationCardTexture, cardPair, lutBoardTexture, lutFace, lutStack, materialCardFaces, type CardFootprint } from "../../utils/calibrationCardArtwork";
 import { ChevronLeft, ChevronRight } from "./icons";
 import "./CalibrationThumbnail.css";
 
@@ -62,7 +62,7 @@ function Thumbnail({
   const dualBoard = size === "lg" && board?.pages.length === 2;
   const stacked = size !== "lg" && (board?.pages.length ?? 0) > 1;
   const missingBoard = kind === "luts" && !board;
-  const faces = kind === "materials" ? materialFaces : stacked ? lutStack : lutFace;
+  const faces = kind === "materials" ? materialCardFaces(preview) : stacked ? lutStack : lutFace;
   const texture = useMemo(() => kind === "luts" ? board && lutBoardTexture(preview, pageIndex, stacked) : calibrationCardTexture(preview),
     [kind, board, preview, pageIndex, stacked]);
   const deckTextures = useMemo(() => dualBoard ? [0, 1].map((index) => lutBoardTexture(preview, index, false)) : [],

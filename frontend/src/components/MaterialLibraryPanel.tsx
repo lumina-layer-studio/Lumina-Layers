@@ -116,6 +116,78 @@ const normalizeLibraryItem = (item: SavedMaterialLibraryItem): SavedMaterialLibr
   stage_a_params_url: normalizeResourceUrl(item.stage_a_params_url) ?? item.stage_a_params_url,
 });
 
+const IGNORED_CALIBRATION_WARNING_PATTERNS = [
+  /^[RGB]:\s*(E_bracket_edge|fewer_than_3_informative_steps|rmse_over_0\.02|not_converged|rgb_hump|fluorescent)$/,
+  /^k poorly constrained:/,
+  /^black_carries_emission:/,
+  /^black_pass_missing$/,
+];
+
+function formatCalibrationWarning(raw: string, lang: "zh" | "en"): string | null {
+  const w = raw.trim();
+  if (!w) return null;
+  if (IGNORED_CALIBRATION_WARNING_PATTERNS.some((re) => re.test(w))) return null;
+
+  if (/^[RGB]:\s*(channel_dark|out_of_gamut|k_from_bands)$/.test(w)) {
+    return lang === "zh"
+      ? "该耗材色彩饱和度很高，能非常纯正地呈现耗材原本的颜色（正常特性，无需处理）"
+      : "Highly saturated colour — reproduces the filament's pure hue well (normal, no action needed).";
+  }
+
+  if (lang !== "zh") return w;
+
+  if (w === "check patch order / re-measure") {
+    return "部分色块深浅顺序异常，建议核对梯度条方向或重测";
+  }
+  if (w === "1 mm is not enough to reach the filament's own colour; E is extrapolated") {
+    return "耗材偏透，1 mm 厚度还没完全盖住底色，耗材颜色是外推值";
+  }
+  if (w === "white card barely changes with thickness (white-on-white); E and k come from the black card") {
+    return "白色耗材在白底上几乎看不出变化，已自动改用黑底条的数据来计算颜色和透光度";
+  }
+  const opaqueMatch = w.match(/^k is a lower bound: the material is opaque from the first (.+) layer$/);
+  if (opaqueMatch) {
+    return `遮盖力极强，第 1 层（${opaqueMatch[1]}）起就几乎完全不透光`;
+  }
+  const fluoBanner = w.match(/^fluorescent: .*?:\s*([RGB]+)$/);
+  if (fluoBanner) {
+    return `含荧光成分（${fluoBanner[1]} 通道）：薄涂在白底上比裸白板更亮，普通 RGB 模型会略有偏差`;
+  }
+  const chMatch = w.match(/^([RGB]):\s*(.+)$/);
+  if (chMatch) {
+    const [, ch, code] = chMatch;
+    const map: Record<string, string> = {
+      rmse_over_0_05: `${ch} 通道拟合偏差偏大，建议复测异常色块或检查梯度条打印质量`,
+      "rmse_over_0.05": `${ch} 通道拟合偏差偏大，建议复测异常色块或检查梯度条打印质量`,
+      E_hard_limit: `${ch} 通道颜色贴近纯黑/纯白边界，请确认测量时探头对准了色块`,
+      fewer_than_2_finite_points: `${ch} 通道有效读数太少，请把缺的色块补测完整`,
+      channel_bright: "耗材含荧光，最亮处超过纯白参考，实际打印可能比屏幕预览更亮",
+    };
+    if (map[code]) return map[code];
+  }
+  return w;
+}
+
+function CalibrationWarnings({ warnings, open }: { warnings?: string[]; open?: boolean }) {
+  const { t, lang } = useI18n();
+  const displayWarnings = Array.from(
+    new Set(
+      (warnings ?? [])
+        .map((w) => formatCalibrationWarning(w, lang))
+        .filter((w): w is string => Boolean(w)),
+    ),
+  );
+  if (!displayWarnings.length) return null;
+  return (
+    <details open={open} className="min-w-0 rounded-lg bg-[var(--surface-well)] px-3 py-2 text-xs">
+      <summary className="cursor-pointer font-medium">{t("mat_gradient_library_warnings")} ({displayWarnings.length})</summary>
+      <ul className="mt-2 list-disc space-y-1.5 break-words pl-4">
+        {displayWarnings.map((warning) => <li key={warning}>{warning}</li>)}
+      </ul>
+    </details>
+  );
+}
+
 const getMaterialBrand = (item: SavedMaterialLibraryItem): string | null => {
   const brand = item.brand?.trim();
   return brand ? brand : null;
@@ -530,6 +602,7 @@ export default function MaterialLibraryPanel() {
             { label: t("mat_gradient_library_directory_label"), value: item.directory_name, multiline: true },
           ]} />
         </div>
+        <CalibrationWarnings warnings={item.warnings} />
         <div className="grid gap-2 border-t panel-divider pt-3.5">
           <div className="grid grid-cols-2 gap-2">
             <Button label={t("mat_gradient_library_edit_btn")} variant="secondary" onClick={() => handleOpenEditDialog(item)} disabled={busy} />

@@ -92,7 +92,7 @@ def read_snapshot(source: bytes | BinaryIO, *, load_arrays: bool = True) -> dict
     stream = BytesIO(source) if isinstance(source, bytes) else source
     stream.seek(0)
     try:
-        with ZipFile(stream) as archive:
+        with ZipFile(stream, mode="r") as archive:
             members = archive.infolist()
             names = [member.filename for member in members]
             if len(names) > 16384 or len(set(names)) != len(names):

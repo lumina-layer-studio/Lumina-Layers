@@ -183,3 +183,60 @@ async def test_stream_response_closes_spool_on_transport_failure() -> None:
     with pytest.raises(Exception):
         await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
     assert stream.closed
+
+
+@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("rolled", [False, True])
+def test_snapshot_reads_writable_upload_stream(version: int, rolled: bool) -> None:
+    from api.editor_project import _read_document
+    fixture = Path(__file__).parent / "fixtures/editor_snapshot_v1"
+    payload = (fixture / "editor.json.gz").read_bytes() if version == 1 else build_editor_project(_session(fixture / "source.png"))
+    with tempfile.SpooledTemporaryFile(mode="w+b") as stream:
+        stream.write(payload)
+        if rolled:
+            stream.rollover()
+        stream.seek(0)
+        assert _read_document(stream)["version"] == version
+        restored = decode_editor_project(stream, _session(fixture / "source.png"))
+        assert restored["preview_cache_arrays"]["material_matrix"].dtype == np.int16
+        stream.seek(0)
+        assert stream.read() == payload
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_historical_snapshot_multipart_restore(version: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+    from api.app import create_app
+    from api.dependencies import get_session_store, get_file_registry
+    from api.session_store import SessionStore
+    from api.file_registry import FileRegistry
+    from api.preview_cache_artifacts import hydrate_preview_cache_for_worker
+
+    fixture = Path(__file__).parent / "fixtures/editor_snapshot_v1"
+    source = _session(fixture / "source.png")
+    source["preview_cache"]["material_matrix"][0, 0] = [-1, 127, 300]
+    payload = (fixture / "editor.json.gz").read_bytes() if version == 1 else build_editor_project(source)
+    app = create_app()
+    store = SessionStore(ttl=1800)
+    registry = FileRegistry()
+    sid = store.create()
+    for key, value in _session(fixture / "source.png").items():
+        store.put(sid, key, value)
+    store.put(sid, "editor_selection_revision", 0)
+    store.put(sid, "editor_selection_mask", None)
+    app.dependency_overrides[get_session_store] = lambda: store
+    app.dependency_overrides[get_file_registry] = lambda: registry
+    monkeypatch.setattr("api.routers.converter.replace._schedule_or_run_overridden_glb_build", lambda *args, **kwargs: None)
+    client = TestClient(app)
+    try:
+        response = client.post(f"/api/convert/editor-project/{sid}/restore", files={"file": ("editor.snapshot", payload, "application/octet-stream")}, data={"operation_id": "historical-multipart"})
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "committed"
+        session = store.get(sid)
+        cache = hydrate_preview_cache_for_worker(session["preview_cache"], mmap=False)
+        np.testing.assert_array_equal(cache["material_matrix"][0, 0], [-1, 127, 300])
+        np.testing.assert_array_equal(session["editor_selection_mask"], source["editor_selection_mask"])
+    finally:
+        client.close()
+        store.clear_all()
+        registry.clear_all()

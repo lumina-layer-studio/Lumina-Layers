@@ -202,7 +202,7 @@ def _read_document(payload: bytes | BinaryIO) -> dict[str, Any]:
             document = read_snapshot(stream, load_arrays=False)
             _binding_shape(document["binding"])
             return document
-        with gzip.GzipFile(fileobj=stream) as compressed:
+        with gzip.GzipFile(fileobj=stream, mode="rb") as compressed:
             raw = compressed.read(EDITOR_PROJECT_MAX_BYTES + 1)
         if len(raw) > EDITOR_PROJECT_MAX_BYTES:
             raise ValueError("Project edit asset expands beyond the size limit")

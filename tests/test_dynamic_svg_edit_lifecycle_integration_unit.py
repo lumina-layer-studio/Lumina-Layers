@@ -809,8 +809,9 @@ def test_dynamic_svg_global_replacement_rebuilds_exact_recipe_after_fresh_previe
         app.dependency_overrides.clear()
 
 
+@pytest.mark.parametrize("snapshot_version", [1, 2])
 def test_opacity_material_svg_snapshot_reopens_and_refreshes(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, snapshot_version: int,
 ) -> None:
     """Replay the logical vector recipe against its effective raster checkpoint."""
     from api.selection_state import pack_applied_region_mask
@@ -872,6 +873,10 @@ def test_opacity_material_svg_snapshot_reopens_and_refreshes(
             exported = client.get(f"/api/convert/editor-project/{sid}")
             assert exported.status_code == 200, exported.text
             payload = exported.content
+            if snapshot_version == 1:
+                import gzip
+                from test_editor_project_unit import _legacy_document
+                payload = gzip.compress(json.dumps(_legacy_document(payload)).encode())
             store.close(sid)
     finally:
         client.close()

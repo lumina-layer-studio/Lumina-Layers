@@ -7,15 +7,18 @@ from contextlib import contextmanager
 from copy import deepcopy
 import os
 import sys
+import tempfile
 import time
-from typing import Any, NoReturn
+from typing import Any, BinaryIO, Iterator, NoReturn
 
 import cv2
 import numpy as np
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
-from api.errors import preview_session_expired
+from starlette.responses import StreamingResponse
+from starlette.types import Receive, Scope, Send
+from api.errors import editor_project_error, preview_session_expired
 from api.editor_project import (
-    EDITOR_PROJECT_MAX_BYTES, build_editor_project, decode_editor_project,
+    write_editor_project, decode_editor_project,
 )
 from api.dependencies import get_file_registry, get_session_store
 from api.dynamic_material_response import dynamic_material_result_from_cache
@@ -2793,6 +2796,26 @@ def _selection_after_content_commit(
         )
 
 
+class _EditorProjectResponse(StreamingResponse):
+    """Close the task-owned spool even if the client disconnects before reading."""
+
+    def __init__(self, stream: BinaryIO, size: int) -> None:
+        self.stream = stream
+        super().__init__(self._chunks(), media_type="application/zip", headers={
+            "Cache-Control": "no-store", "Content-Length": str(size),
+        })
+
+    def _chunks(self) -> Iterator[bytes]:
+        while chunk := self.stream.read(1024 * 1024):
+            yield chunk
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.stream.close()
+
+
 @router.get("/editor-project/{session_id}")
 def export_editor_project(
     session_id: str,
@@ -2814,15 +2837,22 @@ def export_editor_project(
             and selection_revision != get_selection_revision(session)
         ):
             raise HTTPException(status_code=409, detail="Editor changed while saving; wait for editing to finish and save again.")
+        stream = tempfile.TemporaryFile(mode="w+b")
         try:
-            payload = build_editor_project(session)
-        except (ValueError, OSError) as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            try:
+                write_editor_project(session, stream)
+            except (ValueError, OSError) as exc:
+                raise editor_project_error(exc, exporting=True) from exc
+            size = stream.tell()
+            stream.seek(0)
+        except BaseException:
+            stream.close()
+            raise
     log.info("Project edits exported", extra={
         "event": "converter_project_edits_exported", "session_id": session_id,
-        "asset_bytes": len(payload),
+        "asset_bytes": size,
     })
-    return Response(payload, media_type="application/gzip", headers={"Cache-Control": "no-store"})
+    return _EditorProjectResponse(stream, size)
 
 
 @router.post("/editor-project/{session_id}/restore", response_model=EditorCommitStatusResponse)
@@ -2837,18 +2867,16 @@ def restore_editor_project(
 
     将项目编辑内容与真实空间掩码恢复到新预览；不覆盖已有编辑会话。
     """
-    try:
-        payload = file.file.read(EDITOR_PROJECT_MAX_BYTES + 1)
-    finally:
-        file.file.close()
     with _replacement_selection_lock(session_id):
         session = _require_session(store, session_id)
         if get_editor_content_revision(session) != 0 or get_selection_revision(session) != 0:
             raise HTTPException(status_code=409, detail="Project edits can only initialize a fresh preview session.")
         try:
-            checkpoint = decode_editor_project(payload, session, allow_resize=True)
+            checkpoint = decode_editor_project(file.file, session, allow_resize=True)
         except (ValueError, OSError) as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise editor_project_error(exc) from exc
+        finally:
+            file.file.close()
         begin_editor_commit(session_id, store, session, operation_id=operation_id, operation="project_restore")
         cache = checkpoint.pop("preview_cache_arrays")
         restore_replacement_checkpoint(session_id, store, session, checkpoint)

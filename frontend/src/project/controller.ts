@@ -16,7 +16,8 @@ import { listRecoverySnapshots, removeRecoverySnapshot, saveRecoverySnapshot, ty
 import type { ProjectSnapshot } from "./types";
 import { suggestedProjectName } from "./recentProjects";
 import { attachProjectThumbnail } from "./thumbnail";
-import { createRecoveryScheduler } from "./recoveryScheduler";
+import { createRecoveryScheduler, isRecoveryRetryable } from "./recoveryScheduler";
+import { tRuntime } from "../i18n/runtime";
 
 export const PROJECT_TABS: Record<string, TabId> = {
   converter: "converter", calibration: "calibration", extractor: "extractor", "single-stage": "gradient-card-extract",
@@ -43,7 +44,10 @@ const recovery = createRecoveryScheduler({
     catch { return false; }
   },
   save: recoverCurrentDraft,
-  onError: error => useProjectUi.setState({ recoveryError: error instanceof Error ? error.message : String(error) }),
+  onError: error => {
+    const message = error instanceof Error ? error.message : String(error);
+    useProjectUi.setState({ recoveryError: isRecoveryRetryable(error) ? message : tRuntime("project_recovery_paused", { message }) });
+  },
 });
 let stopTracking: (() => void) | null = null;
 export function markProjectChanged(kind?: string) {
@@ -134,6 +138,7 @@ async function run<T>(status: "opening" | "saving", action: () => Promise<T>): P
   }
 }
 export async function saveCurrentProject(saveAs = false): Promise<boolean> {
+  recovery.request();
   const result = await run("saving", async () => {
     if (activeWorkflow() === "converter") suggestCurrentProjectName();
     const destination = await prepareProjectSave(useProjectUi.getState().entry, saveAs, useProjectUi.getState().name);
@@ -152,7 +157,7 @@ export async function saveCurrentProject(saveAs = false): Promise<boolean> {
     const clean = committed && !useProjectSessionStore.getState().dirty;
     if (committed) useProjectUi.setState({ ...(clean ? { name: snapshot.manifest.name } : {}), entry: result.entry, draftId: snapshot.project.projectId });
     useProjectUi.setState({ notice: result.persisted ? (clean ? "project_saved" : "project_saved_earlier") : "project_downloaded" });
-    try { await saveRecoverySnapshot(snapshot); await refreshProjects(); }
+    try { await saveRecoverySnapshot(snapshot); await refreshProjects(); useProjectUi.setState({ recoveryError: null }); }
     catch (error) { useProjectUi.setState({ recoveryError: String(error) }); }
     if (result.entry.catalogWarning) useProjectUi.setState({ recoveryError: result.entry.catalogWarning });
     return clean;

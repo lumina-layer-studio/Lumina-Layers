@@ -1,7 +1,45 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { createRecoveryScheduler } from "../project/recoveryScheduler";
+import { createRecoveryScheduler, isRecoveryRetryable } from "../project/recoveryScheduler";
 
 afterEach(() => vi.useRealTimers());
+
+it.each(["insufficient_storage", "file_permission_denied", "processing_out_of_memory"])("waits for user action on %s", code => {
+  expect(isRecoveryRetryable({ response: { status: 507, data: { detail: { code, recoverable: true } } } })).toBe(false);
+});
+
+it("pauses deterministic failures without clearing dirty state until a new request", async () => {
+  vi.useFakeTimers();
+  const dirty = true;
+  const save = vi.fn().mockRejectedValue({ response: { status: 422, data: { detail: { recoverable: false } } } });
+  const onError = vi.fn();
+  const scheduler = createRecoveryScheduler({ needed: () => dirty, ready: () => true, save, onError });
+  scheduler.request();
+  await vi.advanceTimersByTimeAsync(120_000);
+  scheduler.wake();
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(save).toHaveBeenCalledOnce();
+  expect(onError).toHaveBeenCalledOnce();
+  expect(dirty).toBe(true);
+  scheduler.request();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(save).toHaveBeenCalledTimes(2);
+  scheduler.stop();
+});
+
+it("does not pause a new edit that arrived during a failed older save", async () => {
+  vi.useFakeTimers();
+  let reject!: (reason: unknown) => void;
+  const save = vi.fn().mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; })).mockResolvedValue(undefined);
+  const scheduler = createRecoveryScheduler({ needed: () => true, ready: () => true, save, onError: vi.fn() });
+  scheduler.request();
+  await vi.advanceTimersByTimeAsync(5000);
+  scheduler.request();
+  reject({ response: { status: 422 } });
+  await scheduler.settled();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(save).toHaveBeenCalledTimes(2);
+  scheduler.stop();
+});
 
 it("recovers after a busy interval without requiring another edit", async () => {
   vi.useFakeTimers();

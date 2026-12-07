@@ -19,6 +19,11 @@ import type {
   InstalledWorkshopModule,
   WorkshopManagerApi,
 } from "../api/workshop";
+import type { StackResultSnapshot, SwatchCardArtifact } from "../api/swatchCard";
+import { swatchCardApi } from "../api/swatchCard";
+import { translations } from "../i18n/translations";
+import { useConverterStore } from "../stores/converter";
+import { useSettingsStore } from "../stores/settingsStore";
 import { WorkshopPanel } from "../workshop/WorkshopPanel";
 import type { ManagedWorkshopProjectStorage } from "../workshop/projectStorage";
 import { useWorkshopStore } from "../workshop/store";
@@ -1396,6 +1401,311 @@ describe("WorkshopPanel stack-result bridge lifecycle", () => {
       code: "stack-result-unavailable",
     });
   });
+
+  it("describes swatch-card export as covering 3MF/ZIP and offline files", () => {
+    const label =
+      translations["workshop.manager.permission.swatch-card.export"];
+    expect(label.zh).toContain("3MF/ZIP");
+    expect(label.zh).toContain("离线文件（HTML/SVG/PNG）");
+    expect(label.en).toContain("3MF/ZIP");
+    expect(label.en).toContain("companion offline files (HTML/SVG/PNG)");
+  });
+
+  it("forwards all seven active converter target fields from the panel stores", async () => {
+    const module = stackSwatchModule();
+    capturedFrameProps.length = 0;
+    useWorkshopStore.setState({
+      view: "installed",
+      activeModule: { moduleId: module.module_id, version: "1.0.0" },
+      activeRuntimeContext: null,
+      catalogStatus: "idle",
+      pendingRecipeSource: null,
+      diagnostics: null,
+    });
+    const settingsSnapshot = useSettingsStore.getState();
+    const converterSnapshot = useConverterStore.getState();
+    useSettingsStore.setState({
+      printerModel: "bambu-h2d",
+      slicerSoftware: "BambuStudio",
+      nozzleSize: "0.4",
+      deviceProfileId: "BambuStudio:bbl:bambu-lab-h2d:0.4",
+      buildPlateId: "Textured PEI Plate",
+      custom3mfTemplateId: "tpl-7f",
+      enableWipeTowerAutoPlacement: false,
+    });
+    useConverterStore.setState({
+      sessionId: "session-1",
+      contentCommitStatus: "committed",
+      confirmedEditorCommit: {
+        sessionId: "session-1",
+        selectionRevision: 1,
+        contentRevision: 7,
+      },
+      projectSettings: null,
+    });
+    const readSpy = vi
+      .spyOn(swatchCardApi, "readStackSnapshot")
+      .mockResolvedValue({
+        available: true,
+        snapshot: {
+          snapshotId: "snap_BACKENDFIXTURE0001",
+          capturedAt: "2026-12-04T00:00:00Z",
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          contentRevision: 7,
+          entries: [{ entryId: "e_0000000000000001" }],
+          previewImage: null,
+          pixelMap: null,
+        } as unknown as StackResultSnapshot,
+      });
+    const generateSpy = vi
+      .spyOn(swatchCardApi, "generateCard")
+      .mockResolvedValue({
+        fileId: "file-1",
+        backendDownloadToken: "dl_backend0000000000001",
+        fileName: "CARD-01.3mf",
+        mimeType: "model/3mf",
+        sizeBytes: 1024,
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        cardIndex: 1,
+        entryCount: 1,
+        plateWidthMm: null,
+        plateHeightMm: null,
+        totalThicknessMm: null,
+        warnings: [],
+      } satisfies SwatchCardArtifact);
+
+    let view: ReturnType<typeof render> | null = null;
+    try {
+      view = render(
+        <WorkshopPanel
+          api={managerApi(module)}
+          projectStorage={projectStorage()}
+          runtimeMode="browser-restricted"
+          FrameComponent={CapturingFrame}
+        />,
+      );
+      await waitFor(() =>
+        expect(capturedFrameProps.length).toBeGreaterThan(0),
+      );
+      const handlers = capturedFrameProps.at(-1)?.handlers;
+      const context = {
+        identity: { moduleId: module.module_id, moduleVersion: "1.0.0" },
+        signal: new AbortController().signal,
+      };
+      const read = (await handlers!["stackResult.read"]!({}, context)) as {
+        available: true;
+        snapshot: { snapshotId: string };
+      };
+      await handlers!["swatchCard.generate"]!(
+        {
+          mode: "card",
+          snapshotId: read.snapshot.snapshotId,
+          cardIndex: 1,
+          totalCards: 1,
+          cardTitle: "Card 1",
+          entryIds: ["e_0000000000000001"],
+          layout: {
+            columns: 8,
+            swatchWidthMm: 12,
+            swatchHeightMm: 12,
+            gapMm: 1.6,
+            marginMm: 3,
+            spacerThickMm: null,
+            includeOrientationNotch: true,
+          },
+          useActiveConverterTarget: true,
+        },
+        context,
+      );
+
+      expect(readSpy).toHaveBeenCalledTimes(1);
+      expect(generateSpy).toHaveBeenCalledWith(
+        "session-1",
+        "snap_BACKENDFIXTURE0001",
+        expect.objectContaining({
+          printerId: "bambu-h2d",
+          slicer: "BambuStudio",
+          nozzleSize: "0.4",
+          deviceProfileId: "BambuStudio:bbl:bambu-lab-h2d:0.4",
+          buildPlateId: "Textured PEI Plate",
+          custom3mfTemplateId: "tpl-7f",
+          enableWipeTowerAutoPlacement: false,
+        }),
+        expect.any(AbortSignal),
+      );
+    } finally {
+      view?.unmount();
+      useSettingsStore.setState(settingsSnapshot, true);
+      useConverterStore.setState(converterSnapshot, true);
+    }
+  });
+  const danglingBuildPlateCases = [
+    {
+      name: "setSlicerSoftware",
+      change: () => useSettingsStore.getState().setSlicerSoftware("OrcaSlicer"),
+      expected: {
+        printerId: "bambu-h2d",
+        slicer: "OrcaSlicer",
+        nozzleSize: "0.4",
+      },
+    },
+    {
+      name: "setPrinterModel",
+      change: () => useSettingsStore.getState().setPrinterModel("bambu-x2d"),
+      expected: {
+        printerId: "bambu-x2d",
+        slicer: "BambuStudio",
+        nozzleSize: "0.4",
+      },
+    },
+    {
+      name: "setNozzleSize",
+      change: () => useSettingsStore.getState().setNozzleSize("0.2"),
+      expected: {
+        printerId: "bambu-h2d",
+        slicer: "BambuStudio",
+        nozzleSize: "0.2",
+      },
+    },
+  ];
+
+  it.each(danglingBuildPlateCases)(
+    "drops the dangling build plate after $name without a SettingsPanel remount",
+    async ({ change, expected }) => {
+      const module = stackSwatchModule();
+      capturedFrameProps.length = 0;
+      useWorkshopStore.setState({
+        view: "installed",
+        activeModule: { moduleId: module.module_id, version: "1.0.0" },
+        activeRuntimeContext: null,
+        catalogStatus: "idle",
+        pendingRecipeSource: null,
+        diagnostics: null,
+      });
+      const settingsSnapshot = useSettingsStore.getState();
+      const converterSnapshot = useConverterStore.getState();
+      // The main workspace starts on a fully selected Bambu Studio device.
+      useSettingsStore.setState({
+        printerModel: "bambu-h2d",
+        slicerSoftware: "BambuStudio",
+        nozzleSize: "0.4",
+        deviceProfileId: "BambuStudio:bbl:bambu-lab-h2d:0.4",
+        buildPlateId: "textured-pei-plate",
+        custom3mfTemplateId: "tpl-7f",
+        enableWipeTowerAutoPlacement: false,
+      });
+      // Exactly the production behaviour: switching device clears the profile
+      // but leaves the previous plate behind until SettingsPanel remounts.
+      change();
+      expect(useSettingsStore.getState().deviceProfileId).toBe("");
+      expect(useSettingsStore.getState().buildPlateId).toBe(
+        "textured-pei-plate",
+      );
+      useConverterStore.setState({
+        sessionId: "session-1",
+        contentCommitStatus: "committed",
+        confirmedEditorCommit: {
+          sessionId: "session-1",
+          selectionRevision: 1,
+          contentRevision: 7,
+        },
+        projectSettings: null,
+      });
+      const readSpy = vi
+        .spyOn(swatchCardApi, "readStackSnapshot")
+        .mockResolvedValue({
+          available: true,
+          snapshot: {
+            snapshotId: "snap_BACKENDFIXTURE0001",
+            capturedAt: "2026-12-04T00:00:00Z",
+            expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+            contentRevision: 7,
+            entries: [{ entryId: "e_0000000000000001" }],
+            previewImage: null,
+            pixelMap: null,
+          } as unknown as StackResultSnapshot,
+        });
+      const generateSpy = vi
+        .spyOn(swatchCardApi, "generateCard")
+        .mockResolvedValue({
+          fileId: "file-1",
+          backendDownloadToken: "dl_backend0000000000001",
+          fileName: "CARD-01.3mf",
+          mimeType: "model/3mf",
+          sizeBytes: 1024,
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          cardIndex: 1,
+          entryCount: 1,
+          plateWidthMm: null,
+          plateHeightMm: null,
+          totalThicknessMm: null,
+          warnings: [],
+        } satisfies SwatchCardArtifact);
+
+      let view: ReturnType<typeof render> | null = null;
+      try {
+        view = render(
+          <WorkshopPanel
+            api={managerApi(module)}
+            projectStorage={projectStorage()}
+            runtimeMode="browser-restricted"
+            FrameComponent={CapturingFrame}
+          />,
+        );
+        await waitFor(() =>
+          expect(capturedFrameProps.length).toBeGreaterThan(0),
+        );
+        const handlers = capturedFrameProps.at(-1)?.handlers;
+        const context = {
+          identity: { moduleId: module.module_id, moduleVersion: "1.0.0" },
+          signal: new AbortController().signal,
+        };
+        const read = (await handlers!["stackResult.read"]!({}, context)) as {
+          available: true;
+          snapshot: { snapshotId: string };
+        };
+        await handlers!["swatchCard.generate"]!(
+          {
+            mode: "card",
+            snapshotId: read.snapshot.snapshotId,
+            cardIndex: 1,
+            totalCards: 1,
+            cardTitle: "Card 1",
+            entryIds: ["e_0000000000000001"],
+            layout: {
+              columns: 8,
+              swatchWidthMm: 12,
+              swatchHeightMm: 12,
+              gapMm: 1.6,
+              marginMm: 3,
+              spacerThickMm: null,
+              includeOrientationNotch: true,
+            },
+            useActiveConverterTarget: true,
+          },
+          context,
+        );
+
+        expect(readSpy).toHaveBeenCalledTimes(1);
+        expect(generateSpy).toHaveBeenCalledWith(
+          "session-1",
+          "snap_BACKENDFIXTURE0001",
+          expect.objectContaining({
+            ...expected,
+            deviceProfileId: null,
+            buildPlateId: null,
+            custom3mfTemplateId: "tpl-7f",
+            enableWipeTowerAutoPlacement: false,
+          }),
+          expect.any(AbortSignal),
+        );
+      } finally {
+        view?.unmount();
+        useSettingsStore.setState(settingsSnapshot, true);
+        useConverterStore.setState(converterSnapshot, true);
+      }
+    },
+  );
 });
 
 describe("Workshop runtime helpers", () => {

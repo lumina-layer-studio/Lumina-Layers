@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type {
+  StackResultReadResult,
   StackResultSnapshot,
   StackUniqueRecipeEntry,
   SwatchCardArtifact,
@@ -156,7 +157,7 @@ function setup(
   initialTarget: ActiveConverterTarget | null = null,
   bridgeOverrides: Pick<
     CreateStackSwatchBridgeOptions,
-    "createObjectUrl" | "revokeObjectUrl"
+    "createObjectUrl" | "revokeObjectUrl" | "download"
   > = {},
 ) {
   let now = 1_000_000;
@@ -166,7 +167,7 @@ function setup(
     contentRevision: 7,
   };
   let activeTarget: ActiveConverterTarget | null = initialTarget;
-  const download = vi.fn().mockResolvedValue(undefined);
+  const download = bridgeOverrides.download ?? vi.fn().mockResolvedValue(undefined);
   const createObjectUrl =
     bridgeOverrides.createObjectUrl ??
     vi.fn((blob: Blob) => `blob:https://host.test/${blob.size}`);
@@ -285,6 +286,54 @@ describe("Workshop stack-result and swatch-card bridge", () => {
         error: { code: "stack-result-uncommitted", retryable: true },
       });
       expect(ctx.api.readStackSnapshot).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["pending", "unknown", "failed"] as const)(
+    "blocks %s card and bundle generation before the API is called",
+    async (status) => {
+      const ctx = setup();
+      const read = await ctx.host().dispatch(
+        request("stackResult.read", {}, "read"),
+      );
+      const snapshotId = resultOf<{ snapshot: StackResultSnapshot }>(
+        read,
+      ).snapshot.snapshotId;
+      ctx.setSession({
+        sessionId: "session-1",
+        contentCommitStatus: status,
+        contentRevision: 7,
+      });
+
+      const card = await ctx.host().dispatch(
+        request("swatchCard.generate", cardPayload(snapshotId), "card"),
+      );
+      expect(card).toMatchObject({
+        ok: false,
+        error: { code: "stack-result-uncommitted", retryable: true },
+      });
+
+      const bundle = await ctx.host().dispatch(
+        request(
+          "swatchCard.generate",
+          {
+            mode: "bundle",
+            snapshotId,
+            bundleTitle: "Deck",
+            cardDownloadTokens: [
+              "dl_backendcard000000001",
+              "dl_backendcard000000002",
+            ],
+          },
+          "bundle",
+        ),
+      );
+      expect(bundle).toMatchObject({
+        ok: false,
+        error: { code: "stack-result-uncommitted", retryable: true },
+      });
+      expect(ctx.api.generateCard).not.toHaveBeenCalled();
+      expect(ctx.api.generateBundle).not.toHaveBeenCalled();
     },
   );
 
@@ -423,6 +472,7 @@ describe("Workshop stack-result and swatch-card bridge", () => {
     expect(ctx.download).toHaveBeenCalledWith(
       expect.stringContaining("/api/files/file-1"),
       "CARD-01.3mf",
+      expect.any(AbortSignal),
     );
   });
 
@@ -500,6 +550,7 @@ describe("Workshop stack-result and swatch-card bridge", () => {
     expect(ctx.download).toHaveBeenCalledWith(
       "blob:https://host.test/6",
       "CARD-01.html",
+      expect.any(AbortSignal),
     );
     expect(JSON.stringify(response)).not.toContain("60,104");
   });
@@ -695,11 +746,17 @@ describe("Workshop stack-result and swatch-card bridge", () => {
     );
   });
 
-  it("forwards the active converter target for card generation", async () => {
-    const ctx = setup(
-      {},
-      { printerId: "bambu-x1c", slicer: "OrcaSlicer", nozzleSize: "0.6" },
-    );
+  it("forwards the full seven-field active converter target for card generation", async () => {
+    const target: ActiveConverterTarget = {
+      printerId: "bambu-x1c",
+      slicer: "OrcaSlicer",
+      nozzleSize: "0.6",
+      deviceProfileId: "OrcaSlicer:bbl:bambu-lab-x1c:0.6",
+      buildPlateId: "Textured PEI Plate",
+      custom3mfTemplateId: "tpl-abc",
+      enableWipeTowerAutoPlacement: false,
+    };
+    const ctx = setup({}, target);
     const read = await ctx.host().dispatch(
       request("stackResult.read", {}, "read"),
     );
@@ -719,10 +776,88 @@ describe("Workshop stack-result and swatch-card bridge", () => {
         printerId: "bambu-x1c",
         slicer: "OrcaSlicer",
         nozzleSize: "0.6",
+        deviceProfileId: "OrcaSlicer:bbl:bambu-lab-x1c:0.6",
+        buildPlateId: "Textured PEI Plate",
+        custom3mfTemplateId: "tpl-abc",
+        enableWipeTowerAutoPlacement: false,
       }),
       expect.any(AbortSignal),
     );
   });
+
+  it("passes explicit null target fields through instead of dropping them", async () => {
+    const ctx = setup(
+      {},
+      {
+        printerId: "bambu-x1c",
+        slicer: "OrcaSlicer",
+        nozzleSize: "0.6",
+        deviceProfileId: null,
+        buildPlateId: null,
+        custom3mfTemplateId: null,
+        enableWipeTowerAutoPlacement: false,
+      },
+    );
+    const read = await ctx.host().dispatch(
+      request("stackResult.read", {}, "read"),
+    );
+    const snapshotId = resultOf<{ snapshot: StackResultSnapshot }>(
+      read,
+    ).snapshot.snapshotId;
+
+    await ctx.host().dispatch(
+      request("swatchCard.generate", cardPayload(snapshotId), "generate"),
+    );
+
+    expect(ctx.api.generateCard).toHaveBeenCalledWith(
+      "session-1",
+      BACKEND_SNAPSHOT_ID,
+      expect.objectContaining({
+        custom3mfTemplateId: null,
+        enableWipeTowerAutoPlacement: false,
+      }),
+      expect.any(AbortSignal),
+    );
+  });
+
+  it.each([
+    ["", "textured-pei-plate"],
+    ["   ", "smooth-pei-plate"],
+  ])(
+    "drops a dangling build plate when the device profile is %j",
+    async (deviceProfileId, buildPlateId) => {
+      const ctx = setup({}, {
+        printerId: "bambu-h2d",
+        slicer: "OrcaSlicer",
+        nozzleSize: "0.4",
+        deviceProfileId,
+        buildPlateId,
+      });
+      const read = await ctx.host().dispatch(
+        request("stackResult.read", {}, "read"),
+      );
+      const snapshotId = resultOf<{ snapshot: StackResultSnapshot }>(
+        read,
+      ).snapshot.snapshotId;
+
+      await ctx.host().dispatch(
+        request("swatchCard.generate", cardPayload(snapshotId), "generate"),
+      );
+
+      expect(ctx.api.generateCard).toHaveBeenCalledWith(
+        "session-1",
+        BACKEND_SNAPSHOT_ID,
+        expect.objectContaining({
+          printerId: "bambu-h2d",
+          slicer: "OrcaSlicer",
+          nozzleSize: "0.4",
+          deviceProfileId: null,
+          buildPlateId: null,
+        }),
+        expect.any(AbortSignal),
+      );
+    },
+  );
 
   it("omits the active converter target when the module opts out", async () => {
     const ctx = setup(
@@ -753,6 +888,10 @@ describe("Workshop stack-result and swatch-card bridge", () => {
     expect(call[2]).not.toHaveProperty("printerId");
     expect(call[2]).not.toHaveProperty("slicer");
     expect(call[2]).not.toHaveProperty("nozzleSize");
+    expect(call[2]).not.toHaveProperty("deviceProfileId");
+    expect(call[2]).not.toHaveProperty("buildPlateId");
+    expect(call[2]).not.toHaveProperty("custom3mfTemplateId");
+    expect(call[2]).not.toHaveProperty("enableWipeTowerAutoPlacement");
   });
 
   it("passes through whitelisted backend contract error codes", async () => {
@@ -1055,6 +1194,179 @@ describe("Workshop stack-result and swatch-card bridge", () => {
     );
     expect(generate.ok).toBe(true);
     expect(ctx.api.generateCard).toHaveBeenCalledTimes(1);
+  });
+
+  it("discards an in-flight stack read that completes after dispose and activate", async () => {
+    const readCall: {
+      resolve: ((value: StackResultReadResult) => void) | null;
+      signal: AbortSignal | null;
+    } = { resolve: null, signal: null };
+    const ctx = setup({
+      readStackSnapshot: vi.fn(
+        (_sessionId: string, _options: unknown, signal: AbortSignal) =>
+          new Promise<StackResultReadResult>((resolve) => {
+            readCall.resolve = resolve;
+            readCall.signal = signal;
+          }),
+      ),
+    });
+
+    const pendingRead = ctx.host().dispatch(
+      request("stackResult.read", {}, "read-in-flight"),
+    );
+    await vi.waitFor(() =>
+      expect(ctx.api.readStackSnapshot).toHaveBeenCalledTimes(1),
+    );
+    expect(readCall.signal?.aborted).toBe(false);
+
+    ctx.bridge.dispose();
+    ctx.bridge.activate();
+    expect(readCall.signal?.aborted).toBe(true);
+
+    readCall.resolve?.({ available: true, snapshot: makeSnapshot() });
+    await expect(pendingRead).resolves.toMatchObject({
+      ok: false,
+      error: { code: "stack-result-unavailable" },
+    });
+  });
+
+  it("keeps a newer generation's lock when a stale generation completes", async () => {
+    const calls: Array<{
+      resolve: (artifact: SwatchCardArtifact) => void;
+      signal: AbortSignal;
+    }> = [];
+    const ctx = setup({
+      generateCard: vi.fn(
+        (
+          _sessionId: string,
+          _snapshotId: string,
+          _request: unknown,
+          signal: AbortSignal,
+        ) =>
+          new Promise<SwatchCardArtifact>((resolve) => {
+            calls.push({ resolve, signal });
+          }),
+      ),
+    });
+
+    const firstRead = await ctx.host().dispatch(
+      request("stackResult.read", {}, "read-first"),
+    );
+    const firstSnapshotId = resultOf<{ snapshot: StackResultSnapshot }>(
+      firstRead,
+    ).snapshot.snapshotId;
+    const staleGenerate = ctx.host().dispatch(
+      request(
+        "swatchCard.generate",
+        cardPayload(firstSnapshotId),
+        "generate-stale",
+      ),
+    );
+    await vi.waitFor(() => expect(ctx.api.generateCard).toHaveBeenCalledTimes(1));
+    expect(calls[0].signal.aborted).toBe(false);
+
+    ctx.bridge.dispose();
+    ctx.bridge.activate();
+    expect(calls[0].signal.aborted).toBe(true);
+
+    const secondRead = await ctx.host().dispatch(
+      request("stackResult.read", {}, "read-second"),
+    );
+    const secondSnapshotId = resultOf<{ snapshot: StackResultSnapshot }>(
+      secondRead,
+    ).snapshot.snapshotId;
+    const freshGenerate = ctx.host().dispatch(
+      request(
+        "swatchCard.generate",
+        cardPayload(secondSnapshotId),
+        "generate-fresh",
+      ),
+    );
+    await vi.waitFor(() => expect(ctx.api.generateCard).toHaveBeenCalledTimes(2));
+
+    // The stale completion must fail without releasing the fresh lock.
+    calls[0].resolve(makeArtifact());
+    await expect(staleGenerate).resolves.toMatchObject({
+      ok: false,
+      error: { code: "swatch-card-export-failed" },
+    });
+
+    const competing = await ctx.host().dispatch(
+      request(
+        "swatchCard.generate",
+        cardPayload(secondSnapshotId),
+        "generate-competing",
+      ),
+    );
+    expect(competing).toMatchObject({
+      ok: false,
+      error: { code: "swatch-card-busy", retryable: true },
+    });
+
+    calls[1].resolve(makeArtifact());
+    await expect(freshGenerate).resolves.toMatchObject({ ok: true });
+  });
+
+  it("drops in-flight downloads that complete after dispose and activate", async () => {
+    const downloadCalls: Array<{ resolve: () => void; signal?: AbortSignal }> =
+      [];
+    const download = vi.fn(
+      (_url: string, _fileName: string, signal?: AbortSignal) =>
+        new Promise<void>((resolve) => {
+          downloadCalls.push({ resolve, signal });
+        }),
+    );
+    const ctx = setup({}, null, { download });
+    const read = await ctx.host().dispatch(
+      request("stackResult.read", {}, "read"),
+    );
+    const snapshotId = resultOf<{ snapshot: StackResultSnapshot }>(
+      read,
+    ).snapshot.snapshotId;
+    const generated = await ctx.host().dispatch(
+      request("swatchCard.generate", cardPayload(snapshotId), "generate"),
+    );
+    const downloadToken = resultOf<{ artifact: { downloadToken: string } }>(
+      generated,
+    ).artifact.downloadToken;
+
+    const pendingTokenDownload = ctx.host().dispatch(
+      request("swatchCard.download", { downloadToken }, "download-token"),
+    );
+    await vi.waitFor(() => expect(download).toHaveBeenCalledTimes(1));
+    ctx.bridge.dispose();
+    ctx.bridge.activate();
+    expect(downloadCalls[0].signal?.aborted).toBe(true);
+    downloadCalls[0].resolve();
+    await expect(pendingTokenDownload).resolves.toMatchObject({
+      ok: false,
+      error: { code: "swatch-card-download-expired" },
+    });
+
+    // A client-buffer lease created before dispose is revoked, and a late
+    // completion must not revoke it twice.
+    const pendingBufferDownload = ctx.host().dispatch(
+      request(
+        "swatchCard.download",
+        {
+          fileName: "card.html",
+          mimeType: "text/html;charset=utf-8",
+          content: new ArrayBuffer(4),
+        },
+        "download-buffer",
+      ),
+    );
+    await vi.waitFor(() => expect(download).toHaveBeenCalledTimes(2));
+    ctx.bridge.dispose();
+    ctx.bridge.activate();
+    expect(downloadCalls[1].signal?.aborted).toBe(true);
+    expect(ctx.revokeObjectUrl).toHaveBeenCalledTimes(1);
+    downloadCalls[1].resolve();
+    await expect(pendingBufferDownload).resolves.toMatchObject({
+      ok: false,
+      error: { code: "swatch-card-download-expired" },
+    });
+    expect(ctx.revokeObjectUrl).toHaveBeenCalledTimes(1);
   });
 
   it("enforces the aggregate 64 MiB snapshot binary budget", () => {

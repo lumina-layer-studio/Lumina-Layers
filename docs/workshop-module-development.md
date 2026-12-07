@@ -447,6 +447,16 @@ unaffected.
   `isAllowedWorkshopDownload`). Cross-module, unknown, or expired tokens return
   `swatch-card-download-expired`; expired or changed snapshots return
   `stack-snapshot-expired` or `stack-snapshot-stale`.
+- Committed-session guard (still Workshop API 1.3.0, additive): `swatchCard.generate` rejects
+  pending, unknown, or failed edits in both `card` and `bundle` modes with the
+  same retryable `stack-result-uncommitted` as `stackResult.read`. A card
+  request that keeps `useActiveConverterTarget` enabled forwards all seven
+  active target fields — `printerId`, `slicer`, `nozzleSize`,
+  `deviceProfileId`, `buildPlateId`, `custom3mfTemplateId`, and
+  `enableWipeTowerAutoPlacement` — omitting only fields the host did not set.
+  Requests still in flight across a bridge `dispose()`/`activate()` cycle are
+  aborted and never publish snapshot/download tokens into the new lifecycle
+  generation.
 - Transient snapshot handles and download tokens live only in host memory and
   never enter diagnostics, bug reports, or error messages.
 - Optional `layout` fields (part of Workshop API 1.3.0): `layout` also accepts

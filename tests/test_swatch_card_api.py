@@ -804,6 +804,91 @@ def test_card_export_forwards_non_default_device_target(tmp_path: Path) -> None:
     assert params["nozzle_size"] == "0.6"
 
 
+def test_card_export_forwards_registry_device_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every optional registry/template field reaches ``build_swatch_card``.
+
+    Registry/profile validation has its own unit coverage; bypass it here so
+    this test isolates the transport contract from the request schema to the
+    worker params for non-null registry values.
+    """
+    monkeypatch.setattr(
+        swatch_module, "validate_export_device_selection", lambda **_kwargs: None
+    )
+    session_id = _seed_session(tmp_path)
+    snapshot = _snapshot(session_id)["snapshot"]
+    entry_ids = [entry["entryId"] for entry in snapshot["entries"]]
+
+    response = client.post(
+        "/api/convert/swatch-card",
+        json=_card_body(
+            session_id,
+            snapshot,
+            entry_ids,
+            printerId="bambu-lab-x2d",
+            slicer="OrcaSlicer",
+            nozzleSize="0.6",
+            deviceProfileId="OrcaSlicer:bbl:bambu-lab-x2d:0.6",
+            buildPlateId="Textured PEI Plate",
+            custom3mfTemplateId="tpl-fixture-001",
+            enableWipeTowerAutoPlacement=False,
+        ),
+    )
+
+    assert response.status_code == 200, response.text
+    params = _fake_pool.calls[0]["params"]
+    assert params["device_profile_id"] == "OrcaSlicer:bbl:bambu-lab-x2d:0.6"
+    assert params["build_plate_id"] == "Textured PEI Plate"
+    assert params["custom_3mf_template_id"] == "tpl-fixture-001"
+    assert params["enable_wipe_tower_auto_placement"] is False
+
+
+def test_card_export_accepts_cleared_device_without_dangling_plate(
+    tmp_path: Path,
+) -> None:
+    """A cleared device profile with a null plate must export, not 422.
+
+    Switching to OrcaSlicer clears ``deviceProfileId`` but the settings store
+    keeps the previous ``buildPlateId``; the host normalizes that dangling plate
+    to ``null``. ``validate_export_device_selection`` raises 422 for a plate
+    without a profile, so this pins the null/null combination to a real 3MF.
+    切到 OrcaSlicer 后设备配置被清空、板型归一为 null，必须 200 产出 3MF。
+    """
+    session_id = _seed_session(tmp_path)
+    snapshot = _snapshot(session_id)["snapshot"]
+    entry_ids = [entry["entryId"] for entry in snapshot["entries"]]
+
+    response = client.post(
+        "/api/convert/swatch-card",
+        json=_card_body(
+            session_id,
+            snapshot,
+            entry_ids,
+            cardIndex=1,
+            totalCards=1,
+            cardTitle="Card 1",
+            printerId="bambu-lab-x2d",
+            slicer="OrcaSlicer",
+            nozzleSize="0.6",
+            deviceProfileId=None,
+            buildPlateId=None,
+        ),
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["kind"] == "card"
+    artifact = body["artifact"]
+    assert artifact["fileName"] == "swatch-card-CARD-01.3mf"
+    assert artifact["mimeType"] == "model/3mf"
+    assert artifact["entryCount"] == 4
+
+    params = _fake_pool.calls[0]["params"]
+    assert params["device_profile_id"] is None
+    assert params["build_plate_id"] is None
+
+
 def test_card_export_falls_back_to_default_device_target(tmp_path: Path) -> None:
     from config import DEFAULT_PRINTER_ID, DEFAULT_SLICER_ID
 

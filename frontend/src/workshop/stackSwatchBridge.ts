@@ -64,9 +64,47 @@ export type StackSwatchTokenPrefix = "snap" | "dl";
  * 模块请求沿用活跃转换目标时透传的宿主设备参数。
  */
 export interface ActiveConverterTarget {
-  printerId?: string;
-  slicer?: string;
-  nozzleSize?: string;
+  printerId?: string | null;
+  slicer?: string | null;
+  nozzleSize?: string | null;
+  deviceProfileId?: string | null;
+  buildPlateId?: string | null;
+  custom3mfTemplateId?: string | null;
+  enableWipeTowerAutoPlacement?: boolean;
+}
+
+/** Trim a selection id and collapse blank values to `null`. */
+function normalizeId(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = typeof value === "string" ? value.trim() : "";
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * Normalize the host converter target before it reaches the swatch-card API.
+ *
+ * Empty or whitespace-only ids become `null`, and a build plate is dropped
+ * whenever no device profile identifies the machine it belongs to. The backend
+ * rejects `build_plate_id` without `device_profile_id` with HTTP 422, and the
+ * settings store deliberately keeps the previous plate after a slicer/printer/
+ * nozzle change while clearing the profile, so a dangling plate would
+ * otherwise break every 3MF export until the settings panel remounts.
+ * 归一化活动转换目标：空串归一为 null，无设备配置时丢弃悬空板型。
+ */
+export function normalizeActiveConverterTarget(
+  target: ActiveConverterTarget | null,
+): ActiveConverterTarget | null {
+  if (!target) return null;
+  const deviceProfileId = normalizeId(target.deviceProfileId);
+  return {
+    printerId: normalizeId(target.printerId),
+    slicer: normalizeId(target.slicer),
+    nozzleSize: normalizeId(target.nozzleSize),
+    deviceProfileId,
+    buildPlateId: deviceProfileId ? normalizeId(target.buildPlateId) : null,
+    custom3mfTemplateId: normalizeId(target.custom3mfTemplateId),
+    enableWipeTowerAutoPlacement: target.enableWipeTowerAutoPlacement,
+  };
 }
 
 export interface CreateStackSwatchBridgeOptions {
@@ -82,7 +120,7 @@ export interface CreateStackSwatchBridgeOptions {
   /** Deterministic token factory for tests. */
   createToken?: (prefix: StackSwatchTokenPrefix) => string;
   /** Override the trusted top-level download trigger in tests. */
-  download?: (url: string, fileName: string) => Promise<void>;
+  download?: (url: string, fileName: string, signal?: AbortSignal) => Promise<void>;
   /** Override `URL.createObjectURL` for deterministic client-buffer tests. */
   createObjectUrl?: (blob: Blob) => string;
   /** Override `URL.revokeObjectURL` for deterministic client-buffer tests. */
@@ -210,8 +248,18 @@ function defaultToken(prefix: StackSwatchTokenPrefix): string {
  * frame to start a download, so this path satisfies `isAllowedWorkshopDownload`.
  * 在宿主顶层受信文档触发下载；沙箱 iframe 无法执行此代码。
  */
-async function trustedDownload(url: string, fileName: string): Promise<void> {
-  await assertResourceDownloadAvailable(url);
+async function trustedDownload(
+  url: string,
+  fileName: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  await assertResourceDownloadAvailable(
+    url,
+    signal === undefined ? undefined : { signal },
+  );
+  if (signal?.aborted) {
+    throw new Error("The download was cancelled.");
+  }
   const documentRef = globalThis.document;
   if (documentRef === undefined) {
     throw new Error("A trusted host document is required to download.");
@@ -253,6 +301,52 @@ export function createStackSwatchBridge(
   const clientDownloadLeases = new Set<ClientDownloadLease>();
   const generatingModules = new Set<string>();
   let disposed = false;
+  /**
+   * Monotonic lifecycle generation. `dispose()` bumps it and aborts the active
+   * controller, so a request that completes after a `dispose()`/`activate()`
+   * cycle can never publish tokens into the next generation's maps.
+   * 单调递增的生命周期代次：dispose 后完成的旧请求不得写入新代次状态。
+   */
+  let lifecycleGeneration = 0;
+  let lifecycleController = new AbortController();
+
+  /**
+   * Combine the RPC signal with the current lifecycle signal. The returned
+   * controller aborts when either parent aborts; `release()` removes both
+   * listeners so repeated handler calls do not leak subscriptions.
+   * 合并 RPC 与生命周期信号，并在请求结束时释放联动监听。
+   */
+  const beginLifecycleRequest = (
+    rpcSignal: AbortSignal,
+  ): { generation: number; signal: AbortSignal; release: () => void } => {
+    const generation = lifecycleGeneration;
+    const controller = new AbortController();
+    const forward = (): void => {
+      if (!controller.signal.aborted) {
+        controller.abort();
+      }
+    };
+    const parents = [lifecycleController.signal, rpcSignal];
+    for (const parent of parents) {
+      if (parent.aborted) {
+        forward();
+        break;
+      }
+      parent.addEventListener("abort", forward, { once: true });
+    }
+    return {
+      generation,
+      signal: controller.signal,
+      release: () => {
+        for (const parent of parents) {
+          parent.removeEventListener("abort", forward);
+        }
+      },
+    };
+  };
+
+  const isLifecycleStale = (generation: number): boolean =>
+    disposed || generation !== lifecycleGeneration;
 
   /**
    * Release one client-buffer `blob:` URL exactly once. Called by the 60 s
@@ -271,6 +365,17 @@ export function createStackSwatchBridge(
     token: string,
     moduleId: string,
   ): SnapshotRecord => {
+    // Same gate as `stackResult.read`: a pending/failed/unknown edit may still
+    // reflect optimistic state, so neither card nor bundle export may proceed.
+    // 与读取同口径：未提交/pending 编辑态下 card 与 bundle 一律拒绝。
+    const session = options.getSession();
+    if (!isCommittedSessionStatus(session.contentCommitStatus)) {
+      return fail(
+        "stack-result-uncommitted",
+        "Finish the current converter edit before exporting swatch cards.",
+        true,
+      );
+    }
     const record = snapshots.get(token);
     if (record === undefined || record.moduleId !== moduleId) {
       return fail(
@@ -287,7 +392,6 @@ export function createStackSwatchBridge(
         true,
       );
     }
-    const session = options.getSession();
     if (
       session.sessionId !== null &&
       session.sessionId !== record.sessionId
@@ -358,53 +462,64 @@ export function createStackSwatchBridge(
     if (disposed) {
       return fail("stack-result-unavailable", "The host bridge is closed.");
     }
-    const request = payload as StackResultReadOptions;
-    const session = options.getSession();
-    if (session.sessionId === null) {
-      return { available: false, reason: "no-active-session" };
-    }
-    if (!isCommittedSessionStatus(session.contentCommitStatus)) {
-      return fail(
-        "stack-result-uncommitted",
-        "Finish the current converter edit before reading stack results.",
-        true,
-      );
-    }
-    const result = await options.api
-      .readStackSnapshot(session.sessionId, request, context.signal)
-      .catch((error: unknown): StackResultReadResult => {
-        if (error instanceof WorkshopRpcHandlerError) throw error;
-        throw toSwatchCardHttpError(
-          error,
-          "stack-result-unavailable",
-          "The committed stack snapshot could not be read.",
+    const lifecycle = beginLifecycleRequest(context.signal);
+    try {
+      const request = payload as StackResultReadOptions;
+      const session = options.getSession();
+      if (session.sessionId === null) {
+        return { available: false, reason: "no-active-session" };
+      }
+      if (!isCommittedSessionStatus(session.contentCommitStatus)) {
+        return fail(
+          "stack-result-uncommitted",
+          "Finish the current converter edit before reading stack results.",
+          true,
         );
+      }
+      const result = await options.api
+        .readStackSnapshot(session.sessionId, request, lifecycle.signal)
+        .catch((error: unknown): StackResultReadResult => {
+          if (error instanceof WorkshopRpcHandlerError) throw error;
+          throw toSwatchCardHttpError(
+            error,
+            "stack-result-unavailable",
+            "The committed stack snapshot could not be read.",
+          );
+        });
+      if (isLifecycleStale(lifecycle.generation)) {
+        return fail(
+          "stack-result-unavailable",
+          "The host bridge was closed while the stack snapshot was read.",
+        );
+      }
+      if (!result.available) {
+        return result;
+      }
+      assertStackResultBinaryBudget(result.snapshot);
+      const snapshotId = createToken("snap");
+      snapshots.set(snapshotId, {
+        moduleId: context.identity.moduleId,
+        sessionId: session.sessionId,
+        contentRevision: result.snapshot.contentRevision,
+        backendSnapshotId: result.snapshot.snapshotId,
+        expiresAtMs: expiryMillis(
+          result.snapshot.expiresAt,
+          now(),
+          STACK_SNAPSHOT_TTL_MS,
+        ),
+        entryIds: new Set(
+          result.snapshot.entries.map((entry) => entry.entryId),
+        ),
+        entryCount: result.snapshot.entries.length,
       });
-    if (!result.available) {
-      return result;
+      const snapshot: StackResultSnapshot = {
+        ...result.snapshot,
+        snapshotId,
+      };
+      return { available: true, snapshot };
+    } finally {
+      lifecycle.release();
     }
-    assertStackResultBinaryBudget(result.snapshot);
-    const snapshotId = createToken("snap");
-    snapshots.set(snapshotId, {
-      moduleId: context.identity.moduleId,
-      sessionId: session.sessionId,
-      contentRevision: result.snapshot.contentRevision,
-      backendSnapshotId: result.snapshot.snapshotId,
-      expiresAtMs: expiryMillis(
-        result.snapshot.expiresAt,
-        now(),
-        STACK_SNAPSHOT_TTL_MS,
-      ),
-      entryIds: new Set(
-        result.snapshot.entries.map((entry) => entry.entryId),
-      ),
-      entryCount: result.snapshot.entries.length,
-    });
-    const snapshot: StackResultSnapshot = {
-      ...result.snapshot,
-      snapshotId,
-    };
-    return { available: true, snapshot };
   };
 
   const swatchCardGenerate: WorkshopRpcHandler = async (
@@ -414,34 +529,39 @@ export function createStackSwatchBridge(
     if (disposed) {
       return fail("swatch-card-export-failed", "The host bridge is closed.");
     }
-    const request = payload as SwatchGeneratePayload;
+    const lifecycle = beginLifecycleRequest(context.signal);
     const { moduleId } = context.identity;
-    const snapshot = resolveSnapshot(request.snapshotId, moduleId);
-    if (request.mode === "card") {
-      for (const entryId of request.entryIds) {
-        if (!snapshot.entryIds.has(entryId)) {
-          return fail(
-            "swatch-card-entry-unknown",
-            "The swatch card references an unknown stack entry.",
-          );
+    let holdsGenerationLock = false;
+    try {
+      const request = payload as SwatchGeneratePayload;
+      const snapshot = resolveSnapshot(request.snapshotId, moduleId);
+      if (request.mode === "card") {
+        for (const entryId of request.entryIds) {
+          if (!snapshot.entryIds.has(entryId)) {
+            return fail(
+              "swatch-card-entry-unknown",
+              "The swatch card references an unknown stack entry.",
+            );
+          }
         }
       }
-    }
-    if (generatingModules.has(moduleId)) {
-      return fail(
-        "swatch-card-busy",
-        "Another swatch card is still being generated for this module.",
-        true,
-      );
-    }
-    generatingModules.add(moduleId);
-    try {
+      if (generatingModules.has(moduleId)) {
+        return fail(
+          "swatch-card-busy",
+          "Another swatch card is still being generated for this module.",
+          true,
+        );
+      }
+      generatingModules.add(moduleId);
+      holdsGenerationLock = true;
       let artifact: SwatchCardArtifact;
       try {
         if (request.mode === "card") {
           const useActiveTarget = request.useActiveConverterTarget !== false;
           const target = useActiveTarget
-            ? options.getActiveConverterTarget?.() ?? null
+            ? normalizeActiveConverterTarget(
+                options.getActiveConverterTarget?.() ?? null,
+              )
             : null;
           artifact = await options.api.generateCard(
             snapshot.sessionId,
@@ -462,8 +582,23 @@ export function createStackSwatchBridge(
               ...(target?.nozzleSize !== undefined
                 ? { nozzleSize: target.nozzleSize }
                 : {}),
+              ...(target?.deviceProfileId !== undefined
+                ? { deviceProfileId: target.deviceProfileId }
+                : {}),
+              ...(target?.buildPlateId !== undefined
+                ? { buildPlateId: target.buildPlateId }
+                : {}),
+              ...(target?.custom3mfTemplateId !== undefined
+                ? { custom3mfTemplateId: target.custom3mfTemplateId }
+                : {}),
+              ...(target?.enableWipeTowerAutoPlacement !== undefined
+                ? {
+                    enableWipeTowerAutoPlacement:
+                      target.enableWipeTowerAutoPlacement,
+                  }
+                : {}),
             },
-            context.signal,
+            lifecycle.signal,
           );
         } else {
           const files = request.cardDownloadTokens.map((token) =>
@@ -478,7 +613,7 @@ export function createStackSwatchBridge(
                 (file) => file.backendDownloadToken,
               ),
             },
-            context.signal,
+            lifecycle.signal,
           );
         }
       } catch (error) {
@@ -487,6 +622,15 @@ export function createStackSwatchBridge(
           error,
           "swatch-card-export-failed",
           "The swatch card could not be generated.",
+        );
+      }
+      // A request that completes after dispose()/activate() must never mint a
+      // download token into the new generation's map.
+      // 代次过期的完成结果不得写入 downloads。
+      if (isLifecycleStale(lifecycle.generation)) {
+        return fail(
+          "swatch-card-export-failed",
+          "The host bridge was closed while the swatch card was generated.",
         );
       }
       const downloadToken = createToken("dl");
@@ -511,7 +655,13 @@ export function createStackSwatchBridge(
       };
       return response;
     } finally {
-      generatingModules.delete(moduleId);
+      lifecycle.release();
+      // Only the generation that acquired the lock may release it; a stale
+      // completion must not clear a newer generation's lock for the same module.
+      // 仅同代次释放生成锁，避免误删新代次的锁。
+      if (holdsGenerationLock && lifecycle.generation === lifecycleGeneration) {
+        generatingModules.delete(moduleId);
+      }
     }
   };
 
@@ -525,16 +675,81 @@ export function createStackSwatchBridge(
         "The host bridge is closed.",
       );
     }
-    const request = payload as SwatchCardDownloadRequest;
-    if ("downloadToken" in request) {
-      const record = resolveDownload(
-        request.downloadToken,
-        context.identity.moduleId,
-      );
-      const fileName = request.suggestedFileName ?? record.fileName;
+    const lifecycle = beginLifecycleRequest(context.signal);
+    try {
+      const request = payload as SwatchCardDownloadRequest;
+      if ("downloadToken" in request) {
+        const record = resolveDownload(
+          request.downloadToken,
+          context.identity.moduleId,
+        );
+        const fileName = request.suggestedFileName ?? record.fileName;
+        try {
+          await download(record.url, fileName, lifecycle.signal);
+        } catch (error) {
+          if (isLifecycleStale(lifecycle.generation)) {
+            return fail(
+              "swatch-card-download-expired",
+              "The host bridge was closed during the download.",
+            );
+          }
+          if (error instanceof WorkshopRpcHandlerError) throw error;
+          return fail(
+            "swatch-card-download-expired",
+            "The swatch-card download is no longer available.",
+            true,
+          );
+        }
+        if (isLifecycleStale(lifecycle.generation)) {
+          return fail(
+            "swatch-card-download-expired",
+            "The host bridge was closed during the download.",
+          );
+        }
+        const response: SwatchCardDownloadResponse = {
+          status: "triggered",
+          fileName,
+          mimeType: record.mimeType,
+          sizeBytes: record.sizeBytes,
+        };
+        return response;
+      }
+
+      // Copy the validated bytes into a host-realm Uint8Array so the
+      // top-level trusted document creates a same-origin `blob:` URL that
+      // Electron's `isAllowedWorkshopDownload` accepts (no plugin-ID branch).
+      const hostBytes = new Uint8Array(request.content.byteLength);
+      hostBytes.set(new Uint8Array(request.content));
+      let url: string;
       try {
-        await download(record.url, fileName);
+        url = createObjectUrl(
+          new Blob([hostBytes.buffer], { type: request.mimeType }),
+        );
+      } catch {
+        return fail(
+          "swatch-card-download-expired",
+          "The swatch-card download is no longer available.",
+          true,
+        );
+      }
+      const lease: ClientDownloadLease = {
+        url,
+        timer: setTimeout(
+          () => releaseClientDownload(lease),
+          CLIENT_DOWNLOAD_URL_TTL_MS,
+        ),
+      };
+      clientDownloadLeases.add(lease);
+      try {
+        await download(url, request.fileName, lifecycle.signal);
       } catch (error) {
+        releaseClientDownload(lease);
+        if (isLifecycleStale(lifecycle.generation)) {
+          return fail(
+            "swatch-card-download-expired",
+            "The host bridge was closed during the download.",
+          );
+        }
         if (error instanceof WorkshopRpcHandlerError) throw error;
         return fail(
           "swatch-card-download-expired",
@@ -542,58 +757,24 @@ export function createStackSwatchBridge(
           true,
         );
       }
+      // A stale completion releases the lease instead of leaving bytes alive.
+      if (isLifecycleStale(lifecycle.generation)) {
+        releaseClientDownload(lease);
+        return fail(
+          "swatch-card-download-expired",
+          "The host bridge was closed during the download.",
+        );
+      }
       const response: SwatchCardDownloadResponse = {
         status: "triggered",
-        fileName,
-        mimeType: record.mimeType,
-        sizeBytes: record.sizeBytes,
+        fileName: request.fileName,
+        mimeType: request.mimeType,
+        sizeBytes: request.content.byteLength,
       };
       return response;
+    } finally {
+      lifecycle.release();
     }
-
-    // Copy the validated bytes into a host-realm Uint8Array so the
-    // top-level trusted document creates a same-origin `blob:` URL that
-    // Electron's `isAllowedWorkshopDownload` accepts (no plugin-ID branch).
-    const hostBytes = new Uint8Array(request.content.byteLength);
-    hostBytes.set(new Uint8Array(request.content));
-    let url: string;
-    try {
-      url = createObjectUrl(
-        new Blob([hostBytes.buffer], { type: request.mimeType }),
-      );
-    } catch {
-      return fail(
-        "swatch-card-download-expired",
-        "The swatch-card download is no longer available.",
-        true,
-      );
-    }
-    const lease: ClientDownloadLease = {
-      url,
-      timer: setTimeout(
-        () => releaseClientDownload(lease),
-        CLIENT_DOWNLOAD_URL_TTL_MS,
-      ),
-    };
-    clientDownloadLeases.add(lease);
-    try {
-      await download(url, request.fileName);
-    } catch (error) {
-      releaseClientDownload(lease);
-      if (error instanceof WorkshopRpcHandlerError) throw error;
-      return fail(
-        "swatch-card-download-expired",
-        "The swatch-card download is no longer available.",
-        true,
-      );
-    }
-    const response: SwatchCardDownloadResponse = {
-      status: "triggered",
-      fileName: request.fileName,
-      mimeType: request.mimeType,
-      sizeBytes: request.content.byteLength,
-    };
-    return response;
   };
 
   return {
@@ -604,9 +785,12 @@ export function createStackSwatchBridge(
     },
     activate(): void {
       disposed = false;
+      lifecycleController = new AbortController();
     },
     dispose(): void {
       disposed = true;
+      lifecycleGeneration += 1;
+      lifecycleController.abort();
       for (const lease of [...clientDownloadLeases]) {
         releaseClientDownload(lease);
       }

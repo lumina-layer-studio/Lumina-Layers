@@ -110,6 +110,10 @@ describe("swatchCardApi contract alignment", () => {
         printerId: "bambu-x1c",
         slicer: "OrcaSlicer",
         nozzleSize: "0.6",
+        deviceProfileId: "OrcaSlicer:bbl:bambu-lab-x1c:0.6",
+        buildPlateId: "Textured PEI Plate",
+        custom3mfTemplateId: "tpl-abc",
+        enableWipeTowerAutoPlacement: false,
       },
       SIGNAL,
     );
@@ -119,7 +123,43 @@ describe("swatchCardApi contract alignment", () => {
       printerId: "bambu-x1c",
       slicer: "OrcaSlicer",
       nozzleSize: "0.6",
+      deviceProfileId: "OrcaSlicer:bbl:bambu-lab-x1c:0.6",
+      buildPlateId: "Textured PEI Plate",
+      custom3mfTemplateId: "tpl-abc",
+      enableWipeTowerAutoPlacement: false,
     });
+  });
+
+  it("omits unset active converter target fields from the request body", async () => {
+    mocks.post.mockResolvedValue({
+      data: { kind: "card", artifact: wireArtifact() },
+    });
+
+    await swatchCardApi.generateCard(
+      "session-1",
+      "snap_backend000000001",
+      {
+        cardIndex: 1,
+        totalCards: 1,
+        cardTitle: "Card 1",
+        entryIds: ["e_0000000000000001"],
+        layout: LAYOUT,
+      },
+      SIGNAL,
+    );
+
+    const body = mocks.post.mock.calls[0][1] as Record<string, unknown>;
+    for (const key of [
+      "printerId",
+      "slicer",
+      "nozzleSize",
+      "deviceProfileId",
+      "buildPlateId",
+      "custom3mfTemplateId",
+      "enableWipeTowerAutoPlacement",
+    ]) {
+      expect(body).not.toHaveProperty(key);
+    }
   });
 
   it("serializes the optional layout fields and omits unset ones", async () => {

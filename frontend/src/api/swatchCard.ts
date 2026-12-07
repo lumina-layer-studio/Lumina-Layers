@@ -168,9 +168,13 @@ export interface SwatchCardGenerateCardRequest {
   layout: SwatchCardLayoutRequest;
   useActiveConverterTarget?: boolean;
   /** Active converter target copied from the host workspace when enabled. */
-  printerId?: string;
-  slicer?: string;
-  nozzleSize?: string;
+  printerId?: string | null;
+  slicer?: string | null;
+  nozzleSize?: string | null;
+  deviceProfileId?: string | null;
+  buildPlateId?: string | null;
+  custom3mfTemplateId?: string | null;
+  enableWipeTowerAutoPlacement?: boolean;
 }
 
 export interface SwatchCardGenerateBundleRequest {
@@ -591,6 +595,21 @@ export const swatchCardApi: SwatchCardHttpApi = {
           ...(request.slicer !== undefined ? { slicer: request.slicer } : {}),
           ...(request.nozzleSize !== undefined
             ? { nozzleSize: request.nozzleSize }
+            : {}),
+          ...(request.deviceProfileId !== undefined
+            ? { deviceProfileId: request.deviceProfileId }
+            : {}),
+          ...(request.buildPlateId !== undefined
+            ? { buildPlateId: request.buildPlateId }
+            : {}),
+          ...(request.custom3mfTemplateId !== undefined
+            ? { custom3mfTemplateId: request.custom3mfTemplateId }
+            : {}),
+          ...(request.enableWipeTowerAutoPlacement !== undefined
+            ? {
+                enableWipeTowerAutoPlacement:
+                  request.enableWipeTowerAutoPlacement,
+              }
             : {}),
         },
         { signal, suppressErrorTicket: true },

@@ -9670,8 +9670,8 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     en: "Read the committed stack preview from the main workspace",
   },
   "workshop.manager.permission.swatch-card.export": {
-    zh: "生成并下载叠色色卡 3MF 文件",
-    en: "Generate and download stack swatch-card 3MF files",
+    zh: "生成并下载叠色色卡 3MF/ZIP 及配套离线文件（HTML/SVG/PNG）",
+    en: "Generate and download stack swatch-card 3MF/ZIP and companion offline files (HTML/SVG/PNG)",
   },
   "workshop.materialImport.title": {
     zh: "导入耗材",

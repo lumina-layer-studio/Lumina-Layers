@@ -181,6 +181,16 @@ module IDs.
   host copies the bytes into a same-origin top-level `blob:` URL, clicks the
   trusted `<a download>`, and revokes the URL after 60 s or on bridge dispose.
   Bytes, blob URLs, and tokens never enter logs, diagnostics, or bug reports.
+- Committed-session guard (still Workshop API 1.3.0, additive): `swatchCard.generate` runs
+  the committed-session guard in `resolveSnapshot`, so `card` and `bundle`
+  reject pending/unknown/failed edits with the retryable
+  `stack-result-uncommitted`, matching `stackResult.read`. Card requests with
+  `useActiveConverterTarget` forward all seven host target fields
+  (`printerId`, `slicer`, `nozzleSize`, `deviceProfileId`, `buildPlateId`,
+  `custom3mfTemplateId`, `enableWipeTowerAutoPlacement`). A monotonic lifecycle
+  generation plus a lifecycle `AbortController` abort in-flight reads,
+  generations, and downloads on `dispose()`; completions from an older
+  generation are discarded and never publish tokens into the new generation.
 - Host frontend: `frontend/src/api/swatchCard.ts` owns the HTTP contract;
   `frontend/src/workshop/stackSwatchBridge.ts` owns the committed-session
   guard (`editorRevision`/`previewCommitGuard`), module-scoped opaque

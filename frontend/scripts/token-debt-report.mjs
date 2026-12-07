@@ -1,5 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
+import { execFileSync } from "node:child_process"
 
 const SRC_ROOT = join(process.cwd(), "src")
 
@@ -21,16 +23,35 @@ function walk(dir) {
   return files
 }
 
-const files = walk(SRC_ROOT)
-let colorHits = 0
-let textHits = 0
-
-for (const file of files) {
-  const content = readFileSync(file, "utf8")
-  colorHits += [...content.matchAll(colorPattern)].length
-  textHits += [...content.matchAll(textPattern)].length
+export function countDebt(contents) {
+  return contents.reduce((counts, content) => ({
+    colors: counts.colors + [...content.matchAll(colorPattern)].length,
+    text: counts.text + [...content.matchAll(textPattern)].length,
+  }), { colors: 0, text: 0 })
 }
 
-console.log("[token-debt] raw-color-hits=", colorHits)
-console.log("[token-debt] hardcoded-text-hits=", textHits)
+export function debtIncreased(before, after) {
+  return after.colors > before.colors || after.text > before.text
+}
+
+function committedContents(ref, root) {
+  const git = args => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
+  const sha = git(['rev-parse', '--verify', `${ref}^{commit}`]).trim()
+  const files = git(['ls-tree', '-rz', '--name-only', sha, 'frontend/src']).split('\0').filter(name =>
+    /\.(ts|tsx)$/.test(name) && !name.split('/').some(part => ['__tests__', 'i18n', 'theme'].includes(part)))
+  return files.map(name => git(['show', `${sha}:${name}`]))
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const [base, head] = process.argv.slice(2)
+  const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim()
+  const current = countDebt(head ? committedContents(head, root) : walk(SRC_ROOT).map(file => readFileSync(file, 'utf8')))
+  console.log('[token-debt] raw-color-hits=', current.colors)
+  console.log('[token-debt] hardcoded-text-hits=', current.text)
+  if (base) {
+    const previous = countDebt(committedContents(base, root))
+    console.log('[token-debt] comparison=', JSON.stringify({ previous, current }))
+    process.exitCode = debtIncreased(previous, current) ? 1 : 0
+  }
+}
 

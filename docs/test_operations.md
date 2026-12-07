@@ -38,7 +38,7 @@ python scripts/profile_stage3.py --also-write-latest
 python scripts/check_perf_regression.py
 ```
 
-The profile writes `artifacts/perf_baseline.json` and `docs/perf_baseline.md`. Keep a reproducible workload and environment; do not generate a historical baseline from current output just to make a check pass.
+The profile writes `artifacts/perf_baseline.json` and `artifacts/perf_baseline.md`. Keep a reproducible workload and environment; do not generate a historical baseline from current output just to make a check pass.
 
 The regression check compares warm medians (runs 2 and 3) by default. Thresholds come from the baseline file, with defaults of +15% for WARN and +30% for FAIL. Exit codes are `0=PASS`, `1=WARN`, and `2=FAIL`. Use the reported hotspot segments to investigate regressions.
 

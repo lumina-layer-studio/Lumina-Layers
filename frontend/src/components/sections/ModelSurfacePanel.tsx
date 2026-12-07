@@ -211,7 +211,7 @@ export default function ModelSurfacePanel() {
                 <div className="flex justify-between gap-3">
                   <span>{t("model_surface_model_size")}</span>
                   <span className="text-slate-700 dark:text-slate-200">
-                    {extentsLabel} mm
+                    {extentsLabel} {t("common_unit_mm_symbol")}
                   </span>
                 </div>
               )}

@@ -1700,8 +1700,8 @@ function ArtworkPlacementReadout({
         className="pointer-events-none absolute bottom-4 right-4 z-20 flex max-w-[calc(100%-32px)] flex-wrap items-center justify-end gap-x-2 gap-y-1 rounded-[22px] border border-slate-200/80 bg-slate-100/92 px-3 py-1.5 text-[11px] font-semibold text-slate-800 shadow-lg backdrop-blur-md dark:border-slate-700/80 dark:bg-slate-950/88 dark:text-slate-100"
       >
         <span>{t("model_surface_artwork_readout_offset")}</span>
-        <span className="font-mono">X {formatPlacementMm(placement.offset_x_mm)}</span>
-        <span className="font-mono">Y {formatPlacementMm(placement.offset_y_mm)}</span>
+        <span className="font-mono">{t("common_axis_x")} {formatPlacementMm(placement.offset_x_mm)}</span>
+        <span className="font-mono">{t("common_axis_y")} {formatPlacementMm(placement.offset_y_mm)}</span>
         <span>{t("model_surface_artwork_readout_rotation")}</span>
         <span className="font-mono">{formatPlacementDegrees(placement.rotation_deg)}</span>
         <span>{t("model_surface_artwork_readout_scale")}</span>
@@ -2088,6 +2088,7 @@ function ModelRotationTooltip({
   point: ScreenPoint | null;
   rotation: ModelRotation;
 }) {
+  const { t } = useI18n();
   if (!axis || !point) {
     return null;
   }
@@ -2096,7 +2097,7 @@ function ModelRotationTooltip({
       {(frame) => (
       <div
         role="status"
-        aria-label="旋转角度提示"
+        aria-label={t("model_surface_rotation_tooltip")}
         className="pointer-events-none absolute z-20 rounded-xl border border-slate-300/80 bg-slate-100/94 px-2 py-1 text-[11px] font-semibold text-slate-900 shadow-lg backdrop-blur-md dark:border-slate-600/70 dark:bg-slate-950/88 dark:text-slate-100"
         style={{ left: point.x - frame.canvasLeft + 12, top: point.y - frame.canvasTop + 12 }}
       >
@@ -4296,7 +4297,7 @@ export default function ModelSurfaceSelector3D({
     if (loadState === "loading") {
       return (
         <Html center>
-          <div className="rounded-xl border border-slate-200 bg-white/90 px-3 py-2 text-xs font-medium text-slate-700 shadow-sm dark:border-slate-700 dark:bg-slate-900/90 dark:text-slate-200">
+          <div className="rounded-xl border border-slate-200 bg-[var(--viewer-loading-surface)] px-3 py-2 text-xs font-medium text-slate-700 shadow-sm dark:border-slate-700 dark:text-slate-200">
             {t("model_surface_viewer_loading")}
           </div>
         </Html>

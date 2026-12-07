@@ -34,7 +34,7 @@ Adding a new renderer:
        sample-input entry in ``_SAMPLE_INPUTS``.
     3. Run this file; the new renderer must pass for every LUT source.
 
-Design notes (see ``docs/pipeline-refactor-followup.md`` SS6-7 for full
+Design notes (see ``core/color_modes.py`` SS6-7 for full
 context):
 - This is a SCHEMA-CONTRACT test, not an end-to-end mesh-build test.
   Each cell exercises the LUT-loader path + the renderer's kdtree-query

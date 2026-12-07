@@ -2,7 +2,7 @@
 
 Outputs:
   - artifacts/perf_baseline.json
-  - docs/perf_baseline.md
+  - artifacts/perf_baseline.md
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from core.pipeline.coordinator import run_raster_pipeline
 ARTIFACTS_DIR = ROOT / "artifacts"
 BASELINE_JSON = ARTIFACTS_DIR / "perf_baseline.json"
 LATEST_JSON = ARTIFACTS_DIR / "perf_latest.json"
-BASELINE_MD = ROOT / "docs" / "perf_baseline.md"
+BASELINE_MD = ROOT / "artifacts" / "perf_baseline.md"
 
 DEFAULT_LUT = ROOT / "tests/fixtures/lut_regression" / "Custom" / "lumina_lut.json"
 DEFAULT_IMAGE = ROOT / "TCT.jpg"
@@ -336,7 +336,7 @@ def _parse_args() -> argparse.Namespace:
         "--output-md",
         type=Path,
         default=BASELINE_MD,
-        help="Output markdown path (default: docs/perf_baseline.md).",
+        help="Output markdown path (default: artifacts/perf_baseline.md).",
     )
     parser.add_argument(
         "--skip-markdown",

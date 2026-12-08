@@ -393,6 +393,26 @@ describe("hands-free capture saves", () => {
     expect(hook.result.current.reflectanceWarning).toBeNull();
   });
 
+  it("confirms the exact bright-white frame and advances without taking another measurement", async () => {
+    dataset.selected_capture_ids["W:K:0.08"] = "already-coated";
+    delete dataset.selected_capture_ids["bare:W"];
+    const xyz = [122.9, 122.8, 132.4] as [number, number, number];
+    vi.mocked(BoxGuideReader.prototype.measure).mockImplementation(async () => measurement(++sequence, xyz, 2));
+    const hook = await mount();
+    const detail = { code: "box_bare_white_above_reference", reflectance_percent_xyz: xyz };
+    vi.mocked(saveBackedGradientCapture).mockRejectedValueOnce({ response: { status: 422, data: { detail } } });
+    act(() => hook.result.current.startDataset(dataset));
+    await feed(12, xyz);
+    expect(hook.result.current.canConfirmReflectance).toBe(true);
+    const [, first] = vi.mocked(saveBackedGradientCapture).mock.calls[0];
+    expect(first.sample_role).toBe("bare_backing");
+    act(() => hook.result.current.confirmReflectance());
+    await waitForGuide(() => expect(hook.result.current.phase).toBe("done"));
+    const [, second] = vi.mocked(saveBackedGradientCapture).mock.calls[1];
+    expect(second).toEqual({ ...first, allow_anomalous_reference: true });
+    expect(BoxGuideReader.prototype.measure).toHaveBeenCalledOnce();
+  });
+
   it("pauses before a stable stop and leaves live display active without saving", async () => {
     const hook = await mount();
     act(() => hook.result.current.startDataset(dataset));

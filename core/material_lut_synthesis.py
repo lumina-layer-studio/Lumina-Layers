@@ -354,7 +354,12 @@ def load_material_params(
             archive, _measurements, fit = load_backed_gradient_archive(material_dir, archive)
         except CoreValidationError as exc:
             raise _material_solver_value_error(directory_name, exc.detail) from exc
-        estimated_rgb = np.asarray(archive["estimated_rgb"], dtype=np.uint8)
+        from core.backed_gradient_material import BackedGradientMaterialModel
+
+        component = BackedGradientComponent.from_dict(fit["component"])
+        reference = BackedGradientReference.from_dict(fit["reference"])
+        xyz = BackedGradientMaterialModel(reference).predict_backed_relative_xyz(component, "W", 3.)
+        estimated_rgb = km_relative_xyz_to_srgb_uint8(xyz)
         material = MaterialParams(
             name=material_name, directory_name=directory_name,
             E=_srgb_to_linear(estimated_rgb.reshape(1, 3))[0],
@@ -364,8 +369,8 @@ def load_material_params(
             measurement_protocol_id=archive["measurement_protocol_id"],
             color_bridge_id=archive["color_bridge_id"],
             archive_revision_id=archive["archive_consistency"]["revision_id"],
-            backed_gradient_component=BackedGradientComponent.from_dict(fit["component"]),
-            backed_gradient_reference=BackedGradientReference.from_dict(fit["reference"]),
+            backed_gradient_component=component,
+            backed_gradient_reference=reference,
             is_reference_white=fit["component"]["kind"] == "white",
         )
         validate_material_optical_contract([material])

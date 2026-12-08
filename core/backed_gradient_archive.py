@@ -128,7 +128,7 @@ def save_backed_gradient_material_archive(
             raise CoreValidationError("The fit belongs to a different set of material readings")
     component = BackedGradientComponent.from_dict(fit["component"])
     reference = BackedGradientReference.from_dict(fit["reference"])
-    estimate = BackedGradientMaterialModel(reference).predict_backed(component, "W", 3.) / 100.
+    estimate = BackedGradientMaterialModel(reference).predict_backed_relative_xyz(component, "W", 3.)
     fit["estimated_xyz"] = estimate.tolist()
     fit["estimated_rgb"] = km_relative_xyz_to_srgb_uint8(estimate).tolist()
     root = Path(materials_dir or archive.MATERIALS_DIR).resolve()

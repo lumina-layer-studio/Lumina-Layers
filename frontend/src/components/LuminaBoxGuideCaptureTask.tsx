@@ -19,6 +19,7 @@ export default function GuideCaptureTask({ guide, setup, ready, supported, block
   const { t } = useI18n();
   const { session, step, phase, pause, resume, reset, startCreatedDataset, confirmPosition } = guide;
   const warning = guide.reflectanceWarning;
+  const brightWhite = warning?.code === "box_bare_white_above_reference";
   const active = !!session || guide.busy || phase === "done";
   const handleSetupStart = useCallback(() => {
     void startCreatedDataset(setup.create);
@@ -79,16 +80,22 @@ export default function GuideCaptureTask({ guide, setup, ready, supported, block
       aria-live="polite"
     >
       {warning && (
-        <StatusBanner tone="warning" role="alert" title={t(warning.code)}>
+        <StatusBanner tone={brightWhite ? "warning" : "error"} role="alert" title={t(warning.code)}>
           <p className="text-xs font-medium tabular-nums">
             {warning.reflectance_percent_xyz.map((value, index) => `${"XYZ"[index]} ${value.toFixed(2)}%`).join(" · ")}
           </p>
+          {brightWhite && <p className="text-xs leading-5">{t("box_bare_white_above_reference_detail")}</p>}
           <ol className="list-decimal space-y-0.5 ps-4 text-xs leading-5">
             <li>{t("box_reflectance_check_face")}</li>
             <li>{t("box_reflectance_check_diffuser")}</li>
-            <li>{t("box_reflectance_check_recalibrate")}</li>
+            <li>{t(brightWhite ? "box_bare_white_calibration_option" : "box_reflectance_check_recalibrate")}</li>
           </ol>
-          <p className="text-xs leading-5">{t("box_reflectance_blocked")}</p>
+          {!brightWhite && <p className="text-xs leading-5">{t("box_reflectance_blocked")}</p>}
+          {guide.canConfirmReflectance && (
+            <Button variant="secondary" tone={brightWhite ? "default" : "danger"}
+              label={t(brightWhite ? "box_bare_white_confirm" : "box_reflectance_confirm_anomaly")}
+              onClick={guide.confirmReflectance} />
+          )}
         </StatusBanner>
       )}
 
@@ -252,7 +259,7 @@ export default function GuideCaptureTask({ guide, setup, ready, supported, block
             ) : session ? (
               <>
                 <Button
-                  label={t(captureComplete ? "box_guide_retry_generation" : "box_guide_resume")}
+                  label={t(captureComplete ? "box_guide_retry_generation" : warning ? "box_reflectance_remeasure" : "box_guide_resume")}
                   disabled={!ready && !captureComplete}
                   onClick={resume}
                   className="min-w-[9.5rem]"

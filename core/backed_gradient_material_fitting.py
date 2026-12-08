@@ -174,14 +174,14 @@ def fit_backed_gradient_material(snapshot: Mapping[str, Any], reference: BackedG
                       "predicted_percent_xyz": forecast.tolist(), **_summary(held, forecast)})
         held_rows.extend(held)
         held_predictions.extend(forecast)
-    estimate = model.predict_backed(component, "W", 3.)
+    estimate = model.predict_backed_relative_xyz(component, "W", 3.)
     callback("complete", 1.)
     return {"schema_version": "1.0", "kind": "lumina_box_backed_gradient_material_fit", **_source(snapshot),
             "optical_model_id": SPECTRAL_SMOOTH_MODEL_ID, "algorithm_id": MATERIAL_FIT_ALGORITHM_ID,
             "objective_id": SPECTRAL_SMOOTH_OBJECTIVE_ID, "component": component.to_dict(), "reference": reference.to_dict(),
             "status": "complete" if converged else "not_converged", "converged": converged, "attempts": attempts,
-            "estimated_rgb": km_relative_xyz_to_srgb_uint8(estimate / 100.).tolist(),
-            "estimated_xyz": (estimate / 100.).tolist(), **_summary(rows, predicted),
+            "estimated_rgb": km_relative_xyz_to_srgb_uint8(estimate).tolist(),
+            "estimated_xyz": estimate.tolist(), **_summary(rows, predicted),
             "sample_predictions": [{"record_id": row.get("record_id"), "backing": row["backing"],
                                     "overlay_mm": row["overlay_mm"], "measured_percent_xyz": row["reflectance_percent_xyz"],
                                     "predicted_percent_xyz": values.tolist()}
@@ -458,7 +458,7 @@ def fit_backed_gradient_material_group(snapshot: Mapping[str, Any], *,
     for index, (entry, component, key) in enumerate(zip(problem.materials, components, problem.keys, strict=True)):
         positions = np.flatnonzero(problem.material_indices == index)
         rows = problem.material_rows[index]
-        estimate = model.predict_backed(component, "W", 3.) / 100.
+        estimate = model.predict_backed_relative_xyz(component, "W", 3.)
         fits[key] = {"schema_version": "1.0", "kind": "lumina_box_backed_gradient_material_fit", **_source(entry),
                      "optical_model_id": SPECTRAL_SMOOTH_MODEL_ID, "algorithm_id": GROUP_FIT_ALGORITHM_ID,
                      "objective_id": SPECTRAL_SMOOTH_OBJECTIVE_ID, "component": component.to_dict(), "reference": reference.to_dict(),

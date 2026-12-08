@@ -70,7 +70,7 @@ HYBRID_CANDIDATE_ALGORITHM_VERSION = "hybrid-v3"
 KM_CANDIDATE_SCHEMA_VERSION = "1.0"
 KM_CANDIDATE_ALGORITHM_VERSION = "km-xyz-hybrid-v2"
 SPECTRAL_CANDIDATE_ALGORITHM_VERSION = "box-spectral-hybrid-v1"
-BACKED_GRADIENT_CANDIDATE_ALGORITHM_VERSION = "box-backed-gradient-hybrid-v3"
+BACKED_GRADIENT_CANDIDATE_ALGORITHM_VERSION = "box-backed-gradient-hybrid-v4-physical-xyz"
 
 
 def _model_cache_contract(model_id: str) -> tuple[str, str, str]:

@@ -22,9 +22,14 @@ def reflectance_warning(record: dict[str, Any]) -> dict[str, Any] | None:
                 if value > maximum or (minimum is not None and value < minimum)]
     if not channels:
         return None
+    bright_white = bare_white and all(value >= 85 for value in xyz)
     return {
-        "code": "box_bare_white_out_of_range" if bare_white else "box_reflectance_out_of_range",
+        "code": ("box_bare_white_above_reference" if bright_white else
+                 "box_bare_white_out_of_range" if bare_white else "box_reflectance_out_of_range"),
         "message": (
+            "This white reflects more light than the stored hardware white reference, or the measurement setup changed. "
+            "The optical model supports brighter backing materials. Check the contact face and diffuser before confirming."
+        ) if bright_white else (
             "Reflection is outside the expected range for a Box calibrated to 98% white. "
             "Check that calibration and measurement use the same smooth print-bed face and diffuser setup. "
             "Redo hardware white and black calibration, then remeasure the white piece in place to check for about 98%."
@@ -40,7 +45,14 @@ def reflectance_warning(record: dict[str, Any]) -> dict[str, Any] | None:
 def require_confirmed_reflectance(records: list[dict[str, Any]]) -> None:
     for record in records:
         warning = reflectance_warning(record)
-        if warning and record.get("capture_context", {}).get("reflectance_warning") != warning:
+        if warning is None:
+            continue
+        saved = record.get("capture_context", {}).get("reflectance_warning") or {}
+        # The first guardrail used the same code for both white conditions.
+        codes = {warning["code"]}
+        if warning["code"] == "box_bare_white_above_reference":
+            codes.add("box_bare_white_out_of_range")
+        if saved.get("code") not in codes or saved.get("reflectance_percent_xyz") != warning["reflectance_percent_xyz"]:
             raise BoxReflectanceOutOfRangeError(warning)
 
 

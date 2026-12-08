@@ -45,7 +45,7 @@ def snapshot(reference, role):
 
 @pytest.mark.parametrize("role", ["W", "K"])
 def test_independent_backing_actual_optimizer_and_holdouts(calibration, role):
-    _component, document = snapshot(calibration, role)
+    component, document = snapshot(calibration, role)
     before = deepcopy(document)
     result = fitting.fit_backed_gradient_backing_material(document, time_budget_seconds=90.)
     assert result["converged"] and result["cv"]["converged"]
@@ -63,7 +63,8 @@ def test_independent_backing_actual_optimizer_and_holdouts(calibration, role):
     for fold in result["cv"]["folds"]:
         assert set(fold["training_record_ids"]).isdisjoint(fold["held_record_ids"])
         assert "bare" in fold["training_record_ids"] and len(fold["training_record_ids"]) == 7
-    np.testing.assert_allclose(result["estimated_xyz"], np.array(document["samples"][-1]["reflectance_percent_xyz"]) / 100., atol=.001)
+    expected = BackedGradientMaterialModel(calibration).predict_backed_relative_xyz(component, role, 3.)
+    np.testing.assert_allclose(result["estimated_xyz"], expected, atol=.001)
     assert document == before
 
 

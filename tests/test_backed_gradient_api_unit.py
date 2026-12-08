@@ -98,7 +98,7 @@ def test_normal_white_and_bright_yellow_are_saved_without_warning(context, white
 
 
 @pytest.mark.parametrize(("symbol", "thickness", "xyz", "code", "channels"), [
-    ("W", 0, [122.9, 122.8, 132.4], "box_bare_white_out_of_range", ["X", "Y", "Z"]),
+    ("W", 0, [122.9, 122.8, 132.4], "box_bare_white_above_reference", ["X", "Y", "Z"]),
     ("W", 0, [98, 98, 84.9], "box_bare_white_out_of_range", ["Z"]),
     ("Y", .08, [110, 111, 18], "box_reflectance_out_of_range", ["Y"]),
 ])
@@ -160,7 +160,7 @@ def test_device_capture_warning_and_legacy_read_only_compatibility(context):
     assert client.get(path + "/export").status_code == 200
     fit = client.post(path + "/fit-runs", json={})
     assert fit.status_code == 422, fit.text
-    assert fit.json()["detail"]["code"] == "box_bare_white_out_of_range"
+    assert fit.json()["detail"]["code"] == "box_bare_white_above_reference"
 
 
 def test_delete_dataset_removes_ordinary_capture_and_protects_ready_backings(context):

@@ -6,7 +6,7 @@ export type BackedGradientBacking = "W" | "K";
 export type BackedGradientRole = "coated" | "bare_backing";
 export type BackedGradientXYZ = [number, number, number];
 export interface BoxReflectanceWarning {
-  code: "box_bare_white_out_of_range" | "box_reflectance_out_of_range";
+  code: "box_bare_white_above_reference" | "box_bare_white_out_of_range" | "box_reflectance_out_of_range";
   reflectance_percent_xyz: BackedGradientXYZ;
 }
 
@@ -14,7 +14,8 @@ export function getBoxReflectanceWarning(error: unknown): BoxReflectanceWarning 
   const detail = (error as { response?: { data?: { detail?: Partial<BoxReflectanceWarning> } } } | null)
     ?.response?.data?.detail;
   const xyz = detail?.reflectance_percent_xyz;
-  if ((detail?.code === "box_bare_white_out_of_range" || detail?.code === "box_reflectance_out_of_range")
+  if ((detail?.code === "box_bare_white_above_reference" || detail?.code === "box_bare_white_out_of_range"
+    || detail?.code === "box_reflectance_out_of_range")
     && Array.isArray(xyz) && xyz.length === 3 && xyz.every(Number.isFinite)) {
     return { code: detail.code, reflectance_percent_xyz: xyz };
   }

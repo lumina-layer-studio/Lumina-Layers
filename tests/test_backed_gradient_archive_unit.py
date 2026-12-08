@@ -38,7 +38,7 @@ def test_portable_archive_roundtrip_preserves_raw_history_and_predictions(tmp_pa
     assert restored["reference"] == fit["reference"]
     component = BackedGradientComponent.from_dict(restored["component"])
     model = BackedGradientMaterialModel(BackedGradientReference.from_dict(restored["reference"]))
-    expected = model.predict_backed(component, "W", 3.) / 100.
+    expected = model.predict_backed_relative_xyz(component, "W", 3.)
     np.testing.assert_allclose(restored["estimated_xyz"], expected)
 
 
@@ -81,7 +81,7 @@ def test_same_input_with_different_optical_result_requires_explicit_overwrite(tm
     shifted = deepcopy(fit)
     shifted["component"]["coefficients"][0] += .35
     model = BackedGradientMaterialModel(BackedGradientReference.from_dict(shifted["reference"]))
-    predicted = model.predict_backed(BackedGradientComponent.from_dict(shifted["component"]), "W", 3.) / 100.
+    predicted = model.predict_backed_relative_xyz(BackedGradientComponent.from_dict(shifted["component"]), "W", 3.)
     assert not np.allclose(original["estimated_xyz"], predicted)
     for differing in (shifted, {**fit, "rmse_pp": 2.0}, {**fit, "status": "converged"}):
         with pytest.raises(MaterialArchiveConflictError):

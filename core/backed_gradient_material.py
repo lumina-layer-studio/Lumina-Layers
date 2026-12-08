@@ -231,8 +231,16 @@ class BackedGradientMaterialModel:
         )
         self._backing_ports: dict[tuple[str, tuple[int, ...], tuple[float, ...]], OpticalPort] = {}
 
+    def predict_slab_relative_xyz(self, component: BackedGradientComponent, thickness_mm: float) -> np.ndarray:
+        """Return the modeled physical reflectance of one finite slab."""
+        return self._reporter._whole_response(_bulk(component, thickness_mm))
+
     def predict_backed(self, component: BackedGradientComponent, backing: str,
                        overlay_mm: float | np.ndarray) -> np.ndarray:
+        return self._reporter.report_relative_xyz(self.predict_backed_relative_xyz(component, backing, overlay_mm))
+
+    def predict_backed_relative_xyz(self, component: BackedGradientComponent, backing: str,
+                                    overlay_mm: float | np.ndarray) -> np.ndarray:
         """Predict an overlay on its actual three-minus-overlay backing.
         预测覆层及实际三毫米减覆层厚度的背板。
 
@@ -241,7 +249,7 @@ class BackedGradientMaterialModel:
             backing: W or K actual selected backing.（实际选用的白或黑背板。）
             overlay_mm: Actual overlay thickness.（实际覆层厚度。）
         Returns:
-            Native percent XYZ, without upper clipping.（原始百分比 XYZ，不裁切上限。）
+            Physical relative XYZ before the instrument observation map.
         """
         thickness = np.asarray(overlay_mm, dtype=float)
         if backing not in ("W", "K") or not np.isfinite(thickness).all() or np.any(thickness < 0) or np.any(thickness > 3):
@@ -250,10 +258,17 @@ class BackedGradientMaterialModel:
         if key not in self._backing_ports:
             material = self.backings[backing]
             self._backing_ports[key] = _bulk(material, 3. - thickness)
-        return self._reporter._report(combine_optical_layers(_bulk(component, thickness), self._backing_ports[key]))
+        return self._reporter._whole_response(combine_optical_layers(_bulk(component, thickness), self._backing_ports[key]))
 
     def predict_recipes(self, materials: Sequence[BackedGradientComponent], recipes: np.ndarray,
                         layer_mm: float, *, backing: BackedGradientComponent, backing_mm: float) -> np.ndarray:
+        return self._reporter.report_relative_xyz(self.predict_recipes_relative_xyz(
+            materials, recipes, layer_mm, backing=backing, backing_mm=backing_mm,
+        ))
+
+    def predict_recipes_relative_xyz(self, materials: Sequence[BackedGradientComponent], recipes: np.ndarray,
+                                     layer_mm: float, *, backing: BackedGradientComponent,
+                                     backing_mm: float) -> np.ndarray:
         """Predict bottom-to-top recipes, batching and reusing repeated prefixes.
         预测由底至面的配方，批量复用重复的层组前缀。
 
@@ -264,7 +279,7 @@ class BackedGradientMaterialModel:
             backing: Actual printed backing component.（实际打印背板组件。）
             backing_mm: Physical backing thickness.（实际背板厚度。）
         Returns:
-            Floating percent XYZ per recipe.（每个配方的浮点百分比 XYZ。）
+            Physical relative XYZ per recipe before the instrument observation map.
         """
         rows = np.asarray(recipes)
         if (rows.ndim != 2 or rows.dtype.kind not in "iu" or not materials
@@ -278,16 +293,11 @@ class BackedGradientMaterialModel:
         from core.backed_gradient_recipe_kernel import pack_ports, predict_compiled
 
         if predict_compiled is not None and len(rows) >= 256:
-            reporter = self._reporter
-            black = reporter.anchors["K"]
-            gain = (reporter.anchors["W"] - black) / (
-                reporter._white_latent - reporter._black_latent
-            )
             return predict_compiled(
                 rows, np.stack([pack_ports(layer) for layer in layers]), pack_ports(base),
                 pack_ports(outer_surface_port(45.)[0]),
                 pack_ports(reverse_optical_port(outer_surface_port(0.)[0])),
-                reporter._basis.weights, black, gain, reporter._black_latent,
+                self._reporter._basis.weights,
             )
         output = np.empty((len(rows), 3))
         layer_ports = tuple(np.stack([port[index] for port in layers]) for index in range(4))
@@ -301,5 +311,5 @@ class BackedGradientMaterialModel:
                 front = tuple(value[codes % len(materials)] for value in layer_ports)
                 ports = combine_optical_layers(front, rear)
                 prefix = inverse
-            output[start:start + len(block)] = self._reporter._report(ports)[prefix]
+            output[start:start + len(block)] = self._reporter._whole_response(ports)[prefix]
         return output

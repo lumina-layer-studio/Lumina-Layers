@@ -68,7 +68,7 @@ def _fit_initial_independent_backings(snapshot: dict, progress) -> dict:
     from core.backed_gradient_material_fitting import fit_backed_gradient_reference
     from core.backed_gradient_store import _digest
     from core.km_xyz import km_relative_xyz_to_srgb_uint8
-    import numpy as np
+    from core.backed_gradient_material import BackedGradientMaterialModel, BackedGradientReference
 
     peer = snapshot["opposite"]["snapshot"]
     materials = {snapshot["role"]: snapshot, peer["role"]: peer}
@@ -87,9 +87,12 @@ def _fit_initial_independent_backings(snapshot: dict, progress) -> dict:
     reference["source"].update(independent_backings=True,
                                backing_material_ids={role: item["material_id"] for role, item in materials.items()})
     reference["reference_id"] = _digest({key: value for key, value in reference.items() if key != "reference_id"})
+    optical = BackedGradientReference.from_dict(reference)
+    model = BackedGradientMaterialModel(optical)
 
     def own_result(item: dict) -> dict:
-        xyz = np.asarray(item["bare_xyz"]) / 100.
+        component = optical.white if item["role"] == "W" else optical.black
+        xyz = model.predict_backed_relative_xyz(component, item["role"], 3.)
         return {"schema_version": "1.0", "kind": "lumina_box_backed_gradient_backing_fit",
                 **{key: item[key] for key in ("dataset_id", "dataset_revision", "input_hash", "selected_record_ids")},
                 "status": fitted["status"], "converged": fitted["converged"],

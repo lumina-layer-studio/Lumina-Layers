@@ -48,7 +48,7 @@ def prediction_envelope(model: BackedGradientModel, alternatives: Sequence[Backe
         Explored widths and per-recipe values.（已探索宽度和逐配方数值。）
     """
     codes = tuple(recipes or canonical_recipes())
-    predictions = np.array([candidate.predict_recipes(codes, backing) / 100
+    predictions = np.array([candidate.predict_recipes_relative_xyz(codes, backing)
                             for candidate in (model, *alternatives)])
     width = np.ptp(predictions, axis=0) * 100
     lab = km_relative_xyz_to_lab(predictions)
@@ -92,7 +92,7 @@ def build_comparison(models: Mapping[str, dict], *,
         predicted[backing] = {}
         envelopes[backing] = {}
         for family, operator in operators.items():
-            xyz = operator.predict_recipes(codes, backing) / 100
+            xyz = operator.predict_recipes_relative_xyz(codes, backing)
             predicted[backing][family] = {"xyz": xyz, "rgb": km_relative_xyz_to_srgb_uint8(xyz)}
             envelopes[backing][family] = prediction_envelope(operator, (alternatives or {}).get(family, ()), backing, codes)
         predicted[backing]["delta"] = delta_e_2000(

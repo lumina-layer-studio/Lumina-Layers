@@ -30,6 +30,7 @@ SPECTRAL_PARAMETERIZATION_ID = "color_k4_white_k_power_black_gray_s_power_forwar
 SPECTRAL_SURFACE_MODEL_ID = "fixed_n1p5_air45_front_air0_rear_once/v1"
 SPECTRAL_INTERNAL_INTERFACES_ID = "touching_no_air"
 SPECTRAL_OBSERVATION_MAPPING_ID = "fixed_measured_bare_W3_K3_once/v1"
+PHYSICAL_COLOR_SCALE_ID = "box_optical_port_relative_xyz/v1"
 _LOG_LOWER = np.log(1e-6)
 _LOG_UPPER = np.log(200.)
 _COLOR_FIELDS = (
@@ -187,7 +188,10 @@ class BackedGradientTransport:
         return result
 
     def _report(self, bulk: OpticalPort) -> np.ndarray:
-        response = self._whole_response(bulk)
+        return self.report_relative_xyz(self._whole_response(bulk))
+
+    def report_relative_xyz(self, response: np.ndarray) -> np.ndarray:
+        """Apply the instrument observation map after physical propagation."""
         white, black = self._white_latent, self._black_latent
         observed = self.anchors["K"] + (self.anchors["W"] - self.anchors["K"]) * (response - black) / (white - black)
         return np.maximum(observed, 0.)
@@ -246,6 +250,12 @@ class BackedGradientTransport:
 
     def predict_recipes(self, recipes_visible_to_back: Sequence[str], backing: str,
                         layer_mm: float = .08, *, backing_mm: float | None = None) -> np.ndarray:
+        return self.report_relative_xyz(self.predict_recipes_relative_xyz(
+            recipes_visible_to_back, backing, layer_mm, backing_mm=backing_mm,
+        ))
+
+    def predict_recipes_relative_xyz(self, recipes_visible_to_back: Sequence[str], backing: str,
+                        layer_mm: float = .08, *, backing_mm: float | None = None) -> np.ndarray:
         """Compose touching layers from the backing toward the observed face.
         从实体背板向测量面逐层组合，紧贴层间不插入空气界面。
 
@@ -258,8 +268,7 @@ class BackedGradientTransport:
                 bare anchors always remain three mm.（可选独立打印物体的实际背板厚度；裸锚仍为三毫米。）
 
         Returns:
-            One whole-stack native percent XYZ per recipe.
-                （每个配方对应的完整层组设备 XYZ 百分数。）
+            Whole-stack physical relative XYZ, before the device observation map.
         """
         recipes = tuple(recipes_visible_to_back)
         if (not recipes or any(not isinstance(recipe, str) or not recipe for recipe in recipes)
@@ -282,7 +291,7 @@ class BackedGradientTransport:
                     combined = combine_optical_layers(self._bulk_port(symbol, layer_mm), rear)
                     for destination, value in zip(port, combined, strict=True):
                         destination[indices] = value
-        return self._report(port)
+        return self._whole_response(port)
 
     def to_parameters(self) -> dict:
         """Export the independent spectral schema and fixed observation boundaries.

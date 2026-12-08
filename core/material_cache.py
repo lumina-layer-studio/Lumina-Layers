@@ -68,6 +68,7 @@ from core.material_optical_runtime import (
 )
 from core.lumina_box_spectral import LUMINA_BOX_SPECTRAL_MODEL_ID
 from core.backed_gradient_smooth import SPECTRAL_SMOOTH_MODEL_ID
+from core.backed_gradient_transport import PHYSICAL_COLOR_SCALE_ID
 from core.task_parallelism import task_parallelism_worker_scope
 
 _log = get_logger(__name__)
@@ -212,6 +213,7 @@ def describe_material(mat: MaterialParams) -> dict[str, Any]:
             raise ValueError("Box black/white gradient parameters are incomplete")
         payload = {
             "model_id": model_id,
+            "color_scale_id": PHYSICAL_COLOR_SCALE_ID,
             "component": mat.backed_gradient_component.to_dict(),
             "reference": {key: value for key, value in mat.backed_gradient_reference.to_dict().items() if key != "source"},
             "backing_component": (

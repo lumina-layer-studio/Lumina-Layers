@@ -206,6 +206,14 @@ class BackedGradientRGB:
 
     def predict_recipes(self, recipes_visible_to_back: Sequence[str], backing: str,
                         layer_mm: float = .08, *, backing_mm: float | None = None) -> np.ndarray:
+        return self.report(self._recipe_response(recipes_visible_to_back, backing, layer_mm, backing_mm=backing_mm))
+
+    def predict_recipes_relative_xyz(self, recipes_visible_to_back: Sequence[str], backing: str,
+                                     layer_mm: float = .08) -> np.ndarray:
+        return self._recipe_response(recipes_visible_to_back, backing, layer_mm) @ _RGB_TO_RELATIVE_XYZ.T
+
+    def _recipe_response(self, recipes_visible_to_back: Sequence[str], backing: str,
+                         layer_mm: float, *, backing_mm: float | None = None) -> np.ndarray:
         """Compose recipes with an actual finite backing, retaining three-mm anchors.
         用实际有限厚度背板组合配方，裸参考锚始终保持三毫米。
 
@@ -218,7 +226,7 @@ class BackedGradientRGB:
                 （可选的历史实物背板厚度。）
 
         Returns:
-            One reported XYZ vector per recipe.（每个配方对应一组 XYZ 报告值。）
+            One physical linear RGB vector per recipe.
         """
         recipes = tuple(recipes_visible_to_back)
         if (not recipes or any(not isinstance(recipe, str) or not recipe for recipe in recipes)
@@ -242,7 +250,7 @@ class BackedGradientRGB:
                 indices = np.array([i for i, recipe in enumerate(recipes) if recipe[column] == symbol], dtype=int)
                 if indices.size:
                     response[indices] = self.add_material(symbol, layer_mm, response[indices])
-        return self.report(response)
+        return response
 
     def to_parameters(self) -> dict:
         """Serialize independent RGB coefficients and their fixed observation contract.

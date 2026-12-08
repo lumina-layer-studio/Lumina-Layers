@@ -99,7 +99,7 @@ def fit_backed_gradient_backing_material(snapshot: Mapping[str, Any], *,
                       "predicted_percent_xyz": forecast.tolist(), **material_fitting._summary(held, forecast)})
         held_rows.extend(held)
         held_predictions.extend(forecast)
-    estimate = model.predict_backed(component, role, 3.)
+    estimate = model.predict_backed_relative_xyz(component, role, 3.)
     callback("complete", 1.)
     return {
         "schema_version": "1.0", "kind": "lumina_box_backed_gradient_material_fit",
@@ -108,8 +108,8 @@ def fit_backed_gradient_backing_material(snapshot: Mapping[str, Any], *,
         "objective_id": SPECTRAL_SMOOTH_OBJECTIVE_ID, "component": component.to_dict(), "reference": reference.to_dict(),
         "opposite_component": opposite.to_dict(),
         "status": "complete" if converged else "not_converged", "converged": converged, "attempts": attempts,
-        "estimated_rgb": km_relative_xyz_to_srgb_uint8(estimate / 100.).tolist(),
-        "estimated_xyz": (estimate / 100.).tolist(), **material_fitting._summary(rows, predicted),
+        "estimated_rgb": km_relative_xyz_to_srgb_uint8(estimate).tolist(),
+        "estimated_xyz": estimate.tolist(), **material_fitting._summary(rows, predicted),
         "capture_history": deepcopy(snapshot.get("capture_history", originals)),
         "sample_predictions": [
             {"record_id": raw.get("record_id"), "sample_role": raw.get("sample_role", "coated"),

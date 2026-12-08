@@ -18,6 +18,9 @@ class BackedGradientModel(Protocol):
     def predict_recipes(self, recipes_visible_to_back: Sequence[str], backing: str,
                         layer_mm: float = .08) -> np.ndarray: ...
 
+    def predict_recipes_relative_xyz(self, recipes_visible_to_back: Sequence[str], backing: str,
+                                     layer_mm: float = .08) -> np.ndarray: ...
+
     def to_parameters(self) -> dict: ...
 
 

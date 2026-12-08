@@ -181,6 +181,10 @@ class BackedGradientOptics:
 
     def predict_recipes(self, recipes_visible_to_back: Sequence[str], backing: str,
                         layer_mm: float = .08) -> np.ndarray:
+        return self.report(self.predict_recipes_relative_xyz(recipes_visible_to_back, backing, layer_mm))
+
+    def predict_recipes_relative_xyz(self, recipes_visible_to_back: Sequence[str], backing: str,
+                                     layer_mm: float = .08) -> np.ndarray:
         """Predict arbitrary visible-to-back recipes with a physical finite backing.
         预测可见面向内的配方，并计算剩余厚度的实体背板。
 
@@ -191,7 +195,7 @@ class BackedGradientOptics:
             layer_mm: Each upper layer's thickness.（每个上部层的厚度。）
 
         Returns:
-            One reported XYZ vector per recipe.（每个配方的报告 XYZ 向量。）
+            One physical relative XYZ vector per recipe.
         """
         recipes = tuple(recipes_visible_to_back)
         if not recipes or len({len(recipe) for recipe in recipes}) != 1:
@@ -209,7 +213,7 @@ class BackedGradientOptics:
                 indices = np.array([i for i, recipe in enumerate(recipes) if recipe[column] == symbol])
                 if len(indices):
                     response[indices] = self.add_material(symbol, layer_mm, response[indices])
-        return self.report(response)
+        return response
 
     def to_parameters(self) -> dict:
         """Serialize effective coefficients with their model and observation boundaries.

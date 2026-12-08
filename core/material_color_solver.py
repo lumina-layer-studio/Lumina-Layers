@@ -300,10 +300,10 @@ def _backed_gradient_forward_batch_relative_xyz(
         reference.reference_id, reference.white, reference.black,
         tuple(reference.anchors["W"]), tuple(reference.anchors["K"]),
     )
-    return model.predict_recipes(
+    return model.predict_recipes_relative_xyz(
         [material.backed_gradient_component for material in materials], recipes, layer_height_mm,
         backing=backing, backing_mm=materials[0].backed_gradient_backing_thickness_mm,
-    ) / 100.0
+    )
 
 
 def _spectral_forward_batch_relative_xyz(

@@ -23,6 +23,37 @@ For the initial backing setup, measure seven white-on-black and seven
 black-on-white samples, plus bare 3 mm white and black references. Reuse the
 setup for subsequent filaments. Existing backed-gradient readings can be resumed.
 
+## 两种基准分别做什么 / Hardware calibration and printed backings
+
+**硬件白／黑校准**保存在标定盒主板上。它用白、黑参考片的传感器读数确定
+盒子的报告尺度。打开**设备工具**执行白基准和黑基准校准。校准和测量均使用
+贴热床的光滑面，匀光板装卸状态保持一致。白校后让白片留在原位复测，读数
+应接近 **98%**。一组样片请用同一套硬件校准。若中途重校，重测这一组。
+
+**Hardware white and black calibration** is stored on the Box. The sensor readings
+from the calibration pieces set the scale of its reported percentages. Run both
+calibrations in **Device tools**. Use the smooth face that touched the print bed
+and keep the diffuser in the same configuration. After white calibration, leave
+the reference piece in place and remeasure it. Expect about **98%**. Use the same
+hardware calibration for the entire batch. Remeasure the batch if you recalibrate.
+
+**软件色卡底材**是制作梯度条用的真实耗材，包括两张 3 mm 纯白、纯黑片和
+黑白互叠梯度条。先在引导页采集并保存这组底材，再用它采其他耗材。四通量模型
+用实际白、黑底材和厚度计算颜色，保留各自的反射率。白背板超过 **105%**
+可能只是比主板存的白基准更亮。确认测量面和匀光板一致后可保存原读数。裸白
+低于 **85%** 或普通反射读数超过 **110%** 时，先检查摆位和校准，再重测。
+若确认这次异常读数仍需保留，可显式确认保存，档案会保留告警。
+
+**Printed backings** are the actual filaments used to print the gradient strips.
+Measure the bare 3 mm white and black pieces and the two sets of cross-backed
+gradients in the guided workspace before collecting other filaments. The
+four-flux model uses the actual printed materials and thicknesses to predict
+reflectance. A white backing above **105%** may be brighter than the hardware
+reference. Check the sample face and diffuser, then confirm to keep the reading.
+If bare white reads below **85%**, or an ordinary reflection exceeds **110%**,
+check positioning and calibration before remeasuring. If you need to keep an
+anomalous reading, confirm it explicitly. The archive retains the warning.
+
 ## 采集与使用 / Capture and use
 
 1. 点击 **新建耗材**，填写名称、品牌、材质并选择背板耗材。

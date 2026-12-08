@@ -47,17 +47,29 @@ def backed_palette():
 
 
 @pytest.mark.parametrize("backing,index", [("W", 3), ("K", 4)])
-def test_all_1024_recipes_retain_version3_prediction_and_layer_order(backed_palette, backing, index):
+def test_all_1024_recipes_use_physical_prediction_and_retain_layer_order(backed_palette, backing, index):
     original, materials = backed_palette
     codes = ["".join(recipe) for recipe in product("RYBW", repeat=5)]
     indices = {symbol: i for i, symbol in enumerate("RYBWK")}
     recipes = np.array([[indices[symbol] for symbol in reversed(recipe)] for recipe in codes])
     bound = bind_material_backing(materials, index, 2.6)
     actual = predict_material_recipes_colorimetry(recipes, bound, .08, "white" if backing == "W" else "black")
-    expected = original.predict_recipes(codes, backing) / 100.
+    expected = original.predict_recipes_relative_xyz(codes, backing)
     np.testing.assert_allclose(actual.matching_xyz, expected, atol=2e-14)
     np.testing.assert_allclose(forward_model(recipes[1], bound, .08), km_relative_xyz_to_linear_srgb(expected[1]))
     np.testing.assert_array_equal(predict_material_recipe_srgb(recipes[1], bound, .08), actual.display_srgb[1])
+
+
+def test_box_gain_does_not_change_solver_colorimetry(backed_palette):
+    _, materials = backed_palette
+    recipes = np.array([[3] * 5, [4, 3, 1, 3, 3]])
+    reference = replace(materials[0].backed_gradient_reference,
+                        anchors={"W": (122.9, 122.8, 132.4), "K": (2., 3., 4.)})
+    shifted = [replace(material, backed_gradient_reference=reference) for material in materials]
+    actual = predict_material_recipes_colorimetry(recipes, bind_material_backing(shifted, 3, 2.6), .08)
+    expected = predict_material_recipes_colorimetry(recipes, bind_material_backing(materials, 3, 2.6), .08)
+    np.testing.assert_array_equal(actual.matching_xyz, expected.matching_xyz)
+    assert 0 < actual.matching_xyz[0, 1] < 1
 
 
 def test_print_backing_and_parameter_changes_invalidate_descriptors(backed_palette):
@@ -127,7 +139,7 @@ def test_dynamic_catalog_uses_its_own_version3_cache_namespace(backed_palette):
         min_layer_count=5, max_layer_count=6, candidate_budget=64, substrate="white",
     )
     assert key.algorithm_version == "dynamic-box-backed-gradient-ciede2000-v3"
-    assert key.candidate_source_version == "box-backed-gradient-hybrid-v3"
+    assert key.candidate_source_version == "box-backed-gradient-hybrid-v4-physical-xyz"
 
 
 @pytest.fixture

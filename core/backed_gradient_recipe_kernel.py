@@ -53,7 +53,6 @@ def _port(values: np.ndarray, band: int) -> TriangularPort:
 def _predict(
     recipes: np.ndarray, layers: np.ndarray, base: np.ndarray,
     front: np.ndarray, rear: np.ndarray, weights: np.ndarray,
-    black: np.ndarray, gain: np.ndarray, latent_black: np.ndarray,
 ) -> np.ndarray:
     output = np.zeros((len(recipes), 3), dtype=np.float64)
     front_port = _port(front, 0)
@@ -95,13 +94,6 @@ def _predict(
             response = state[0][1]
             for channel in range(3):
                 output[row, channel] += response * weights[channel, band]
-    for row in range(len(recipes)):
-        for channel in range(3):
-            output[row, channel] = max(
-                black[channel] + gain[channel] * (
-                    output[row, channel] - latent_black[channel]
-                ), 0.,
-            )
     return output
 
 

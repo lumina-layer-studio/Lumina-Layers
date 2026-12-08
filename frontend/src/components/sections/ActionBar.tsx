@@ -5,6 +5,7 @@ import Checkbox from "../ui/Checkbox"
 import CloseButton from "../ui/CloseButton"
 import { useSettingsStore } from "../../stores/settingsStore"
 import { supportsExternalSpool } from "../../stores/converter/nativeMaterialSelection"
+import { exportsSeparateBackingProject } from "../../stores/converter/sources"
 import { cardDividerClass } from "../ui/panelPrimitives"
 import BatchResultSummary from "../ui/BatchResultSummary"
 import LayerMaskViewerDialog from "../ui/LayerMaskViewerDialog"
@@ -62,8 +63,8 @@ export default function ActionBar() {
   const submitFullPipeline = useConverterStore((s) => s.submitFullPipeline)
   const threemfDiskPath = useConverterStore((s) => s.threemfDiskPath)
   const downloadUrl = useConverterStore((s) => s.downloadUrl)
-  const backingOutput = useConverterStore((s) => s.backingOutput)
-  const separatedBacking = useConverterStore((s) => s.separate_backing)
+  const downloadFormat = useConverterStore((s) => s.downloadFormat)
+  const separateBackingProject = useConverterStore(exportsSeparateBackingProject)
   const generateWarnings = useConverterStore((s) => s.generateWarnings)
   const sessionId = useConverterStore((s) => s.sessionId)
   const largeFormatEnabled = useConverterStore((s) => s.largeFormatEnabled)
@@ -437,14 +438,16 @@ export default function ActionBar() {
           downloadUrl={downloadUrl}
           generationPending={batchMode ? batchLoading : isGenerating}
           canSubmit={!nativeMaterialSelectionLoading && (batchMode ? canBatchSubmit && !batchLoading : canSubmitSlicerOutput && !isLoading && !replacePreviewLoading && contentCommitStatus !== "unknown")}
-          largeFormat={batchMode ? false : largeFormatEnabled || (separatedBacking && backingOutput === "separate_project")}
-          onAutoGenerate={async () => {
+          largeFormat={downloadUrl && downloadFormat
+            ? downloadFormat === "zip"
+            : !batchMode && (largeFormatEnabled || separateBackingProject)}
+          onAutoGenerate={async (onGenerated) => {
             if (batchMode) {
-              await submitBatch()
+              await submitBatch(onGenerated)
               const state = useConverterStore.getState()
               return state.downloadUrl ?? state.threemfDiskPath ?? null
             }
-            await submitFullPipeline()
+            await submitFullPipeline(onGenerated)
             const state = useConverterStore.getState()
             return state.downloadUrl ?? state.threemfDiskPath ?? null
           }}

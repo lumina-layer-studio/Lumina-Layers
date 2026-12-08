@@ -402,6 +402,20 @@ describe("ActionBar — auto batch mode", () => {
     expect(submitFullPipeline).not.toHaveBeenCalled();
   });
 
+  it("offers a retained ZIP for download after leaving large-format mode", () => {
+    useConverterStore.setState({
+      imageFile: makeFile("art.png"),
+      lut_name: "test_lut",
+      largeFormatEnabled: false,
+      downloadUrl: "/api/files/retained-zip",
+      downloadFormat: "zip",
+    });
+
+    render(<ActionBar />);
+
+    expect(capturedSlicerSelectorProps?.largeFormat).toBe(true);
+  });
+
   it("enables preview and automatic output before a native bundle session exists even when lut_name is empty", () => {
     useConverterStore.setState({
       batchMode: false,

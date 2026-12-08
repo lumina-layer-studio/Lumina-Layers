@@ -562,6 +562,18 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "这组耗材预设的共同设置无法组合。请选择可共同使用的原生预设，或导入切片软件中已配置好的 3MF 模板。",
     en: "These filament presets have incompatible shared settings. Choose compatible native presets or import a 3MF template configured in your slicer.",
   },
+  tool_capacity_exceeded: {
+    zh: "已选用 {selected} 个耗材槽位，当前机型最多支持 {capacity} 个。请减少耗材数量、关闭镀层或更换机型。",
+    en: "This print uses {selected} filament slots. The selected printer supports up to {capacity}. Use fewer filaments, turn off coating, or choose another printer.",
+  },
+  native_material_tool_capacity_without_counts: {
+    zh: "所需的耗材槽位超过当前机型上限。请减少耗材数量、关闭镀层或更换机型。",
+    en: "This print exceeds the selected printer’s filament slot limit. Use fewer filaments, turn off coating, or choose another printer.",
+  },
+  native_material_issue_unknown: {
+    zh: "当前耗材配置未通过检查。请检查耗材预设、打印板和机型设置后重试。",
+    en: "This filament configuration did not pass validation. Check the filament presets, build plate, and printer, then try again.",
+  },
   file_save_saved: { zh: "文件已保存", en: "File saved" },
   file_save_download_started: { zh: "已开始下载", en: "Download started" },
   file_save_failed: { zh: "保存失败，请检查文件名、目标目录权限和可用空间后重试。", en: "Save failed. Check the filename, folder permissions and available space, then retry." },

@@ -773,7 +773,8 @@ describe("native bundle converter flow", () => {
       previewGlbUrl: "/api/files/existing-preview.glb",
     });
 
-    const request = useConverterStore.getState().submitGenerate();
+    const onGenerated = vi.fn();
+    const request = useConverterStore.getState().submitGenerate(onGenerated);
     await vi.waitFor(() => expect(mocks.convertGenerateLargeFormat).toHaveBeenCalledOnce());
 
     useConverterStore.setState({ largeFormatEnabled: false });
@@ -800,8 +801,10 @@ describe("native bundle converter flow", () => {
     expect(useConverterStore.getState()).toMatchObject({
       isGenerating: false,
       downloadUrl: "/api/files/large-result.zip",
+      downloadFormat: "zip",
       threemfDiskPath: null,
     });
+    expect(onGenerated).not.toHaveBeenCalled();
   });
 
   it("clears loading without applying a stale generate response after only the session changes", async () => {
@@ -2335,8 +2338,8 @@ describe("native bundle converter flow", () => {
   ];
 
   it.each(generatedVectorGeometryCases)(
-    "keeps the lightweight preview authoritative for %s",
-    async (_label, overrides) => {
+    "publishes the expected generated preview for %s",
+    async (feature, overrides) => {
       mocks.convertGenerate.mockResolvedValueOnce({
         status: "ok",
         message: "Model generated",
@@ -2354,7 +2357,9 @@ describe("native bundle converter flow", () => {
 
       await useConverterStore.getState().submitGenerate();
 
-      expect(useConverterStore.getState().modelUrl).toBeNull();
+      expect(useConverterStore.getState().modelUrl).toBe(
+        feature === "cloisonne" ? "/api/files/generated-surface.glb" : null,
+      );
       expect(useConverterStore.getState().previewGlbUrl).toBe(
         "/api/files/flat-preview.glb",
       );

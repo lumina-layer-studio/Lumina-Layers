@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useSlicerStore } from "../../stores/slicerStore";
 import { useConverterStore } from "../../stores/converter";
+import type { GeneratedArtifactHandler } from "../../stores/converter/types";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useI18n } from "../../i18n/context";
 import {
@@ -167,10 +168,8 @@ interface SlicerSelectorProps {
   downloadUrl: string | null;
   canSubmit: boolean;
   generationPending?: boolean;
-  onAutoGenerate: () => Promise<string | null>;
+  onAutoGenerate: (onGenerated?: GeneratedArtifactHandler) => Promise<unknown>;
   largeFormat?: boolean;
-  getLatestDownloadUrl?: () => string | null;
-  getLatestThreemfDiskPath?: () => string | null;
   onArtifactAction?: () => void;
 }
 
@@ -181,8 +180,6 @@ export default function SlicerSelector({
   generationPending = false,
   onAutoGenerate,
   largeFormat,
-  getLatestDownloadUrl,
-  getLatestThreemfDiskPath,
   onArtifactAction,
 }: SlicerSelectorProps) {
   const slicers = useSlicerStore((s) => s.slicers);
@@ -296,10 +293,6 @@ export default function SlicerSelector({
   const outputHint = !isDetecting && !largeFormat
     ? slicerLinkHint ?? (!hasSlicers ? t("slicer_not_detected") : null)
     : null;
-  const resolveLatestDownloadUrl =
-    getLatestDownloadUrl ?? (() => useConverterStore.getState().downloadUrl);
-  const resolveLatestThreemfDiskPath =
-    getLatestThreemfDiskPath ?? (() => useConverterStore.getState().threemfDiskPath);
   const handleArtifactAction =
     onArtifactAction ?? (() => useConverterStore.getState().cleanupAfterDownload());
   const launchArtifactSource = downloadUrl ?? threemfDiskPath;
@@ -350,22 +343,22 @@ export default function SlicerSelector({
     }
   };
 
+  const generateFor = async (onGenerated: GeneratedArtifactHandler) => {
+    setIsAutoGenerating(true);
+    try {
+      await onAutoGenerate(onGenerated);
+    } catch {
+      // Generation reports errors through its owning store.
+    } finally {
+      setIsAutoGenerating(false);
+    }
+  };
+
   const handleDownloadOrGenerate = async () => {
     if (downloadUrl) {
       await triggerDownload(downloadUrl);
     } else {
-      setIsAutoGenerating(true);
-      try {
-        await onAutoGenerate();
-        const latestDownloadUrl = resolveLatestDownloadUrl();
-        if (latestDownloadUrl) {
-          await triggerDownload(latestDownloadUrl);
-        }
-      } catch {
-        // Error state is set by submitGenerate in ConverterStore
-      } finally {
-        setIsAutoGenerating(false);
-      }
+      await generateFor((source) => { void triggerDownload(source); });
     }
   };
 
@@ -375,25 +368,18 @@ export default function SlicerSelector({
       return;
     }
 
-    // Has slicers (normal mode)
-    if (launchArtifactSource) {
-      void launchSlicer(launchArtifactSource, activeSlicerId);
+    const openArtifact: GeneratedArtifactHandler = (source, format) => {
+      if (format !== "3mf") return;
+      const path = source.split(/[?#]/, 1)[0];
+      // Registry URLs carry opaque IDs. Local paths and named URLs must end in .3mf.
+      if (!/\.3mf$/i.test(path) && !/^\/api\/files\/[\w-]+$/.test(path)) return;
+      void launchSlicer(source, activeSlicerId);
       handleArtifactAction();
+    };
+    if (launchArtifactSource) {
+      openArtifact(launchArtifactSource, "3mf");
     } else {
-      setIsAutoGenerating(true);
-      try {
-        await onAutoGenerate();
-        const latestArtifactSource =
-          resolveLatestDownloadUrl() ?? resolveLatestThreemfDiskPath();
-        if (latestArtifactSource) {
-          void launchSlicer(latestArtifactSource, activeSlicerId);
-          handleArtifactAction();
-        }
-      } catch {
-        // Error state is set by submitGenerate in ConverterStore
-      } finally {
-        setIsAutoGenerating(false);
-      }
+      await generateFor(openArtifact);
     }
   };
 

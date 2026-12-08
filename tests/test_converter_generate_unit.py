@@ -350,19 +350,28 @@ def test_generate_response_forwards_embedded_wipe_tower_warning() -> None:
 
 
 @pytest.mark.asyncio
-async def test_large_format_raster_forwards_embedded_tile_warning(tmp_path) -> None:
+@pytest.mark.parametrize("pixels, total, tile", [
+    ((10, 10), (10.0, 10.0), (10.0, 10.0)),
+    ((720, 1280), (148.0, 263.1), (150.0, 263.0)),
+])
+async def test_large_format_raster_forwards_embedded_tile_warning(tmp_path, pixels, total, tile) -> None:
     image_path = tmp_path / "source.png"
     lut_path = tmp_path / "source.npy"
     tile_path = tmp_path / "tile.3mf"
-    Image.fromarray(np.zeros((10, 10, 3), dtype=np.uint8)).save(image_path)
+    source = Image.frombytes("L", pixels, bytes(i % 251 for i in range(pixels[0] * pixels[1])))
+    source.save(image_path)
     lut_path.write_bytes(b"lut")
     tile_path.write_bytes(b"3mf")
     store = SessionStore(ttl=1800)
     registry = FileRegistry()
     pool = MagicMock(spec=WorkerPoolManager)
-    pool.submit = AsyncMock(
-        return_value={"threemf_path": str(tile_path), "glb_path": None, "status_msg": "ok"}
-    )
+    async def generate_tile(worker, path, lut, params):
+        with Image.open(path) as cropped:
+            assert cropped.size == source.size
+            assert cropped.tobytes() == source.tobytes()
+        return {"threemf_path": str(tile_path), "glb_path": None, "status_msg": "ok"}
+
+    pool.submit = AsyncMock(side_effect=generate_tile)
     request = LargeFormatConvertGenerateRequest(
         lut_name="test_lut",
         modeling_mode=ModelingMode.HIGH_FIDELITY,
@@ -380,10 +389,10 @@ async def test_large_format_raster_forwards_embedded_tile_warning(tmp_path) -> N
                 recipe_overrides=None,
                 recipe_override_masks_path=None,
                 material_matrix_path=None,
-                total_width_mm=10.0,
-                total_height_mm=10.0,
-                tile_width_mm=10.0,
-                tile_height_mm=10.0,
+                total_width_mm=total[0],
+                total_height_mm=total[1],
+                tile_width_mm=tile[0],
+                tile_height_mm=tile[1],
                 request=request,
                 session_data={},
                 sid="warning-session",
@@ -391,6 +400,7 @@ async def test_large_format_raster_forwards_embedded_tile_warning(tmp_path) -> N
                 registry=registry,
                 pool=pool,
             )
+        assert result["grid_cols"] == result["grid_rows"] == result["tile_count"] == 1
         assert result["warnings"] == [warning_code]
     finally:
         store.clear_all()
@@ -464,6 +474,41 @@ async def test_large_format_raster_memory_error_cancels_pending_tiles(tmp_path) 
         registry.clear_all()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enable_cloisonne", [False, True])
+async def test_large_format_svg_uses_crisp_colors_without_changing_cloisonne(
+    enable_cloisonne: bool,
+) -> None:
+    class RasterizationReached(Exception):
+        pass
+
+    request = SimpleNamespace(modeling_mode=ModelingMode.HIGH_FIDELITY,
+                              svg_pixels_per_mm=20.0, enable_cloisonne=enable_cloisonne)
+    with (
+        patch("api.routers.converter.generate.rasterize_svg",
+              side_effect=RasterizationReached) as ordinary,
+        patch("core.cloisonne.rasterize_cloisonne_svg",
+              side_effect=RasterizationReached) as cloisonne,
+        pytest.raises(RasterizationReached),
+    ):
+        await _generate_large_format_raster(
+            image_path="source.svg", lut_path="unused.npy", source_basename="source",
+            recipe_overrides=None, recipe_override_masks_path=None,
+            material_matrix_path=None, total_width_mm=300.0, total_height_mm=150.0,
+            tile_width_mm=150.0, tile_height_mm=150.0, request=request,
+            session_data={}, sid="unused", store=_test_store, registry=_test_registry,
+            pool=_mock_pool,
+        )
+    if enable_cloisonne:
+        ordinary.assert_not_called()
+        cloisonne.assert_called_once_with("source.svg", 300.0, 20.0)
+    else:
+        cloisonne.assert_not_called()
+        ordinary.assert_called_once_with(
+            "source.svg", 300.0, pixels_per_mm=20.0, anti_alias=False, _cache_result=False,
+        )
+
+
 def test_svg_fallback_rasterizes_one_global_tile_without_full_canvas(tmp_path) -> None:
     svg_path = tmp_path / "source.svg"
     svg_path.write_text(
@@ -495,6 +540,7 @@ def test_svg_fallback_rasterizes_one_global_tile_without_full_canvas(tmp_path) -
     try:
         assert captured["target_width_mm"] == 50.0
         assert captured["kwargs"]["crop_to_content"] is False
+        assert captured["kwargs"]["anti_alias"] is False
         assert captured["kwargs"]["_cache_result"] is False
         with Image.open(tile_path) as rendered:
             assert rendered.size == (40, 20)
@@ -578,6 +624,7 @@ height="{viewport_height}" viewBox="0 0 100 100"{preserve_attribute}>
         float(viewport_width),
         pixels_per_mm=density,
         crop_to_content=False,
+        anti_alias=False,
         _min_quality_px=1,
         _cache_result=False,
     )
@@ -628,6 +675,7 @@ def test_svg_fallback_physical_units_match_full_resvg_viewport_crop(tmp_path) ->
         100.0,
         pixels_per_mm=4.0,
         crop_to_content=False,
+        anti_alias=False,
         _min_quality_px=1,
         _cache_result=False,
     )
@@ -3203,6 +3251,20 @@ class TestGenerateWorkerException:
         assert response.status_code == 500
         assert_internal_error(response.json()["detail"], "export")
         assert "Worker crashed" not in response.text
+
+    def test_invalid_loop_material_survives_worker_boundary_as_422(self) -> None:
+        from core.errors import LoopMaterialError
+
+        sid = _create_session_with_preview_and_files(_test_store)
+        error = LoopMaterialError.unresolved(4, "invalid_material_id")
+        _mock_pool.submit = AsyncMock(side_effect=pickle.loads(pickle.dumps(error)))
+        with patch("os.path.exists", return_value=True):
+            response = client.post("/api/convert/generate", json={
+                "session_id": sid, "params": {"lut_name": "test_lut", "add_loop": True},
+            })
+        assert response.status_code == 422
+        assert response.json()["detail"]["code"] == "invalid_material_id"
+        assert "slot 4" in response.json()["detail"]["message"]
 
     def test_generate_broken_worker_pool_returns_retryable_503(self) -> None:
         sid: str = _create_session_with_preview_and_files(_test_store)
@@ -7324,9 +7386,9 @@ class TestLargeFormatDimensionsAndRouting:
         ),
         [
             ((20, 20), (2, 2), 10.0, 1.0),
-            ((100, 100), (100, 100), 10.000001, 10.0),
+            ((100, 100), (2, 100), 10.1, 5.0),
         ],
-        ids=("cache-grid-too-small", "rounded-tail-collapses"),
+        ids=("cache-grid-too-small", "rounded-cache-tail-collapses"),
     )
     @pytest.mark.asyncio
     async def test_large_format_cached_raster_rejects_collapsed_tile_bounds_before_submit(

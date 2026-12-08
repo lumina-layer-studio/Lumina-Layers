@@ -133,6 +133,7 @@ export default function MaterialCloudSyncPanel({ initialPersonalFilter = "all", 
   const entries = view.kind === "entries" ? view.entries : [];
   useCatalogHealth("materials", !catalog.isLoading && view.kind === "entries" && !catalog.isNotConfigured, catalog.cached, catalog.fetchedAt, catalog.error);
   useResourceActivity("materials", entries.map((entry) => entry.material_id));
+  const restricted = catalog.status?.restricted_directories ?? [];
   const findingAliases = Boolean(catalog.searchQuery.trim() && catalog.isFullCatalogLoading);
   return <><CloudLibraryPreview emptyMessage={catalog.error || catalog.notice || view.kind === "full_catalog_failed" ? "" : t(findingAliases ? "resources_search_incomplete" : "mat_sync_catalog_empty")} busy={isListBusy || view.kind === "loading"} loadingMessage={view.kind === "loading" ? "" : t("mat_gradient_library_loading")} resetKey={`${catalog.searchQuery}:${catalog.activeFilter}:${JSON.stringify(filters)}:${catalog.navigationKey}`}
     onColumnsChange={catalog.resizePage}
@@ -152,7 +153,9 @@ export default function MaterialCloudSyncPanel({ initialPersonalFilter = "all", 
       <ResourceCatalogFilters kind="materials" filters={filters} facets={catalog.facets} onChange={setFilters}
         onOpen={catalog.requestFacets} complete={catalog.facetsComplete} />
     </ResourceCatalogToolbar>}
-    notices={<>{catalog.error && <StatusBanner data-testid="material-cloud-sync-error" tone="error" action={<div className="flex flex-wrap items-center gap-2">{offlineAction}<CloseButton label={t("mat_sync_dismiss_btn")} onClick={catalog.dismissError} /></div>}>{catalog.error}</StatusBanner>}{catalog.cached && <StatusBanner tone="info" action={!catalog.error ? offlineAction : undefined}>{t("resources_cached_catalog")}{catalogCheckedTime(catalog.fetchedAt, lang) && <span className="mt-1 block text-xs">{t("resources_source_checked_at")} · {catalogCheckedTime(catalog.fetchedAt, lang)}</span>}</StatusBanner>}{catalog.error && entries.length > 0 && <StatusBanner tone="info">{t("resources_previous_catalog")}</StatusBanner>}
+    notices={<>{restricted.length > 0 && <StatusBanner tone="warning">
+      {t("mat_sync_access_denied").replace("{count}", String(restricted.length))} {restricted.join(", ")}
+    </StatusBanner>}{catalog.error && <StatusBanner data-testid="material-cloud-sync-error" tone="error" action={<div className="flex flex-wrap items-center gap-2">{offlineAction}<CloseButton label={t("mat_sync_dismiss_btn")} onClick={catalog.dismissError} /></div>}>{catalog.error}</StatusBanner>}{catalog.cached && <StatusBanner tone="info" action={!catalog.error ? offlineAction : undefined}>{t("resources_cached_catalog")}{catalogCheckedTime(catalog.fetchedAt, lang) && <span className="mt-1 block text-xs">{t("resources_source_checked_at")} · {catalogCheckedTime(catalog.fetchedAt, lang)}</span>}</StatusBanner>}{catalog.error && entries.length > 0 && <StatusBanner tone="info">{t("resources_previous_catalog")}</StatusBanner>}
       {catalog.searchQuery.trim() && catalog.isFullCatalogLoading && <StatusBanner tone="info">{t("cloud_library_loading_index")}</StatusBanner>}
       <CommunityNotice kind="materials" ids={entries.map((entry) => entry.material_id)} />
       {catalog.aliasLookupFailed && <StatusBanner tone="warning" action={<Button label={t("resources_retry")} onClick={catalog.retryFullCatalog} />}>{t("resources_alias_search_partial")}</StatusBanner>}
@@ -170,7 +173,20 @@ export default function MaterialCloudSyncPanel({ initialPersonalFilter = "all", 
       const action = state === "installed" || state === "local_available" ? undefined : <Button label={actionLabel}
         variant="secondary" loading={catalog.pendingInstall === key} disabled={catalog.pendingInstall !== null || catalog.pendingRollback !== null}
         onClick={() => void catalog.installEntry(entry)} />;
-      return { key, name: display.name, originalName: display.originalName, logo: display.logo, colorDescription: display.colorDescription, subtitle: [display.brand, display.materialType].filter(Boolean).join(" · "), thumbnail,
+      const normalizedCode = display.productCode?.replace(/^#+/, "").trim();
+      const cardProductCode =
+        normalizedCode && !display.name.toLowerCase().includes(normalizedCode.toLowerCase())
+          ? normalizedCode
+          : undefined;
+      return {
+        key,
+        name: display.name,
+        originalName: display.originalName,
+        logo: display.logo,
+        colorDescription: display.colorDescription,
+        subtitle: [display.brand, display.materialType].filter(Boolean).join(" · "),
+        productCode: cardProductCode,
+        thumbnail,
         activity: <ResourceActivityActions kind="materials" resource={{ resource_id: entry.material_id, revision_id: entry.revision_id, content_hash: entry.content_hash }} />,
         state: state === "not_installed" ? undefined : t(`mat_sync_catalog_state_${state}`),
         action,

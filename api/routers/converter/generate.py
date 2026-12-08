@@ -2028,6 +2028,7 @@ async def convert_generate(
         raise preview_session_expired(SOURCE_IMAGE_UNAVAILABLE_DETAIL)
     _validate_svg_hole_compensation(
         enabled=request.svg_hole_compensation_enabled,
+        color_mode=request.color_mode, material_source=session_material_source,
         image_path=image_path,
         modeling_mode=request.modeling_mode,
     )
@@ -3039,36 +3040,34 @@ def _resolve_large_format_source_basename(session_data: dict, image_path: str) -
     return normalize_large_format_source_basename(os.path.splitext(os.path.basename(image_path))[0])
 
 
-def _validated_large_format_axis_boundaries(
-    *,
-    total_mm: float,
-    tile_mm: float,
-    source_pixels: int,
-    cache_pixels: int,
-) -> tuple[list[int], list[int]]:
-    """Project every physical tile boundary onto source and cache grids."""
+def _raster_tile_axis(total_mm: float, tile_mm: float, pixels: int) -> list[tuple[float, float, int, int]]:
+    """Return physical spans and disjoint pixel intervals for printable tiles."""
+    count = resolve_large_format_axis_count(total_mm, tile_mm)
+    tiles = []
+    start_mm = 0.0
+    start_px = 0
+    for index in range(count):
+        end_mm = min((index + 1) * tile_mm, total_mm)
+        end_px = round(end_mm / total_mm * pixels)
+        if pixels and end_px == start_px:
+            continue
+        if index + 1 == count or (pixels and end_px == pixels):
+            end_mm = total_mm
+            end_px = pixels
+        tiles.append((start_mm, end_mm, start_px, end_px))
+        start_mm, start_px = end_mm, end_px
+        if end_mm == total_mm:
+            break
+    return tiles
 
-    tile_count = resolve_large_format_axis_count(total_mm, tile_mm)
-    physical_boundaries_mm = [
-        min(index * tile_mm, total_mm)
-        for index in range(tile_count + 1)
-    ]
 
-    def _project(pixel_extent: int) -> list[int]:
-        return [
-            min(int(round(boundary_mm * pixel_extent / total_mm)), pixel_extent)
-            for boundary_mm in physical_boundaries_mm
-        ]
-
-    source_boundaries = _project(source_pixels)
-    cache_boundaries = _project(cache_pixels)
-    if any(
-        current <= previous
-        for boundaries in (source_boundaries, cache_boundaries)
-        for previous, current in zip(boundaries, boundaries[1:])
-    ):
+def _cache_axis_boundaries(
+    tiles: list[tuple[float, float, int, int]], total_mm: float, pixels: int,
+) -> list[int]:
+    boundaries = [0, *(round(end / total_mm * pixels) for _, end, _, _ in tiles)]
+    if any(end <= start for start, end in zip(boundaries, boundaries[1:])):
         raise preview_session_expired(LARGE_FORMAT_CACHED_ANALYSIS_INVALID_DETAIL)
-    return source_boundaries, cache_boundaries
+    return boundaries
 
 
 async def _generate_large_format_svg_native(
@@ -3317,6 +3316,7 @@ def _rasterize_svg_fallback_tile(
             max(x1_mm - x0_mm, 1e-9),
             pixels_per_mm=float(pixels_per_mm),
             crop_to_content=False,
+            anti_alias=False,
             _min_quality_px=1,
             _cache_result=False,
         )
@@ -3385,6 +3385,7 @@ async def _generate_large_format_raster(
                     image_path,
                     total_width_mm,
                     pixels_per_mm=density,
+                    anti_alias=False,
                     _cache_result=False,
                 )
             full_img = Image.fromarray(rgba)
@@ -3556,35 +3557,14 @@ async def _generate_large_format_raster(
             )
             raise preview_session_expired(LARGE_FORMAT_RECIPE_OVERRIDE_LOAD_FAILED_DETAIL) from exc
 
-    px_per_mm_x = px_w / total_width_mm if px_w else 0.0
-    px_per_mm_y = px_h / total_height_mm if px_h else 0.0
-    cols, rows = resolve_large_format_grid_shape(
-        total_width_mm=total_width_mm,
-        total_height_mm=total_height_mm,
-        tile_width_mm=tile_width_mm,
-        tile_height_mm=tile_height_mm,
-    )
-    source_x_boundaries: list[int] | None = None
-    source_y_boundaries: list[int] | None = None
+    x_tiles = _raster_tile_axis(total_width_mm, tile_width_mm, px_w)
+    y_tiles = _raster_tile_axis(total_height_mm, tile_height_mm, px_h)
+    cols, rows = len(x_tiles), len(y_tiles)
     cache_x_boundaries: list[int] | None = None
     cache_y_boundaries: list[int] | None = None
-    if cached_analysis_requested:
-        source_x_boundaries, cache_x_boundaries = (
-            _validated_large_format_axis_boundaries(
-                total_mm=total_width_mm,
-                tile_mm=tile_width_mm,
-                source_pixels=px_w,
-                cache_pixels=spatial_target_w,
-            )
-        )
-        source_y_boundaries, cache_y_boundaries = (
-            _validated_large_format_axis_boundaries(
-                total_mm=total_height_mm,
-                tile_mm=tile_height_mm,
-                source_pixels=px_h,
-                cache_pixels=spatial_target_h,
-            )
-        )
+    if full_material_matrix is not None:
+        cache_x_boundaries = _cache_axis_boundaries(x_tiles, total_width_mm, spatial_target_w)
+        cache_y_boundaries = _cache_axis_boundaries(y_tiles, total_height_mm, spatial_target_h)
     shared_params = _resolve_large_format_shared_params(
         session_data,
         request,
@@ -3626,15 +3606,9 @@ async def _generate_large_format_raster(
         futures = []
         tile_labels: list[str] = []
         tile_ids: list[str] = []
-        for r in range(rows):
-            for c in range(cols):
-                x0_mm = c * tile_width_mm
-                y0_mm = r * tile_height_mm
-                x1_mm = min(x0_mm + tile_width_mm, total_width_mm)
-                y1_mm = min(y0_mm + tile_height_mm, total_height_mm)
+        for r, (y0_mm, y1_mm, source_px_y0, source_px_y1) in enumerate(y_tiles):
+            for c, (x0_mm, x1_mm, source_px_x0, source_px_x1) in enumerate(x_tiles):
                 cur_tile_w = x1_mm - x0_mm
-
-                source_px_x0 = source_px_x1 = source_px_y0 = source_px_y1 = 0
                 if svg_fallback_path is not None:
                     tile_path = _rasterize_svg_fallback_tile(
                         svg_path=svg_fallback_path,
@@ -3649,34 +3623,21 @@ async def _generate_large_format_raster(
                         ),
                     )
                     route_local_cleanup_paths.add(tile_path)
-                elif source_x_boundaries is not None:
-                    source_px_x0 = source_x_boundaries[c]
-                    source_px_x1 = source_x_boundaries[c + 1]
-                else:
-                    source_px_x0 = int(round(x0_mm * px_per_mm_x))
-                    source_px_x1 = min(int(round(x1_mm * px_per_mm_x)), px_w)
-                if source_y_boundaries is not None:
-                    source_px_y0 = source_y_boundaries[r]
-                    source_px_y1 = source_y_boundaries[r + 1]
-                else:
-                    source_px_y0 = int(round(y0_mm * px_per_mm_y))
-                    source_px_y1 = min(int(round(y1_mm * px_per_mm_y)), px_h)
-
                 heightmap_px_x0 = heightmap_px_x1 = heightmap_px_y0 = heightmap_px_y1 = 0
                 if hm_gray is not None:
                     hm_height, hm_width = hm_gray.shape[:2]
                     heightmap_px_x0 = max(
-                        0, min(hm_width, int(round(x0_mm * hm_width / total_width_mm)))
+                        0, min(hm_width - 1, int(round(x0_mm * hm_width / total_width_mm)))
                     )
                     heightmap_px_x1 = max(
-                        heightmap_px_x0,
+                        heightmap_px_x0 + 1,
                         min(hm_width, int(round(x1_mm * hm_width / total_width_mm))),
                     )
                     heightmap_px_y0 = max(
-                        0, min(hm_height, int(round(y0_mm * hm_height / total_height_mm)))
+                        0, min(hm_height - 1, int(round(y0_mm * hm_height / total_height_mm)))
                     )
                     heightmap_px_y1 = max(
-                        heightmap_px_y0,
+                        heightmap_px_y0 + 1,
                         min(hm_height, int(round(y1_mm * hm_height / total_height_mm))),
                     )
 
@@ -3707,39 +3668,9 @@ async def _generate_large_format_raster(
                     Image.fromarray(hm_tile).save(hm_tile_path)
                     route_local_cleanup_paths.add(hm_tile_path)
                     tile_params["heightmap_path"] = hm_tile_path
-                if full_material_matrix is not None and spatial_target_w > 0 and spatial_target_h > 0:
-                    if cache_x_boundaries is not None:
-                        spatial_x0 = cache_x_boundaries[c]
-                        spatial_x1 = cache_x_boundaries[c + 1]
-                    else:
-                        spatial_x0 = int(
-                            round(x0_mm * (spatial_target_w / total_width_mm))
-                        )
-                        spatial_x1 = min(
-                            int(
-                                round(
-                                    x1_mm
-                                    * (spatial_target_w / total_width_mm)
-                                )
-                            ),
-                            spatial_target_w,
-                        )
-                    if cache_y_boundaries is not None:
-                        spatial_y0 = cache_y_boundaries[r]
-                        spatial_y1 = cache_y_boundaries[r + 1]
-                    else:
-                        spatial_y0 = int(
-                            round(y0_mm * (spatial_target_h / total_height_mm))
-                        )
-                        spatial_y1 = min(
-                            int(
-                                round(
-                                    y1_mm
-                                    * (spatial_target_h / total_height_mm)
-                                )
-                            ),
-                            spatial_target_h,
-                        )
+                if full_material_matrix is not None:
+                    spatial_x0, spatial_x1 = cache_x_boundaries[c:c + 2]
+                    spatial_y0, spatial_y1 = cache_y_boundaries[r:r + 2]
                     material_matrix_tile = full_material_matrix[
                         spatial_y0:spatial_y1,
                         spatial_x0:spatial_x1,
@@ -3999,6 +3930,7 @@ async def convert_generate_large_format(
     )
     _validate_svg_hole_compensation(
         enabled=request.svg_hole_compensation_enabled,
+        color_mode=request.color_mode, material_source=session_material_source,
         image_path=image_path,
         modeling_mode=request.modeling_mode,
     )

@@ -641,7 +641,7 @@ def run_fast_mode(temp_log_path: Path, workflow: list[str]) -> dict[str, Any]:
                     }],
                 ),
                 patch(
-                    "api.routers.converter.puzzle.read_wipe_tower_placement_warnings",
+                    "api.routers.converter.puzzle.read_export_warnings",
                     return_value=[],
                 ),
                 patch(

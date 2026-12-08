@@ -24,10 +24,15 @@ from urllib.parse import urljoin, urlsplit
 
 from api.structured_logging import get_logger
 from core.filament_display import catalog_thumbnail_metadata
-from core.errors import CoreError, MaterialRegistryNetworkError, MaterialRegistryTimeoutError, MaterialRegistryPackageError, MaterialSyncBusyError
+from core.errors import (
+    CoreError, MaterialRegistryNetworkError, MaterialRegistryPackageError,
+    MaterialRegistryProxyError, MaterialRegistryTimeoutError, MaterialSyncBusyError,
+)
 from core.public_resources import PUBLIC_REGISTRY_URL, material_registry_url, registry_read_token, is_static_catalog
 from core.registry_catalog_cache import CatalogAccessDenied, CatalogSnapshot, catalog_source_scope
 from core.registry_transport import (
+    RegistryProxyError,
+    registry_http_client,
     fallback_base,
     fetch_catalog,
     map_package_url,
@@ -303,7 +308,7 @@ def _request_material_registry_refresh_catalog(
 
 def _public_material_registry_refresh_failure_error(exc: BaseException) -> str:
     import httpx
-    if isinstance(exc, MaterialSyncBusyError):
+    if isinstance(exc, (MaterialSyncBusyError, MaterialRegistryProxyError, RegistryProxyError)):
         return str(exc)
     if isinstance(exc, (httpx.TimeoutException, MaterialRegistryTimeoutError)):
         return str(MaterialRegistryTimeoutError())
@@ -788,7 +793,7 @@ def list_material_registry_catalog(
                                                limit=normalized_limit, offset=normalized_offset)
         return httpx.Response(200, json=page, headers=full_response.headers, request=full_response.request)
 
-    with httpx.Client(**client_kwargs) as client:
+    with registry_http_client(**client_kwargs) as client:
         try:
             catalog_response = fetch_catalog(
                 client=client, primary=normalized_registry_url, family="MATERIAL",
@@ -802,6 +807,8 @@ def list_material_registry_catalog(
             catalog_response.raise_for_status()
             catalog_payload = catalog_response.json()
             catalog_entries = _material_registry_catalog_entries(catalog_payload)
+        except RegistryProxyError as exc:
+            raise MaterialRegistryProxyError(str(exc)) from exc
         except httpx.HTTPError as exc:
             if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {401, 403}:
                 raise CatalogAccessDenied(exc.response.status_code) from exc
@@ -1005,7 +1012,7 @@ def _install_material_registry_package(
     if transport is not None:
         client_kwargs["transport"] = transport
 
-    with httpx.Client(**client_kwargs) as client:
+    with registry_http_client(**client_kwargs) as client:
         try:
             temp_package_path = _download_material_registry_package_to_tempfile(
                 client=client, package_url=resolved_package_url, headers=headers,
@@ -1014,6 +1021,8 @@ def _install_material_registry_package(
             )
         except httpx.TimeoutException as exc:
             raise MaterialRegistryTimeoutError() from exc
+        except RegistryProxyError as exc:
+            raise MaterialRegistryProxyError(str(exc)) from exc
         except httpx.HTTPError as exc:
             raise MaterialRegistryNetworkError() from exc
         except ValueError as exc:
@@ -1139,7 +1148,7 @@ def refresh_material_sync_from_registry(
     if transport is not None:
         client_kwargs["transport"] = transport
 
-    with httpx.Client(**client_kwargs) as client:
+    with registry_http_client(**client_kwargs) as client:
         try:
             catalog_response = _request_material_registry_refresh_catalog(
                 client=client,
@@ -1222,6 +1231,8 @@ def refresh_material_sync_from_registry(
             )
         except httpx.TimeoutException as exc:
             raise MaterialRegistryTimeoutError() from exc
+        except RegistryProxyError as exc:
+            raise MaterialRegistryProxyError(str(exc)) from exc
         except httpx.HTTPError as exc:
             raise MaterialRegistryNetworkError() from exc
         except ValueError as exc:
@@ -1347,7 +1358,11 @@ def refresh_material_sync_from_registry(
                                 skipped_count += 1
                                 continue
                             import_result = prepared.install(
-                                materials_dir=str(target_root), selected_display=entry.get("display"),
+                                materials_dir=str(target_root),
+                                selected_display=material_sync._resolve_sync_display(
+                                    entry.get("display"),
+                                    entry.get("calibration_provenance"),
+                                ),
                                 selected_channel=entry.get("channel"),
                             )
                 finally:

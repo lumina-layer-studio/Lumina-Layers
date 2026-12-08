@@ -9,12 +9,39 @@ from typing import Any, Callable, Sequence, TypeVar
 from urllib.parse import urljoin, urlsplit
 
 import httpx
+from api.structured_logging import get_logger
 from core.registry_catalog_cache import CatalogPageSuperseded, CatalogSnapshot
 from core.public_resources import (
     PUBLIC_REGISTRY_URL, PUBLIC_REGISTRY_FALLBACK_URL, material_registry_url, is_static_catalog,
 )
 
 _Result = TypeVar("_Result")
+
+
+class RegistryProxyError(httpx.ConnectError):
+    """The configured system proxy cannot be initialized."""
+
+
+class _OfflineRegistryTransport(httpx.BaseTransport):
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        raise RegistryProxyError(
+            "Check the system proxy URL and install httpx[socks] for SOCKS support.",
+            request=request,
+        )
+
+
+def registry_http_client(**kwargs: Any) -> httpx.Client:
+    try:
+        return httpx.Client(**kwargs)
+    except (ImportError, ValueError, httpx.InvalidURL) as exc:
+        if kwargs.get("transport") is not None:
+            raise
+        get_logger(__name__).warning(
+            "Registry proxy initialization failed. Check the system proxy and SOCKS support.",
+            extra={"event": "registry_proxy_init_failed", "error_type": type(exc).__name__},
+        )
+        # Keep the normal anonymous snapshot fallback without bypassing the proxy.
+        return httpx.Client(**kwargs, trust_env=False, transport=_OfflineRegistryTransport())
 
 
 class RegistryCatalogNotFoundError(RuntimeError):

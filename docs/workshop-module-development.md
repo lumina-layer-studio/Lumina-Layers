@@ -471,6 +471,19 @@ unaffected.
   host copies the bytes into a top-level same-origin `blob:` URL, clicks the
   trusted `<a download>`, and revokes the URL after 60 s or on bridge dispose.
   Bytes, blob URLs, and tokens never reach logs or diagnostics.
+- 宿主侧实现位置（Workshop API 1.3.0）：HTTP 契约位于
+  `frontend/src/api/swatchCard.ts`；已提交会话守卫（`editorRevision` /
+  `previewCommitGuard`）、模块作用域 `snap_`/`dl_` 不透明令牌、每模块单代生成限制
+  与顶层受信下载位于 `frontend/src/workshop/stackSwatchBridge.ts`；宿主回归测试为
+  `frontend/src/__tests__/workshop-stack-swatch.test.ts`。原始 `session_id`、
+  `/api/files/...` 地址与磁盘路径都不会暴露给沙箱。
+- Host-side implementation (Workshop API 1.3.0): the HTTP contract lives in
+  `frontend/src/api/swatchCard.ts`; the committed-session guard
+  (`editorRevision` / `previewCommitGuard`), module-scoped opaque `snap_`/`dl_`
+  tokens, one-generation-per-module limit, and trusted top-level download live in
+  `frontend/src/workshop/stackSwatchBridge.ts`; host regression coverage is
+  `frontend/src/__tests__/workshop-stack-swatch.test.ts`. Raw `session_id`
+  values, `/api/files/...` URLs, and disk paths are never exposed to the sandbox.
 
 ## 模块后端（Workshop API 1.1.0–1.2.0）
 

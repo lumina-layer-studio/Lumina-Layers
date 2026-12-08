@@ -1,8 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
+import { filamentLogoSource } from "../data/filamentBrands";
+import lightLogo from "../assets/filament-brands/theme/liushuo.png";
+import darkLogo from "../assets/filament-brands/theme/liushuo-dark.png";
 import { filamentIdentity, filamentMatches, materialDisplayName } from "../utils/filamentIdentity";
 import { localLutIdentity } from "../utils/libraryFilamentIdentity";
 
 describe("filament packaging and search", () => {
+  it.each(["六朔", "Liushuo", "LIUSHUO"])("resolves %s to both Liushuo theme variants", (label) => {
+    const intl = filamentIdentity(label, "Basic PLA", "en");
+    expect(intl).toMatchObject({ brand: "Liushuo", logo: lightLogo });
+    expect(filamentIdentity(label, "Basic PLA", "zh").brand).toBe("六朔");
+    expect(filamentLogoSource(lightLogo, "light")).toBe(lightLogo);
+    expect(filamentLogoSource(lightLogo, "dark")).toBe(darkLogo);
+    expect(darkLogo).not.toBe(lightLogo);
+  });
+
   it("uses the original Polymaker artwork only for Panchroma PLA during the approved term", () => {
     const display = { series: "Panchroma", material_type: "PLA" };
     const logo = "https://www.luminastudio.com.cn/logos/polymaker-teal.svg";
@@ -210,5 +222,85 @@ describe("filament packaging and search", () => {
     expect(filamentIdentity("Alchemakes", "PETG", "zh").brand).toBe("魔创");
     expect(filamentIdentity("爱乐酷ELEGOO", "PLA", "en").brand).toBe("ELEGOO");
     expect(filamentIdentity("三绿", "PLA", "en").logo).not.toBe(filamentIdentity("JAYO", "PLA", "en").logo);
+  });
+
+  it.each([
+    ["18100", "白色", "White"],
+    ["18101", "半透明黑", "Translucent Black"],
+    ["18200", "品红", "Magenta"],
+    ["18400", "黄色", "Yellow"],
+    ["18600", "青色", "Cyan"],
+  ])("resolves Bambu Lab PLA Palette %s (%s / %s) in both CN and INTL markets", (code, zhColor, enColor) => {
+    const display = {
+      material_type: "PLA",
+      series: "Palette",
+      color_name: zhColor,
+      color_code: code,
+    };
+    const cn = materialDisplayName(filamentIdentity("Bambu Lab", `调色盘 ${zhColor}`, "zh", display, "CN"));
+    const intl = materialDisplayName(filamentIdentity("Bambu Lab", `调色盘 ${zhColor}`, "en", display, "INTL"));
+    expect(cn).toMatchObject({
+      name: `PLA 调色盘 ${zhColor}`,
+      colorName: zhColor,
+      productCode: code,
+      brand: "拓竹",
+    });
+    expect(intl).toMatchObject({
+      name: `PLA Palette ${enColor}`,
+      colorName: enColor,
+      productCode: code,
+      brand: "Bambu Lab",
+    });
+    expect(filamentMatches(`调色盘 ${code}`, cn.searchText)).toBe(true);
+    expect(filamentMatches(`Palette ${enColor} ${code}`, intl.searchText)).toBe(true);
+
+    const withMarketNames = {
+      ...display,
+      market_names: { CN: `PLA 调色盘 ${zhColor}`, INTL: `PLA Palette ${enColor}` },
+    };
+    expect(filamentIdentity("Bambu Lab", `调色盘 ${zhColor}`, "zh", withMarketNames, "CN"))
+      .toMatchObject({ name: `PLA 调色盘 ${zhColor}`, productCode: code });
+    expect(filamentIdentity("Bambu Lab", `调色盘 ${zhColor}`, "en", withMarketNames, "INTL"))
+      .toMatchObject({ name: `PLA Palette ${enColor}`, productCode: code });
+  });
+
+  it("matches Bambu Lab series Chinese names case-insensitively (e.g. lowercase palette)", () => {
+    const display = {
+      material_type: "PLA",
+      series: "palette",
+      color_name: "白色",
+      color_code: "18100",
+    };
+    const cn = materialDisplayName(filamentIdentity("Bambu Lab", "调色盘 白色", "zh", display, "CN"));
+    const intl = materialDisplayName(filamentIdentity("Bambu Lab", "调色盘 白色", "en", display, "INTL"));
+    expect(cn).toMatchObject({
+      name: "PLA 调色盘 白色",
+      colorName: "白色",
+      productCode: "18100",
+    });
+    expect(intl).toMatchObject({
+      name: "PLA Palette White",
+      colorName: "White",
+      productCode: "18100",
+    });
+  });
+
+  it.each([
+    "原作者未留署名",
+    "未署名",
+    "未留署名",
+    "匿名",
+    "匿名用户",
+    "社区校准者",
+    "Lumina 用户",
+    "Anonymous",
+    "UNKNOWN",
+  ])("strips anonymous contributor placeholder %s from filamentIdentity", (placeholder) => {
+    const identity = filamentIdentity("Bambu Lab", "PLA Palette White", "zh", {
+      contributor_name: placeholder,
+      author: placeholder,
+    });
+    expect(identity.contributor).toBeUndefined();
+    expect(identity.searchText).not.toContain(placeholder);
   });
 });

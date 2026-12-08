@@ -5362,7 +5362,7 @@ def test_material_sync_status_reuses_cached_local_signature_scan(
     materials_root.mkdir()
     calls = 0
 
-    def fake_local_entries(_target_root: Path) -> list[dict[str, Any]]:
+    def fake_local_entries(_target_root: Path, _directories: list[Path]) -> list[dict[str, Any]]:
         nonlocal calls
         calls += 1
         return [
@@ -5408,7 +5408,7 @@ def test_material_sync_status_cache_invalidates_after_index_write(
     materials_root.mkdir()
     calls = 0
 
-    def fake_local_entries(_target_root: Path) -> list[dict[str, Any]]:
+    def fake_local_entries(_target_root: Path, _directories: list[Path]) -> list[dict[str, Any]]:
         nonlocal calls
         calls += 1
         return [

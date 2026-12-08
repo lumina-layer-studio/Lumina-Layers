@@ -21,6 +21,25 @@ beforeEach(() => {
 });
 afterEach(() => { stop(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
+it("keeps current edits and dirty state while deterministic recovery is paused", async () => {
+  const failure = Object.assign(new Error("Snapshot cannot be saved"), {
+    response: { status: 422, data: { detail: { code: "editor_project_export_failed", recoverable: false } } },
+  });
+  vi.mocked(projectAdapterRegistry.capture).mockRejectedValue(failure);
+  useConverterStore.getState().setTargetWidthMm(140);
+  const edited = useConverterStore.getState();
+  await vi.advanceTimersByTimeAsync(180_000);
+  expect(projectAdapterRegistry.capture).toHaveBeenCalledOnce();
+  expect(useProjectSessionStore.getState().dirty).toBe(true);
+  expect(useConverterStore.getState().target_width_mm).toBe(140);
+  expect(useConverterStore.getState().selectionDocument).toBe(edited.selectionDocument);
+  expect(storage.saveRecoverySnapshot).not.toHaveBeenCalled();
+  expect(useProjectUi.getState().recoveryError).toBeTruthy();
+  useConverterStore.getState().setTargetWidthMm(150);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(projectAdapterRegistry.capture).toHaveBeenCalledTimes(2);
+});
+
 it("resumes recovery after generation finishes with no additional edit", async () => {
   useConverterStore.getState().setTargetWidthMm(120);
   useConverterStore.setState({ isGenerating: true });

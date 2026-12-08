@@ -173,8 +173,8 @@ class TestRegionReplaceGlbProperty:
             with patch("api.routers.converter.replace.generate_segmented_glb") as mock_glb:
                 # Mock GLB generation: write contours into cache and return path.
                 # Production caller now passes ``output_path=`` per
-                # progress/glb-internals-audit-2026-04-30.md, so the mock must
-                # accept it (and ignore it — the fake path below is what we return).
+                # tests/test_naming_unit.py, so the mock must
+                # accept it (and ignore it — the fake path below is what I return).
                 def _fake_generate(cache: dict, *, output_path: str) -> str:
                     cache["color_contours"] = fake_contours
                     return fake_glb_path

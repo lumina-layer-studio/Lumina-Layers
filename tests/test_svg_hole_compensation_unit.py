@@ -425,3 +425,17 @@ def test_scope_requires_svg_vector_only_when_enabled(
             validate(
                 enabled=enabled, image_path=image_path, modeling_mode=modeling_mode
             )
+
+
+def test_translucent_material_svg_reports_compensation_conflict_before_preview(tmp_path):
+    from fastapi import HTTPException
+    from api.routers.converter.common import _validate_svg_hole_compensation
+
+    svg = tmp_path / "sample.svg"
+    svg.write_text('<svg xmlns="http://www.w3.org/2000/svg"><rect width="8" height="8" style="opacity:.5"/></svg>')
+    params = dict(image_path=str(svg), modeling_mode="vector", color_mode="4-Color (RYBW)", material_source="material_archive")
+    with pytest.raises(HTTPException) as error:
+        _validate_svg_hole_compensation(enabled=True, **params)
+    assert error.value.status_code == 422
+    assert "Disable SVG hole compensation" in error.value.detail["message"]
+    _validate_svg_hole_compensation(enabled=False, **params)

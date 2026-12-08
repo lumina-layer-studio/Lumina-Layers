@@ -34,7 +34,22 @@ beforeEach(() => {
   } }));
   stop = startProjectTracking();
 });
-afterEach(() => { stop(); vi.restoreAllMocks(); });
+afterEach(() => { stop(); vi.restoreAllMocks(); vi.useRealTimers(); });
+
+it("manual save can retry after recovery pauses without discarding edits", async () => {
+  vi.useFakeTimers();
+  const failure = Object.assign(new Error("Snapshot unavailable"), { response: { status: 422 } });
+  vi.mocked(projectAdapterRegistry.capture).mockRejectedValueOnce(failure);
+  converter.getState().setTargetWidthMm(140);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(projectAdapterRegistry.capture).toHaveBeenCalledOnce();
+  expect(session.getState().dirty).toBe(true);
+  expect(await saveCurrentProject()).toBe(true);
+  expect(projectAdapterRegistry.capture).toHaveBeenCalledTimes(2);
+  expect(converter.getState().target_width_mm).toBe(140);
+  expect(session.getState().dirty).toBe(false);
+  expect(useProjectUi.getState().recoveryError).toBeNull();
+});
 
 it.each([false, true])("keeps the real disk savepoint when editing during a write (Save As: %s)", async saveAs => {
   await saveCurrentProject();

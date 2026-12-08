@@ -5,7 +5,7 @@ bug-report path under the *non-bug-condition* domain.
 保留属性测试。
 
 Spec: SVG vector outline support Task 2.3 — preservation
-(``progress/svg-vector-outline-preservation-baseline.md``).
+(``tests/test_raster_outline_preservation_properties.py``).
 
 Domain
 ======
@@ -229,7 +229,7 @@ def _capture_feedback_logger(
     caplog: pytest.LogCaptureFixture,
     level: int,
 ) -> logging.Logger:
-    """Attach caplog to ``lumina.api.routers.feedback`` so we can read events.
+    """Attach caplog to ``lumina.api.routers.feedback`` so I can read events.
 
     将 caplog 接到 ``lumina.api.routers.feedback`` logger，便于断言结构化事件。
     """
@@ -245,7 +245,7 @@ def _payload(advanced_params: dict[str, Any]) -> dict[str, Any]:
     构造完整的 ``/api/feedback/bug-report`` 请求体。
 
     The shape mirrors the existing ``test_feedback_router_unit._payload``
-    helper — only ``advanced_params`` varies between cases so we can
+    helper — only ``advanced_params`` varies between cases so I can
     isolate the field under test.
     """
     return {

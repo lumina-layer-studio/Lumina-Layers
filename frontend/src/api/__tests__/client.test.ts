@@ -51,6 +51,24 @@ describe("apiClient", () => {
     expect(message).toContain("96.0 MiB");
     expect(message).toContain(language === "zh" ? "当前会话" : "current session");
   });
+  it.each([
+    ["material_registry_proxy", "/material-sync/catalog", "cloud material library"],
+    ["lut_registry_proxy", "/lut-registry/catalog", "cloud LUT library"],
+  ])("explains %s in English and logs the proxy configuration warning", async (code, path, library) => {
+    useSettingsStore.setState({ language: "en" });
+    apiClient.defaults.adapter = async (config) => {
+      throw Object.assign(new Error("Bad gateway"), {
+        config, response: { status: 502, data: { detail: { code, recoverable: true } } },
+      });
+    };
+    const error = await apiClient.get(path).catch(cause => cause);
+    expect(apiErrorToVisibleMessage(error)).toContain(library);
+    expect(apiErrorToVisibleMessage(error)).toContain("install httpx[socks]");
+    expect(postClientLog).toHaveBeenCalledWith("api: request failed", expect.objectContaining({
+      method: "warn", details: expect.objectContaining({ status_code: 502 }),
+    }));
+  });
+
   it("puts the background task ID in the visible error, ticket prompt and diagnostic log", async () => {
     useErrorTicketPromptStore.getState()._resetForTests();
     let poll = 0;

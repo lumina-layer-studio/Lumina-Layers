@@ -38,6 +38,7 @@ from shapely.geometry.base import BaseGeometry
 import trimesh
 
 from api.structured_logging import get_logger
+from api.worker_diagnostics import report_worker_stage
 from config import BedManager
 from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm, resolve_export_plan, resolve_vector_line_width_mm
 from core.errors import CachedPreviewAnalysisError, CoreError
@@ -597,7 +598,7 @@ def _inject_vector_keychain_loop(
 
 
 # ===================================================================
-# Vector outline mesh generation (see progress/svg-vector-outline-fix-verification.md)
+# Vector outline mesh generation (see tests/test_vector_outline_pipeline_properties.py)
 # 矢量分支描边 mesh 生成 —— 工单 LUM-20260527-001 的核心修复点。
 # ===================================================================
 
@@ -612,7 +613,7 @@ def _resolve_vector_outline_base_aux_style(
 
     Mirrors ``s08_auxiliary_meshes._resolve_material_archive_base_aux_style``
     but consumes the vector branch's own ``preview_colors`` / ``slot_names``
-    so we never assume ``base_channel_idx == 0`` (per Converter Regression
+    so I never assume ``base_channel_idx == 0`` (per Converter Regression
     Checklist). For LUT-backed flows ``ctx['backing_color_id']`` selects the
     slot; for material-archive ``ctx['material_base_channel_idx']`` overrides.
 
@@ -1022,7 +1023,7 @@ def _log_vector_color_drift_diagnostics(analysis, raster_cache) -> None:
         )
 
     # Preview-space pixel scan: count "greyish" opaque pixels in the
-    # hard-edged matched_rgb map so we can distinguish anti-aliasing
+    # hard-edged matched_rgb map so I can distinguish anti-aliasing
     # artefacts (which live only in preview_rgba) from real drift
     # (which shows up in matched_rgb too). If the two counts diverge,
     # the issue is rasterisation/AA; if they agree, it's solver drift.
@@ -1389,6 +1390,7 @@ def _run_vector_preview_branch(ctx: dict) -> dict:
         t0 = time.perf_counter()
         structure = resolve_structure_plan(analysis)
         analysis.structure_plan = structure
+        report_worker_stage("svg_preview_cache_build")
         raster_cache = VectorProcessor.build_preview_cache(
             analysis,
             pixels_per_mm=10.0,

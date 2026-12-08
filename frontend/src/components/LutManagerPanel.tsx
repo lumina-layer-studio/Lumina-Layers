@@ -250,7 +250,7 @@ export default function LutManagerPanel() {
                   return (
                     <label
                       key={name}
-                      className="flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2 text-sm text-slate-700 transition-colors hover:bg-white/55 dark:text-slate-200 dark:hover:bg-slate-900/55"
+                      className="flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2 text-sm text-slate-700 transition-colors hover:bg-[var(--resource-row-hover)] dark:text-slate-200"
                     >
                       <input
                         type="checkbox"

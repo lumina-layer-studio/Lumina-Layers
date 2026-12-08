@@ -78,11 +78,11 @@ export function writeTutorialProgress(outcome: TutorialOutcome): void {
 }
 
 /**
- * Whether the first-run welcome was already offered on this device.
- * 当前设备是否已经弹出过首次欢迎窗。
+ * Whether the beginner tutorial has been completed on this device.
+ * 当前设备是否已完成过新手引导。
  */
-export function hasTutorialBeenOffered(): boolean {
-  return readTutorialProgress() !== null;
+export function hasTutorialBeenCompleted(): boolean {
+  return readTutorialProgress()?.outcome === "completed";
 }
 
 /**

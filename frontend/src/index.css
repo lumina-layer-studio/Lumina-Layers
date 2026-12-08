@@ -72,6 +72,11 @@
 }
 
 :root {
+  --resource-row-hover: rgb(255 255 255 / 0.55);
+  --viewer-loading-surface: rgb(255 255 255 / 0.90);
+  --shadow-view-cube: 0 10px 24px rgba(15, 23, 42, 0.10);
+  --selection-brush-shadow: 0 0 0 1px rgba(255, 255, 255, 0.8);
+  --drop-indicator-shadow: 0 0 0 4px rgba(59, 130, 246, 0.16);
   --surface-panel: var(--color-slate-50);
   --surface-panel-strong: var(--color-slate-50);
   --surface-section: transparent;
@@ -173,6 +178,9 @@
 }
 
 .dark {
+  --resource-row-hover: color-mix(in oklab, var(--color-slate-900) 55%, transparent);
+  --viewer-loading-surface: color-mix(in oklab, var(--color-slate-900) 90%, transparent);
+  --shadow-view-cube: 0 12px 28px rgba(0, 0, 0, 0.24);
   --surface-panel: transparent;
   --surface-panel-strong: rgba(2, 6, 23, 0.98);
   --surface-section: transparent;

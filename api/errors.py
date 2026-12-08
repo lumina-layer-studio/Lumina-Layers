@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+from subprocess import CalledProcessError
 from urllib.error import HTTPError, URLError
 
 from concurrent.futures.process import BrokenProcessPool
@@ -146,6 +147,17 @@ def resource_error(exc: BaseException, stage: str) -> HTTPException | None:
     })
 
 
+def editor_project_error(exc: ValueError | OSError, *, exporting: bool = False) -> HTTPException:
+    """Keep actionable storage errors when wrapping editor archive failures."""
+    mapped = resource_error(exc, "project")
+    if mapped is not None:
+        return mapped
+    return HTTPException(status_code=422, detail={
+        "code": "editor_project_export_failed" if exporting else "editor_project_invalid",
+        "message": str(exc), "recoverable": False, "stage": "project",
+    })
+
+
 def to_http_exception(exc: Exception, context: str) -> HTTPException:
     """Map domain/unknown exceptions to stable HTTPException.
 
@@ -163,6 +175,16 @@ def to_http_exception(exc: Exception, context: str) -> HTTPException:
     """
     if isinstance(exc, HTTPException):
         return exc
+    if context == "preview" and (
+        isinstance(exc, BrokenProcessPool)
+        or (isinstance(exc, CalledProcessError) and exc.returncode != 0)
+    ):
+        return HTTPException(503, detail={
+            "code": "preview_worker_crashed", "stage": "preview", "recoverable": True,
+            "message": "The preview process stopped unexpectedly. Complex paths or a large image "
+                       "may have exhausted memory. Your image and settings are intact. Simplify the paths "
+                       "or lower the image resolution and retry.",
+        })
     if isinstance(exc, ZipBudgetError):
         return HTTPException(413, detail={
             "code": exc.error_type, "message": exc.detail, "recoverable": True,

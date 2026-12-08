@@ -104,6 +104,9 @@ function formatValidationDetails(details: unknown[]): string | null {
 }
 
 const STRUCTURED_DETAIL_TRANSLATION_KEYS: ReadonlyMap<string, string> = new Map([
+  ["editor_project_export_failed", "api_error_editor_project_export_failed"],
+  ["editor_project_invalid", "api_error_editor_project_invalid"],
+  ["preview_worker_crashed", "api_error_preview_worker_crashed"],
   ["preview_session_expired", "api_error_preview_expired"],
   ["processing_timeout", "api_error_processing_timeout"],
   ["processing_worker_unavailable", "api_error_worker_unavailable"],
@@ -114,6 +117,8 @@ const STRUCTURED_DETAIL_TRANSLATION_KEYS: ReadonlyMap<string, string> = new Map(
   ["file_in_use", "api_error_file_in_use"],
   ["material_registry_catalog_missing", "api_error_registry_catalog_missing"],
   ["material_registry_unavailable", "api_error_registry_unavailable"],
+  ["material_registry_proxy", "mat_sync_proxy_error"],
+  ["lut_registry_proxy", "lut_sync_proxy_error"],
   ["material_registry_network", "mat_sync_network_error"],
   ["material_registry_timeout", "mat_sync_timeout_error"],
   ["material_sync_busy", "mat_sync_busy_error"],

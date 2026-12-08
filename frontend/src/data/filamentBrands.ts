@@ -15,6 +15,7 @@ import jayo from "../assets/filament-brands/theme/jayo.png";
 import karvax from "../assets/filament-brands/theme/karvax.png";
 import kexcelled from "../assets/filament-brands/theme/kexcelled.png";
 import kynix from "../assets/filament-brands/theme/kynix.png";
+import liushuo from "../assets/filament-brands/theme/liushuo.png";
 import rebirth from "../assets/filament-brands/theme/rebirth3d.png";
 import sailner from "../assets/filament-brands/theme/sailner.png";
 import snapmaker from "../assets/filament-brands/theme/snapmaker.png";
@@ -34,6 +35,7 @@ import inslogicDark from "../assets/filament-brands/theme/inslogic-dark.png";
 import jayoDark from "../assets/filament-brands/theme/jayo-dark.png";
 import karvaxDark from "../assets/filament-brands/theme/karvax-dark.png";
 import kynixDark from "../assets/filament-brands/theme/kynix-dark.png";
+import liushuoDark from "../assets/filament-brands/theme/liushuo-dark.png";
 import rebirthDark from "../assets/filament-brands/theme/rebirth3d-dark.png";
 import sailnerDark from "../assets/filament-brands/theme/sailner-dark.png";
 import snapmakerDark from "../assets/filament-brands/theme/snapmaker-dark.png";
@@ -65,6 +67,7 @@ export const filamentBrands: readonly FilamentBrand[] = [
   { intl: "KARVAX", cn: "无境新材", logo: karvax, logoDark: karvaxDark, aliases: ["wjxc", "无境"] },
   { intl: "Kexcelled", cn: "Kexcelled", logo: kexcelled },
   { intl: "KYNIX", cn: "KYNIX", logo: kynix, logoDark: kynixDark },
+  { intl: "Liushuo", cn: "六朔", logo: liushuo, logoDark: liushuoDark },
   { intl: "Polymaker", cn: "Polymaker" },
   { intl: "REBIRTH3D", cn: "瑞贝思", logo: rebirth, logoDark: rebirthDark },
   { intl: "Sailner", cn: "赛纳", logo: sailner, logoDark: sailnerDark, aliases: ["赛纳三维"] },

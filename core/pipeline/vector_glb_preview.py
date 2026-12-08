@@ -27,7 +27,7 @@ import trimesh
 from shapely import STRtree, box as shapely_box, get_num_coordinates
 from shapely.affinity import scale as shapely_scale
 from shapely.affinity import translate as shapely_translate
-from shapely.errors import ShapelyError
+from shapely.errors import GEOSException, ShapelyError
 from shapely.geometry import MultiPolygon, Polygon, shape as shapely_shape
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
@@ -45,7 +45,11 @@ from core.pipeline.s11_glb_preview import (
     _build_color_extruded_mesh_v2,
     _build_preview_canvas_bounds_mesh,
 )
-from core.vector_structure import resolve_structure_plan, _prepare_footprint
+from core.vector_structure import (
+    _prepare_footprint,
+    resolve_structure_plan,
+    safe_union_geometries,
+)
 
 
 log = get_logger(__name__)
@@ -1505,7 +1509,13 @@ def _polygonize_preview_classification(
         return None
 
     try:
-        pixel_geometry = _valid_geometry(unary_union(pixel_geometries))
+        pixel_geometry = _valid_geometry(
+            safe_union_geometries(
+                pixel_geometries,
+                context="glb_preview_pixels",
+                polygonal_only=True,
+            )
+        )
         if pixel_geometry is None:
             return None
         source_geometry = shapely_translate(
@@ -1519,7 +1529,7 @@ def _polygonize_preview_classification(
             yoff=float(y_offset) / coord_scale,
         )
         clipped = _valid_geometry(source_geometry.intersection(component))
-    except (ValueError, TypeError, AttributeError):
+    except (ValueError, TypeError, AttributeError, GEOSException):
         return None
     return _polygon_components(clipped)
 
@@ -1814,14 +1824,18 @@ def build_vector_quick_preview_parts(
             if not has_interior_solid_hole and not preserve_entire_component:
                 try:
                     classified_coverage = _valid_geometry(
-                        unary_union(classified_source_components)
+                        safe_union_geometries(
+                            classified_source_components,
+                            context="glb_preview_coverage",
+                            polygonal_only=True,
+                        )
                     )
                     missing_area = (
                         float(component.difference(classified_coverage).area)
                         if classified_coverage is not None
                         else float(component.area)
                     )
-                except (ValueError, TypeError, AttributeError):
+                except (ValueError, TypeError, AttributeError, GEOSException):
                     return _quick_preview_fallback(on_fallback, "incomplete_coverage")
                 coverage_tolerance = max(1e-12, float(component.area) * 1e-9)
                 if missing_area > coverage_tolerance:

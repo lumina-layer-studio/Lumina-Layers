@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 from concurrent.futures.process import BrokenProcessPool
+from subprocess import CalledProcessError
 import json
 import os
 import pickle
@@ -20,10 +21,10 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from PIL import Image
 from pydantic import ValidationError
 
-from api.errors import internal_processing_error, preview_session_expired, resource_error, to_http_exception
+from api.errors import editor_project_error, internal_processing_error, preview_session_expired, resource_error, to_http_exception
 from api.dependencies import get_file_registry, get_session_store, get_worker_pool
 from api.dynamic_material_response import dynamic_material_result_from_cache
-from api.editor_project import EDITOR_PROJECT_MAX_BYTES, editor_project_preview_params
+from api.editor_project import editor_project_preview_params
 from api.file_bridge import ensure_png_tempfile, ndarray_to_png_bytes
 from api.file_registry import FileRegistry
 from api.project_resources import stage_project_resources, discard_project_resources
@@ -1203,13 +1204,13 @@ async def convert_preview(
             target_width_mm = float(surface_config["target_width_mm"])
         if project_editor is not None:
             try:
-                editor_payload = await project_editor.read(EDITOR_PROJECT_MAX_BYTES + 1)
                 editor_params = await asyncio.to_thread(
-                    editor_project_preview_params, editor_payload,
+                    editor_project_preview_params, project_editor.file,
                     image_path=temp_path, modeling_mode=modeling_mode,
+                    material_source=material_source, color_mode=color_mode,
                 )
             except ValueError as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
+                raise editor_project_error(exc) from exc
             finally:
                 await project_editor.close()
             target_width_mm = editor_params["target_width_mm"]
@@ -1218,6 +1219,7 @@ async def convert_preview(
         is_svg_upload = str(temp_path).lower().endswith(".svg")
         _validate_svg_hole_compensation(
             enabled=svg_hole_compensation_enabled,
+            color_mode=color_mode, material_source=material_source,
             image_path=temp_path,
             modeling_mode=modeling_mode,
         )
@@ -1331,7 +1333,7 @@ async def convert_preview(
         raise to_http_exception(exc, "preview inputs") from exc
     except (DynamicMaterialCandidateError, DynamicMaterialSolverError) as e:
         _handle_core_error(e, "preview generation")
-    except BrokenProcessPool as e:
+    except (BrokenProcessPool, CalledProcessError) as e:
         raise to_http_exception(e, "preview") from e
     except ROUTER_HANDLED_ERRORS as e:
         public_detail = _public_pipeline_validation_detail(

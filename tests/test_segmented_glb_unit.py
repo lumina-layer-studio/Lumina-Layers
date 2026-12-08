@@ -184,7 +184,7 @@ def out_path(tmp_path) -> str:
 
     ``generate_segmented_glb`` now requires ``output_path`` to eliminate
     the cross-session collision documented in
-    ``progress/glb-internals-audit-2026-04-30.md``. Each test gets its own
+    ``tests/test_naming_unit.py``. Each test gets its own
     pytest ``tmp_path`` so per-test outputs never overlap.
     """
     return str(tmp_path / "segmented_test.glb")

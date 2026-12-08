@@ -1,4 +1,5 @@
 import type { SavedMaterialLibraryItem } from "../../api/types";
+import { cleanContributorName } from "../../utils/filamentIdentity";
 import { favoriteKeyForMaterial } from "../../utils/materialPickerPreferences";
 import { filamentBrandLogo, filamentMatches, type FilamentIdentity } from "../../utils/filamentIdentity";
 import { savedMaterialIdentity } from "../../utils/libraryFilamentIdentity";
@@ -109,8 +110,8 @@ function profileDisplayOrder(
   left: SavedMaterialLibraryItem,
   right: SavedMaterialLibraryItem,
 ): number {
-  const leftContributor = left.contributor_name?.trim() || "\uffff";
-  const rightContributor = right.contributor_name?.trim() || "\uffff";
+  const leftContributor = cleanContributorName(left.contributor_name) ?? "\uffff";
+  const rightContributor = cleanContributorName(right.contributor_name) ?? "\uffff";
   const contributorOrder = leftContributor.localeCompare(
     rightContributor,
     undefined,

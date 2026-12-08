@@ -440,6 +440,7 @@ class MaterialSyncStatusResponse(BaseModel):
     index_state: Literal["missing", "ready", "invalid"]
     last_sync_at: str | None = None
     registries: dict[str, Any] = Field(default_factory=dict)
+    restricted_directories: list[str] = Field(default_factory=list)
     installed_count: int = 0
     installed: list[MaterialSyncInstalledEntryResponse] = Field(default_factory=list)
     local_overrides_count: int = 0
@@ -520,6 +521,13 @@ class MaterialRegistryCatalogEntryResponse(BaseModel):
         description=(
             "Public card projection from the Registry (fit error, layer height, "
             "verification count). Registry 公开卡片元数据（拟合误差、层高、验证次数）。"
+        ),
+    )
+    calibration_provenance: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "Calibration provenance metadata from the Registry (calibrator display name, "
+            "method, timestamp). Registry 校准来源元数据（校准者显示名、方式、时间）。"
         ),
     )
 

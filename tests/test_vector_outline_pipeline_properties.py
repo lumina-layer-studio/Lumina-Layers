@@ -1,7 +1,6 @@
 """SVG vector outline support / Tasks 1.3 + 1.4
 
-Archived context: ``progress/svg-vector-outline-counterexamples.md`` and
-``progress/svg-vector-outline-fix-verification.md``.
+Regression coverage for exported outlines and preview separation.
 
 Property 1: vector / SVG 模式下 enable_outline=true 时，最终 generate 必须
 生成可导出的 ``Outline`` 几何；quick preview 则不得缓存或内嵌这份导出几何，
@@ -310,7 +309,7 @@ def _run_generate_with_mocks(
             fake_scene, color_mode, matched_shapes=matched_shapes
         )
         # ``MaterialVectorMatcher`` is only consulted when material_source ==
-        # "material_archive"; we stay on the LUT path here so the additional
+        # "material_archive"; I stay on the LUT path here so the additional
         # patch is unnecessary.
 
         convert_image_to_3d(
@@ -1143,7 +1142,7 @@ def test_vector_preview_generate_outline_ownership_anchor() -> None:
 
 # 8-Color Max canonical slot names + preview colours used by the regression
 # guards below. These mirror the LUT palette `LumiCard 8C Max` exposes via
-# ``ColorSystem`` for the 8-Color Max color mode; we ship a self-contained
+# ``ColorSystem`` for the 8-Color Max color mode; I ship a self-contained
 # copy so the tests do not depend on LUT loading.
 # 工单 LUM-20260527-001 的 8-Color Max 调色板：与 LumiCard 8C Max 一致；
 # 测试自带，不依赖 LUT 加载。
@@ -1413,9 +1412,9 @@ def test_vector_outline_real_3mf_filament_arrays_match_base_palette() -> None:
         matched_shapes=matched_shapes
     )
 
-    # Inject an Outline mesh manually — the regression we're guarding lives in
+    # Inject an Outline mesh manually — the regression I'm guarding lives in
     # how vector_branch wires the Outline mesh into ``slot_names`` /
-    # ``project_slot_names``, and we mirror that wiring here so the writer
+    # ``project_slot_names``, and I mirror that wiring here so the writer
     # observes the post-fix state and emits a real zip.
     # 手动注入 Outline mesh 以镜像 vector_branch 修复后的对象 / 调色板分流
     # 写法，让 writer 跑一次真 zip 输出。

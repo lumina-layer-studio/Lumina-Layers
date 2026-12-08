@@ -939,9 +939,9 @@ export async function exportEditorProject(
 ): Promise<File> {
   const response = await apiClient.get<Blob>(
     `/convert/editor-project/${encodeURIComponent(sessionId)}`,
-    { responseType: "blob", params: { editor_content_revision: editorContentRevision, selection_revision: selectionRevision }, timeout: 60_000 },
+    { responseType: "blob", suppressErrorTicket: true, params: { editor_content_revision: editorContentRevision, selection_revision: selectionRevision }, timeout: 60_000 },
   );
-  return new File([response.data], "editor.json.gz", { type: "application/gzip" });
+  return new File([response.data], "editor.zip", { type: "application/zip" });
 }
 
 /** Initialize a fresh source preview with the embedded editable checkpoint. */

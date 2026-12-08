@@ -26,6 +26,7 @@ describe("TutorialHost", () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
   });
 
   it("restores the workspace left by a tour interrupted by a reload", () => {
@@ -58,13 +59,71 @@ describe("TutorialHost", () => {
     expect(screen.getByTestId("tutorial-tour-stub")).toBeInTheDocument();
   });
 
-  it("offers only once, even after a remount", () => {
+  it("hides skip and close controls and ignores backdrop clicks on first run", () => {
+    render(<TutorialHost canAutoOffer />);
+
+    expect(screen.getByTestId("tutorial-welcome-dialog")).toBeInTheDocument();
+    expect(screen.queryByText(zh("tutorial_welcome_skip"))).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: zh("tutorial_welcome_close") })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("tutorial-welcome-backdrop"));
+
+    expect(screen.getByTestId("tutorial-welcome-dialog")).toBeInTheDocument();
+    expect(useTutorialStore.getState().phase).toBe("welcome");
+    expect(readTutorialProgress()).toBeNull();
+  });
+
+  it("ignores 1-4 Escape presses, held repeats, timeouts, and interrupted sequences without hints", () => {
+    vi.useFakeTimers();
+    render(<TutorialHost canAutoOffer />);
+
+    // 1-4 independent Escape presses do not close and do not reveal any skip hint.
+    for (let i = 0; i < 4; i += 1) {
+      fireEvent.keyDown(window, { key: "Escape" });
+      vi.advanceTimersByTime(150);
+    }
+    expect(screen.getByTestId("tutorial-welcome-dialog")).toBeInTheDocument();
+    expect(screen.queryByTestId("tutorial-escape-skip-tip")).not.toBeInTheDocument();
+    expect(screen.getByTestId("tutorial-welcome-dialog").textContent).not.toContain("Esc");
+
+    // Held Escape (repeat: true) never advances the count.
+    for (let i = 0; i < 5; i += 1) {
+      fireEvent.keyDown(window, { key: "Escape", repeat: true });
+      vi.advanceTimersByTime(50);
+    }
+    expect(screen.getByTestId("tutorial-welcome-dialog")).toBeInTheDocument();
+
+    // Waiting beyond the window resets the counter.
+    vi.advanceTimersByTime(1500);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.getByTestId("tutorial-welcome-dialog")).toBeInTheDocument();
+
+    // Another non-modifier key resets the counter.
+    for (let i = 0; i < 3; i += 1) {
+      vi.advanceTimersByTime(100);
+      fireEvent.keyDown(window, { key: "Escape" });
+    }
+    fireEvent.keyDown(window, { key: "a" });
+    vi.advanceTimersByTime(100);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.getByTestId("tutorial-welcome-dialog")).toBeInTheDocument();
+  });
+
+  it("closes mandatory welcome on 5 consecutive Escape presses and persists completion", () => {
+    vi.useFakeTimers();
     const first = render(<TutorialHost canAutoOffer />);
-    fireEvent.click(screen.getByText(zh("tutorial_welcome_skip")));
+
+    for (let i = 0; i < 5; i += 1) {
+      fireEvent.keyDown(window, { key: "Escape" });
+      vi.advanceTimersByTime(150);
+    }
+
     expect(screen.queryByTestId("tutorial-welcome-dialog")).not.toBeInTheDocument();
-    expect(readTutorialProgress()?.outcome).toBe("skipped");
+    expect(useTutorialStore.getState().phase).toBe("idle");
+    expect(readTutorialProgress()?.outcome).toBe("completed");
     first.unmount();
 
+    // Subsequent launches do not pop up the welcome dialog again.
     render(<TutorialHost canAutoOffer />);
     expect(screen.queryByTestId("tutorial-welcome-dialog")).not.toBeInTheDocument();
   });
@@ -95,14 +154,5 @@ describe("TutorialHost", () => {
     const body = screen.getByTestId("tutorial-welcome-body");
     expect(body).toHaveClass("overflow-y-auto", "min-h-0");
     expect(body.contains(screen.getByText(zh("tutorial_welcome_start")))).toBe(false);
-  });
-
-  it("closing the welcome with Escape counts as skipping", () => {
-    render(<TutorialHost canAutoOffer />);
-
-    fireEvent.keyDown(document, { key: "Escape" });
-
-    expect(useTutorialStore.getState().phase).toBe("idle");
-    expect(readTutorialProgress()?.outcome).toBe("skipped");
   });
 });

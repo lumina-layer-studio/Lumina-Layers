@@ -6,6 +6,11 @@
 import splashTranslations from '../../../electron/splash-text.json';
 import { projectTranslations } from './projects';
 export const translations: Record<string, Record<"zh" | "en", string>> = {
+  common_axis_x: { zh: "X", en: "X" },
+  common_axis_y: { zh: "Y", en: "Y" },
+  common_axis_z: { zh: "Z", en: "Z" },
+  common_unit_mm_symbol: { zh: "mm", en: "mm" },
+  model_surface_rotation_tooltip: { zh: "旋转角度提示", en: "Rotation angle" },
   ...splashTranslations,
   common_loading: { zh: "正在加载…", en: "Loading…" },
   resources_materials: { zh: "耗材档案", en: "Material profiles" },
@@ -761,6 +766,18 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "请求缺少必填数据或包含无效值。",
     en: "The request is missing required data or contains invalid values.",
   },
+  api_error_editor_project_export_failed: {
+    zh: "无法保存编辑快照。当前编辑仍保留在画布中；请保留窗口，检查预览和可用存储后再保存。",
+    en: "The editor snapshot could not be saved. Current edits remain on the canvas; keep this window open, check the preview and available storage, then save again.",
+  },
+  api_error_editor_project_invalid: {
+    zh: "编辑快照损坏、格式不受支持，或与当前原图及预览不匹配。请使用完整工程及对应原图重新打开。",
+    en: "The editor snapshot is damaged, unsupported, or does not match the current source and preview. Reopen the complete project with its matching source image.",
+  },
+  project_recovery_paused: {
+    zh: "自动恢复保存已暂停，当前修改尚未保存。继续编辑或手动保存后会重试。原因：{message}",
+    en: "Recovery saving is paused; current changes are not saved. Editing again or saving manually will retry. Reason: {message}",
+  },
   api_error_material_archive_unavailable: {
     zh: "所选耗材已不可用或缺少校准数据。请从耗材库重新选择，或导入完整的耗材档案。",
     en: "A selected material is unavailable or missing calibration data. Choose a material from your library or import a complete material archive.",
@@ -780,6 +797,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   api_error_template_material_mapping: {
     zh: "所选 3MF 模板的喷头分配不完整。请在 Bambu Studio 中为每种耗材指定喷头，或选择自动耗材分组，然后保存并重新导入模板。",
     en: "The selected 3MF template has incomplete nozzle assignments. In Bambu Studio, assign every material to a nozzle or choose automatic material grouping, then save and import the template again.",
+  },
+  api_error_preview_worker_crashed: {
+    zh: "预览进程意外退出。图片过大或路径过于复杂时，内存可能不足。原图和当前设置已保留，请简化路径或降低图片分辨率后重试。",
+    en: "The preview process stopped unexpectedly. Complex paths or a large image may have exhausted memory. Your image and settings are intact. Simplify the paths or lower the image resolution and retry.",
   },
   api_error_preview_expired: {
     zh: "当前预览已过期（图片与参数均已保留），请重新运行预览。",
@@ -6945,8 +6966,8 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   // TODO(vector-outline): canonical key names reserved by the acceptance
   // design decision matrix rows D5 / D6. Copy is intentionally a concise
   // placeholder; refine in a follow-up spec when D5 / D6 detection is wired
-  // and we have real product copy. See
-  // `progress/svg-vector-outline-acceptance-checkpoint.md` Open Question OQ-2.
+  // and I have real product copy. See
+  // `tests/test_vector_outline_pipeline_properties.py` Open Question OQ-2.
   // 仅作占位文案；当 D5/D6 真正命中并需要正式提示时再单独立 spec 完善。
   outline_enable_unsupported_alpha_unavailable: {
     zh: "无法在透明通道不可用的素材上启用外轮廓",
@@ -11555,6 +11576,14 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "耗材库正在入库，请稍候重试。",
     en: "The material library is busy; please retry shortly.",
   },
+  mat_sync_proxy_error: {
+    zh: "无法通过系统代理连接云端耗材库。请检查代理设置；如果从源码运行并使用 SOCKS 代理，请安装 httpx[socks] 后重试。",
+    en: "The system proxy could not connect to the cloud material library. Check your proxy settings. If you run from source with a SOCKS proxy, install httpx[socks] and try again.",
+  },
+  lut_sync_proxy_error: {
+    zh: "无法通过系统代理连接云端 LUT 库。请检查代理设置；如果从源码运行并使用 SOCKS 代理，请安装 httpx[socks] 后重试。",
+    en: "The system proxy could not connect to the cloud LUT library. Check your proxy settings. If you run from source with a SOCKS proxy, install httpx[socks] and try again.",
+  },
   mat_sync_network_error: {
     zh: "耗材下载连接失败，请检查网络后重试。",
     en: "Material download failed; check your network and retry.",
@@ -11590,6 +11619,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   mat_sync_catalog_state_local_available: {
     zh: "本地已有版本",
     en: "Local revision available",
+  },
+  mat_sync_access_denied: {
+    zh: "{count} 个耗材目录无法读取。以管理员身份下载后可能出现此问题。请恢复这些目录的父级权限继承，或用普通权限重新导入耗材。",
+    en: "{count} material folders cannot be read. This can happen after downloading as administrator. Restore inherited permissions on the listed folders or import the materials again with a standard account.",
   },
   mat_sync_catalog_state_local_missing: {
     zh: "本地文件缺失",
@@ -12691,6 +12724,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   tutorial_step_help_body: {
     zh: "设置项旁边的问号图标可以查看说明和在线文档；右上角这个菜单里的“反馈问题”可以把问题发给开发者。\n想再看一遍这份引导，随时打开这个菜单选择“新手引导”。祝打印顺利！",
     en: "The question-mark icons next to settings show explanations and link to the online docs, and Report a bug in this menu at the top right sends problems to the developers.\nTo see this tour again, open this menu and choose Beginner tour any time. Happy printing!",
+  },
+  tutorial_final_esc_tip: {
+    zh: "小贴士：以后重装、换电脑或清空缓存再次弹出本指引时，连续按 5 次 Esc 即可直接跳过。",
+    en: "Tip: If this guide appears again later (e.g. after reinstalling, switching devices, or clearing cache), press Esc 5 times in a row to skip it.",
   },
   material_workbench_materials_header: {
     zh: "耗材组合",

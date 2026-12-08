@@ -107,10 +107,12 @@ function recordApiFailure({
   readableMessage: string;
   suppressErrorTicket?: boolean;
 }): void {
+  const { code, recoverable } = extractApiErrorMeta(error);
+  const proxySetupFailed = code === "material_registry_proxy" || code === "lut_registry_proxy";
   postClientLog("api: request failed", {
     scope: "api",
     phase: "request-failed",
-    method: "error",
+    method: proxySetupFailed ? "warn" : "error",
     dedupeMs: 500,
     details: {
       method,
@@ -143,7 +145,6 @@ function recordApiFailure({
     }
   }
   // Keep recoverable failures in history without interrupting the current operation.
-  const { recoverable } = extractApiErrorMeta(error);
   if (!suppressErrorTicket && isTicketWorthyApiError(statusCode, url, recoverable)) {
     useErrorTicketPromptStore.getState().reportApiError({
       statusCode,
@@ -342,13 +343,30 @@ apiClient.interceptors.request.use((config) => {
   return config;
 });
 
+async function decodeBinaryErrorData(data: unknown): Promise<unknown> {
+  const isBlob = typeof Blob !== "undefined" && data instanceof Blob;
+  const isBuffer = Object.prototype.toString.call(data) === "[object ArrayBuffer]";
+  if (!isBlob && !isBuffer) return data;
+  // This bound applies only to an error description, never a downloaded asset.
+  if ((isBlob ? data.size : (data as ArrayBuffer).byteLength) > 1024 * 1024) return null;
+  try {
+    const text = isBlob ? await data.text() : new TextDecoder("utf-8", { fatal: true }).decode(data as ArrayBuffer);
+    if (!text.trim()) return null;
+    try { return JSON.parse(text); }
+    catch { return text.trim(); }
+  } catch {
+    return null;
+  }
+}
+
 apiClient.interceptors.response.use(
   (response) => response,
-  (error) => {
+  async (error) => {
     if (axios.isCancel(error) || error?.code === "ERR_CANCELED") {
       return Promise.reject(error);
     }
     const response = error?.response;
+    if (response) response.data = await decodeBinaryErrorData(response.data);
     const config = error?.config;
     const suppressClientLog = config?.suppressClientLog === true;
     const method =

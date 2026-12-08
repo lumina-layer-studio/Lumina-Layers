@@ -1303,6 +1303,7 @@ export interface MaterialSyncStatusResponse {
   index_state: "missing" | "ready" | "invalid";
   last_sync_at?: string | null;
   registries: Record<string, unknown>;
+  restricted_directories?: string[];
   installed_count: number;
   installed: MaterialSyncInstalledEntry[];
   local_overrides_count: number;
@@ -1352,6 +1353,17 @@ export interface MaterialRegistryCatalogEntry {
   package_bytes: number;
   /** Public card projection from the Registry; older registries omit it. */
   card_metadata?: MaterialRegistryCardMetadata | null;
+  /** Calibration provenance from the Registry; older registries omit it. */
+  calibration_provenance?: MaterialRegistryCalibrationProvenance | null;
+}
+
+/** Registry calibration provenance metadata; every field is optional. */
+export interface MaterialRegistryCalibrationProvenance {
+  attestation_id?: string | null;
+  calibrator_kind?: string | null;
+  calibrator_display_name?: string | null;
+  calibrated_at?: string | null;
+  method?: string | null;
 }
 
 /** Registry card metadata; every field is optional and may be malformed upstream. */

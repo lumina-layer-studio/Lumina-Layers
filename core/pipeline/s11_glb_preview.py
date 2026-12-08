@@ -51,7 +51,7 @@ _log = get_logger(__name__)
 #     - ``auto``                               -> attempt v2 if importable,
 #                                                 silently fallback otherwise
 #
-# Setting this env var is the *only* supported way to toggle the kernel; we
+# Setting this env var is the *only* supported way to toggle the kernel; I
 # keep no Python-level mutable global so process-pool workers inherit the
 # choice via env automatically (see api/routers/converter/async_glb.py).
 _KERNEL_ENV_VAR = "LUMINA_GLB_KERNEL"
@@ -194,7 +194,7 @@ def _resolve_kernel_choice() -> str:
 
 
 # Cache of "did v2 import succeed" — a single failed import per process is
-# enough; we don't keep retrying on every call. ``None`` means not yet
+# enough; I don't keep retrying on every call. ``None`` means not yet
 # probed; ``True`` / ``False`` is the cached outcome.
 _V2_IMPORT_OK: Optional[bool] = None
 _V2_IMPORT_ERROR: Optional[str] = None
@@ -512,11 +512,11 @@ def _build_color_extruded_mesh_shapely_v1(
     完全等效（相同占地与高度），但挤出通常使用 20–100 倍更少的顶点和面。
 
     Implementation note / 实现说明:
-        We build the mask's pixel-corner polygon by run-length-encoding each
+        I build the mask's pixel-corner polygon by run-length-encoding each
         row into unit-tall rectangles and unioning them with Shapely's
         ``unary_union``. RLE keeps the object count to O(N_runs) which for
         typical color-layer masks is 10–100× smaller than N_pixels, so the
-        union stays fast even for ~300k-pixel previews. We deliberately do
+        union stays fast even for ~300k-pixel previews. I deliberately do
         NOT use ``cv2.findContours`` here: it traces pixel CENTERS, which
         collapse 1-pixel-thin strips into degenerate zero-area lines.
         通过逐行 RLE + Shapely ``unary_union`` 构造像素角点级精度的多边形。
@@ -617,9 +617,8 @@ def _build_color_extruded_mesh_v2(
 
     Geometric semantics are identical to ``_build_color_extruded_mesh_shapely_v1``:
     pixel-corner polygons (NOT pixel-center, unlike ``cv2.findContours``),
-    interior holes preserved, 1-px strips and isolated pixels kept. The
-    measured speedup vs v1 on representative reference-image masks is in
-    ``progress/glb-preview-mesh-library-spike.md``. The dispatcher now uses
+    interior holes preserved, 1-px strips and isolated pixels kept. Use
+    ``scripts/spike_glb_mesh_library_eval.py`` to compare kernels on representative masks. The dispatcher now uses
     this v2 path by default and falls back to v1 on import/runtime failure;
     set ``LUMINA_GLB_KERNEL=v1`` only when the older path must be pinned.
 
@@ -683,7 +682,7 @@ def _build_color_extruded_mesh_v2(
 
     h = mask_arr.shape[0]
     # rasterio.features.shapes returns each connected component's outer ring
-    # plus its interior hole rings, already grouped per component. We don't
+    # plus its interior hole rings, already grouped per component. I don't
     # need an O(N²) hole-pairing loop because the grouping comes for free.
     # rasterio 已按 component 聚合外环 + 孔洞环，无需手写 O(N²) 配对。
     components: list[list[np.ndarray]] = []
@@ -994,7 +993,7 @@ def _build_color_extruded_mesh(
         )
         if mesh is not None:
             return mesh
-        # v2 explicitly returned None on a non-empty mask: fall back so we
+        # v2 explicitly returned None on a non-empty mask: fall back so I
         # never lose a per-color mesh on a transient v2 failure.
         # v2 在非空 mask 上返回 None 视为运行时失败，回退到 v1，避免预览丢色。
         if np.any(mask):
@@ -1438,12 +1437,12 @@ def generate_segmented_glb(
             ``OUTPUT_DIR``). Sharing one process-global path across concurrent
             sessions overwrites peer GLBs on disk and surfaces as a 3D preview
             cross-session contamination bug; see
-            ``progress/glb-internals-audit-2026-04-30.md``.
+            ``tests/test_naming_unit.py``.
             必填。调用方必须传入会话隔离、不会冲突的路径（通常由
             ``core.naming.generate_segmented_glb_filename`` 拼 接
             ``OUTPUT_DIR`` 得到）。共用同一进程级路径会跨会话覆写彼此的 GLB，
             表现为“3D 预览串联”；详见
-            ``progress/glb-internals-audit-2026-04-30.md``。
+            ``tests/test_naming_unit.py``。
         max_meshes (int): Default retained-colour limit before low-frequency
             colours are merged when no cache override is present (default 128).
 
@@ -1499,7 +1498,7 @@ def generate_segmented_glb(
         backing_mask = None
 
     # Honour per-session override before the merge step. Anything below
-    # the function default is ignored — we never want to merge MORE than
+    # the function default is ignored — I never want to merge MORE than
     # the caller-provided default (which is sized to a known-good upper
     # bound for three.js perf). Anything above bumps the cap so newly
     # added colours from edit endpoints survive into the segmented GLB.

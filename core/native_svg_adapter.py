@@ -8,9 +8,11 @@ import hashlib
 from functools import lru_cache
 import os
 from pathlib import Path
+import tempfile
 import time
 from types import ModuleType
 from typing import Any
+import xml.etree.ElementTree as ET
 
 import numpy as np
 import shapely
@@ -26,6 +28,61 @@ NATIVE_RESULT_SCHEMA_VERSION = 4
 _SOURCE_KIND_FILL = 0
 _SOURCE_KIND_STROKE = 1
 _SOURCE_KIND_COMPOSITE = 3
+_NON_RENDERING_AUTHORING_NAMESPACES = frozenset({
+    "http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd",
+    "http://www.inkscape.org/namespaces/inkscape",
+    "http://ns.adobe.com/AdobeIllustrator/10.0/",
+    "http://ns.adobe.com/Extensibility/1.0/",
+    "http://ns.adobe.com/Variables/1.0/",
+    "http://ns.adobe.com/SaveForWeb/1.0/",
+    "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
+    "http://creativecommons.org/ns#",
+    "http://purl.org/dc/elements/1.1/",
+})
+
+
+def _strip_non_rendering_authoring_elements(svg_path: str) -> bytes | None:
+    """Return a copy of an SVG with known editor-only metadata elements removed.
+
+    仅移除已知绘图软件的非渲染元信息命名空间节点（如 Inkscape ``sodipodi:namedview``、
+    ``inkscape:path-effect`` 与 Illustrator ``i:pgf``），绝不修改原文件、不改动
+    ``<!DOCTYPE>`` 或未知自定义命名空间。
+    """
+    path = Path(svg_path)
+    if not path.is_file():
+        return None
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    upper_head = raw[:4096].upper()
+    if b"<!DOCTYPE" in upper_head or b"<!ENTITY" in upper_head:
+        return None
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        return None
+
+    removed = 0
+
+    def _prune(parent: ET.Element) -> None:
+        nonlocal removed
+        for child in list(parent):
+            tag = child.tag
+            if isinstance(tag, str) and tag.startswith("{"):
+                namespace, _, _ = tag[1:].partition("}")
+                if namespace in _NON_RENDERING_AUTHORING_NAMESPACES:
+                    parent.remove(child)
+                    removed += 1
+                    continue
+            _prune(child)
+
+    _prune(root)
+    if removed == 0:
+        return None
+    ET.register_namespace("", "http://www.w3.org/2000/svg")
+    ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
 
 @dataclass(frozen=True)
@@ -918,6 +975,23 @@ def analyze_native_svg(
         tolerance_mm,
         bool(expand_stroke_to_fill),
     )
+    if (
+        result.status == "unsupported"
+        and str(result.reason_code or "") == "unsupported_namespace"
+    ):
+        sanitized = _strip_non_rendering_authoring_elements(svg_path)
+        if sanitized is not None:
+            with tempfile.TemporaryDirectory(prefix="lumina-native-svg-") as tmp_dir:
+                sanitized_path = Path(tmp_dir) / "sanitized.svg"
+                sanitized_path.write_bytes(sanitized)
+                retry_result = module.analyze_svg(
+                    str(sanitized_path),
+                    target_width_mm,
+                    tolerance_mm,
+                    bool(expand_stroke_to_fill),
+                )
+                if retry_result.status == "supported":
+                    result = retry_result
     native_call_seconds = time.perf_counter() - call_started
 
     if result.status == "unsupported":

@@ -937,6 +937,7 @@ class _BaseMaterialMapping:
 
     group_ids: dict[str, int]
     indexes: dict[str, dict[int, int]] | None
+    source_names: dict[str, dict[int, str]] | None = None
 
     def property_index(self, group_id: str | None, value: str | int) -> int:
         index = int(value)
@@ -947,9 +948,16 @@ class _BaseMaterialMapping:
                 raise KeyError(group_id)
             return self.indexes[group_id][index]
         except KeyError as exc:
-            raise MergedWriteError(
-                "Source base material is absent from the selected palette"
-            ) from exc
+            missing_name = (
+                (self.source_names or {}).get(group_id or "", {}).get(index)
+            )
+            detail = "Source base material is absent from the selected palette"
+            if group_id is not None or missing_name is not None:
+                detail = (
+                    f"{detail} (group_id={group_id!r}, index={index}, "
+                    f"name={missing_name!r})"
+                )
+            raise MergedWriteError(detail) from exc
 
 
 @dataclass(frozen=True)
@@ -1471,7 +1479,12 @@ class MergedSlicer3MFWriter:
         renderer: PlatePreviewRenderer | None = None, plate_renderers: Sequence[PlatePreviewRenderer] = (),
     ) -> _MergedGeometry:
         """Queue source geometry and keep its IDs paired with model descriptions."""
-        material_mappings = self._queue_material_groups(builder, assemblies, source_materials)
+        material_mappings = self._queue_material_groups(
+            builder,
+            assemblies,
+            source_materials,
+            source_slot_mappings=project.source_slot_mappings,
+        )
         metadata_models: list[MergedModelInput] = []
         summary_objects: list[PlateSummaryObject] = []
         assembly_ids: dict[int, int] = {}
@@ -1515,24 +1528,44 @@ class MergedSlicer3MFWriter:
     def _queue_material_groups(
         builder: n3mf.DocumentBuilder, assemblies: Sequence[_SourceAssembly],
         source_materials: Sequence[Mapping[str, object]] | None,
+        source_slot_mappings: Mapping[str, Mapping[int, int]] | None = None,
     ) -> list[_BaseMaterialMapping]:
         """Map each source base-material group onto the selected output palette."""
         import neroued_3mf as n3mf
 
         mappings: list[_BaseMaterialMapping] = []
         global_material_group = None
-        palette_index = {}
+        palette_index: dict[str, int] = {}
+        normalized_palette_index: dict[str, int] = {}
+        palette_size = 0
         if source_materials:
+            palette_size = len(source_materials)
             palette_index = {str(material["name"]): index for index, material in enumerate(source_materials)}
+            normalized_counts: dict[str, int] = {}
+            for material in source_materials:
+                normalized_key = str(material["name"]).strip().casefold()
+                if normalized_key:
+                    normalized_counts[normalized_key] = normalized_counts.get(normalized_key, 0) + 1
+            normalized_palette_index = {
+                str(material["name"]).strip().casefold(): index
+                for index, material in enumerate(source_materials)
+                if str(material["name"]).strip().casefold()
+                and normalized_counts.get(str(material["name"]).strip().casefold()) == 1
+            }
             global_material_group = builder.add_base_material_group([
                 n3mf.BaseMaterial(str(material["name"]), n3mf.Color.from_hex(str(material["colour"])))
                 for material in source_materials
             ])
-        for assembly in assemblies:
+        for assembly_index, assembly in enumerate(assemblies):
             ids_by_source: dict[str, int] = {}
             indexes_by_source: dict[str, dict[int, int]] = {}
+            names_by_source: dict[str, dict[int, str]] = {}
+            explicit_slot_map = (
+                (source_slot_mappings or {}).get(str(assembly_index)) or {}
+            )
             for group in assembly.base_material_groups:
                 source_group_id = group.get("id")
+                base_elements = group.findall(_qname_core("base"))
                 materials = [
                     n3mf.BaseMaterial(
                         material.get("name") or "",
@@ -1540,20 +1573,38 @@ class MergedSlicer3MFWriter:
                             material.get("displaycolor") or "#FFFFFFFF"
                         ),
                     )
-                    for material in group.findall(_qname_core("base"))
+                    for material in base_elements
                 ]
                 target_group_id = (global_material_group if global_material_group is not None
                                    else builder.add_base_material_group(materials))
                 if source_group_id is not None:
                     ids_by_source[source_group_id] = target_group_id
+                    names_by_source[source_group_id] = {
+                        index: (material.get("name") or "")
+                        for index, material in enumerate(base_elements)
+                    }
                     if global_material_group is not None:
-                        indexes_by_source[source_group_id] = {
-                            index: palette_index[material.get("name") or ""]
-                            for index, material in enumerate(group.findall(_qname_core("base")))
-                            if (material.get("name") or "") in palette_index
-                        }
+                        resolved_indexes: dict[int, int] = {}
+                        for index, material in enumerate(base_elements):
+                            raw_name = material.get("name") or ""
+                            if raw_name in palette_index:
+                                resolved_indexes[index] = palette_index[raw_name]
+                                continue
+                            normalized_name = raw_name.strip().casefold()
+                            if normalized_name in normalized_palette_index:
+                                resolved_indexes[index] = normalized_palette_index[normalized_name]
+                                continue
+                            mapped_index = explicit_slot_map.get(index)
+                            if (
+                                mapped_index is not None
+                                and 0 <= int(mapped_index) < palette_size
+                            ):
+                                resolved_indexes[index] = int(mapped_index)
+                        indexes_by_source[source_group_id] = resolved_indexes
             mappings.append(_BaseMaterialMapping(
-                ids_by_source, indexes_by_source if global_material_group is not None else None,
+                ids_by_source,
+                indexes_by_source if global_material_group is not None else None,
+                names_by_source,
             ))
 
         return mappings

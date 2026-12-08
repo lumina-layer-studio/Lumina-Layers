@@ -21,6 +21,39 @@ if TYPE_CHECKING:
     from utils.fatcat_metadata import MetadataTarget
 
 
+_PLACEHOLDER_SLOT_NAME_RE = re.compile(r"^Slot\s+\d+$")
+
+
+def _collect_puzzle_auxiliary_names(
+    piece_slots: Sequence[Sequence[Any]],
+    slot_names: Sequence[str] | None,
+) -> tuple[str, ...]:
+    """Collect known and piece-emitted non-placeholder auxiliary slot names.
+
+    收集已知辅助耗材与各拼图块实际导出的非占位独立耗材名称（如 Coating、Wire、
+    Free Color 或未绑定光学槽位的独立 Backing/Outline），避免合并 3MF 时遗漏槽位。
+    """
+    existing = {str(name) for name in (slot_names or ()) if str(name)}
+    auxiliary: list[str] = [
+        "Coating",
+        cloisonne_wire_material_name(slot_names or ()),
+    ]
+    seen = set(auxiliary)
+    for slots in piece_slots:
+        for slot in slots:
+            name = str(getattr(slot, "slot_name", "") or "").strip()
+            if (
+                not name
+                or name in existing
+                or name in seen
+                or _PLACEHOLDER_SLOT_NAME_RE.fullmatch(name) is not None
+            ):
+                continue
+            seen.add(name)
+            auxiliary.append(name)
+    return tuple(auxiliary)
+
+
 @dataclass(frozen=True)
 class PuzzlePiece3MFSource:
     """Per-piece source metadata for combined 3MF export.
@@ -104,7 +137,7 @@ def assemble_puzzle_3mf(
 
     from utils.slicer_3mf_writer import MergedSlicer3MFWriter, MergedItem
 
-    auxiliary_names = ("Coating", cloisonne_wire_material_name(slot_names or ()))
+    auxiliary_names = _collect_puzzle_auxiliary_names(piece_slots, slot_names)
     if slot_names:
         slot_names = list(slot_names)
         preview_colors = dict(preview_colors or {})

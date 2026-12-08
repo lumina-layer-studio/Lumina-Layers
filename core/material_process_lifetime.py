@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import multiprocessing
 import os
 from pathlib import Path
@@ -12,11 +13,21 @@ import time
 
 import psutil
 
+_PROCESS_CREATE_TIME_TOLERANCE_SECONDS = 0.5
+
+
+def _create_time_matches(actual: float, expected: float) -> bool:
+    return (
+        math.isfinite(actual)
+        and math.isfinite(expected)
+        and abs(actual - expected) <= _PROCESS_CREATE_TIME_TOLERANCE_SECONDS
+    )
+
 
 def _process_alive(pid: int, created: float) -> bool:
     try:
         process = psutil.Process(pid)
-        return process.create_time() == created and process.status() != psutil.STATUS_ZOMBIE
+        return _create_time_matches(process.create_time(), created) and process.status() != psutil.STATUS_ZOMBIE
     except psutil.NoSuchProcess:
         return False
     except psutil.AccessDenied:
@@ -32,33 +43,50 @@ def _remove_owned_directory(path: Path, parent: Path, prefix: str) -> None:
 
 
 def _clean_abandoned_work(directory: Path) -> None:
+    if not directory.is_dir():
+        return
     processes = []
-    for record in directory.glob("child-*.json"):
+    try:
+        records = list(directory.glob("child-*.json"))
+    except OSError:
+        records = []
+    for record in records:
         try:
             identity = json.loads(record.read_text(encoding="utf-8"))
             process = psutil.Process(identity["pid"])
-            if process.create_time() == identity["created"]:
+            if _create_time_matches(process.create_time(), float(identity["created"])):
                 process.kill()
                 processes.append(process)
-        except (OSError, ValueError, psutil.Error):
+        except (OSError, ValueError, KeyError, TypeError, psutil.Error):
             continue
     _gone, alive = psutil.wait_procs(processes, timeout=5)
     if any(_process_alive(p.pid, p.create_time()) for p in alive):
         return
     data_record = directory / "data-directory"
-    if data_record.exists():
-        name = data_record.read_text(encoding="utf-8")
-        if Path(name).name == name:
-            _remove_owned_directory(directory.parent / name, directory.parent, "lumina-vector-material-")
+    try:
+        if data_record.exists():
+            name = data_record.read_text(encoding="utf-8")
+            if Path(name).name == name:
+                _remove_owned_directory(directory.parent / name, directory.parent, "lumina-vector-material-")
+    except OSError:
+        pass
     _remove_owned_directory(directory, directory.parent, "lumina-material-owner-")
 
 
 def _watch_parent(directory_path: str, parent_pid: int, created: float) -> None:
     directory = Path(directory_path)
-    (directory / "ready").touch()
+    try:
+        (directory / "ready").touch()
+    except FileNotFoundError:
+        return
     while _process_alive(parent_pid, created):
+        if not directory.is_dir():
+            return
         if (directory / "stop").exists():
-            (directory / "cpu.json").write_text(str(time.process_time()), encoding="utf-8")
+            try:
+                (directory / "cpu.json").write_text(str(time.process_time()), encoding="utf-8")
+            except FileNotFoundError:
+                pass
             return
         time.sleep(0.1)
     _clean_abandoned_work(directory)
@@ -116,19 +144,33 @@ class MaterialProcessLifetime:
         """
         if self._directory is None:
             return
-        directory = Path(self._directory.name)
-        (directory / "stop").touch(exist_ok=True)
-        if self._monitor is not None and self._monitor.pid is not None:
-            self._monitor.join(timeout=5)
-            if self._monitor.is_alive():
-                self._monitor.kill()
-                self._monitor.join(timeout=5)
-            self._monitor.close()
-        cpu = directory / "cpu.json"
-        if cpu.exists():
-            self.cpu_seconds = float(cpu.read_text(encoding="utf-8"))
-        self._directory.cleanup()
-        self._directory, self._monitor = None, None
+        temp_dir = self._directory
+        monitor = self._monitor
+        directory = Path(temp_dir.name)
+        try:
+            try:
+                if directory.is_dir():
+                    (directory / "stop").touch(exist_ok=True)
+            except FileNotFoundError:
+                pass
+            if monitor is not None and monitor.pid is not None:
+                monitor.join(timeout=5)
+                if monitor.is_alive():
+                    monitor.kill()
+                    monitor.join(timeout=5)
+                monitor.close()
+            cpu = directory / "cpu.json"
+            try:
+                if cpu.exists():
+                    self.cpu_seconds = float(cpu.read_text(encoding="utf-8"))
+            except (FileNotFoundError, ValueError, OSError):
+                pass
+            try:
+                temp_dir.cleanup()
+            except FileNotFoundError:
+                pass
+        finally:
+            self._directory, self._monitor = None, None
 
 
 def attach_material_worker(job_name: str, parent_pid: int) -> None:

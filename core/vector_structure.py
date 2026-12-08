@@ -3,20 +3,157 @@
 矢量模型共用的结构覆盖范围与材料分区；不依赖配色或磁铁挖孔网格。
 """
 
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 import math
+from typing import Any
 
+from api.structured_logging import get_logger
 from core import geos_buffer_fast
 from core.vector_layer_geometry import resolve_vector_writer_grid_mm
 from core.svg_coordinate_domain import SvgCoordinateDomain
 
-from shapely import affinity, difference
+from shapely import affinity, difference, get_precision, set_precision, union_all
 import shapely
-from shapely.errors import ShapelyError
+from shapely.errors import GEOSException, ShapelyError
 from shapely.geometry import GeometryCollection, MultiPolygon, Polygon, box
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 from shapely.validation import make_valid
+
+try:
+    from shapely import disjoint_subset_union_all
+except ImportError:  # pragma: no cover
+    disjoint_subset_union_all = None
+
+_log = get_logger(__name__)
+_GEOS_UNION_FALLBACK_GRID_STEPS: tuple[float, ...] = (1e-7, 1e-6, 1e-5, 1e-4, 1e-3)
+
+
+def safe_union_geometries(
+    geometries: Iterable[BaseGeometry | None],
+    *,
+    context: str,
+    allow_disjoint_fast_path: bool = False,
+    respect_uniform_precision: bool = False,
+    disjoint_union_fn: Callable[..., Any] | None = ...,
+    unary_union_fn: Callable[..., Any] | None = None,
+    union_all_fn: Callable[..., Any] | None = None,
+) -> BaseGeometry:
+    """Union geometries with zero-loss fast path and deterministic GEOS recovery.
+
+    合并一组几何体：正常合法几何保持零精度损失的快速路径；仅在 GEOS 抛出
+    ``GEOSException``（如自交或非节点相交）时，依次回退到 ``make_valid`` 修复、
+    递进固定网格 ``set_precision`` + ``union_all`` 与 ``buffer(0)`` 清理，绝不吞掉
+    非拓扑错误。
+
+    Args:
+        geometries: Iterable of Shapely geometries to union. 待合并的几何序列。
+        context: Short caller label recorded in fallback logs. 触发回退日志的调用上下文。
+        allow_disjoint_fast_path: Whether to try ``disjoint_subset_union_all`` first.
+            是否优先尝试稀疏不相交快速合并路径。
+        respect_uniform_precision: Whether to preserve a shared positive precision grid.
+            是否保留统一的既定正网格精度。
+
+    Returns:
+        Combined Shapely geometry. 合并后的 Shapely 几何体。
+    """
+    items = tuple(geom for geom in geometries if geom is not None and not geom.is_empty)
+    if not items:
+        return GeometryCollection()
+
+    disjoint_fn = disjoint_subset_union_all if disjoint_union_fn is ... else disjoint_union_fn
+    unary_fn = unary_union if unary_union_fn is None else unary_union_fn
+    grid_union_fn = union_all if union_all_fn is None else union_all_fn
+
+    uniform_precision = 0.0
+    if respect_uniform_precision:
+        precisions = {float(get_precision(geom)) for geom in items}
+        if len(precisions) == 1:
+            candidate = next(iter(precisions), 0.0)
+            if math.isfinite(candidate) and candidate > 0.0:
+                uniform_precision = candidate
+
+    try:
+        if uniform_precision > 0.0:
+            return grid_union_fn(items, grid_size=uniform_precision)
+        if allow_disjoint_fast_path and disjoint_fn is not None:
+            try:
+                return disjoint_fn(items)
+            except (ShapelyError, ValueError, TypeError, RuntimeError):
+                pass
+        return unary_fn(items)
+    except GEOSException as exc:
+        first_error = exc
+
+    _log.warning(
+        "Geometry union hit GEOS topology error; falling back to repair and fixed-grid union",
+        extra={
+            "event": "vector_geometry_union_geos_fallback",
+            "context": context,
+            "geometry_count": len(items),
+            "uniform_precision": uniform_precision,
+            "error_type": type(first_error).__name__,
+            "error_message": str(first_error),
+        },
+    )
+
+    repaired: list[BaseGeometry] = []
+    for geom in items:
+        fixed = geom if geom.is_valid else make_valid(geom)
+        if fixed is not None and not fixed.is_empty:
+            repaired.append(fixed)
+    if not repaired:
+        return GeometryCollection()
+
+    last_error: GEOSException = first_error
+    try:
+        if uniform_precision > 0.0:
+            return grid_union_fn(repaired, grid_size=uniform_precision)
+        return unary_fn(repaired)
+    except GEOSException as exc:
+        last_error = exc
+
+    for step in _GEOS_UNION_FALLBACK_GRID_STEPS:
+        if uniform_precision > 0.0 and step <= uniform_precision:
+            continue
+        try:
+            snapped = [
+                set_precision(geom, step, mode="valid_output")
+                for geom in repaired
+            ]
+            snapped = [geom for geom in snapped if geom is not None and not geom.is_empty]
+            if not snapped:
+                return GeometryCollection()
+            return grid_union_fn(snapped, grid_size=step)
+        except GEOSException as exc:
+            last_error = exc
+
+    buffered: list[BaseGeometry] = []
+    for geom in repaired:
+        try:
+            cleaned = geom.buffer(0)
+        except GEOSException:
+            cleaned = geom
+        if cleaned is not None and not cleaned.is_empty:
+            buffered.append(cleaned)
+    if buffered:
+        for step in _GEOS_UNION_FALLBACK_GRID_STEPS:
+            if uniform_precision > 0.0 and step <= uniform_precision:
+                continue
+            try:
+                snapped = [
+                    set_precision(geom, step, mode="valid_output")
+                    for geom in buffered
+                ]
+                snapped = [geom for geom in snapped if geom is not None and not geom.is_empty]
+                if not snapped:
+                    return GeometryCollection()
+                return grid_union_fn(snapped, grid_size=step)
+            except GEOSException as exc:
+                last_error = exc
+
+    raise last_error
 
 
 def _finish_normalized_contour(geom, inflated, deflated):
@@ -254,7 +391,7 @@ def resolve_structure_plan(
             if isinstance(item, dict)
             and isinstance(item.get("geometry"), BaseGeometry)
         ]
-        source = unary_union(geometries)
+        source = safe_union_geometries(geometries, context="structure_plan")
     scale = float(getattr(analysis, "scale_factor", 1.0))
     if not math.isfinite(scale) or scale <= 0:
         raise ValueError("Vector structural scale must be positive and finite.")

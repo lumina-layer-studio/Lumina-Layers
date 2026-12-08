@@ -386,3 +386,197 @@ def test_custom_puzzle_checks_the_native_bed_before_writing(tmp_path, slicer, pr
                     assert item.get("value") in archive.namelist()
         assembled = [float(a.get("transform").split()[9]) for a in metadata.findall("assemble/assemble_item")]
         assert assembled == [0, piece_size]
+
+
+def test_puzzle_preserves_coating_free_color_and_standalone_backing_slots(tmp_path: Path) -> None:
+    """Puzzle assembly must preserve auxiliary and Free Color base materials without KeyError."""
+    from utils.bambu_3mf_writer import export_scene_with_slicer_metadata
+
+    target = select_metadata_target(
+        slicer="BambuStudio", printer_id="bambu-p1s",
+        nozzle_size="0.4", device_profile_id=None, build_plate_id=None,
+    )
+    optical_palette = ["White", "Red", "Yellow", "Blue"]
+    preview_colors = {
+        0: [255, 255, 255, 255],
+        1: [220, 20, 60, 255],
+        2: [255, 230, 0, 255],
+        3: [0, 100, 240, 255],
+        "Backing": [255, 255, 255, 255],
+        "Coating": [200, 200, 200, 255],
+        "Free_22aa44": [34, 170, 68, 255],
+    }
+
+    def _make_piece(path: Path, *, include_free_color: bool, bind_backing_to_white: bool) -> None:
+        scene = trimesh.Scene()
+        valid_slots: list[str] = []
+        for idx, name in enumerate(optical_palette):
+            mesh = trimesh.creation.box(extents=(10.0, 10.0, 0.2))
+            mesh.apply_translation((5.0, 5.0, 0.1 + idx * 0.2))
+            scene.add_geometry(mesh, node_name=name, geom_name=name)
+            valid_slots.append(name)
+        backing = trimesh.creation.box(extents=(10.0, 10.0, 1.0))
+        backing.apply_translation((5.0, 5.0, -0.5))
+        backing.metadata["name"] = "Backing"
+        backing.metadata["lumina_print_role"] = "backing"
+        if bind_backing_to_white:
+            backing.metadata["bambu_material_name"] = "White"
+        scene.add_geometry(backing, node_name="Backing", geom_name="Backing")
+        valid_slots.append("Backing")
+        if include_free_color:
+            free_mesh = trimesh.creation.box(extents=(4.0, 4.0, 0.2))
+            free_mesh.apply_translation((5.0, 5.0, 0.9))
+            free_mesh.metadata["name"] = "Free_22aa44"
+            scene.add_geometry(free_mesh, node_name="Free_22aa44", geom_name="Free_22aa44")
+            valid_slots.append("Free_22aa44")
+        coating = trimesh.creation.box(extents=(10.0, 10.0, 0.08))
+        coating.apply_translation((5.0, 5.0, 1.04))
+        coating.metadata["name"] = "Coating"
+        coating.metadata["bambu_material_name"] = "Coating"
+        scene.add_geometry(coating, node_name="Coating", geom_name="Coating")
+        valid_slots.append("Coating")
+        export_scene_with_slicer_metadata(
+            scene=scene,
+            output_path=str(path),
+            slot_names=valid_slots,
+            preview_colors=preview_colors,
+            project_slot_names=optical_palette,
+            material_types={name: "PLA" for name in (*optical_palette, "Coating")},
+            color_mode="4-Color (RYBW)",
+            printer_id="bambu-p1s",
+            slicer="BambuStudio",
+            nozzle_size="0.4",
+            coating_height_mm=0.08,
+        )
+
+    piece_a = tmp_path / "A1.3mf"
+    piece_b = tmp_path / "A2.3mf"
+    _make_piece(piece_a, include_free_color=True, bind_backing_to_white=True)
+    _make_piece(piece_b, include_free_color=False, bind_backing_to_white=False)
+
+    piece_slots = [
+        tuple(MaterialSlot(**slot) for slot in read_source_metadata(path, target=target)["slots"])
+        for path in (piece_a, piece_b)
+    ]
+    output = tmp_path / "combined_aux_puzzle.3mf"
+    assemble_puzzle_3mf(
+        piece_sources=[
+            PuzzlePiece3MFSource("A1", str(piece_a), 0.0, 0.0),
+            PuzzlePiece3MFSource("A2", str(piece_b), 20.0, 0.0),
+        ],
+        piece_slots=piece_slots,
+        output_path=str(output),
+        slot_names=optical_palette,
+        preview_colors=preview_colors,
+        slot_index_by_name={name: idx for idx, name in enumerate(optical_palette)},
+        printer_id="bambu-p1s",
+        nozzle_size="0.4",
+        device_profile_id=None,
+        build_plate_id=None,
+        overview_png_bytes=None,
+        metadata_target=target,
+    )
+
+    with zipfile.ZipFile(output) as archive:
+        model_settings = ET.fromstring(archive.read("Metadata/model_settings.config"))
+        parts_by_name: dict[str, list[str]] = {}
+        for part in model_settings.findall(".//part"):
+            name = _metadata_value(part, "name")
+            extruder = _metadata_value(part, "extruder")
+            assert name is not None and extruder is not None
+            parts_by_name.setdefault(name, []).append(extruder)
+        object_models = [n for n in archive.namelist() if n.startswith("3D/") and n.endswith(".model")]
+        base_names: list[str] = []
+        for model_name in object_models:
+            root = ET.fromstring(archive.read(model_name))
+            for base in root.findall(".//{http://schemas.microsoft.com/3dmanufacturing/material/2015/02}base"):
+                pass
+            for base in root.findall(".//m:basematerials/m:base", _NS):
+                base_names.append(base.get("name") or "")
+
+    assert "Coating" in base_names
+    assert "Free_22aa44" in base_names
+    assert "Backing" in base_names
+    # Coating, Free_22aa44, and standalone Backing must never collapse onto slot 0 (extruder 1).
+    assert parts_by_name["Coating"] == [str(base_names.index("Coating") + 1)] * 2
+    assert parts_by_name["Free_22aa44"] == [str(base_names.index("Free_22aa44") + 1)]
+    # Piece A1 bound Backing to White (extruder 1); Piece A2 used standalone Backing.
+    assert sorted(parts_by_name["Backing"]) == sorted(["1", str(base_names.index("Backing") + 1)])
+
+
+def test_merged_writer_resolves_mapped_base_material_alias_and_rejects_unmapped(tmp_path: Path) -> None:
+    """Merged writer honors explicit source_slot_mappings for renamed base entries and fails closed when unmapped."""
+    from utils.merged_bambu_3mf_writer import MergedBambu3MFWriter, MergedItem, MergedWriteError
+
+    target = select_metadata_target(
+        slicer="BambuStudio", printer_id="bambu-p1s",
+        nozzle_size="0.4", device_profile_id=None, build_plate_id=None,
+    )
+    source = tmp_path / "source_piece.3mf"
+    _write_piece(source, slicer="BambuStudio", printer="bambu-p1s", density=100, modifier=False)
+
+    # Rewrite the source 3MF's <base> name at index 2 from "Backing" to a placeholder label "Slot 3".
+    rewritten = tmp_path / "rewritten_piece.3mf"
+    with zipfile.ZipFile(source, "r") as zin, zipfile.ZipFile(rewritten, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            data = zin.read(info.filename)
+            if info.filename.endswith(".model"):
+                text = data.decode("utf-8").replace('name="Backing"', 'name="Slot 3"')
+                data = text.encode("utf-8")
+            zout.writestr(info, data)
+
+    slots = tuple(MaterialSlot(**slot) for slot in read_source_metadata(source, target=target)["slots"])
+    mapped_item = MergedItem(
+        source_filename="A1",
+        source_3mf_path=rewritten,
+        slots=slots,
+        tx_mm=0.0,
+        ty_mm=0.0,
+    )
+    source_materials = [
+        {"name": name, "colour": "#%02X%02X%02X" % color, "material_type": "PLA"}
+        for name, color in zip(PALETTE, COLORS)
+    ]
+
+    output_ok = tmp_path / "merged_mapped.3mf"
+    MergedBambu3MFWriter().write_puzzle(
+        [mapped_item],
+        output_ok,
+        build_transforms=[[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]],
+        overview_png_bytes=None,
+        metadata_target=target,
+        printer_id="bambu-p1s",
+        nozzle_size="0.4",
+        device_profile_id=None,
+        build_plate_id=None,
+        enable_wipe_tower_auto_placement=True,
+        source_materials=source_materials,
+    )
+    with zipfile.ZipFile(output_ok) as archive:
+        model_settings = ET.fromstring(archive.read("Metadata/model_settings.config"))
+        extruders = [m.get("value") for m in model_settings.findall(".//part/metadata[@key='extruder']")]
+    assert sorted(extruders) == ["1", "3"]
+
+    # Genuinely absent material (not in source_materials and not in item.slots) must still fail closed.
+    incomplete_slots = tuple(slot for slot in slots if slot.slot_id != 2)
+    unmapped_item = MergedItem(
+        source_filename="A1",
+        source_3mf_path=rewritten,
+        slots=incomplete_slots,
+        tx_mm=0.0,
+        ty_mm=0.0,
+    )
+    with pytest.raises(MergedWriteError, match="Source base material is absent from the selected palette"):
+        MergedBambu3MFWriter().write_puzzle(
+            [unmapped_item],
+            tmp_path / "merged_fail.3mf",
+            build_transforms=[[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]],
+            overview_png_bytes=None,
+            metadata_target=target,
+            printer_id="bambu-p1s",
+            nozzle_size="0.4",
+            device_profile_id=None,
+            build_plate_id=None,
+            enable_wipe_tower_auto_placement=True,
+            source_materials=source_materials[:2],
+        )

@@ -52,10 +52,12 @@ surfaces and .003 color absorption-curvature penalty retain v3 behavior.
 Touching internal layers have no air boundary. Apply the shared W/K observation
 map once after the entire stack.
 
-Product recipes are slot-index matrices ordered bottom-to-top. The optical port
-returns physical relative XYZ for matching, display and the Box-to-Stage-A
-exporter. Fitting uses the same port response with the bare W/K observation map
-applied once to predict device percentages. Propagate the selected physical backing and printed
+Product recipes are slot-index matrices ordered bottom-to-top. Port coordinates
+are internal to transport. Apply the bare W/K observation map to predict device
+percentages. Matching, display and Stage-A export use the same white-calibrated
+relative XYZ. At or below 98%, preserve the device scale. For a brighter white,
+map the measured black to zero and white to 98% per channel, as in a virtual
+firmware white/black recalibration. Propagate the selected physical backing and printed
 thickness; the 3 mm calibration anchors remain fixed. Candidate and dynamic cache
 descriptors include component/reference/backing parameters and print geometry.
 Batch prediction is chunked with repeated layer-prefix reuse.
@@ -64,8 +66,8 @@ Use `python scripts/convert_box_to_stage_a.py --output-dir DIR ARCHIVE...` to
 export one local Stage-A v2 package per Box archive. Pass a set of archives
 from one backing calibration, with the commonly used materials first for the
 five-slot training subset. The fit uses only modeled 3 mm gradient curves and
-deterministic 5-, 8- and 15-layer stacks. Packages retain the physical C0 and
-identify the common 1.2 mm print backing used for training.
+deterministic 5-, 8- and 15-layer stacks. Packages retain the calibrated C0 in
+the Stage-A RGB range and identify the common 1.2 mm print backing used for training.
 
 ## Archives and transfer
 

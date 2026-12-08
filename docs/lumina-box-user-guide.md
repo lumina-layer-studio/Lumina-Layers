@@ -39,7 +39,8 @@ hardware calibration for the entire batch. Remeasure the batch if you recalibrat
 
 **软件色卡底材**是制作梯度条用的真实耗材，包括两张 3 mm 纯白、纯黑片和
 黑白互叠梯度条。先在引导页采集并保存这组底材，再用它采其他耗材。四通量模型
-用实际白、黑底材和厚度计算颜色，保留各自的反射率。白背板超过 **105%**
+用实际白、黑底材和厚度计算颜色。如果白背板高于硬件校准的 98% 白基准，
+软件会把这组读数换算到同一套白黑尺度。白背板超过 **105%**
 可能只是比主板存的白基准更亮。确认测量面和匀光板一致后可保存原读数。裸白
 低于 **85%** 或普通反射读数超过 **110%** 时，先检查摆位和校准，再重测。
 若确认这次异常读数仍需保留，可显式确认保存，档案会保留告警。
@@ -48,7 +49,8 @@ hardware calibration for the entire batch. Remeasure the batch if you recalibrat
 Measure the bare 3 mm white and black pieces and the two sets of cross-backed
 gradients in the guided workspace before collecting other filaments. The
 four-flux model uses the actual printed materials and thicknesses to predict
-reflectance. A white backing above **105%** may be brighter than the hardware
+reflectance. When the white backing exceeds the 98% hardware target, the
+software puts the readings on a common white and black scale. A reading above **105%** may be brighter than the hardware
 reference. Check the sample face and diffuser, then confirm to keep the reading.
 If bare white reads below **85%**, or an ordinary reflection exceeds **110%**,
 check positioning and calibration before remeasuring. If you need to keep an

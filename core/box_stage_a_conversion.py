@@ -14,7 +14,7 @@ from scipy.optimize import least_squares
 
 from core.backed_gradient_archive import load_backed_gradient_archive
 from core.backed_gradient_material import BackedGradientComponent, BackedGradientMaterialModel, BackedGradientReference
-from core.backed_gradient_transport import PHYSICAL_COLOR_SCALE_ID
+from core.box_color_scale import PHYSICAL_COLOR_SCALE_ID
 from core.colorchecker.color_metrics import linear_to_srgb
 from core.errors import CoreValidationError
 from core.km_xyz import km_relative_xyz_to_linear_srgb, km_relative_xyz_to_srgb_uint8
@@ -51,10 +51,10 @@ def _stage_a_fit(model: BackedGradientMaterialModel, components: Sequence[Backed
         km_relative_xyz_to_linear_srgb(model.predict_slab_relative_xyz(backing, BACKING_MM))
         for backing in (white, black)
     ])
-    # RGB is the destination model's gamut. Keep the white boundary physically
-    # measured by the model and reject an incompatible boundary instead of clipping.
-    if not np.all((substrates >= 0.) & (substrates <= 1.)):
-        raise CoreValidationError("The physical Box backing is outside the Stage-A RGB gamut")
+    # The 3 mm anchor sets the Box scale. A different slab thickness can still
+    # exceed the Stage-A RGB ceiling. Reduce all channels together at export.
+    substrates = np.maximum(substrates, 0.)
+    substrates /= np.maximum(substrates.max(axis=1, keepdims=True), 1.)
     curves = np.asarray([
         [km_relative_xyz_to_linear_srgb(capture_model.predict_backed_relative_xyz(component, role, CURVE_MM))
          for role in ("W", "K")] for capture_model, component in zip(capture_models, components, strict=True)

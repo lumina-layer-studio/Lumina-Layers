@@ -68,7 +68,7 @@ from core.material_optical_runtime import (
 )
 from core.lumina_box_spectral import LUMINA_BOX_SPECTRAL_MODEL_ID
 from core.backed_gradient_smooth import SPECTRAL_SMOOTH_MODEL_ID
-from core.backed_gradient_transport import PHYSICAL_COLOR_SCALE_ID
+from core.box_color_scale import PHYSICAL_COLOR_SCALE_ID
 from core.task_parallelism import task_parallelism_worker_scope
 
 _log = get_logger(__name__)

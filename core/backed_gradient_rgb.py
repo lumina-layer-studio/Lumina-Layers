@@ -9,6 +9,7 @@ from typing import Mapping, Protocol, Sequence
 import time
 
 import numpy as np
+from core.box_color_scale import box_relative_xyz
 from scipy.optimize import least_squares
 
 from core.backed_gradient_optics import CORE_MATERIAL_SYMBOLS, MATERIAL_SYMBOLS
@@ -210,7 +211,7 @@ class BackedGradientRGB:
 
     def predict_recipes_relative_xyz(self, recipes_visible_to_back: Sequence[str], backing: str,
                                      layer_mm: float = .08) -> np.ndarray:
-        return self._recipe_response(recipes_visible_to_back, backing, layer_mm) @ _RGB_TO_RELATIVE_XYZ.T
+        return box_relative_xyz(self.predict_recipes(recipes_visible_to_back, backing, layer_mm), self.anchors)
 
     def _recipe_response(self, recipes_visible_to_back: Sequence[str], backing: str,
                          layer_mm: float, *, backing_mm: float | None = None) -> np.ndarray:

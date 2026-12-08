@@ -10,6 +10,7 @@ from typing import Mapping, Sequence
 import numpy as np
 
 from core.errors import CoreValidationError
+from core.box_color_scale import box_relative_xyz
 from core.km_xyz import km_layer_rt
 
 CORE_MATERIAL_SYMBOLS = ("R", "Y", "B", "W", "K")
@@ -181,10 +182,14 @@ class BackedGradientOptics:
 
     def predict_recipes(self, recipes_visible_to_back: Sequence[str], backing: str,
                         layer_mm: float = .08) -> np.ndarray:
-        return self.report(self.predict_recipes_relative_xyz(recipes_visible_to_back, backing, layer_mm))
+        return self.report(self._recipe_response(recipes_visible_to_back, backing, layer_mm))
 
     def predict_recipes_relative_xyz(self, recipes_visible_to_back: Sequence[str], backing: str,
                                      layer_mm: float = .08) -> np.ndarray:
+        return box_relative_xyz(self.predict_recipes(recipes_visible_to_back, backing, layer_mm), self.anchors)
+
+    def _recipe_response(self, recipes_visible_to_back: Sequence[str], backing: str,
+                         layer_mm: float) -> np.ndarray:
         """Predict arbitrary visible-to-back recipes with a physical finite backing.
         预测可见面向内的配方，并计算剩余厚度的实体背板。
 
@@ -195,7 +200,7 @@ class BackedGradientOptics:
             layer_mm: Each upper layer's thickness.（每个上部层的厚度。）
 
         Returns:
-            One physical relative XYZ vector per recipe.
+            One transport-model XYZ vector per recipe.
         """
         recipes = tuple(recipes_visible_to_back)
         if not recipes or len({len(recipe) for recipe in recipes}) != 1:

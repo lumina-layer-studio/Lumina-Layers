@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from core.box_color_scale import BOX_FIRMWARE_WHITE_PERCENT
 from core.errors import CoreValidationError
 
 
@@ -36,7 +37,7 @@ def reflectance_warning(record: dict[str, Any]) -> dict[str, Any] | None:
         ),
         "reflectance_percent_xyz": list(xyz),
         "out_of_range_channels": channels,
-        "reference_percent": 98,
+        "reference_percent": BOX_FIRMWARE_WHITE_PERCENT,
         "min_percent": minimum,
         "max_percent": maximum,
     }

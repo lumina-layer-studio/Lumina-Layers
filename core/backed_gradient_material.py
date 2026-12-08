@@ -11,6 +11,7 @@ from types import MappingProxyType
 from typing import Any, Literal, Mapping, Sequence
 
 import numpy as np
+from core.box_color_scale import box_relative_xyz
 
 from core.backed_gradient_smooth import BackedGradientSmoothTransport, SPECTRAL_SMOOTH_MODEL_ID
 from core.backed_gradient_transport import _validate_coefficients
@@ -232,15 +233,22 @@ class BackedGradientMaterialModel:
         self._backing_ports: dict[tuple[str, tuple[int, ...], tuple[float, ...]], OpticalPort] = {}
 
     def predict_slab_relative_xyz(self, component: BackedGradientComponent, thickness_mm: float) -> np.ndarray:
-        """Return the modeled physical reflectance of one finite slab."""
-        return self._reporter._whole_response(_bulk(component, thickness_mm))
+        return box_relative_xyz(self.predict_slab_percent_xyz(component, thickness_mm), self.reference.anchors)
+
+    def predict_slab_percent_xyz(self, component: BackedGradientComponent, thickness_mm: float) -> np.ndarray:
+        """Return the predicted instrument readings for one finite slab."""
+        return self._reporter._report(_bulk(component, thickness_mm))
 
     def predict_backed(self, component: BackedGradientComponent, backing: str,
                        overlay_mm: float | np.ndarray) -> np.ndarray:
-        return self._reporter.report_relative_xyz(self.predict_backed_relative_xyz(component, backing, overlay_mm))
+        return self._reporter.observe_port_xyz(self._backed_port_xyz(component, backing, overlay_mm))
 
     def predict_backed_relative_xyz(self, component: BackedGradientComponent, backing: str,
                                     overlay_mm: float | np.ndarray) -> np.ndarray:
+        return box_relative_xyz(self.predict_backed(component, backing, overlay_mm), self.reference.anchors)
+
+    def _backed_port_xyz(self, component: BackedGradientComponent, backing: str,
+                         overlay_mm: float | np.ndarray) -> np.ndarray:
         """Predict an overlay on its actual three-minus-overlay backing.
         预测覆层及实际三毫米减覆层厚度的背板。
 
@@ -249,7 +257,7 @@ class BackedGradientMaterialModel:
             backing: W or K actual selected backing.（实际选用的白或黑背板。）
             overlay_mm: Actual overlay thickness.（实际覆层厚度。）
         Returns:
-            Physical relative XYZ before the instrument observation map.
+            XYZ in the transport model's internal coordinates.
         """
         thickness = np.asarray(overlay_mm, dtype=float)
         if backing not in ("W", "K") or not np.isfinite(thickness).all() or np.any(thickness < 0) or np.any(thickness > 3):
@@ -262,13 +270,18 @@ class BackedGradientMaterialModel:
 
     def predict_recipes(self, materials: Sequence[BackedGradientComponent], recipes: np.ndarray,
                         layer_mm: float, *, backing: BackedGradientComponent, backing_mm: float) -> np.ndarray:
-        return self._reporter.report_relative_xyz(self.predict_recipes_relative_xyz(
+        return self._reporter.observe_port_xyz(self._recipe_port_xyz(
             materials, recipes, layer_mm, backing=backing, backing_mm=backing_mm,
         ))
 
     def predict_recipes_relative_xyz(self, materials: Sequence[BackedGradientComponent], recipes: np.ndarray,
                                      layer_mm: float, *, backing: BackedGradientComponent,
                                      backing_mm: float) -> np.ndarray:
+        return box_relative_xyz(self.predict_recipes(materials, recipes, layer_mm, backing=backing, backing_mm=backing_mm),
+                                self.reference.anchors)
+
+    def _recipe_port_xyz(self, materials: Sequence[BackedGradientComponent], recipes: np.ndarray,
+                         layer_mm: float, *, backing: BackedGradientComponent, backing_mm: float) -> np.ndarray:
         """Predict bottom-to-top recipes, batching and reusing repeated prefixes.
         预测由底至面的配方，批量复用重复的层组前缀。
 
@@ -279,7 +292,7 @@ class BackedGradientMaterialModel:
             backing: Actual printed backing component.（实际打印背板组件。）
             backing_mm: Physical backing thickness.（实际背板厚度。）
         Returns:
-            Physical relative XYZ per recipe before the instrument observation map.
+            XYZ per recipe in the transport model's internal coordinates.
         """
         rows = np.asarray(recipes)
         if (rows.ndim != 2 or rows.dtype.kind not in "iu" or not materials

@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from core.backed_gradient_material import (
-    BACKED_GRADIENT_PROTOCOL_ID, component_from_parameters, reference_from_parameters,
+    BACKED_GRADIENT_PROTOCOL_ID, BackedGradientMaterialModel, component_from_parameters, reference_from_parameters,
 )
 from core.backed_gradient_smooth import BackedGradientSmoothTransport, SPECTRAL_SMOOTH_MODEL_ID
 from core.km_xyz import KM_XYZ_COLOR_BRIDGE_ID, km_relative_xyz_to_linear_srgb
@@ -60,16 +60,42 @@ def test_all_1024_recipes_use_physical_prediction_and_retain_layer_order(backed_
     np.testing.assert_array_equal(predict_material_recipe_srgb(recipes[1], bound, .08), actual.display_srgb[1])
 
 
-def test_box_gain_does_not_change_solver_colorimetry(backed_palette):
+@pytest.mark.parametrize("white,black", [((96., 97., 97.2), (1., 2., 3.)),
+                                        ((122.9, 122.8, 132.4), (2., 3., 4.))])
+def test_solver_uses_box_white_calibration_instead_of_the_port_gauge(backed_palette, white, black):
     _, materials = backed_palette
     recipes = np.array([[3] * 5, [4, 3, 1, 3, 3]])
-    reference = replace(materials[0].backed_gradient_reference,
-                        anchors={"W": (122.9, 122.8, 132.4), "K": (2., 3., 4.)})
+    reference = replace(materials[0].backed_gradient_reference, anchors={"W": white, "K": black})
     shifted = [replace(material, backed_gradient_reference=reference) for material in materials]
     actual = predict_material_recipes_colorimetry(recipes, bind_material_backing(shifted, 3, 2.6), .08)
-    expected = predict_material_recipes_colorimetry(recipes, bind_material_backing(materials, 3, 2.6), .08)
-    np.testing.assert_array_equal(actual.matching_xyz, expected.matching_xyz)
-    assert 0 < actual.matching_xyz[0, 1] < 1
+    model = BackedGradientMaterialModel(reference)
+    components = [item.backed_gradient_component for item in shifted]
+    device = model.predict_recipes(components, recipes, .08, backing=components[3], backing_mm=2.6)
+    expected = (device / 100 if max(white) <= 98 else
+                .98 * np.maximum(device - black, 0) / (np.asarray(white) - black))
+    np.testing.assert_allclose(actual.matching_xyz, expected, atol=2.e-14)
+    np.testing.assert_allclose(actual.matching_xyz[0], np.asarray(white) / 100 if max(white) <= 98 else .98)
+
+
+def test_affine_changes_to_the_port_coordinates_leave_observations_and_colors_unchanged(backed_palette, monkeypatch):
+    _, materials = backed_palette
+    reference = replace(materials[0].backed_gradient_reference,
+                        anchors={"W": (122.9, 122.8, 132.4), "K": (2., 3., 4.)})
+    components = [item.backed_gradient_component for item in materials]
+    recipes = np.array([[3] * 5, [4, 3, 1, 3, 3], [1, 3, 4, 0, 3]])
+    options = {"backing": components[3], "backing_mm": 2.6}
+    original = BackedGradientMaterialModel(reference)
+    expected_device = original.predict_recipes(components, recipes, .08, **options)
+    expected_xyz = original.predict_recipes_relative_xyz(components, recipes, .08, **options)
+    port_xyz = BackedGradientSmoothTransport._whole_response
+
+    def rescaled(model, port):
+        return port_xyz(model, port) * [0.21, 1.7, 0.72] + [0.05, -0.12, 0.08]
+
+    monkeypatch.setattr(BackedGradientSmoothTransport, "_whole_response", rescaled)
+    changed = BackedGradientMaterialModel(reference)
+    np.testing.assert_allclose(changed.predict_recipes(components, recipes, .08, **options), expected_device, atol=1e-12)
+    np.testing.assert_allclose(changed.predict_recipes_relative_xyz(components, recipes, .08, **options), expected_xyz, atol=1e-14)
 
 
 def test_print_backing_and_parameter_changes_invalidate_descriptors(backed_palette):
@@ -139,7 +165,7 @@ def test_dynamic_catalog_uses_its_own_version3_cache_namespace(backed_palette):
         min_layer_count=5, max_layer_count=6, candidate_budget=64, substrate="white",
     )
     assert key.algorithm_version == "dynamic-box-backed-gradient-ciede2000-v3"
-    assert key.candidate_source_version == "box-backed-gradient-hybrid-v4-physical-xyz"
+    assert key.candidate_source_version == "box-backed-gradient-hybrid-v5-device-white"
 
 
 @pytest.fixture

@@ -173,7 +173,20 @@ export default function MaterialCloudSyncPanel({ initialPersonalFilter = "all", 
       const action = state === "installed" || state === "local_available" ? undefined : <Button label={actionLabel}
         variant="secondary" loading={catalog.pendingInstall === key} disabled={catalog.pendingInstall !== null || catalog.pendingRollback !== null}
         onClick={() => void catalog.installEntry(entry)} />;
-      return { key, name: display.name, originalName: display.originalName, logo: display.logo, colorDescription: display.colorDescription, subtitle: [display.brand, display.materialType].filter(Boolean).join(" · "), thumbnail,
+      const normalizedCode = display.productCode?.replace(/^#+/, "").trim();
+      const cardProductCode =
+        normalizedCode && !display.name.toLowerCase().includes(normalizedCode.toLowerCase())
+          ? normalizedCode
+          : undefined;
+      return {
+        key,
+        name: display.name,
+        originalName: display.originalName,
+        logo: display.logo,
+        colorDescription: display.colorDescription,
+        subtitle: [display.brand, display.materialType].filter(Boolean).join(" · "),
+        productCode: cardProductCode,
+        thumbnail,
         activity: <ResourceActivityActions kind="materials" resource={{ resource_id: entry.material_id, revision_id: entry.revision_id, content_hash: entry.content_hash }} />,
         state: state === "not_installed" ? undefined : t(`mat_sync_catalog_state_${state}`),
         action,

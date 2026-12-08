@@ -287,6 +287,29 @@ _MATERIAL_PICKER_METADATA_KEYS = (
 )
 
 
+_NO_ATTRIBUTION_PLACEHOLDERS = frozenset({
+    "原作者未留署名",
+    "未署名",
+    "未留署名",
+    "匿名",
+    "匿名用户",
+    "社区校准者",
+    "lumina 用户",
+    "anonymous",
+    "unknown",
+})
+
+
+def clean_contributor_name(value: Any) -> str | None:
+    """Return a trimmed contributor name, ignoring empty or anonymous placeholders.
+    返回去除首尾空白的贡献者名称，忽略空值与常见无署名占位标记。
+    """
+    cleaned = _clean_optional_archive_text(value)
+    if cleaned is None or cleaned.casefold() in _NO_ATTRIBUTION_PLACEHOLDERS:
+        return None
+    return cleaned
+
+
 def _clean_optional_archive_text(value: Any) -> str | None:
     """Return a trimmed archive metadata string or ``None``.
     返回去除首尾空白的档案元数据字符串，无有效内容时返回 ``None``。
@@ -350,7 +373,7 @@ def _picker_metadata_from_archive(
         "material_profile_id": _clean_optional_archive_text(
             archive_payload.get("material_profile_id")
         ),
-        "contributor_name": _clean_optional_archive_text(
+        "contributor_name": clean_contributor_name(
             archive_payload.get("contributor_name")
         ),
     }

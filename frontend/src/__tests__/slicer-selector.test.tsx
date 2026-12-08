@@ -557,14 +557,18 @@ describe("SlicerSelector settings linkage", () => {
     });
   });
 
-  it("opens a generated /api/files artifact without requiring a disk path", async () => {
+  it.each([
+    { downloadUrl: "/api/files/calibration?download=1#file", threemfDiskPath: null },
+    { downloadUrl: null, threemfDiskPath: "C:\\Lumina\\output\\Calibration #2.3MF" },
+    { downloadUrl: null, threemfDiskPath: "/tmp/Calibration #2.3MF" },
+  ])("opens a 3MF from $downloadUrl $threemfDiskPath", async ({ downloadUrl, threemfDiskPath }) => {
     const onAutoGenerate = vi.fn(async () => null);
 
     render(
       <I18nProvider>
         <SlicerSelector
-          threemfDiskPath={null}
-          downloadUrl="/api/files/calibration"
+          threemfDiskPath={threemfDiskPath}
+          downloadUrl={downloadUrl}
           canSubmit
           onAutoGenerate={onAutoGenerate}
         />
@@ -578,7 +582,7 @@ describe("SlicerSelector settings linkage", () => {
     await waitFor(() => {
       expect(vi.mocked(launchSlicer)).toHaveBeenCalledWith({
         slicer_id: "orca_slicer",
-        download_url: "/api/files/calibration",
+        ...(downloadUrl ? { download_url: downloadUrl } : { file_path: threemfDiskPath }),
       });
     });
     expect(onAutoGenerate).not.toHaveBeenCalled();

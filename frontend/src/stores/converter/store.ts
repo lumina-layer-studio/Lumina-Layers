@@ -2335,6 +2335,7 @@ async function commitColorRemap(
       remapRedoHistory: state.remapRedoHistory,
       threemfDiskPath: state.threemfDiskPath,
       downloadUrl: state.downloadUrl,
+      downloadFormat: state.downloadFormat,
     });
   }
   setState({
@@ -2456,7 +2457,8 @@ type ConverterStore = ConverterState & ConverterActions;
 
 function normalizeStatePatch<T extends Partial<ConverterStore>>(state: ConverterStore, updates: T): T {
   let patch = updates;
-  if ("downloadUrl" in updates && updates.downloadUrl !== state.downloadUrl && !("downloadFormat" in updates)) {
+  if ("downloadUrl" in updates && (!updates.downloadUrl ||
+    (updates.downloadUrl !== state.downloadUrl && !("downloadFormat" in updates)))) {
     patch = { ...patch, downloadFormat: null };
   }
   const enabled = updates.enable_cloisonne ?? state.enable_cloisonne;
@@ -2562,6 +2564,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         ...buildPreviewSessionResetState(current, true),
         // Downloads have their own lifetime; keep them when the preview expires.
         downloadUrl: current.downloadUrl,
+        downloadFormat: current.downloadFormat,
         threemfDiskPath: current.threemfDiskPath,
         generateWarnings: current.generateWarnings,
         largeFormatWarnings: current.largeFormatWarnings,
@@ -6198,6 +6201,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         previewGlbUrl: state.previewGlbUrl,
         threemfDiskPath: state.threemfDiskPath,
         downloadUrl: state.downloadUrl,
+        downloadFormat: state.downloadFormat,
         layerImages: [...state.layerImages],
         layerImagesSourceKey: state.layerImagesSourceKey,
         gradientSelection: state.gradientSelection,

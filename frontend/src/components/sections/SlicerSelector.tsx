@@ -370,7 +370,8 @@ export default function SlicerSelector({
 
     const openArtifact: GeneratedArtifactHandler = (source, format) => {
       if (format !== "3mf") return;
-      const path = source.split(/[?#]/, 1)[0];
+      const isUrl = source === downloadUrl || /^(?:https?:\/\/|\/api\/files\/)/i.test(source);
+      const path = isUrl ? source.split(/[?#]/, 1)[0] : source;
       // Registry URLs carry opaque IDs. Local paths and named URLs must end in .3mf.
       if (!/\.3mf$/i.test(path) && !/^\/api\/files\/[\w-]+$/.test(path)) return;
       void launchSlicer(source, activeSlicerId);

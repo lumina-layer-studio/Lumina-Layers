@@ -45,6 +45,19 @@ def _format_mm(value: float) -> str:
     return f"{value:.2f}".rstrip("0").rstrip(".")
 
 
+def _nozzle_line_widths(nozzle_mm: float) -> tuple[str, str]:
+    line_width = _format_mm(nozzle_mm + 0.02)
+    return line_width, "0.25" if nozzle_mm <= 0.25 else line_width
+
+
+def align_native_initial_layer_infill_width(project: dict[str, Any], nozzle_size: str) -> None:
+    """Adjust the first-layer infill width declared by the native preset."""
+    field = "initial_layer_infill_line_width"
+    if nozzle_size in {"0.2", "0.4"} and field in project:
+        _, initial_line_width = _nozzle_line_widths(float(nozzle_size))
+        project[field] = initial_line_width
+
+
 def merge_lumina_process_settings(
     defaults: dict[str, Any],
     requested: dict[str, Any] | None,
@@ -109,9 +122,7 @@ def build_lumina_process_settings(
 
     requested = dict(settings or {})
     nozzle = format_native_nozzle_size(nozzle_size) or "0.4"
-    nozzle_mm = float(nozzle)
-    line_width = _format_mm(nozzle_mm + 0.02)
-    initial_line_width = "0.25" if nozzle_mm <= 0.25 else line_width
+    line_width, initial_line_width = _nozzle_line_widths(float(nozzle))
     result = {key: str(value) for key, value in PROTECTED_LUMINA_PROCESS_SETTINGS.items()}
     if slicer_id == "PrusaSlicer":
         # Product default: Prusa has no automatic-brim enum.

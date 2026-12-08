@@ -723,14 +723,14 @@ def test_export_notice_follows_native_machine_minimum(tmp_path, slicer, printer,
     assert ("anycubic_save_copy_fine_layer_notice" in writer_module.read_export_warnings(output)) == warn
 
 
-def _add_rybw_meshes(writer: BambuStudio3MFWriter) -> None:
+def _add_rybw_meshes(writer: BambuStudio3MFWriter, *, count: int = 4) -> None:
     for offset, (name, rgb) in enumerate(
         [
             ("White", (255, 255, 255)),
             ("Red", (193, 46, 31)),
             ("Yellow", (244, 238, 42)),
             ("Blue", (10, 41, 137)),
-        ]
+        ][:count]
     ):
         mesh = trimesh.creation.box(extents=[1, 1, 0.08])
         mesh.apply_translation([offset * 2, 0, 0])
@@ -1870,10 +1870,10 @@ def _guider_writer(output_path: Path, *, build_plate_id: str | None = None) -> B
     )
 
 
-def test_guider_exports_four_pla_slots_on_its_fixed_high_temp_plate(tmp_path: Path) -> None:
+def test_guider_exports_two_pla_slots_on_its_fixed_high_temp_plate(tmp_path: Path) -> None:
     output = tmp_path / "guider.3mf"
     writer = _guider_writer(output)
-    _add_rybw_meshes(writer)
+    _add_rybw_meshes(writer, count=2)
     writer.export()
 
     with zipfile.ZipFile(output) as archive:
@@ -1888,10 +1888,23 @@ def test_guider_exports_four_pla_slots_on_its_fixed_high_temp_plate(tmp_path: Pa
     assert project["curr_bed_type"] == "High Temp Plate"
     assert plate is not None
     assert _metadata_values(plate)["bed_type"] == "High Temp Plate"
-    assert project["filament_settings_id"] == ["Flashforge Generic PLA @G3U"] * 4
-    assert project["filament_type"] == ["PLA"] * 4
-    assert project["hot_plate_temp_initial_layer"] == ["55"] * 4
-    assert project["hot_plate_temp"] == ["50"] * 4
+    assert project["filament_settings_id"] == ["Flashforge Generic PLA @G3U"] * 2
+    assert project["filament_type"] == ["PLA"] * 2
+    assert project["hot_plate_temp_initial_layer"] == ["55"] * 2
+    assert project["hot_plate_temp"] == ["50"] * 2
+
+
+def test_guider_rejects_four_slots_for_two_physical_tools(tmp_path: Path) -> None:
+    output = tmp_path / "guider.3mf"
+    writer = _guider_writer(output)
+    _add_rybw_meshes(writer)
+
+    with pytest.raises(NativeMaterialSelectionError, match="Selected 4 material slots for 2 physical tools") as exc:
+        writer.export()
+
+    issue, = exc.value.material_selection["issues"]
+    assert issue["code"] == "tool_capacity_exceeded"
+    assert not output.exists()
 
 
 def test_guider_rejects_an_explicit_unsupported_plate(tmp_path: Path) -> None:
@@ -2753,7 +2766,7 @@ class TestAnycubicWriterMetadata:
             assert header_items["X-ACNext-Client-Type"] == "slicer"
             assert header_items["X-ACNext-Client-Version"] == "2.0.0.7 20261126120133"
 
-    def test_orca_registry_u1_uses_orca_native_filament_metadata(self, tmp_path) -> None:
+    def test_orca_registry_u1_uses_orca_native_filament_metadata(self, tmp_path: Path) -> None:
         writer = writer_module.BambuStudio3MFWriter(
             output_path=str(tmp_path / "snapmaker-u1-orca-registry.3mf"),
             settings={},
@@ -2811,15 +2824,18 @@ class TestAnycubicWriterMetadata:
         assert project_settings["version"] == "02.08.01.55"
         assert project_settings["textured_plate_temp"] == ["65"] * 4
         assert project_settings["nozzle_temperature"] == ["220"] * 8
+        assert len(project_settings["different_settings_to_system"]) == 6
+        assert "prime_tower_width" in project_settings["different_settings_to_system"][0]
         assert project_settings["different_settings_to_system"][0].startswith(
             "bottom_shell_layers;"
         )
 
-    def test_orca_registry_u1_preserves_native_metadata_for_8c_exports(
-        self, tmp_path
+    def test_orca_registry_u1_rejects_eight_slots_for_four_physical_tools(
+        self, tmp_path: Path
     ) -> None:
+        output = tmp_path / "snapmaker-u1-orca-registry-8c.3mf"
         writer = writer_module.BambuStudio3MFWriter(
-            output_path=str(tmp_path / "snapmaker-u1-orca-registry-8c.3mf"),
+            output_path=str(output),
             settings={},
             color_mode="8-Color",
             printer_id="snapmaker-u1",
@@ -2829,41 +2845,14 @@ class TestAnycubicWriterMetadata:
         )
         _add_8c_meshes(writer)
 
-        out_path = writer.export()
+        with pytest.raises(
+            NativeMaterialSelectionError, match="Selected 8 material slots for 4 physical tools",
+        ) as exc:
+            writer.export()
 
-        with zipfile.ZipFile(out_path) as package:
-            model_root = ET.fromstring(package.read("3D/3dmodel.model"))
-            core_ns = {"m": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
-            model_metadata = {
-                node.attrib["name"]: (node.text or "")
-                for node in model_root.findall("m:metadata", core_ns)
-            }
-            build_item = model_root.find("m:build/m:item", core_ns)
-            project_settings = json.loads(
-                package.read("Metadata/project_settings.config").decode("utf-8")
-            )
-            slice_root = ET.fromstring(package.read("Metadata/slice_info.config"))
-            slice_header = slice_root.find("./header")
-            assert slice_header is not None
-            slice_header_items = {
-                item.attrib["key"]: item.attrib["value"]
-                for item in slice_header.findall("header_item")
-            }
-
-        assert model_metadata["OrcaSlicer"] == "2.5.3"
-        assert slice_header_items["OrcaSlicer-Version"] == "2.5.3"
-        assert build_item is not None
-        assert build_item.attrib["printable"] == "1"
-        assert build_item.attrib["auto_drop"] == "1"
-        assert project_settings["filament_settings_id"] == ["Snapmaker PLA Basic @U1"] * 8
-        assert project_settings["print_settings_id"] == "Lumina"
-        assert "inherits_group" not in project_settings
-        assert project_settings["default_filament_profile"] == ["Snapmaker PLA Basic @U1"] * 8
-        assert project_settings["version"] == "02.08.01.55"
-        assert project_settings["textured_plate_temp"] == ["65"] * 8
-        assert project_settings["nozzle_temperature"] == ["220"] * 16
-        assert len(project_settings["different_settings_to_system"]) == 10
-        assert "prime_tower_width" in project_settings["different_settings_to_system"][0]
+        issue, = exc.value.material_selection["issues"]
+        assert issue["code"] == "tool_capacity_exceeded"
+        assert not output.exists()
 
     def test_snapmaker_orca_registry_u1_uses_snapmaker_orca_filament_metadata(
         self, tmp_path

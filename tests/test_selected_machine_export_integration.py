@@ -65,8 +65,11 @@ def test_export_with_unrelated_machine_sources_missing(
     native_project_source_catalog.cache_clear()
 
 
-@pytest.mark.parametrize(("machine", "slots"), [("p3c", 8), ("p3c", 24), ("h3c", 26)])
-def test_supertack_material_capacity(tmp_path, machine, slots):
+@pytest.mark.parametrize(
+    ("machine", "slots", "capacity"),
+    [("p3c", 8, 23), ("p3c", 24, 23), ("h3c", 10, 25), ("h3c", 26, 25)],
+)
+def test_supertack_material_capacity(tmp_path: Path, machine: str, slots: int, capacity: int) -> None:
     device = dict(printer_id=f"bambu-{machine}", slicer="BambuStudio", nozzle_size="0.4",
                   device_profile_id=f"BambuStudio:bbl:bambu-lab-{machine}:0.4",
                   build_plate_id="supertack-plate")
@@ -76,7 +79,7 @@ def test_supertack_material_capacity(tmp_path, machine, slots):
         {**device, "enable_coating": True, "coating_height_mm": 0.08},
         source_context={"lut_metadata": SimpleNamespace(palette=palette)},
     )
-    if slots > 8:
+    if slots > capacity:
         assert selection["ready"] is False
         issue, = selection["issues"]
         assert issue["code"] == "tool_capacity_exceeded"

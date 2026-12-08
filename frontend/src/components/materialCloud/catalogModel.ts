@@ -24,6 +24,7 @@ export interface CatalogDisplay {
   name: string;
   materialType: string;
   rgb: [number, number, number] | null;
+  contributorName?: string;
 }
 
 export interface CatalogFitError {
@@ -114,6 +115,32 @@ export const toHex = ([red, green, blue]: [number, number, number]): string =>
     .join("")
     .toUpperCase()}`;
 
+const NO_ATTRIBUTION_PLACEHOLDERS: ReadonlySet<string> = new Set([
+  "原作者未留署名",
+]);
+
+const cleanContributorName = (value: unknown): string | undefined => {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (!trimmed || NO_ATTRIBUTION_PLACEHOLDERS.has(trimmed)) {
+    return undefined;
+  }
+  return trimmed;
+};
+
+export const resolveCatalogContributor = (
+  entry: MaterialRegistryCatalogEntry,
+): string | undefined => {
+  const display = entry.display ?? {};
+  return (
+    cleanContributorName(display.contributor_name)
+    ?? cleanContributorName(display.author)
+    ?? cleanContributorName(entry.calibration_provenance?.calibrator_display_name)
+  );
+};
+
 export const resolveCatalogDisplay = (entry: MaterialRegistryCatalogEntry): CatalogDisplay => {
   const display = entry.display ?? {};
   return {
@@ -124,13 +151,23 @@ export const resolveCatalogDisplay = (entry: MaterialRegistryCatalogEntry): Cata
     materialType: readDisplayString(display, ["material_type", "type"]) ?? "",
     rgb: readRgb(display.estimated_rgb ?? display.rgb)
       ?? readRgb(entry.card_metadata?.estimated_rgb),
+    contributorName: resolveCatalogContributor(entry),
   };
 };
 
 export function regionalCatalogDisplay(entry: MaterialRegistryCatalogEntry, lang: "zh" | "en", market: string) {
   const display = resolveCatalogDisplay(entry);
-  return { ...display, ...materialDisplayName(filamentIdentity(display.brand, display.name, lang, entry.display, market)),
-    materialType: display.materialType };
+  const contributorName = display.contributorName;
+  const rawDisplay = entry.display ?? {};
+  const effectiveDisplay = contributorName && cleanContributorName(rawDisplay.contributor_name) !== contributorName
+    ? { ...rawDisplay, contributor_name: contributorName }
+    : rawDisplay;
+  return {
+    ...display,
+    ...materialDisplayName(filamentIdentity(display.brand, display.name, lang, effectiveDisplay, market)),
+    materialType: display.materialType,
+    contributorName,
+  };
 }
 
 export const resolveCatalogFitError = (entry: MaterialRegistryCatalogEntry): CatalogFitError => {

@@ -1118,6 +1118,12 @@ def list_saved_stage_a_material_archives(
                 local_swatches = local_display.get("preview_swatches")
                 if isinstance(local_swatches, dict) and local_swatches.get("source") == "measured":
                     item["display"]["preview_swatches"] = local_swatches
+                if not item.get("contributor_name"):
+                    sync_contributor = material_sync._clean_contributor_name(
+                        item["display"].get("contributor_name")
+                    )
+                    if sync_contributor:
+                        item["contributor_name"] = sync_contributor
         items.append(item)
     material_registry_client._apply_official_registry_metadata(items)
     if restricted:

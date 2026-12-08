@@ -523,6 +523,13 @@ class MaterialRegistryCatalogEntryResponse(BaseModel):
             "verification count). Registry 公开卡片元数据（拟合误差、层高、验证次数）。"
         ),
     )
+    calibration_provenance: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "Calibration provenance metadata from the Registry (calibrator display name, "
+            "method, timestamp). Registry 校准来源元数据（校准者显示名、方式、时间）。"
+        ),
+    )
 
 
 class MaterialRegistryCatalogResponse(BaseModel):

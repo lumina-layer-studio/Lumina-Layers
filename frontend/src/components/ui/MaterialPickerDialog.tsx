@@ -471,6 +471,11 @@ export default function MaterialPickerDialog({
   handleDoneRef.current = handleDone;
   useImperativeHandle(ref, () => ({ done: (onConfirmed) => handleDoneRef.current(onConfirmed) }), []);
 
+  const contributorOf = (profile: SavedMaterialLibraryItem) =>
+    profile.contributor_name?.trim() ||
+    identities.get(profile.directory_name)?.contributor?.trim() ||
+    "";
+
   const renderFavoriteButton = (
     profile: SavedMaterialLibraryItem,
     materialName: string,
@@ -479,7 +484,7 @@ export default function MaterialPickerDialog({
     const isFavorite = localPins.has(key);
     const reference = references[profile.directory_name];
     if (reference && typeFilter !== "local") return <ResourceActivityActions kind="materials" resource={reference} favoriteOnly />;
-    const label = `${t(isFavorite ? "community_local_unpin" : "community_local_pin")} · ${materialName}（${profile.contributor_name?.trim() || t("basic_material_picker_unknown_author")}）`;
+    const label = `${t(isFavorite ? "community_local_unpin" : "community_local_pin")} · ${materialName}（${contributorOf(profile) || t("basic_material_picker_unknown_author")}）`;
     const FavoriteIcon = isFavorite ? StarIcon : StarOutlineIcon;
     return (
       <button
@@ -565,8 +570,10 @@ export default function MaterialPickerDialog({
                 )}
               {(profile.sync_official || profile.sync_channel === "official") ? (
                 <span>{t("mat_gradient_library_card_official")}</span>
-              ) : profile.contributor_name?.trim() ? (
-                <span className="truncate">{profile.contributor_name.trim()}</span>
+              ) : contributorOf(profile) ? (
+                <span className="truncate" title={contributorOf(profile)}>
+                  {contributorOf(profile)}
+                </span>
               ) : null}
               {Number(profile.usage_total ?? 0) > 0 && (
                 <span className="tabular-nums">
@@ -653,7 +660,7 @@ export default function MaterialPickerDialog({
             {displayProfiles.map((profile) => {
               const selected = stagedSet.has(profile.directory_name);
               const author =
-                profile.contributor_name?.trim() ||
+                contributorOf(profile) ||
                 t("basic_material_picker_unknown_author");
               const radioLabel = formatMessage(
                 t("basic_material_picker_select_profile"),

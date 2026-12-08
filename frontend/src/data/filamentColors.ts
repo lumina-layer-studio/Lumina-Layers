@@ -91,6 +91,13 @@ export const bambuFilamentColors: Readonly<Record<string, readonly ColorRecord[]
     ["16700", "浅肤色", "Matte Beige"],
     ["16800", "棕色", "Cocoa Brown"],
   ],
+  "PLA Palette": [
+    ["18100", "白色", "White"],
+    ["18101", "半透明黑", "Translucent Black"],
+    ["18200", "品红", "Magenta"],
+    ["18400", "黄色", "Yellow"],
+    ["18600", "青色", "Cyan"],
+  ],
   "PLA Translucent": [
     ["13210", "透明红", "Red"],
     ["13211", "果冻粉", "Cherry Pink"],
@@ -138,6 +145,11 @@ export const bambuFilamentColors: Readonly<Record<string, readonly ColorRecord[]
     ["33601", "湖蓝", "Lake Blue"],
     ["33801", "花生棕", "Peanut Brown"],
   ],
+};
+
+// Official Chinese series names when Bambu Lab localizes the series itself.
+export const bambuSeriesChineseNames: Readonly<Record<string, string>> = {
+  "PLA Palette": "PLA 调色盘",
 };
 
 // The Registry uses these Chinese color names and the same codes as CaiLab's store.

@@ -12,6 +12,8 @@ export interface CloudPreviewItem {
   name: string;
   originalName?: string;
   subtitle: string;
+  productCode?: string;
+  contributor?: string;
   metric?: string;
   thumbnail: CalibrationThumbnailProps;
   logo?: string;
@@ -45,7 +47,7 @@ export default function CloudLibraryPreview({
   loadingMessage?: string;
   onColumnsChange?: (columns: number, anchorIndex: number) => void;
 }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [selected, setSelected] = useState<string | null>(null);
   const [scrolled, setScrolled] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -165,14 +167,35 @@ export default function CloudLibraryPreview({
                   >
                     <span className="flex min-w-0 items-start gap-3.5">
                       <CalibrationThumbnail {...item.thumbnail} />
-                      <LibraryCardIdentity
-                        name={item.name}
-                        subtitle={item.subtitle}
-                        logo={item.logo}
-                        thumbnail={item.thumbnail}
-                        showMeta={false}
-                      />
+                      <span className="min-w-0 flex-1">
+                        <LibraryCardIdentity
+                          name={item.name}
+                          subtitle={item.subtitle}
+                          logo={item.logo}
+                          thumbnail={item.thumbnail}
+                          showMeta={false}
+                        />
+                        {item.productCode && (
+                          <span
+                            data-testid="cloud-card-product-code"
+                            className="mt-1 block truncate text-xs tabular-nums text-[var(--surface-text-muted)]"
+                          >
+                            #{item.productCode.replace(/^#+/, "")}
+                          </span>
+                        )}
+                      </span>
                     </span>
+                    {item.contributor && (
+                      <span
+                        data-testid="cloud-card-contributor"
+                        className="block w-full truncate text-xs text-[var(--surface-text-muted)]"
+                        title={`${t("resources_contributor")}${lang === "zh" ? "：" : ": "}${item.contributor}`}
+                      >
+                        {t("resources_contributor")}
+                        {lang === "zh" ? "：" : ": "}
+                        {item.contributor}
+                      </span>
+                    )}
                     <LibraryCardPalette thumbnail={item.thumbnail} metric={item.metric} />
                   </button>
                   {(item.activity || item.state || item.action) && (

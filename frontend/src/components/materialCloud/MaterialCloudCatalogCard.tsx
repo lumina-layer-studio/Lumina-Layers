@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import type { MaterialRegistryCatalogEntry } from "../../api/types";
+import { useFilamentMarket } from "../../hooks/useFilamentMarket";
 import { useI18n } from "../../i18n/context";
 import { tRuntime } from "../../i18n/runtime";
 import Button from "../ui/Button";
@@ -9,8 +10,8 @@ import {
   FIT_ERROR_EXCELLENT_THRESHOLD,
   FIT_ERROR_HIGH_THRESHOLD,
   formatBytes,
+  regionalCatalogDisplay,
   resolveCatalogChannel,
-  resolveCatalogDisplay,
   resolveCatalogFitError,
   toHex,
   toRgbCss,
@@ -85,16 +86,23 @@ export default function MaterialCloudCatalogCard({
   installDisabled,
   onInstall,
 }: MaterialCloudCatalogCardProps) {
-  const { t } = useI18n();
-  const display = resolveCatalogDisplay(entry);
+  const { t, lang } = useI18n();
+  const market = useFilamentMarket();
+  const display = regionalCatalogDisplay(entry, lang, market);
   const channel = resolveCatalogChannel(entry);
   const fitError = resolveCatalogFitError(entry);
   const channelLabel = channel === "other"
     ? entry.channel || t("mat_sync_state_unknown")
     : t(`mat_sync_channel_${channel}`);
+  const normalizedCode = display.productCode?.replace(/^#+/, "").trim();
+  const codeTag =
+    normalizedCode && !display.name.toLowerCase().includes(normalizedCode.toLowerCase())
+      ? `#${normalizedCode}`
+      : "";
   const subtitle = [
     display.brand || t("mat_gradient_library_brand_unassigned"),
     display.materialType,
+    codeTag,
     display.rgb ? toHex(display.rgb) : "",
   ].filter(Boolean);
   const fitErrorDetail = [
@@ -224,6 +232,16 @@ export default function MaterialCloudCatalogCard({
         <MetaItem label={t("mat_sync_package_size_label")}>
           <span className="tabular-nums">{formatBytes(entry.package_bytes)}</span>
         </MetaItem>
+        {display.contributorName ? (
+          <MetaItem label={t("resources_contributor")} testId="material-cloud-card-contributor">
+            <span
+              className="block truncate font-normal text-slate-700 dark:text-slate-200"
+              title={display.contributorName}
+            >
+              {display.contributorName}
+            </span>
+          </MetaItem>
+        ) : null}
       </dl>
 
       <div className="mt-auto">{renderAction()}</div>

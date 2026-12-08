@@ -1358,7 +1358,11 @@ def refresh_material_sync_from_registry(
                                 skipped_count += 1
                                 continue
                             import_result = prepared.install(
-                                materials_dir=str(target_root), selected_display=entry.get("display"),
+                                materials_dir=str(target_root),
+                                selected_display=material_sync._resolve_sync_display(
+                                    entry.get("display"),
+                                    entry.get("calibration_provenance"),
+                                ),
                                 selected_channel=entry.get("channel"),
                             )
                 finally:

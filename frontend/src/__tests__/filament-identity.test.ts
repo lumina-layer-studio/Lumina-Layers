@@ -223,4 +223,44 @@ describe("filament packaging and search", () => {
     expect(filamentIdentity("爱乐酷ELEGOO", "PLA", "en").brand).toBe("ELEGOO");
     expect(filamentIdentity("三绿", "PLA", "en").logo).not.toBe(filamentIdentity("JAYO", "PLA", "en").logo);
   });
+
+  it.each([
+    ["18100", "白色", "White"],
+    ["18101", "半透明黑", "Translucent Black"],
+    ["18200", "品红", "Magenta"],
+    ["18400", "黄色", "Yellow"],
+    ["18600", "青色", "Cyan"],
+  ])("resolves Bambu Lab PLA Palette %s (%s / %s) in both CN and INTL markets", (code, zhColor, enColor) => {
+    const display = {
+      material_type: "PLA",
+      series: "Palette",
+      color_name: zhColor,
+      color_code: code,
+    };
+    const cn = materialDisplayName(filamentIdentity("Bambu Lab", `调色盘 ${zhColor}`, "zh", display, "CN"));
+    const intl = materialDisplayName(filamentIdentity("Bambu Lab", `调色盘 ${zhColor}`, "en", display, "INTL"));
+    expect(cn).toMatchObject({
+      name: `PLA 调色盘 ${zhColor}`,
+      colorName: zhColor,
+      productCode: code,
+      brand: "拓竹",
+    });
+    expect(intl).toMatchObject({
+      name: `PLA Palette ${enColor}`,
+      colorName: enColor,
+      productCode: code,
+      brand: "Bambu Lab",
+    });
+    expect(filamentMatches(`调色盘 ${code}`, cn.searchText)).toBe(true);
+    expect(filamentMatches(`Palette ${enColor} ${code}`, intl.searchText)).toBe(true);
+
+    const withMarketNames = {
+      ...display,
+      market_names: { CN: `PLA 调色盘 ${zhColor}`, INTL: `PLA Palette ${enColor}` },
+    };
+    expect(filamentIdentity("Bambu Lab", `调色盘 ${zhColor}`, "zh", withMarketNames, "CN"))
+      .toMatchObject({ name: `PLA 调色盘 ${zhColor}`, productCode: code });
+    expect(filamentIdentity("Bambu Lab", `调色盘 ${zhColor}`, "en", withMarketNames, "INTL"))
+      .toMatchObject({ name: `PLA Palette ${enColor}`, productCode: code });
+  });
 });

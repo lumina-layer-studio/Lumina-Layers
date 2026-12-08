@@ -7,7 +7,7 @@ import type {
   MaterialRegistryCatalogEntry,
   MaterialSyncInstalledEntry,
 } from "../../api/types";
-import { filamentIdentity, materialDisplayName } from "../../utils/filamentIdentity";
+import { cleanContributorName, filamentIdentity, materialDisplayName } from "../../utils/filamentIdentity";
 
 export type CatalogFilter = "all" | "not_installed" | "updates" | "installed";
 export type CatalogInstallState =
@@ -115,21 +115,6 @@ export const toHex = ([red, green, blue]: [number, number, number]): string =>
     .join("")
     .toUpperCase()}`;
 
-const NO_ATTRIBUTION_PLACEHOLDERS: ReadonlySet<string> = new Set([
-  "原作者未留署名",
-]);
-
-const cleanContributorName = (value: unknown): string | undefined => {
-  if (typeof value !== "string") {
-    return undefined;
-  }
-  const trimmed = value.trim();
-  if (!trimmed || NO_ATTRIBUTION_PLACEHOLDERS.has(trimmed)) {
-    return undefined;
-  }
-  return trimmed;
-};
-
 export const resolveCatalogContributor = (
   entry: MaterialRegistryCatalogEntry,
 ): string | undefined => {
@@ -158,10 +143,13 @@ export const resolveCatalogDisplay = (entry: MaterialRegistryCatalogEntry): Cata
 export function regionalCatalogDisplay(entry: MaterialRegistryCatalogEntry, lang: "zh" | "en", market: string) {
   const display = resolveCatalogDisplay(entry);
   const contributorName = display.contributorName;
-  const rawDisplay = entry.display ?? {};
-  const effectiveDisplay = contributorName && cleanContributorName(rawDisplay.contributor_name) !== contributorName
-    ? { ...rawDisplay, contributor_name: contributorName }
-    : rawDisplay;
+  const effectiveDisplay: Record<string, unknown> = { ...(entry.display ?? {}) };
+  if (contributorName) {
+    effectiveDisplay.contributor_name = contributorName;
+  } else {
+    delete effectiveDisplay.contributor_name;
+    delete effectiveDisplay.author;
+  }
   return {
     ...display,
     ...materialDisplayName(filamentIdentity(display.brand, display.name, lang, effectiveDisplay, market)),

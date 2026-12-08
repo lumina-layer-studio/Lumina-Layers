@@ -263,4 +263,44 @@ describe("filament packaging and search", () => {
     expect(filamentIdentity("Bambu Lab", `调色盘 ${zhColor}`, "en", withMarketNames, "INTL"))
       .toMatchObject({ name: `PLA Palette ${enColor}`, productCode: code });
   });
+
+  it("matches Bambu Lab series Chinese names case-insensitively (e.g. lowercase palette)", () => {
+    const display = {
+      material_type: "PLA",
+      series: "palette",
+      color_name: "白色",
+      color_code: "18100",
+    };
+    const cn = materialDisplayName(filamentIdentity("Bambu Lab", "调色盘 白色", "zh", display, "CN"));
+    const intl = materialDisplayName(filamentIdentity("Bambu Lab", "调色盘 白色", "en", display, "INTL"));
+    expect(cn).toMatchObject({
+      name: "PLA 调色盘 白色",
+      colorName: "白色",
+      productCode: "18100",
+    });
+    expect(intl).toMatchObject({
+      name: "PLA Palette White",
+      colorName: "White",
+      productCode: "18100",
+    });
+  });
+
+  it.each([
+    "原作者未留署名",
+    "未署名",
+    "未留署名",
+    "匿名",
+    "匿名用户",
+    "社区校准者",
+    "Lumina 用户",
+    "Anonymous",
+    "UNKNOWN",
+  ])("strips anonymous contributor placeholder %s from filamentIdentity", (placeholder) => {
+    const identity = filamentIdentity("Bambu Lab", "PLA Palette White", "zh", {
+      contributor_name: placeholder,
+      author: placeholder,
+    });
+    expect(identity.contributor).toBeUndefined();
+    expect(identity.searchText).not.toContain(placeholder);
+  });
 });

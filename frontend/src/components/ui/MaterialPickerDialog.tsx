@@ -24,6 +24,7 @@ import { createPortal } from "react-dom";
 import type { SavedMaterialLibraryItem } from "../../api/types";
 import { useI18n } from "../../i18n/context";
 import { useFilamentMarket } from "../../hooks/useFilamentMarket";
+import { cleanContributorName } from "../../utils/filamentIdentity";
 import { savedMaterialIdentity } from "../../utils/libraryFilamentIdentity";
 import { LibraryBrandLogo, LibraryCardIdentity } from "./LibraryDetails";
 import CalibrationThumbnail from "./CalibrationThumbnail";
@@ -472,8 +473,8 @@ export default function MaterialPickerDialog({
   useImperativeHandle(ref, () => ({ done: (onConfirmed) => handleDoneRef.current(onConfirmed) }), []);
 
   const contributorOf = (profile: SavedMaterialLibraryItem) =>
-    profile.contributor_name?.trim() ||
-    identities.get(profile.directory_name)?.contributor?.trim() ||
+    cleanContributorName(profile.contributor_name) ??
+    cleanContributorName(identities.get(profile.directory_name)?.contributor) ??
     "";
 
   const renderFavoriteButton = (
@@ -571,7 +572,7 @@ export default function MaterialPickerDialog({
               {(profile.sync_official || profile.sync_channel === "official") ? (
                 <span>{t("mat_gradient_library_card_official")}</span>
               ) : contributorOf(profile) ? (
-                <span className="truncate" title={contributorOf(profile)}>
+                <span className="truncate">
                   {contributorOf(profile)}
                 </span>
               ) : null}

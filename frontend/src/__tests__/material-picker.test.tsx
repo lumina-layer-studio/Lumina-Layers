@@ -866,6 +866,60 @@ describe("MaterialPickerDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     expect(onRetry).toHaveBeenCalledOnce();
   });
+
+  it("hides anonymous contributor placeholders and renders real contributors without native title", () => {
+    renderPicker({
+      materials: [
+        {
+          directory_name: "bambu/palette-white-anon",
+          material_name: "调色盘 白色",
+          brand: "Bambu Lab",
+          material_type: "PLA",
+          material_product_id: "bambu-pla-palette-white",
+          contributor_name: "原作者未留署名",
+          display: {
+            brand: "Bambu Lab",
+            material_name: "调色盘 白色",
+            material_type: "PLA",
+            series: "Palette",
+            color_code: "18100",
+            contributor_name: "Lumina 用户",
+            author: "Anonymous",
+          },
+          estimated_rgb: [182, 193, 204],
+          layer_height_mm: 0.08,
+          material_file_url: null,
+        },
+        {
+          directory_name: "bambu/palette-cyan-real",
+          material_name: "调色盘 青色",
+          brand: "Bambu Lab",
+          material_type: "PLA",
+          material_product_id: "bambu-pla-palette-cyan",
+          contributor_name: "w27***44",
+          display: {
+            brand: "Bambu Lab",
+            material_name: "调色盘 青色",
+            material_type: "PLA",
+            series: "Palette",
+            color_code: "18600",
+            contributor_name: "w27***44",
+          },
+          estimated_rgb: [9, 112, 208],
+          layer_height_mm: 0.08,
+          material_file_url: null,
+        },
+      ],
+    });
+
+    expect(screen.queryByText("原作者未留署名")).not.toBeInTheDocument();
+    expect(screen.queryByText("Lumina 用户")).not.toBeInTheDocument();
+    expect(screen.queryByText("Anonymous")).not.toBeInTheDocument();
+
+    const realContributor = screen.getByText("w27***44");
+    expect(realContributor).toBeInTheDocument();
+    expect(realContributor).not.toHaveAttribute("title");
+  });
 });
 
 describe("converter store — selectedMaterialDirNames persistence", () => {

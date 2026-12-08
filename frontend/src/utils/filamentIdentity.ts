@@ -22,6 +22,26 @@ export interface FilamentIdentity {
 }
 
 const textValue = (value: unknown) => typeof value === "string" ? value.trim() : "";
+
+const NO_ATTRIBUTION_PLACEHOLDERS: ReadonlySet<string> = new Set([
+  "原作者未留署名",
+  "未署名",
+  "未留署名",
+  "匿名",
+  "匿名用户",
+  "社区校准者",
+  "lumina 用户",
+  "anonymous",
+  "unknown",
+]);
+
+export function cleanContributorName(value: unknown): string | undefined {
+  const trimmed = textValue(value);
+  if (!trimmed || NO_ATTRIBUTION_PLACEHOLDERS.has(trimmed.toLowerCase())) {
+    return undefined;
+  }
+  return trimmed;
+}
 const record = (value: unknown): Metadata =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Metadata : {};
 const strings = (value: unknown): string[] =>
@@ -87,6 +107,10 @@ interface PackageColor {
   en: string;
 }
 
+const bambuSeriesChineseByKey = new Map<string, string>(
+  Object.entries(bambuSeriesChineseNames).map(([series, zh]) => [key(series), zh]),
+);
+
 const bambuByLabel = new Map<string, PackageColor>();
 const bambuByCode = new Map<string, PackageColor>();
 for (const [series, colors] of Object.entries(bambuFilamentColors)) {
@@ -142,7 +166,7 @@ function structuredProductLabel(label: string, display: Metadata) {
   const grade = materialSeries.test(series) ? series : [materialType, series].filter(Boolean).join(" ");
   if (!key(grade).startsWith(key(materialType))) return;
   const fullLabel = `${grade} ${color}`;
-  const seriesZh = bambuSeriesChineseNames[grade];
+  const seriesZh = bambuSeriesChineseByKey.get(key(grade));
   const shortSeriesZh = seriesZh?.replace(new RegExp("^" + escapeRegExp(materialType) + "(?:\\s+|$)", "i"), "");
   const candidates = [
     color,
@@ -254,9 +278,10 @@ export function filamentIdentity(
     ? [structured.titleSeries, description[marketLanguage]].filter(Boolean).join(" ") : undefined;
   const regionalColor = structured && (color?.[marketLanguage] || (descriptorName && description?.[marketLanguage]));
   const descriptionText = descriptorName ? undefined : description?.[language];
+  const contributor = cleanContributorName(metadata.contributor_name) ?? cleanContributorName(metadata.author);
   const allTerms = [
     name, textValue(metadata.material_name), textValue(metadata.color_name), textValue(metadata.material_type),
-    textValue(metadata.series), textValue(metadata.contributor_name), textValue(metadata.author),
+    textValue(metadata.series), contributor,
     ...catalogCodes,
     ...allNames(metadata.market_names), ...allNames(metadata.localized_names), ...strings(metadata.aliases),
     ...brandCandidates, ...aliases, displayBrand, ...allNames(brandIdentity.market_names), ...allNames(brandIdentity.names),
@@ -273,7 +298,7 @@ export function filamentIdentity(
     series: textValue(metadata.series) || color?.series.replace(/^(?:PLA|PETG)\s*/i, "") || undefined,
     materialType: textValue(metadata.material_type) || undefined,
     description: localized(metadata.description, language) || textValue(metadata.description) || undefined,
-    contributor: textValue(metadata.contributor_name) || textValue(metadata.author) || undefined,
+    contributor,
     purchaseLinks: purchaseLinks(metadata, selectedMarket),
     searchText: [...new Set(allTerms.filter(Boolean))].join(" "),
   };

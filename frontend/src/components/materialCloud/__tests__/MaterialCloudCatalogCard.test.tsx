@@ -126,4 +126,44 @@ describe("catalogModel contributor resolution & cloud detail presentation", () =
     expect(screen.getByText("贡献者")).toBeTruthy();
     expect(screen.getByText("w27***44")).toBeTruthy();
   });
+
+  it.each([
+    ["原作者未留署名", "原作者未留署名", "原作者未留署名"],
+    ["Anonymous", "UNKNOWN", "Lumina 用户"],
+    ["未署名", "社区校准者", "匿名用户"],
+  ])(
+    "omits the contributor row in LibraryIdentity when all attribution fields are placeholders (%s / %s / %s)",
+    (contributorPlaceholder, authorPlaceholder, calibratorPlaceholder) => {
+      const entry = buildEntry({
+        display: {
+          ...buildEntry().display,
+          contributor_name: contributorPlaceholder,
+          author: authorPlaceholder,
+        },
+        calibration_provenance: {
+          calibrator_display_name: calibratorPlaceholder,
+        },
+      });
+      const display = regionalCatalogDisplay(entry, "zh", "CN");
+      expect(display.contributorName).toBeUndefined();
+      expect(display.contributor).toBeUndefined();
+      expect(display.searchText).not.toContain(contributorPlaceholder);
+
+      render(
+        <I18nProvider>
+          <LibraryIdentity
+            {...display}
+            subtitle={`${display.brand} · ${display.materialType}`}
+            thumbnail={{ kind: "materials", rgb: display.rgb, display: entry.display }}
+          />
+        </I18nProvider>,
+      );
+
+      expect(screen.getByText("PLA 调色盘 白色")).toBeTruthy();
+      expect(screen.queryByText("贡献者")).toBeNull();
+      expect(screen.queryByText(contributorPlaceholder)).toBeNull();
+      expect(screen.queryByText(authorPlaceholder)).toBeNull();
+      expect(screen.queryByText(calibratorPlaceholder)).toBeNull();
+    },
+  );
 });

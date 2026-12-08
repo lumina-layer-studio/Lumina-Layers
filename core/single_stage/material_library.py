@@ -1105,6 +1105,24 @@ def list_saved_stage_a_material_archives(
         content_hash = material_package._local_material_content_hash(material_dir, archive_payload)
         if content_hash:
             item["content_hash"] = content_hash
+        local_display_raw = item.get("display")
+        if isinstance(local_display_raw, dict):
+            cleaned_local_display = dict(local_display_raw)
+            local_contributor = material_files.clean_contributor_name(
+                cleaned_local_display.get("contributor_name")
+            )
+            if local_contributor is None:
+                cleaned_local_display.pop("contributor_name", None)
+            else:
+                cleaned_local_display["contributor_name"] = local_contributor
+            local_author = material_files.clean_contributor_name(
+                cleaned_local_display.get("author")
+            )
+            if local_author is None:
+                cleaned_local_display.pop("author", None)
+            else:
+                cleaned_local_display["author"] = local_author
+            item["display"] = cleaned_local_display
         metadata = sync_metadata_by_directory.get(item["directory_name"])
         if metadata:
             indexed = dict(metadata)
@@ -1113,17 +1131,32 @@ def list_saved_stage_a_material_archives(
             item.update(indexed)
             # A locally renamed or recalibrated archive keeps its own display information.
             if display and content_hash and display_hash == content_hash:
-                local_display = item.get("display") or {}
-                item["display"] = {**local_display, **display}
+                local_display = dict(item.get("display") or {})
+                merged_display = {**local_display, **display}
+                sync_contributor = (
+                    material_files.clean_contributor_name(display.get("contributor_name"))
+                    or material_files.clean_contributor_name(display.get("author"))
+                    or material_files.clean_contributor_name(local_display.get("contributor_name"))
+                    or material_files.clean_contributor_name(local_display.get("author"))
+                )
+                if sync_contributor:
+                    merged_display["contributor_name"] = sync_contributor
+                else:
+                    merged_display.pop("contributor_name", None)
+                merged_author = (
+                    material_files.clean_contributor_name(display.get("author"))
+                    or material_files.clean_contributor_name(local_display.get("author"))
+                )
+                if merged_author is None:
+                    merged_display.pop("author", None)
+                else:
+                    merged_display["author"] = merged_author
                 local_swatches = local_display.get("preview_swatches")
                 if isinstance(local_swatches, dict) and local_swatches.get("source") == "measured":
-                    item["display"]["preview_swatches"] = local_swatches
-                if not item.get("contributor_name"):
-                    sync_contributor = material_sync._clean_contributor_name(
-                        item["display"].get("contributor_name")
-                    )
-                    if sync_contributor:
-                        item["contributor_name"] = sync_contributor
+                    merged_display["preview_swatches"] = local_swatches
+                item["display"] = merged_display
+                if material_files.clean_contributor_name(item.get("contributor_name")) is None:
+                    item["contributor_name"] = sync_contributor
         items.append(item)
     material_registry_client._apply_official_registry_metadata(items)
     if restricted:

@@ -18,6 +18,7 @@ interface TutorialHostProps {
  */
 export function TutorialHost({ canAutoOffer }: TutorialHostProps) {
   const phase = useTutorialStore((s) => s.phase);
+  const trigger = useTutorialStore((s) => s.trigger);
   const offerFirstRun = useTutorialStore((s) => s.offerFirstRun);
   const startTour = useTutorialStore((s) => s.startTour);
   const skip = useTutorialStore((s) => s.skip);
@@ -43,8 +44,10 @@ export function TutorialHost({ canAutoOffer }: TutorialHostProps) {
   return (
     <TutorialWelcomeDialog
       open={phase === "welcome"}
+      mandatory={trigger === "auto"}
       onStart={() => startTour("auto")}
       onSkip={() => skip("welcome")}
+      onEscapeSequenceSkip={() => skip("escape_sequence")}
     />
   );
 }

@@ -12717,6 +12717,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "设置项旁边的问号图标可以查看说明和在线文档；右上角这个菜单里的“反馈问题”可以把问题发给开发者。\n想再看一遍这份引导，随时打开这个菜单选择“新手引导”。祝打印顺利！",
     en: "The question-mark icons next to settings show explanations and link to the online docs, and Report a bug in this menu at the top right sends problems to the developers.\nTo see this tour again, open this menu and choose Beginner tour any time. Happy printing!",
   },
+  tutorial_final_esc_tip: {
+    zh: "小贴士：以后重装、换电脑或清空缓存再次弹出本指引时，连续按 5 次 Esc 即可直接跳过。",
+    en: "Tip: If this guide appears again later (e.g. after reinstalling, switching devices, or clearing cache), press Esc 5 times in a row to skip it.",
+  },
   material_workbench_materials_header: {
     zh: "耗材组合",
     en: "Material combination",

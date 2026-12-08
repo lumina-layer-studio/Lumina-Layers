@@ -232,16 +232,6 @@ export default function MaterialCloudCatalogCard({
         <MetaItem label={t("mat_sync_package_size_label")}>
           <span className="tabular-nums">{formatBytes(entry.package_bytes)}</span>
         </MetaItem>
-        {display.contributorName ? (
-          <MetaItem label={t("resources_contributor")} testId="material-cloud-card-contributor">
-            <span
-              className="block truncate font-normal text-slate-700 dark:text-slate-200"
-              title={display.contributorName}
-            >
-              {display.contributorName}
-            </span>
-          </MetaItem>
-        ) : null}
       </dl>
 
       <div className="mt-auto">{renderAction()}</div>

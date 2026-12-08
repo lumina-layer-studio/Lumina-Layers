@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { MaterialRegistryCatalogEntry } from "../../../api/types";
 import { I18nProvider } from "../../../i18n/context";
+import { LibraryIdentity } from "../../ui/LibraryDetails";
 import {
   regionalCatalogDisplay,
   resolveCatalogContributor,
@@ -43,13 +44,13 @@ const buildEntry = (
   ...overrides,
 });
 
-describe("catalogModel contributor resolution & MaterialCloudCatalogCard", () => {
+describe("catalogModel contributor resolution & cloud detail presentation", () => {
   it("prefers display.contributor_name, falls back to calibration_provenance, and filters placeholders", () => {
     expect(
       resolveCatalogContributor(
         buildEntry({
           display: { contributor_name: "大胖肥猫" },
-          calibration_provenance: { calibrator_display_name: "Lumina 用户" },
+          calibration_provenance: { calibrator_display_name: "w27***44" },
         }),
       ),
     ).toBe("大胖肥猫");
@@ -58,10 +59,10 @@ describe("catalogModel contributor resolution & MaterialCloudCatalogCard", () =>
       resolveCatalogContributor(
         buildEntry({
           display: { contributor_name: "   " },
-          calibration_provenance: { calibrator_display_name: "Lumina 用户" },
+          calibration_provenance: { calibrator_display_name: "w27***44" },
         }),
       ),
-    ).toBe("Lumina 用户");
+    ).toBe("w27***44");
 
     expect(
       resolveCatalogContributor(
@@ -74,20 +75,20 @@ describe("catalogModel contributor resolution & MaterialCloudCatalogCard", () =>
 
     const regional = regionalCatalogDisplay(
       buildEntry({
-        calibration_provenance: { calibrator_display_name: "Lumina 用户" },
+        calibration_provenance: { calibrator_display_name: "w27***44" },
       }),
       "en",
       "INTL",
     );
     expect(regional.name).toBe("PLA Palette White");
     expect(regional.productCode).toBe("18100");
-    expect(regional.contributorName).toBe("Lumina 用户");
-    expect(regional.contributor).toBe("Lumina 用户");
+    expect(regional.contributorName).toBe("w27***44");
+    expect(regional.contributor).toBe("w27***44");
   });
 
-  it("renders official PLA Palette name, code, and contributor with truncation tooltip", () => {
+  it("keeps outer MaterialCloudCatalogCard concise with official PLA Palette name and code only", () => {
     const entry = buildEntry({
-      calibration_provenance: { calibrator_display_name: "Lumina 用户" },
+      calibration_provenance: { calibrator_display_name: "w27***44" },
     });
     render(
       <I18nProvider>
@@ -103,32 +104,26 @@ describe("catalogModel contributor resolution & MaterialCloudCatalogCard", () =>
 
     expect(screen.getByText("PLA 调色盘 白色")).toBeTruthy();
     expect(screen.getByText(/#18100/)).toBeTruthy();
-    const contributorBlock = screen.getByTestId("material-cloud-card-contributor");
-    expect(contributorBlock.textContent).toContain("Lumina 用户");
-    expect(screen.getByTitle("Lumina 用户")).toBeTruthy();
+    expect(screen.queryByTestId("material-cloud-card-contributor")).toBeNull();
   });
 
-  it("omits contributor meta when only placeholder attribution exists", () => {
+  it("renders fallback contributor in the detail LibraryIdentity panel", () => {
     const entry = buildEntry({
-      display: {
-        brand: "Bambu Lab",
-        material_name: "调色盘 白色",
-        contributor_name: "原作者未留署名",
-      },
-      calibration_provenance: { calibrator_display_name: "原作者未留署名" },
+      calibration_provenance: { calibrator_display_name: "w27***44" },
     });
+    const display = regionalCatalogDisplay(entry, "zh", "CN");
     render(
       <I18nProvider>
-        <MaterialCloudCatalogCard
-          entry={entry}
-          installState="not_installed"
-          isInstalling={false}
-          installDisabled={false}
-          onInstall={vi.fn()}
+        <LibraryIdentity
+          {...display}
+          subtitle={`${display.brand} · ${display.materialType}`}
+          thumbnail={{ kind: "materials", rgb: display.rgb, display: entry.display }}
         />
       </I18nProvider>,
     );
 
-    expect(screen.queryByTestId("material-cloud-card-contributor")).toBeNull();
+    expect(screen.getByText("PLA 调色盘 白色")).toBeTruthy();
+    expect(screen.getByText("贡献者")).toBeTruthy();
+    expect(screen.getByText("w27***44")).toBeTruthy();
   });
 });

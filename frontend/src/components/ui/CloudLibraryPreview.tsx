@@ -13,7 +13,6 @@ export interface CloudPreviewItem {
   originalName?: string;
   subtitle: string;
   productCode?: string;
-  contributor?: string;
   metric?: string;
   thumbnail: CalibrationThumbnailProps;
   logo?: string;
@@ -47,7 +46,7 @@ export default function CloudLibraryPreview({
   loadingMessage?: string;
   onColumnsChange?: (columns: number, anchorIndex: number) => void;
 }) {
-  const { t, lang } = useI18n();
+  const { t } = useI18n();
   const [selected, setSelected] = useState<string | null>(null);
   const [scrolled, setScrolled] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -185,17 +184,6 @@ export default function CloudLibraryPreview({
                         )}
                       </span>
                     </span>
-                    {item.contributor && (
-                      <span
-                        data-testid="cloud-card-contributor"
-                        className="block w-full truncate text-xs text-[var(--surface-text-muted)]"
-                        title={`${t("resources_contributor")}${lang === "zh" ? "：" : ": "}${item.contributor}`}
-                      >
-                        {t("resources_contributor")}
-                        {lang === "zh" ? "：" : ": "}
-                        {item.contributor}
-                      </span>
-                    )}
                     <LibraryCardPalette thumbnail={item.thumbnail} metric={item.metric} />
                   </button>
                   {(item.activity || item.state || item.action) && (

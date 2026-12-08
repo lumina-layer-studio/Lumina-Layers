@@ -25,7 +25,7 @@ import warnings
 import math
 import tempfile
 from contextlib import contextmanager
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from typing import Any
@@ -128,6 +128,7 @@ from core.vector_structure import (
     _is_dense_normalization_geometry,
     _normalize_contours as _structure_normalize_contours,
     resolve_structure_plan,
+    safe_union_geometries,
     _filter_backing_holes as _structure_filter_backing_holes,
 )
 
@@ -260,19 +261,21 @@ def _estimate_relief_backing_run_count(
     return distinct_level_count * (distinct_level_count + 1) // 2
 
 
-def _union_run_group_geometries(geometries):
+def _union_run_group_geometries(
+    geometries: Iterable[BaseGeometry | None],
+) -> BaseGeometry:
     """Union run-group geometries using Shapely's sparse-geometry fast path."""
 
-    geometries = tuple(geometries)
-    precisions = {float(get_precision(geometry)) for geometry in geometries}
-    if len(precisions) == 1 and next(iter(precisions), 0.0) > 0:
-        return union_all(geometries, grid_size=next(iter(precisions)))
-    if disjoint_subset_union_all is not None:
-        try:
-            return disjoint_subset_union_all(geometries)
-        except VECTOR_HANDLED_ERRORS:
-            pass
-    return unary_union(geometries)
+    return safe_union_geometries(
+        geometries,
+        context="run_group",
+        allow_disjoint_fast_path=True,
+        respect_uniform_precision=True,
+        polygonal_only=True,
+        disjoint_union_fn=disjoint_subset_union_all,
+        unary_union_fn=unary_union,
+        union_all_fn=union_all,
+    )
 
 
 def _build_face_up_coating_slabs(
@@ -326,15 +329,20 @@ def _build_face_up_coating_slabs(
     return coating_slabs
 
 
-def _union_occluder_geometries(geometries):
+def _union_occluder_geometries(
+    geometries: Iterable[BaseGeometry | None],
+) -> BaseGeometry:
     """Union occluder geometries using Shapely's disjoint-subset fast path."""
 
-    if disjoint_subset_union_all is not None:
-        try:
-            return disjoint_subset_union_all(geometries)
-        except VECTOR_HANDLED_ERRORS:
-            pass
-    return unary_union(geometries)
+    return safe_union_geometries(
+        geometries,
+        context="occluder",
+        allow_disjoint_fast_path=True,
+        polygonal_only=True,
+        disjoint_union_fn=disjoint_subset_union_all,
+        unary_union_fn=unary_union,
+        union_all_fn=union_all,
+    )
 
 
 def _geometries_have_pairwise_intersections(items):
@@ -384,7 +392,9 @@ def _geometries_have_pairwise_intersections(items):
         return True
 
 
-def _polygonal_union_for_disjoint_items(items):
+def _polygonal_union_for_disjoint_items(
+    items: Iterable[BaseGeometry],
+) -> BaseGeometry | None:
     """Build polygonal output for already-verified disjoint geometries."""
 
     polygons = []
@@ -395,7 +405,10 @@ def _polygonal_union_for_disjoint_items(items):
         elif geom_type == "MultiPolygon":
             polygons.extend(part for part in geom.geoms if not part.is_empty)
         else:
-            return unary_union(items)
+            merged = safe_union_geometries(
+                items, context="disjoint_polygonal_items", polygonal_only=True,
+            )
+            return None if merged.is_empty else merged
     if not polygons:
         return None
     if len(polygons) == 1:
@@ -2366,7 +2379,12 @@ def _physical_backing_geometry(analysis: object) -> object | None:
         and item.get("geometry") is not None
         and not item.get("geometry").is_empty
     ]
-    return unary_union(clipped_geometries) if clipped_geometries else None
+    if not clipped_geometries:
+        return None
+    merged = safe_union_geometries(
+        clipped_geometries, context="physical_backing", polygonal_only=True,
+    )
+    return None if merged.is_empty else merged
 
 
 def _signed_dtype_for_int_range(min_value: int, max_value: int) -> np.dtype:
@@ -4244,13 +4262,13 @@ class VectorProcessor:
 
     @staticmethod
     def _build_backing_cavity_slabs(
-        backing_sil,
-        backing_z_start,
-        backing_height,
-        cavity_specs,
-        outer_side="high",
-        shell_thickness_mm=0.4,
-    ):
+        backing_sil: BaseGeometry | None,
+        backing_z_start: float,
+        backing_height: float,
+        cavity_specs: Iterable[dict[str, Any]] | None,
+        outer_side: str = "high",
+        shell_thickness_mm: float = 0.4,
+    ) -> list[dict[str, Any]]:
         """Split backing into full-shell, cavity, and inner slabs without mesh booleans."""
         if backing_sil is None or backing_sil.is_empty or backing_height <= 0:
             return []
@@ -4290,7 +4308,11 @@ class VectorProcessor:
                     if shell_thickness_mm + float(spec["depth_mm"]) > inward_start + 1e-9
                 ]
                 if active_geoms:
-                    cavity_union = unary_union(active_geoms)
+                    cavity_union = safe_union_geometries(
+                        active_geoms,
+                        context="fridge_magnet_cavity",
+                        polygonal_only=True,
+                    )
                     cavity_union = VectorProcessor._extract_polygonal_geometry(make_valid(cavity_union))
                     band_geom = (grid_difference(
                         backing_sil, cavity_union, grid_size=float(get_precision(backing_sil)),
@@ -4514,7 +4536,11 @@ class VectorProcessor:
         return gradients
 
     @staticmethod
-    def _flatten_gradient_shape(grad_info, subpath_polys, color_bands=None):
+    def _flatten_gradient_shape(
+        grad_info: dict[str, Any],
+        subpath_polys: list[BaseGeometry],
+        color_bands: int | None = None,
+    ) -> list[dict[str, Any]]:
         """Convert a gradient-filled SVG element into multiple solid-color shapes.
 
         Algorithm (mirrors ``ChromaPrint3D::FlattenGradientShape``):
@@ -4537,7 +4563,13 @@ class VectorProcessor:
         if not stops:
             return []
 
-        union_poly = unary_union(subpath_polys) if subpath_polys else None
+        union_poly = (
+            safe_union_geometries(
+                subpath_polys, context="gradient_subpaths", polygonal_only=True,
+            )
+            if subpath_polys
+            else None
+        )
         if union_poly is None or union_poly.is_empty:
             return []
 
@@ -7427,7 +7459,9 @@ class VectorProcessor:
 
     # ── SVG parsing ──────────────────────────────────────────────────────
 
-    def _parse_svg(self, svg_path: str, target_width_mm: float):
+    def _parse_svg(
+        self, svg_path: str, target_width_mm: float,
+    ) -> tuple[list[dict[str, Any]], float, tuple[float, float, float, float]]:
         """Parse SVG and return shapes in draw order with normalised coords.
 
         Returns:
@@ -7952,7 +7986,10 @@ class VectorProcessor:
                     if math.isfinite(parsed):
                         candidate.set(attribute_name, format(parsed, ".12g"))
 
-        def _clip_path_base_geometry(clip_id, reference_viewport=None):
+        def _clip_path_base_geometry(
+            clip_id: str,
+            reference_viewport: tuple[float, float] | None = None,
+        ) -> BaseGeometry | None:
             definition = clip_path_defs.get(clip_id)
             if definition is None:
                 return None
@@ -8045,7 +8082,11 @@ class VectorProcessor:
 
             if clip_polys:
                 geometry = VectorProcessor._extract_polygonal_geometry(
-                    make_valid(unary_union(clip_polys))
+                    make_valid(
+                        safe_union_geometries(
+                            clip_polys, context="clip_path", polygonal_only=True,
+                        )
+                    )
                 )
             else:
                 geometry = Polygon()

@@ -1,4 +1,5 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { finishGuideProfiles } from "../api/luminaBoxGuideFit";
 import { BoxGuideReader } from "../api/luminaBoxGuided";
@@ -148,6 +149,18 @@ describe("USB menu control", () => {
     expect(send.mock.calls.filter(([command]) => command.type === "key")).toHaveLength(1);
   });
 
+  it("accepts a panel reply that arrives after the lamp warmup", async () => {
+    vi.useFakeTimers();
+    const store = createLuminaBoxSerialStore(() => null, { panelOnly: true });
+    store.setState({ status: "connected", sendPanel: (command) => {
+      setTimeout(() => store.setState({ panelFrame: { ...panel, id: command.id, receivedAt: Date.now() } }), 3200);
+      return true;
+    } });
+    const reply = expect(new BoxGuideReader(store).view(new AbortController().signal)).resolves.toMatchObject({ boot });
+    await vi.advanceTimersByTimeAsync(3200);
+    await reply;
+  });
+
   it("observes only native frames from the current verified panel boot without issuing capture ACKs", async () => {
     let input!: ReadableStreamDefaultController<Uint8Array>;
     const writes = vi.fn();
@@ -224,6 +237,33 @@ describe("hands-free capture saves", () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(100); });
     }
   }
+
+  it("keeps an open port through StrictMode effect replay and releases it on departure", async () => {
+    const close = vi.spyOn(useLuminaBoxGuidedSerialStore.getState(), "disconnect");
+    const hook = renderHook(useLuminaBoxGuided, { wrapper: StrictMode });
+    await waitForGuide(() => expect(hook.result.current.loading).toBe(false));
+    expect(close).not.toHaveBeenCalled();
+    hook.unmount();
+    await act(async () => {});
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the saved capture and current step across a lost link", async () => {
+    delete dataset.selected_capture_ids["W:K:0.16"];
+    const hook = await mount();
+    act(() => hook.result.current.startDataset(dataset));
+    await feed(12);
+    expect(hook.result.current.session?.index).toBe(1);
+    expect(saveBackedGradientCapture).toHaveBeenCalledOnce();
+    act(() => useLuminaBoxGuidedSerialStore.setState({ status: "recovering", panelFrame: null }));
+    await waitForGuide(() => expect(hook.result.current.phase).toBe("error"));
+    act(() => useLuminaBoxGuidedSerialStore.setState({
+      status: "connected", panelFrame: { ...panel, receivedAt: Date.now(), live_supported: true },
+    }));
+    expect(hook.result.current.session?.index).toBe(1);
+    expect(hook.result.current.session?.steps[1].thickness).toBe(0.16);
+    expect(saveBackedGradientCapture).toHaveBeenCalledOnce();
+  });
 
   it("persists manual capture mode and auto-generate preferences across remounts", async () => {
     const first = renderHook(useLuminaBoxGuided);

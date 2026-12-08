@@ -15,6 +15,20 @@ export type BoxGuidePhase = "idle" | "connecting" | "placing" | "moving" | "samp
   | "saved" | "generating" | "warming" | "confirm" | "manual" | "paused" | "done" | "error";
 
 const PREFS_KEY = "lumina-box-guide-preferences-v1";
+let guideOwners = 0;
+
+function retainGuidePort(): () => void {
+  guideOwners += 1;
+  return () => {
+    guideOwners -= 1;
+    if (guideOwners !== 0) return;
+    // React can replace effects in the same commit. Release after the commit
+    // only when the guide has actually departed.
+    queueMicrotask(() => {
+      if (guideOwners === 0) void useLuminaBoxGuidedSerialStore.getState().disconnect();
+    });
+  };
+}
 
 function loadGuidePreferences(): { captureMode: "auto" | "manual"; generate: boolean } {
   try {
@@ -135,13 +149,14 @@ export function useLuminaBoxGuided() {
 
   useEffect(() => {
     mounted.current = true;
+    const releasePort = retainGuidePort();
     void refresh();
     return () => {
       mounted.current = false;
       runRevision.current += 1;
       revision.current += 1;
       active.current?.abort();
-      void useLuminaBoxGuidedSerialStore.getState().disconnect();
+      releasePort();
     };
     // One mounted guide owns its frozen run and the USB connection.
   }, [refresh]);

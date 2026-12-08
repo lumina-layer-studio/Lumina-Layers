@@ -21,7 +21,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); store.setState(initial); vi.useRealTimers(); });
 
 describe("BOX plug and play", () => {
-  it.each([6100, 35000])("suspends the heartbeat for %i ms hidden and probes on resume", async (duration) => {
+  it.each([6100, 35000])("stops panel polling for %i ms hidden and probes on resume without closing the port", async (duration) => {
     const sendPanel = vi.fn(() => true);
     const frame = { id: 1, boot: "d885ac5df138-12345678", rev: 1, loc: 0, busy: false, cal: 7,
       result: "view" as const, pixels: "00".repeat(1024), receivedAt: Date.now() };
@@ -42,7 +42,7 @@ describe("BOX plug and play", () => {
       expect(sendPanel).toHaveBeenCalledWith({ type: "view", id: expect.any(Number) });
       expect(store.getState().disconnect).not.toHaveBeenCalled();
       await advance(6100);
-      expect(store.getState().disconnect).toHaveBeenCalledTimes(1);
+      expect(store.getState().disconnect).not.toHaveBeenCalled();
     } finally { hidden.mockRestore(); }
   });
 
@@ -81,18 +81,6 @@ describe("BOX plug and play", () => {
     expect(store.getState().connectPanel).not.toHaveBeenCalled();
   });
 
-  it("allows a manual device measurement to finish before treating screen silence as a lost connection", async () => {
-    vi.mocked(getLuminaBoxSerialApi).mockReturnValue(null);
-    store.setState({ status: "connected", panelFrame: { id: 1, boot: "d885ac5df138-12345678", rev: 1, loc: 0x400,
-      busy: true, cal: 7, result: "view", pixels: "00".repeat(1024), receivedAt: Date.now() } });
-    renderHook(() => useLuminaBoxDeviceConnection(false));
-    await advance(12000);
-    expect(store.getState().disconnect).not.toHaveBeenCalled();
-    act(() => store.setState({ panelFrame: { ...store.getState().panelFrame!, busy: false, receivedAt: Date.now() } }));
-    await advance(6000);
-    expect(store.getState().disconnect).toHaveBeenCalledWith("connection_lost");
-  });
-
   it("waits for insertion, verifies a real panel frame, and reconnects after unplugging without a chooser", async () => {
     let ports: LuminaBoxSerialPort[] = [];
     const choose = vi.fn();
@@ -116,6 +104,50 @@ describe("BOX plug and play", () => {
     await advance(1500);
     expect(store.getState().connectPanel).toHaveBeenLastCalledWith(second);
     expect(choose).not.toHaveBeenCalled();
+  });
+
+  it("reopens an authorized browser device after a physical disconnect and resumes its live frames", async () => {
+    const device = () => {
+      let input!: ReadableStreamDefaultController<Uint8Array>;
+      return Object.assign(new EventTarget(), {
+        ...port(),
+        getInfo: () => ({ usbVendorId: 0x303a, usbProductId: 0x1001 }),
+        readable: new ReadableStream<Uint8Array>({ start: controller => { input = controller; } }),
+        writable: new WritableStream<Uint8Array>({ write: (chunk) => {
+          const command = JSON.parse(new TextDecoder().decode(chunk)) as { id: number };
+          input.enqueue(new TextEncoder().encode(JSON.stringify({ protocol: "lumina-box-panel", version: 1,
+            type: "frame", id: command.id, boot: "d885ac5df138-12345678", rev: 1, loc: 0x0c01,
+            busy: false, cal: 7, result: "view", pixels: "00".repeat(1024), live_supported: true,
+            live: { seq: 1, at: 500, ready: true, lights: "reflect", xyz: [1, 2, 3],
+              lux: 1, reflectance_xyz: [1, 2, 3] } }) + "\n"));
+        } }),
+      });
+    };
+    const first = device(), replacement = device();
+    let authorized = [first];
+    const requestPort = vi.fn();
+    vi.mocked(getLuminaBoxSerialApi).mockReturnValue({ requestPort, getPorts: async () => authorized });
+    store.setState({ connectPanel: initial.connectPanel, disconnect: initial.disconnect, sendPanel: initial.sendPanel });
+    try {
+      const hook = renderHook(() => {
+        useLuminaBoxPanelController(store);
+        return useLuminaBoxDeviceConnection(false);
+      });
+      await advance(2000);
+      expect(hook.result.current.state).toBe("connected");
+      expect(store.getState().panelFrame?.live?.seq).toBe(1);
+      authorized = [];
+      act(() => first.dispatchEvent(new Event("disconnect")));
+      await advance(1500);
+      expect(first.close).toHaveBeenCalledOnce();
+      expect(hook.result.current.state).toBe("reconnecting");
+      authorized = [replacement];
+      await advance(3200);
+      expect(hook.result.current.state).toBe("connected");
+      expect(store.getState().panelFrame?.live?.seq).toBe(1);
+      expect(replacement.open).toHaveBeenCalledOnce();
+      expect(requestPort).not.toHaveBeenCalled();
+    } finally { await act(async () => { await initial.disconnect(); }); }
   });
 
   it("never picks arbitrarily among multiple devices or silently asks for browser permission", async () => {

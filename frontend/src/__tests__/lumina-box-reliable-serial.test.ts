@@ -15,8 +15,11 @@ function device(storageNamespace?: string, panelOnly = false) {
   let writes!: WritableStream<Uint8Array>;
   const commands: Record<string, unknown>[] = [];
   let heldWrite: { type: string; promise: Promise<void> } | null = null;
-  const renew = () => {
+  const renewReader = () => {
     stream = new ReadableStream<Uint8Array>({ start(value) { controller = value; } });
+  };
+  const renew = () => {
+    renewReader();
     writes = new WritableStream<Uint8Array>({ write(chunk) {
       const command = JSON.parse(new TextDecoder().decode(chunk)) as Record<string, unknown>;
       commands.push(command);
@@ -28,12 +31,14 @@ function device(storageNamespace?: string, panelOnly = false) {
     } });
   };
   renew();
-  const port = {
-    get readable() { return stream; }, get writable() { return writes; },
-    open: vi.fn().mockImplementation(async () => { if (stream.locked || writes.locked) throw new Error("competing_port_open"); }),
-    close: vi.fn().mockImplementation(async () => renew()),
-  };
-  const send = (frame: unknown) => controller.enqueue(new TextEncoder().encode(`${JSON.stringify(frame)}\n`));
+  const port = new class extends EventTarget {
+    get readable() { return stream; }
+    get writable() { return writes; }
+    open = vi.fn(async () => { if (stream.locked || writes.locked) throw new Error("competing_port_open"); });
+    close = vi.fn(async () => renew());
+  }();
+  const sendBytes = (text: string) => controller.enqueue(new TextEncoder().encode(text));
+  const send = (frame: unknown) => sendBytes(`${JSON.stringify(frame)}\n`);
   const requestPort = vi.fn(async () => port);
   const store = createLuminaBoxSerialStore(() => ({ requestPort }), { storageNamespace, panelOnly });
   stores.push(store);
@@ -42,12 +47,12 @@ function device(storageNamespace?: string, panelOnly = false) {
     type: "pong", capture_id: store.getState().captureId, boot_id: "box-boot", pending_count: 1, dropped_count: 0, ...patch });
   const deliver = (patch: Record<string, unknown> = {}) => send({ protocol: "lumina-box", version: 3,
     type: "delivery", capture_id: store.getState().captureId, measurement, ...patch });
-  return { store, requestPort, port, send, pong, deliver, commands, holdNextWrite: (type: string) => {
+  return { store, requestPort, port, send, sendBytes, pong, deliver, commands, holdNextWrite: (type: string) => {
     let release!: () => void;
     heldWrite = { type, promise: new Promise<void>((resolve) => { release = resolve; }) };
     return release;
-  }, replaceAfterError: () => {
-    const old = controller; renew(); old.error(new DOMException("framing", "NetworkError"));
+  }, replaceAfterError: (name = "FramingError") => {
+    const old = controller; renewReader(); old.error(new DOMException(name, name));
   } };
 }
 
@@ -65,6 +70,120 @@ describe("reliable LuminaBox delivery", () => {
     protocol: "lumina-box-panel", version: 1, type: "frame", boot: "d885ac5df138-01234567",
     id: 9, loc: 256, rev: 2, cal: 5, busy: false, result: "view", pixels: "00".repeat(1024),
   };
+
+  it("accepts a reliable handshake after a three-second warmup", async () => {
+    vi.useFakeTimers();
+    const d = device("warmup");
+    d.store.getState().connect(vi.fn());
+    await flush();
+    await vi.advanceTimersByTimeAsync(3200);
+    d.pong(); await flush();
+    expect(d.store.getState().status).toBe("connected");
+    expect(d.port.close).not.toHaveBeenCalled();
+  });
+
+  it("gives the Box a fresh reply window after the browser scheduler stalls", async () => {
+    vi.useFakeTimers();
+    const monotonic = vi.spyOn(performance, "now");
+    try {
+      monotonic.mockReturnValue(0);
+      const d = device("scheduler-stall");
+      d.store.getState().connect(vi.fn());
+      await flush(); d.pong(); await flush();
+      vi.setSystemTime(Date.now() + 60_000);
+      monotonic.mockReturnValue(60_000);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(d.store.getState().status).toBe("connected");
+      expect(d.commands.at(-1)?.type).toBe("ping");
+      d.pong(); await flush();
+      expect(d.port.close).not.toHaveBeenCalled();
+    } finally { monotonic.mockRestore(); }
+  });
+
+  it("continues reliable pings while verified Manual telemetry is arriving without pongs", async () => {
+    vi.useFakeTimers();
+    const d = device("manual-telemetry");
+    d.store.getState().connect(vi.fn());
+    await flush();
+    d.pong({ boot_id: display.boot }); await flush();
+    for (let seq = 1; seq <= 22; seq++) {
+      await vi.advanceTimersByTimeAsync(500);
+      d.send({ ...display, live_supported: true, live: { seq, at: seq * 500, ready: true,
+        lights: "reflect", xyz: [1, 2, 3], lux: 1, reflectance_xyz: [1, 2, 3] } });
+      await flush();
+    }
+    expect(d.store.getState().panelFrame?.live?.seq).toBe(22);
+    expect(d.commands.filter(c => c.type === "ping").length).toBeGreaterThan(6);
+    expect(d.port.close).not.toHaveBeenCalled();
+  });
+
+  it("recovers replacement streams after serial frame errors, partial bytes and malformed JSON", async () => {
+    const d = device("receive-errors", true);
+    d.store.getState().connectPanel();
+    await flush(); d.send(display); await flush();
+    d.sendBytes('{"protocol":"lumina-box-panel",');
+    await flush();
+    for (const error of ["BufferOverrunError", "FramingError", "ParityError", "BreakError"]) {
+      d.replaceAfterError(error); await flush();
+    }
+    d.sendBytes('{"protocol":"lumina-box", broken}\n');
+    d.send({ ...display, id: 10 });
+    await flush();
+    expect(d.store.getState().panelFrame?.id).toBe(10);
+    expect(d.port.close).not.toHaveBeenCalled();
+  });
+
+  it("shares one writer between panel keys and reliable pings even during a stalled write", async () => {
+    vi.useFakeTimers();
+    const d = device("serialized-commands");
+    const lock = vi.spyOn(d.port.writable, "getWriter");
+    d.store.getState().connect(vi.fn());
+    await flush(); d.pong(); await flush();
+    const release = d.holdNextWrite("ping");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(d.store.getState().sendPanel({ type: "key", id: 42, key: "down", boot: display.boot, rev: 2 })).toBe(true);
+    await vi.advanceTimersByTimeAsync(1400);
+    expect(d.commands.map(c => c.type)).toEqual(["hello", "ping"]);
+    release(); await flush();
+    expect(d.commands.map(c => c.type)).toEqual(["hello", "ping", "key"]);
+    expect(lock).toHaveBeenCalledOnce();
+    expect(d.store.getState().status).toBe("connected");
+  });
+
+  it("closes the panel link on a physical disconnect event even before the reader reports it", async () => {
+    const d = device("usb-removed", true);
+    d.store.getState().connectPanel();
+    await flush(); d.send(display); await flush();
+    d.port.dispatchEvent(new Event("disconnect"));
+    await flush();
+    expect(d.store.getState().status).toBe("disconnected");
+    expect(d.store.getState().issue).toBe("connection_lost");
+    expect(d.port.close).toHaveBeenCalledOnce();
+  });
+
+  it("allows panel warmup and idle polling pauses, then closes when actual probes go unanswered", async () => {
+    vi.useFakeTimers();
+    const d = device("panel-silence", true);
+    d.store.getState().connectPanel();
+    await flush();
+    d.store.getState().sendPanel({ type: "view", id: 9 });
+    await vi.advanceTimersByTimeAsync(3200);
+    d.send({ ...display, busy: true }); await flush();
+    for (let id = 10; id <= 23; id++) {
+      d.store.getState().sendPanel({ type: "view", id });
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    expect(d.port.close).not.toHaveBeenCalled();
+    d.send(display); await flush();
+    await vi.advanceTimersByTimeAsync(35000);
+    expect(d.port.close).not.toHaveBeenCalled();
+    for (let id = 24; id <= 31; id++) {
+      d.store.getState().sendPanel({ type: "view", id });
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    expect(d.port.close).toHaveBeenCalledOnce();
+    expect(d.store.getState().issue).toBe("connection_lost");
+  });
 
   it.each(["materials", "stack"])("opens the full manual picker and verifies a %s port by protocol", async (tab) => {
     const d = device(tab);
@@ -221,7 +340,7 @@ describe("reliable LuminaBox delivery", () => {
     expect(d.store.getState().receivedCount).toBe(1);
     d.store.getState().resetCapture(); await flush();
     expect(d.store.getState().receivedCount).toBe(0);
-    await vi.advanceTimersByTimeAsync(4000); await flush();
+    await vi.advanceTimersByTimeAsync(5000); await flush();
     // The known Box is retried on the same port rather than rejected as a silent port.
     expect(d.store.getState().issue).not.toBe("no_response");
     expect(d.store.getState().trace.some(t => t.event === "authorized_port_retry")).toBe(true);
@@ -235,7 +354,7 @@ describe("reliable LuminaBox delivery", () => {
     d.store.getState().connect(vi.fn().mockReturnValue("applied"));
     await flush();
     await vi.advanceTimersByTimeAsync(5000); await flush();
-    expect(d.commands.filter(c => c.type === "hello")).toHaveLength(2);
+    expect(d.commands.filter(c => c.type === "hello")).toHaveLength(5);
     expect(statuses).not.toContain("connected");
     expect(d.store.getState().status).toBe("disconnected");
     expect(d.store.getState().issue).toBe("no_response");

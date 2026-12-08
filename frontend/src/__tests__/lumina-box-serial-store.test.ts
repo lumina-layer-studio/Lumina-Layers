@@ -71,7 +71,7 @@ describe("Lumina Box serial connection", () => {
     const receive = vi.fn().mockReturnValue("applied");
     store.getState().connect(receive);
     await waitFor(() => expect(store.getState().status).toBe("connected"));
-    expect(device.port.open).toHaveBeenCalledWith({ baudRate: 115200 });
+    expect(device.port.open).toHaveBeenCalledWith({ baudRate: 115200, bufferSize: 8192 });
     device.send(message);
     device.send(message);
     device.send({ ...message, measurement_id: "boot-1-2" });

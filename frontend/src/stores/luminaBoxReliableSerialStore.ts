@@ -6,6 +6,7 @@ import {
   type LuminaBoxSerialApi, type LuminaBoxSerialPort,
 } from "../api/luminaBoxSerial";
 import { LuminaBoxSerialTimeout, serialDeadline } from "../api/luminaBoxSerialDeadline";
+import { BOX_LINK_TICK_MS, LuminaBoxLinkHealth } from "../api/luminaBoxLinkHealth";
 import type { PanelCommand, PanelFrame } from "../api/luminaBoxPanel";
 
 export type LuminaBoxSerialIssue = Exclude<LuminaBoxCaptureResult, "applied">
@@ -45,14 +46,11 @@ interface Connection {
   task: Promise<void> | null;
   writes: Promise<void>;
   timer: ReturnType<typeof setInterval> | null;
-  openedAt: number;
-  heartbeatAt: number;
+  health: LuminaBoxLinkHealth;
+  pendingProbes: Set<string>;
   mode: Mode;
   fault: LuminaBoxSerialIssue | null;
   faultMessage: string | null;
-  helloAttempts: number;
-  stopped: Promise<void>;
-  stop: () => void;
   wasReliable: boolean;
   applyingIds: Set<string>;
   receiverFaults: number;
@@ -60,15 +58,16 @@ interface Connection {
 const SCOPE_KEY = "lumina-box-capture-scope-v1";
 const RECEIPT_KEY = "lumina-box-applied-receipts-v1";
 const OPERATION_MS = 2500;
-const HEARTBEAT_MS = 6000;
+// Space for multiple complete firmware JSONL frames (each is at most 3072 bytes).
+const SERIAL_BUFFER_BYTES = 8192;
+const REPLACEABLE_READ_ERRORS = new Set(["BreakError", "BufferOverrunError", "FramingError", "ParityError", "UnknownError"]);
+const errorName = (error: unknown) => error instanceof Error || error instanceof DOMException ? error.name : "";
 const developmentStores = new Set<{ getState: () => Pick<SerialState, "disconnect"> }>();
-const makeConnection = (): Connection => {
-  let stop!: () => void;
-  const stopped = new Promise<void>((resolve) => { stop = resolve; });
-  return { port: null, verifiedBoot: null, cancelled: false, reader: null, writer: null, task: null, writes: Promise.resolve(),
-    timer: null, openedAt: 0, heartbeatAt: 0, mode: "unknown", fault: null, faultMessage: null, helloAttempts: 0, stopped, stop,
-    wasReliable: false, applyingIds: new Set<string>(), receiverFaults: 0 };
-};
+const makeConnection = (): Connection => ({
+  port: null, verifiedBoot: null, cancelled: false, reader: null, writer: null, task: null, writes: Promise.resolve(),
+  timer: null, health: new LuminaBoxLinkHealth(), pendingProbes: new Set(), mode: "unknown",
+  fault: null, faultMessage: null, wasReliable: false, applyingIds: new Set<string>(), receiverFaults: 0,
+});
 const initialScope = (scopeKey: string) => {
   try {
     const scope = localStorage.getItem(scopeKey);
@@ -129,14 +128,13 @@ export function createLuminaBoxSerialStore(
       if (active.cancelled || active.fault || connection !== active) return;
       active.fault = issue;
       active.faultMessage = error instanceof Error ? error.message : issue;
-      active.stop();
       set({ status: "recovering", issue, lastError: active.faultMessage, panelFrame: null });
       trace("transport_failed", undefined, active.faultMessage);
       void active.reader?.cancel().catch(() => undefined);
     };
     const queueWrite = (active: Connection, type: string, measurementId: string | undefined,
       write: (writer: WritableStreamDefaultWriter<Uint8Array>) => Promise<void>) => {
-      active.writes = active.writes.then(async () => {
+      const queued = active.writes.then(async () => {
         if (active.cancelled || active.fault || !active.writer || active !== connection) return;
         await write(active.writer);
       }).catch((error: unknown) => {
@@ -146,22 +144,26 @@ export function createLuminaBoxSerialStore(
         }
         fail(active, error instanceof LuminaBoxSerialTimeout ? "operation_timeout" : "connection_lost", error);
       });
+      active.writes = queued;
+      return queued;
     };
     const command = (active: Connection, type: string, measurementId?: string) => {
       const scope = captureId;
-      queueWrite(active, type, measurementId, async (writer) => {
-        if (scope !== captureId) return;
+      const probe = type === "hello" || type === "ping" ? `${type}:${scope}` : null;
+      if (probe && active.pendingProbes.has(probe)) return;
+      if (probe) active.pendingProbes.add(probe);
+      const sent = queueWrite(active, type, measurementId, async (writer) => {
+        if (scope !== captureId || (type === "hello" && active.mode !== "handshaking")) return;
         const payload = { protocol: "lumina-box", version: 3, type, capture_id: scope,
           ...(measurementId ? { measurement_id: measurementId } : {}) };
         await serialDeadline(writer.write(new TextEncoder().encode(JSON.stringify(payload) + "\n")), OPERATION_MS);
         if (type !== "ping") trace(type + "_sent", measurementId);
       });
+      if (probe) void sent.then(() => { active.pendingProbes.delete(probe); });
     };
     const handshake = (active: Connection) => {
       active.mode = "handshaking";
-      active.openedAt = Date.now();
-      active.heartbeatAt = 0;
-      active.helloAttempts = 1;
+      active.health.reset();
       set({ status: "handshaking", mode: "handshaking", lastHeartbeatAt: null });
       command(active, "hello");
     };
@@ -169,12 +171,14 @@ export function createLuminaBoxSerialStore(
     const accept = (active: Connection, frame: LuminaBoxFrame, receive?: Receiver) => {
       if (frame.kind === "panel") {
         if (!options.panelOnly && (active.mode !== "reliable" || frame.frame.boot.split("-")[0] !== expectedDevice)) return;
+        active.health.received();
         const previous = get().panelFrame;
         const panel = frame.frame;
         const receivedAt = Date.now();
         const repeated = previous?.boot === panel.boot && previous.live?.seq === panel.live?.seq;
         const liveReceivedAt = panel.live && repeated ? previous?.liveReceivedAt ?? previous?.receivedAt : receivedAt;
-        set({ panelFrame: { ...panel, receivedAt, liveReceivedAt: panel.live ? liveReceivedAt : undefined } });
+        set({ panelFrame: { ...panel, receivedAt, liveReceivedAt: panel.live ? liveReceivedAt : undefined },
+          lastHeartbeatAt: receivedAt });
         if (options.panelOnly && active.verifiedBoot !== frame.frame.boot) {
           active.verifiedBoot = frame.frame.boot;
           void active.port?.confirmIdentity?.(frame.frame.boot).catch(() => trace("device_preference_failed"));
@@ -185,7 +189,8 @@ export function createLuminaBoxSerialStore(
         const boot = get().panelFrame?.boot;
         if (options.panelMeasurements && frame.kind === "measurement" && boot
           && frame.measurement.measurement_id.startsWith(boot + "-")) {
-          set((state) => ({ lastMeasurement: frame.measurement, receivedCount: state.receivedCount + 1 }));
+            active.health.received();
+            set((state) => ({ lastMeasurement: frame.measurement, receivedCount: state.receivedCount + 1, lastHeartbeatAt: Date.now() }));
         }
         return;
       }
@@ -211,9 +216,9 @@ export function createLuminaBoxSerialStore(
         active.receiverFaults = receiverFaults;
         active.mode = "reliable";
         active.wasReliable = true;
-        active.heartbeatAt = Date.now();
+        active.health.received();
         const recovered = get().issue === "connection_lost" || get().issue === "operation_timeout";
-        set({ status: "connected", mode: "reliable", lastHeartbeatAt: active.heartbeatAt,
+        set({ status: "connected", mode: "reliable", lastHeartbeatAt: Date.now(),
           pendingCount: frame.pendingCount, issue: frame.droppedCount ? "delivery_overflow" : recovered ? null : get().issue,
           ...(recovered ? { lastError: null } : {}) });
         return;
@@ -221,8 +226,8 @@ export function createLuminaBoxSerialStore(
       // Only acknowledged deliveries are accepted; a bare measurement line has no delivery guarantee.
       if (frame.kind !== "delivery") { trace("unacknowledged_frame_ignored"); return; }
       if (frame.captureId !== captureId || active.mode !== "reliable") { trace("scope_ignored"); return; }
-      active.heartbeatAt = Date.now();
-      set({ lastHeartbeatAt: active.heartbeatAt });
+      active.health.received();
+      set({ lastHeartbeatAt: Date.now() });
       const id = frame.measurement.measurement_id;
       if (appliedIds.has(id)) {
         trace("duplicate_received", id);
@@ -266,39 +271,35 @@ export function createLuminaBoxSerialStore(
     };
 
     const read = async (active: Connection, port: LuminaBoxSerialPort, receive?: Receiver) => {
-      let readFailures = 0;
-      while (!active.cancelled && !active.fault && port.readable) {
-        const stream = port.readable;
+      let stream = port.readable;
+      while (!active.cancelled && !active.fault && stream) {
         const reader = stream.getReader();
         const decoder = new LuminaBoxLineDecoder();
         active.reader = reader;
-        let streamEnded = false;
         try {
           while (!active.cancelled && !active.fault) {
-            const outcome = await Promise.race([
-              reader.read().then((result) => ({ result })),
-              active.stopped.then(() => ({ stopped: true as const })),
-            ]);
-            if ("stopped" in outcome) break;
-            const { done, value } = outcome.result;
+            const { done, value } = await reader.read();
             if (active.cancelled || active.fault) break;
-            if (done) { streamEnded = true; break; }
+            if (done) throw new Error("serial_stream_ended");
             set((state) => ({ receivedBytes: state.receivedBytes + value.length }));
             for (const frame of decoder.push(value)) {
               if (active.cancelled || active.fault) break;
               accept(active, frame, receive);
             }
-            readFailures = 0;
           }
         } catch (error) {
-          const name = error instanceof Error ? error.name : "";
-          if (++readFailures > 3 || !port.readable || port.readable === stream) throw error;
+          if (active.cancelled || active.fault) break;
+          const name = errorName(error);
+          // Chromium replaces its receive stream after a nonfatal error. Lost
+          // devices report NetworkError and have no replacement stream.
+          const replacement = REPLACEABLE_READ_ERRORS.has(name) ? port.readable : null;
+          if (!replacement || replacement === stream) throw error;
+          stream = replacement;
           trace("reader_recovered", undefined, name);
         } finally {
           reader.releaseLock();
           active.reader = null;
         }
-        if (streamEnded && !active.cancelled && !active.fault) throw new Error("serial_stream_ended");
       }
       if (active.fault) throw new Error(active.fault);
       if (!active.cancelled) throw new Error("serial_stream_unavailable");
@@ -308,13 +309,15 @@ export function createLuminaBoxSerialStore(
       let port: LuminaBoxSerialPort | null = null;
       let opened = false;
       let closed = false;
+      const onDisconnect = () => fail(active, "connection_lost", new Error("serial_device_disconnected"));
+      const onVisibility = () => active.health.reset();
       try {
         port = !options.panelOnly || api.discovery === "native"
           ? await api.requestPort()
           : await api.requestPort({ filters: LUMINA_BOX_USB_FILTERS });
         active.port = port;
         if (active.cancelled) return;
-        const opening = port.open({ baudRate: 115200 });
+        const opening = port.open({ baudRate: 115200, bufferSize: SERIAL_BUFFER_BYTES });
         try { await serialDeadline(opening, port.openTimeoutMs ?? OPERATION_MS); }
         catch (error) {
           // Keep ownership until a late platform open is actually cleaned up.
@@ -332,40 +335,54 @@ export function createLuminaBoxSerialStore(
         if (!active.writer) { fail(active, "connection_failed", new Error("serial_write_unavailable")); return; }
         if (options.panelOnly) {
           active.mode = "panel";
+          active.health.reset();
           set({ status: "connected", mode: "panel" });
         } else handshake(active);
+        port.addEventListener?.("disconnect", onDisconnect);
+        globalThis.document?.addEventListener("visibilitychange", onVisibility);
         active.timer = setInterval(() => {
           if (active.cancelled || active.fault) return;
-          const now = Date.now();
-          if (active.mode === "handshaking" && now - active.openedAt >= OPERATION_MS) {
+          const hidden = globalThis.document?.hidden === true;
+          const now = active.health.tick(hidden);
+          if (active.mode === "panel") {
+            const frame = get().panelFrame;
+            if (!hidden && active.health.panelExpired(now, frame)) {
+              fail(active, frame ? "connection_lost" : "wrong_device", new Error("panel_reply_timeout"));
+            }
+          } else if (active.mode === "handshaking" && active.health.reliableExpired(now, true)) {
             // A known Box that stops answering is retried; a silent new port is not a Box.
             const known = expectedDevice !== null || active.wasReliable;
             if (known) active.mode = "reliable";
             fail(active, known ? "connection_lost" : "no_response", new Error("handshake_timeout"));
             return;
-          } else if (active.mode === "handshaking" && active.helloAttempts++ < 2) command(active, "hello");
+          } else if (active.mode === "handshaking") command(active, "hello");
           else if (active.mode === "reliable") {
-            if (now - active.heartbeatAt >= HEARTBEAT_MS) fail(active, "connection_lost", new Error("heartbeat_timeout"));
+            if (active.health.reliableExpired(now, false)) fail(active, "connection_lost", new Error("heartbeat_timeout"));
             else command(active, "ping");
           }
-        }, 1000);
+        }, BOX_LINK_TICK_MS);
         await read(active, port, receive);
       } catch (error) {
         if (!active.cancelled && connection === active) {
-          const name = error instanceof Error ? error.name : "";
+          const name = errorName(error);
           const issue = active.fault ?? (error instanceof LuminaBoxSerialTimeout ? "operation_timeout"
             : name === "SecurityError" || name === "NotSupportedError" ? "unsupported"
             : error instanceof Error && error.message === "serial_device_not_functioning" ? "device_not_functioning"
             : opened ? "connection_lost" : "connection_failed");
           const message = active.faultMessage ?? (error instanceof Error ? error.message : String(error));
           if (name !== "NotFoundError" && !active.fault) {
-            active.fault = issue;
-            active.faultMessage = message;
+            if (opened) fail(active, issue, new Error(message));
+            else {
+              active.fault = issue;
+              active.faultMessage = message;
+            }
           }
           set({ issue: name === "NotFoundError" ? null : issue, lastError: message });
           trace("connection_failed", undefined, message);
         }
       } finally {
+        port?.removeEventListener?.("disconnect", onDisconnect);
+        globalThis.document?.removeEventListener("visibilitychange", onVisibility);
         if (active.timer) clearInterval(active.timer);
         if (active.writer) {
           try {
@@ -426,7 +443,7 @@ export function createLuminaBoxSerialStore(
       active.wasReliable = expectedDevice !== null;
       connection = active;
       set({ status: "connecting", mode: "unknown", issue: null, receivedBytes: 0, panelFrame: null,
-        receivedCount: 0, lastMeasurement: null, lastError: null });
+        receivedCount: 0, lastMeasurement: null, lastHeartbeatAt: null, lastError: null });
       trace("connect_started");
       active.task = run(active, api, receive);
     };
@@ -439,6 +456,7 @@ export function createLuminaBoxSerialStore(
         if (active.mode !== "reliable" && active.mode !== "panel") return false;
         queueWrite(active, payload.type, undefined, async (writer) => {
           const msg = { protocol: "lumina-box-panel", version: 1, ...payload };
+          if (active.mode === "panel") active.health.panelProbe();
           await serialDeadline(writer.write(new TextEncoder().encode(JSON.stringify(msg) + "\n")), OPERATION_MS);
         });
         return true;
@@ -451,7 +469,6 @@ export function createLuminaBoxSerialStore(
         const active = connection;
         if (!active) { set({ issue: issue ?? null, receivedCount: 0, lastMeasurement: null }); return; }
         active.cancelled = true;
-        active.stop();
         if (active.timer) clearInterval(active.timer);
         set({ status: "disconnecting", issue: issue ?? null, receivedCount: 0, lastMeasurement: null, panelFrame: null });
         void active.reader?.cancel().catch(() => undefined);

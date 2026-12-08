@@ -162,8 +162,10 @@ export interface LuminaBoxSerialPort {
   readonly openTimeoutMs?: number;
   getInfo?(): { usbVendorId?: number; usbProductId?: number };
   confirmIdentity?(boot: string): Promise<void>;
-  open(options: { baudRate: number }): Promise<void>;
+  open(options: { baudRate: number; bufferSize?: number }): Promise<void>;
   close(): Promise<void>;
+  addEventListener?(type: "disconnect", listener: EventListener): void;
+  removeEventListener?(type: "disconnect", listener: EventListener): void;
 }
 
 export interface LuminaBoxSerialApi {

@@ -12,6 +12,7 @@ export function boxGuideDelay(milliseconds: number, signal: AbortSignal): Promis
 }
 
 type GuideStore = ReturnType<typeof createLuminaBoxSerialStore>;
+const PANEL_REPLY_MS = 4500;
 
 /** Control the verified firmware menus through USB, preserving calibration. */
 export class BoxGuideReader {
@@ -48,7 +49,7 @@ export class BoxGuideReader {
     const frame = await this.waitFor(() => {
       const candidate = this.store.getState().panelFrame;
       return candidate?.id === id ? candidate : null;
-    }, signal, 2400);
+    }, signal, PANEL_REPLY_MS);
     if (this.boot && frame.boot !== this.boot) throw new Error("box_guide_restarted");
     this.boot = frame.boot;
     return frame;
@@ -90,7 +91,7 @@ export class BoxGuideReader {
     const reply = await this.waitFor(() => {
       const candidate = this.store.getState().panelFrame;
       return candidate?.id === id ? candidate : null;
-    }, signal, 2400);
+    }, signal, PANEL_REPLY_MS);
     if (reply.boot !== this.boot) throw new Error("box_guide_restarted");
     if (reply.result !== "pressed") throw new Error("box_guide_controls_changed");
     await boxGuideDelay(180, signal);

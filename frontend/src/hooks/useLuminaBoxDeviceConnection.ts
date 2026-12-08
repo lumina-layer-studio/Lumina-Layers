@@ -44,9 +44,8 @@ export function useLuminaBoxDeviceConnection(acquisitionBusy: boolean) {
     if (!enabled) { setState("paused"); return; }
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let connectedAt = 0;
-    let visibleSince = 0;
     let attempted = false;
+    let handledWrongPort = false;
     let running = false;
     let rerunRequested = false;
 
@@ -67,32 +66,28 @@ export function useLuminaBoxDeviceConnection(acquisitionBusy: boolean) {
       try {
         const serial = store.getState();
         if (serial.status === "connected") {
-          connectedAt ||= Date.now();
+          handledWrongPort = false;
           if (serial.panelFrame) {
             attempted = false;
             hadDevice.current = true;
             setState("connected");
-            // Connected & verified: never call getPorts(); only run lightweight frame-silence watchdog.
-            const silenceLimit = serial.panelFrame.busy ? 30000 : 5000;
-            if (!locked.current && Date.now() - Math.max(visibleSince, serial.panelFrame.receivedAt) > silenceLimit) {
-              await serial.disconnect("connection_lost");
-              if (!cancelled) setState("reconnecting");
-            }
-          } else if (!locked.current && Date.now() - Math.max(visibleSince, connectedAt) > 3500) {
-            await serial.disconnect("wrong_device");
-            retryAt.current = Date.now() + 15000;
-            if (!cancelled) setState("failed");
           } else {
-            setState("connecting");
+            setState(hadDevice.current ? "reconnecting" : "connecting");
           }
           return;
         }
-        connectedAt = 0;
-        if (serial.status !== "disconnected") { setState("connecting"); return; }
+        if (hadDevice.current && (serial.status === "recovering" || serial.status === "disconnected")) {
+          setState("reconnecting");
+        }
+        if (serial.status !== "disconnected") {
+          if (!hadDevice.current) setState("connecting");
+          return;
+        }
         if (locked.current || Date.now() < retryAt.current) return;
-        if (attempted && serial.issue) {
+        if (serial.issue && (attempted || (serial.issue === "wrong_device" && !handledWrongPort))) {
+          handledWrongPort = serial.issue === "wrong_device";
           attempted = false;
-          retryAt.current = Date.now() + 5000;
+          retryAt.current = Date.now() + (serial.issue === "wrong_device" ? 15000 : 5000);
           setState("failed");
           return;
         }
@@ -100,7 +95,7 @@ export function useLuminaBoxDeviceConnection(acquisitionBusy: boolean) {
         if (!api) { setState("unsupported"); return; }
         if (!api.getPorts) { setState("authorize"); return; }
         const ports = selectCandidatePorts(await api.getPorts());
-        if (cancelled || document.hidden || store.getState().status !== "disconnected") return;
+        if (cancelled || document.hidden || locked.current || store.getState().status !== "disconnected") return;
         if (ports.length > 1) { setState("multiple"); return; }
         if (!ports.length) {
           setState(hadDevice.current ? "reconnecting" : api.discovery === "native" ? "waiting" : "authorize");
@@ -133,10 +128,7 @@ export function useLuminaBoxDeviceConnection(acquisitionBusy: boolean) {
 
     const visibility = () => {
       if (timer !== undefined) clearTimeout(timer);
-      if (!document.hidden) {
-        visibleSince = Date.now();
-        schedule(0);
-      }
+      if (!document.hidden) schedule(0);
     };
     document.addEventListener("visibilitychange", visibility);
     schedule(0);

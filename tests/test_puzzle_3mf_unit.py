@@ -580,3 +580,203 @@ def test_merged_writer_resolves_mapped_base_material_alias_and_rejects_unmapped(
             enable_wipe_tower_auto_placement=True,
             source_materials=source_materials[:2],
         )
+
+
+def test_puzzle_4color_white_bound_backing_corner_piece_keeps_four_spools(tmp_path: Path) -> None:
+    """A corner piece containing only a White-bound Backing mesh must not invent a 5th Backing spool."""
+    from utils.bambu_3mf_writer import export_scene_with_slicer_metadata
+
+    target = select_metadata_target(
+        slicer="BambuStudio", printer_id="bambu-p1s",
+        nozzle_size="0.4", device_profile_id=None, build_plate_id=None,
+    )
+    optical_palette = ["White", "Red", "Yellow", "Blue"]
+    preview_colors = {
+        0: [255, 255, 255, 255],
+        1: [220, 20, 60, 255],
+        2: [255, 230, 0, 255],
+        3: [0, 100, 240, 255],
+        "Backing": [255, 255, 255, 255],
+    }
+
+    def _make_piece(path: Path, *, backing_only: bool) -> None:
+        scene = trimesh.Scene()
+        valid_slots: list[str] = []
+        if not backing_only:
+            for idx, name in enumerate(optical_palette):
+                mesh = trimesh.creation.box(extents=(10.0, 10.0, 0.2))
+                mesh.apply_translation((5.0, 5.0, 0.1 + idx * 0.2))
+                scene.add_geometry(mesh, node_name=name, geom_name=name)
+                valid_slots.append(name)
+        backing = trimesh.creation.box(extents=(10.0, 10.0, 1.0))
+        backing.apply_translation((5.0, 5.0, -0.5))
+        backing.metadata["name"] = "Backing"
+        backing.metadata["lumina_print_role"] = "backing"
+        backing.metadata["bambu_material_name"] = "White"
+        scene.add_geometry(backing, node_name="Backing", geom_name="Backing")
+        valid_slots.append("Backing")
+        export_scene_with_slicer_metadata(
+            scene=scene,
+            output_path=str(path),
+            slot_names=valid_slots,
+            preview_colors=preview_colors,
+            project_slot_names=optical_palette,
+            material_types={name: "PLA" for name in optical_palette},
+            color_mode="4-Color (RYBW)",
+            printer_id="bambu-p1s",
+            slicer="BambuStudio",
+            nozzle_size="0.4",
+        )
+
+    piece_center = tmp_path / "center.3mf"
+    piece_corner = tmp_path / "corner.3mf"
+    _make_piece(piece_center, backing_only=False)
+    _make_piece(piece_corner, backing_only=True)
+
+    piece_slots = [
+        tuple(MaterialSlot(**slot) for slot in read_source_metadata(path, target=target)["slots"])
+        for path in (piece_center, piece_corner)
+    ]
+    # Confirm the corner piece's part-derived slot 0 label is "Backing" while its <base> is "White".
+    assert piece_slots[1][0].slot_name == "Backing"
+
+    output = tmp_path / "rybw_corner_backing.3mf"
+    assemble_puzzle_3mf(
+        piece_sources=[
+            PuzzlePiece3MFSource("A1", str(piece_center), 0.0, 0.0),
+            PuzzlePiece3MFSource("A2", str(piece_corner), 20.0, 0.0),
+        ],
+        piece_slots=piece_slots,
+        output_path=str(output),
+        slot_names=optical_palette,
+        preview_colors=preview_colors,
+        slot_index_by_name={name: idx for idx, name in enumerate(optical_palette)},
+        printer_id="bambu-p1s",
+        nozzle_size="0.4",
+        device_profile_id=None,
+        build_plate_id=None,
+        overview_png_bytes=None,
+        metadata_target=target,
+    )
+
+    project = _project(output)
+    assert len(project["filament_colour"]) == 4
+    with zipfile.ZipFile(output) as archive:
+        model_settings = ET.fromstring(archive.read("Metadata/model_settings.config"))
+        backing_extruders = [
+            _metadata_value(part, "extruder")
+            for part in model_settings.findall(".//part")
+            if _metadata_value(part, "name") == "Backing"
+        ]
+    assert backing_extruders == ["1", "1"]
+
+
+def test_puzzle_auxiliary_slot_ignores_air_and_propagates_material_type(tmp_path: Path) -> None:
+    """Auxiliary detection ignores Air placeholders and propagates source filament_type."""
+    from core.puzzle_3mf import _resolve_puzzle_auxiliary_slots
+    from utils.bambu_3mf_writer import export_scene_with_slicer_metadata
+
+    target = select_metadata_target(
+        slicer="BambuStudio", printer_id="bambu-p1s",
+        nozzle_size="0.4", device_profile_id=None, build_plate_id=None,
+    )
+    optical_palette = ["White", "Red"]
+    preview_colors = {0: [255, 255, 255, 255], 1: [220, 20, 60, 255], "Coating": [200, 200, 200, 255]}
+    scene = trimesh.Scene()
+    for idx, name in enumerate(optical_palette):
+        mesh = trimesh.creation.box(extents=(8.0, 8.0, 0.2))
+        mesh.apply_translation((4.0, 4.0, 0.1 + idx * 0.2))
+        scene.add_geometry(mesh, node_name=name, geom_name=name)
+    coating = trimesh.creation.box(extents=(8.0, 8.0, 0.08))
+    coating.apply_translation((4.0, 4.0, 0.54))
+    coating.metadata["name"] = "Coating"
+    coating.metadata["bambu_material_name"] = "Coating"
+    scene.add_geometry(coating, node_name="Coating", geom_name="Coating")
+
+    piece_path = tmp_path / "petg_coating.3mf"
+    export_scene_with_slicer_metadata(
+        scene=scene,
+        output_path=str(piece_path),
+        slot_names=[*optical_palette, "Coating"],
+        preview_colors=preview_colors,
+        project_slot_names=optical_palette,
+        material_types={"White": "PETG", "Red": "PETG", "Coating": "PETG"},
+        color_mode="BW",
+        printer_id="bambu-p1s",
+        slicer="BambuStudio",
+        nozzle_size="0.4",
+        coating_height_mm=0.08,
+    )
+    raw_slots = tuple(MaterialSlot(**slot) for slot in read_source_metadata(piece_path, target=target)["slots"])
+    slots_with_air = (*raw_slots, MaterialSlot(9, "Air", "#000000", "PLA"), MaterialSlot(10, "空气", "#000000", "PLA"))
+    aux_names, _normalized, aux_types = _resolve_puzzle_auxiliary_slots(
+        [PuzzlePiece3MFSource("A1", str(piece_path), 0.0, 0.0)],
+        [slots_with_air],
+        optical_palette,
+    )
+    assert "Air" not in aux_names
+    assert "空气" not in aux_names
+    assert "Coating" in aux_names
+    assert aux_types.get("Coating") == "PETG"
+
+
+def test_merged_writer_mapping_priority_dedup_and_strict_validation() -> None:
+    """Explicit mappings override names; duplicate names do not drift; invalid targets raise MergedWriteError."""
+    from types import SimpleNamespace
+    import neroued_3mf as n3mf
+    from utils.merged_bambu_3mf_writer import MergedBambu3MFWriter, MergedWriteError
+
+    def _group(names: list[str]) -> ET.Element:
+        grp = ET.Element(f"{{{_NS['m']}}}basematerials", {"id": "1"})
+        for name in names:
+            ET.SubElement(grp, f"{{{_NS['m']}}}base", {"name": name, "displaycolor": "#FFFFFF"})
+        return grp
+
+    def _assembly(names: list[str]) -> SimpleNamespace:
+        return SimpleNamespace(base_material_groups=(_group(names),))
+
+    # 1. Explicit source_slot_mappings must take priority over name match.
+    source_materials = [
+        {"name": "Red", "colour": "#FF0000"},
+        {"name": "Green", "colour": "#00FF00"},
+        {"name": "Blue", "colour": "#0000FF"},
+    ]
+    mappings = MergedBambu3MFWriter._queue_material_groups(
+        n3mf.DocumentBuilder(),
+        [_assembly(["Red", "Blue"])],
+        source_materials,
+        source_slot_mappings={"0": {0: 2, 1: 0}},
+    )
+    assert mappings[0].property_index("1", 0) == 2
+    assert mappings[0].property_index("1", 1) == 0
+
+    # 2. Duplicate palette names or duplicate normalized source names must not silently bind.
+    dup_palette = [
+        {"name": "PLA White", "colour": "#FFFFFF"},
+        {"name": "PLA White", "colour": "#F8F8F8"},
+    ]
+    dup_mappings = MergedBambu3MFWriter._queue_material_groups(
+        n3mf.DocumentBuilder(),
+        [_assembly(["PLA White"])],
+        dup_palette,
+    )
+    with pytest.raises(MergedWriteError, match="Source base material is absent from the selected palette"):
+        dup_mappings[0].property_index("1", 0)
+
+    dup_source_mappings = MergedBambu3MFWriter._queue_material_groups(
+        n3mf.DocumentBuilder(),
+        [_assembly(["red", "Red "])],
+        source_materials,
+    )
+    with pytest.raises(MergedWriteError, match="Source base material is absent from the selected palette"):
+        dup_source_mappings[0].property_index("1", 0)
+
+    # 3. Invalid or out-of-range explicit targets (bool, float, str, negative, >= palette_size) raise MergedWriteError.
+    for bad_target in (False, True, 1.0, "0", -1, 3):
+        with pytest.raises(MergedWriteError):
+            MergedBambu3MFWriter._queue_material_groups(
+                n3mf.DocumentBuilder(),
+                [_assembly(["Red"])],
+                source_materials,
+                source_slot_mappings={"0": {0: bad_target}},
+            )

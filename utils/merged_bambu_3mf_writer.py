@@ -1540,12 +1540,19 @@ class MergedSlicer3MFWriter:
         palette_size = 0
         if source_materials:
             palette_size = len(source_materials)
-            palette_index = {str(material["name"]): index for index, material in enumerate(source_materials)}
+            exact_counts: dict[str, int] = {}
             normalized_counts: dict[str, int] = {}
             for material in source_materials:
-                normalized_key = str(material["name"]).strip().casefold()
+                exact_name = str(material["name"])
+                exact_counts[exact_name] = exact_counts.get(exact_name, 0) + 1
+                normalized_key = exact_name.strip().casefold()
                 if normalized_key:
                     normalized_counts[normalized_key] = normalized_counts.get(normalized_key, 0) + 1
+            palette_index = {
+                str(material["name"]): index
+                for index, material in enumerate(source_materials)
+                if exact_counts.get(str(material["name"])) == 1
+            }
             normalized_palette_index = {
                 str(material["name"]).strip().casefold(): index
                 for index, material in enumerate(source_materials)
@@ -1584,22 +1591,45 @@ class MergedSlicer3MFWriter:
                         for index, material in enumerate(base_elements)
                     }
                     if global_material_group is not None:
+                        source_exact_counts: dict[str, int] = {}
+                        source_normalized_counts: dict[str, int] = {}
+                        for material in base_elements:
+                            src_raw = material.get("name") or ""
+                            source_exact_counts[src_raw] = source_exact_counts.get(src_raw, 0) + 1
+                            src_norm = src_raw.strip().casefold()
+                            if src_norm:
+                                source_normalized_counts[src_norm] = source_normalized_counts.get(src_norm, 0) + 1
                         resolved_indexes: dict[int, int] = {}
                         for index, material in enumerate(base_elements):
                             raw_name = material.get("name") or ""
-                            if raw_name in palette_index:
+                            if index in explicit_slot_map:
+                                mapped_index = explicit_slot_map[index]
+                                if (
+                                    isinstance(mapped_index, bool)
+                                    or not isinstance(mapped_index, int)
+                                    or mapped_index < 0
+                                    or mapped_index >= palette_size
+                                ):
+                                    raise MergedWriteError(
+                                        "Invalid source slot mapping for base material "
+                                        f"(group_id={source_group_id!r}, index={index}, "
+                                        f"name={raw_name!r}, target={mapped_index!r}, "
+                                        f"palette_size={palette_size})"
+                                    )
+                                resolved_indexes[index] = mapped_index
+                                continue
+                            if (
+                                raw_name in palette_index
+                                and source_exact_counts.get(raw_name) == 1
+                            ):
                                 resolved_indexes[index] = palette_index[raw_name]
                                 continue
                             normalized_name = raw_name.strip().casefold()
-                            if normalized_name in normalized_palette_index:
-                                resolved_indexes[index] = normalized_palette_index[normalized_name]
-                                continue
-                            mapped_index = explicit_slot_map.get(index)
                             if (
-                                mapped_index is not None
-                                and 0 <= int(mapped_index) < palette_size
+                                normalized_name in normalized_palette_index
+                                and source_normalized_counts.get(normalized_name) == 1
                             ):
-                                resolved_indexes[index] = int(mapped_index)
+                                resolved_indexes[index] = normalized_palette_index[normalized_name]
                         indexes_by_source[source_group_id] = resolved_indexes
             mappings.append(_BaseMaterialMapping(
                 ids_by_source,

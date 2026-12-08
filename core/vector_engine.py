@@ -271,6 +271,7 @@ def _union_run_group_geometries(
         context="run_group",
         allow_disjoint_fast_path=True,
         respect_uniform_precision=True,
+        polygonal_only=True,
         disjoint_union_fn=disjoint_subset_union_all,
         unary_union_fn=unary_union,
         union_all_fn=union_all,
@@ -337,6 +338,7 @@ def _union_occluder_geometries(
         geometries,
         context="occluder",
         allow_disjoint_fast_path=True,
+        polygonal_only=True,
         disjoint_union_fn=disjoint_subset_union_all,
         unary_union_fn=unary_union,
         union_all_fn=union_all,
@@ -403,7 +405,10 @@ def _polygonal_union_for_disjoint_items(
         elif geom_type == "MultiPolygon":
             polygons.extend(part for part in geom.geoms if not part.is_empty)
         else:
-            return safe_union_geometries(items, context="disjoint_polygonal_items")
+            merged = safe_union_geometries(
+                items, context="disjoint_polygonal_items", polygonal_only=True,
+            )
+            return None if merged.is_empty else merged
     if not polygons:
         return None
     if len(polygons) == 1:
@@ -2374,11 +2379,12 @@ def _physical_backing_geometry(analysis: object) -> object | None:
         and item.get("geometry") is not None
         and not item.get("geometry").is_empty
     ]
-    return (
-        safe_union_geometries(clipped_geometries, context="physical_backing")
-        if clipped_geometries
-        else None
+    if not clipped_geometries:
+        return None
+    merged = safe_union_geometries(
+        clipped_geometries, context="physical_backing", polygonal_only=True,
     )
+    return None if merged.is_empty else merged
 
 
 def _signed_dtype_for_int_range(min_value: int, max_value: int) -> np.dtype:
@@ -4305,6 +4311,7 @@ class VectorProcessor:
                     cavity_union = safe_union_geometries(
                         active_geoms,
                         context="fridge_magnet_cavity",
+                        polygonal_only=True,
                     )
                     cavity_union = VectorProcessor._extract_polygonal_geometry(make_valid(cavity_union))
                     band_geom = (grid_difference(
@@ -4557,7 +4564,9 @@ class VectorProcessor:
             return []
 
         union_poly = (
-            safe_union_geometries(subpath_polys, context="gradient_subpaths")
+            safe_union_geometries(
+                subpath_polys, context="gradient_subpaths", polygonal_only=True,
+            )
             if subpath_polys
             else None
         )
@@ -8073,7 +8082,11 @@ class VectorProcessor:
 
             if clip_polys:
                 geometry = VectorProcessor._extract_polygonal_geometry(
-                    make_valid(safe_union_geometries(clip_polys, context="clip_path"))
+                    make_valid(
+                        safe_union_geometries(
+                            clip_polys, context="clip_path", polygonal_only=True,
+                        )
+                    )
                 )
             else:
                 geometry = Polygon()

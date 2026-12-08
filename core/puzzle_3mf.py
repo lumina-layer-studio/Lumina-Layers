@@ -11,9 +11,12 @@ object in the final package.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import json
 from pathlib import Path
 import re
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
+import xml.etree.ElementTree as ET
+import zipfile
 
 from core.export_materials import cloisonne_wire_material_name, resolve_preview_color_for_slot
 
@@ -22,36 +25,157 @@ if TYPE_CHECKING:
 
 
 _PLACEHOLDER_SLOT_NAME_RE = re.compile(r"^Slot\s+\d+$")
+_IGNORED_AUXILIARY_NAMES: frozenset[str] = frozenset({"air", "空气"})
+_3MF_CORE_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 
 
-def _collect_puzzle_auxiliary_names(
+def _is_placeholder_or_ignored_slot_name(name: str) -> bool:
+    """Return whether a slot name is empty, a placeholder Slot N, or Air."""
+    cleaned = name.strip()
+    if not cleaned:
+        return True
+    if _PLACEHOLDER_SLOT_NAME_RE.fullmatch(cleaned) is not None:
+        return True
+    return cleaned.casefold() in _IGNORED_AUXILIARY_NAMES
+
+
+def _read_piece_base_materials_and_types(
+    threemf_path: str,
+) -> tuple[dict[int, str], dict[int, str]]:
+    """Read authoritative base-material names and filament types from a piece 3MF.
+
+    从单块 3MF 读取权威的 ``<basematerials>/<base>`` 名称以及
+    ``project_settings.config`` 中的 ``filament_type``，避免把光学槽上的
+    ``<part name>`` 别名误判为新增耗材。
+    """
+    base_names: dict[int, str] = {}
+    base_types: dict[int, str] = {}
+    path = Path(threemf_path)
+    if not path.is_file():
+        return base_names, base_types
+    try:
+        with zipfile.ZipFile(path) as archive:
+            model_members = sorted(
+                name
+                for name in archive.namelist()
+                if name.startswith("3D/") and name.endswith(".model")
+            )
+            group_tag = f"{{{_3MF_CORE_NS}}}basematerials"
+            base_tag = f"{{{_3MF_CORE_NS}}}base"
+            for member in model_members:
+                try:
+                    root = ET.fromstring(archive.read(member))
+                except (ET.ParseError, KeyError, OSError):
+                    continue
+                groups = root.findall(f".//{group_tag}")
+                for group in groups:
+                    bases = group.findall(base_tag)
+                    if bases:
+                        base_names = {
+                            index: (base.get("name") or "").strip()
+                            for index, base in enumerate(bases)
+                        }
+                        break
+                if base_names:
+                    break
+            if "Metadata/project_settings.config" in archive.namelist():
+                try:
+                    settings = json.loads(
+                        archive.read("Metadata/project_settings.config").decode("utf-8")
+                    )
+                    filament_types = settings.get("filament_type")
+                    if isinstance(filament_types, list):
+                        for index, value in enumerate(filament_types):
+                            cleaned_type = str(value or "").strip()
+                            if cleaned_type:
+                                base_types[index] = cleaned_type
+                except (UnicodeDecodeError, json.JSONDecodeError, KeyError, OSError, TypeError):
+                    pass
+    except (zipfile.BadZipFile, OSError):
+        return {}, {}
+    return base_names, base_types
+
+
+def _resolve_puzzle_auxiliary_slots(
+    piece_sources: Sequence[PuzzlePiece3MFSource],
     piece_slots: Sequence[Sequence[Any]],
     slot_names: Sequence[str] | None,
-) -> tuple[str, ...]:
-    """Collect known and piece-emitted non-placeholder auxiliary slot names.
+) -> tuple[tuple[str, ...], list[tuple[Any, ...]], dict[str, str]]:
+    """Identify genuinely separate auxiliary slots using source <basematerials>.
 
-    收集已知辅助耗材与各拼图块实际导出的非占位独立耗材名称（如 Coating、Wire、
-    Free Color 或未绑定光学槽位的独立 Backing/Outline），避免合并 3MF 时遗漏槽位。
+    基于单块 3MF 的权威 ``<basematerials>/<base>`` 身份识别真正独立的辅助耗材槽位，
+    排除光学槽上的构件名别名与 ``Air``/``空气``/``Slot N`` 占位名，并透传源材料类型。
     """
-    existing = {str(name) for name in (slot_names or ()) if str(name)}
+    normalized_optical_list = [
+        str(name).strip() for name in (slot_names or ()) if str(name).strip()
+    ]
+    optical = set(normalized_optical_list)
     auxiliary: list[str] = [
         "Coating",
-        cloisonne_wire_material_name(slot_names or ()),
+        cloisonne_wire_material_name(normalized_optical_list),
     ]
     seen = set(auxiliary)
-    for slots in piece_slots:
+    normalized_piece_slots: list[tuple[Any, ...]] = []
+    aux_material_types: dict[str, str] = {}
+
+    for piece_source, slots in zip(piece_sources, piece_slots):
+        base_names, base_types = _read_piece_base_materials_and_types(
+            piece_source.threemf_path
+        )
+        has_authoritative_bases = bool(base_names)
+        normalized_slots: list[Any] = []
         for slot in slots:
-            name = str(getattr(slot, "slot_name", "") or "").strip()
-            if (
-                not name
-                or name in existing
-                or name in seen
-                or _PLACEHOLDER_SLOT_NAME_RE.fullmatch(name) is not None
-            ):
-                continue
-            seen.add(name)
-            auxiliary.append(name)
-    return tuple(auxiliary)
+            slot_id = int(slot.slot_id)
+            raw_name = str(getattr(slot, "slot_name", "") or "").strip()
+            base_name = base_names.get(slot_id, "").strip()
+            if has_authoritative_bases:
+                if not _is_placeholder_or_ignored_slot_name(base_name):
+                    effective_slot = (
+                        replace(slot, slot_name=base_name)
+                        if slot.slot_name != base_name
+                        else slot
+                    )
+                    normalized_slots.append(effective_slot)
+                    if base_name not in optical:
+                        if base_name not in seen:
+                            seen.add(base_name)
+                            auxiliary.append(base_name)
+                        src_type = (
+                            base_types.get(slot_id)
+                            or str(getattr(slot, "material_type", "") or "").strip()
+                        )
+                        if src_type and base_name not in aux_material_types:
+                            aux_material_types[base_name] = src_type
+                else:
+                    effective_slot = (
+                        replace(slot, slot_name=raw_name)
+                        if slot.slot_name != raw_name
+                        else slot
+                    )
+                    normalized_slots.append(effective_slot)
+            else:
+                effective_slot = (
+                    replace(slot, slot_name=raw_name)
+                    if slot.slot_name != raw_name
+                    else slot
+                )
+                normalized_slots.append(effective_slot)
+                if (
+                    not _is_placeholder_or_ignored_slot_name(raw_name)
+                    and raw_name not in optical
+                ):
+                    if raw_name not in seen:
+                        seen.add(raw_name)
+                        auxiliary.append(raw_name)
+                    src_type = (
+                        base_types.get(slot_id)
+                        or str(getattr(slot, "material_type", "") or "").strip()
+                    )
+                    if src_type and raw_name not in aux_material_types:
+                        aux_material_types[raw_name] = src_type
+        normalized_piece_slots.append(tuple(normalized_slots))
+
+    return tuple(auxiliary), normalized_piece_slots, aux_material_types
 
 
 @dataclass(frozen=True)
@@ -137,23 +261,55 @@ def assemble_puzzle_3mf(
 
     from utils.slicer_3mf_writer import MergedSlicer3MFWriter, MergedItem
 
-    auxiliary_names = _collect_puzzle_auxiliary_names(piece_slots, slot_names)
-    if slot_names:
-        slot_names = list(slot_names)
+    normalized_slot_names = (
+        [str(name).strip() for name in slot_names if str(name).strip()]
+        if slot_names
+        else None
+    )
+    normalized_slot_index_by_name = (
+        {str(key).strip(): int(value) for key, value in slot_index_by_name.items()}
+        if slot_index_by_name is not None
+        else None
+    )
+    resolved_material_types: dict[str, str | None] = {
+        str(key).strip(): value for key, value in (material_types or {}).items()
+    }
+    resolved_native_profiles: dict[str, str] = {
+        str(key).strip(): value
+        for key, value in (native_filament_profiles or {}).items()
+    }
+
+    auxiliary_names, normalized_piece_slots, aux_material_types = (
+        _resolve_puzzle_auxiliary_slots(
+            piece_sources, piece_slots, normalized_slot_names,
+        )
+    )
+    if normalized_slot_names:
+        normalized_slot_names = list(normalized_slot_names)
         preview_colors = dict(preview_colors or {})
         for name in auxiliary_names:
-            slot = next((s for slots in piece_slots for s in slots if s.slot_name == name), None)
+            slot = next(
+                (
+                    s
+                    for slots in normalized_piece_slots
+                    for s in slots
+                    if str(s.slot_name).strip() == name
+                ),
+                None,
+            )
             if slot is not None:
-                if name not in slot_names:
-                    slot_names.append(name)
+                if name not in normalized_slot_names:
+                    normalized_slot_names.append(name)
                 preview_colors[name] = _resolve_preview_rgb_for_material_name(
                     name, slot.slot_id, None, slot.preview_color,
                 )
+                if not resolved_material_types.get(name) and name in aux_material_types:
+                    resolved_material_types[name] = aux_material_types[name]
     selected_piece_slots = _select_puzzle_palette_slots(
-        piece_slots=piece_slots,
-        slot_names=slot_names,
+        piece_slots=normalized_piece_slots,
+        slot_names=normalized_slot_names,
         preview_colors=preview_colors,
-        slot_index_by_name=slot_index_by_name,
+        slot_index_by_name=normalized_slot_index_by_name,
         auxiliary_names=auxiliary_names,
     )
 
@@ -195,10 +351,10 @@ def assemble_puzzle_3mf(
         source_materials=[
             {"name": name, "colour": _rgb_to_hex(_resolve_preview_rgb_for_material_name(
                 name, index, preview_colors, "#C8C8C8")),
-             "material_type": (material_types or {}).get(name),
-             **({"native_filament_profile_name": native_filament_profiles[name]}
-                if native_filament_profiles and name in native_filament_profiles else {})}
-            for index, name in enumerate(slot_names or [])
+             "material_type": resolved_material_types.get(name),
+             **({"native_filament_profile_name": resolved_native_profiles[name]}
+                if name in resolved_native_profiles else {})}
+            for index, name in enumerate(normalized_slot_names or [])
         ],
     )
     return output_path
@@ -217,7 +373,7 @@ def _select_puzzle_palette_slots(
     按最终全局拼图调色板顺序，为每份源项目选出并重排对应槽位。
     """
 
-    palette = [str(name) for name in (slot_names or []) if str(name)]
+    palette = [str(name).strip() for name in (slot_names or []) if str(name).strip()]
     if not palette:
         return [
             tuple(
@@ -229,20 +385,30 @@ def _select_puzzle_palette_slots(
             for source_slots in piece_slots
         ]
 
-    source_indexes = slot_index_by_name or {
-        name: index for index, name in enumerate(palette)
-    }
-    optical_palette_size = sum(name not in auxiliary_names for name in palette)
+    source_indexes = (
+        {str(key).strip(): int(value) for key, value in slot_index_by_name.items()}
+        if slot_index_by_name is not None
+        else {name: index for index, name in enumerate(palette)}
+    )
+    normalized_auxiliary = {str(name).strip() for name in auxiliary_names if str(name).strip()}
+    optical_palette_size = sum(name not in normalized_auxiliary for name in palette)
     selected_by_piece: list[tuple[Any, ...]] = []
     for source_slots in piece_slots:
         slots_by_index = {int(slot.slot_id): slot for slot in source_slots}
-        named_indexes = {int(slot.slot_id) for slot in source_slots if slot.slot_name in palette}
+        named_indexes = {
+            int(slot.slot_id)
+            for slot in source_slots
+            if str(slot.slot_name).strip() in palette
+        }
         used_indexes: set[int] = set()
         selected: list[Any] = []
         for output_index, name in enumerate(palette):
             source_index = int(source_indexes.get(name, output_index))
-            source_slot = next((slot for slot in source_slots if slot.slot_name == name), None)
-            if source_slot is None and name not in auxiliary_names and len(source_slots) >= optical_palette_size:
+            source_slot = next(
+                (slot for slot in source_slots if str(slot.slot_name).strip() == name),
+                None,
+            )
+            if source_slot is None and name not in normalized_auxiliary and len(source_slots) >= optical_palette_size:
                 # Full piece palettes retain unused slots as "Slot N".
                 # ColorSystem.map indexes layer codes, which can differ from
                 # the exported palette order. Never borrow another named slot.

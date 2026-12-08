@@ -30,12 +30,58 @@ _log = get_logger(__name__)
 _GEOS_UNION_FALLBACK_GRID_STEPS: tuple[float, ...] = (1e-7, 1e-6, 1e-5, 1e-4, 1e-3)
 
 
+def _extract_polygonal_only(geom: BaseGeometry | None) -> BaseGeometry:
+    """Keep only positive-area polygonal components, dropping 0D/1D remnants."""
+    if geom is None or geom.is_empty:
+        return GeometryCollection()
+    if geom.geom_type == "Polygon":
+        return geom if float(geom.area) > 0.0 else GeometryCollection()
+    polygons: list[Polygon] = []
+
+    def _collect(candidate: BaseGeometry | None) -> None:
+        if candidate is None or candidate.is_empty:
+            return
+        if candidate.geom_type == "Polygon":
+            if float(candidate.area) > 0.0:
+                polygons.append(candidate)
+        elif candidate.geom_type in {"MultiPolygon", "GeometryCollection"}:
+            for child in candidate.geoms:
+                _collect(child)
+
+    _collect(geom)
+    if not polygons:
+        return GeometryCollection()
+    if len(polygons) == 1:
+        return polygons[0]
+    return MultiPolygon(polygons)
+
+
+def _fallback_grid_steps(uniform_precision: float) -> tuple[float, ...]:
+    """Return escalating snap-grid steps, including coarsening above integer grids."""
+    if uniform_precision <= 0.0:
+        return _GEOS_UNION_FALLBACK_GRID_STEPS
+    steps: list[float] = [uniform_precision]
+    steps.extend(
+        step for step in _GEOS_UNION_FALLBACK_GRID_STEPS if step > uniform_precision
+    )
+    if uniform_precision >= _GEOS_UNION_FALLBACK_GRID_STEPS[-1]:
+        steps.extend(
+            (
+                uniform_precision * 2.0,
+                uniform_precision * 4.0,
+                uniform_precision * 10.0,
+            )
+        )
+    return tuple(dict.fromkeys(steps))
+
+
 def safe_union_geometries(
     geometries: Iterable[BaseGeometry | None],
     *,
     context: str,
     allow_disjoint_fast_path: bool = False,
     respect_uniform_precision: bool = False,
+    polygonal_only: bool = False,
     disjoint_union_fn: Callable[..., Any] | None = ...,
     unary_union_fn: Callable[..., Any] | None = None,
     union_all_fn: Callable[..., Any] | None = None,
@@ -45,7 +91,7 @@ def safe_union_geometries(
     合并一组几何体：正常合法几何保持零精度损失的快速路径；仅在 GEOS 抛出
     ``GEOSException``（如自交或非节点相交）时，依次回退到 ``make_valid`` 修复、
     递进固定网格 ``set_precision`` + ``union_all`` 与 ``buffer(0)`` 清理，绝不吞掉
-    非拓扑错误。
+    非拓扑错误。当 ``polygonal_only=True`` 时剔除退化的 0D/1D 残片。
 
     Args:
         geometries: Iterable of Shapely geometries to union. 待合并的几何序列。
@@ -54,10 +100,15 @@ def safe_union_geometries(
             是否优先尝试稀疏不相交快速合并路径。
         respect_uniform_precision: Whether to preserve a shared positive precision grid.
             是否保留统一的既定正网格精度。
+        polygonal_only: Whether to strip 0D/1D remnants from the union output.
+            是否仅保留正面积多边形并剔除 0D/1D 退化残片。
 
     Returns:
         Combined Shapely geometry. 合并后的 Shapely 几何体。
     """
+    def _finalize(result: BaseGeometry) -> BaseGeometry:
+        return _extract_polygonal_only(result) if polygonal_only else result
+
     items = tuple(geom for geom in geometries if geom is not None and not geom.is_empty)
     if not items:
         return GeometryCollection()
@@ -76,13 +127,13 @@ def safe_union_geometries(
 
     try:
         if uniform_precision > 0.0:
-            return grid_union_fn(items, grid_size=uniform_precision)
+            return _finalize(grid_union_fn(items, grid_size=uniform_precision))
         if allow_disjoint_fast_path and disjoint_fn is not None:
             try:
-                return disjoint_fn(items)
+                return _finalize(disjoint_fn(items))
             except (ShapelyError, ValueError, TypeError, RuntimeError):
                 pass
-        return unary_fn(items)
+        return _finalize(unary_fn(items))
     except GEOSException as exc:
         first_error = exc
 
@@ -109,14 +160,13 @@ def safe_union_geometries(
     last_error: GEOSException = first_error
     try:
         if uniform_precision > 0.0:
-            return grid_union_fn(repaired, grid_size=uniform_precision)
-        return unary_fn(repaired)
+            return _finalize(grid_union_fn(repaired, grid_size=uniform_precision))
+        return _finalize(unary_fn(repaired))
     except GEOSException as exc:
         last_error = exc
 
-    for step in _GEOS_UNION_FALLBACK_GRID_STEPS:
-        if uniform_precision > 0.0 and step <= uniform_precision:
-            continue
+    grid_steps = _fallback_grid_steps(uniform_precision)
+    for step in grid_steps:
         try:
             snapped = [
                 set_precision(geom, step, mode="valid_output")
@@ -125,7 +175,7 @@ def safe_union_geometries(
             snapped = [geom for geom in snapped if geom is not None and not geom.is_empty]
             if not snapped:
                 return GeometryCollection()
-            return grid_union_fn(snapped, grid_size=step)
+            return _finalize(grid_union_fn(snapped, grid_size=step))
         except GEOSException as exc:
             last_error = exc
 
@@ -138,9 +188,13 @@ def safe_union_geometries(
         if cleaned is not None and not cleaned.is_empty:
             buffered.append(cleaned)
     if buffered:
-        for step in _GEOS_UNION_FALLBACK_GRID_STEPS:
-            if uniform_precision > 0.0 and step <= uniform_precision:
-                continue
+        try:
+            if uniform_precision > 0.0:
+                return _finalize(grid_union_fn(buffered, grid_size=uniform_precision))
+            return _finalize(unary_fn(buffered))
+        except GEOSException as exc:
+            last_error = exc
+        for step in grid_steps:
             try:
                 snapped = [
                     set_precision(geom, step, mode="valid_output")
@@ -149,7 +203,7 @@ def safe_union_geometries(
                 snapped = [geom for geom in snapped if geom is not None and not geom.is_empty]
                 if not snapped:
                     return GeometryCollection()
-                return grid_union_fn(snapped, grid_size=step)
+                return _finalize(grid_union_fn(snapped, grid_size=step))
             except GEOSException as exc:
                 last_error = exc
 
@@ -391,7 +445,11 @@ def resolve_structure_plan(
             if isinstance(item, dict)
             and isinstance(item.get("geometry"), BaseGeometry)
         ]
-        source = safe_union_geometries(geometries, context="structure_plan")
+        source = safe_union_geometries(
+            geometries,
+            context="structure_plan",
+            polygonal_only=True,
+        )
     scale = float(getattr(analysis, "scale_factor", 1.0))
     if not math.isfinite(scale) or scale <= 0:
         raise ValueError("Vector structural scale must be positive and finite.")

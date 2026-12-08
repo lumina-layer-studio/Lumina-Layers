@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import json
 import math
 import multiprocessing
@@ -10,10 +11,75 @@ from pathlib import Path
 import shutil
 import tempfile
 import time
+from typing import Any
 
 import psutil
 
 _PROCESS_CREATE_TIME_TOLERANCE_SECONDS = 0.5
+
+
+def _normalize_exe_path(raw_path: str) -> str:
+    try:
+        return str(Path(raw_path).resolve())
+    except OSError:
+        return str(raw_path)
+
+
+def _process_fingerprint(process: psutil.Process) -> dict[str, Any]:
+    """Capture a best-effort ownership fingerprint for PID reuse protection."""
+    fingerprint: dict[str, Any] = {}
+    try:
+        exe = process.exe()
+        if exe:
+            fingerprint["exe"] = _normalize_exe_path(exe)
+    except (psutil.Error, OSError):
+        pass
+    try:
+        cmdline = process.cmdline()
+        if cmdline:
+            fingerprint["cmdline"] = [str(part) for part in cmdline]
+    except (psutil.Error, OSError):
+        pass
+    uids_fn = getattr(process, "uids", None)
+    if callable(uids_fn):
+        try:
+            fingerprint["uid"] = int(uids_fn().real)
+        except (psutil.Error, OSError, AttributeError, TypeError, ValueError):
+            pass
+    return fingerprint
+
+
+def _identity_matches_process(
+    process: psutil.Process, identity: Mapping[str, Any],
+) -> bool:
+    """Verify both creation window and recorded process ownership fingerprint."""
+    if not _create_time_matches(process.create_time(), float(identity["created"])):
+        return False
+    expected_uid = identity.get("uid")
+    uids_fn = getattr(process, "uids", None)
+    if expected_uid is not None and callable(uids_fn):
+        try:
+            if int(uids_fn().real) != int(expected_uid):
+                return False
+        except (psutil.Error, OSError, AttributeError, TypeError, ValueError):
+            return False
+    expected_exe = identity.get("exe")
+    if isinstance(expected_exe, str) and expected_exe:
+        try:
+            actual_exe = process.exe()
+            if not actual_exe or _normalize_exe_path(actual_exe) != _normalize_exe_path(expected_exe):
+                return False
+        except (psutil.Error, OSError):
+            return False
+    expected_cmdline = identity.get("cmdline")
+    if isinstance(expected_cmdline, list) and expected_cmdline:
+        try:
+            actual_cmdline = [str(part) for part in process.cmdline()]
+            if actual_cmdline != [str(part) for part in expected_cmdline]:
+                return False
+        except (psutil.Error, OSError):
+            return False
+    return True
 
 
 def _create_time_matches(actual: float, expected: float) -> bool:
@@ -54,7 +120,7 @@ def _clean_abandoned_work(directory: Path) -> None:
         try:
             identity = json.loads(record.read_text(encoding="utf-8"))
             process = psutil.Process(identity["pid"])
-            if _create_time_matches(process.create_time(), float(identity["created"])):
+            if _identity_matches_process(process, identity):
                 process.kill()
                 processes.append(process)
         except (OSError, ValueError, KeyError, TypeError, psutil.Error):
@@ -190,7 +256,14 @@ def attach_material_worker(job_name: str, parent_pid: int) -> None:
     record = directory / f"child-{process.pid}.json"
     temporary = record.with_suffix(".tmp")
     temporary.write_text(
-        json.dumps({"pid": process.pid, "created": process.create_time()}), encoding="utf-8",
+        json.dumps(
+            {
+                "pid": process.pid,
+                "created": process.create_time(),
+                **_process_fingerprint(process),
+            }
+        ),
+        encoding="utf-8",
     )
     temporary.replace(record)
     if not _process_alive(parent_pid, owner["created"]):

@@ -140,3 +140,109 @@ def test_union_run_group_geometries_does_not_swallow_non_topology_errors(
 
     with pytest.raises(MemoryError, match="out of memory"):
         vector_engine._union_run_group_geometries(geometries)
+
+
+def test_safe_union_recovers_on_integer_print_grid_and_buffer_zero_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """uniform_precision >= 1e-3 (e.g. 1.0) must still execute coarsened-grid and buffer(0) fallbacks."""
+    geoms = [
+        shapely.set_precision(Polygon([(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]), 1.0),
+        shapely.set_precision(Polygon([(10.0, 0.0), (20.0, 0.0), (20.0, 10.0), (10.0, 10.0)]), 1.0),
+    ]
+    real_union_all = shapely.union_all
+    attempted_grids: list[float | None] = []
+
+    def fail_unit_grid(items, grid_size=None):
+        attempted_grids.append(grid_size)
+        if grid_size == 1.0:
+            raise GEOSException("TopologyException: integer grid failure")
+        return real_union_all(items, grid_size=grid_size)
+
+    result = vector_structure.safe_union_geometries(
+        geoms,
+        context="integer_grid_test",
+        respect_uniform_precision=True,
+        union_all_fn=fail_unit_grid,
+    )
+    assert not result.is_empty
+    assert result.is_valid
+    assert result.area == pytest.approx(200.0, abs=1.0)
+    assert any(g is not None and g > 1.0 for g in attempted_grids)
+
+    # Also verify buffer(0) stage runs when direct union_all fails for every grid step on unbuffered inputs.
+    real_unary_union = shapely.unary_union
+    buffer_calls = 0
+
+    class _FailUntilBuffered:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def __call__(self, items, grid_size=None):
+            self.calls += 1
+            if self.calls <= 6:
+                raise GEOSException("TopologyException: requires buffer(0)")
+            return real_union_all(items, grid_size=grid_size)
+
+    flaky = _FailUntilBuffered()
+    buffered_result = vector_structure.safe_union_geometries(
+        geoms,
+        context="buffer_zero_test",
+        respect_uniform_precision=True,
+        union_all_fn=flaky,
+        unary_union_fn=real_unary_union,
+    )
+    assert not buffered_result.is_empty
+    assert buffered_result.is_valid
+    assert flaky.calls > 6
+
+
+def test_safe_union_polygonal_only_drops_degenerate_1d_remnants() -> None:
+    """polygonal_only=True must strip 0D/1D remnants and never leak LineString/MultiLineString."""
+    from shapely.geometry import GeometryCollection, LineString, Point
+
+    line_only = LineString([(0.0, 0.0), (10.0, 0.0)])
+    point_only = Point(5.0, 5.0)
+    valid_square = Polygon([(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)])
+    mixed = GeometryCollection([valid_square, line_only, point_only])
+
+    only_lines = vector_structure.safe_union_geometries(
+        [line_only, point_only],
+        context="degenerate_1d",
+        polygonal_only=True,
+    )
+    assert only_lines.is_empty
+
+    cleaned = vector_structure.safe_union_geometries(
+        [mixed, line_only],
+        context="mixed_1d_2d",
+        polygonal_only=True,
+    )
+    assert cleaned.geom_type in {"Polygon", "MultiPolygon"}
+    assert cleaned.area == pytest.approx(16.0, abs=1e-6)
+
+
+def test_vector_glb_preview_guards_pixel_and_coverage_union_against_geos_exception(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """vector_glb_preview union sites must handle GEOSException without crashing."""
+    import numpy as np
+    from core.pipeline import vector_glb_preview as glb_preview
+
+    def _boom_union(*_args, **_kwargs):
+        raise GEOSException("TopologyException: preview union failure")
+
+    # Pixel extraction path must degrade cleanly to None instead of propagating GEOSException.
+    monkeypatch.setattr(glb_preview, "safe_union_geometries", _boom_union)
+    monkeypatch.setattr(
+        glb_preview,
+        "_get_preview_mask_polygonizer",
+        lambda: lambda _mask, **_kw: [
+            ({"type": "Polygon", "coordinates": [[(0, 0), (1, 0), (1, 1), (0, 1), (0, 0)]]}, 1)
+        ],
+    )
+    mask = np.ones((2, 2), dtype=bool)
+    component = Polygon([(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)])
+    assert glb_preview._polygonize_preview_classification(
+        mask, component=component, x_offset=0, y_offset=0, coord_scale=1.0,
+    ) is None

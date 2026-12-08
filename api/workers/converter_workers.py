@@ -24,7 +24,7 @@ _HIGH_FIDELITY_PIXELS_PER_MM = 10.0
 from core.print_layers import resolve_export_plan, resolve_surface_display_layer_height_mm as _resolve_model_surface_display_layer_height_mm
 
 # Tile cover thumbnail rasterization caps. The cover thumbnail only needs
-# enough resolution to identify the tile visually; we cap the longest edge
+# enough resolution to identify the tile visually; cap the longest edge
 # to 512 px so downstream PIL letterbox stays cheap, and ensure at least
 # 256 px so visual identification still holds (R5.1).
 # 切片封面缩略图栅格化上下界：长边落在 [256, 512] 像素之间，既能保证
@@ -300,7 +300,7 @@ def _rasterize_tile_for_cover(
     ``crop_to_content=False`` so ``(0, 0)`` strictly maps to the SVG
     viewBox origin. The result lives in ``_TILE_COVER_CANVAS_CACHE``;
     every other tile in the same worker invocation reuses it without
-    spawning another subprocess. We then proportionally crop the tile's
+    spawning another subprocess. Then proportionally crop the tile's
     ``(x_mm, y_mm)`` region from the canvas, convert to RGBA PIL Image,
     and clamp the longest edge into ``[256, 512] px``.
 
@@ -1225,7 +1225,7 @@ def worker_batch_convert_item(
     shutil.move(threemf_path, target_3mf_path)
 
     # Preview GLB is optional in some pipeline configurations (rare).
-    # When absent we still build a sidecar with the 3MF + xy_bbox so the
+    # When absent, still build a sidecar with the 3MF + xy_bbox so the
     # parent process can produce the merged 3MF; it then skips this item
     # in the batch preview list. The acceptance for this task only mandates the
     # presence of the GLB when the underlying pipeline emits one, which
@@ -2138,7 +2138,7 @@ def worker_generate_large_format_svg_native(
             #   entirely.
             #
             # On RuntimeError (subprocess crashed or could not be spawned)
-            # we bump ``tile_failed_cover``, log a single
+            # increment ``tile_failed_cover``, log a single
             # structured WARNING, and fall through with
             # ``tile_cover = None`` so the writer emits the silent
             # placeholder cover and the printable tile still reaches the

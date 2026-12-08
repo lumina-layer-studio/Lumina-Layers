@@ -1731,7 +1731,7 @@ class TestRunVectorBranchWiring:
 
     校验 ``_run_vector_branch`` 把 ``matched_rgb_path`` / ``mask_solid_path``
     透传给 ``apply_matched_rgb_overrides_to_analysis``，确保生产环境真的
-    会调用我们的修复函数。
+    会调用该修复函数。
     """
 
     def _patch_dependencies(

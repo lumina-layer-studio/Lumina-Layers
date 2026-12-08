@@ -47,9 +47,10 @@ import { buildBatchParams, buildGenerateParams, buildMissingAutoReliefHeightMap 
 import {
   buildConversionSourceParams,
   effectiveConverterColorMode,
+  exportsSeparateBackingProject,
   resolveConverterSourceSelection,
 } from "./sources";
-import type { ConverterActions, ConverterState, NativeMaterialSelectionAction } from "./types";
+import type { ConverterActions, ConverterState, GeneratedArtifactHandler, NativeMaterialSelectionAction } from "./types";
 import type { DocumentCommandWrapper } from "./documentCommands";
 
 const BATCH_PREVIEW_BROWSER_SAFE_LIMIT = 96;
@@ -166,6 +167,13 @@ function generationReplacements(state: ConverterState): ColorReplacementItem[] |
   return replacements.length > 0 ? replacements : undefined;
 }
 
+export function generationOutputIdentity(state: ConverterState): string {
+  return JSON.stringify([
+    state.separate_backing, state.backingOutput, state.largeFormatEnabled, state.puzzleEnabled,
+    exportsSeparateBackingProject(state),
+  ]);
+}
+
 function generationSourceIdentity(state: ConverterState): string {
   return JSON.stringify([
     buildConversionSourceParams(state), effectiveConverterColorMode(state),
@@ -203,10 +211,11 @@ export function createGenerationActions(
     params: ConvertGenerateRequest | BatchConvertParams;
     refreshSequence: number;
     isCurrent: () => boolean;
+    onGenerated?: GeneratedArtifactHandler;
   } | null = null;
 
-  function ownGeneration(run: (sessionId: string) => Promise<string | null>) {
-    return async (): Promise<string | null> => {
+  function ownGeneration(run: (sessionId: string, onGenerated?: GeneratedArtifactHandler) => Promise<string | null>) {
+    return async (onGenerated?: GeneratedArtifactHandler): Promise<string | null> => {
       const { sessionId, isLoading } = _get();
       if (isLoading) return null;
       if (!sessionId) {
@@ -220,7 +229,7 @@ export function createGenerationActions(
       activeGenerations.add(sessionId);
       try {
         set({ isGenerating: true });
-        return await run(sessionId);
+        return await run(sessionId, onGenerated);
       } finally {
         activeGenerations.delete(sessionId);
         const current = _get();
@@ -238,8 +247,9 @@ export function createGenerationActions(
     params: ConvertGenerateRequest | BatchConvertParams,
     action: NativeMaterialSelectionAction,
     isCurrent: () => boolean,
+    onGenerated?: GeneratedArtifactHandler,
   ): void {
-    pendingMaterialSelection = { action, response, sessionId, params, refreshSequence: 0, isCurrent };
+    pendingMaterialSelection = { action, response, sessionId, params, refreshSequence: 0, isCurrent, onGenerated };
     set({
       nativeMaterialSelection: response,
       nativeMaterialSelectionAction: action,
@@ -255,12 +265,13 @@ export function createGenerationActions(
     params: ConvertGenerateRequest | BatchConvertParams,
     action: NativeMaterialSelectionAction,
     isCurrent: () => boolean,
+    onGenerated?: GeneratedArtifactHandler,
   ): Promise<boolean> {
     const response = await fetchExportMaterialSelection(sessionId, params, boundProjectResources(_get()));
     if (!isCurrent()) return false;
     const spool = params.external_spool_material;
     if (action === "edit" || !response.ready || (spool && !selectableExternalSpoolMaterials(response).includes(spool))) {
-      showMaterialSelection(response, sessionId, params, action, isCurrent);
+      showMaterialSelection(response, sessionId, params, action, isCurrent, onGenerated);
       return false;
     }
     return true;
@@ -342,6 +353,7 @@ export function createGenerationActions(
       }
       const identity = captureGeneratedArtifactIdentity(settings.deviceProfileId, settings.buildPlateId, !state.projectSettings);
       const sourceIdentity = generationSourceIdentity(state);
+      const outputIdentity = generationOutputIdentity(state);
       const sequence = ++_generateRequestSequence;
       const batchSequence = _batchRequestSequence;
       pendingMaterialSelection = null;
@@ -358,6 +370,7 @@ export function createGenerationActions(
           _get().batchMode === batchMode &&
           (batchMode || _get().sessionId === sessionId) &&
           generationSourceIdentity(_get()) === sourceIdentity &&
+          generationOutputIdentity(_get()) === outputIdentity &&
           isGeneratedArtifactIdentityCurrent(identity, currentSettings.deviceProfileId, currentSettings.buildPlateId);
       };
       let isCurrent = isCurrentInput;
@@ -451,18 +464,12 @@ export function createGenerationActions(
     applyNativeMaterialSelection: documentCommand(async (profiles, buildPlateId, externalSpool) => {
       const pending = pendingMaterialSelection;
       if (!pending || _get().nativeMaterialSelection !== pending.response) return;
-      if (_get().nativeMaterialSelectionLoading || _get().nativeMaterialSelectionError ||
-        !pending.response.ready) return;
       if (!pending.isCurrent()) {
-        pendingMaterialSelection = null;
-        set({
-          nativeMaterialSelection: null,
-          nativeMaterialSelectionAction: null,
-          nativeMaterialSelectionError: null,
-          batchLoading: false,
-        });
+        _get().cancelNativeMaterialSelection();
         return;
       }
+      if (_get().nativeMaterialSelectionLoading || _get().nativeMaterialSelectionError ||
+        !pending.response.ready) return;
       const plate = pending.response.build_plates.find((row) => row.id === buildPlateId);
       if (!plate?.compatible || plate.build_plate_uid !== pending.response.build_plate_uid) return;
       const selectedProfiles: Record<string, string> = {};
@@ -504,13 +511,15 @@ export function createGenerationActions(
         error: null,
       });
       if (pending.action === "batch") {
-        await _get().submitBatch();
+        await _get().submitBatch(pending.onGenerated);
       } else if (pending.action === "generate") {
-        await _get().submitGenerate();
+        await _get().submitGenerate(pending.onGenerated);
       }
     }, { blocked: () => Promise.resolve() }),
-    submitGenerate: ownGeneration(async function generate(sessionId, canRetryRevision = true) {
+    submitGenerate: ownGeneration(async function generate(sessionId, onGenerated, canRetryRevision = true) {
       let state = _get();
+      const outputIdentity = generationOutputIdentity(state);
+      const isOutputCurrent = () => generationOutputIdentity(_get()) === outputIdentity;
       if (state.sessionId !== sessionId || state.isLoading) return null;
       if (state.contentCommitStatus === "unknown") {
         set({
@@ -537,6 +546,7 @@ export function createGenerationActions(
         }
       }
       state = _get();
+      if (!isOutputCurrent()) return null;
       // Large-format tiles are cut from flat artwork, so the uploaded model
       // would be dropped. Refuse before material preflight or any export call.
       if (state.largeFormatEnabled && state.modelSurfaceEnabled) {
@@ -642,6 +652,10 @@ export function createGenerationActions(
 
         return true;
       };
+      const isCurrentPreflight = () => isOutputCurrent() && !shouldIgnoreStaleGenerateResponse();
+      const resumeOutput: GeneratedArtifactHandler = (source, format) => {
+        if (isOutputCurrent()) onGenerated?.(source, format);
+      };
       _generateStartTime = performance.now();
       (window as Window & { __luminaGenerateStart?: number }).__luminaGenerateStart = _generateStartTime;
       _clientLog("generate: click", {
@@ -684,13 +698,15 @@ export function createGenerationActions(
           sessionId,
           baseParams,
           "generate",
-          () => !shouldIgnoreStaleGenerateResponse(),
+          isCurrentPreflight,
+          onGenerated,
         )) return null;
 
         const projectRevision = await freezeGenerationProject(projectSequence);
+        if (!isCurrentPreflight()) return null;
         if (projectRevision) baseParams.project_revision_file_id = projectRevision;
         if (baseParams.enable_cloisonne && baseParams.cloisonne_wire_source === "custom") {
-          if (!await state.syncCloisonneWireMap() || shouldIgnoreStaleGenerateResponse()) return null;
+          if (!await state.syncCloisonneWireMap() || !isCurrentPreflight()) return null;
           if (_get().cloisonneWireMapFile !== state.cloisonneWireMapFile) return null;
         }
 
@@ -723,6 +739,7 @@ export function createGenerationActions(
             modelUrl: null,
             batchPreviewItems: [],
             downloadUrl,
+            downloadFormat: downloadUrl ? "3mf" : null,
             threemfDiskPath: null,
             generateWarnings: puzzleResponse.warnings ?? [],
             largeFormatWarnings: [],
@@ -755,6 +772,7 @@ export function createGenerationActions(
             warning_count: (puzzleResponse.warnings ?? []).length,
           });
           notifyCompletion("generation");
+          if (downloadUrl) resumeOutput(downloadUrl, "3mf");
           return null;
         }
 
@@ -781,6 +799,7 @@ export function createGenerationActions(
             batchPreviewItems: [],
             threemfDiskPath: null,
             downloadUrl,
+            downloadFormat: downloadUrl ? "zip" : null,
             generateWarnings: [],
             largeFormatWarnings: lfResponse.warnings ?? [],
             largeFormatFailedTiles: lfResponse.failed_tiles ?? [],
@@ -806,6 +825,7 @@ export function createGenerationActions(
           if (lfResponse.status !== "partial" && !lfResponse.failed_tiles?.length) {
             notifyCompletion("generation");
           }
+          if (downloadUrl) resumeOutput(downloadUrl, "zip");
           return null;
         }
 
@@ -835,10 +855,12 @@ export function createGenerationActions(
           response.preview_3d_url,
         );
         const downloadUrl = normalizeStoreResourceUrl(response.download_url);
+        const downloadFormat = baseParams.backing_output === "separate_project" ? "zip" : "3mf";
         set({
           modelUrl: state.enable_cloisonne ? responseModelUrl : null,
           batchPreviewItems: [],
           downloadUrl,
+          downloadFormat: downloadUrl ? downloadFormat : null,
           threemfDiskPath: null,
           generatePerformanceTiming: response.performance_timing ?? null,
           generateWarnings: response.warnings ?? [],
@@ -865,6 +887,7 @@ export function createGenerationActions(
           warning_count: (response.warnings ?? []).length,
         });
         notifyCompletion("generation");
+        if (downloadUrl) resumeOutput(downloadUrl, downloadFormat);
         return null;
       } catch (err) {
         if (shouldIgnoreStaleGenerateResponse()) {
@@ -872,7 +895,9 @@ export function createGenerationActions(
         }
         const materialSelection = materialSelectionFromExportError(err);
         if (materialSelection && preparedParams) {
-          showMaterialSelection(materialSelection, sessionId, preparedParams, "generate", () => !shouldIgnoreStaleGenerateResponse());
+          if (isCurrentPreflight()) {
+            showMaterialSelection(materialSelection, sessionId, preparedParams, "generate", isCurrentPreflight, onGenerated);
+          }
           return null;
         }
         // The editor revision this client sent was behind the server. All
@@ -882,11 +907,11 @@ export function createGenerationActions(
         // 已提交版本并重试；再次冲突才提示用户。
         if (canRetryRevision && isGenerateRevisionConflict(err)) {
           const refreshed = await refreshConfirmedEditorContentRevision(sessionId);
-          if (refreshed && _get().sessionId === sessionId) {
+          if (refreshed && _get().sessionId === sessionId && isOutputCurrent()) {
             _clientLog("generate: retry after editor revision refresh", {
               session_id: sessionId,
             });
-            return await generate(sessionId, false);
+            return await generate(sessionId, onGenerated, false);
           }
         }
         set({
@@ -912,7 +937,7 @@ export function createGenerationActions(
         }
       }
     }),
-    submitBatch: async () => {
+    submitBatch: async (onGenerated) => {
       let state = _get();
       if (state.batchLoading || state.nativeMaterialSelectionLoading) return;
       const settings = resolveConverterSettings(state, useSettingsStore.getState());
@@ -960,12 +985,14 @@ export function createGenerationActions(
       );
       const batchSequence = ++_batchRequestSequence;
       const batchSourceIdentity = generationSourceIdentity(state);
+      const batchOutputIdentity = generationOutputIdentity(state);
       const isCurrentBatchRequest = (): boolean => {
         const latestSettings = resolveConverterSettings(_get(), useSettingsStore.getState());
         const isCurrent = (
           batchSequence === _batchRequestSequence &&
           _get().batchFiles === state.batchFiles &&
           generationSourceIdentity(_get()) === batchSourceIdentity &&
+          generationOutputIdentity(_get()) === batchOutputIdentity &&
           isGeneratedArtifactIdentityCurrent(
             batchIdentity,
             latestSettings.deviceProfileId,
@@ -1007,8 +1034,9 @@ export function createGenerationActions(
         const params: BatchConvertParams = buildBatchParams(state, settings, sourceParams);
         const projectSequence = useProjectSessionStore.getState().changeSequence;
         preparedParams = params;
-        if (!await preflightMaterials(null, params, "batch", isCurrentBatchRequest)) return;
+        if (!await preflightMaterials(null, params, "batch", isCurrentBatchRequest, onGenerated)) return;
         const projectRevision = await freezeGenerationProject(projectSequence);
+        if (!isCurrentBatchRequest()) return;
         if (projectRevision) params.project_revision_file_id = projectRevision;
         const resources = boundProjectResources(state);
         const result = resources.lut || resources.materials
@@ -1037,6 +1065,7 @@ export function createGenerationActions(
           previewPerformanceTiming: null,
           generatePerformanceTiming: null,
           downloadUrl,
+          downloadFormat: downloadUrl ? "3mf" : null,
           threemfDiskPath: null,
         });
         trackLuminaEvent("lumina_batch_convert_done", {
@@ -1049,11 +1078,12 @@ export function createGenerationActions(
           preview_item_count: previewItems.length,
         });
         if (result.results.some((item) => item.status === "success")) notifyCompletion("batch");
+        if (downloadUrl) onGenerated?.(downloadUrl, "3mf");
       } catch (err) {
         if (!isCurrentBatchRequest()) return;
         const materialSelection = materialSelectionFromExportError(err);
         if (materialSelection && preparedParams) {
-          showMaterialSelection(materialSelection, null, preparedParams, "batch", isCurrentBatchRequest);
+          showMaterialSelection(materialSelection, null, preparedParams, "batch", isCurrentBatchRequest, onGenerated);
           return;
         }
         set({

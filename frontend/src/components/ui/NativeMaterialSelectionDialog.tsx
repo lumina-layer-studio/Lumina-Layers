@@ -15,6 +15,30 @@ import Button from "./Button";
 import CloseButton from "./CloseButton";
 import Dropdown from "./Dropdown";
 
+function materialIssueMessage(
+  issue: ExportMaterialSelection["issues"][number],
+  t: (key: string) => string,
+  plateName: string,
+): string {
+  if (issue.code === "tool_capacity_exceeded") {
+    // FatCat 0.1.12 reports both counts in the message without separate fields.
+    const counts = /^Selected (\d+) material slots for (\d+) physical tools$/.exec(issue.message);
+    return counts
+      ? t(issue.code).replace("{selected}", counts[1]).replace("{capacity}", counts[2])
+      : t("native_material_tool_capacity_without_counts");
+  }
+  const template = t(issue.code);
+  const fields = {
+    "{material}": issue.material_name?.trim(),
+    "{type}": issue.material_type?.trim(),
+    "{plate}": issue.build_plate_uid?.trim() ? plateName.trim() : undefined,
+  };
+  if (template === issue.code || Object.entries(fields).some(([key, value]) => template.includes(key) && !value)) {
+    return t("native_material_issue_unknown");
+  }
+  return template.replace(/\{(?:material|type|plate)\}/g, (key) => fields[key as keyof typeof fields] ?? "");
+}
+
 function MaterialSelectionContent({ selection, isEditing }: {
   selection: ExportMaterialSelection;
   isEditing: boolean;
@@ -53,6 +77,7 @@ function MaterialSelectionContent({ selection, isEditing }: {
   const plate = selection.build_plates.find((row) => row.id === plateId);
   const plateUid = plate?.build_plate_uid ?? selection.build_plate_uid;
   const compatiblePlates = selection.build_plates.filter((row) => row.compatible);
+  const globalIssues = selection.issues.filter((issue) => issue.material_index == null);
   const canApply = !isChecking && !selectionError && selection.ready &&
     Boolean(plate?.compatible) && plateUid === selection.build_plate_uid;
 
@@ -144,13 +169,12 @@ function MaterialSelectionContent({ selection, isEditing }: {
               />
             </div>
           )}
-          {!isChecking && !selectionError && selection.issues
-            .filter((issue) => issue.material_index === null)
-            .map((issue) => (
-              <p key={issue.code} className="status-banner text-sm" data-tone="warning" role="status">
-                {t(issue.code)}
-              </p>
-            ))}
+          {!isChecking && !selectionError && globalIssues.map((issue) => (
+            <p key={issue.code} className="status-banner text-sm" data-tone="error" role="alert">
+              {materialIssueMessage(issue, t,
+                selection.build_plates.find((row) => row.build_plate_uid === issue.build_plate_uid)?.name ?? "")}
+            </p>
+          ))}
           {templateManaged ? (
             <p className="status-banner text-sm" data-tone="info" role="status">
               {t("native_material_template_managed")}
@@ -199,11 +223,11 @@ function MaterialSelectionContent({ selection, isEditing }: {
             const chosen = profiles[material.name] ?? "";
             const automatic = !chosen && !isChecking && !selectionError ? material.selected_profile_name : null;
             const reportedIssue = selection.issues.find((issue) => issue.material_index === index);
-            const issueCode = !isChecking && !selectionError ? reportedIssue?.code : null;
-            const message = issueCode ? t(issueCode)
-              .replace("{material}", material.name)
-              .replace("{type}", material.material_type)
-              .replace("{plate}", plate?.name ?? "") : null;
+            const message = !isChecking && !selectionError && reportedIssue
+              ? materialIssueMessage({
+                  ...reportedIssue, material_name: material.name, material_type: material.material_type,
+                }, t, selection.build_plates.find((row) => row.build_plate_uid === reportedIssue.build_plate_uid)?.name ?? "")
+              : null;
             return (
               <section key={`${index}:${material.name}`} className="panel-divider space-y-2 border-t pt-4">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">

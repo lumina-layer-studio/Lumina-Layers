@@ -714,6 +714,12 @@ export function effectiveViewingFace(state: ConverterState): "up" | "down" | "do
   }
 }
 
+export function exportsSeparateBackingProject(state: ConverterState): boolean {
+  return state.separate_backing && state.backingOutput === "separate_project" &&
+    state.structure_mode === StructureMode.SINGLE_SIDED && effectiveConverterColorMode(state) !== ColorModeEnum.FIVE_COLOR_EXT &&
+    !state.enable_relief && !state.batchMode && !state.puzzleEnabled && !state.largeFormatEnabled && !state.modelSurfaceEnabled;
+}
+
 export function resolveEffectiveConverterSpec(
   state: ConverterState,
   settings: SettingsState,
@@ -739,9 +745,7 @@ export function resolveEffectiveConverterSpec(
       state.fridge_magnets, layerHeight ?? effectiveConverterLayerHeight(state)),
     colorLayers: resolveRecipeAwareLayerCount(state, layers ?? undefined), layerHeight: layerHeight ?? undefined,
     reliefMinimum: getMaterialArchiveReliefMinimumTotalHeight(state), relief, structure,
-    separateProject: state.separate_backing && state.backingOutput === "separate_project" &&
-      state.structure_mode === StructureMode.SINGLE_SIDED && !fiveColor && !state.enable_relief &&
-      !state.batchMode && !state.puzzleEnabled && !state.largeFormatEnabled && !state.modelSurfaceEnabled,
+    separateProject: exportsSeparateBackingProject(state),
     backingDensity: relief || state.modelSurfaceEnabled ? 100 : state.backing_infill_density_percent,
   };
 }

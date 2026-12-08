@@ -9,6 +9,9 @@ import json
 import sqlite3
 from typing import Any
 
+from core.backed_gradient_reflectance import (
+    BoxReflectanceOutOfRangeError, require_confirmed_reference, require_confirmed_reflectance,
+)
 from core.backed_gradient_store import (
     CAPTURE_MATERIAL_SYMBOLS, SINGLE_MATERIAL_SYMBOL, THICKNESSES_MM, BackedGradientConflictError,
     BackedGradientNotFoundError, BackedGradientStore, _digest, _json, _now, _text,
@@ -241,8 +244,10 @@ def material_snapshot(store: BackedGradientStore, dataset_id: str, *, material_s
     original_reference = get_backing_reference(store, reference_key)
     reference = (latest_backing_reference(store, reference_key)
                  if uses_reference_backings(workflow, original_reference["reference"]) else original_reference)
+    require_confirmed_reference(reference["reference"])
     records = [row for row in dataset["captures"] if row["material_symbol"] == symbol and row["sample_role"] == "coated"]
     selected = [row for row in records if row["selected"]]
+    require_confirmed_reflectance(selected)
     _require_pairs(selected, (symbol,), controls=True)
     capture_export = store.export(dataset_id)
     bare_records = [row for row in dataset["captures"] if row["sample_role"] == "bare_backing"]
@@ -306,6 +311,7 @@ def material_group_snapshot(store: BackedGradientStore, selected: dict) -> tuple
         selected_rows = {(row["material_symbol"], row["backing"], row["overlay_mm"]): row for row in selected["samples"]}
         backing_samples = [selected_rows.get((row["material_symbol"], row["backing"], row["overlay_mm"]), row)
                            for row in backing_samples]
+    require_confirmed_reflectance(backing_samples)
     group_id = selected["backing_id"]
     requests = {(selected["dataset_id"], selected["material_symbol"]): selected["capture_reference_id"]}
     for entry in source.get("material_inputs", []):
@@ -334,6 +340,10 @@ def material_group_snapshot(store: BackedGradientStore, selected: dict) -> tuple
             continue
         _, measurements, fit = load_backed_gradient_archive(path.parent, main)
         if backing_group_id(fit["reference"]) != group_id or not uses_reference_backings(measurements):
+            continue
+        try:
+            require_confirmed_reflectance(measurements.get("samples", []))
+        except BoxReflectanceOutOfRangeError:
             continue
         key = (fit["dataset_id"], fit["material_symbol"])
         snapshots_by_key[key] = {**deepcopy(measurements), "reference": deepcopy(reference),

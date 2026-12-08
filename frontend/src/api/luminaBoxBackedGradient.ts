@@ -5,6 +5,22 @@ export type BackedGradientSymbol = "R" | "Y" | "B" | "W" | "K" | "C" | "M" | "G"
 export type BackedGradientBacking = "W" | "K";
 export type BackedGradientRole = "coated" | "bare_backing";
 export type BackedGradientXYZ = [number, number, number];
+export interface BoxReflectanceWarning {
+  code: "box_bare_white_out_of_range" | "box_reflectance_out_of_range";
+  reflectance_percent_xyz: BackedGradientXYZ;
+}
+
+export function getBoxReflectanceWarning(error: unknown): BoxReflectanceWarning | null {
+  const detail = (error as { response?: { data?: { detail?: Partial<BoxReflectanceWarning> } } } | null)
+    ?.response?.data?.detail;
+  const xyz = detail?.reflectance_percent_xyz;
+  if ((detail?.code === "box_bare_white_out_of_range" || detail?.code === "box_reflectance_out_of_range")
+    && Array.isArray(xyz) && xyz.length === 3 && xyz.every(Number.isFinite)) {
+    return { code: detail.code, reflectance_percent_xyz: xyz };
+  }
+  return null;
+}
+
 export type BackedGradientModelKey = "affine" | "two_flux";
 export const BACKED_GRADIENT_THICKNESSES = [0.08, 0.16, 0.24, 0.32, 0.64, 1.28, 2] as const;
 export const BACKED_GRADIENT_SYMBOLS: BackedGradientSymbol[] = ["R", "Y", "B", "W", "K", "C", "M", "G"];
@@ -23,6 +39,7 @@ export interface BackedGradientCaptureRequest {
   received_at?: string;
   sample_name?: string;
   notes?: string;
+  allow_anomalous_reference?: boolean;
 }
 
 export interface BackedGradientCapture {

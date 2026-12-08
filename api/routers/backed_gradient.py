@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Callable, Literal, TypeVar
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from starlette.responses import FileResponse, JSONResponse
 
 from api.backed_gradient_jobs import (
@@ -28,6 +28,7 @@ from api.schemas.backed_gradient import (
 from api.structured_logging import get_logger
 from api.worker_pool import WorkerPoolManager
 from core import lumina_box_archive
+from core.backed_gradient_reflectance import BoxReflectanceOutOfRangeError
 from core.backed_gradient_store import BackedGradientConflictError, BackedGradientNotFoundError, BackedGradientStore
 from core.backed_gradient_product_store import (
     create_material_dataset, create_backing_dataset, list_backing_references,
@@ -57,7 +58,9 @@ def _perform(operation: str, action: Callable[[], _Result]) -> _Result:
     except CoreError as exc:
         error = (ConflictDomainError(str(exc)) if isinstance(exc, BackedGradientConflictError)
                  else NotFoundDomainError(str(exc)) if isinstance(exc, BackedGradientNotFoundError) else exc)
-        mapped = to_http_exception(error, "Backed-gradient " + operation)
+        mapped = (HTTPException(status_code=422, detail=exc.warning)
+                  if isinstance(exc, BoxReflectanceOutOfRangeError)
+                  else to_http_exception(error, "Backed-gradient " + operation))
         log.warning("Backed-gradient operation failed", extra={"event": "backed_gradient_operation_failed",
                     "operation": operation, "error_type": exc.error_type, "error_message": str(exc), "status_code": mapped.status_code})
         raise mapped from exc

@@ -14,6 +14,7 @@ from core.backed_gradient_material import (
     BACKED_GRADIENT_PROTOCOL_ID, BackedGradientComponent,
     BackedGradientReference, BackedGradientMaterialModel,
 )
+from core.backed_gradient_reflectance import require_confirmed_reference, require_confirmed_reflectance
 from core.backed_gradient_smooth import SPECTRAL_SMOOTH_MODEL_ID, SPECTRAL_SMOOTH_OBJECTIVE_ID
 from core.errors import CoreValidationError, MaterialArchiveConflictError
 from core.km_xyz import KM_XYZ_COLOR_BRIDGE_ID, km_relative_xyz_to_srgb_uint8
@@ -119,7 +120,9 @@ def save_backed_gradient_material_archive(
     name = archive._clean_required_text(material_name, field_name="material_name")
     brand, material_type, notes = (archive._clean_optional_text(value) for value in (brand, material_type, notes))
     measurements = _material_payload(measurement_payload)
+    require_confirmed_reflectance(measurements.get("samples", []))
     fit = _validated_fit(fit_payload)
+    require_confirmed_reference(fit["reference"])
     for key in ("dataset_id", "dataset_revision", "input_hash"):
         if key in fit and key in measurements and fit[key] != measurements[key]:
             raise CoreValidationError("The fit belongs to a different set of material readings")

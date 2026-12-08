@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRandomUuid } from "../utils/randomId";
-import { deleteBackedGradientDataset, listBackedGradientDatasets, saveBackedGradientCapture } from "../api/luminaBoxBackedGradient";
+import { deleteBackedGradientDataset, getBoxReflectanceWarning, listBackedGradientDatasets,
+  saveBackedGradientCapture, type BoxReflectanceWarning } from "../api/luminaBoxBackedGradient";
 import { BoxGuideReader, boxGuideDelay } from "../api/luminaBoxGuided";
 import { boxGuideCardKey, buildBoxGuideSteps, isBoxGuideStepCurrent, type BoxGuideStep, type GuideSession } from "../api/luminaBoxGuidePlan";
 import { finishGuideProfiles, type GuideOutcome } from "../api/luminaBoxGuideFit";
@@ -57,6 +58,7 @@ export function useLuminaBoxGuided() {
   const [phase, setPhase] = useState<BoxGuidePhase>("idle");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [reflectanceWarning, setReflectanceWarning] = useState<BoxReflectanceWarning | null>(null);
   const [sampleCount, setSampleCount] = useState(0);
   const [displayedStep, setDisplayedStep] = useState<BoxGuideStep | undefined>();
   const [usbBusy, setUsbBusy] = useState(false);
@@ -161,6 +163,7 @@ export function useLuminaBoxGuided() {
     const controller = new AbortController();
     active.current = controller;
     setBusy(true); setError(null); setSampleCount(0);
+    setReflectanceWarning(null);
     setSession(run);
     let failureKey = "box_guide_load_failed";
     try {
@@ -250,8 +253,11 @@ export function useLuminaBoxGuided() {
       if (!sessionRef.current && controller.signal.aborted) updatePhase("idle");
       else if (controller.signal.aborted) updatePhase("paused");
       else {
-        const key = cause instanceof Error && cause.message.startsWith("box_guide_") ? cause.message : failureKey;
-        if (mounted.current) setError(key);
+        const warning = getBoxReflectanceWarning(cause);
+        if (mounted.current) {
+          if (warning) setReflectanceWarning(warning);
+          else setError(cause instanceof Error && cause.message.startsWith("box_guide_") ? cause.message : failureKey);
+        }
         updatePhase("error");
       }
     } finally {
@@ -310,7 +316,7 @@ export function useLuminaBoxGuided() {
     if (working.current) return;
     runRevision.current += 1;
     setSession(null);
-    if (mounted.current) { setDisplayedStep(undefined); setPhase("idle"); setError(null); }
+    if (mounted.current) { setDisplayedStep(undefined); setPhase("idle"); setError(null); setReflectanceWarning(null); }
   }, [setSession]);
 
   const deleteDataset = useCallback(async (targetId: string) => {
@@ -358,7 +364,7 @@ export function useLuminaBoxGuided() {
   const serial = useMemo(() => ({ status: serialStatus }), [serialStatus]);
 
   return {
-    serial, datasets, dataset, loading, session, phase, busy, error, outcome, completedIds,
+    serial, datasets, dataset, loading, session, phase, busy, error, reflectanceWarning, outcome, completedIds,
     sampleCount, usbBusy, setMonitorEnabled, captureMode, setCaptureMode, manualRequested, acceptingConfirmation,
     resumeLive, confirmPosition, generate, setGenerate, step,
     startDataset, generateDataset, startCreatedDataset, deleteDataset, pause, resume, reset,

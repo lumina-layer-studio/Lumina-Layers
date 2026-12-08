@@ -375,6 +375,24 @@ describe("hands-free capture saves", () => {
     expect(hook.result.current.phase).toBe("done");
   });
 
+  it("keeps an anomalous slot open for a new measurement without overriding the server", async () => {
+    const hook = await mount();
+    const detail = { code: "box_reflectance_out_of_range", reflectance_percent_xyz: [122.9, 122.8, 132.4] };
+    vi.mocked(saveBackedGradientCapture).mockRejectedValueOnce({ response: { status: 422, data: { detail } } });
+    act(() => hook.result.current.startDataset(dataset));
+    await feed(12);
+    expect(hook.result.current.phase).toBe("error");
+    expect(hook.result.current.reflectanceWarning).toEqual(detail);
+    expect(hook.result.current.session?.index).toBe(0);
+    expect(hook.result.current.error).toBeNull();
+    act(() => hook.result.current.resume());
+    await feed(12);
+    expect(vi.mocked(saveBackedGradientCapture).mock.calls.map(([, request]) => request.allow_anomalous_reference))
+      .toEqual([undefined, undefined]);
+    expect(hook.result.current.phase).toBe("done");
+    expect(hook.result.current.reflectanceWarning).toBeNull();
+  });
+
   it("pauses before a stable stop and leaves live display active without saving", async () => {
     const hook = await mount();
     act(() => hook.result.current.startDataset(dataset));

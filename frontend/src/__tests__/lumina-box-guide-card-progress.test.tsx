@@ -12,6 +12,7 @@ const connection = vi.hoisted(() => ({
   fresh: true,
   frame: { cal: 7, live_supported: true } as { cal: number; live_supported: boolean } | null,
 }));
+const i18n = vi.hoisted(() => ({ lang: "zh" as "zh" | "en" }));
 const setupMock = vi.hoisted(() => ({
   rememberBackings: vi.fn(),
   refresh: vi.fn(),
@@ -59,12 +60,13 @@ vi.mock("../hooks/useLuminaBoxPanelController", () => ({
 vi.mock("../components/LuminaBoxGuideScene", () => ({ default: () => null }));
 vi.mock("../i18n/context", () => ({
   useI18n: () => ({
-    lang: "zh",
-    t: (key: string) => (translations as Record<string, { zh: string }>)[key]?.zh ?? key,
+    lang: i18n.lang,
+    t: (key: string) => (translations as Record<string, { zh: string; en: string }>)[key]?.[i18n.lang] ?? key,
   }),
 }));
 afterEach(() => {
   cleanup();
+  i18n.lang = "zh";
   connection.fresh = true;
   connection.frame = { cal: 7, live_supported: true };
   vi.clearAllMocks();
@@ -118,6 +120,23 @@ function guideState(done = false) {
 }
 
 describe("completed strip and next-strip progress", () => {
+  it.each([
+    ["zh", "裸白背板读数异常", /同一面.*贴热床/, /匀光板/, /原位复测.*98%/],
+    ["en", "Bare white backing reading out of range", /same face.*print bed/, /diffuser/, /without moving.*98%/],
+  ] as const)("shows the calibration checks and XYZ values in %s", (lang, title, face, diffuser, retest) => {
+    i18n.lang = lang;
+    vi.mocked(useLuminaBoxGuided).mockReturnValue({ ...guideState(), phase: "error", busy: false,
+      reflectanceWarning: { code: "box_bare_white_out_of_range", reflectance_percent_xyz: [122.9, 122.8, 132.4] },
+    } as ReturnType<typeof useLuminaBoxGuided>);
+    render(<LuminaBoxGuidedCapture />);
+    const alert = screen.getByRole("alert");
+    expect(within(alert).getByText(title)).toBeVisible();
+    expect(within(alert).getByText(/X.*122.90%.*Y.*122.80%.*Z.*132.40%/)).toBeVisible();
+    expect(within(alert).getByText(face)).toBeVisible();
+    expect(within(alert).getByText(diffuser)).toBeVisible();
+    expect(within(alert).getByText(retest)).toBeVisible();
+  });
+
   it("shows the lamp warmup, disables confirmation, and enables it for the next manual step", () => {
     const guide = guideState();
     vi.mocked(useLuminaBoxGuided).mockReturnValue({ ...guide, phase: "warming", captureMode: "manual" });

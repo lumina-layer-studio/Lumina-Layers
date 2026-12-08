@@ -10,6 +10,7 @@ from typing import Any
 from uuid import uuid4
 
 from core.backed_gradient_material import BackedGradientComponent, BackedGradientReference
+from core.backed_gradient_reflectance import require_confirmed_reference, require_confirmed_reflectance
 from core.backed_gradient_store import (
     BackedGradientConflictError, BackedGradientNotFoundError, BackedGradientStore,
     THICKNESSES_MM, _digest, _json, _now, _text, _uuid, _xyz,
@@ -167,7 +168,11 @@ def backing_material_snapshot(store: BackedGradientStore, dataset_id: str) -> di
         missing.append("3.00 mm bare")
     if missing:
         raise CoreValidationError("Complete the missing backing readings: " + ", ".join(missing))
+    require_confirmed_reflectance([*samples, bare])
     opposite = get_backing_material(store, workflow["opposite_material_id"], version_id=workflow.get("opposite_version_id"))
+    require_confirmed_reflectance(opposite.get("snapshot", {}).get("samples", []))
+    if opposite["status"] == "ready":
+        require_confirmed_reference(opposite["reference"])
     snapshot = {
         "material_id": workflow["backing_material_id"], "role": role, "material_symbol": role,
         "dataset_id": dataset_id, "dataset_revision": dataset["revision"],

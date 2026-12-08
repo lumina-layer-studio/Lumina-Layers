@@ -7,6 +7,7 @@ import json
 import sqlite3
 from typing import Any, TYPE_CHECKING
 
+from core.backed_gradient_reflectance import require_confirmed_reflectance
 from core.backed_gradient_store import (
     DATASET_KIND, THICKNESSES_MM, BackedGradientConflictError,
     _dataset_payload, _digest, _json, _received_at, _uuid, capture_slot,
@@ -136,6 +137,8 @@ def import_gradient_document(store: BackedGradientStore, payload: dict[str, Any]
         The restored or merged experiment.（已恢复或合并实验。）
     """
     dataset, rows, selection = _prepare(payload)
+    selected_ids = set(selection.values())
+    require_confirmed_reflectance([record for record, _, _ in rows if record["record_id"] in selected_ids])
     with store._connection(write=True) as connection:
         return _import_prepared_gradient(connection, store, dataset, rows, selection)
 

@@ -53,6 +53,7 @@ class GradientCaptureRequest(BaseModel):
     received_at: str | None = None
     sample_name: str = ""
     notes: str = ""
+    allow_anomalous_reference: bool = False
 
     @model_validator(mode="before")
     @classmethod

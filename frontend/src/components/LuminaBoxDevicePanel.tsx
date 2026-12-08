@@ -141,6 +141,8 @@ const LuminaBoxDevicePanel = memo(function LuminaBoxDevicePanel({ store, remote 
         </div>
       )}
 
+      <p className="text-xs leading-5 text-[var(--surface-text-muted)]">{t("box_hardware_calibration_retest_hint")}</p>
+
       {notice && (
         <p className="text-xs font-medium text-amber-700 dark:text-amber-300" role="status">
           {t(notice)}

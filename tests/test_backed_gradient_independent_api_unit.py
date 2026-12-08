@@ -42,7 +42,7 @@ def _create(client, **body):
     return response.json()["dataset"]
 
 
-def _fill(client, dataset, reference, component):
+def _fill(client, dataset, reference, component, *, allow_anomalous_reference=False):
     role = dataset["workflow"]["material_symbol"]
     opposite = "K" if role == "W" else "W"
     model = BackedGradientMaterialModel(reference)
@@ -50,7 +50,8 @@ def _fill(client, dataset, reference, component):
         body = {"capture_id": str(uuid4()), "measurement_id": str(uuid4()),
                 "material_symbol": role, "backing": opposite if thickness else role,
                 "sample_role": "coated" if thickness else "bare_backing", "overlay_mm": thickness,
-                "reflectance_percent_xyz": model.predict_backed(component, opposite, thickness or 3.).tolist()}
+                "reflectance_percent_xyz": model.predict_backed(component, opposite, thickness or 3.).tolist(),
+                "allow_anomalous_reference": allow_anomalous_reference}
         response = client.post(f"{URL}/datasets/{dataset['dataset_id']}/captures", json=body)
         assert response.status_code == 200, response.text
 
@@ -78,7 +79,8 @@ def test_new_backing_fits_without_recollecting_or_changing_the_other_material(co
     initial = deepcopy(choices)
     dataset = _create(client, name="Independent ivory", role="W", opposite_material_id=black["material_id"])
     component = BackedGradientComponent("color", (-4., -4.1, -4.2, -4.3, .7, 1., .6))
-    _fill(client, dataset, calibration, component)
+    # This synthetic model deliberately produces a much brighter white than a Box normally measures.
+    _fill(client, dataset, calibration, component, allow_anomalous_reference=True)
     result = _finish(client, dataset)
     assert result["status"] == "complete" and result["rmse_pp"] < .1
     assert len(result["selected_record_ids"]) == 8

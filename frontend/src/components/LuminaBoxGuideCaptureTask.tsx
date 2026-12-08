@@ -18,6 +18,7 @@ export default function GuideCaptureTask({ guide, setup, ready, supported, block
   fitViewport, cardTracks, total, completed, previousPatch }: Props) {
   const { t } = useI18n();
   const { session, step, phase, pause, resume, reset, startCreatedDataset, confirmPosition } = guide;
+  const warning = guide.reflectanceWarning;
   const active = !!session || guide.busy || phase === "done";
   const handleSetupStart = useCallback(() => {
     void startCreatedDataset(setup.create);
@@ -77,6 +78,19 @@ export default function GuideCaptureTask({ guide, setup, ready, supported, block
       className={`${cardClass} flex min-w-0 shrink-0 flex-col gap-2.5 p-4 ${fitViewport ? "[@media(min-width:1024px)_and_(min-height:700px)]:max-h-[calc(100%-7rem)] [@media(min-width:1024px)_and_(min-height:700px)]:overflow-y-auto [&>*]:shrink-0" : ""}`}
       aria-live="polite"
     >
+      {warning && (
+        <StatusBanner tone="warning" role="alert" title={t(warning.code)}>
+          <p className="text-xs font-medium tabular-nums">
+            {warning.reflectance_percent_xyz.map((value, index) => `${"XYZ"[index]} ${value.toFixed(2)}%`).join(" · ")}
+          </p>
+          <ol className="list-decimal space-y-0.5 ps-4 text-xs leading-5">
+            <li>{t("box_reflectance_check_face")}</li>
+            <li>{t("box_reflectance_check_diffuser")}</li>
+            <li>{t("box_reflectance_check_recalibrate")}</li>
+          </ol>
+          <p className="text-xs leading-5">{t("box_reflectance_blocked")}</p>
+        </StatusBanner>
+      )}
 
       <div className="flex flex-col gap-1.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -126,12 +140,17 @@ export default function GuideCaptureTask({ guide, setup, ready, supported, block
       </div>
 
       {!active ? (
-        <LuminaBoxMaterialSetup
-          setup={setup}
-          ready={ready}
-          blockedReason={blockedReason}
-          onStart={handleSetupStart}
-        />
+        <>
+          <LuminaBoxMaterialSetup
+            setup={setup}
+            ready={ready}
+            blockedReason={blockedReason}
+            onStart={handleSetupStart}
+          />
+          {blockedReason.startsWith("box_setup_calibrate_") && (
+            <p className="text-xs leading-5 text-[var(--surface-text-muted)]">{t("box_hardware_calibration_retest_hint")}</p>
+          )}
+        </>
       ) : (
         <div className="flex flex-col gap-3.5">
 

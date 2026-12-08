@@ -15,6 +15,9 @@ import sqlite3
 from typing import Any, Iterator
 from uuid import UUID, uuid4
 
+from core.backed_gradient_reflectance import (
+    BoxReflectanceOutOfRangeError, reflectance_warning, require_confirmed_reflectance,
+)
 from core.errors import CoreError, CoreProcessingError, CoreValidationError
 
 
@@ -132,9 +135,11 @@ def normalize_gradient_capture(payload: object) -> dict[str, Any]:
     """
     allowed = {"capture_id", "material_symbol", "backing", "sample_role", "overlay_mm",
                "measurement", "reflectance_percent_xyz", "measurement_id", "received_at",
-               "sample_name", "notes"}
+               "sample_name", "notes", "allow_anomalous_reference"}
     if not isinstance(payload, dict) or set(payload) - allowed:
         raise CoreValidationError("The backed-gradient capture contains unsupported fields.")
+    if type(payload.get("allow_anomalous_reference", False)) is not bool:
+        raise CoreValidationError("allow_anomalous_reference must be a boolean.")
     symbol, backing, role = (payload.get(key) for key in ("material_symbol", "backing", "sample_role"))
     if symbol not in CAPTURE_MATERIAL_SYMBOLS or backing not in ("W", "K") or role not in ("coated", "bare_backing"):
         raise CoreValidationError("Choose an actual material, black/white backing, and sample role.")
@@ -338,6 +343,9 @@ class BackedGradientStore:
         """
         identity = _uuid(dataset_id)
         normalized = normalize_gradient_capture(payload)
+        warning = reflectance_warning(normalized)
+        if warning and not payload.get("allow_anomalous_reference", False):
+            raise BoxReflectanceOutOfRangeError(warning)
         digest = _digest({"dataset_id": identity, **normalized})
         with self._connection(write=True) as connection:
             dataset = self._read_dataset(connection, identity)
@@ -368,6 +376,8 @@ class BackedGradientStore:
                       "capture_context": {key: deepcopy(dataset[key]) for key in
                                           ("brand", "material_type", "batch", "materials", "calibration_context", "observation_face")}}
             record["capture_context"].update(dataset_revision=dataset["revision"], original_received_at=normalized["received_at"])
+            if warning:
+                record["capture_context"]["reflectance_warning"] = warning
             connection.execute("INSERT INTO gradient_captures VALUES (?,?,?,?,?,?,NULL)",
                                (record["record_id"], identity, record["capture_id"], record["measurement_id"], digest, _json(record)))
             connection.execute("INSERT OR REPLACE INTO gradient_selections VALUES (?,?,?)", (identity, capture_slot(record), record["record_id"]))
@@ -472,6 +482,7 @@ class BackedGradientStore:
         """
         dataset = self.get(dataset_id)
         selected = [record for record in dataset["captures"] if record["selected"]]
+        require_confirmed_reflectance(selected)
         anchors = {record["backing"]: record["reflectance_percent_xyz"] for record in selected if record["sample_role"] == "bare_backing"}
         missing = [f"bare:{backing}" for backing in ("W", "K") if backing not in anchors]
         if missing:
@@ -486,6 +497,11 @@ class BackedGradientStore:
                         for record in selected if record["sample_role"] == "coated"],
             "selected_record_ids": sorted(record["record_id"] for record in selected),
         }
+        confirmed = {row["record_id"]: row["capture_context"]["reflectance_warning"]
+                     for row in selected if "reflectance_warning" in row.get("capture_context", {})}
+        for row in snapshot["samples"]:
+            if row["record_id"] in confirmed:
+                row["capture_context"] = {"reflectance_warning": deepcopy(confirmed[row["record_id"]])}
         snapshot["input_hash"] = _digest(snapshot)
         return snapshot
 

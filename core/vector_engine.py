@@ -5155,7 +5155,7 @@ class VectorProcessor:
         # In material-archive mode the matcher carries a pre-built
         # ``color_conf`` derived from the materials list. The LUT path
         # (``LuminaImageProcessor``) does not expose this attribute, so
-        # we fall back to the historical ``ColorSystem.get`` lookup
+        # fall back to the historical ``ColorSystem.get`` lookup
         # there. ``num_layers`` from material mode is taken from the
         # matcher so the recipe length matches the user's configured
         # layer_count instead of the printer-config default.

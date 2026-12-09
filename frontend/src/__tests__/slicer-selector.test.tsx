@@ -172,6 +172,28 @@ describe("SlicerSelector settings linkage", () => {
     });
 
     it.each([
+      { language: "zh", reason: "已选用 24 个耗材槽位，当前机型最多支持 23 个。" },
+      { language: "en", reason: "This print uses 24 filament slots. The selected printer supports up to 23." },
+    ] as const)("shows the external AMS capacity and selected slot count in $language", ({ language, reason }) => {
+      useSettingsStore.setState({ language });
+      useConverterStore.setState({
+        nativeMaterialSelectionAction: "generate",
+        nativeMaterialSelection: {
+          ...materialSelection,
+          issues: [{
+            code: "tool_capacity_exceeded",
+            material_index: null,
+            message: "Selected 24 material slots for a capacity of 23 with external AMS",
+          }],
+        },
+      });
+
+      render(<I18nProvider><NativeMaterialSelectionDialog /></I18nProvider>);
+
+      expect(screen.getByRole("alert")).toHaveTextContent(reason);
+    });
+
+    it.each([
       { code: "native_material_ambiguous", material_name: "White" },
       { code: "native_material_unavailable", material_name: "White", material_type: " " },
       { code: "native_material_plate_incompatible", material_name: "White", build_plate_uid: "" },

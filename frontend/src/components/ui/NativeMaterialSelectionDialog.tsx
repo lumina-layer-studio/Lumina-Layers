@@ -21,10 +21,10 @@ function materialIssueMessage(
   plateName: string,
 ): string {
   if (issue.code === "tool_capacity_exceeded") {
-    // FatCat 0.1.12 reports both counts in the message without separate fields.
-    const counts = /^Selected (\d+) material slots for (\d+) physical tools$/.exec(issue.message);
+    // FatCat reports the slot counts in the message for both capacity limits.
+    const counts = /^Selected (\d+) material slots for (?:(\d+) physical tools|a capacity of (\d+) with external AMS)$/.exec(issue.message);
     return counts
-      ? t(issue.code).replace("{selected}", counts[1]).replace("{capacity}", counts[2])
+      ? t(issue.code).replace("{selected}", counts[1]).replace("{capacity}", counts[2] ?? counts[3])
       : t("native_material_tool_capacity_without_counts");
   }
   const template = t(issue.code);

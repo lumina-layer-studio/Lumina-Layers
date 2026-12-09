@@ -1,13 +1,29 @@
 import { buildPreviewParams } from "../stores/converter/requests";
-import { DEFAULT_SETTINGS } from "../stores/settingsStore";
+import { DEFAULT_SETTINGS, useSettingsStore } from "../stores/settingsStore";
+import { useSlicerStore } from "../stores/slicerStore";
+import { createElement } from "react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { converterDocumentHistory, useConverterStore } from "../stores/converter";
+import ActionBar from "../components/sections/ActionBar";
+import { launchSlicer } from "../api/slicer";
+import { assertResourceDownloadAvailable } from "../api/client";
 import type {
   ColorReplacementItem,
   ExportMaterialSelection,
   RecipeOverrideItem,
   SelectionDocumentResponse,
 } from "../api/types";
+
+vi.mock("../api/slicer", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../api/slicer")>(),
+  launchSlicer: vi.fn(),
+}));
+
+vi.mock("../api/client", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../api/client")>(),
+  assertResourceDownloadAvailable: vi.fn().mockResolvedValue(undefined),
+}));
 
 vi.mock("../api/converter", async () => {
   const actual =
@@ -21,6 +37,8 @@ vi.mock("../api/converter", async () => {
     replacementHistory: vi.fn(),
     replaceColorsBatch: vi.fn(),
     convertGenerate: vi.fn(),
+    convertGenerateLargeFormat: vi.fn(),
+    convertBatch: vi.fn(),
     fetchExportMaterialSelection: vi.fn(),
     getEditorSelection: vi.fn(),
     getEditorCommitStatus: vi.fn(),
@@ -29,7 +47,9 @@ vi.mock("../api/converter", async () => {
 
 import {
   applyRecipeOverride,
+  convertBatch,
   convertGenerate,
+  convertGenerateLargeFormat,
   fetchExportMaterialSelection,
   getEditorCommitStatus,
   getEditorSelection,
@@ -156,8 +176,9 @@ describe("editor commit receipt business-state reconciliation", () => {
     seedEditorState({
       selectedColors: new Set(["00ff00"]),
       remapRedoHistory: [{ ff0000: "cccccc" }],
-      threemfDiskPath: "/saved/model.3mf",
-      downloadUrl: "/api/files/model.3mf",
+      threemfDiskPath: null,
+      downloadUrl: "/api/files/backing-bundle",
+      downloadFormat: "zip",
       gradientGroups: [{ representative_hex: "#0000ff", material_colours: [{ hex: "#00ff00" }] }],
       contentCommitStatus: "committed",
     });
@@ -187,6 +208,7 @@ describe("editor commit receipt business-state reconciliation", () => {
     expect(after.remapRedoHistory).toEqual(before.remapRedoHistory);
     expect(after.threemfDiskPath).toBe(before.threemfDiskPath);
     expect(after.downloadUrl).toBe(before.downloadUrl);
+    expect(after.downloadFormat).toBe("zip");
     expect(after.previewImageUrl).toBe(before.previewImageUrl);
     expect(converterDocumentHistory.store.getState().position).toBe(beforePosition);
   });
@@ -221,8 +243,57 @@ describe("editor commit receipt business-state reconciliation", () => {
     expect(converterDocumentHistory.store.getState().position).toBe(beforePosition);
   });
 
+  it("downloads the ZIP restored after a color replacement fails without opening a slicer", async () => {
+    seedEditorState({
+      imageFile: new File(["image"], "source.png"),
+      largeFormatEnabled: true,
+    });
+    vi.mocked(convertGenerateLargeFormat).mockResolvedValueOnce({
+      status: "ok", message: "ZIP ready", download_url: "/api/files/exported-bundle",
+      tile_count: 2, grid_rows: 1, grid_cols: 2, warnings: [],
+    });
+    await useConverterStore.getState().submitGenerate();
+    expect(useConverterStore.getState().downloadFormat).toBe("zip");
+    useConverterStore.setState({ largeFormatEnabled: false });
+
+    mockedReplaceColorsBatch.mockRejectedValueOnce(new Error("response lost"));
+    mockedGetEditorCommitStatus.mockResolvedValueOnce({
+      status: "failed", operation_id: "remap-operation", editor_content_revision: 1, visible_content_revision: 1,
+    });
+    useConverterStore.getState().applyColorRemap("00ff00", "0000ff");
+    await vi.waitFor(() => expect(useConverterStore.getState().contentCommitStatus).toBe("failed"));
+
+    const slicersBefore = useSlicerStore.getState();
+    const settingsBefore = useSettingsStore.getState();
+    useSlicerStore.setState({
+      slicers: [{ id: "orca_slicer", display_name: "OrcaSlicer", exe_path: "/tmp/OrcaSlicer" }],
+      selectedSlicerId: "orca_slicer",
+      isDetecting: false,
+      detectSlicers: vi.fn().mockResolvedValue(undefined),
+    });
+    useSettingsStore.setState({ slicerSoftware: "OrcaSlicer" });
+    const downloadClick = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const cleanup = vi.spyOn(useConverterStore.getState(), "cleanupAfterDownload").mockImplementation(() => {});
+    try {
+      render(createElement(ActionBar));
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "下载 ZIP" })));
+      expect(assertResourceDownloadAvailable).toHaveBeenCalledWith("/api/files/exported-bundle");
+      expect(downloadClick).toHaveBeenCalledOnce();
+      expect(launchSlicer).not.toHaveBeenCalled();
+    } finally {
+      downloadClick.mockRestore();
+      cleanup.mockRestore();
+      useSlicerStore.setState(slicersBefore);
+      useSettingsStore.setState(settingsBefore);
+      useConverterStore.setState({ imageFile: null, downloadUrl: null });
+    }
+  });
+
   it("restores the clear snapshot when a later receipt confirms failure", async () => {
-    const sessionId = seedEditorState();
+    const sessionId = seedEditorState({
+      downloadUrl: "/api/files/backing-bundle",
+      downloadFormat: "zip",
+    });
     mockedResetReplacements.mockRejectedValueOnce(new Error("response lost"));
     mockedGetEditorCommitStatus.mockResolvedValueOnce({
       status: "pending",
@@ -257,6 +328,25 @@ describe("editor commit receipt business-state reconciliation", () => {
     expect(state.recipe_overrides).toEqual([previousRecipe]);
     expect(state.previewBaseImageUrl).toBe("/api/files/preview-before.png");
     expect(state.previewGlbUrl).toBe("/api/files/preview-before.glb");
+    expect(state.downloadUrl).toBe("/api/files/backing-bundle");
+    expect(state.downloadFormat).toBe("zip");
+  });
+
+  it("does not retain an artifact format when batch export has no merged download", async () => {
+    const batchFiles = [new File(["image"], "source.png")];
+    seedEditorState({ batchMode: true, batchFiles });
+    vi.mocked(convertBatch).mockResolvedValueOnce({
+      status: "partial", message: "No merged export", download_url: null,
+      preview_3d_url: null, results: [], warnings: [],
+    });
+
+    const onGenerated = vi.fn();
+    await useConverterStore.getState().submitBatch(onGenerated);
+
+    expect(convertBatch).toHaveBeenCalledOnce();
+    expect(useConverterStore.getState()).toMatchObject({ downloadUrl: null, downloadFormat: null });
+    expect(onGenerated).not.toHaveBeenCalled();
+    useConverterStore.setState({ batchMode: false, batchFiles: [] });
   });
 
   it("applies a committed recipe result when the HTTP response is lost", async () => {

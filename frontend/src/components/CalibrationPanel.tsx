@@ -167,17 +167,10 @@ export default function CalibrationPanel() {
               downloadUrl={downloadUrl}
               canSubmit={!isLoading}
               largeFormat={exportsZipPackage}
-              onAutoGenerate={async () => {
-                await submitLegacyGenerate();
-                const state = useCalibrationStore.getState();
-                return state.downloadUrl ?? state.threemfDiskPath ?? null;
+              onAutoGenerate={async (onGenerated) => {
+                const source = await submitLegacyGenerate();
+                if (source) onGenerated?.(source, exportsZipPackage ? "zip" : "3mf");
               }}
-              getLatestDownloadUrl={() =>
-                useCalibrationStore.getState().downloadUrl
-              }
-              getLatestThreemfDiskPath={() =>
-                useCalibrationStore.getState().threemfDiskPath
-              }
               onArtifactAction={() => undefined}
             />
           </section>

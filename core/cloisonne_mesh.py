@@ -1,5 +1,6 @@
 """Assemble watertight print parts from a single cloisonné cell partition."""
 from collections import defaultdict
+from typing import Any
 
 import manifold3d as m3d
 import numpy as np
@@ -11,6 +12,11 @@ from shapely.geometry.base import BaseGeometry
 from core.cloisonne import CloisonneDesign
 from core.errors import CloisonneSolidError
 from core.export_materials import cloisonne_wire_material_name
+from core.manifold_compat import (
+    cross_section_even_odd,
+    manifold_error_types,
+    remove_degenerate_triangles,
+)
 from core.vector_layer_geometry import _printable_polygon_parts
 from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm
 
@@ -18,7 +24,7 @@ from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm
 def _section(shape: BaseGeometry) -> m3d.CrossSection:
     rings = [np.asarray(ring.coords)[:-1] for poly in _printable_polygon_parts(shape)
              for ring in (poly.exterior, *poly.interiors)]
-    return m3d.CrossSection(rings, m3d.FillRule.EvenOdd)
+    return cross_section_even_odd(m3d, rings)
 
 
 def _cap_triangles(shape: BaseGeometry) -> np.ndarray:
@@ -55,24 +61,35 @@ def _bevel_solid(shape: BaseGeometry, height: float, bevel: float) -> m3d.Manifo
             faces.extend((at(np.stack([a, b, b], axis=1), [0, 0, height-bevel]),
                           at(np.stack([a, b, a], axis=1), [0, height-bevel, height-bevel])))
     vertices, indices = np.unique(np.concatenate(faces).reshape(-1, 3), axis=0, return_inverse=True)
-    return m3d.Manifold(m3d.Mesh64(vertices, indices.astype(np.uint64).reshape(-1, 3)))
+    return remove_degenerate_triangles(
+        m3d.Manifold(m3d.Mesh64(vertices, indices.astype(np.uint64).reshape(-1, 3)))
+    )
 
 
 def _wire_solid(shape: BaseGeometry, height: float, bevel: float) -> m3d.Manifold:
     if not shape.is_valid:
         raise _solid_error(shapely.is_valid_reason(shape))
+    manifold_errors = manifold_error_types(m3d)
     try:
         if bevel <= 0:
             return _section(shape).extrude(height)
-        solid = _bevel_solid(shape, height, bevel)
-        if solid.status() == m3d.Error.NotManifold and shapely.get_precision(shape) > 0:
-            # A fixed-grid overlay can collapse a short crown edge on the shoulder
-            # alone. Overlay the same outlines in double precision so cap and
-            # shoulder triangulations retain the same boundary vertices.
+        try:
+            solid = _bevel_solid(shape, height, bevel)
+        except manifold_errors as exc:
+            if getattr(exc, "code", None) != m3d.Error.NotManifold or shapely.get_precision(shape) <= 0:
+                reason = getattr(getattr(exc, "code", None), "name", str(exc))
+                raise _solid_error(reason) from exc
             solid = _bevel_solid(shapely.set_precision(shape, 0.), height, bevel)
+        else:
+            if solid.status() == m3d.Error.NotManifold and shapely.get_precision(shape) > 0:
+                # A fixed-grid overlay can collapse a short crown edge on the shoulder
+                # alone. Overlay the same outlines in double precision so cap and
+                # shoulder triangulations retain the same boundary vertices.
+                solid = _bevel_solid(shapely.set_precision(shape, 0.), height, bevel)
         return solid
-    except (shapely.errors.GEOSException, ValueError) as exc:
-        raise _solid_error(str(exc)) from exc
+    except (shapely.errors.GEOSException, ValueError, *manifold_errors) as exc:
+        reason = getattr(getattr(exc, "code", None), "name", str(exc))
+        raise _solid_error(reason) from exc
 
 
 def _solid_error(reason: str) -> CloisonneSolidError:
@@ -92,8 +109,10 @@ def _mesh(solid: m3d.Manifold) -> trimesh.Trimesh:
 
 
 def _from_mesh(mesh: trimesh.Trimesh) -> m3d.Manifold:
-    return m3d.Manifold(m3d.Mesh64(np.array(mesh.vertices, dtype=np.float64, order="C", copy=True),
-                                   np.array(mesh.faces, dtype=np.uint64, order="C", copy=True)))
+    return remove_degenerate_triangles(
+        m3d.Manifold(m3d.Mesh64(np.array(mesh.vertices, dtype=np.float64, order="C", copy=True),
+                                np.array(mesh.faces, dtype=np.uint64, order="C", copy=True)))
+    )
 
 
 def coat_external_frame(coating: trimesh.Trimesh, outline: trimesh.Trimesh,
@@ -158,7 +177,7 @@ def _backing_solid(ctx: dict, mesher, transform: np.ndarray, backing_id: int,
     return _from_mesh(backing)
 
 
-def make_print_parts(ctx: dict, mesher, transform: np.ndarray) -> dict[str, trimesh.Trimesh]:
+def make_print_parts(ctx: dict, mesher: Any, transform: np.ndarray) -> dict[str, trimesh.Trimesh]:
     design: CloisonneDesign = ctx["cloisonne_design"]
     nozzle = design.nozzle
     mode = ctx.get("cloisonne_fill_mode", "printed")
@@ -243,12 +262,19 @@ def make_print_parts(ctx: dict, mesher, transform: np.ndarray) -> dict[str, trim
         # Short branches on a photographic contour need crown clearance
         # for the returning path as well as the incoming bead.
         bevel = min(bevel, max(0., (design.width - 1.55 * nozzle) / 2))
-    wire = _wire_solid(design.wire, depth + protrusion, bevel)
-    if bevel and wire.status() != m3d.Error.NoError and ctx.get("cloisonne_wire_source") == "structural":
-        # A bevel can meet itself at a microscopic concave corner. Preserve
-        # the exact footprint and retry with a shallower crown on this part.
+    try:
+        wire = _wire_solid(design.wire, depth + protrusion, bevel)
+    except CloisonneSolidError:
+        if not (bevel and ctx.get("cloisonne_wire_source") == "structural"):
+            raise
         bevel /= 2
         wire = _wire_solid(design.wire, depth + protrusion, bevel)
+    else:
+        if bevel and wire.status() != m3d.Error.NoError and ctx.get("cloisonne_wire_source") == "structural":
+            # A bevel can meet itself at a microscopic concave corner. Preserve
+            # the exact footprint and retry with a shallower crown on this part.
+            bevel /= 2
+            wire = _wire_solid(design.wire, depth + protrusion, bevel)
     wire = wire.translate((0, 0, base_z))
     wire_name = cloisonne_wire_material_name(slots)
     parts[wire_name].append(wire)

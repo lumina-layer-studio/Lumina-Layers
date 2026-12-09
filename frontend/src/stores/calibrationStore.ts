@@ -118,7 +118,7 @@ export interface CalibrationActions {
   setSubstrateDisplayName: (value: string) => void;
   setMaterialDefault: (value: string) => void;
   setSingleStageLayerHeightMm: (value: number) => void;
-  submitLegacyGenerate: () => Promise<void>;
+  submitLegacyGenerate: () => Promise<string | null>;
   submitSingleStageGenerate: () => Promise<void>;
   submitGenerate: () => Promise<void>;
   setError: (error: string | null) => void;
@@ -239,7 +239,7 @@ export const useCalibrationStore = create<
         build_plate_id: settings.buildPlateId,
         custom_3mf_template_id: settings.custom3mfTemplateId,
       });
-      if (!isCurrentRequest()) return;
+      if (!isCurrentRequest()) return null;
       set({
         downloadUrl: response.download_url,
         threemfDiskPath: null,
@@ -253,12 +253,14 @@ export const useCalibrationStore = create<
         isLoading: false,
       });
       notifyCompletion("calibration");
+      return response.download_url;
     } catch (err) {
-      if (!isCurrentRequest()) return;
+      if (!isCurrentRequest()) return null;
       set({
         error: calibrationErrorToVisibleMessage(err),
         isLoading: false,
       });
+      return null;
     }
   },
 

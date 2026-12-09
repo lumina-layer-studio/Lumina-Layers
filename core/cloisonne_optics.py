@@ -7,6 +7,8 @@ import shapely
 from shapely.geometry import Polygon
 from shapely.geometry.base import BaseGeometry
 
+from core.manifold_compat import cross_section_positive
+
 
 if TYPE_CHECKING:
     from core.cloisonne import EnamelCell
@@ -65,7 +67,7 @@ def pixel_fills(rgb: np.ndarray, stacks: np.ndarray, solid: np.ndarray, pitch: f
     window = _section(enamel)
     fills = []
     for index, key in enumerate(unique):
-        runs = m3d.CrossSection(corners[codes == index], m3d.FillRule.Positive)
+        runs = cross_section_positive(m3d, corners[codes == index])
         # Independent stacks may share a filament in just one optical layer.
         # Separate their shells by a writer-scale allowance so diagonal and
         # tip contacts survive float32 export without changing any grid sample.

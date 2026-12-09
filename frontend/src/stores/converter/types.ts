@@ -148,6 +148,8 @@ export interface NativeFilamentProfileScope {
 }
 
 export type NativeMaterialSelectionAction = "edit" | "generate" | "batch";
+export type GeneratedArtifactFormat = "3mf" | "zip";
+export type GeneratedArtifactHandler = (source: string, format: GeneratedArtifactFormat) => void;
 
 // ========== State Interface ==========
 
@@ -494,6 +496,7 @@ export interface ConverterRuntimeState {
   // 切片集成：3MF 路径
   threemfDiskPath: string | null;
   downloadUrl: string | null;
+  downloadFormat: GeneratedArtifactFormat | null;
 
   // 分层预览
   layerImages: { layer_index: number; name: string; url: string }[];
@@ -934,7 +937,7 @@ export interface ConverterActions {
   setNativeDbNames: (dbNames: string[]) => void;
   invalidatePreviewForAutoRefresh: () => void;
   submitPreview: () => Promise<void>;
-  submitGenerate: () => Promise<string | null>;
+  submitGenerate: (onGenerated?: GeneratedArtifactHandler) => Promise<string | null>;
   openNativeMaterialSelection: () => Promise<void>;
   refreshNativeMaterialSelection: (
     profiles: Record<string, string>,
@@ -966,7 +969,7 @@ export interface ConverterActions {
   addBatchFiles: (files: File[]) => void;
   removeBatchFile: (index: number) => void;
   clearBatchFiles: () => void;
-  submitBatch: () => Promise<void>;
+  submitBatch: (onGenerated?: GeneratedArtifactHandler) => Promise<void>;
 
   // 统一文件选择（auto-batch-multiselect）
   handleFilesSelect: (files: File[]) => void;
@@ -977,7 +980,7 @@ export interface ConverterActions {
   cleanupAfterDownload: () => void;
 
   // 完整流水线（preview → generate）
-  submitFullPipeline: () => Promise<string | null>;
+  submitFullPipeline: (onGenerated?: GeneratedArtifactHandler) => Promise<string | null>;
 
   // 自由色
   toggleFreeColor: (hex: string) => void;

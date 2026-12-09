@@ -141,7 +141,7 @@ import {
   buildCurrentVisibleColorRemapMap,buildSourceChangeProjectColorState,chooseLastSelectedColor,clonePortableProjectColorState,cloneRecipeOverrides,cloneRemapHistory,cloneReplacementRegions,colorRemapFromReplacementRegions,editorCommitResultStateFromResponse,EMPTY_LUT_MATCH_STATE,getPreviewBaseUrl,hasAdjustmentState,historyFlagsFromResponse,INVALIDATE_LAYER_IMAGES_AFTER_REPLACE,normalizeHexNoHash,normalizeReplacementRegionsFromHistory,selectionModeForTool,selectionStateFromDocument,selectionToolForLegacyMode,toggleHexInSet,
 } from "./editorState";
 import {
-  CONVERTER_ERROR_KEYS,createGenerationActions,getElapsedMsSince,getErrorType,invalidateGenerationRequests,notifyCompletion,
+  CONVERTER_ERROR_KEYS,createGenerationActions,generationOutputIdentity,getElapsedMsSince,getErrorType,invalidateGenerationRequests,notifyCompletion,
 } from "./generationActions";
 import {
   buildLutCatalogIndex,
@@ -2184,6 +2184,7 @@ export const DEFAULT_STATE: ConverterState = {
   threemfDiskPath: null,
   downloadUrl: null,
   ...DEFAULT_LAYER_IMAGES_STATE,
+  downloadFormat: null,
   selectionMode: "multi-select" as SelectionMode,
   selectionTool: "point" as SelectionTool,
   selectionDocument: null,
@@ -2334,6 +2335,7 @@ async function commitColorRemap(
       remapRedoHistory: state.remapRedoHistory,
       threemfDiskPath: state.threemfDiskPath,
       downloadUrl: state.downloadUrl,
+      downloadFormat: state.downloadFormat,
     });
   }
   setState({
@@ -2455,6 +2457,10 @@ type ConverterStore = ConverterState & ConverterActions;
 
 function normalizeStatePatch<T extends Partial<ConverterStore>>(state: ConverterStore, updates: T): T {
   let patch = updates;
+  if ("downloadUrl" in updates && (!updates.downloadUrl ||
+    (updates.downloadUrl !== state.downloadUrl && !("downloadFormat" in updates)))) {
+    patch = { ...patch, downloadFormat: null };
+  }
   const enabled = updates.enable_cloisonne ?? state.enable_cloisonne;
   const hasDimensions = "wire_width_mm" in updates || "wire_height_mm" in updates;
   const legacyDimensions = hasDimensions && updates.cloisonne_wire_auto_match === undefined;
@@ -2558,6 +2564,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         ...buildPreviewSessionResetState(current, true),
         // Downloads have their own lifetime; keep them when the preview expires.
         downloadUrl: current.downloadUrl,
+        downloadFormat: current.downloadFormat,
         threemfDiskPath: current.threemfDiskPath,
         generateWarnings: current.generateWarnings,
         largeFormatWarnings: current.largeFormatWarnings,
@@ -6194,6 +6201,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         previewGlbUrl: state.previewGlbUrl,
         threemfDiskPath: state.threemfDiskPath,
         downloadUrl: state.downloadUrl,
+        downloadFormat: state.downloadFormat,
         layerImages: [...state.layerImages],
         layerImagesSourceKey: state.layerImagesSourceKey,
         gradientSelection: state.gradientSelection,
@@ -8160,9 +8168,10 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
     },
 
     // --- 完整流水线（preview → generate）---
-    submitFullPipeline: async () => {
+    submitFullPipeline: async (onGenerated) => {
       const state = _get();
       if (state.isLoading || state.isGenerating) return null;
+      const outputIdentity = generationOutputIdentity(state);
 
       // Refuse the unsupported pair before starting a preview that generation
       // would reject anyway.
@@ -8176,13 +8185,13 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         await _get().submitPreview();
         // 检查预览是否成功
         const afterPreview = _get();
-        if (!afterPreview.sessionId || afterPreview.error) {
+        if (!afterPreview.sessionId || afterPreview.error || generationOutputIdentity(afterPreview) !== outputIdentity) {
           return null; // 预览失败，错误已由 submitPreview 设置
         }
       }
 
       // 步骤 2：执行生成
-      return await _get().submitGenerate();
+      return await _get().submitGenerate(onGenerated);
     },
 
     // --- 自由色 ---

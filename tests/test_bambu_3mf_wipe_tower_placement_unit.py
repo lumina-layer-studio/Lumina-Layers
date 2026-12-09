@@ -25,6 +25,7 @@ from utils.fatcat_metadata import (
     compose_builtin_project_settings,
     compose_project_settings,
     read_project_layout,
+    resolve_project_materials,
 )
 
 
@@ -36,11 +37,25 @@ def _add_material_boxes(
     height: float = 2.0,
     count: int = 4,
 ) -> None:
-    for index in range(count):
+    palette = [
+        (f"Material {index + 1}", ((index * 50) % 255, (index * 80) % 255, (index * 110) % 255))
+        for index in range(count)
+    ]
+    request = writer._build_fatcat_project_request(palette, writer._select_metadata_target())
+    for slot_count in range(count, 1, -1):
+        selection = resolve_project_materials({
+            **request, "source_materials": request["source_materials"][:slot_count],
+        })
+        if all(issue["code"] != "tool_capacity_exceeded" for issue in selection["issues"]):
+            break
+    else:
+        pytest.fail("Wipe tower placement needs at least two material slots")
+
+    for name, color in palette[:slot_count]:
         writer.add_mesh(
             trimesh.creation.box(extents=[width, depth, height]),
-            f"Material {index + 1}",
-            ((index * 50) % 255, (index * 80) % 255, (index * 110) % 255),
+            name,
+            color,
         )
 
 
@@ -278,6 +293,9 @@ def test_enabled_auto_placement_replans_typical_model_across_all_profiles(
     settings = _project_settings(writer)
     placement = writer._get_wipe_tower_placement()
 
+    assert request.material_count >= 2
+    if printer_id == "flashforge-guider-3-ultra":
+        assert request.material_count == 2
     assert placement is not None
     assert placement.adapted is True
     assert placement.requires_manual_adjustment is False

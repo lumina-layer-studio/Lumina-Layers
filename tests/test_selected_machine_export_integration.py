@@ -63,3 +63,44 @@ def test_export_with_unrelated_machine_sources_missing(
                   if name.startswith("3D/") and name.endswith(".model")]
         assert sum(len(model.findall(".//{*}triangle")) for model in models) >= 24
     native_project_source_catalog.cache_clear()
+
+
+@pytest.mark.parametrize(
+    ("machine", "slots", "capacity"),
+    [("p3c", 8, 23), ("p3c", 24, 23), ("h3c", 10, 25), ("h3c", 26, 25)],
+)
+def test_supertack_material_capacity(tmp_path: Path, machine: str, slots: int, capacity: int) -> None:
+    device = dict(printer_id=f"bambu-{machine}", slicer="BambuStudio", nozzle_size="0.4",
+                  device_profile_id=f"BambuStudio:bbl:bambu-lab-{machine}:0.4",
+                  build_plate_id="supertack-plate")
+    palette = [SimpleNamespace(color=f"PLA {i}", material="PLA", hex_color=f"#{i * 9:02X}3060")
+               for i in range(slots - 1)]
+    selection = resolve_export_material_selection(
+        {**device, "enable_coating": True, "coating_height_mm": 0.08},
+        source_context={"lut_metadata": SimpleNamespace(palette=palette)},
+    )
+    if slots > capacity:
+        assert selection["ready"] is False
+        issue, = selection["issues"]
+        assert issue["code"] == "tool_capacity_exceeded"
+        assert issue["material_index"] is None
+        return
+
+    assert selection["ready"] is True
+    assert selection["issues"] == []
+    names = [entry.color for entry in palette] + ["Coating"]
+    assert [slot["name"] for slot in selection["materials"]] == names
+    colors = [entry.hex_color for entry in palette] + ["#C8C8C8"]
+    output = tmp_path / "coated.3mf"
+    writer = BambuStudio3MFWriter(str(output), material_types=dict.fromkeys(names, "PLA"), **device)
+    for index, (name, color) in enumerate(zip(names, colors)):
+        mesh = trimesh.creation.box((4, 4, 1))
+        mesh.apply_translation((5 * index, 0, 0))
+        writer.add_mesh(mesh, name, tuple(bytes.fromhex(color[1:])))
+    writer.export()
+    with zipfile.ZipFile(output) as archive:
+        assert archive.testzip() is None
+        project = json.loads(archive.read("Metadata/project_settings.config"))
+    assert "supertack" in project["curr_bed_type"].lower()
+    assert project["filament_colour"] == colors
+    assert project["filament_type"] == ["PLA"] * slots

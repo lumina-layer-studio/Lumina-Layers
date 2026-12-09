@@ -451,10 +451,11 @@ def test_v2_atomic_per_component_failure_aborts_color(
     # extrude raises.
     monkeypatch.setattr(s11, "_V2_IMPORT_OK", True)
     real_extrude = m3d.CrossSection.extrude
+    compose_attr = "compose" if hasattr(m3d.CrossSection, "compose") else "batch_boolean"
     monkeypatch.setattr(
         m3d.CrossSection,
-        "compose",
-        lambda _sections: (_ for _ in ()).throw(
+        compose_attr,
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
             RuntimeError("simulated fast compose failure")
         ),
     )

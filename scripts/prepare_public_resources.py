@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 import tempfile
+import zipfile
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -17,6 +18,11 @@ ROOT = Path(__file__).resolve().parents[1]
 LOCK_PATH = ROOT / "assets/resource-release.json"
 _PREFIX = "https://github.com/lumina-layer-studio/Lumina-materials/releases/download/"
 _MAX_BYTES = 256 * 1024 * 1024
+_MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+_SEED_MANIFEST_SPECS = {
+    "materials": ("lumina_material_seed.json", "lumina_material_seed"),
+    "luts": ("lumina_lut_seed.json", "lumina_lut_seed"),
+}
 
 
 class _PublicReleaseRedirect(HTTPRedirectHandler):
@@ -49,7 +55,33 @@ def load_release(path: Path) -> dict[str, Any]:
         expected = f"{_PREFIX}v{payload['dataset_version']}/{artifact['path']}"
         if url != expected:
             raise ValueError("Public resources must reference their fixed dataset release")
+        expected_manifest, _ = _SEED_MANIFEST_SPECS[kind]
+        manifest = artifact.get("manifest")
+        if manifest is not None and manifest != expected_manifest:
+            raise ValueError("Invalid public resource manifest filename")
     return payload
+
+
+def verify_seed_manifest(archive_path: Path, kind: str, expected_version: str) -> None:
+    """Verify the inner seed archive manifest matches the release dataset_version."""
+    expected_manifest, expected_kind = _SEED_MANIFEST_SPECS[kind]
+    try:
+        with zipfile.ZipFile(archive_path) as archive:
+            info = archive.getinfo(expected_manifest)
+            if info.file_size > _MAX_MANIFEST_BYTES:
+                raise ValueError(f"Public {kind} manifest exceeds the size limit")
+            manifest = json.loads(archive.read(info).decode("utf-8"))
+    except (OSError, zipfile.BadZipFile, KeyError, UnicodeDecodeError, ValueError) as exc:
+        if isinstance(exc, ValueError) and str(exc).startswith(f"Public {kind} manifest"):
+            raise
+        raise ValueError(f"Public {kind} seed archive is missing a valid {expected_manifest}") from exc
+    if not isinstance(manifest, dict) or manifest.get("kind") != expected_kind:
+        raise ValueError(f"Unsupported public {kind} seed manifest format")
+    actual_version = manifest.get("dataset_version")
+    if actual_version != expected_version:
+        raise ValueError(
+            f"Public {kind} manifest dataset_version {actual_version!r} does not match release {expected_version!r}"
+        )
 
 
 def obtain_artifact(
@@ -83,8 +115,10 @@ def prepare_resources(
         staged = Path(temporary)
         for kind in ("materials", "luts"):
             artifact = release["artifacts"][kind]
-            obtain_artifact(artifact, staged / artifact["path"], source_dir=source_dir,
+            staged_archive = staged / artifact["path"]
+            obtain_artifact(artifact, staged_archive, source_dir=source_dir,
                             source_path=(source_paths or {}).get(kind))
+            verify_seed_manifest(staged_archive, kind, release["dataset_version"])
         # Both packages are complete and checked before either is activated.
         for kind in ("materials", "luts"):
             target = output / kind

@@ -13,18 +13,29 @@ import numpy as np
 from scipy.optimize import least_squares
 
 from core.backed_gradient_archive import load_backed_gradient_archive
-from core.backed_gradient_material import BackedGradientComponent, BackedGradientMaterialModel, BackedGradientReference
-from core.box_color_scale import PHYSICAL_COLOR_SCALE_ID
-from core.colorchecker.color_metrics import linear_to_srgb
+from core.backed_gradient_material import (
+    BackedGradientComponent,
+    BackedGradientMaterialModel,
+    BackedGradientReference,
+    _bulk,
+)
+from core.box_color_scale import PHYSICAL_COLOR_SCALE_ID, soft_display_white_xyz
 from core.errors import CoreValidationError
 from core.km_xyz import km_relative_xyz_to_linear_srgb, km_relative_xyz_to_srgb_uint8
+from core.lumina_box_spectral import load_box_spectral_basis
+from core.lumina_box_transport import combine_optical_layers, outer_surface_port, reverse_optical_port
 
-CONVERSION_ID = "box_to_stage_a_multilayer/v1"
+CONVERSION_ID = "box_to_stage_a_multilayer/v2"
 LAYER_MM = .08
 BACKING_MM = 1.2
 CURVE_MM = LAYER_MM * np.r_[0:17, 25]
 STACK_DEPTHS = (5, 8, 15)
-ATTENUATION_MAX = 99.99
+ATTENUATION_MIN = 1.e-4
+ATTENUATION_MAX = 300.0
+STAGE_A_EXPORT_HIGHLIGHT_KNEE = 0.92
+_SPECTRAL_BAND_CENTERS_NM = np.array([615.0, 540.0, 460.0], dtype=float)
+_SPECTRAL_BAND_SIGMAS_NM = np.array([25.0, 25.0, 22.0], dtype=float)
+_SPECTRAL_PROBE_THICKNESSES_MM = np.array([0.08, 0.16, 0.24, 0.32], dtype=float)
 
 
 @dataclass(frozen=True)
@@ -32,6 +43,59 @@ class BoxStageAPackage:
     path: Path
     attenuation: np.ndarray
     white_c0: np.ndarray
+
+
+def _signed_linear_to_srgb(values: np.ndarray) -> np.ndarray:
+    """Odd extension of the sRGB transfer function with no [0, 1] clipping.
+
+    Preserves negative out-of-gamut linear sRGB values (e.g. cyan-leaning
+    blues/cyans/reds) and > 1.0 highlights (e.g. fluorescent whites and
+    saturated yellows) during physical Beer-Lambert fitting.
+    """
+    arr = np.asarray(values, dtype=float)
+    magnitude = np.abs(arr)
+    encoded = np.where(
+        magnitude <= 0.0031308,
+        12.92 * magnitude,
+        1.055 * np.power(magnitude, 1.0 / 2.4) - 0.055,
+    )
+    return np.sign(arr) * encoded
+
+
+def _spectral_band_attenuation(component: BackedGradientComponent) -> np.ndarray:
+    """Estimate physical R/G/B Beer-Lambert attenuation k (mm^-1) from 4-flux spectra.
+
+    Uses strictly positive primary-band weights so out-of-gamut sRGB negative
+    lobes never cause artificial k divergence on saturated cyan/blue/red spools.
+    """
+    basis = load_box_spectral_basis()
+    wavelengths = basis.wavelengths
+    band_weights = np.exp(
+        -0.5 * ((wavelengths[None, :] - _SPECTRAL_BAND_CENTERS_NM[:, None]) / _SPECTRAL_BAND_SIGMAS_NM[:, None]) ** 2
+    )
+    band_weights /= band_weights.sum(axis=1, keepdims=True)
+    front = outer_surface_port(45.)[0]
+    rear_air = reverse_optical_port(outer_surface_port(0.)[0])
+    white_rear = tuple(np.zeros_like(part) for part in rear_air)
+    white_rear[0][..., 1, :] = 1.0
+    contrasts = []
+    for thickness_mm in _SPECTRAL_PROBE_THICKNESSES_MM:
+        bulk = _bulk(component, float(thickness_mm))
+        on_black = combine_optical_layers(combine_optical_layers(front, bulk), rear_air)[0][..., 1, 0]
+        on_white = combine_optical_layers(combine_optical_layers(front, bulk), white_rear)[0][..., 1, 0]
+        contrasts.append(band_weights @ (on_white - on_black))
+    contrast_arr = np.asarray(contrasts, dtype=float)
+    attenuation = np.empty(3, dtype=float)
+    for channel in range(3):
+        first = max(float(contrast_arr[0, channel]), 1.e-12)
+        valid = contrast_arr[1:, channel] > 1.e-6
+        if np.any(valid):
+            ratios = np.clip(contrast_arr[1:, channel][valid] / first, 1.e-12, 0.999999)
+            estimates = -np.log(ratios) / (_SPECTRAL_PROBE_THICKNESSES_MM[1:][valid] - _SPECTRAL_PROBE_THICKNESSES_MM[0])
+            attenuation[channel] = float(np.median(estimates))
+        else:
+            attenuation[channel] = float(-np.log(np.clip(first / 0.92, 1.e-12, 0.999999)) / _SPECTRAL_PROBE_THICKNESSES_MM[0])
+    return np.clip(attenuation, 1.e-3, ATTENUATION_MAX)
 
 
 def _training_recipes(material_count: int, depth: int, rng: np.random.Generator) -> np.ndarray:
@@ -47,52 +111,92 @@ def _stage_a_fit(model: BackedGradientMaterialModel, components: Sequence[Backed
                  ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     count = len(components)
     white, black = model.backings["W"], model.backings["K"]
-    substrates = np.array([
+    raw_substrates = np.array([
         km_relative_xyz_to_linear_srgb(model.predict_slab_relative_xyz(backing, BACKING_MM))
         for backing in (white, black)
-    ])
-    # The 3 mm anchor sets the Box scale. A different slab thickness can still
-    # exceed the Stage-A RGB ceiling. Reduce all channels together at export.
-    substrates = np.maximum(substrates, 0.)
-    substrates /= np.maximum(substrates.max(axis=1, keepdims=True), 1.)
+    ], dtype=float)
+    substrates = np.clip(
+        soft_display_white_xyz(np.maximum(raw_substrates, 0.), knee=STAGE_A_EXPORT_HIGHLIGHT_KNEE, ceiling=1.0),
+        0.,
+        1.,
+    )
     curves = np.asarray([
         [km_relative_xyz_to_linear_srgb(capture_model.predict_backed_relative_xyz(component, role, CURVE_MM))
          for role in ("W", "K")] for capture_model, component in zip(capture_models, components, strict=True)
-    ])
-    curve_targets = linear_to_srgb(np.clip(curves[:, :, 1:], 0., 1.))
+    ], dtype=float)
+    spectral_k = np.asarray([_spectral_band_attenuation(component) for component in components], dtype=float)
     rng = np.random.default_rng(15901)
     groups = []
     for depth in STACK_DEPTHS:
         recipes = _training_recipes(count, depth, rng)
         physical = model.predict_recipes_relative_xyz(components, recipes, LAYER_MM, backing=white, backing_mm=BACKING_MM)
-        targets = linear_to_srgb(np.clip(km_relative_xyz_to_linear_srgb(physical), 0., 1.))
-        groups.append((recipes, targets))
+        targets_lin = km_relative_xyz_to_linear_srgb(physical)
+        groups.append((recipes, targets_lin))
 
-    equilibrium, attenuation = np.empty((count, 3)), np.empty((count, 3))
-    unit_backgrounds = np.array([1., 0.])[None, :, None]
+    physical_equilibrium = np.empty((count, 3), dtype=float)
+    attenuation = np.empty((count, 3), dtype=float)
+    log_k_min = float(np.log(ATTENUATION_MIN))
+    log_k_max = float(np.log(ATTENUATION_MAX))
+    bg_white = curves[:, 0, 0, :]
+    bg_black = curves[:, 1, 0, :]
+    stack_white_bg = raw_substrates[0]
+
     for channel in range(3):
+        curve_targets = _signed_linear_to_srgb(curves[:, :, 1:, channel])
+        backgrounds = np.stack([bg_white[:, channel], bg_black[:, channel]], axis=1)[:, :, None]
+        log_k_prior = np.log(spectral_k[:, channel])
+        channel_groups = [(recipes, _signed_linear_to_srgb(targets[:, channel])) for recipes, targets in groups]
+        # Out-of-gamut / non-monotonic sRGB channels (negative blue/cyan/red lobes
+        # or >1 yellow overshoot) anchor their attenuation more strongly to the
+        # positive-band 4-flux spectral attenuation to prevent unphysical wall-slams.
+        channel_curves = curves[:, :, 1:, channel]
+        bg_ceiling = max(1.05, float(np.max(bg_white[:, channel])) + 0.05)
+        out_of_gamut = (channel_curves.min(axis=(1, 2)) < -0.005) | (channel_curves.max(axis=(1, 2)) > bg_ceiling)
+        prior_weights = np.where(out_of_gamut, 0.5, 0.03)
+
+        e_low = min(-1.0, float(channel_curves.min()) - 0.5)
+        e_high = max(2.5, float(channel_curves.max()) + 0.5)
+        e_init = np.clip(curves[:, 0, -1, channel], e_low + 1.e-4, e_high - 1.e-4)
+
         def residual(parameters: np.ndarray) -> np.ndarray:
-            e, k = np.split(parameters, 2)
-            # Stage-A matching starts at digital white/black. Approximate the
-            # physical targets with that exact recurrence and retain C0 as metadata.
+            e, log_k = np.split(parameters, 2)
+            k = np.exp(log_k)
             steady = e[:, None, None]
-            curves_fit = steady + (unit_backgrounds - steady) * np.exp(-k[:, None, None] * CURVE_MM[1:])
-            errors = [(linear_to_srgb(curves_fit) - curve_targets[..., channel]).ravel() * 2.5]
+            curves_fit = steady + (backgrounds - steady) * np.exp(-k[:, None, None] * CURVE_MM[1:])
+            errors = [(_signed_linear_to_srgb(curves_fit) - curve_targets).ravel() * 2.5]
             alpha = np.exp(-LAYER_MM * k)
-            for recipes, target in groups:
-                linear = np.ones(len(recipes))
+            for recipes, target_encoded in channel_groups:
+                linear = np.full(len(recipes), stack_white_bg[channel], dtype=float)
                 for slots in recipes.T:
                     linear = e[slots] + (linear - e[slots]) * alpha[slots]
-                errors.append(linear_to_srgb(linear) - target[:, channel])
+                errors.append(_signed_linear_to_srgb(linear) - target_encoded)
+            errors.append((log_k - log_k_prior) * prior_weights)
             return np.concatenate(errors)
 
-        fit = least_squares(residual, np.r_[np.full(count, .5), np.full(count, 5.)],
-                            bounds=(np.r_[np.zeros(count), np.full(count, 1.e-6)],
-                                    np.r_[np.ones(count), np.full(count, ATTENUATION_MAX)]),
-                            ftol=2.e-8, xtol=2.e-8, max_nfev=150)
+        initial = np.r_[e_init, np.clip(log_k_prior, log_k_min + 1.e-4, log_k_max - 1.e-4)]
+        fit = least_squares(
+            residual,
+            initial,
+            bounds=(np.r_[np.full(count, e_low), np.full(count, log_k_min)],
+                    np.r_[np.full(count, e_high), np.full(count, log_k_max)]),
+            ftol=2.e-8,
+            xtol=2.e-8,
+            max_nfev=200,
+        )
         if not fit.success or not np.isfinite(fit.x).all():
             raise CoreValidationError("Stage-A approximation did not converge")
-        equilibrium[:, channel], attenuation[:, channel] = np.split(fit.x, 2)
+        e_fit, log_k_fit = np.split(fit.x, 2)
+        physical_equilibrium[:, channel] = e_fit
+        attenuation[:, channel] = np.exp(log_k_fit)
+
+    # Project fitted equilibrium colors into Stage-A's [0, 1] domain only at
+    # export: values in [0, 0.92] stay untouched, > 0.92 rolls off smoothly
+    # toward 1.0, and negative out-of-gamut channels clamp after k is fitted.
+    equilibrium = np.clip(
+        soft_display_white_xyz(np.maximum(physical_equilibrium, 0.), knee=STAGE_A_EXPORT_HIGHLIGHT_KNEE, ceiling=1.0),
+        0.,
+        1.,
+    )
     return equilibrium, attenuation, substrates
 
 

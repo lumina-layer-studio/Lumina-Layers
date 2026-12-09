@@ -362,6 +362,8 @@ def predict_material_recipes_colorimetry(
         raise ValueError(f"recipes must be shaped (C, N), got {recipe_arr.shape}")
 
     if is_relative_xyz_model(contract.model_id):
+        from core.box_color_scale import soft_display_white_xyz
+
         relative_xyz = _km_forward_batch_relative_xyz(
             recipe_arr,
             materials,
@@ -372,7 +374,10 @@ def predict_material_recipes_colorimetry(
             km_relative_xyz_to_linear_srgb(relative_xyz),
             dtype=np.float64,
         )
-        lab = np.asarray(km_relative_xyz_to_lab(relative_xyz), dtype=np.float64)
+        lab = np.asarray(
+            km_relative_xyz_to_lab(soft_display_white_xyz(relative_xyz)),
+            dtype=np.float64,
+        )
         display = np.asarray(
             km_relative_xyz_to_srgb_uint8(relative_xyz),
             dtype=np.uint8,

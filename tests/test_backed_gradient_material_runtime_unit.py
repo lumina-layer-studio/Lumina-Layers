@@ -62,7 +62,10 @@ def test_all_1024_recipes_use_physical_prediction_and_retain_layer_order(backed_
 
 @pytest.mark.parametrize("white,black", [((96., 97., 97.2), (1., 2., 3.)),
                                         ((122.9, 122.8, 132.4), (2., 3., 4.))])
-def test_solver_uses_box_white_calibration_instead_of_the_port_gauge(backed_palette, white, black):
+def test_solver_uses_hardware_reflectance_scale_and_soft_display_lab(backed_palette, white, black):
+    from core.box_color_scale import soft_display_white_xyz
+    from core.km_xyz import km_relative_xyz_to_lab
+
     _, materials = backed_palette
     recipes = np.array([[3] * 5, [4, 3, 1, 3, 3]])
     reference = replace(materials[0].backed_gradient_reference, anchors={"W": white, "K": black})
@@ -71,10 +74,18 @@ def test_solver_uses_box_white_calibration_instead_of_the_port_gauge(backed_pale
     model = BackedGradientMaterialModel(reference)
     components = [item.backed_gradient_component for item in shifted]
     device = model.predict_recipes(components, recipes, .08, backing=components[3], backing_mm=2.6)
-    expected = (device / 100 if max(white) <= 98 else
-                .98 * np.maximum(device - black, 0) / (np.asarray(white) - black))
+    expected = device / 100.
+    # Hardware-calibrated relative XYZ is preserved without discounting normal colors by a super-bright white backing.
     np.testing.assert_allclose(actual.matching_xyz, expected, atol=2.e-14)
-    np.testing.assert_allclose(actual.matching_xyz[0], np.asarray(white) / 100 if max(white) <= 98 else .98)
+    np.testing.assert_allclose(actual.matching_xyz[0], np.asarray(white) / 100.)
+    # Matching Lab rolls off only > 0.98 highlights into <= 100 L* while leaving <= 0.98 colors bit-for-bit identical.
+    np.testing.assert_allclose(actual.lab, km_relative_xyz_to_lab(soft_display_white_xyz(expected)), atol=1.e-12)
+    assert actual.lab[0, 0] <= 100.0 + 1e-9
+    if max(white) <= 98.:
+        np.testing.assert_allclose(actual.lab, km_relative_xyz_to_lab(expected), atol=1.e-12)
+    else:
+        # Colored stack stays <= 0.98 and must not be darkened by the > 100% white backing.
+        np.testing.assert_allclose(actual.lab[1], km_relative_xyz_to_lab(expected[1]), atol=1.e-12)
 
 
 def test_affine_changes_to_the_port_coordinates_leave_observations_and_colors_unchanged(backed_palette, monkeypatch):
@@ -165,7 +176,7 @@ def test_dynamic_catalog_uses_its_own_version3_cache_namespace(backed_palette):
         min_layer_count=5, max_layer_count=6, candidate_budget=64, substrate="white",
     )
     assert key.algorithm_version == "dynamic-box-backed-gradient-ciede2000-v3"
-    assert key.candidate_source_version == "box-backed-gradient-hybrid-v5-device-white"
+    assert key.candidate_source_version == "box-backed-gradient-hybrid-v6-hardware-reflectance"
 
 
 @pytest.fixture

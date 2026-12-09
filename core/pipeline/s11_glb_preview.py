@@ -24,6 +24,11 @@ import trimesh
 from trimesh.visual.material import PBRMaterial
 
 from config import PrinterConfig, OUTPUT_DIR, BedManager
+from core.manifold_compat import (
+    compose_cross_sections,
+    compose_manifolds,
+    cross_section_even_odd,
+)
 from core.print_layers import resolve_layer_height_mm
 from core.naming import generate_preview_filename
 
@@ -726,32 +731,28 @@ def _build_color_extruded_mesh_v2(
     try:
         chunk_size = int(component_compose_chunk_size or 0)
         if len(components) == 1:
-            combined_cs = m3d.CrossSection(components[0], m3d.FillRule.EvenOdd)
+            combined_cs = cross_section_even_odd(m3d, components[0])
             combined = combined_cs.extrude(extrude_h)
         elif chunk_size > 1 and chunk_size < len(components):
             manifolds = []
             for start in range(0, len(components), chunk_size):
                 group = components[start : start + chunk_size]
                 if len(group) == 1:
-                    cs = m3d.CrossSection(group[0], m3d.FillRule.EvenOdd)
+                    cs = cross_section_even_odd(m3d, group[0])
                 else:
-                    cs = m3d.CrossSection.compose(
-                        [
-                            m3d.CrossSection(contours, m3d.FillRule.EvenOdd)
-                            for contours in group
-                        ]
+                    cs = compose_cross_sections(
+                        m3d,
+                        [cross_section_even_odd(m3d, contours) for contours in group],
                     )
                 man = cs.extrude(extrude_h)
                 if man.is_empty():
                     raise RuntimeError("CrossSection chunk extrude returned empty")
                 manifolds.append(man)
-            combined = m3d.Manifold.compose(manifolds)
+            combined = compose_manifolds(m3d, manifolds)
         else:
-            combined_cs = m3d.CrossSection.compose(
-                [
-                    m3d.CrossSection(contours, m3d.FillRule.EvenOdd)
-                    for contours in components
-                ]
+            combined_cs = compose_cross_sections(
+                m3d,
+                [cross_section_even_odd(m3d, contours) for contours in components],
             )
             combined = combined_cs.extrude(extrude_h)
         if not combined.is_empty():
@@ -763,7 +764,7 @@ def _build_color_extruded_mesh_v2(
         manifolds = []
         for component_idx, contours in enumerate(components):
             try:
-                cs = m3d.CrossSection(contours, m3d.FillRule.EvenOdd)
+                cs = cross_section_even_odd(m3d, contours)
                 man = cs.extrude(extrude_h)
             except Exception as exc:  # noqa: BLE001 — per-component boundary guard
                 # Atomicity contract: a single bad component is enough to
@@ -814,7 +815,7 @@ def _build_color_extruded_mesh_v2(
             return None
 
         try:
-            combined = m3d.Manifold.compose(manifolds)
+            combined = compose_manifolds(m3d, manifolds)
             mesh_data = combined.to_mesh()
         except Exception as exc:  # noqa: BLE001
             _log.warning(

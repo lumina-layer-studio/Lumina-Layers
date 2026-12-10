@@ -53,11 +53,10 @@ from api.session_store import SessionStore
 from api.schemas.converter import PreviewGlbRenderer
 from api.structured_logging import get_logger
 from config import OUTPUT_DIR, PrinterConfig
-from core.converter import generate_segmented_glb
 from core.errors import CoreError
 from core.task_cancellation import TaskCancelled, check_task_cancelled, task_cancellation_scope
 from core.naming import generate_segmented_glb_filename
-from core.pipeline.s11_glb_preview import extract_color_contours, _resolve_kernel_choice
+from core.pipeline.s11_glb_preview import extract_color_contours, _resolve_kernel_choice, generate_segmented_glb
 from core.pipeline.vector_glb_preview import (
     build_vector_quick_preview_parts,
     coerce_preview_rgba,

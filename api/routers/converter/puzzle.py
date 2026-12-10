@@ -96,6 +96,7 @@ from .common import (
     RECIPE_OVERRIDE_APPLIED_MASKS_KEY,
     ROUTER_HANDLED_ERRORS,
     SOURCE_IMAGE_UNAVAILABLE_DETAIL,
+    _apply_svg_preview_raster_mode,
     _handle_core_error,
     _require_session,
     _resolve_session_dynamic_material_settings,
@@ -942,6 +943,7 @@ async def _generate_puzzle_in_workspace(
     if session_material_source == "material_archive":
         cache_fields.update({"quantized_image", "material_matrix"})
     cache = _require_puzzle_cache(session_data, fields=cache_fields)
+    generate_params = _apply_svg_preview_raster_mode(generate_params, session_data, cache)
     height_mode = generate_params.height_mode or "color"
     _validate_material_archive_relief_minimum_height(
         enable_relief=generate_params.enable_relief,

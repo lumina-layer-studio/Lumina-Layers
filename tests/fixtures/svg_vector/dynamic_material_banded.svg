@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80">
+  <path id="background" d="M0 0H120V80H0Z" fill="#dbe0e5"/>
+  <path id="red-panel" d="M8 9H55V36H8Z" fill="#be444c"/>
+    <rect x="64" y="8" width="1.5" height="30" fill="#be4c4b"/>
+    <rect x="65.5" y="8" width="1.5" height="30" fill="#bf5c49"/>
+    <rect x="67" y="8" width="1.5" height="30" fill="#c06b47"/>
+    <rect x="68.5" y="8" width="1.5" height="30" fill="#c17b45"/>
+    <rect x="70" y="8" width="1.5" height="30" fill="#c28b42"/>
+    <rect x="71.5" y="8" width="1.5" height="30" fill="#c39b40"/>
+    <rect x="73" y="8" width="1.5" height="30" fill="#c4aa3e"/>
+    <rect x="74.5" y="8" width="1.5" height="30" fill="#c5ba3c"/>
+    <rect x="76" y="8" width="1.5" height="30" fill="#c6c446"/>
+    <rect x="77.5" y="8" width="1.5" height="30" fill="#c9c85b"/>
+    <rect x="79" y="8" width="1.5" height="30" fill="#cccb70"/>
+    <rect x="80.5" y="8" width="1.5" height="30" fill="#cfcf85"/>
+    <rect x="82" y="8" width="1.5" height="30" fill="#d1d39b"/>
+    <rect x="83.5" y="8" width="1.5" height="30" fill="#d4d7b0"/>
+    <rect x="85" y="8" width="1.5" height="30" fill="#d7dac5"/>
+    <rect x="86.5" y="8" width="1.5" height="30" fill="#dadeda"/>
+    <rect x="88" y="8" width="1.5" height="30" fill="#d4d9e2"/>
+    <rect x="89.5" y="8" width="1.5" height="30" fill="#c6ccdb"/>
+    <rect x="91" y="8" width="1.5" height="30" fill="#b8bfd4"/>
+    <rect x="92.5" y="8" width="1.5" height="30" fill="#aab1cd"/>
+    <rect x="94" y="8" width="1.5" height="30" fill="#9ca4c6"/>
+    <rect x="95.5" y="8" width="1.5" height="30" fill="#8e96bf"/>
+    <rect x="97" y="8" width="1.5" height="30" fill="#8089b8"/>
+    <rect x="98.5" y="8" width="1.5" height="30" fill="#727cb1"/>
+    <rect x="100" y="8" width="1.5" height="30" fill="#6873ad"/>
+    <rect x="101.5" y="8" width="1.5" height="30" fill="#616faa"/>
+    <rect x="103" y="8" width="1.5" height="30" fill="#5a6aa8"/>
+    <rect x="104.5" y="8" width="1.5" height="30" fill="#5366a5"/>
+    <rect x="106" y="8" width="1.5" height="30" fill="#4c62a3"/>
+    <rect x="107.5" y="8" width="1.5" height="30" fill="#455ea0"/>
+    <rect x="109" y="8" width="1.5" height="30" fill="#3e599e"/>
+    <rect x="110.5" y="8" width="1.5" height="30" fill="#37559b"/>
+  <path id="blue-ribbon" d="M10 48C26 39 46 42 57 56L48 71C34 58 23 59 10 68Z" fill="#33539a"/>
+  <path id="yellow-ring" fill-rule="evenodd" d="M82 49A20 20 0 1 1 82 75A20 20 0 1 1 82 49ZM82 55A12 12 0 1 0 82 69A12 12 0 1 0 82 55Z" fill="#c5c23b"/>
+</svg>

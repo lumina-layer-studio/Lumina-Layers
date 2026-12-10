@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -93,6 +94,30 @@ def test_supported_document_uses_native_without_legacy_parse(
     assert analysis.stage_timings["native_svg_s"] > 0
     assert analysis.bbox == (0.0, 0.0, 10.0, 5.0)
     assert len(analysis.clipped_shapes) == 1
+
+
+def test_native_alpha_on_white_and_over_opaque_paint(tmp_path):
+    pytest.importorskip("lumina_svg_core")
+    svg = tmp_path / "alpha.svg"
+    svg.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10">'
+        '<rect width="10" height="10" fill="blue"/>'
+        '<rect width="20" height="10" fill="red" opacity="0.5"/>'
+        '<rect x="15" width="5" height="10" fill="blue" fill-opacity="0.5"/>'
+        '</svg>',
+        encoding="utf-8",
+    )
+
+    processor = _processor()
+    for _ in range(2):
+        analysis = processor.analyze_svg(str(svg), 20.0)
+        assert analysis.stage_timings["geometry_backend"] == "native"
+        assert {shape["color"] for shape in analysis.clipped_shapes} == {
+            (255, 128, 128), (128, 0, 128), (128, 64, 191),
+        }
+        assert {shape["color"] for shape in analysis.matched_shapes} == {
+            (255, 128, 128), (128, 0, 128), (128, 64, 191),
+        }
 
 
 def test_native_success_clears_warning_from_previous_legacy_document(
@@ -273,3 +298,93 @@ def test_native_cache_hit_preserves_backend_identity(
         assert second.stage_timings[stage_name] == 0.0
     assert second.stage_timings["native_binding_conversion_s"] == 0.0
     assert second.stage_timings["native_adapter_s"] == 0.0
+
+
+@pytest.mark.parametrize(
+    ("svg_text", "reason_code"),
+    [
+        (
+            '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10" fill="red" opacity="0.5" filter="blur(2px)"/></svg>',
+            "unsupported_filter",
+        ),
+        (
+            '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10" style="fill:red;opacity:0.5;filter:blur(2px)"/></svg>',
+            "unsupported_filter",
+        ),
+        (
+            '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10" fill="red" opacity="0.5" style="mix-blend-mode:multiply"/></svg>',
+            "unsupported_blend_mode",
+        ),
+        (
+            '<svg xmlns="http://www.w3.org/2000/svg"><g isolation="isolate"><rect width="10" height="10" fill="red" opacity="0.5"/></g></svg>',
+            "unsupported_blend_mode",
+        ),
+        (
+            '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10" fill="red" opacity="0.5" stop-opacity="0.5"/></svg>',
+            "unsupported_partial_alpha",
+        ),
+    ],
+)
+def test_raster_compositing_hint_catches_non_url_effects(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    svg_text: str,
+    reason_code: str,
+) -> None:
+    svg_path = tmp_path / "effect.svg"
+    svg_path.write_text(svg_text, encoding="utf-8")
+    recorded_calls: list[str] = []
+
+    def _record_paint_commands(path: str) -> SimpleNamespace:
+        recorded_calls.append(path)
+        return SimpleNamespace(status="unsupported", reason_code=reason_code)
+
+    monkeypatch.setattr(
+        native_svg_adapter,
+        "_load_native_module",
+        lambda: SimpleNamespace(record_paint_commands=_record_paint_commands),
+    )
+
+    assert native_svg_adapter.svg_vector_requires_raster_compositing(
+        str(svg_path), "vector"
+    ) is True
+    assert recorded_calls == [str(svg_path)]
+
+
+def test_raster_compositing_handles_utf16_bom_gradient_and_skips_plain_solid_alpha(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    utf16_svg = tmp_path / "utf16_gradient.svg"
+    utf16_svg.write_bytes(
+        (
+            '<svg xmlns="http://www.w3.org/2000/svg">'
+            '<defs><linearGradient id="g"><stop offset="0%" stop-color="red"/></linearGradient></defs>'
+            '<rect width="10" height="10" fill="url(#g)"/></svg>'
+        ).encode("utf-16")
+    )
+    solid_svg = tmp_path / "solid_alpha.svg"
+    solid_svg.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10" fill="red" opacity="0.5"/></svg>',
+        encoding="utf-8",
+    )
+    recorded_calls: list[str] = []
+
+    def _record_paint_commands(path: str) -> SimpleNamespace:
+        recorded_calls.append(path)
+        return SimpleNamespace(status="unsupported", reason_code="unsupported_paint_server")
+
+    monkeypatch.setattr(
+        native_svg_adapter,
+        "_load_native_module",
+        lambda: SimpleNamespace(record_paint_commands=_record_paint_commands),
+    )
+
+    assert native_svg_adapter.svg_vector_requires_raster_compositing(
+        str(solid_svg), "vector"
+    ) is False
+    assert recorded_calls == []
+    assert native_svg_adapter.svg_vector_requires_raster_compositing(
+        str(utf16_svg), "vector"
+    ) is True
+    assert recorded_calls == [str(utf16_svg)]

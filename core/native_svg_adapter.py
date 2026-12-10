@@ -6,8 +6,10 @@ from dataclasses import dataclass, field
 import importlib
 import hashlib
 from functools import lru_cache
+from mmap import ACCESS_READ, mmap
 import os
 from pathlib import Path
+import re
 import tempfile
 import time
 from types import ModuleType
@@ -262,6 +264,57 @@ class NativeSvgGeometry:
 
 def _load_native_module() -> ModuleType:
     return importlib.import_module("lumina_svg_core")
+
+
+_RASTER_PAINT_TAG = re.compile(rb"<(?:[\w.-]+:)?(?:linearGradient|radialGradient|pattern|filter|mask)\b")
+_RASTER_PAINT_HINT = re.compile(
+    _RASTER_PAINT_TAG.pattern
+    + rb"|url\s*\(|(?<![\w-])(?:filter|mix-blend-mode|isolation|stop-opacity)\s*[:=]",
+    re.I,
+)
+_RASTER_PAINT_REASONS = frozenset({
+    "unsupported_paint_server", "unsupported_partial_alpha",
+    "unsupported_filter", "unsupported_mask", "unsupported_blend_mode",
+})
+
+
+def svg_vector_requires_raster_compositing(image_path: object, modeling_mode: object) -> bool:
+    """Route paint effects the native recorder cannot composite through the SVG rasterizer."""
+    if getattr(modeling_mode, "value", modeling_mode) != "vector":
+        return False
+    if not isinstance(image_path, (str, Path)) or Path(image_path).suffix.lower() != ".svg":
+        return False
+    decoded_utf8: bytes | None = None
+    try:
+        # Avoid recording the typical solid-color document twice, including large exports.
+        with open(image_path, "rb") as stream, mmap(stream.fileno(), 0, access=ACCESS_READ) as source:
+            if source[:2] in (b"\xff\xfe", b"\xfe\xff"):
+                decoded_utf8 = bytes(source).decode("utf-16", errors="ignore").encode("utf-8")
+                scan_target: bytes | mmap = decoded_utf8
+            else:
+                scan_target = source
+            if not _RASTER_PAINT_HINT.search(scan_target):
+                return False
+            has_effect_element = bool(_RASTER_PAINT_TAG.search(scan_target))
+    except (OSError, ValueError):
+        return False
+
+    try:
+        module = _load_native_module()
+    except (ImportError, OSError):
+        return has_effect_element
+    recorded = module.record_paint_commands(str(image_path))
+    if decoded_utf8 is not None and recorded.status == "unsupported" and recorded.reason_code not in _RASTER_PAINT_REASONS and not has_effect_element:
+        recorded = module.record_paint_commands_svg(decoded_utf8.decode("utf-8"))
+    if recorded.status == "unsupported" and recorded.reason_code == "unsupported_namespace":
+        sanitized = _strip_non_rendering_authoring_elements(str(image_path))
+        if sanitized is not None:
+            recorded = module.record_paint_commands_svg(sanitized.decode("utf-8"))
+    # Some effect elements (for example filter primitives) have a generic
+    # unsupported reason. The effect element still needs the raster renderer.
+    return recorded.status == "unsupported" and (
+        has_effect_element or recorded.reason_code in _RASTER_PAINT_REASONS
+    )
 
 
 def native_runtime_identity() -> tuple[str, str, int]:

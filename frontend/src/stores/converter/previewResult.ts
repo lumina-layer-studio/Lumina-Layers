@@ -15,6 +15,8 @@ export function previewResultState(state: ConverterState, response: PreviewRespo
   const heights = buildMissingAutoReliefHeightMap(state, palette);
   return {
     sessionId: response.session_id,
+    svg_hole_compensation_enabled:
+      response.svg_hole_compensation_enabled ?? state.svg_hole_compensation_enabled,
     confirmedEditorCommit: null,
     previewImageUrl: previewUrl,
     originalPreviewUrl: previewUrl,

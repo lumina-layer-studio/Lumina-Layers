@@ -25,7 +25,7 @@ from api.selection_state import pack_applied_region_mask, resolve_recipe_overrid
 from api.session_value_codec import decode_session_value
 from api.editor_snapshot_archive import read_snapshot, write_snapshot
 from core.edit_projection import EditProjectionGrid
-from core.pipeline.svg_opacity import should_use_opacity_safe_svg_raster_fallback
+from core.native_svg_adapter import svg_vector_requires_raster_compositing
 from config import normalize_svg_pixels_per_mm
 from core.material_lut_synthesis import infer_material_archive_base_channel_idx
 from utils.lut_manager import LUTManager
@@ -218,7 +218,6 @@ def _read_document(payload: bytes | BinaryIO) -> dict[str, Any]:
 
 def editor_project_preview_params(
     payload: bytes | BinaryIO, *, image_path: str, modeling_mode: str,
-    material_source: str = "lut", color_mode: str = "",
 ) -> dict[str, float]:
     """Keep the saved editing grid while document/print dimensions change.
 
@@ -229,10 +228,11 @@ def editor_project_preview_params(
     binding = _read_document(payload)["binding"]
     # Recipes retain the requested mode; checkpoints bind to the actual renderer.
     # Resolve from the incoming source and settings, never from archive claims.
-    effective_mode = "high-fidelity" if should_use_opacity_safe_svg_raster_fallback(
-        image_path=image_path, modeling_mode=modeling_mode,
-        material_source=material_source, color_mode=color_mode,
-    ) else modeling_mode
+    effective_mode = (
+        "high-fidelity"
+        if svg_vector_requires_raster_compositing(image_path, modeling_mode)
+        else modeling_mode
+    )
     if (binding.get("source_sha256") != _source_sha256({"image_path": image_path})
             or binding.get("modeling_mode") != effective_mode):
         raise ValueError("Project edit source or mode does not match the current preview")

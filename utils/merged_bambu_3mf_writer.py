@@ -665,6 +665,113 @@ def read_merge_source_info(
     return (assembly.max_x - assembly.min_x, assembly.max_y - assembly.min_y), slots
 
 
+def read_layout_source_bounds_and_slots(
+    source_3mf_path: str | Path, *, metadata_target: MetadataTarget | None = None,
+) -> tuple[tuple[float, float, float, float, float, float], list[dict[str, Any]]]:
+    """Read exact local 3D bounds and material slots from a source 3MF."""
+    path = Path(source_3mf_path)
+    assembly = _parse_source_assembly(
+        0, MergedItem(path.name, path, (), 0.0, 0.0), metadata_target=metadata_target,
+    )
+    return (
+        (
+            assembly.min_x,
+            assembly.max_x,
+            assembly.min_y,
+            assembly.max_y,
+            assembly.min_z,
+            assembly.max_z,
+        ),
+        assembly.source_metadata["slots"],
+    )
+
+
+def build_centered_layout_transform(
+    *,
+    min_x: float,
+    max_x: float,
+    min_y: float,
+    max_y: float,
+    min_z: float,
+    x_mm: float,
+    y_mm: float,
+    rotation_deg: float = 0.0,
+    scale_x: float = 1.0,
+    scale_y: float = 1.0,
+    content_center_offset_xy: tuple[float, float] = (0.0, 0.0),
+) -> tuple[float, ...]:
+    """Build a 12-element 3MF row-vector affine transform for centre-anchored layout."""
+    if (
+        not isinstance(content_center_offset_xy, (tuple, list))
+        or len(content_center_offset_xy) != 2
+    ):
+        raise MergedWriteError("content_center_offset_xy must be a 2-element (ox, oy) sequence")
+    ox = float(content_center_offset_xy[0])
+    oy = float(content_center_offset_xy[1])
+    values = (
+        min_x, max_x, min_y, max_y, min_z,
+        x_mm, y_mm, rotation_deg, scale_x, scale_y,
+        ox, oy,
+    )
+    if (
+        not all(math.isfinite(float(v)) for v in values)
+        or max_x <= min_x
+        or max_y <= min_y
+        or float(scale_x) <= 0.0
+        or float(scale_y) <= 0.0
+    ):
+        raise MergedWriteError("Layout source bounds, scales, and target coordinates must be finite and positive")
+    sx = float(scale_x)
+    sy = float(scale_y)
+    cx = (float(min_x) + float(max_x)) / 2.0
+    cy = (float(min_y) + float(max_y)) / 2.0
+    anchor_x = cx - ox
+    anchor_y = cy - oy
+    radians = math.radians(float(rotation_deg) % 360.0)
+    cos_a = math.cos(radians)
+    sin_a = math.sin(radians)
+    if abs(cos_a) < 1e-15:
+        cos_a = 0.0
+    if abs(sin_a) < 1e-15:
+        sin_a = 0.0
+    m00 = sx * cos_a
+    m01 = sx * sin_a
+    m10 = -sy * sin_a
+    m11 = sy * cos_a
+    tx = float(x_mm) - (m00 * anchor_x + m10 * anchor_y)
+    ty = float(y_mm) - (m01 * anchor_x + m11 * anchor_y)
+    tz = -float(min_z)
+    return (
+        m00, m01, 0.0,
+        m10, m11, 0.0,
+        0.0, 0.0, 1.0,
+        tx, ty, tz,
+    )
+
+
+def _transformed_assembly_bounds(
+    assembly: _SourceAssembly, transform: Sequence[float],
+) -> np.ndarray:
+    """Transform the source's complete XYZ envelope into build coordinates."""
+    try:
+        matrix = np.asarray(transform, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise MergedWriteError("Build transform must contain 12 finite numbers") from exc
+    if matrix.shape != (12,) or not np.all(np.isfinite(matrix)):
+        raise MergedWriteError("Build transform must contain 12 finite numbers")
+    corners = np.asarray([
+        (x, y, z)
+        for x in (assembly.min_x, assembly.max_x)
+        for y in (assembly.min_y, assembly.max_y)
+        for z in (assembly.min_z, assembly.max_z)
+    ], dtype=np.float64)
+    with np.errstate(over="ignore", invalid="ignore"):
+        corners = corners @ matrix[:9].reshape(3, 3) + matrix[9:12]
+    if not np.all(np.isfinite(corners)):
+        raise MergedWriteError("Build transform produces non-finite model bounds")
+    return np.asarray([corners.min(axis=0), corners.max(axis=0)])
+
+
 def _extract_mesh_arrays(
     mesh_element: ET.Element,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -812,6 +919,7 @@ def _resolve_merged_wipe_tower_placement(
     nozzle_size: str,
     build_transforms: Sequence[Sequence[float]] | None = None,
     fixed_tower: bool = False,
+    lock_object_positions: bool = False,
 ) -> tuple[WipeTowerPlacementResult | None, tuple[float, float]]:
     """Solve one tower layout around the complete merged model group."""
 
@@ -837,28 +945,18 @@ def _resolve_merged_wipe_tower_placement(
         )
         model_translation_locked = True
     else:
+        bounds = np.asarray([
+            _transformed_assembly_bounds(assembly, transform)
+            for assembly, transform in zip(assemblies, build_transforms)
+        ])
+        group_min = bounds[:, 0, :].min(axis=0)
+        group_max = bounds[:, 1, :].max(axis=0)
         model_bounds = Rect(
-            min(
-                assembly.min_x + float(transform[9])
-                for assembly, transform in zip(assemblies, build_transforms)
-            ),
-            min(
-                assembly.min_y + float(transform[10])
-                for assembly, transform in zip(assemblies, build_transforms)
-            ),
-            max(
-                assembly.max_x + float(transform[9])
-                for assembly, transform in zip(assemblies, build_transforms)
-            ),
-            max(
-                assembly.max_y + float(transform[10])
-                for assembly, transform in zip(assemblies, build_transforms)
-            ),
+            float(group_min[0]), float(group_min[1]),
+            float(group_max[0]), float(group_max[1]),
         )
-        model_height = max(assembly.max_z for assembly in assemblies) - min(
-            assembly.min_z for assembly in assemblies
-        )
-        model_translation_locked = False
+        model_height = float(group_max[2] - group_min[2])
+        model_translation_locked = lock_object_positions
     coating_layer_height = None
     if build_transforms is not None and any(
         slot.slot_name == "Coating" for item in items for slot in item.slots
@@ -1231,6 +1329,45 @@ class MergedSlicer3MFWriter:
             } if overview_png_bytes is not None else None,
         )
 
+    def write_layout(
+        self, items: Sequence[MergedItem], output_path: Path, *,
+        build_transforms: Sequence[Sequence[float]],
+        overview_png_bytes: bytes | None, metadata_target: MetadataTarget,
+        printer_id: str, nozzle_size: str, device_profile_id: str | None,
+        build_plate_id: str | None, enable_wipe_tower_auto_placement: bool,
+        source_materials: Sequence[Mapping[str, object]] | None = None,
+        external_spool_material: str | None = None,
+    ) -> None:
+        """Export confirmed absolute object transforms without tower-driven relocation."""
+        if not items or len(items) != len(build_transforms):
+            raise MergedWriteError("Layout items and build transforms must be nonempty and have equal length")
+        transforms = []
+        for transform in build_transforms:
+            try:
+                values = np.asarray(transform, dtype=np.float64)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise MergedWriteError("Layout transform must contain 12 finite values") from exc
+            if values.shape != (12,) or not np.all(np.isfinite(values)):
+                raise MergedWriteError("Layout transform must contain 12 finite values")
+            transforms.append(tuple(float(value) for value in values))
+        assemblies = []
+        for index, item in enumerate(items):
+            _validate_slots(item.slots)
+            assembly = _parse_source_assembly(index, item, metadata_target=metadata_target)
+            _transformed_assembly_bounds(assembly, transforms[index])
+            assemblies.append(assembly)
+        self._write_fatcat_opc(
+            items, assemblies, output_path, enable_wipe_tower_auto_placement,
+            metadata_target=metadata_target, printer_id=printer_id, nozzle_size=nozzle_size,
+            device_profile_id=device_profile_id, build_plate_id=build_plate_id,
+            build_transforms=tuple(transforms), source_materials=source_materials,
+            external_spool_material=external_spool_material,
+            lock_object_positions=True,
+            resource_overrides={role: overview_png_bytes for role in (
+                "plate_main", "plate_no_light", "top_preview", "pick_preview",
+            )} if overview_png_bytes is not None else None,
+        )
+
     def _write_fatcat_opc(
         self,
         items: Sequence[MergedItem],
@@ -1248,6 +1385,7 @@ class MergedSlicer3MFWriter:
         resource_overrides: Mapping[str, bytes] | None = None,
         source_materials: Sequence[Mapping[str, object]] | None = None,
         external_spool_material: str | None = None,
+        lock_object_positions: bool = False,
     ) -> None:
         from fatcat_metadata_neroued import apply_metadata_components, apply_root_model_metadata
 
@@ -1256,7 +1394,9 @@ class MergedSlicer3MFWriter:
             printer_id=printer_id, nozzle_size=nozzle_size,
             device_profile_id=device_profile_id, build_plate_id=build_plate_id,
             enable_wipe_tower_auto_placement=enable_wipe_tower_auto_placement,
-            build_transforms=build_transforms, separate_print_positions=assembly_transforms is not None,
+            build_transforms=build_transforms,
+            separate_print_positions=assembly_transforms is not None,
+            lock_object_positions=lock_object_positions,
         )
         builder = self._create_document_builder(core_layout=project.core_layout)
         renderer = None
@@ -1335,6 +1475,7 @@ class MergedSlicer3MFWriter:
         enable_wipe_tower_auto_placement: bool,
         build_transforms: Sequence[Sequence[float]] | None,
         separate_print_positions: bool = False,
+        lock_object_positions: bool = False,
     ) -> _MergedExportProject:
         """Resolve hardware and apply one layout to the composed source project."""
         from config import normalize_slicer_software_id
@@ -1394,7 +1535,9 @@ class MergedSlicer3MFWriter:
                 items, assemblies, layout,
                 enable_wipe_tower_auto_placement=enable_wipe_tower_auto_placement or separate_print_positions,
                 printer_id=resolved_printer_id, slicer=resolved_slicer, nozzle_size=resolved_nozzle_size,
-                build_transforms=transforms, fixed_tower=separate_print_positions and not enable_wipe_tower_auto_placement,
+                build_transforms=transforms,
+                fixed_tower=separate_print_positions and not enable_wipe_tower_auto_placement,
+                lock_object_positions=lock_object_positions,
             )
 
         plate_origins = []
@@ -1406,6 +1549,8 @@ class MergedSlicer3MFWriter:
                 _check_shared_plate_layer_ranges(assemblies)
         else:
             placement, group_translation = solve(build_transforms)
+            if lock_object_positions and group_translation != (0.0, 0.0):
+                raise MergedWriteError("Tower placement cannot translate locked layout objects")
             items, build_transforms = self._translate_sources(items, build_transforms, group_translation)
         tower_changes = (
             build_wipe_tower_patch_settings(placement)

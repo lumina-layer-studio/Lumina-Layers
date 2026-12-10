@@ -221,7 +221,28 @@ export type ConvertGenerateRequest = ConvertPreviewRequest & {
   editor_content_revision?: number;
   /** Exact shared-selection revision captured for generation. */
   selection_revision?: number;
+  /** Explicit physical plate Z boundaries in integer micrometres. */
+  plate_z_boundaries_um?: number[];
 };
+
+export interface PlateObjectPlacementRequest {
+  object_id: string;
+  name: string;
+  session_id: string;
+  x_mm: number;
+  y_mm: number;
+  width_mm: number;
+  height_mm: number;
+  rotation_deg: number;
+  params: ConvertGenerateRequest;
+}
+
+export interface PlateGenerateRequest {
+  plate_width_mm: number;
+  plate_depth_mm: number;
+  plate_z_boundaries_um?: number[];
+  objects: PlateObjectPlacementRequest[];
+}
 
 export interface NativeFilamentProfile {
   name: string;

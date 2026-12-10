@@ -1,4 +1,6 @@
 import { useMemo, useState, useRef, useEffect } from "react"
+import { createPortal } from "react-dom"
+import { useStore } from "zustand"
 import { buildLayerImagesSourceKey, CONVERTER_ERROR_KEYS, resolveConverterSourceSelection, useConverterStore } from "../../stores/converter"
 import Button from "../ui/Button"
 import Checkbox from "../ui/Checkbox"
@@ -15,12 +17,31 @@ import { StatusBanner } from "../ui/panelPrimitives"
 import { useI18n } from "../../i18n/context"
 import { useProjectExportStore } from "../../project/generationExport"
 import { useWorkspaceMode } from "../../hooks/useWorkspaceMode"
+import { getProjectWorkspace } from "../../plate/workspace"
+import { usePlatePreviewStore } from "../../plate/platePreview"
 
 const EMPTY_LAYER_IMAGES: { layer_index: number; name: string; url: string }[] = []
 
-export default function ActionBar() {
+export interface ActionBarProps {
+  studioMode?: boolean
+  previewContainer?: HTMLElement | null
+  outputContainer?: HTMLElement | null
+}
+
+export default function ActionBar({
+  studioMode = false,
+  previewContainer,
+  outputContainer,
+}: ActionBarProps = {}) {
   const { t } = useI18n()
   const workspace = useWorkspaceMode()
+  const projectWorkspace = getProjectWorkspace()
+  const placedObjectCount = useStore(
+    projectWorkspace.project,
+    (s) => s.document.objects.filter((o) => o.placement === "plate").length,
+  )
+  const projectBusy = useStore(projectWorkspace.ui, (s) => s.busy)
+  const platePreviewRunning = usePlatePreviewStore((s) => s.isRunning)
   const embedProject = useProjectExportStore((state) => state.embed)
   const [zoomedLayerIdx, setZoomedLayerIdx] = useState<number | null>(null)
   const fetchedLayerSourceRef = useRef<string | null>(null)
@@ -271,16 +292,35 @@ export default function ActionBar() {
           )}
 
           <div className="grid grid-cols-1 gap-2">
-            <div data-tutorial="preview-button" className="grid">
-              <Button
-                label={t(isLoading && sourceSelection.isMaterial && autoReplaceGradientBanding ? "action_preview_with_gradient" : "action_preview")}
-                variant="primary"
-                onClick={submitPreview}
-                disabled={!canSubmit || isLoading}
-                loading={isLoading}
-                className="w-full"
-              />
-            </div>
+            {(() => {
+              const previewButton = (
+                <div data-tutorial="preview-button" className="grid">
+                  <Button
+                    label={t(isLoading && sourceSelection.isMaterial && autoReplaceGradientBanding ? "action_preview_with_gradient" : "action_preview")}
+                    variant="primary"
+                    onClick={() => {
+                      if (studioMode && placedObjectCount > 0) {
+                        void projectWorkspace.previewPlate({
+                          forceActive: true,
+                          forcePeers: false,
+                          switchTo3D: true,
+                        })
+                        return
+                      }
+                      void submitPreview()
+                    }}
+                    disabled={
+                      studioMode && placedObjectCount > 0
+                        ? !sourceSelection.isReady || isLoading || platePreviewRunning || projectBusy
+                        : !canSubmit || isLoading
+                    }
+                    loading={isLoading || (studioMode && platePreviewRunning)}
+                    className="w-full"
+                  />
+                </div>
+              )
+              return previewContainer ? createPortal(previewButton, previewContainer) : previewButton
+            })()}
             {sourceSelection.isMaterial && (
               <div>
                 <Checkbox
@@ -433,25 +473,39 @@ export default function ActionBar() {
           disabled={isGenerating || batchLoading}
           tooltip={t("project_embed_detail")}
         />
-        <SlicerSelector
-          threemfDiskPath={threemfDiskPath}
-          downloadUrl={downloadUrl}
-          generationPending={batchMode ? batchLoading : isGenerating}
-          canSubmit={!nativeMaterialSelectionLoading && (batchMode ? canBatchSubmit && !batchLoading : canSubmitSlicerOutput && !isLoading && !replacePreviewLoading && contentCommitStatus !== "unknown")}
-          largeFormat={downloadUrl && downloadFormat
-            ? downloadFormat === "zip"
-            : !batchMode && (largeFormatEnabled || separateBackingProject)}
-          onAutoGenerate={async (onGenerated) => {
-            if (batchMode) {
-              await submitBatch(onGenerated)
-              const state = useConverterStore.getState()
-              return state.downloadUrl ?? state.threemfDiskPath ?? null
-            }
-            await submitFullPipeline(onGenerated)
-            const state = useConverterStore.getState()
-            return state.downloadUrl ?? state.threemfDiskPath ?? null
-          }}
-        />
+        {(() => {
+          const exportWholePlate = !batchMode && studioMode && placedObjectCount > 0
+          const slicerOutput = (
+            <SlicerSelector
+              threemfDiskPath={threemfDiskPath}
+              downloadUrl={downloadUrl}
+              generationPending={batchMode ? batchLoading : isGenerating || (studioMode && projectBusy)}
+              canSubmit={
+                !nativeMaterialSelectionLoading &&
+                (batchMode
+                  ? canBatchSubmit && !batchLoading
+                  : (exportWholePlate ? sourceSelection.isReady && !projectBusy : canSubmitSlicerOutput) &&
+                    !isLoading && !replacePreviewLoading && contentCommitStatus !== "unknown")
+              }
+              largeFormat={downloadUrl && downloadFormat
+                ? downloadFormat === "zip"
+                : !batchMode && !exportWholePlate && (largeFormatEnabled || separateBackingProject)}
+              onAutoGenerate={async (onGenerated) => {
+                if (batchMode) {
+                  await submitBatch(onGenerated)
+                } else if (exportWholePlate) {
+                  const artifact = await projectWorkspace.exportPlate(onGenerated)
+                  return artifact?.downloadUrl ?? artifact?.threemfDiskPath ?? null
+                } else {
+                  await submitFullPipeline(onGenerated)
+                }
+                const state = useConverterStore.getState()
+                return state.downloadUrl ?? state.threemfDiskPath ?? null
+              }}
+            />
+          )
+          return outputContainer ? createPortal(slicerOutput, outputContainer) : slicerOutput
+        })()}
       </div>
     </div>
   )

@@ -19,10 +19,28 @@ import {
   setBoundedCacheValue,
 } from "./previewHoverInspectorUtils"
 
-interface LayerMaskViewerDialogLayer {
+export type LayerMaskViewerMode = "overall" | "layers"
+export type LayerMaskViewerOverallStatus =
+  | "ready"
+  | "loading"
+  | "stale"
+  | "failed"
+  | "unmatched"
+
+export interface LayerMaskViewerSnapshotMeta {
+  objectName?: string | null
+  sourceKey?: string | null
+  zPlanSummary?: string | null
+}
+
+export interface LayerMaskViewerDialogLayer {
   layer_index: number
   name: string
   url: string
+  zRangeLabel?: string | null
+  physicalSliceLabel?: string | null
+  isViewingSurface?: boolean
+  isBuildPlate?: boolean
 }
 
 interface LayerMaskViewerDialogProps {
@@ -34,6 +52,13 @@ interface LayerMaskViewerDialogProps {
   opticalLayers?: boolean
   onImageError?: () => void
   isCompact?: boolean
+  mode?: LayerMaskViewerMode
+  initialMode?: LayerMaskViewerMode
+  onChangeMode?: (mode: LayerMaskViewerMode) => void
+  overallPreviewUrl?: string | null
+  overallStatus?: LayerMaskViewerOverallStatus
+  overallStatusMessage?: string | null
+  snapshotMeta?: LayerMaskViewerSnapshotMeta
 }
 
 const SURFACE_CACHE_LIMIT = 256
@@ -47,9 +72,14 @@ export default function LayerMaskViewerDialog({
   onImageError,
   opticalLayers = false,
   isCompact = false,
+  mode,
+  overallPreviewUrl,
+  snapshotMeta,
 }: LayerMaskViewerDialogProps) {
   const { t } = useI18n()
-  const activeLayer = activeIndex !== null ? layers[activeIndex] ?? null : null
+  const isOverallMode = mode === "overall" && Boolean(overallPreviewUrl)
+  const resolvedIndex = activeIndex ?? (layers.length > 0 ? 0 : null)
+  const activeLayer = resolvedIndex !== null ? layers[resolvedIndex] ?? null : null
   const [hoverSample, setHoverSample] = useState<CanvasPreviewHoverSample | null>(null)
   const [hoverSurfaceHex, setHoverSurfaceHex] = useState<string | null>(null)
   const [previewCanvasBuffer, setPreviewCanvasBuffer] = useState<PreviewCanvasBuffer | null>(null)
@@ -246,17 +276,25 @@ export default function LayerMaskViewerDialog({
       })()
     : null
 
-  if (!open || activeIndex === null || !activeLayer || typeof document === "undefined") {
+  if (!open || (!isOverallMode && (resolvedIndex === null || !activeLayer)) || typeof document === "undefined") {
     return null
   }
 
-  const currentIndex = activeIndex
+  const currentIndex = resolvedIndex ?? 0
   const totalLayers = layers.length
-  const dialogTitle = opticalLayers ? t("action_optical_layer_number").replace("{layer}", String(currentIndex + 1))
-    : `${t("action_layer_nth")}${currentIndex + 1}${t("action_layer_unit")}`
-  const layerDescription = opticalLayers ? t("action_optical_layer_direction") : activeLayer.name
-  const canGoPrev = currentIndex > 0
-  const canGoNext = currentIndex < totalLayers - 1
+  const dialogTitle = isOverallMode
+    ? (snapshotMeta?.objectName ?? t("viewer_mode_overall"))
+    : opticalLayers
+      ? t("action_optical_layer_number").replace("{layer}", String(currentIndex + 1))
+      : `${t("action_layer_nth")}${currentIndex + 1}${t("action_layer_unit")}`
+  const layerDescription = isOverallMode
+    ? (snapshotMeta?.zPlanSummary ?? "")
+    : opticalLayers
+      ? t("action_optical_layer_direction")
+      : [activeLayer?.name, activeLayer?.zRangeLabel].filter(Boolean).join(" · ")
+  const displayUrl = isOverallMode ? overallPreviewUrl! : activeLayer!.url
+  const canGoPrev = !isOverallMode && currentIndex > 0
+  const canGoNext = !isOverallMode && currentIndex < totalLayers - 1
   const dialogWidthClass = isCompact
     ? "w-[94vw] max-w-[94vw]"
     : "w-[90vw] max-w-[1200px]"
@@ -355,7 +393,7 @@ export default function LayerMaskViewerDialog({
 
           <div className={`relative min-h-0 ${bodyHeightClass}`}>
             <CanvasPreviewSurface
-              src={activeLayer.url}
+              src={displayUrl}
               onImageError={onImageError}
               alt={dialogTitle}
               className="h-full w-full checkerboard-bg"

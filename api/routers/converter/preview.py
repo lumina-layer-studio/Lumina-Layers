@@ -2121,6 +2121,68 @@ def _register_cached_layer_path(
     return f"/api/files/{file_id}"
 
 
+def _resolve_layer_images_metadata(
+    session_data: dict,
+    cache: dict,
+    slots: object,
+    preview_colors: object,
+) -> tuple[float, list[dict[str, object]], dict[str, list[int]], int]:
+    """Build additive layer-preview metadata without hydrating array artifacts."""
+    lut_metadata = cache.get("lut_metadata")
+    raw_layer_h = (
+        cache.get("layer_height_mm")
+        or session_data.get("material_layer_height_mm")
+        or getattr(lut_metadata, "layer_height_mm", None)
+        or 0.08
+    )
+    try:
+        layer_height_mm = float(raw_layer_h)
+        if not np.isfinite(layer_height_mm) or layer_height_mm <= 0:
+            layer_height_mm = 0.08
+    except (TypeError, ValueError):
+        layer_height_mm = 0.08
+
+    palette_entries: list[dict[str, object]] = []
+    preview_colors_out: dict[str, list[int]] = {}
+    slots_list = list(slots) if isinstance(slots, (list, tuple)) else []
+    colors_map = preview_colors if isinstance(preview_colors, dict) else {}
+    for mat_id, raw_slot_name in enumerate(slots_list):
+        slot_name = str(raw_slot_name)
+        rgba = colors_map.get(slot_name)
+        if rgba is None:
+            rgba = colors_map.get(mat_id)
+        if rgba is None:
+            rgba = colors_map.get(str(mat_id))
+        rgb = [220, 220, 220]
+        rgba_list = [220, 220, 220, 255]
+        if rgba is not None:
+            try:
+                vals = [int(v) for v in list(rgba)]
+                if len(vals) >= 3:
+                    rgb = [max(0, min(255, c)) for c in vals[:3]]
+                    alpha = max(0, min(255, vals[3])) if len(vals) >= 4 else 255
+                    rgba_list = [*rgb, alpha]
+            except (TypeError, ValueError):
+                pass
+        hex_color = f"#{rgb[0]:02X}{rgb[1]:02X}{rgb[2]:02X}"
+        palette_entries.append(
+            {
+                "channel_idx": mat_id,
+                "name": slot_name,
+                "rgb": rgb,
+                "hex": hex_color,
+            }
+        )
+        preview_colors_out[slot_name] = rgba_list
+
+    raw_rev = session_data.get("editor_content_revision")
+    try:
+        content_revision = int(raw_rev) if raw_rev is not None else 0
+    except (TypeError, ValueError):
+        content_revision = 0
+    return layer_height_mm, palette_entries, preview_colors_out, content_revision
+
+
 @router.get("/layer-images/{session_id}")
 def get_layer_images(
     session_id: str,
@@ -2165,6 +2227,9 @@ def get_layer_images(
         preview_colors,
         slots,
         material_matrix_ref=material_matrix_ref,
+    )
+    layer_height_mm, palette_entries, preview_colors_payload, content_revision = (
+        _resolve_layer_images_metadata(session_data, cache, slots, preview_colors)
     )
     cached_entry = session_data.get("layer_images_cache")
     if (
@@ -2227,7 +2292,17 @@ def get_layer_images(
                     "duration_ms": round((time.perf_counter() - t_hit) * 1000, 1),
                 },
             )
-            return {"session_id": session_id, "layers": layers_out}
+            return {
+                "session_id": session_id,
+                "layers": layers_out,
+                "layer_order": "Top2Bottom",
+                "total_layers": len(layers_out),
+                "layer_height_mm": layer_height_mm,
+                "palette": palette_entries,
+                "preview_colors": preview_colors_payload,
+                "editor_content_revision": content_revision,
+                "content_version": content_revision,
+            }
 
     if cache_ref is not None:
         try:
@@ -2298,18 +2373,23 @@ def get_layer_images(
 
     def _build_layer_array(layer_idx: int) -> np.ndarray:
         layer = material_matrix[:, :, layer_idx]
+        air_mask = mask_solid & (layer < 0)
         # np.clip + fancy indexing: out-of-range ids fall back to slot 0 (body grey).
         layer_clipped = np.clip(layer, 0, max_mat_id)
         layer_rgb = palette_arr[layer_clipped]
-        # Build RGBA: solid shapes get alpha=255, non-solid (background) gets alpha=0.
+        # Build RGBA: solid shapes get alpha=255, air and non-solid (background) get alpha=0.
         # This lets the frontend render a checkerboard under transparent areas.
         # RGB for non-solid is kept at (240, 240, 240) for backward compat with
         # tests that convert("RGB") and assert on the non-solid marker value.
-        # 构建 RGBA：有形状区域 alpha=255，非形状区域 alpha=0（真正透明）。
+        # 构建 RGBA：有形状区域 alpha=255，空气层与非形状区域 alpha=0（真正透明）。
         # 非形状区域 RGB 保持 (240,240,240) 兼容直接取 RGB 的下游。
         layer_img = np.zeros((h, w, 4), dtype=np.uint8)
         layer_img[..., :3] = layer_rgb
         layer_img[..., 3] = 255
+        layer_img[air_mask, 0] = 220
+        layer_img[air_mask, 1] = 220
+        layer_img[air_mask, 2] = 220
+        layer_img[air_mask, 3] = 0
         # Non-solid pixels: keep a light-grey RGB (backward compat) but set alpha=0
         layer_img[non_solid_mask, 0] = 240
         layer_img[non_solid_mask, 1] = 240
@@ -2361,7 +2441,17 @@ def get_layer_images(
         },
     )
 
-    return {"session_id": session_id, "layers": layers}
+    return {
+        "session_id": session_id,
+        "layers": layers,
+        "layer_order": "Top2Bottom",
+        "total_layers": len(layers),
+        "layer_height_mm": layer_height_mm,
+        "palette": palette_entries,
+        "preview_colors": preview_colors_payload,
+        "editor_content_revision": content_revision,
+        "content_version": content_revision,
+    }
 
 
 @router.get("/glb-status/{session_id}")

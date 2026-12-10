@@ -2470,6 +2470,7 @@ def _run_vector_branch(ctx: dict) -> dict:
                 if str(ctx.get("material_source") or "lut") == "material_archive"
                 else None
             ),
+            plate_z_boundaries_um=ctx.get("plate_z_boundaries_um"),
         )
         if plan.split_backing:
             out_path = exported_path

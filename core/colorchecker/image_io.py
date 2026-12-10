@@ -3,11 +3,14 @@ from __future__ import annotations
 import base64
 import binascii
 import io
+import warnings
 from pathlib import Path
 
 import cv2
 import numpy as np
 from PIL import Image, ImageOps, UnidentifiedImageError
+
+from core.errors import SourceImageTooLargeError
 
 try:  # pragma: no cover - depends on optional runtime dependency
     from pillow_heif import register_heif_opener
@@ -86,8 +89,12 @@ def decode_standard_image_bytes(raw: bytes) -> np.ndarray | None:
     if not raw:
         return None
     try:
-        with Image.open(io.BytesIO(raw)) as image:
-            rgb = _pil_image_to_rgb_array(image)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(raw)) as image:
+                rgb = _pil_image_to_rgb_array(image)
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+        raise SourceImageTooLargeError() from exc
     except (UnidentifiedImageError, OSError, ValueError):
         arr = np.frombuffer(raw, dtype=np.uint8)
         if arr.size == 0:
@@ -146,8 +153,12 @@ def decode_standard_image_file(path: str | Path) -> np.ndarray | None:
     if not str(path):
         return None
     try:
-        with Image.open(path) as image:
-            rgb = _pil_image_to_rgb_array(image)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(path) as image:
+                rgb = _pil_image_to_rgb_array(image)
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+        raise SourceImageTooLargeError() from exc
     except (UnidentifiedImageError, OSError, ValueError):
         try:
             image = cv2.imread(str(path), cv2.IMREAD_COLOR)

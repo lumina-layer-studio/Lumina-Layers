@@ -32,11 +32,13 @@ from api.colorchecker_artifacts import (
 from api.dependencies import get_file_registry, get_session_store
 from api.errors import internal_processing_error, to_http_exception
 from api.file_bridge import (
+    UploadedImageTooLargeError,
     ndarray_to_png_bytes,
     pil_to_png_bytes,
     upload_to_ndarray,
     upload_to_tempfile,
 )
+from core.errors import SourceImageTooLargeError
 from api.file_registry import FileRegistry
 from api.preview_resources import (
     PREVIEW_CONTEXT_COLORCHECKER,
@@ -710,7 +712,7 @@ async def extractor_rotate(
     image: UploadFile = File(..., description="待旋转的图片"),
     direction: str = "ccw",
     registry: FileRegistry = Depends(get_file_registry),
-):
+) -> dict[str, object]:
     """Rotate an image 90 degrees and return the rotated PNG.
     将图像旋转 90 度并返回旋转后的 PNG。
 
@@ -729,6 +731,8 @@ async def extractor_rotate(
         )
     try:
         img_arr = await upload_to_ndarray(image)
+    except UploadedImageTooLargeError as e:
+        raise HTTPException(status_code=413, detail=e.http_detail) from e
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
 
@@ -773,12 +777,14 @@ async def extractor_rotate(
 async def extractor_preview_wb(
     image: UploadFile = File(..., description="待处理的图片"),
     registry: FileRegistry = Depends(get_file_registry),
-):
+) -> dict[str, object]:
     """Apply auto white balance to an image and return the preview PNG.
     对图像应用自动白平衡并返回预览 PNG。
     """
     try:
         img_arr = await upload_to_ndarray(image)
+    except UploadedImageTooLargeError as e:
+        raise HTTPException(status_code=413, detail=e.http_detail) from e
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
 
@@ -903,7 +909,7 @@ async def extractor_colorchecker_warp_preview(
     patch_layout: str = Form("4x6", description="Patch layout: 4x6 or 3x8"),
     patch_orientation: str = Form("normal", description="Detected patch orientation"),
     registry: FileRegistry = Depends(get_file_registry),
-):
+) -> dict[str, object]:
     """Warp the ColorChecker region and return preview + auto 24 patch points.
 
     Step 1 of the two-step ColorChecker calibration flow. The user marks 4
@@ -942,6 +948,8 @@ async def extractor_colorchecker_warp_preview(
         )
     except ColorCheckerUnavailableError as exc:
         raise HTTPException(503, detail={"code": "colorchecker_unavailable", "message": COLORCHECKER_SERVICE_UNAVAILABLE_DETAIL, "recoverable": True}) from exc
+    except SourceImageTooLargeError as exc:
+        raise to_http_exception(exc, "extractor") from exc
     except ColorCheckerCalibrationError as exc:
         raise HTTPException(
             status_code=422,
@@ -987,7 +995,7 @@ async def extractor_colorchecker_detect_chart(
     reference_patches: str | None = Form(None, description="Custom reference patches JSON"),
     reference_source: str | None = Form(None, description="Custom reference source JSON"),
     registry: FileRegistry = Depends(get_file_registry),
-):
+) -> dict[str, object]:
     """Automatically detect ColorChecker chart corners.
 
     自动定位图片中的 24 色卡四角；失败时返回原因，前端仍可手动调整。
@@ -1029,6 +1037,8 @@ async def extractor_colorchecker_detect_chart(
         )
     except ColorCheckerUnavailableError as exc:
         raise HTTPException(503, detail={"code": "colorchecker_unavailable", "message": COLORCHECKER_SERVICE_UNAVAILABLE_DETAIL, "recoverable": True}) from exc
+    except SourceImageTooLargeError as exc:
+        raise to_http_exception(exc, "extractor") from exc
     except ColorCheckerCalibrationError as exc:
         raise HTTPException(
             status_code=422,
@@ -1083,7 +1093,7 @@ async def extractor_colorchecker_calibrate(
     reference_patches: str | None = Form(None, description="Custom reference patches JSON"),
     reference_source: str | None = Form(None, description="Custom reference source JSON"),
     registry: FileRegistry = Depends(get_file_registry),
-):
+) -> dict[str, object]:
     """Compute CCM and return private full image id + preview images.
 
     Step 2 of the two-step ColorChecker calibration flow. Accepts the 4
@@ -1189,6 +1199,13 @@ async def extractor_colorchecker_calibrate(
             },
         )
         raise HTTPException(503, detail={"code": "colorchecker_unavailable", "message": COLORCHECKER_SERVICE_UNAVAILABLE_DETAIL, "recoverable": True}) from exc
+    except SourceImageTooLargeError as exc:
+        if full_png_path is not None:
+            try:
+                os.remove(full_png_path)
+            except OSError:
+                pass
+        raise to_http_exception(exc, "extractor") from exc
     except ColorCheckerCalibrationError as exc:
         if full_png_path is not None:
             try:
@@ -1504,6 +1521,8 @@ async def extractor_extract(
             raise HTTPException(status_code=422, detail="image is required")
         try:
             img_arr = await upload_to_ndarray(image)
+        except UploadedImageTooLargeError as e:
+            raise HTTPException(status_code=413, detail=e.http_detail) from e
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
 

@@ -24,6 +24,7 @@ from core.errors import (
     NativeMaterialSelectionError,
     PreviewCacheStorageError,
     ExportStorageError,
+    SourceImageTooLargeError,
     TemplateLayoutError,
     TemplateMaterialMappingError,
     TemplateSlotCapacityError,
@@ -309,6 +310,15 @@ def to_http_exception(exc: Exception, context: str) -> HTTPException:
             "code": exc.error_type, "reason": exc.reason, "message": exc.detail,
             "recoverable": True, **exc.measurements,
         })
+    if isinstance(exc, SourceImageTooLargeError):
+        return HTTPException(
+            status_code=413,
+            detail={
+                "error": exc.error_type,
+                "code": exc.error_type,
+                "message": exc.detail,
+            },
+        )
     if isinstance(exc, CoreValidationError):
         guidance = {
             "cloisonne_no_printable_chamber": "请增大画幅、减小丝宽或选择含可见图形的原图。",

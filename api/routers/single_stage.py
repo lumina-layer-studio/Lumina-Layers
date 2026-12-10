@@ -31,6 +31,7 @@ from api.dependencies import get_file_registry, get_session_store, get_worker_po
 from api.export_device_validation import validate_export_device_selection
 from api.file_bridge import (
     UploadTooLargeError,
+    UploadedImageTooLargeError,
     ndarray_to_png_bytes,
     run_file_transaction,
     run_file_work,
@@ -1332,6 +1333,8 @@ async def extractor_extract_gradient_card_stage_a(
         store.put(session_id, "gradient_card_fit_summary", result.fit_summary)
         store.put(session_id, "gradient_card_material_summary", result.material_summary)
         store.put(session_id, "gradient_card_source_summary", result.source_summary)
+    except UploadedImageTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=exc.http_detail) from exc
     except FileNotFoundError as exc:
         _raise_internal_route_error(
             exc,

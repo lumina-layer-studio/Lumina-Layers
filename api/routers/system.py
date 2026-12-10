@@ -12,6 +12,7 @@ import os
 import re
 import tempfile
 import uuid
+import warnings
 import cv2
 from collections.abc import Mapping
 from contextlib import suppress
@@ -29,7 +30,11 @@ from starlette.concurrency import run_in_threadpool
 import config
 from api.dependencies import get_file_registry, get_session_store
 from api.errors import to_http_exception
-from api.file_bridge import ensure_png_tempfile, upload_to_tempfile
+from api.file_bridge import (
+    UploadedImageTooLargeError,
+    ensure_png_tempfile,
+    upload_to_tempfile,
+)
 from api.file_registry import FileRegistry
 from api.local_origin_guard import require_local_app_origin
 from api.preview_resources import (
@@ -600,18 +605,27 @@ def _prepare_browser_preview(path: str) -> tuple[int, int]:
     """Decode the actual file format and provide browser-readable PNG bytes."""
     from PIL import ImageOps
 
-    with Image.open(path) as source:
-        needs_conversion = source.format != "PNG" or source.getexif().get(274, 1) != 1
-        if not needs_conversion:
-            return source.size
-        image = ImageOps.exif_transpose(source)
-        if image.mode not in {"RGB", "RGBA", "L", "LA", "P", "1", "I", "I;16"}:
-            image = image.convert("RGB")
     try:
-        image.save(path, format="PNG")
-        return image.size
-    finally:
-        image.close()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(path) as source:
+                needs_conversion = source.format != "PNG" or source.getexif().get(274, 1) != 1
+                if not needs_conversion:
+                    return source.size
+                image = ImageOps.exif_transpose(source)
+                try:
+                    if image.mode not in {"RGB", "RGBA", "L", "LA", "P", "1", "I", "I;16"}:
+                        rgb_image = image.convert("RGB")
+                        if image is not source:
+                            image.close()
+                        image = rgb_image
+                    image.save(path, format="PNG")
+                    return image.size
+                finally:
+                    if image is not source:
+                        image.close()
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+        raise UploadedImageTooLargeError() from exc
 
 
 @router.post("/image-preview")
@@ -633,6 +647,11 @@ async def image_preview(
     png_path = await ensure_png_tempfile(file)
     try:
         width, height = await run_in_threadpool(_prepare_browser_preview, png_path)
+    except UploadedImageTooLargeError as exc:
+        with suppress(OSError):
+            if os.path.exists(png_path):
+                os.unlink(png_path)
+        raise HTTPException(status_code=413, detail=exc.http_detail) from exc
     except (OSError, ValueError) as exc:
         with suppress(OSError):
             if os.path.exists(png_path):

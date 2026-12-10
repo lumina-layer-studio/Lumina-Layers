@@ -17,6 +17,8 @@ interface SliderProps {
   /** 可选的精确文本输入上限；未提供时沿用滑轨上限。 */
   inputMax?: number;
   step: number;
+  /** Positive bounds only; pointer mapping is logarithmic, keyboard and text remain linear. */
+  scale?: "linear" | "logarithmic";
   onChange: (value: number) => void;
   /** Optional normalizer for committed text input before display and onChange. */
   /** 可选的文本输入标准化函数，在显示和触发 onChange 前应用。 */
@@ -41,6 +43,7 @@ export default function Slider(props: SliderProps) {
   max,
   inputMax,
   step,
+  scale = "linear",
   onChange,
   normalizeTextValue,
   disabled = false,
@@ -143,6 +146,40 @@ export default function Slider(props: SliderProps) {
   // thumb at the range edge while preserving the exact value in the text box.
   // 手动输入值超过日常拖动范围时，滑块停在边缘，文本框仍保留精确值。
   const rangeValue = Math.min(max, Math.max(min, value));
+  const logarithmic = scale === "logarithmic" && Number.isFinite(min) && Number.isFinite(max) && min > 0 && max > min && step > 0;
+  const pointerResolution = 1000;
+  const logRatio = logarithmic ? Math.log(max) - Math.log(min) : 0;
+  const pointerValue = logarithmic
+    ? Math.round((Math.log(rangeValue) - Math.log(min)) / logRatio * pointerResolution)
+    : rangeValue;
+  const handleRangeChange = (pointer: number) => {
+    if (!logarithmic) {
+      onChange(clampAndRound(pointer));
+      return;
+    }
+    const actual = Math.exp(Math.log(min) + pointer / pointerResolution * logRatio);
+    const snapped = clampAndRound(min + Math.round((actual - min) / step) * step);
+    const next = pointer <= 0 ? min : pointer >= pointerResolution ? max : snapped;
+    if (next !== value) onChange(next);
+  };
+  const handleLogKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!logarithmic || event.altKey || event.ctrlKey || event.metaKey || disabled) return;
+    let next: number;
+    switch (event.key) {
+      case "ArrowLeft":
+      case "ArrowDown": next = rangeValue - step; break;
+      case "ArrowRight":
+      case "ArrowUp": next = rangeValue + step; break;
+      case "PageDown": next = rangeValue - 10 * step; break;
+      case "PageUp": next = rangeValue + 10 * step; break;
+      case "Home": next = min; break;
+      case "End": next = max; break;
+      default: return;
+    }
+    event.preventDefault();
+    const exact = clampAndRound(next);
+    if (exact !== value) onChange(exact);
+  };
 
   return (
     <div className={cx("flex flex-col gap-1.5", className)}>
@@ -180,12 +217,16 @@ export default function Slider(props: SliderProps) {
       <div className="flex items-center py-1.5">
         <input
           type="range"
-          min={min}
-          max={max}
-          step={step}
-          value={rangeValue}
+          min={logarithmic ? 0 : min}
+          max={logarithmic ? pointerResolution : max}
+          step={logarithmic ? 1 : step}
+          value={pointerValue}
           disabled={disabled}
           aria-label={label}
+          aria-valuemin={logarithmic ? min : undefined}
+          aria-valuemax={logarithmic ? max : undefined}
+          aria-valuenow={logarithmic ? rangeValue : undefined}
+          aria-valuetext={logarithmic ? formatValue(rangeValue, step, displayDecimals) + (unit ? ` ${unit}` : "") : undefined}
           data-testid={testId}
           onPointerDown={(event) => { endGesture(); finishGesture.current = beginDocumentGesture(); event.currentTarget.setPointerCapture?.(event.pointerId); }}
           onPointerUp={endGesture}
@@ -193,10 +234,11 @@ export default function Slider(props: SliderProps) {
           onLostPointerCapture={endGesture}
           onKeyDown={(event) => {
             if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(event.key) && !finishGesture.current) finishGesture.current = beginDocumentGesture();
+            handleLogKeyDown(event);
           }}
           onKeyUp={endGesture}
           onBlur={endGesture}
-          onChange={(e) => onChange(clampAndRound(Number(e.target.value)))}
+          onChange={(e) => handleRangeChange(Number(e.target.value))}
           className={cx(
             "slider-track w-full min-w-0 appearance-none cursor-pointer rounded-full accent-blue-500 transition-all duration-200",
             "h-1.5 bg-[var(--surface-well)] dark:bg-slate-700",

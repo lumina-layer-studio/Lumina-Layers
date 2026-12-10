@@ -16,7 +16,7 @@ import {
   type ColorcheckerReferenceSelection,
   type ColorcheckerReferenceSummary,
 } from "../api/extractor";
-import { apiErrorToVisibleMessage } from "../api/client";
+import { apiErrorToVisibleMessage, extractApiErrorMeta } from "../api/client";
 import { useI18n } from "../i18n/context";
 import { tRuntime } from "../i18n/runtime";
 import { useColorcheckerArtifactLease } from "../hooks/useColorcheckerArtifactLease";
@@ -518,6 +518,10 @@ function resolveStageErrorMessage(
 ): string {
   if (isRequestTimeoutError(error)) {
     return timeoutMessage;
+  }
+  const meta = extractApiErrorMeta(error);
+  if (meta.statusCode === 413 || meta.code === "source_image_too_large") {
+    return apiErrorToVisibleMessage(error, fallbackMessage);
   }
   return fallbackMessage;
 }

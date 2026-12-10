@@ -59,6 +59,20 @@ class CoreValidationError(CoreError):
         super().__init__(detail=detail, error_type="core_validation_error")
 
 
+class SourceImageTooLargeError(CoreValidationError, ValueError):
+    """Raised when an image exceeds safe pixel dimensions for decoding."""
+
+    def __init__(
+        self,
+        detail: str = (
+            "The image dimensions are too large to process safely. "
+            "Reduce the image resolution and upload it again."
+        ),
+    ) -> None:
+        super().__init__(detail)
+        self.error_type = "source_image_too_large"
+
+
 class CloisonneChamberError(CoreValidationError, ValueError):
     def __init__(self, detail: str):
         super().__init__(detail)

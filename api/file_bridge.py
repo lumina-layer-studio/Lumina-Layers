@@ -2,6 +2,7 @@ import asyncio
 import io
 import os
 import tempfile
+import warnings
 import zlib
 from contextlib import suppress
 from typing import Callable, Optional, TypeVar
@@ -14,6 +15,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from PIL import Image, ImageOps
 from PIL import UnidentifiedImageError
 from api.structured_logging import get_logger
+from core.errors import SourceImageTooLargeError
 
 log = get_logger(__name__)
 
@@ -110,6 +112,34 @@ if rawpy is not None and hasattr(rawpy, "LibRawError"):
 
 class UploadTooLargeError(ValueError):
     """Raised when an upload exceeds a caller-specified byte limit."""
+
+
+_UPLOAD_IMAGE_TOO_LARGE_DETAIL = (
+    "The image dimensions are too large to process safely. "
+    "Reduce the image resolution and upload it again."
+)
+
+
+class UploadedImageTooLargeError(UploadTooLargeError, SourceImageTooLargeError):
+    """Raised when an uploaded image exceeds safe pixel dimensions."""
+
+    status_code: int = 413
+
+    def __init__(self, message: str = _UPLOAD_IMAGE_TOO_LARGE_DETAIL) -> None:
+        super().__init__(message)
+        self.public_message = message
+
+    def __reduce__(self) -> tuple[type["UploadedImageTooLargeError"], tuple[str]]:
+        return type(self), (self.public_message,)
+
+    @property
+    def http_detail(self) -> dict[str, str]:
+        """Return the stable structured HTTP 413 error detail."""
+        return {
+            "error": self.error_type,
+            "code": self.error_type,
+            "message": self.public_message,
+        }
 
 
 _FileWorkResult = TypeVar("_FileWorkResult")
@@ -232,6 +262,7 @@ async def upload_to_ndarray(file: UploadFile) -> np.ndarray:
         np.ndarray: shape (H, W, 3), dtype uint8, RGB 格式（已归一化 EXIF 方向）
 
     Raises:
+        UploadedImageTooLargeError: 图像像素尺寸超过安全阈值
         ValueError: 文件格式无效或无法解码
     """
     contents = await file.read()
@@ -240,11 +271,23 @@ async def upload_to_ndarray(file: UploadFile) -> np.ndarray:
         img = _decode_raw_to_pil(contents)
         return np.array(img, dtype=np.uint8)
     try:
-        img = Image.open(io.BytesIO(contents))
-        img = _normalize_pil_orientation(img)
-        if img.mode != "RGB":
-            img = img.convert("RGB")
-        return np.array(img, dtype=np.uint8)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(contents)) as opened:
+                img = _normalize_pil_orientation(opened)
+                try:
+                    if img.mode != "RGB":
+                        rgb_img = img.convert("RGB")
+                        try:
+                            return np.array(rgb_img, dtype=np.uint8)
+                        finally:
+                            rgb_img.close()
+                    return np.array(img, dtype=np.uint8)
+                finally:
+                    if img is not opened:
+                        img.close()
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as e:
+        raise UploadedImageTooLargeError() from e
     except (UnidentifiedImageError, OSError, ValueError) as e:
         if ext in HEIC_EXTENSIONS and not HAS_HEIF:
             raise ValueError(_HEIC_UNSUPPORTED_DETAIL)

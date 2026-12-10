@@ -442,7 +442,7 @@ export default function ExtractorPanel() {
             <div data-testid="image-upload" className="flex flex-col gap-2 2xl:col-span-2">
               <label className="text-sm font-medium text-slate-700 dark:text-slate-200">{t("ext_upload_label")}</label>
               <ImageUpload
-                onFileSelect={(file) => setImageFile(file)}
+                onFileSelect={(file) => void setImageFile(file)}
                 accept={ACCEPT_EXTRACTOR_FORMATS}
                 preview={imagePreviewUrl ?? undefined}
                 disabled={isLoading}

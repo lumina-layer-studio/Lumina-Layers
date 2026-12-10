@@ -25,6 +25,13 @@ import {
 } from "../utils/gradientCardAnchor";
 import { normalizeResourceUrl } from "../utils/resourceUrl";
 import { rememberDerivedImageSource } from "../utils/sourceFileOrigins";
+import {
+  isPassthroughCardImage,
+  normalizeCardImageFile,
+} from "../utils/cardImageNormalize";
+
+let whiteImageSelectionGen = 0;
+let blackImageSelectionGen = 0;
 
 export type ExtractorWorkflow = "legacy" | "single-stage";
 
@@ -275,11 +282,19 @@ const GRADIENT_CARD_HEIC_UNSUPPORTED_DETAIL_EN_FRAGMENT =
   "HEIC/HEIF images are not supported";
 
 function extractErrorDetail(err: unknown): string | null {
-  const detail = (err as ErrorWithResponseDetail | null)?.response?.data
-    ?.detail;
-  return typeof detail === "string" && detail.trim().length > 0
-    ? apiErrorToVisibleMessage(err, detail.trim())
-    : null;
+  const response = (err as ErrorWithResponseDetail | null)?.response;
+  const detail = response?.data?.detail;
+  if (typeof detail === "string" && detail.trim().length > 0) {
+    return apiErrorToVisibleMessage(err, detail.trim());
+  }
+  if (detail && typeof detail === "object" && !Array.isArray(detail)) {
+    const visible = apiErrorToVisibleMessage(err, "");
+    return visible.trim().length > 0 ? visible : null;
+  }
+  if (response?.status === 413) {
+    return apiErrorToVisibleMessage(err);
+  }
+  return null;
 }
 
 function matchesAnyPattern(value: string, patterns: RegExp[]): boolean {
@@ -512,18 +527,51 @@ export const useSingleStageStore = create<
     if (previousState.isExtracting) {
       return;
     }
+    const selectionId = ++whiteImageSelectionGen;
     const previousUrl = previousState.whiteImagePreviewUrl;
-    const useBackendPreview = requiresBackendPreview(file);
-    const ccEnabled = previousState.colorchecker_enabled;
     revokePreviewUrl(previousUrl);
     releaseColorcheckerArtifact(previousState.whiteColorcheckerFileId);
     releaseColorcheckerArtifact(previousState.pendingColorcheckerFileId);
 
-    if (ccEnabled && file) {
+    set({
+      whiteImageFile: null,
+      whiteImagePreviewUrl: null,
+      whiteImageNaturalWidth: null,
+      whiteImageNaturalHeight: null,
+      whiteCornerPoints: [],
+      activeCanvas: null,
+      activeCornerIndex: null,
+      imageSource: "raw",
+      whiteColorcheckerFileId: null,
+      pendingColorcheckerFileId: null,
+      pendingColorcheckerFullWidth: null,
+      pendingColorcheckerFullHeight: null,
+      pendingColorcheckerPreviewWidth: null,
+      pendingColorcheckerPreviewHeight: null,
+      originalWhitePreviewUrl: null,
+      originalWhitePreviewWidth: null,
+      originalWhitePreviewHeight: null,
+      ...RESULT_RESET_STATE,
+    });
+    if (!file) {
+      return;
+    }
+
+    const selectedFile = isPassthroughCardImage(file)
+      ? file
+      : await normalizeCardImageFile(file);
+    if (selectionId !== whiteImageSelectionGen || get().isExtracting) {
+      return;
+    }
+
+    const useBackendPreview = requiresBackendPreview(selectedFile);
+    const ccEnabled = get().colorchecker_enabled;
+
+    if (ccEnabled) {
       // CC mode: hold off on setting the active preview — let calibration
       // produce the corrected image first.
       set({
-        whiteImageFile: file,
+        whiteImageFile: selectedFile,
         whiteImagePreviewUrl: null,
         whiteImageNaturalWidth: null,
         whiteImageNaturalHeight: null,
@@ -550,8 +598,8 @@ export const useSingleStageStore = create<
     }
 
     set({
-      whiteImageFile: file,
-      whiteImagePreviewUrl: useBackendPreview ? null : createPreviewUrl(file),
+      whiteImageFile: selectedFile,
+      whiteImagePreviewUrl: useBackendPreview ? null : createPreviewUrl(selectedFile),
       whiteImageNaturalWidth: null,
       whiteImageNaturalHeight: null,
       whiteCornerPoints: [],
@@ -569,16 +617,16 @@ export const useSingleStageStore = create<
       originalWhitePreviewHeight: null,
       ...RESULT_RESET_STATE,
     });
-    if (!file || !useBackendPreview) {
+    if (!useBackendPreview) {
       return;
     }
     try {
-      const response = await uploadImagePreview(file);
+      const response = await uploadImagePreview(selectedFile);
       const previewUrl = normalizeResourceUrl(response.preview_url);
       if (!previewUrl) {
         throw new Error("Missing preview URL");
       }
-      if (get().whiteImageFile !== file) {
+      if (get().whiteImageFile !== selectedFile) {
         return;
       }
       set({
@@ -588,7 +636,7 @@ export const useSingleStageStore = create<
         extractError: null,
       });
     } catch (err) {
-      if (get().whiteImageFile !== file) {
+      if (get().whiteImageFile !== selectedFile) {
         return;
       }
       set({
@@ -605,16 +653,49 @@ export const useSingleStageStore = create<
     if (previousState.isExtracting) {
       return;
     }
+    const selectionId = ++blackImageSelectionGen;
     const previousUrl = previousState.blackImagePreviewUrl;
-    const useBackendPreview = requiresBackendPreview(file);
-    const ccEnabled = previousState.colorchecker_enabled;
     revokePreviewUrl(previousUrl);
     releaseColorcheckerArtifact(previousState.blackColorcheckerFileId);
     releaseColorcheckerArtifact(previousState.pendingColorcheckerFileId);
 
-    if (ccEnabled && file) {
+    set({
+      blackImageFile: null,
+      blackImagePreviewUrl: null,
+      blackImageNaturalWidth: null,
+      blackImageNaturalHeight: null,
+      blackCornerPoints: [],
+      activeCanvas: null,
+      activeCornerIndex: null,
+      imageSource: "raw",
+      blackColorcheckerFileId: null,
+      pendingColorcheckerFileId: null,
+      pendingColorcheckerFullWidth: null,
+      pendingColorcheckerFullHeight: null,
+      pendingColorcheckerPreviewWidth: null,
+      pendingColorcheckerPreviewHeight: null,
+      originalBlackPreviewUrl: null,
+      originalBlackPreviewWidth: null,
+      originalBlackPreviewHeight: null,
+      ...RESULT_RESET_STATE,
+    });
+    if (!file) {
+      return;
+    }
+
+    const selectedFile = isPassthroughCardImage(file)
+      ? file
+      : await normalizeCardImageFile(file);
+    if (selectionId !== blackImageSelectionGen || get().isExtracting) {
+      return;
+    }
+
+    const useBackendPreview = requiresBackendPreview(selectedFile);
+    const ccEnabled = get().colorchecker_enabled;
+
+    if (ccEnabled) {
       set({
-        blackImageFile: file,
+        blackImageFile: selectedFile,
         blackImagePreviewUrl: null,
         blackImageNaturalWidth: null,
         blackImageNaturalHeight: null,
@@ -641,8 +722,8 @@ export const useSingleStageStore = create<
     }
 
     set({
-      blackImageFile: file,
-      blackImagePreviewUrl: useBackendPreview ? null : createPreviewUrl(file),
+      blackImageFile: selectedFile,
+      blackImagePreviewUrl: useBackendPreview ? null : createPreviewUrl(selectedFile),
       blackImageNaturalWidth: null,
       blackImageNaturalHeight: null,
       blackCornerPoints: [],
@@ -660,16 +741,16 @@ export const useSingleStageStore = create<
       originalBlackPreviewHeight: null,
       ...RESULT_RESET_STATE,
     });
-    if (!file || !useBackendPreview) {
+    if (!useBackendPreview) {
       return;
     }
     try {
-      const response = await uploadImagePreview(file);
+      const response = await uploadImagePreview(selectedFile);
       const previewUrl = normalizeResourceUrl(response.preview_url);
       if (!previewUrl) {
         throw new Error("Missing preview URL");
       }
-      if (get().blackImageFile !== file) {
+      if (get().blackImageFile !== selectedFile) {
         return;
       }
       set({
@@ -679,7 +760,7 @@ export const useSingleStageStore = create<
         extractError: null,
       });
     } catch (err) {
-      if (get().blackImageFile !== file) {
+      if (get().blackImageFile !== selectedFile) {
         return;
       }
       set({

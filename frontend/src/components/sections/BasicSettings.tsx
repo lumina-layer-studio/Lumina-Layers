@@ -1443,6 +1443,7 @@ export default function BasicSettings() {
                       value={materialMinLayerCount}
                       min={MATERIAL_DYNAMIC_LAYER_COUNT_MIN}
                       max={MATERIAL_DYNAMIC_LAYER_COUNT_MAX}
+                      scale="logarithmic"
                       step={1}
                       onChange={(v) => setMaterialMinLayerCount(Math.round(v))}
                     />
@@ -1453,6 +1454,7 @@ export default function BasicSettings() {
                       value={materialMaxLayerCount}
                       min={MATERIAL_DYNAMIC_LAYER_COUNT_MIN}
                       max={MATERIAL_DYNAMIC_LAYER_COUNT_MAX}
+                      scale="logarithmic"
                       step={1}
                       onChange={(v) => setMaterialMaxLayerCount(Math.round(v))}
                     />
@@ -1465,6 +1467,7 @@ export default function BasicSettings() {
                     value={materialLayerCount}
                     min={5}
                     max={materialLayerMax}
+                    scale="logarithmic"
                     step={1}
                     onChange={(v) => setMaterialLayerCount(Math.round(v))}
                   />

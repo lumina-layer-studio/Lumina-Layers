@@ -360,6 +360,7 @@ class SavedMaterialLibraryItemResponse(BaseModel):
     estimated_rgb: list[int] = Field(default_factory=list)
     layer_height_mm: float | None = None
     mean_delta_e: float | None = None
+    warnings: list[str] = Field(default_factory=list)
     verification_count: int = 1
     verification_history: list[SavedMaterialVerificationHistoryItemResponse] = Field(default_factory=list)
     # Material usage statistics (sidecar-backed, best-effort).

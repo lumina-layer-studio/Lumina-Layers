@@ -116,6 +116,20 @@ const normalizeLibraryItem = (item: SavedMaterialLibraryItem): SavedMaterialLibr
   stage_a_params_url: normalizeResourceUrl(item.stage_a_params_url) ?? item.stage_a_params_url,
 });
 
+function CalibrationWarnings({ warnings, open }: { warnings?: string[]; open?: boolean }) {
+  const { t } = useI18n();
+  const displayWarnings = Array.from(new Set((warnings ?? []).map((w) => w.trim()).filter(Boolean)));
+  if (!displayWarnings.length) return null;
+  return (
+    <details open={open} className="min-w-0 rounded-lg bg-[var(--surface-well)] px-3 py-2 text-xs">
+      <summary className="cursor-pointer font-medium">{t("mat_gradient_library_warnings")} ({displayWarnings.length})</summary>
+      <ul className="mt-2 list-disc space-y-1.5 break-words pl-4">
+        {displayWarnings.map((warning) => <li key={warning}>{warning}</li>)}
+      </ul>
+    </details>
+  );
+}
+
 const getMaterialBrand = (item: SavedMaterialLibraryItem): string | null => {
   const brand = item.brand?.trim();
   return brand ? brand : null;
@@ -530,6 +544,7 @@ export default function MaterialLibraryPanel() {
             { label: t("mat_gradient_library_directory_label"), value: item.directory_name, multiline: true },
           ]} />
         </div>
+        <CalibrationWarnings warnings={item.warnings} />
         <div className="grid gap-2 border-t panel-divider pt-3.5">
           <div className="grid grid-cols-2 gap-2">
             <Button label={t("mat_gradient_library_edit_btn")} variant="secondary" onClick={() => handleOpenEditDialog(item)} disabled={busy} />

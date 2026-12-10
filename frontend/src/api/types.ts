@@ -1220,6 +1220,7 @@ export interface SavedMaterialLibraryItem {
   estimated_rgb: number[];
   layer_height_mm?: number | null;
   mean_delta_e?: number | null;
+  warnings?: string[];
   verification_count?: number;
   verification_history?: SavedMaterialVerificationHistoryItem[];
   // Material usage statistics surfaced from the backend sidecar file.

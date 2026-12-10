@@ -77,7 +77,7 @@ from config import (
     TEMP_DIR,
     normalize_svg_pixels_per_mm,
 )
-from core.converter import generate_empty_bed_glb, generate_segmented_glb
+from core.pipeline.s11_glb_preview import generate_empty_bed_glb, generate_segmented_glb
 from core.errors import CoreError, CoreValidationError
 from core.keychain_attachment import LoopProfile
 from core.naming import generate_segmented_glb_filename

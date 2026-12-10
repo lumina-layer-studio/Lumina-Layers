@@ -324,6 +324,70 @@ def test_material_import_permission_requires_workshop_api_1_2(
     ]
 
 
+def test_workshop_api_version_is_1_3() -> None:
+    from core.workshop.constants import WORKSHOP_API_VERSION
+
+    assert WORKSHOP_API_VERSION == "1.3.0"
+
+
+@pytest.mark.parametrize(
+    "permission",
+    ["stack-result.read", "swatch-card.export"],
+)
+def test_stack_result_permissions_require_workshop_api_1_3(
+    tmp_path: Path,
+    permission: str,
+) -> None:
+    manifest = valid_manifest()
+    manifest["permissions"].append(
+        {
+            "name": permission,
+            "reason": "Read committed stack results and export swatch cards.",
+        }
+    )
+
+    with pytest.raises(WorkshopPackageError, match="workshopApi.min"):
+        inspect_workshop_package(write_workshop_zip(tmp_path, manifest=manifest))
+
+    manifest["workshopApi"]["min"] = "1.3.0"
+    accepted_dir = tmp_path / "accepted-1.3"
+    accepted_dir.mkdir()
+    inspected = inspect_workshop_package(
+        write_workshop_zip(accepted_dir, manifest=manifest)
+    )
+    assert [item.name for item in inspected.manifest.permissions] == [
+        "project.storage",
+        permission,
+    ]
+
+
+def test_both_stack_permissions_are_accepted_at_1_3(tmp_path: Path) -> None:
+    manifest = valid_manifest()
+    manifest["workshopApi"]["min"] = "1.3.0"
+    manifest["permissions"].extend(
+        [
+            {
+                "name": "stack-result.read",
+                "reason": "Read committed stack results.",
+            },
+            {
+                "name": "swatch-card.export",
+                "reason": "Export authoritative swatch cards.",
+            },
+        ]
+    )
+
+    inspected = inspect_workshop_package(
+        write_workshop_zip(tmp_path, manifest=manifest)
+    )
+
+    assert [item.name for item in inspected.manifest.permissions] == [
+        "project.storage",
+        "stack-result.read",
+        "swatch-card.export",
+    ]
+
+
 @pytest.mark.parametrize(
     "html",
     [

@@ -53,6 +53,9 @@ import {
   workstationInputClass,
 } from "../components/ui/panelPrimitives";
 import { useWorkspaceMode } from "../hooks/useWorkspaceMode";
+import { swatchCardApi } from "../api/swatchCard";
+import { useConverterStore } from "../stores/converter/store";
+import { resolveConverterSettings } from "../stores/converter/project";
 import { useI18n } from "../i18n/context";
 import { useSettingsStore } from "../stores/settingsStore";
 import ModuleDetails from "./ModuleDetails";
@@ -62,6 +65,10 @@ import {
   type ManagedWorkshopProjectStorage,
   type WorkshopProjectStorageResult,
 } from "./projectStorage";
+import {
+  createStackSwatchBridge,
+  normalizeActiveConverterTarget,
+} from "./stackSwatchBridge";
 import {
   WorkshopFrame,
   type WorkshopFrameProps,
@@ -1064,6 +1071,56 @@ export function WorkshopPanel({
       )
     : null;
 
+  // Workshop API 1.3.0: read committed converter stack results and export
+  // authoritative swatch cards. Tokens stay in this host-side bridge.
+  // 1.3.0：读取已提交叠色结果并导出权威色卡；令牌仅存在于宿主桥内存。
+  const stackSwatchBridge = useMemo(
+    () =>
+      createStackSwatchBridge({
+        api: swatchCardApi,
+        getSession: () => {
+          const session = useConverterStore.getState();
+          return {
+            sessionId: session.sessionId,
+            contentCommitStatus: session.contentCommitStatus,
+            contentRevision:
+              session.confirmedEditorCommit?.contentRevision ?? null,
+          };
+        },
+        // Mirror the converter request path: project settings override live
+        // settings, so the exported card matches the active device.
+        // 与转换器请求同一口径：项目设置优先，其次为实时设置；透传全部 7 个活动目标字段。
+        // 归一化后再交给桥：切换切片软件会清空 deviceProfileId 却保留旧板型，
+        // 悬空板型直接发往后端会触发 422。
+        getActiveConverterTarget: () => {
+          const state = useConverterStore.getState();
+          const settings = resolveConverterSettings(
+            state,
+            useSettingsStore.getState(),
+          );
+          return normalizeActiveConverterTarget({
+            printerId: settings.printerModel,
+            slicer: settings.slicerSoftware,
+            nozzleSize: settings.nozzleSize,
+            deviceProfileId: settings.deviceProfileId,
+            buildPlateId: settings.buildPlateId,
+            custom3mfTemplateId: settings.custom3mfTemplateId,
+            enableWipeTowerAutoPlacement:
+              settings.enableWipeTowerAutoPlacement,
+          });
+        },
+      }),
+    [],
+  );
+  useEffect(() => {
+    // React StrictMode mounts, unmounts, and remounts this panel with the same
+    // memoized bridge, so every mount must reopen what the previous cleanup
+    // closed, or the remount would keep the bridge permanently disposed.
+    // StrictMode 会先挂载、卸载再挂载同一桥实例；每次挂载都需重新激活。
+    stackSwatchBridge.activate();
+    return () => stackSwatchBridge.dispose();
+  }, [stackSwatchBridge]);
+
   const handlers = useMemo(
     () =>
       createWorkshopManagerHandlers({
@@ -1076,8 +1133,15 @@ export function WorkshopPanel({
         onDiagnostics: setDiagnostics,
         backend: backendApi,
         materialImport: { confirm: confirmMaterialImport },
+        stackSwatch: stackSwatchBridge,
       }),
-    [backendApi, confirmMaterialImport, projectStorage, setDiagnostics],
+    [
+      backendApi,
+      confirmMaterialImport,
+      projectStorage,
+      setDiagnostics,
+      stackSwatchBridge,
+    ],
   );
   const syntheticHandlers = useMemo(
     () => createSyntheticWorkshopHandlers(),

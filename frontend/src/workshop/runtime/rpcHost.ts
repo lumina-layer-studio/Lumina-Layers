@@ -32,6 +32,8 @@ export {
 const REQUEST_TIMEOUT_MS = 30_000;
 const IMAGE_PICK_TIMEOUT_MS = 300_000;
 const HANDOFF_TIMEOUT_MS = 120_000;
+/** Swatch-card generation runs the authoritative converter pipeline. */
+const SWATCH_CARD_GENERATE_TIMEOUT_MS = 180_000;
 /** Only the reversible confirmation/commit handshake has this deadline. */
 const MATERIAL_IMPORT_TIMEOUT_MS = 300_000;
 const TOKEN_REFILL_PER_SECOND = 30;
@@ -229,6 +231,8 @@ function requestTimeout(method: HostWorkshopRpcMethod): number {
       return IMAGE_PICK_TIMEOUT_MS;
     case "material.import":
       return MATERIAL_IMPORT_TIMEOUT_MS;
+    case "swatchCard.generate":
+      return SWATCH_CARD_GENERATE_TIMEOUT_MS;
     case "handoff.image":
     case "backend.submit":
     case "backend.readOutput":

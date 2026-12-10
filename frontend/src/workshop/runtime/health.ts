@@ -2,6 +2,7 @@ import {
   HOST_WORKSHOP_API_VERSION,
   WORKSHOP_BACKEND_FEATURE,
   WORKSHOP_RPC_EVENT_NAMES,
+  WORKSHOP_STACK_RESULT_FEATURE,
   type WorkshopRpcEventName,
 } from "../contracts";
 
@@ -172,6 +173,8 @@ export interface WorkshopReadyHandshake {
   events: ReadonlySet<WorkshopRpcEventName>;
   /** The module asked for backend task RPC (Workshop API 1.1.0). */
   backendRequested: boolean;
+  /** The module asked for committed stack results and swatch cards (1.3.0). */
+  stackResultRequested: boolean;
 }
 
 /**
@@ -212,7 +215,10 @@ export function negotiateReady(
   const backendRequested =
     Array.isArray(message.features) &&
     message.features.includes(WORKSHOP_BACKEND_FEATURE);
-  return { events, backendRequested };
+  const stackResultRequested =
+    Array.isArray(message.features) &&
+    message.features.includes(WORKSHOP_STACK_RESULT_FEATURE);
+  return { events, backendRequested, stackResultRequested };
 }
 
 export function desktopModuleUrl(

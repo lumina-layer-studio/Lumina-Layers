@@ -178,11 +178,12 @@ describe("Workshop backend RPC", () => {
 });
 
 describe("Workshop ready handshake negotiation", () => {
-  it("accepts 1.0.0, backend 1.1.0, and import/download 1.2.0 modules on this host", () => {
+  it("accepts 1.0.0 through 1.3.0 modules on this host", () => {
     expect(isAcceptedHandshakeApiVersion("1.0.0")).toBe(true);
     expect(isAcceptedHandshakeApiVersion("1.1.0")).toBe(true);
     expect(isAcceptedHandshakeApiVersion("1.2.0")).toBe(true);
-    expect(isAcceptedHandshakeApiVersion("1.3.0")).toBe(false);
+    expect(isAcceptedHandshakeApiVersion("1.3.0")).toBe(true);
+    expect(isAcceptedHandshakeApiVersion("1.4.0")).toBe(false);
     expect(isAcceptedHandshakeApiVersion("2.0.0")).toBe(false);
     expect(isAcceptedHandshakeApiVersion(1)).toBe(false);
   });
@@ -202,7 +203,15 @@ describe("Workshop ready handshake negotiation", () => {
     );
     expect(withBackend?.backendRequested).toBe(true);
     expect([...(withBackend?.events ?? [])]).toEqual(["ui.stateChanged"]);
+    expect(withBackend?.stackResultRequested).toBe(false);
     expect(negotiateReady(base, "fixture.backend", "1.0.0")?.backendRequested).toBe(false);
+    expect(
+      negotiateReady(
+        { ...base, apiVersion: "1.3.0", features: ["converter.stackResult"] },
+        "fixture.backend",
+        "1.0.0",
+      )?.stackResultRequested,
+    ).toBe(true);
     expect(negotiateReady({ ...base, apiVersion: "2.0.0" }, "fixture.backend", "1.0.0")).toBeNull();
     expect(negotiateReady(base, "fixture.other", "1.0.0")).toBeNull();
   });

@@ -98,6 +98,9 @@ describe("createWorkshopRpcHost", () => {
       "colorLibrary.read": "color-library.read",
       "handoff.image": "handoff.image",
       "material.import": "material.import",
+      "stackResult.read": "stack-result.read",
+      "swatchCard.generate": "swatch-card.export",
+      "swatchCard.download": "swatch-card.export",
       "ui.getState": null,
       "status.progress": null,
       "status.error": null,
@@ -734,5 +737,242 @@ describe("createWorkshopRpcHost", () => {
       },
     });
     expect(JSON.stringify(response)).not.toContain("rpcHost");
+  });
+
+  describe("Workshop API 1.3.0 swatch-card payload validation", () => {
+    const SNAPSHOT_ID = "snap_0000000000000001";
+    const LAYOUT = {
+      columns: 8,
+      swatchWidthMm: 12,
+      swatchHeightMm: 12,
+      gapMm: 1.6,
+      marginMm: 3,
+      spacerThickMm: null,
+      includeOrientationNotch: true,
+    };
+    const CARD_PAYLOAD = {
+      mode: "card",
+      snapshotId: SNAPSHOT_ID,
+      cardIndex: 1,
+      totalCards: 1,
+      cardTitle: "Card 1",
+      entryIds: ["e_0000000000000001"],
+      layout: LAYOUT,
+    };
+
+    function swatchHost(handler: WorkshopRpcHandler) {
+      return createWorkshopRpcHost(
+        hostOptions(
+          {
+            "swatchCard.generate": handler,
+            "swatchCard.download": handler,
+          },
+          ["swatch-card.export"],
+        ),
+      );
+    }
+
+    it("accepts the new layout fields and rejects out-of-range values", async () => {
+      const handler = vi.fn((payload: unknown) => payload);
+      const host = swatchHost(handler);
+
+      const accepted = await host.dispatch(
+        request(
+          "swatchCard.generate",
+          {
+            ...CARD_PAYLOAD,
+            layout: {
+              ...LAYOUT,
+              separateBacking: true,
+              enableCoating: true,
+              coatingHeightMm: 0.06,
+            },
+          },
+          "layout-ok",
+        ),
+      );
+      expect(accepted.ok).toBe(true);
+      expect(handler).toHaveBeenCalledWith(
+        expect.objectContaining({
+          layout: expect.objectContaining({
+            separateBacking: true,
+            enableCoating: true,
+            coatingHeightMm: 0.06,
+          }),
+        }),
+        expect.anything(),
+      );
+
+      for (const [name, layout] of [
+        ["coating-too-thick", { ...LAYOUT, coatingHeightMm: 0.13 }],
+        ["coating-too-thin", { ...LAYOUT, coatingHeightMm: 0.03 }],
+        ["backing-not-boolean", { ...LAYOUT, separateBacking: "yes" }],
+        ["coating-flag-not-boolean", { ...LAYOUT, enableCoating: 1 }],
+      ] as const) {
+        const response = await host.dispatch(
+          request(
+            "swatchCard.generate",
+            { ...CARD_PAYLOAD, layout },
+            name,
+          ),
+        );
+        expect(response).toMatchObject({
+          ok: false,
+          error: { code: "rpc-payload-invalid" },
+        });
+      }
+    });
+
+    it("accepts a bounded client-buffer download and the legacy token branch", async () => {
+      const handler = vi.fn((payload: unknown) => payload);
+      const host = swatchHost(handler);
+      const content = new Uint8Array([60, 104, 116, 109, 108, 62]).buffer;
+
+      const buffered = await host.dispatch(
+        request(
+          "swatchCard.download",
+          {
+            fileName: "CARD-01.html",
+            mimeType: "text/html;charset=utf-8",
+            content,
+          },
+          "buffer-ok",
+        ),
+      );
+      expect(buffered.ok).toBe(true);
+      expect(handler).toHaveBeenCalledWith(
+        {
+          fileName: "CARD-01.html",
+          mimeType: "text/html;charset=utf-8",
+          content,
+        },
+        expect.anything(),
+      );
+
+      const legacy = await host.dispatch(
+        request(
+          "swatchCard.download",
+          {
+            downloadToken: "dl_0000000000000001",
+            suggestedFileName: "CARD-01.zip",
+          },
+          "token-ok",
+        ),
+      );
+      expect(legacy.ok).toBe(true);
+      expect(handler).toHaveBeenCalledWith(
+        {
+          downloadToken: "dl_0000000000000001",
+          suggestedFileName: "CARD-01.zip",
+        },
+        expect.anything(),
+      );
+    });
+
+    it("rejects mixed, traversal, mismatched, empty, and non-ArrayBuffer payloads", async () => {
+      const handler = vi.fn();
+      const host = swatchHost(handler);
+      const cases: Array<[string, Record<string, unknown>]> = [
+        [
+          "token-and-buffer",
+          {
+            downloadToken: "dl_0000000000000001",
+            fileName: "CARD-01.html",
+            mimeType: "text/html;charset=utf-8",
+            content: new ArrayBuffer(1),
+          },
+        ],
+        [
+          "path-traversal",
+          {
+            fileName: "../CARD-01.html",
+            mimeType: "text/html;charset=utf-8",
+            content: new ArrayBuffer(1),
+          },
+        ],
+        [
+          "backslash-name",
+          {
+            fileName: "dir\\CARD-01.html",
+            mimeType: "text/html;charset=utf-8",
+            content: new ArrayBuffer(1),
+          },
+        ],
+        [
+          "mime-mismatch",
+          {
+            fileName: "CARD-01.html",
+            mimeType: "image/png",
+            content: new ArrayBuffer(1),
+          },
+        ],
+        [
+          "dangerous-extension",
+          {
+            fileName: "CARD-01.exe",
+            mimeType: "text/html;charset=utf-8",
+            content: new ArrayBuffer(1),
+          },
+        ],
+        [
+          "empty-buffer",
+          {
+            fileName: "CARD-01.html",
+            mimeType: "text/html;charset=utf-8",
+            content: new ArrayBuffer(0),
+          },
+        ],
+        [
+          "typed-array",
+          {
+            fileName: "CARD-01.html",
+            mimeType: "text/html;charset=utf-8",
+            content: new Uint8Array(1),
+          },
+        ],
+        [
+          "shared-buffer",
+          {
+            fileName: "CARD-01.html",
+            mimeType: "text/html;charset=utf-8",
+            content: new SharedArrayBuffer(1),
+          },
+        ],
+      ];
+
+      for (const [name, payload] of cases) {
+        const response = await host.dispatch(
+          request("swatchCard.download", payload, name),
+        );
+        expect(response).toMatchObject({
+          ok: false,
+          error: { code: "rpc-payload-invalid" },
+        });
+      }
+      expect(handler).not.toHaveBeenCalled();
+    });
+
+    it("rejects client buffers above 16 MiB with rpc-binary-too-large", async () => {
+      const handler = vi.fn();
+      const host = swatchHost(handler);
+
+      const response = await host.dispatch(
+        request(
+          "swatchCard.download",
+          {
+            fileName: "CARD-01.png",
+            mimeType: "image/png",
+            content: new ArrayBuffer(16 * 1024 * 1024 + 1),
+          },
+          "too-large",
+        ),
+      );
+
+      expect(response).toMatchObject({
+        ok: false,
+        error: { code: "rpc-binary-too-large" },
+      });
+      expect(handler).not.toHaveBeenCalled();
+    });
   });
 });

@@ -170,10 +170,14 @@ publisher or trust changes still require separate review.
 | `color-library.read` | `client.colorLibrary.read()` | 只返回规范化色库，不暴露 LUT、耗材档案路径或私有状态 |
 | `handoff.image` | `client.handoff.image()` | 重新校验 PNG、像素、物理尺寸、色库身份和 1 MiB 配方信封 |
 | `material.import` | `client.materials.import()` | 每次调用都由宿主对话框确认；每次一个 Stage-A 耗材归档，最多 8 MiB；复用耗材库导入器校验与回滚；仅限本机或桌面宿主（Workshop API 1.2.0） |
+| `stack-result.read` | `client.stackResult.read()` | 只读取主工作区**已提交**的叠色快照；未提交编辑返回 `stack-result-uncommitted`；不暴露 `session_id`、路径或磁盘位置（Workshop API 1.3.0） |
+| `swatch-card.export` | `client.swatchCard.generate()` / `.download()` | 单卡最多 256 色、整套最多 256 卡；每模块同时只生成一张；下载由宿主顶层受信窗口触发（Workshop API 1.3.0） |
 
 | Permission | SDK call | Host boundary |
 | --- | --- | --- |
 | `material.import` | `client.materials.import()` | A host dialog confirms every call; one Stage-A material archive per call, at most 8 MiB; validated and rolled back by the material-library importer; local or desktop hosts only (Workshop API 1.2.0) |
+| `stack-result.read` | `client.stackResult.read()` | Reads only the main workspace's **committed** stack snapshot; uncommitted edits fail with `stack-result-uncommitted`; never exposes `session_id`, paths, or disk locations (Workshop API 1.3.0) |
+| `swatch-card.export` | `client.swatchCard.generate()` / `.download()` | At most 256 colors per card and 256 cards per deck; one generation per module at a time; downloads are triggered by the trusted top-level host window (Workshop API 1.3.0) |
 
 权限理由会显示给用户。更新新增权限时，宿主必须再次确认，拒绝后旧版本继续可用。
 v1 没有一般网络权限。
@@ -205,7 +209,8 @@ await client.lifecycle.ready();
 并防止迟到的 `getState()` 返回值覆盖新状态；旧宿主不发送事件时仍可读取初始状态。
 
 握手必须在 iframe load 后 10 秒内完成。普通请求默认 30 秒，图片交接 120 秒，
-原生图片选择器最多等待 5 分钟；控制消息不超过 1 MiB，单次二进制不超过 64 MiB。
+色卡生成 180 秒，原生图片选择器最多等待 5 分钟；控制消息不超过 1 MiB，单次二进制
+不超过 64 MiB。
 错误应使用稳定的 kebab-case 代码，用户消息不能包含堆栈、路径、令牌或原始项目内容。
 
 ## 项目、迁移与配方信封
@@ -371,6 +376,114 @@ retryable), and `material-import-outcome-unknown` (cancelled or closed after
 commit). The call works
 only where the material library itself accepts imports. Synthetic fixture
 handlers return a fixed `fixture-material` result without touching the library.
+
+## 叠色结果与色卡导出（Workshop API 1.3.0）/ Stack results and swatch cards
+
+需要读取主工作区叠色配方并导出实体色卡的模块，可显式声明两项通用权限。它们与
+`material.import` 一样由宿主侧契约承接，旧版 1.0.0–1.2.0 模块无需修改。
+
+- manifest 声明 `stack-result.read`（`stackResult.read`）或 `swatch-card.export`
+  （`swatchCard.generate`、`swatchCard.download`），`workshopApi.min` 至少为
+  `1.3.0`；模块以 `features: ["converter.stackResult"]` 连接。
+- `stackResult.read` 只读取**已提交**的转换会话。若主工作区仍有挂起、未知或失败的
+  编辑，返回可重试的 `stack-result-uncommitted`。快照包含 `snapshotId`、
+  `contentRevision`、PNG 预览、唯一 `(matchedRgb, layerStackTopToBottom)` 条目
+  （含 CIE L\*a\*b\* / L\*C\*h° 坐标）和紧凑 `Uint16Array` 像素归属图；PNG 与索引
+  合计受 64 MiB 二进制预算限制，超出返回 `rpc-binary-too-large`。返回的
+  `snapshotId` 是宿主签发的模块作用域不透明令牌，不包含 `session_id` 或路径。
+- `swatchCard.generate` 只接受封闭的 `card` 与 `bundle` 两种模式：`card` 的
+  `entryIds` 为 1–256 个唯一 `e_` 条目，`cardIndex`/`totalCards` 为 1–256；
+  `bundle` 的 `cardDownloadTokens` 为 2–256 个唯一 `dl_` 令牌。宿主将原始
+  `Top2Bottom` 材质矩阵交给零重算管线导出 `.3mf`，多卡打包为 `.zip`，并注册
+  `FileRegistry`（TTL 3600 秒）。每模块同时只允许一次生成，超出返回
+  `swatch-card-busy`；未知条目返回 `swatch-card-entry-unknown`。
+- 生成返回 `{ kind, artifact }`，其中 `artifact.downloadToken` 是宿主签发的
+  模块作用域令牌。`swatchCard.download` 先校验归属、存活与资源可用性，再由宿主
+  顶层受信文档通过 `<a download>` 触发下载（因此通过 Electron
+  `isAllowedWorkshopDownload`）。跨模块、未知或过期令牌返回
+  `swatch-card-download-expired`；快照过期/内容变更返回 `stack-snapshot-expired`
+  或 `stack-snapshot-stale`。
+- 瞬态快照句柄与下载令牌只存在于宿主内存，绝不进入诊断信息、Bug 报告或错误消息。
+- 可选 `layout` 字段（Workshop API 1.3.0 的一部分）：`layout` 新增可选
+  `separateBacking`（默认 `false`）、`enableCoating`（默认 `false`）与
+  `coatingHeightMm`（`0.04..0.12`，默认 `0.08`）；未设置时请求体与旧版完全一致。
+  `swatchCard.download` 新增封闭的客户端缓冲分支
+  `{ fileName, mimeType, content }`，不可与 `downloadToken` 混用；仅允许纯 ASCII
+  的 `.html`/`.png`/`.svg` 基名并与 `text/html;charset=utf-8`/`image/png`/
+  `image/svg+xml` 严格配对，`content` 必须为 1 字节–16 MiB 的普通 `ArrayBuffer`
+  （超限返回 `rpc-binary-too-large`，其余非法入参返回 `rpc-payload-invalid`）。
+  宿主将字节拷贝到顶层同源 `blob:` URL 后触发受信 `<a download>`，并在 60 秒或
+  桥 `dispose()` 时 `revokeObjectURL`；字节、blob URL 与令牌绝不写入日志或诊断。
+
+A module that needs the main workspace's stack recipes and printable swatch cards
+can declare two generic permissions. Like `material.import`, the host carries
+the contract until the pinned SDK exports it, and 1.0.0–1.2.0 modules are
+unaffected.
+
+- The manifest declares `stack-result.read` (`stackResult.read`) or
+  `swatch-card.export` (`swatchCard.generate`, `swatchCard.download`) with
+  `workshopApi.min >= 1.3.0`, and the module connects with
+  `features: ["converter.stackResult"]`.
+- `stackResult.read` reads only a **committed** converter session; pending,
+  unknown, or failed edits return the retryable `stack-result-uncommitted`. The
+  snapshot carries `snapshotId`, `contentRevision`, a PNG preview, unique
+  `(matchedRgb, layerStackTopToBottom)` entries with CIE L\*a\*b\* / L\*C\*h°
+  coordinates, and a compact `Uint16Array` pixel map. PNG plus index buffer share
+  the 64 MiB binary budget (`rpc-binary-too-large` above it). The returned
+  `snapshotId` is a host-minted module-scoped opaque token with no `session_id`
+  or path.
+- `swatchCard.generate` accepts only the closed `card` and `bundle` modes. A card
+  carries 1–256 unique `e_` entry IDs with `cardIndex`/`totalCards` in 1–256; a
+  bundle carries 2–256 unique `dl_` tokens. The host feeds the exact
+  `Top2Bottom` material matrix into the zero-requantization pipeline for `.3mf`
+  output, packs multiple cards into `.zip`, and registers the result with
+  `FileRegistry` (3600 s TTL). One generation per module runs at a time
+  (`swatch-card-busy` otherwise); unknown entries return
+  `swatch-card-entry-unknown`.
+- Generation returns `{ kind, artifact }` where `artifact.downloadToken` is a
+  host-minted module-scoped token. `swatchCard.download` checks ownership,
+  liveness, and resource availability, then triggers `<a download>` in the
+  trusted top-level host document (passing Electron
+  `isAllowedWorkshopDownload`). Cross-module, unknown, or expired tokens return
+  `swatch-card-download-expired`; expired or changed snapshots return
+  `stack-snapshot-expired` or `stack-snapshot-stale`.
+- Committed-session guard (still Workshop API 1.3.0, additive): `swatchCard.generate` rejects
+  pending, unknown, or failed edits in both `card` and `bundle` modes with the
+  same retryable `stack-result-uncommitted` as `stackResult.read`. A card
+  request that keeps `useActiveConverterTarget` enabled forwards all seven
+  active target fields — `printerId`, `slicer`, `nozzleSize`,
+  `deviceProfileId`, `buildPlateId`, `custom3mfTemplateId`, and
+  `enableWipeTowerAutoPlacement` — omitting only fields the host did not set.
+  Requests still in flight across a bridge `dispose()`/`activate()` cycle are
+  aborted and never publish snapshot/download tokens into the new lifecycle
+  generation.
+- Transient snapshot handles and download tokens live only in host memory and
+  never enter diagnostics, bug reports, or error messages.
+- Optional `layout` fields (part of Workshop API 1.3.0): `layout` also accepts
+  optional `separateBacking` (default `false`), `enableCoating` (default
+  `false`), and `coatingHeightMm` (`0.04..0.12`, default `0.08`); omitting them
+  keeps the request body identical to earlier 1.3.0 requests. `swatchCard.download` adds a
+  closed client-buffer branch `{ fileName, mimeType, content }` that cannot be
+  combined with `downloadToken`: only ASCII `.html`/`.png`/`.svg` basenames
+  paired with `text/html;charset=utf-8`/`image/png`/`image/svg+xml`, and
+  `content` must be a plain `ArrayBuffer` of 1 byte–16 MiB (above the cap
+  `rpc-binary-too-large`, otherwise malformed input `rpc-payload-invalid`). The
+  host copies the bytes into a top-level same-origin `blob:` URL, clicks the
+  trusted `<a download>`, and revokes the URL after 60 s or on bridge dispose.
+  Bytes, blob URLs, and tokens never reach logs or diagnostics.
+- 宿主侧实现位置（Workshop API 1.3.0）：HTTP 契约位于
+  `frontend/src/api/swatchCard.ts`；已提交会话守卫（`editorRevision` /
+  `previewCommitGuard`）、模块作用域 `snap_`/`dl_` 不透明令牌、每模块单代生成限制
+  与顶层受信下载位于 `frontend/src/workshop/stackSwatchBridge.ts`；宿主回归测试为
+  `frontend/src/__tests__/workshop-stack-swatch.test.ts`。原始 `session_id`、
+  `/api/files/...` 地址与磁盘路径都不会暴露给沙箱。
+- Host-side implementation (Workshop API 1.3.0): the HTTP contract lives in
+  `frontend/src/api/swatchCard.ts`; the committed-session guard
+  (`editorRevision` / `previewCommitGuard`), module-scoped opaque `snap_`/`dl_`
+  tokens, one-generation-per-module limit, and trusted top-level download live in
+  `frontend/src/workshop/stackSwatchBridge.ts`; host regression coverage is
+  `frontend/src/__tests__/workshop-stack-swatch.test.ts`. Raw `session_id`
+  values, `/api/files/...` URLs, and disk paths are never exposed to the sandbox.
 
 ## 模块后端（Workshop API 1.1.0–1.2.0）
 

@@ -1,7 +1,8 @@
-import type {
-  HostWorkshopRpcMethod,
-  WorkshopMaterialImportRequest,
-  WorkshopModuleIdentity,
+import {
+  WORKSHOP_SWATCH_CLIENT_DOWNLOAD_MAX_BYTES,
+  type HostWorkshopRpcMethod,
+  type WorkshopMaterialImportRequest,
+  type WorkshopModuleIdentity,
 } from "../contracts";
 
 
@@ -27,6 +28,28 @@ const MAX_MATERIAL_SUMMARY_NOTES = 8;
 const MAX_MATERIAL_SUMMARY_TEXT = 120;
 const BACKEND_MIME_TYPE =
   /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$/;
+
+/** Workshop API 1.3.0 opaque identities (never session IDs or paths). */
+const OPAQUE_SNAPSHOT_ID = /^snap_[A-Za-z0-9_-]{16,64}$/;
+const OPAQUE_DOWNLOAD_TOKEN = /^dl_[A-Za-z0-9_-]{16,64}$/;
+const STACK_ENTRY_ID = /^e_[0-9a-f]{16}$/;
+const SWATCH_FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(3mf|zip)$/;
+/** Client-buffer download branch: pure ASCII basename, paired suffix set. */
+const SWATCH_CLIENT_FILE_NAME =
+  /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(html|png|svg)$/;
+const SWATCH_CLIENT_MIME_BY_EXTENSION = {
+  html: "text/html;charset=utf-8",
+  png: "image/png",
+  svg: "image/svg+xml",
+} as const;
+const MAX_SWATCH_COLUMNS = 16;
+const MAX_SWATCH_CARDS = 256;
+const MAX_SWATCH_ENTRIES = 256;
+const MAX_SWATCH_TEXT = 120;
+
+/** Aggregate binary budget for one `stackResult.read` snapshot (64 MiB). */
+export const WORKSHOP_STACK_RESULT_BINARY_MAX_BYTES =
+  WORKSHOP_RPC_BINARY_PAYLOAD_BYTES;
 
 export type RpcPayloadValidationCode =
   | "rpc-payload-invalid"
@@ -711,6 +734,306 @@ function validateMaterialImport(
   };
 }
 
+function integerBetween(
+  value: unknown,
+  minimum: number,
+  maximum: number,
+): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= minimum &&
+    value <= maximum
+  );
+}
+
+function numberBetween(
+  value: unknown,
+  minimum: number,
+  maximum: number,
+): value is number {
+  return finiteNumber(value) && value >= minimum && value <= maximum;
+}
+
+function validateStackResultRead(payload: unknown): unknown {
+  if (
+    !isRecord(payload) ||
+    !hasOnlyKeys(payload, [], ["includePreviewPng", "includePixelMap"]) ||
+    ("includePreviewPng" in payload &&
+      typeof payload.includePreviewPng !== "boolean") ||
+    ("includePixelMap" in payload &&
+      typeof payload.includePixelMap !== "boolean")
+  ) {
+    return invalidPayload("Workshop stack-result read request is invalid.");
+  }
+  return {
+    includePreviewPng: payload.includePreviewPng !== false,
+    includePixelMap: payload.includePixelMap !== false,
+  };
+}
+
+function validateSwatchCardLayout(value: unknown): unknown {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(
+      value,
+      [
+        "columns",
+        "swatchWidthMm",
+        "swatchHeightMm",
+        "gapMm",
+        "marginMm",
+        "includeOrientationNotch",
+      ],
+      [
+        "spacerThickMm",
+        "separateBacking",
+        "enableCoating",
+        "coatingHeightMm",
+      ],
+    ) ||
+    !integerBetween(value.columns, 1, MAX_SWATCH_COLUMNS) ||
+    !numberBetween(value.swatchWidthMm, 4.0, 40.0) ||
+    !numberBetween(value.swatchHeightMm, 4.0, 40.0) ||
+    !numberBetween(value.gapMm, 0.4, 10.0) ||
+    !numberBetween(value.marginMm, 1.0, 15.0) ||
+    ("spacerThickMm" in value &&
+      value.spacerThickMm !== null &&
+      !numberBetween(value.spacerThickMm, 0.2, 5.0)) ||
+    ("separateBacking" in value &&
+      typeof value.separateBacking !== "boolean") ||
+    ("enableCoating" in value &&
+      typeof value.enableCoating !== "boolean") ||
+    ("coatingHeightMm" in value &&
+      !numberBetween(value.coatingHeightMm, 0.04, 0.12)) ||
+    typeof value.includeOrientationNotch !== "boolean"
+  ) {
+    return invalidPayload("Workshop swatch-card layout is invalid.");
+  }
+  return {
+    columns: value.columns,
+    swatchWidthMm: value.swatchWidthMm,
+    swatchHeightMm: value.swatchHeightMm,
+    gapMm: value.gapMm,
+    marginMm: value.marginMm,
+    ...(value.spacerThickMm === null ||
+    typeof value.spacerThickMm === "number"
+      ? { spacerThickMm: value.spacerThickMm }
+      : {}),
+    includeOrientationNotch: value.includeOrientationNotch,
+    ...(typeof value.separateBacking === "boolean"
+      ? { separateBacking: value.separateBacking }
+      : {}),
+    ...(typeof value.enableCoating === "boolean"
+      ? { enableCoating: value.enableCoating }
+      : {}),
+    ...(typeof value.coatingHeightMm === "number"
+      ? { coatingHeightMm: value.coatingHeightMm }
+      : {}),
+  };
+}
+
+function validateSwatchCardGenerate(payload: unknown): unknown {
+  if (!isRecord(payload) || typeof payload.mode !== "string") {
+    return invalidPayload("Workshop swatch-card request is invalid.");
+  }
+  if (payload.mode === "card") {
+    if (
+      !hasOnlyKeys(
+        payload,
+        [
+          "mode",
+          "snapshotId",
+          "cardIndex",
+          "totalCards",
+          "cardTitle",
+          "entryIds",
+          "layout",
+        ],
+        ["useActiveConverterTarget"],
+      ) ||
+      typeof payload.snapshotId !== "string" ||
+      !OPAQUE_SNAPSHOT_ID.test(payload.snapshotId) ||
+      !integerBetween(payload.cardIndex, 1, MAX_SWATCH_CARDS) ||
+      !integerBetween(payload.totalCards, 1, MAX_SWATCH_CARDS) ||
+      (payload.cardIndex as number) > (payload.totalCards as number) ||
+      !summaryText(payload.cardTitle) ||
+      (payload.cardTitle as string).length > MAX_SWATCH_TEXT ||
+      !Array.isArray(payload.entryIds) ||
+      payload.entryIds.length < 1 ||
+      payload.entryIds.length > MAX_SWATCH_ENTRIES ||
+      !payload.entryIds.every(
+        (entryId) =>
+          typeof entryId === "string" && STACK_ENTRY_ID.test(entryId),
+      ) ||
+      new Set(payload.entryIds).size !== payload.entryIds.length ||
+      ("useActiveConverterTarget" in payload &&
+        typeof payload.useActiveConverterTarget !== "boolean")
+    ) {
+      return invalidPayload("Workshop swatch card request is invalid.");
+    }
+    return {
+      mode: "card",
+      snapshotId: payload.snapshotId,
+      cardIndex: payload.cardIndex,
+      totalCards: payload.totalCards,
+      cardTitle: payload.cardTitle,
+      entryIds: [...(payload.entryIds as string[])],
+      layout: validateSwatchCardLayout(payload.layout),
+      useActiveConverterTarget: payload.useActiveConverterTarget !== false,
+    };
+  }
+  if (payload.mode === "bundle") {
+    if (
+      !hasOnlyKeys(payload, [
+        "mode",
+        "snapshotId",
+        "bundleTitle",
+        "cardDownloadTokens",
+      ]) ||
+      typeof payload.snapshotId !== "string" ||
+      !OPAQUE_SNAPSHOT_ID.test(payload.snapshotId) ||
+      !summaryText(payload.bundleTitle) ||
+      (payload.bundleTitle as string).length > MAX_SWATCH_TEXT ||
+      !Array.isArray(payload.cardDownloadTokens) ||
+      payload.cardDownloadTokens.length < 2 ||
+      payload.cardDownloadTokens.length > MAX_SWATCH_CARDS ||
+      !payload.cardDownloadTokens.every(
+        (token) =>
+          typeof token === "string" && OPAQUE_DOWNLOAD_TOKEN.test(token),
+      ) ||
+      new Set(payload.cardDownloadTokens).size !==
+        payload.cardDownloadTokens.length
+    ) {
+      return invalidPayload("Workshop swatch bundle request is invalid.");
+    }
+    return {
+      mode: "bundle",
+      snapshotId: payload.snapshotId,
+      bundleTitle: payload.bundleTitle,
+      cardDownloadTokens: [...(payload.cardDownloadTokens as string[])],
+    };
+  }
+  return invalidPayload("Workshop swatch-card mode is not supported.");
+}
+
+function swatchClientMimeForFileName(fileName: string): string | null {
+  const dot = fileName.lastIndexOf(".");
+  if (dot < 0) {
+    return null;
+  }
+  const extension = fileName.slice(dot + 1).toLowerCase();
+  if (!Object.prototype.hasOwnProperty.call(
+    SWATCH_CLIENT_MIME_BY_EXTENSION,
+    extension,
+  )) {
+    return null;
+  }
+  return SWATCH_CLIENT_MIME_BY_EXTENSION[
+    extension as keyof typeof SWATCH_CLIENT_MIME_BY_EXTENSION
+  ];
+}
+
+function validateSwatchCardDownload(payload: unknown): unknown {
+  if (!isRecord(payload)) {
+    return invalidPayload("Workshop swatch-card download request is invalid.");
+  }
+  // Legacy branch: token downloads stay byte-compatible. A token can never be
+  // combined with client-buffer keys because `hasOnlyKeys` rejects extras.
+  if ("downloadToken" in payload) {
+    if (
+      !hasOnlyKeys(payload, ["downloadToken"], ["suggestedFileName"]) ||
+      typeof payload.downloadToken !== "string" ||
+      !OPAQUE_DOWNLOAD_TOKEN.test(payload.downloadToken) ||
+      ("suggestedFileName" in payload &&
+        (typeof payload.suggestedFileName !== "string" ||
+          !SWATCH_FILE_NAME.test(payload.suggestedFileName)))
+    ) {
+      return invalidPayload(
+        "Workshop swatch-card download request is invalid.",
+      );
+    }
+    return {
+      downloadToken: payload.downloadToken,
+      ...(typeof payload.suggestedFileName === "string"
+        ? { suggestedFileName: payload.suggestedFileName }
+        : {}),
+    };
+  }
+  // Closed client-buffer download branch: exact keys, strict suffix/MIME
+  // pairing, a plain ArrayBuffer, and a 1 byte..16 MiB payload.
+  if (
+    !hasOnlyKeys(payload, ["fileName", "mimeType", "content"]) ||
+    typeof payload.fileName !== "string" ||
+    !SWATCH_CLIENT_FILE_NAME.test(payload.fileName) ||
+    typeof payload.mimeType !== "string" ||
+    payload.mimeType !== swatchClientMimeForFileName(payload.fileName)
+  ) {
+    return invalidPayload("Workshop swatch-card download request is invalid.");
+  }
+  const content = payload.content;
+  if (
+    !(content instanceof ArrayBuffer) ||
+    (typeof SharedArrayBuffer !== "undefined" &&
+      content instanceof SharedArrayBuffer)
+  ) {
+    return invalidPayload(
+      "Workshop swatch-card download content must be a plain ArrayBuffer.",
+    );
+  }
+  if (content.byteLength > WORKSHOP_SWATCH_CLIENT_DOWNLOAD_MAX_BYTES) {
+    throw new RpcPayloadValidationError(
+      "rpc-binary-too-large",
+      "Workshop swatch-card download content exceeds 16 MiB.",
+    );
+  }
+  if (content.byteLength < 1) {
+    return invalidPayload(
+      "Workshop swatch-card download content must not be empty.",
+    );
+  }
+  return {
+    fileName: payload.fileName,
+    mimeType: payload.mimeType,
+    content,
+  };
+}
+
+/**
+ * Enforce the 64 MiB aggregate binary budget on a snapshot the host is about
+ * to hand to a module. The RPC schema permits one PNG plus one Uint16 buffer,
+ * so both count toward the same budget as other Workshop binary payloads.
+ * 校验即将交给模块的叠色快照二进制预算（PNG + 像素索引，合计 64 MiB）。
+ */
+export function assertStackResultBinaryBudget(
+  snapshot: unknown,
+  maximumBytes: number = WORKSHOP_STACK_RESULT_BINARY_MAX_BYTES,
+): void {
+  if (!isRecord(snapshot)) {
+    return;
+  }
+  let totalBytes = 0;
+  for (const [key, bufferKey] of [
+    ["previewImage", "pngBytes"],
+    ["pixelMap", "indexBuffer"],
+  ] as const) {
+    const value = snapshot[key];
+    if (!isRecord(value)) continue;
+    const buffer = value[bufferKey];
+    if (buffer instanceof ArrayBuffer) {
+      totalBytes += buffer.byteLength;
+    } else if (ArrayBuffer.isView(buffer)) {
+      totalBytes += buffer.byteLength;
+    }
+  }
+  if (totalBytes > maximumBytes) {
+    throw new RpcPayloadValidationError(
+      "rpc-binary-too-large",
+      "Workshop stack-result binary payload exceeds the RPC budget.",
+    );
+  }
+}
+
 export function validateMethodPayload(
   method: HostWorkshopRpcMethod,
   payload: unknown,
@@ -744,6 +1067,12 @@ export function validateMethodPayload(
       return validateHandoff(payload, identity);
     case "material.import":
       return validateMaterialImport(payload);
+    case "stackResult.read":
+      return validateStackResultRead(payload);
+    case "swatchCard.generate":
+      return validateSwatchCardGenerate(payload);
+    case "swatchCard.download":
+      return validateSwatchCardDownload(payload);
     case "status.progress":
       return validateProgress(payload);
     case "status.error":

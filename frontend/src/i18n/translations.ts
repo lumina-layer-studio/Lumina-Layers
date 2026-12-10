@@ -9698,6 +9698,14 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "经你确认后导入耗材到耗材库",
     en: "Import materials into the material library after you confirm",
   },
+  "workshop.manager.permission.stack-result.read": {
+    zh: "读取主工作区已提交的叠色预览结果",
+    en: "Read the committed stack preview from the main workspace",
+  },
+  "workshop.manager.permission.swatch-card.export": {
+    zh: "生成并下载叠色色卡 3MF/ZIP 及配套离线文件（HTML/SVG/PNG）",
+    en: "Generate and download stack swatch-card 3MF/ZIP and companion offline files (HTML/SVG/PNG)",
+  },
   "workshop.materialImport.title": {
     zh: "导入耗材",
     en: "Import material",

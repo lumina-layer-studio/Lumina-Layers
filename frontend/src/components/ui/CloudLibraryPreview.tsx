@@ -12,6 +12,7 @@ export interface CloudPreviewItem {
   name: string;
   originalName?: string;
   subtitle: string;
+  productCode?: string;
   metric?: string;
   thumbnail: CalibrationThumbnailProps;
   logo?: string;
@@ -165,13 +166,23 @@ export default function CloudLibraryPreview({
                   >
                     <span className="flex min-w-0 items-start gap-3.5">
                       <CalibrationThumbnail {...item.thumbnail} />
-                      <LibraryCardIdentity
-                        name={item.name}
-                        subtitle={item.subtitle}
-                        logo={item.logo}
-                        thumbnail={item.thumbnail}
-                        showMeta={false}
-                      />
+                      <span className="min-w-0 flex-1">
+                        <LibraryCardIdentity
+                          name={item.name}
+                          subtitle={item.subtitle}
+                          logo={item.logo}
+                          thumbnail={item.thumbnail}
+                          showMeta={false}
+                        />
+                        {item.productCode && (
+                          <span
+                            data-testid="cloud-card-product-code"
+                            className="mt-1 block truncate text-xs tabular-nums text-[var(--surface-text-muted)]"
+                          >
+                            #{item.productCode.replace(/^#+/, "")}
+                          </span>
+                        )}
+                      </span>
                     </span>
                     <LibraryCardPalette thumbnail={item.thumbnail} metric={item.metric} />
                   </button>

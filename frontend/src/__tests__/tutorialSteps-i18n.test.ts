@@ -4,7 +4,8 @@ import { translations } from "../i18n/translations";
 
 describe("beginner tutorial steps", () => {
   it("reference translation keys that exist with non-empty zh and en text", () => {
-    const problems = collectTutorialStepKeys().filter((key) => {
+    const keys = [...collectTutorialStepKeys(), "tutorial_final_esc_tip"];
+    const problems = keys.filter((key) => {
       const entry = translations[key];
       return !entry || !entry.zh.trim() || !entry.en.trim();
     });

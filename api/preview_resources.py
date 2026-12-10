@@ -24,6 +24,7 @@ from api.colorchecker_artifacts import (
 )
 from api.file_registry import FileRegistry
 from api.structured_logging import get_logger
+from core.errors import SourceImageTooLargeError
 from core.preview_sizing import preview_dimensions as _preview_dimensions
 from config import (
     COLORCHECKER_TEMP_TTL_SECONDS,
@@ -326,6 +327,14 @@ async def register_preview_resource_upload(
         )
     except ColorCheckerUnavailableError as exc:
         raise HTTPException(503, detail={"code": "colorchecker_unavailable", "message": _COLORCHECKER_PREVIEW_SERVICE_UNAVAILABLE_DETAIL, "recoverable": True}) from exc
+    except SourceImageTooLargeError as exc:
+        if resource_id:
+            with suppress(OSError, RuntimeError, ValueError):
+                registry.cleanup_file(resource_id)
+        if preview_id:
+            with suppress(OSError, RuntimeError, ValueError):
+                registry.cleanup_file(preview_id)
+        raise to_http_exception(exc, "preview") from exc
     except ColorCheckerCalibrationError as exc:
         raise HTTPException(
             status_code=422,
@@ -390,6 +399,8 @@ def register_preview_for_artifact(
             )
         except ColorCheckerUnavailableError as exc:
             raise HTTPException(503, detail={"code": "colorchecker_unavailable", "message": _COLORCHECKER_PREVIEW_SERVICE_UNAVAILABLE_DETAIL, "recoverable": True}) from exc
+        except SourceImageTooLargeError as exc:
+            raise to_http_exception(exc, "preview") from exc
         except ColorCheckerCalibrationError as exc:
             raise HTTPException(
                 status_code=422,

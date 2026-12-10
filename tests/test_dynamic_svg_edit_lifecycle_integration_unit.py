@@ -31,7 +31,7 @@ from utils import bambu_3mf_writer
 
 
 _FIXTURE_SVG = Path(__file__).parent / "fixtures" / "svg_vector" / (
-    "dynamic_material_lifecycle.svg"
+    "dynamic_material_banded.svg"
 )
 _FIXTURE_MATERIALS = Path(__file__).parent / "fixtures" / (
     "dynamic_material_materials"
@@ -211,6 +211,68 @@ def _generate_params() -> dict[str, object]:
     }
 
 
+@pytest.mark.parametrize("gradient", [False, True], ids=["solid-alpha", "gradient"])
+def test_svg_preview_and_immediate_export_share_compensation(tmp_path, monkeypatch, gradient):
+    app = create_app()
+    store = SessionStore(ttl=1800)
+    registry = FileRegistry()
+    app.dependency_overrides[get_session_store] = lambda: store
+    app.dependency_overrides[get_file_registry] = lambda: registry
+    pool = _InlineWorkerPool()
+    app.dependency_overrides[get_worker_pool] = lambda: pool
+    monkeypatch.setattr(material_lut_synthesis, "MATERIALS_DIR", str(_FIXTURE_MATERIALS))
+    monkeypatch.setattr(generate_router, "_record_material_archive_usage_safe", lambda **kwargs: None)
+    client = TestClient(app)
+    paint = 'url(#fade)' if gradient else '#d84852'
+    definitions = ('<defs><linearGradient id="fade"><stop stop-color="#d84852"/>'
+                   '<stop offset="1" stop-color="#33539a"/></linearGradient></defs>') if gradient else ""
+    artwork = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80">'
+        f'{definitions}<path d="M4 10H74V70H4Z" fill="#33539a"/>'
+        f'<path d="M30 14C48 3 91 6 112 24L105 65H26Z" fill="{paint}" opacity=".64"/>'
+        '<circle cx="64" cy="42" r="19" fill="#c5c23b" fill-opacity=".45"/></svg>'
+    )
+    artwork_path = tmp_path / ("translucent-gradient.svg" if gradient else "translucent-solid.svg")
+    artwork_path.write_text(artwork, encoding="utf-8")
+    try:
+        form = {**_preview_form_data(), "material_dynamic_layer_count_enabled": "false",
+                "svg_hole_compensation_enabled": "true"}
+        preview = client.post("/api/convert/preview", data=form, files={
+            "image": (artwork_path.name, artwork_path.read_bytes(), "image/svg+xml"),
+        })
+        assert preview.status_code == 200, preview.text
+        result = preview.json()
+        assert result["svg_hole_compensation_enabled"] is not gradient
+        sid = result["session_id"]
+        cache = hydrate_preview_cache(store.get(sid)["preview_cache"])
+        assert cache["modeling_mode"] == ("high-fidelity" if gradient else "vector")
+        if not gradient:
+            with open(cache["vector_parse_clip_cache_path"], "rb") as handle:
+                geometry = pickle.load(handle)["entry"]
+            assert geometry["geometry_stage_timings"]["geometry_backend"] == "native"
+        params = {
+            **_generate_params(), "material_dynamic_layer_count_enabled": False,
+            "svg_hole_compensation_enabled": result["svg_hole_compensation_enabled"],
+        }
+        export = client.post("/api/convert/generate", json={"session_id": sid, "params": params})
+        assert export.status_code == 200, export.text
+        downloaded = client.get(export.json()["download_url"])
+        assert downloaded.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(downloaded.content)) as archive:
+            assert archive.testzip() is None
+            settings = json.loads(archive.read("Metadata/project_settings.config"))
+            assert settings["filament_colour"]
+            parts = ET.fromstring(archive.read("Metadata/model_settings.config"))
+            assert parts.findall(".//part")
+        assert _threemf_z_span(downloaded.content) > 0
+        print(f"{cache['modeling_mode']}: preview {preview.status_code}, export {export.status_code}, "
+              f"download {downloaded.status_code}, 3MF {len(downloaded.content)} bytes")
+    finally:
+        client.close()
+        store.clear_all()
+        registry.clear_all()
+
+
 @pytest.mark.parametrize("batch_regions", [False, True], ids=["single", "batch"])
 def test_dynamic_svg_edit_lifecycle_keeps_native_geometry_and_export_recipes(
     monkeypatch,
@@ -218,8 +280,8 @@ def test_dynamic_svg_edit_lifecycle_keeps_native_geometry_and_export_recipes(
 ) -> None:
     """Keep dynamic SVG recipes consistent through edit, GLB, 3MF and tiles.
 
-    The fixture includes original paths, a compound path, and a true SVG
-    gradient.  The test makes one spatial replacement, one gradient-region
+    The fixture includes original paths, a compound path, and solid color
+    bands. The test makes one spatial replacement, one gradient-region
     replacement, and one short custom recipe before exercising both normal and
     native large-format cached generation.
     """
@@ -802,6 +864,87 @@ def test_dynamic_svg_global_replacement_rebuilds_exact_recipe_after_fresh_previe
         assert threemf_recipes
         assert all(expected_print_recipe in recipes for recipes in build_recipes)
         assert threemf_recipes == build_recipes
+    finally:
+        client.close()
+        store.clear_all()
+        registry.clear_all()
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize("snapshot_version", [1, 2])
+def test_gradient_material_svg_snapshot_reopens_and_refreshes(
+    monkeypatch: pytest.MonkeyPatch, snapshot_version: int,
+) -> None:
+    """Replay the logical vector recipe against its effective raster checkpoint."""
+    from api.selection_state import pack_applied_region_mask
+    from api.preview_cache_artifacts import hydrate_preview_cache_for_worker
+
+    svg = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="6" height="4"><defs>'
+        b'<linearGradient id="fade"><stop stop-color="red"/>'
+        b'<stop offset="1" stop-color="#be444c"/></linearGradient></defs>'
+        b'<rect width="6" height="4" fill="url(#fade)" fill-opacity="0.5"/></svg>'
+    )
+    monkeypatch.setattr(material_lut_synthesis, "MATERIALS_DIR", str(_FIXTURE_MATERIALS))
+    monkeypatch.setattr(replace_router, "_schedule_or_run_overridden_glb_build", lambda *args, **kwargs: None)
+    app = create_app()
+    store = SessionStore(ttl=1800)
+    registry = FileRegistry()
+    pool = _InlineWorkerPool()
+    app.dependency_overrides[get_session_store] = lambda: store
+    app.dependency_overrides[get_file_registry] = lambda: registry
+    app.dependency_overrides[get_worker_pool] = lambda: pool
+    form = _preview_form_data()
+    form.update(target_width_mm="0.6", svg_pixels_per_mm="10", material_max_layer_count="30", material_layer_count="30", material_layer_height_mm="0.04")
+    client = TestClient(app, raise_server_exceptions=False)
+    try:
+        payload: bytes | None = None
+        expected: np.ndarray | None = None
+        for iteration in range(3):
+            files = {"image": ("gradient.svg", svg, "image/svg+xml")}
+            if payload is not None:
+                files["project_editor"] = ("editor.zip", payload, "application/zip")
+            response = client.post("/api/convert/preview", data=form, files=files)
+            assert response.status_code == 200, response.text
+            sid = response.json()["session_id"]
+            if payload is not None:
+                restored = client.post(f"/api/convert/editor-project/{sid}/restore", files={"file": ("editor.zip", payload, "application/zip")}, data={"operation_id": f"reopen-{iteration}"})
+                assert restored.status_code == 200, restored.text
+            session = store.get(sid)
+            cache = hydrate_preview_cache_for_worker(session["preview_cache"], mmap=False)
+            assert session["modeling_mode"] == "vector"
+            assert cache["modeling_mode"] == "high-fidelity"
+            assert cache["material_matrix"].shape[2] == 30
+            if expected is not None:
+                np.testing.assert_array_equal(cache["material_matrix"], expected)
+                np.testing.assert_array_equal(session["editor_selection_mask"], mask)
+                assert session["recipe_overrides"][0]["recipe"] == [(iteration - 1) % 4] * 5
+            baseline = cache["original_material_matrix"].copy()
+            detected = client.post("/api/convert/region-detect", json={"session_id": sid, "x": 0, "y": 0})
+            assert detected.status_code == 200, detected.text
+            replaced = client.post("/api/convert/region-replace", json={"session_id": sid, "replacement_color": ["#686868", "#787878", "#898989"][iteration]})
+            assert replaced.status_code == 200, replaced.text
+            session = store.get(sid)
+            cache = hydrate_preview_cache_for_worker(session["preview_cache"], mmap=False)
+            np.testing.assert_array_equal(cache["original_material_matrix"], baseline)
+            mask = np.zeros(cache["material_matrix"].shape[:2], dtype=bool)
+            mask[0, 0] = True
+            cache["material_matrix"][mask] = -1
+            cache["material_matrix"][0, 0, :5] = iteration % 4
+            np.testing.assert_array_equal(cache["original_material_matrix"], baseline)
+            session["preview_cache"] = cache
+            session["editor_selection_mask"] = mask
+            session["recipe_overrides"] = [{"region_id": "saved-region", "recipe": [iteration % 4] * 5, "layer_order": "Top2Bottom"}]
+            session["recipe_override_applied_masks"] = {"saved-region": pack_applied_region_mask(mask)}
+            expected = cache["material_matrix"].copy()
+            exported = client.get(f"/api/convert/editor-project/{sid}")
+            assert exported.status_code == 200, exported.text
+            payload = exported.content
+            if snapshot_version == 1:
+                import gzip
+                from test_editor_project_unit import _legacy_document
+                payload = gzip.compress(json.dumps(_legacy_document(payload)).encode())
+            store.close(sid)
     finally:
         client.close()
         store.clear_all()

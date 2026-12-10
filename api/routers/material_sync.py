@@ -437,13 +437,19 @@ async def material_sync_install_from_registry(
         )
 
     try:
+        from core.single_stage import material_sync as material_sync_module
+
+        resolved_display = material_sync_module._resolve_sync_display(
+            catalog_entry.get("display"),
+            catalog_entry.get("calibration_provenance"),
+        )
         result = await asyncio.to_thread(
             install_material_registry_package,
             package_url=str(catalog_entry.get("package_url") or ""),
             package_sha256=str(catalog_entry.get("package_sha256") or ""),
             material_id=payload.material_id,
             revision_id=payload.revision_id,
-            display=catalog_entry.get("display"),
+            display=resolved_display,
             channel=catalog_entry.get("channel"),
         )
     except CoreError as exc:

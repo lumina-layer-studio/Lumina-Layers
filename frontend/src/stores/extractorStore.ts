@@ -19,12 +19,22 @@ import {
   type ColorcheckerDisplaySummary,
 } from "../api/extractor";
 import type { ExtractorPaletteEntry } from "../api/types";
-import { apiErrorToVisibleMessage, downloadResourceBlob } from "../api/client";
+import {
+  apiErrorToVisibleMessage,
+  downloadResourceBlob,
+  extractApiErrorMeta,
+} from "../api/client";
 import { clampValue } from "./converter";
 import { uploadImagePreview } from "../api/system";
 import { tRuntime } from "../i18n/runtime";
 import { normalizeResourceUrl } from "../utils/resourceUrl";
 import { rememberDerivedImageSource } from "../utils/sourceFileOrigins";
+import {
+  isPassthroughCardImage,
+  normalizeCardImageFile,
+} from "../utils/cardImageNormalize";
+
+let imageSelectionGeneration = 0;
 
 export const RAW_EXTENSIONS = new Set([
   ".dng",
@@ -63,6 +73,10 @@ function visibleExtractorError(error: unknown, fallback: string): string {
 }
 
 function rawPreviewFailureMessage(error: unknown): string {
+  const meta = extractApiErrorMeta(error);
+  if (meta.statusCode === 413 || meta.code === "source_image_too_large") {
+    return visibleExtractorError(error, tRuntime("api_error_source_image_too_large"));
+  }
   const detail = visibleExtractorError(error, tRuntime("api_error_http_default"));
   return tRuntime("extractor_raw_preview_failed", { error: detail });
 }
@@ -186,7 +200,7 @@ export interface ExtractorState {
 // ========== Actions Interface ==========
 
 export interface ExtractorActions {
-  setImageFile: (file: File | null) => void;
+  setImageFile: (file: File | null) => Promise<void>;
   rotateImage: () => Promise<void>;
   setColorMode: (mode: ExtractorColorMode) => void;
   setPage: (page: ExtractorPage) => void;
@@ -313,8 +327,9 @@ export const useExtractorStore = create<ExtractorState & ExtractorActions>(
 
     setImageFile: (file: File | null) => {
       if (get().isLoading) {
-        return;
+        return Promise.resolve();
       }
+      const selectionId = ++imageSelectionGeneration;
       // Revoke previous blob URL to avoid memory leaks
       const prev = get().imagePreviewUrl;
       if (prev && prev.startsWith("blob:")) {
@@ -362,9 +377,10 @@ export const useExtractorStore = create<ExtractorState & ExtractorActions>(
           originalPreviewWidth: null,
           originalPreviewHeight: null,
           colorcheckerSummary: null,
+          error: null,
           ...correctionDefaults,
         });
-        return;
+        return Promise.resolve();
       }
 
       const ccEnabled = get().colorchecker_enabled;
@@ -394,65 +410,104 @@ export const useExtractorStore = create<ExtractorState & ExtractorActions>(
         originalPreviewWidth: null,
         originalPreviewHeight: null,
         colorcheckerSummary: null,
+        error: null,
         ...correctionDefaults,
       } as const;
 
-      // --- CC enabled: store file, skip active preview, open dialog ---
-      if (ccEnabled) {
-        set({
-          imageFile: file,
-          imagePreviewUrl: null,
-          imageNaturalWidth: null,
-          imageNaturalHeight: null,
-          colorchecker_phase: "calibrating",
-          ...resetFields,
-        });
-        return;
-      }
-
-      // --- Normal flow (CC off) ---
-      if (isRawFile(file)) {
-        set({
-          imageFile: file,
-          imagePreviewUrl: null,
-          imageNaturalWidth: null,
-          imageNaturalHeight: null,
-          colorchecker_phase: null,
-          ...resetFields,
-        });
-        uploadImagePreview(file)
-          .then(({ preview_url, width, height }) => {
-            set({
-              imagePreviewUrl: preview_url,
-              imageNaturalWidth: width,
-              imageNaturalHeight: height,
-            });
-          })
-          .catch((err) => {
-            set({ error: rawPreviewFailureMessage(err) });
+      const applySelectedFile = (selectedFile: File, enabledCc: boolean) => {
+        // --- CC enabled: store file, skip active preview, open dialog ---
+        if (enabledCc) {
+          set({
+            imageFile: selectedFile,
+            imagePreviewUrl: null,
+            imageNaturalWidth: null,
+            imageNaturalHeight: null,
+            ...resetFields,
+            colorchecker_enabled: true,
+            colorchecker_phase: "calibrating",
           });
-        return;
+          return;
+        }
+
+        // --- Normal flow (CC off) ---
+        if (isRawFile(selectedFile)) {
+          set({
+            imageFile: selectedFile,
+            imagePreviewUrl: null,
+            imageNaturalWidth: null,
+            imageNaturalHeight: null,
+            ...resetFields,
+            colorchecker_enabled: false,
+            colorchecker_phase: null,
+          });
+          uploadImagePreview(selectedFile)
+            .then(({ preview_url, width, height }) => {
+              if (selectionId !== imageSelectionGeneration) {
+                return;
+              }
+              set({
+                imagePreviewUrl: preview_url,
+                imageNaturalWidth: width,
+                imageNaturalHeight: height,
+              });
+            })
+            .catch((err) => {
+              if (selectionId !== imageSelectionGeneration) {
+                return;
+              }
+              set({ error: rawPreviewFailureMessage(err) });
+            });
+          return;
+        }
+
+        const previewUrl = URL.createObjectURL(selectedFile);
+
+        set({
+          imageFile: selectedFile,
+          imagePreviewUrl: previewUrl,
+          imageNaturalWidth: null,
+          imageNaturalHeight: null,
+          ...resetFields,
+          colorchecker_enabled: false,
+          colorchecker_phase: null,
+        });
+
+        // Load image to get natural dimensions
+        const img = new Image();
+        img.onload = () => {
+          if (selectionId !== imageSelectionGeneration) {
+            return;
+          }
+          set({
+            imageNaturalWidth: img.naturalWidth,
+            imageNaturalHeight: img.naturalHeight,
+          });
+        };
+        img.src = previewUrl;
+      };
+
+      if (isPassthroughCardImage(file)) {
+        applySelectedFile(file, ccEnabled);
+        return Promise.resolve();
       }
 
-      const previewUrl = URL.createObjectURL(file);
-
-      // Load image to get natural dimensions
-      const img = new Image();
-      img.onload = () => {
-        set({
-          imageNaturalWidth: img.naturalWidth,
-          imageNaturalHeight: img.naturalHeight,
-        });
-      };
-      img.src = previewUrl;
-
+      // Clear active file & preview until normalization finishes so coordinates
+      // always match the uploaded file dimensions.
       set({
-        imageFile: file,
-        imagePreviewUrl: previewUrl,
+        imageFile: null,
+        imagePreviewUrl: null,
         imageNaturalWidth: null,
         imageNaturalHeight: null,
-        colorchecker_phase: null,
         ...resetFields,
+        colorchecker_phase: null,
+      });
+
+      return normalizeCardImageFile(file).then((normalizedFile) => {
+        const latest = get();
+        if (selectionId !== imageSelectionGeneration || latest.isLoading) {
+          return;
+        }
+        applySelectedFile(normalizedFile, latest.colorchecker_enabled);
       });
     },
 

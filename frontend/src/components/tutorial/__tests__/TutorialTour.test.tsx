@@ -6,9 +6,10 @@ vi.mock("../../../analytics/umami", () => ({ trackLuminaEvent: vi.fn() }));
 import { trackLuminaEvent } from "../../../analytics/umami";
 import { TUTORIAL_STEPS } from "../../../data/tutorialSteps";
 import { TUTORIAL_ANCHOR_TIMEOUT_MS } from "../../../hooks/useTutorialAnchor";
+import * as i18nContext from "../../../i18n/context";
 import { translations } from "../../../i18n/translations";
 import { useTutorialStore } from "../../../stores/tutorialStore";
-import { readTutorialProgress } from "../../../utils/tutorialProgress";
+import { readTutorialProgress, writeTutorialProgress } from "../../../utils/tutorialProgress";
 import TutorialTour from "../TutorialTour";
 
 // setupTests.ts renders the Chinese copy for every t() call.
@@ -23,8 +24,8 @@ function mountAnchor(anchor: string): HTMLElement {
   return element;
 }
 
-function startTourAt(stepIndex: number) {
-  useTutorialStore.getState().startTour("manual");
+function startTourAt(stepIndex: number, trigger: "auto" | "manual" = "manual") {
+  useTutorialStore.getState().startTour(trigger);
   useTutorialStore.setState({ stepIndex });
 }
 
@@ -41,6 +42,7 @@ describe("TutorialTour", () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     document.querySelectorAll("[data-tutorial]").forEach((node) => node.remove());
     document.querySelectorAll('[role="dialog"]').forEach((node) => node.remove());
     vi.unstubAllGlobals();
@@ -314,5 +316,114 @@ describe("TutorialTour", () => {
     fireEvent.click(shield);
 
     expect(useTutorialStore.getState().phase).toBe("touring");
+  });
+
+  it("hides skip button in mandatory first-run mode and requires 5 independent Escape presses to skip", () => {
+    vi.useFakeTimers();
+    startTourAt(0, "auto");
+    render(<TutorialTour />);
+
+    expect(screen.queryByTestId("tutorial-skip-button")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("tutorial-escape-skip-tip")).not.toBeInTheDocument();
+
+    const advance = (ms: number) => {
+      act(() => {
+        vi.advanceTimersByTime(ms);
+      });
+    };
+
+    // 1-4 Escape presses do not close or leak hints.
+    for (let i = 0; i < 4; i += 1) {
+      act(() => {
+        fireEvent.keyDown(window, { key: "Escape" });
+      });
+      advance(150);
+    }
+    expect(useTutorialStore.getState().phase).toBe("touring");
+    expect(screen.queryByTestId("tutorial-escape-skip-tip")).not.toBeInTheDocument();
+
+    // Held Escape (repeat: true) does not count.
+    for (let i = 0; i < 6; i += 1) {
+      act(() => {
+        fireEvent.keyDown(window, { key: "Escape", repeat: true });
+      });
+      advance(40);
+    }
+    expect(useTutorialStore.getState().phase).toBe("touring");
+
+    // Non-modifier key resets count.
+    act(() => {
+      fireEvent.keyDown(window, { key: "Enter" });
+    });
+    advance(100);
+    act(() => {
+      fireEvent.keyDown(window, { key: "Escape" });
+    });
+    expect(useTutorialStore.getState().phase).toBe("touring");
+
+    // Timeout resets count.
+    advance(1300);
+    for (let i = 0; i < 4; i += 1) {
+      act(() => {
+        fireEvent.keyDown(window, { key: "Escape" });
+      });
+      advance(200);
+    }
+    expect(useTutorialStore.getState().phase).toBe("touring");
+
+    // 5th consecutive Escape within window closes and persists completion.
+    act(() => {
+      fireEvent.keyDown(window, { key: "Escape" });
+    });
+    expect(useTutorialStore.getState().phase).toBe("idle");
+    expect(readTutorialProgress()?.outcome).toBe("completed");
+    expect(trackLuminaEvent).toHaveBeenCalledWith(
+      "lumina_tutorial_skipped",
+      expect.objectContaining({ trigger: "auto", via: "escape_sequence" }),
+    );
+  });
+
+  it("shows the 5-Escape tip only on the final step in both Chinese and English", async () => {
+    mountAnchor("device-settings");
+    startTourAt(0, "auto");
+    const firstRender = render(<TutorialTour />);
+    await screen.findByTestId("tutorial-spotlight");
+    expect(screen.queryByTestId("tutorial-escape-skip-tip")).not.toBeInTheDocument();
+    firstRender.unmount();
+
+    mountAnchor("tutorial-launcher");
+    startTourAt(TUTORIAL_STEPS.length - 1, "auto");
+    const zhRender = render(<TutorialTour />);
+    const zhTip = await screen.findByTestId("tutorial-escape-skip-tip");
+    expect(zhTip).toHaveTextContent(translations.tutorial_final_esc_tip.zh);
+    zhRender.unmount();
+
+    const enSpy = vi.spyOn(i18nContext, "useI18n").mockReturnValue({
+      lang: "en",
+      t: (key: string) => translations[key]?.en ?? key,
+    });
+    try {
+      const enRender = render(<TutorialTour />);
+      const enTip = await screen.findByTestId("tutorial-escape-skip-tip");
+      expect(enTip).toHaveTextContent(translations.tutorial_final_esc_tip.en);
+      enRender.unmount();
+    } finally {
+      enSpy.mockRestore();
+    }
+  });
+
+  it("keeps normal skip and single-Escape close when manually reopened after completion", () => {
+    writeTutorialProgress("completed");
+    startTourAt(0, "manual");
+    render(<TutorialTour />);
+
+    expect(screen.getByTestId("tutorial-skip-button")).toBeInTheDocument();
+
+    act(() => {
+      fireEvent.keyDown(window, { key: "Escape" });
+    });
+
+    expect(useTutorialStore.getState().phase).toBe("idle");
+    expect(readTutorialProgress()?.outcome).toBe("completed");
   });
 });

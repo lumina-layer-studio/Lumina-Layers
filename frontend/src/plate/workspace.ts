@@ -1,7 +1,7 @@
 import { createStore } from "zustand/vanilla";
 import { apiErrorToVisibleMessage } from "../api/client";
 import { useConverterStore, DEFAULT_STATE } from "../stores/converter";
-import type { ConverterState } from "../stores/converter/types";
+import type { ConverterState, GeneratedArtifactHandler } from "../stores/converter/types";
 import { DEFAULT_SETTINGS, useSettingsStore, type SettingsState } from "../stores/settingsStore";
 import { exportConverterRecipe } from "../recipe/exportRecipe";
 import { isSvgImageFile } from "../utils/imageRotation";
@@ -1100,7 +1100,7 @@ export function createProjectWorkspace() {
       });
       return success ? snapshot : null;
     },
-    async exportPlate(): Promise<PlateExportArtifact | null> {
+    async exportPlate(onGenerated?: GeneratedArtifactHandler): Promise<PlateExportArtifact | null> {
       let result: PlateExportArtifact | null = null;
       let pendingSelection: {
         selection: ExportMaterialSelection;
@@ -1180,6 +1180,7 @@ export function createProjectWorkspace() {
         result = artifact;
         useConverterStore.setState({
           downloadUrl: artifact.downloadUrl,
+          downloadFormat: "3mf",
           threemfDiskPath: artifact.threemfDiskPath,
           generateWarnings: artifact.warnings,
         });
@@ -1207,7 +1208,7 @@ export function createProjectWorkspace() {
             currentSelection.params,
             async () => {
               syncPlatePresetsToDocument();
-              const retryArtifact = await workspace.exportPlate();
+              const retryArtifact = await workspace.exportPlate(onGenerated);
               if (!retryArtifact) {
                 const retryError = ui.getState().error;
                 if (retryError) {
@@ -1229,7 +1230,12 @@ export function createProjectWorkspace() {
         }
         return null;
       }
-      return success ? result : null;
+      const artifact = success ? (result as PlateExportArtifact | null) : null;
+      if (artifact && !ui.getState().plateExportStale &&
+          useConverterStore.getState().downloadUrl === artifact.downloadUrl) {
+        onGenerated?.(artifact.downloadUrl, "3mf");
+      }
+      return artifact;
     },
     disposeRuntime() {
       cancelActivePlatePreviewRun();

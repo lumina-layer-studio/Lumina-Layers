@@ -257,7 +257,8 @@ export type ExportMaterialIssueCode =
   | "native_material_plate_incompatible"
   | "native_material_unavailable"
   | "native_material_selection_invalid"
-  | "native_material_settings_incompatible";
+  | "native_material_settings_incompatible"
+  | "tool_capacity_exceeded";
 
 export interface ExportMaterialSelection {
   ready: boolean;
@@ -281,10 +282,10 @@ export interface ExportMaterialSelection {
   }>;
   issues: Array<{
     code: ExportMaterialIssueCode;
-    material_index: number | null;
-    material_name: string;
-    material_type: string;
-    build_plate_uid: string;
+    material_index?: number | null;
+    material_name?: string;
+    material_type?: string;
+    build_plate_uid?: string;
     message: string;
   }>;
 }
@@ -537,6 +538,7 @@ export interface PreviewResponse extends DynamicMaterialResultResponse {
   message: string;
   preview_url: string;
   preview_glb_url: string | null; // GLB 3D 预览 URL
+  svg_hole_compensation_enabled?: boolean;
   lut_match_mode?: string | null;
   lut_match_info?: Record<string, unknown> | null;
   palette: PaletteEntry[];
@@ -1374,6 +1376,17 @@ export interface MaterialRegistryCatalogEntry {
   package_bytes: number;
   /** Public card projection from the Registry; older registries omit it. */
   card_metadata?: MaterialRegistryCardMetadata | null;
+  /** Calibration provenance from the Registry; older registries omit it. */
+  calibration_provenance?: MaterialRegistryCalibrationProvenance | null;
+}
+
+/** Registry calibration provenance metadata; every field is optional. */
+export interface MaterialRegistryCalibrationProvenance {
+  attestation_id?: string | null;
+  calibrator_kind?: string | null;
+  calibrator_display_name?: string | null;
+  calibrated_at?: string | null;
+  method?: string | null;
 }
 
 /** Registry card metadata; every field is optional and may be malformed upstream. */

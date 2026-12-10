@@ -27,6 +27,7 @@ import {
 } from "./viewCube";
 
 interface ViewCubeLabels {
+  axes: { x: string; y: string; z: string };
   group: string;
   viewTop: string;
   viewBottom: string;
@@ -155,7 +156,7 @@ function ViewCubeOverlay({
       aria-label={labels.group}
       data-view-cube-layout="integrated-navigation-cube"
       data-view-cube-shell="translucent-axis-cube"
-      className="pointer-events-auto relative h-[112px] w-[112px] overflow-visible rounded-[22px] border border-slate-300/35 bg-slate-100/38 shadow-[0_10px_24px_rgba(15,23,42,0.10)] backdrop-blur-sm dark:border-slate-500/30 dark:bg-slate-950/32 dark:shadow-[0_12px_28px_rgba(0,0,0,0.24)]"
+      className="pointer-events-auto relative h-[112px] w-[112px] overflow-visible rounded-[22px] border border-slate-300/35 bg-slate-100/38 shadow-[var(--shadow-view-cube)] backdrop-blur-sm dark:border-slate-500/30 dark:bg-slate-950/32"
       style={{ perspective: "320px" }}
     >
       <div
@@ -226,19 +227,19 @@ function ViewCubeOverlay({
                     data-view-cube-axis-label="x"
                     className="pointer-events-none absolute bottom-[-1px] right-[2px] text-xs font-bold text-rose-500"
                   >
-                    X
+                    {labels.axes.x}
                   </span>
                   <span
                     data-view-cube-axis-label="y"
                     className="pointer-events-none absolute left-[47px] top-[25px] text-xs font-bold text-lime-600 dark:text-lime-400"
                   >
-                    Y
+                    {labels.axes.y}
                   </span>
                   <span
                     data-view-cube-axis-label="z"
                     className="pointer-events-none absolute left-[5px] top-[7px] text-xs font-bold text-blue-500"
                   >
-                    Z
+                    {labels.axes.z}
                   </span>
                 </>
               ) : null}
@@ -406,6 +407,7 @@ export function ModelViewNavigator({
     setActiveView(nextActiveView);
   }, [commandedView]);
   const viewCubeLabels: ViewCubeLabels = {
+    axes: { x: t("common_axis_x"), y: t("common_axis_y"), z: t("common_axis_z") },
     group: t("model_surface_view_cube"),
     viewTop: t("model_surface_view_top"),
     viewBottom: t("model_surface_view_bottom"),

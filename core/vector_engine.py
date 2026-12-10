@@ -25,7 +25,7 @@ import warnings
 import math
 import tempfile
 from contextlib import contextmanager
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from typing import Any
@@ -128,6 +128,7 @@ from core.vector_structure import (
     _is_dense_normalization_geometry,
     _normalize_contours as _structure_normalize_contours,
     resolve_structure_plan,
+    safe_union_geometries,
     _filter_backing_holes as _structure_filter_backing_holes,
 )
 
@@ -260,19 +261,21 @@ def _estimate_relief_backing_run_count(
     return distinct_level_count * (distinct_level_count + 1) // 2
 
 
-def _union_run_group_geometries(geometries):
+def _union_run_group_geometries(
+    geometries: Iterable[BaseGeometry | None],
+) -> BaseGeometry:
     """Union run-group geometries using Shapely's sparse-geometry fast path."""
 
-    geometries = tuple(geometries)
-    precisions = {float(get_precision(geometry)) for geometry in geometries}
-    if len(precisions) == 1 and next(iter(precisions), 0.0) > 0:
-        return union_all(geometries, grid_size=next(iter(precisions)))
-    if disjoint_subset_union_all is not None:
-        try:
-            return disjoint_subset_union_all(geometries)
-        except VECTOR_HANDLED_ERRORS:
-            pass
-    return unary_union(geometries)
+    return safe_union_geometries(
+        geometries,
+        context="run_group",
+        allow_disjoint_fast_path=True,
+        respect_uniform_precision=True,
+        polygonal_only=True,
+        disjoint_union_fn=disjoint_subset_union_all,
+        unary_union_fn=unary_union,
+        union_all_fn=union_all,
+    )
 
 
 def _build_face_up_coating_slabs(
@@ -326,15 +329,20 @@ def _build_face_up_coating_slabs(
     return coating_slabs
 
 
-def _union_occluder_geometries(geometries):
+def _union_occluder_geometries(
+    geometries: Iterable[BaseGeometry | None],
+) -> BaseGeometry:
     """Union occluder geometries using Shapely's disjoint-subset fast path."""
 
-    if disjoint_subset_union_all is not None:
-        try:
-            return disjoint_subset_union_all(geometries)
-        except VECTOR_HANDLED_ERRORS:
-            pass
-    return unary_union(geometries)
+    return safe_union_geometries(
+        geometries,
+        context="occluder",
+        allow_disjoint_fast_path=True,
+        polygonal_only=True,
+        disjoint_union_fn=disjoint_subset_union_all,
+        unary_union_fn=unary_union,
+        union_all_fn=union_all,
+    )
 
 
 def _geometries_have_pairwise_intersections(items):
@@ -384,7 +392,9 @@ def _geometries_have_pairwise_intersections(items):
         return True
 
 
-def _polygonal_union_for_disjoint_items(items):
+def _polygonal_union_for_disjoint_items(
+    items: Iterable[BaseGeometry],
+) -> BaseGeometry | None:
     """Build polygonal output for already-verified disjoint geometries."""
 
     polygons = []
@@ -395,7 +405,10 @@ def _polygonal_union_for_disjoint_items(items):
         elif geom_type == "MultiPolygon":
             polygons.extend(part for part in geom.geoms if not part.is_empty)
         else:
-            return unary_union(items)
+            merged = safe_union_geometries(
+                items, context="disjoint_polygonal_items", polygonal_only=True,
+            )
+            return None if merged.is_empty else merged
     if not polygons:
         return None
     if len(polygons) == 1:
@@ -2366,7 +2379,12 @@ def _physical_backing_geometry(analysis: object) -> object | None:
         and item.get("geometry") is not None
         and not item.get("geometry").is_empty
     ]
-    return unary_union(clipped_geometries) if clipped_geometries else None
+    if not clipped_geometries:
+        return None
+    merged = safe_union_geometries(
+        clipped_geometries, context="physical_backing", polygonal_only=True,
+    )
+    return None if merged.is_empty else merged
 
 
 def _signed_dtype_for_int_range(min_value: int, max_value: int) -> np.dtype:
@@ -2897,20 +2915,117 @@ def _paint_raster_contours(
     return region.astype(bool)
 
 
-def _rasterize_geometry_roi_mask(
-    geom,
+def _paint_supersampled_roi_mask(
+    polys: list[Any],
     *,
     canvas_shape: tuple[int, int],
     coord_scale: float | tuple[float, float],
+    supersample: int,
+) -> tuple[slice, slice, np.ndarray] | None:
+    """Rasterize polygons on a bbox-local supersampled grid matching preview cache."""
+    if isinstance(coord_scale, tuple):
+        scale_x, scale_y = float(coord_scale[0]), float(coord_scale[1])
+    else:
+        scale_x = scale_y = float(coord_scale)
+
+    valid_polys: list[tuple[np.ndarray, list[np.ndarray]]] = []
+    min_x = float("inf")
+    min_y = float("inf")
+    max_x = float("-inf")
+    max_y = float("-inf")
+    for poly in polys:
+        if poly.is_empty:
+            continue
+        ext_coords = np.asarray(poly.exterior.coords)
+        if len(ext_coords) < 3:
+            continue
+        xs = ext_coords[:, 0] * scale_x
+        ys = ext_coords[:, 1] * scale_y
+        min_x = min(min_x, float(xs.min()))
+        min_y = min(min_y, float(ys.min()))
+        max_x = max(max_x, float(xs.max()))
+        max_y = max(max_y, float(ys.max()))
+        holes = [
+            np.asarray(interior.coords)
+            for interior in poly.interiors
+            if len(interior.coords) >= 3
+        ]
+        valid_polys.append((ext_coords, holes))
+
+    if not valid_polys:
+        return None
+
+    height, width = (int(canvas_shape[0]), int(canvas_shape[1]))
+    x0 = max(0, int(np.floor(min_x)) - 1)
+    y0 = max(0, int(np.floor(min_y)) - 1)
+    x1 = min(width, int(np.ceil(max_x)) + 1)
+    y1 = min(height, int(np.ceil(max_y)) + 1)
+    if x0 >= x1 or y0 >= y1:
+        empty = np.zeros((0, 0), dtype=bool)
+        return slice(0, 0), slice(0, 0), empty
+
+    bw = x1 - x0
+    bh = y1 - y0
+    ss = int(supersample)
+    sub = np.zeros((bh * ss, bw * ss), dtype=np.uint8)
+
+    def _sub_pts(coords: np.ndarray) -> np.ndarray | None:
+        pts = np.column_stack(
+            [
+                (coords[:, 0] * scale_x - x0) * ss,
+                (coords[:, 1] * scale_y - y0) * ss,
+            ]
+        )
+        if len(pts) < 3:
+            return None
+        return np.round(pts).astype(np.int32)
+
+    for ext_coords, holes in valid_polys:
+        ext_sub = _sub_pts(ext_coords)
+        if ext_sub is None:
+            continue
+        cv2.fillPoly(sub, [ext_sub], 255)
+        for hole_coords in holes:
+            hole_sub = _sub_pts(hole_coords)
+            if hole_sub is not None:
+                cv2.fillPoly(sub, [hole_sub], 0)
+
+    off = ss // 2
+    roi_mask = sub[off::ss, off::ss][:bh, :bw].astype(bool)
+    return slice(y0, y1), slice(x0, x1), roi_mask
+
+
+def _rasterize_geometry_roi_mask(
+    geom: Any,
+    *,
+    canvas_shape: tuple[int, int],
+    coord_scale: float | tuple[float, float],
+    supersample: int = 1,
 ) -> tuple[slice, slice, np.ndarray] | None:
     """Rasterize inside a conservative pixel ROI.
 
-    The integer contours are identical to the legacy path. The one-pixel
-    padding is deliberately conservative so OpenCV edge coverage remains
-    unchanged after translating contours into local coordinates.
+    The integer contours are identical to the legacy path when
+    ``supersample <= 1``. Passing ``supersample=_MASK_SUPERSAMPLE`` mirrors
+    ``VectorProcessor.build_preview_cache`` so thin strokes align with
+    preview-cache pixels. The one-pixel padding is deliberately conservative
+    so OpenCV edge coverage remains unchanged after translating contours into
+    local coordinates.
 
-    整数轮廓与旧实现完全一致，只把画布裁到带一像素余量的包围盒。
+    整数轮廓在 ``supersample <= 1`` 时与旧实现完全一致，只把画布裁到带一像素
+    余量的包围盒；传入与预览缓存相同的超采样倍率时则按中心子格采样以对齐细线像素。
     """
+    ss = max(1, int(supersample))
+    if ss > 1:
+        polys = _iter_raster_polygon_components(geom)
+        if not polys:
+            return None
+        return _paint_supersampled_roi_mask(
+            polys,
+            canvas_shape=canvas_shape,
+            coord_scale=coord_scale,
+            supersample=ss,
+        )
+
     contours = _geometry_raster_contours(
         geom,
         coord_scale=coord_scale,
@@ -3064,13 +3179,14 @@ def _apply_matched_rgb_overrides_to_analysis_impl(
     material_matrix: np.ndarray | None = None,
     original_material_matrix: np.ndarray | None = None,
     mask_solid: np.ndarray,
-    img_processor,
+    img_processor: Any,
     pixels_per_mm: float = 10.0,
     max_width_px: int = 1600,
     source_grid_shape: tuple[int, int] | None = None,
     strict: bool = False,
     metrics_out: dict[str, Any],
     prefer_cached_material_state: bool = False,
+    mask_supersample: int = 1,
 ) -> int:
     """Propagate region-level ``matched_rgb`` edits into ``matched_shapes``.
     把 ``cache.matched_rgb`` 上的像素级改色回写到 ``analysis.matched_shapes``。
@@ -3503,7 +3619,7 @@ def _apply_matched_rgb_overrides_to_analysis_impl(
         shape_idx: int,
         component_idx: int,
         shape: dict,
-        geom,
+        geom: Any,
     ) -> dict | None:
         metrics_out["component_count"] += 1
         metrics_out["full_canvas_pixel_work"] += h_px * w_px
@@ -3511,6 +3627,7 @@ def _apply_matched_rgb_overrides_to_analysis_impl(
             geom,
             canvas_shape=(h_px, w_px),
             coord_scale=coord_scale,
+            supersample=mask_supersample,
         )
         if roi_result is None:
             return None
@@ -3773,12 +3890,13 @@ def apply_matched_rgb_overrides_to_analysis(
     material_matrix: np.ndarray | None = None,
     original_material_matrix: np.ndarray | None = None,
     mask_solid: np.ndarray,
-    img_processor,
+    img_processor: Any,
     pixels_per_mm: float = 10.0,
     max_width_px: int = 1600,
     source_grid_shape: tuple[int, int] | None = None,
     strict: bool = False,
     prefer_cached_material_state: bool = False,
+    mask_supersample: int = 1,
 ) -> int:
     """Project cached pixel edits into vector shapes with an exact local ROI.
 
@@ -3807,6 +3925,7 @@ def apply_matched_rgb_overrides_to_analysis(
             strict=strict,
             metrics_out=metrics,
             prefer_cached_material_state=prefer_cached_material_state,
+            mask_supersample=mask_supersample,
         )
     finally:
         analysis.matched_rgb_override_metrics = dict(metrics)
@@ -4244,13 +4363,13 @@ class VectorProcessor:
 
     @staticmethod
     def _build_backing_cavity_slabs(
-        backing_sil,
-        backing_z_start,
-        backing_height,
-        cavity_specs,
-        outer_side="high",
-        shell_thickness_mm=0.4,
-    ):
+        backing_sil: BaseGeometry | None,
+        backing_z_start: float,
+        backing_height: float,
+        cavity_specs: Iterable[dict[str, Any]] | None,
+        outer_side: str = "high",
+        shell_thickness_mm: float = 0.4,
+    ) -> list[dict[str, Any]]:
         """Split backing into full-shell, cavity, and inner slabs without mesh booleans."""
         if backing_sil is None or backing_sil.is_empty or backing_height <= 0:
             return []
@@ -4290,7 +4409,11 @@ class VectorProcessor:
                     if shell_thickness_mm + float(spec["depth_mm"]) > inward_start + 1e-9
                 ]
                 if active_geoms:
-                    cavity_union = unary_union(active_geoms)
+                    cavity_union = safe_union_geometries(
+                        active_geoms,
+                        context="fridge_magnet_cavity",
+                        polygonal_only=True,
+                    )
                     cavity_union = VectorProcessor._extract_polygonal_geometry(make_valid(cavity_union))
                     band_geom = (grid_difference(
                         backing_sil, cavity_union, grid_size=float(get_precision(backing_sil)),
@@ -4514,7 +4637,11 @@ class VectorProcessor:
         return gradients
 
     @staticmethod
-    def _flatten_gradient_shape(grad_info, subpath_polys, color_bands=None):
+    def _flatten_gradient_shape(
+        grad_info: dict[str, Any],
+        subpath_polys: list[BaseGeometry],
+        color_bands: int | None = None,
+    ) -> list[dict[str, Any]]:
         """Convert a gradient-filled SVG element into multiple solid-color shapes.
 
         Algorithm (mirrors ``ChromaPrint3D::FlattenGradientShape``):
@@ -4537,7 +4664,13 @@ class VectorProcessor:
         if not stops:
             return []
 
-        union_poly = unary_union(subpath_polys) if subpath_polys else None
+        union_poly = (
+            safe_union_geometries(
+                subpath_polys, context="gradient_subpaths", polygonal_only=True,
+            )
+            if subpath_polys
+            else None
+        )
         if union_poly is None or union_poly.is_empty:
             return []
 
@@ -4678,7 +4811,7 @@ class VectorProcessor:
         svg_path: str,
         target_width_mm: float,
         color_replacements: dict | list[dict] | None = None,
-        progress_fn=None,
+        progress_fn: Any = None,
     ) -> VectorAnalysis:
         """Parse, clip, and color-match an SVG — shared by preview and mesh.
         解析、裁剪、配色 SVG — 预览与 3D 构建共享此结果。
@@ -4958,6 +5091,18 @@ class VectorProcessor:
                 while len(_VECTOR_PARSE_CLIP_CACHE) > _VECTOR_PARSE_CLIP_CACHE_MAX:
                     _VECTOR_PARSE_CLIP_CACHE.pop(next(iter(_VECTOR_PARSE_CLIP_CACHE)))
 
+        # The native compositor starts on a transparent canvas. Only visible
+        # regions that still carry alpha need the source canvas's white matte.
+        # Keep the original RGBA and paint provenance in the geometry cache.
+        for region in clipped_shapes:
+            rgba = region.get("rgba_f64")
+            if rgba is not None and 0.0 < rgba[3] < 1.0:
+                alpha = rgba[3]
+                region["color"] = tuple(
+                    int(255 * (channel * alpha + 1 - alpha) + 0.5)
+                    for channel in rgba[:3]
+                )
+
         # Keep pure parse caches independent of compensation settings. Apply the
         # optional edit once, before both material mapping and 2D preview output.
         if bool(getattr(self, "svg_hole_compensation_enabled", False)):
@@ -5022,7 +5167,7 @@ class VectorProcessor:
         # In material-archive mode the matcher carries a pre-built
         # ``color_conf`` derived from the materials list. The LUT path
         # (``LuminaImageProcessor``) does not expose this attribute, so
-        # we fall back to the historical ``ColorSystem.get`` lookup
+        # fall back to the historical ``ColorSystem.get`` lookup
         # there. ``num_layers`` from material mode is taken from the
         # matcher so the recipe length matches the user's configured
         # layer_count instead of the printer-config default.
@@ -7427,7 +7572,9 @@ class VectorProcessor:
 
     # ── SVG parsing ──────────────────────────────────────────────────────
 
-    def _parse_svg(self, svg_path: str, target_width_mm: float):
+    def _parse_svg(
+        self, svg_path: str, target_width_mm: float,
+    ) -> tuple[list[dict[str, Any]], float, tuple[float, float, float, float]]:
         """Parse SVG and return shapes in draw order with normalised coords.
 
         Returns:
@@ -7952,7 +8099,10 @@ class VectorProcessor:
                     if math.isfinite(parsed):
                         candidate.set(attribute_name, format(parsed, ".12g"))
 
-        def _clip_path_base_geometry(clip_id, reference_viewport=None):
+        def _clip_path_base_geometry(
+            clip_id: str,
+            reference_viewport: tuple[float, float] | None = None,
+        ) -> BaseGeometry | None:
             definition = clip_path_defs.get(clip_id)
             if definition is None:
                 return None
@@ -8045,7 +8195,11 @@ class VectorProcessor:
 
             if clip_polys:
                 geometry = VectorProcessor._extract_polygonal_geometry(
-                    make_valid(unary_union(clip_polys))
+                    make_valid(
+                        safe_union_geometries(
+                            clip_polys, context="clip_path", polygonal_only=True,
+                        )
+                    )
                 )
             else:
                 geometry = Polygon()

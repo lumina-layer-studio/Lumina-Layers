@@ -7,7 +7,7 @@ import { WIKI_DOCS } from "../../utils/wikiDocs";
 /**
  * Compute whether the "Enable Outline" checkbox should be disabled and, if
  * so, which i18n key explains why. Drives the decision matrix from
- * `progress/svg-vector-outline-acceptance-checkpoint.md`:
+ * `tests/test_vector_outline_pipeline_properties.py`:
  *
  *   - D1–D4 / D7 / D8 (default supported rows): return `null` → enabled.
  *   - D5 (subscription / 8-Color Max edge combo): return

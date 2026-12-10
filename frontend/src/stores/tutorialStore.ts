@@ -13,7 +13,7 @@ import { TUTORIAL_STEPS } from "../data/tutorialSteps";
 import type { TutorialStep } from "../data/tutorialSteps";
 import type { ConverterSubTabId, TabId, WidgetId } from "../types/widget";
 import {
-  hasTutorialBeenOffered,
+  hasTutorialBeenCompleted,
   readTutorialWorkspaceSnapshot,
   writeTutorialProgress,
   writeTutorialWorkspaceSnapshot,
@@ -29,7 +29,7 @@ export type TutorialPhase = "idle" | "welcome" | "touring";
 /** How the tutorial was opened. 引导的打开方式。 */
 export type TutorialTrigger = "auto" | "manual";
 /** How the tutorial was skipped. 引导的跳过方式。 */
-export type TutorialSkipVia = "welcome" | "skip_button" | "escape";
+export type TutorialSkipVia = "welcome" | "skip_button" | "escape" | "escape_sequence";
 
 interface TutorialState {
   phase: TutorialPhase;
@@ -253,13 +253,9 @@ export const useTutorialStore = create<TutorialState>()((set, get) => {
     confirmMaterialPicker: null,
 
     offerFirstRun: () => {
-      if (get().phase !== "idle" || hasTutorialBeenOffered()) {
+      if (get().phase !== "idle" || hasTutorialBeenCompleted()) {
         return;
       }
-      // Record the offer before any choice so closing the app mid-dialog
-      // still counts as "shown once".
-      // 在用户做选择前就记录，确保中途关闭软件也算「已弹出过一次」。
-      writeTutorialProgress("offered");
       set({ phase: "welcome", trigger: "auto", stepIndex: 0, startedAtMs: null });
       trackLuminaEvent("lumina_tutorial_offered");
     },
@@ -294,24 +290,43 @@ export const useTutorialStore = create<TutorialState>()((set, get) => {
       goToStep(stepIndex - 1);
     },
 
-    skip: (via) => afterMaterialPicker(() => {
-      const { phase, stepIndex, trigger, startedAtMs } = get();
-      if (phase === "idle") {
+    skip: (via) => {
+      const current = get();
+      if (current.phase === "idle") {
         return;
       }
-      const onWelcome = phase === "welcome";
-      writeTutorialProgress("skipped");
-      trackLuminaEvent("lumina_tutorial_skipped", {
-        trigger,
-        via,
-        step_id: onWelcome ? "welcome" : (TUTORIAL_STEPS[stepIndex]?.id ?? null),
-        step_index: onWelcome ? 0 : stepIndex + 1,
-        total_steps: TOTAL_STEPS,
-        elapsed_s: elapsedSeconds(startedAtMs),
+      if (current.trigger === "auto" && via !== "escape_sequence") {
+        return;
+      }
+      afterMaterialPicker(() => {
+        const { phase, stepIndex, trigger, startedAtMs } = get();
+        if (phase === "idle") {
+          return;
+        }
+        if (trigger === "auto" && via !== "escape_sequence") {
+          return;
+        }
+        const onWelcome = phase === "welcome";
+        if (via === "escape_sequence") {
+          // Persisting completion keeps returning users from seeing the
+          // mandatory first-run guide again on the next launch.
+          // 按完成状态持久化，避免老用户下次启动再次弹出强制引导。
+          writeTutorialProgress("completed");
+        } else if (!hasTutorialBeenCompleted()) {
+          writeTutorialProgress("skipped");
+        }
+        trackLuminaEvent("lumina_tutorial_skipped", {
+          trigger,
+          via,
+          step_id: onWelcome ? "welcome" : (TUTORIAL_STEPS[stepIndex]?.id ?? null),
+          step_index: onWelcome ? 0 : stepIndex + 1,
+          total_steps: TOTAL_STEPS,
+          elapsed_s: elapsedSeconds(startedAtMs),
+        });
+        restoreWorkspace();
+        set({ phase: "idle", stepIndex: 0, startedAtMs: null });
       });
-      restoreWorkspace();
-      set({ phase: "idle", stepIndex: 0, startedAtMs: null });
-    }),
+    },
 
     finish: () => afterMaterialPicker(() => {
       const { phase, trigger, startedAtMs } = get();

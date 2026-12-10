@@ -29,6 +29,15 @@ const converterDocument: WorkflowDocument = {
 };
 
 describe("lumina-project archive", () => {
+  it.each(["application/gzip", "application/zip"])("preserves opaque editor snapshot bytes and MIME (%s)", async mediaType => {
+    const data = mediaType === "application/zip" ? zipSync({ "manifest.json": new TextEncoder().encode('{"version":2}') }) : new Uint8Array([31, 139, 8, 0]);
+    const asset = await createProjectAsset("editor", data, mediaType, "editor.asset");
+    const snapshot = createProjectSnapshot({ name: "Snapshot", workflowKinds: ["converter"],
+      documents: [{ ...converterDocument, resourceRefs: ["editor"] }], assets: [asset] });
+    const restored = await parseProject(await serializeProject(snapshot));
+    expect(restored.assets.editor.data).toEqual(data);
+    expect(restored.assets.editor.mediaType).toBe(mediaType);
+  });
   it.each(conformance.accepted)("round-trips the shared payload contract: %j", async (payload) => {
     const snapshot = createProjectSnapshot({ name: "Contract", workflowKinds: ["converter"], documents: [
       { ...converterDocument, payload: JSON.parse(JSON.stringify(payload)), resourceRefs: [] },

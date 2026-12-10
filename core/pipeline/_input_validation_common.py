@@ -32,6 +32,7 @@ from core.material_lut_synthesis import (
     build_material_slot_names,
     infer_material_archive_base_channel_idx,
 )
+from core.native_svg_adapter import svg_vector_requires_raster_compositing
 
 
 __all__ = [
@@ -49,6 +50,13 @@ VECTOR_NATIVE_REQUIRES_SVG_DETAIL = (
     "• Upload an SVG file, or\n"
     "• Switch to 'High-Fidelity' or 'Pixel Art' mode"
 )
+
+
+def _resolve_svg_pipeline_mode(ctx: dict, modeling_mode: ModelingMode) -> ModelingMode:
+    if svg_vector_requires_raster_compositing(ctx["image_path"], modeling_mode):
+        ctx["svg_hole_compensation_enabled"] = False
+        return ModelingMode.HIGH_FIDELITY
+    return modeling_mode
 
 
 def _validate_vector_svg_input(

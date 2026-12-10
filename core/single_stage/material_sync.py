@@ -52,6 +52,38 @@ _MATERIAL_SYNC_STATUS_CACHE_LOCK = threading.RLock()
 _MATERIAL_SYNC_STATUS_CACHE: dict[str, dict[str, Any]] = {}
 
 
+def _clean_contributor_name(value: Any) -> str | None:
+    """Return a trimmed contributor name, ignoring empty or no-attribution placeholders.
+    返回去除首尾空白的贡献者名称，忽略空值与明确无署名占位标记。
+    """
+    return material_files.clean_contributor_name(value)
+
+
+def _resolve_sync_display(
+    display: Any,
+    calibration_provenance: Any = None,
+) -> dict[str, Any]:
+    """Normalize sync display metadata and fall back to calibration provenance contributor.
+    规范化同步展示元数据；若缺少贡献者署名，则回退读取校准来源中的校准者名称。
+    """
+    normalized = filament_display(display)
+    contributor = (
+        _clean_contributor_name(normalized.get("contributor_name"))
+        or _clean_contributor_name(normalized.get("author"))
+    )
+    if contributor is None and isinstance(calibration_provenance, dict):
+        contributor = _clean_contributor_name(
+            calibration_provenance.get("calibrator_display_name")
+        )
+    if contributor is not None:
+        normalized["contributor_name"] = contributor
+    else:
+        normalized.pop("contributor_name", None)
+    if _clean_contributor_name(normalized.get("author")) is None:
+        normalized.pop("author", None)
+    return normalized
+
+
 def _empty_material_sync_index() -> dict[str, Any]:
     return {
         "schema_version": _MATERIAL_SYNC_INDEX_SCHEMA_VERSION,
@@ -613,6 +645,10 @@ def _record_material_sync_entries(
     for package, destination_dir in installed_packages:
         material_id = str(package["material_id"])
         display = package.get("display") if isinstance(package.get("display"), dict) else {}
+        resolved_display = _resolve_sync_display(
+            display,
+            package.get("calibration_provenance"),
+        )
         material_revisions = revisions.setdefault(material_id, {})
         if not isinstance(material_revisions, dict):
             material_revisions = {}
@@ -636,7 +672,7 @@ def _record_material_sync_entries(
             "local_directory": material_files._relative_directory_name(target_root, destination_dir),
             "display_brand": str(display.get("brand") or ""),
             "display_name": str(display.get("material_name") or destination_dir.name),
-            "display": filament_display(display),
+            "display": resolved_display,
             "installed_at": now,
             "updated_at": now,
         }

@@ -1,15 +1,68 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { launchSlicer } from "../api/slicer";
+import { convertGenerate, convertGenerateLargeFormat, fetchExportMaterialSelection } from "../api/converter";
+import type { ExportMaterialSelection } from "../api/types";
+import { StructureMode } from "../api/types";
 import SlicerSelector from "../components/sections/SlicerSelector";
+import NativeMaterialSelectionDialog from "../components/ui/NativeMaterialSelectionDialog";
 import { I18nProvider } from "../i18n/context";
+import { DEFAULT_STATE, useConverterStore } from "../stores/converter";
+import type { GeneratedArtifactHandler } from "../stores/converter/types";
 import { DEFAULT_SETTINGS, useSettingsStore } from "../stores/settingsStore";
 import { useSlicerStore } from "../stores/slicerStore";
 
 const { assertResourceDownloadAvailableMock } = vi.hoisted(() => ({
   assertResourceDownloadAvailableMock: vi.fn(),
 }));
+
+vi.unmock("../i18n/context");
+
+vi.mock("../api/converter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../api/converter")>(),
+  convertGenerate: vi.fn(),
+  convertGenerateLargeFormat: vi.fn(),
+  fetchExportMaterialSelection: vi.fn(),
+}));
+
+const materialSelection: ExportMaterialSelection = {
+  ready: false,
+  slicer_id: "OrcaSlicer",
+  machine_uid: "snapmaker-u1",
+  nozzle_uid: "nozzle:0.4mm",
+  device_profile_id: "OrcaSlicer:snapmaker:snapmaker-u1:0.4",
+  machine_profile_id: "OrcaSlicer:snapmaker:snapmaker-u1",
+  build_plate_uid: "textured-pei-plate",
+  build_plates: [{ id: "textured_pei", build_plate_uid: "textured-pei-plate", name: "Textured PEI", compatible: true }],
+  materials: [{
+    name: "White",
+    material_type: "PLA",
+    selected_profile_name: null,
+    profiles: [{
+      name: "Generic PLA",
+      vendor: "Generic",
+      material_type: "PLA",
+      available: true,
+      supported_build_plate_uids: ["textured-pei-plate"],
+    }],
+  }],
+  issues: [],
+};
+
+const readyMaterialSelection = {
+  ...materialSelection,
+  ready: true,
+  materials: [{ ...materialSelection.materials[0], selected_profile_name: "Generic PLA" }],
+};
+const confirmMaterialSelection = async () => {
+  const dialog = within(await screen.findByRole("dialog"));
+  fireEvent.click(dialog.getByRole("combobox", { name: "切片软件耗材预设" }));
+  fireEvent.click(await screen.findByRole("option", { name: "Generic PLA" }));
+  const confirm = dialog.getByRole("button", { name: "确认并继续生成" });
+  await waitFor(() => expect(confirm).toBeEnabled());
+  return confirm;
+};
 
 vi.mock("../api/client", async () => {
   const actual = await vi.importActual<typeof import("../api/client")>(
@@ -75,6 +128,246 @@ describe("SlicerSelector settings linkage", () => {
       detectSlicers: vi.fn().mockResolvedValue(undefined),
     });
     assertResourceDownloadAvailableMock.mockReset();
+  });
+
+  describe("material confirmation", () => {
+    beforeEach(() => {
+      useConverterStore.getState().cancelNativeMaterialSelection();
+      useConverterStore.setState({
+        ...DEFAULT_STATE,
+        source_version: "legacy",
+        lut_name: "legacy-lut",
+        sessionId: "material-confirmation",
+      });
+      vi.mocked(fetchExportMaterialSelection).mockReset();
+      vi.mocked(convertGenerate).mockReset();
+      vi.mocked(convertGenerateLargeFormat).mockReset();
+      vi.spyOn(useSettingsStore.getState(), "syncToBackend").mockResolvedValue();
+    });
+
+    afterEach(() => vi.restoreAllMocks());
+
+    it.each([
+      { language: "zh", materialIndex: undefined, confirm: "确认并继续生成", reason: "已选用 5 个耗材槽位，当前机型最多支持 4 个。请减少耗材数量、关闭镀层或更换机型。" },
+      { language: "en", materialIndex: null, confirm: "Confirm and continue", reason: "This print uses 5 filament slots. The selected printer supports up to 4. Use fewer filaments, turn off coating, or choose another printer." },
+    ] as const)("explains the global capacity error in $language", ({ language, materialIndex, confirm, reason }) => {
+      useSettingsStore.setState({ language });
+      useConverterStore.setState({
+        nativeMaterialSelectionAction: "generate",
+        nativeMaterialSelection: {
+          ...materialSelection,
+          issues: [{
+            code: "tool_capacity_exceeded",
+            material_index: materialIndex,
+            message: "Selected 5 material slots for 4 physical tools",
+          }],
+        },
+      });
+
+      render(<I18nProvider><NativeMaterialSelectionDialog /></I18nProvider>);
+
+      const dialog = within(screen.getByRole("dialog"));
+      expect(dialog.getByRole("alert")).toHaveTextContent(reason);
+      expect(dialog.getByRole("button", { name: confirm })).toBeDisabled();
+    });
+
+    it.each([
+      { language: "zh", reason: "已选用 24 个耗材槽位，当前机型最多支持 23 个。" },
+      { language: "en", reason: "This print uses 24 filament slots. The selected printer supports up to 23." },
+    ] as const)("shows the external AMS capacity and selected slot count in $language", ({ language, reason }) => {
+      useSettingsStore.setState({ language });
+      useConverterStore.setState({
+        nativeMaterialSelectionAction: "generate",
+        nativeMaterialSelection: {
+          ...materialSelection,
+          issues: [{
+            code: "tool_capacity_exceeded",
+            material_index: null,
+            message: "Selected 24 material slots for a capacity of 23 with external AMS",
+          }],
+        },
+      });
+
+      render(<I18nProvider><NativeMaterialSelectionDialog /></I18nProvider>);
+
+      expect(screen.getByRole("alert")).toHaveTextContent(reason);
+    });
+
+    it.each([
+      { code: "native_material_ambiguous", material_name: "White" },
+      { code: "native_material_unavailable", material_name: "White", material_type: " " },
+      { code: "native_material_plate_incompatible", material_name: "White", build_plate_uid: "" },
+      { code: "native_material_selection_invalid", material_name: "" },
+    ] as const)("shows a complete fallback for $code without its required fields", (issue) => {
+      useConverterStore.setState({
+        nativeMaterialSelection: { ...materialSelection, issues: [{ ...issue, message: "SDK error" }] },
+      });
+      render(<I18nProvider><NativeMaterialSelectionDialog /></I18nProvider>);
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "当前耗材配置未通过检查。请检查耗材预设、打印板和机型设置后重试。",
+      );
+    });
+
+    it.each(["during preflight", "before confirmation"] as const)(
+      "invalidates a slicer launch when split backing is enabled %s",
+      async (when) => {
+        useConverterStore.setState({
+          separate_backing: false, backingOutput: "separate_project", structure_mode: StructureMode.SINGLE_SIDED,
+        });
+        let finishPreflight!: (selection: ExportMaterialSelection) => void;
+        vi.mocked(fetchExportMaterialSelection)
+          .mockReturnValueOnce(new Promise((resolve) => { finishPreflight = resolve; }))
+          .mockResolvedValue(readyMaterialSelection);
+        vi.mocked(convertGenerate).mockResolvedValue({
+          status: "ok", message: "ZIP ready", download_url: "/api/files/split-backing",
+        });
+        const { submitFullPipeline } = useConverterStore.getState();
+        render(
+          <I18nProvider>
+            <SlicerSelector threemfDiskPath={null} downloadUrl={null} canSubmit onAutoGenerate={submitFullPipeline} />
+            <NativeMaterialSelectionDialog />
+          </I18nProvider>,
+        );
+        fireEvent.click(screen.getByRole("button", { name: "生成并在 OrcaSlicer 中打开" }));
+        let confirm: HTMLElement | undefined;
+        if (when === "before confirmation") {
+          await act(async () => finishPreflight(materialSelection));
+          confirm = await confirmMaterialSelection();
+        }
+        await act(async () => useConverterStore.getState().setSeparateBacking(true));
+        if (confirm) {
+          await act(async () => fireEvent.click(confirm));
+        } else {
+          await act(async () => finishPreflight(readyMaterialSelection));
+        }
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(convertGenerate).not.toHaveBeenCalled();
+        expect(launchSlicer).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      ["no slicer", "confirm"], ["menu", "confirm"], ["large format", "confirm"],
+      ["split backing", "confirm"], ["menu", "cancel"], ["menu", "failed"],
+    ] as const)("resumes a %s download only after successful generation (%s)", async (entry, outcome) => {
+      const largeFormat = entry === "large format";
+      const splitBacking = entry === "split backing";
+      if (entry !== "menu") useSlicerStore.setState({ slicers: [], selectedSlicerId: null });
+      useConverterStore.setState({
+        largeFormatEnabled: largeFormat,
+        separate_backing: splitBacking,
+        backingOutput: splitBacking ? "separate_project" : "same_project",
+        structure_mode: StructureMode.SINGLE_SIDED,
+      });
+      vi.mocked(fetchExportMaterialSelection)
+        .mockResolvedValueOnce(materialSelection)
+        .mockResolvedValue(readyMaterialSelection);
+      const downloadUrl = "/api/files/generated-output";
+      const response = { status: "ok", message: "Export ready", download_url: downloadUrl };
+      vi.mocked(convertGenerate).mockResolvedValue(response);
+      vi.mocked(convertGenerateLargeFormat).mockResolvedValue({
+        ...response, tile_count: 2, grid_rows: 1, grid_cols: 2, warnings: [],
+      });
+      if (outcome === "failed") vi.mocked(convertGenerate).mockRejectedValueOnce(new Error("Generation failed"));
+      assertResourceDownloadAvailableMock.mockResolvedValue(undefined);
+      const clickDownload = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+      const { submitFullPipeline } = useConverterStore.getState();
+      render(
+        <I18nProvider>
+          <SlicerSelector threemfDiskPath={null} downloadUrl={null} canSubmit largeFormat={largeFormat || splitBacking}
+            onAutoGenerate={submitFullPipeline} onArtifactAction={vi.fn()} />
+          <NativeMaterialSelectionDialog />
+        </I18nProvider>,
+      );
+      if (entry === "menu") fireEvent.click(screen.getByRole("button", { name: "切换切片软件列表" }));
+      const action = entry === "menu" ? "生成并下载 3MF" : largeFormat || splitBacking ? "生成并下载 ZIP" : "生成并下载";
+      fireEvent.click(screen.getByRole("button", { name: action }));
+      const dialog = within(await screen.findByRole("dialog"));
+      expect(clickDownload).not.toHaveBeenCalled();
+      if (outcome === "cancel") {
+        fireEvent.click(dialog.getByRole("button", { name: "取消生成" }));
+        expect(convertGenerate).not.toHaveBeenCalled();
+      } else {
+        const confirm = await confirmMaterialSelection();
+        await act(async () => fireEvent.click(confirm));
+        expect(largeFormat ? convertGenerateLargeFormat : convertGenerate).toHaveBeenCalledOnce();
+      }
+      if (outcome === "confirm") {
+        expect(assertResourceDownloadAvailableMock).toHaveBeenCalledExactlyOnceWith(downloadUrl);
+        expect(clickDownload).toHaveBeenCalledOnce();
+      } else {
+        await act(async () => { await submitFullPipeline(); });
+        expect(useConverterStore.getState().downloadUrl).toBe(downloadUrl);
+        expect(clickDownload).not.toHaveBeenCalled();
+      }
+      expect(launchSlicer).not.toHaveBeenCalled();
+    });
+
+    it.each(["confirm", "cancel", "failed"] as const)("handles %s without opening a stale artifact", async (outcome) => {
+      useSettingsStore.setState({ language: "zh" });
+      const readySelection = {
+        ...materialSelection,
+        ready: true,
+        materials: [{ ...materialSelection.materials[0], selected_profile_name: "Generic PLA" }],
+      };
+      vi.mocked(fetchExportMaterialSelection)
+        .mockResolvedValueOnce(materialSelection)
+        .mockResolvedValue(readySelection);
+      vi.mocked(convertGenerate).mockResolvedValue({
+        status: "ok",
+        message: "Model generated",
+        download_url: "/api/files/confirmed-model",
+      });
+      if (outcome === "failed") {
+        vi.mocked(convertGenerate).mockRejectedValueOnce(new Error("Generation failed"));
+      }
+      const { submitFullPipeline } = useConverterStore.getState();
+      const onArtifactAction = vi.fn();
+
+      render(
+        <I18nProvider>
+          <SlicerSelector
+            threemfDiskPath={null}
+            downloadUrl={null}
+            canSubmit
+            onAutoGenerate={submitFullPipeline}
+            onArtifactAction={onArtifactAction}
+          />
+          <NativeMaterialSelectionDialog />
+        </I18nProvider>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "生成并在 OrcaSlicer 中打开" }));
+      const dialog = within(await screen.findByRole("dialog"));
+      expect(launchSlicer).not.toHaveBeenCalled();
+      if (outcome === "cancel") {
+        fireEvent.click(dialog.getByRole("button", { name: "取消生成" }));
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        expect(convertGenerate).not.toHaveBeenCalled();
+      } else {
+        fireEvent.click(dialog.getByRole("combobox", { name: "切片软件耗材预设" }));
+        fireEvent.click(await screen.findByRole("option", { name: "Generic PLA" }));
+        const confirm = dialog.getByRole("button", { name: "确认并继续生成" });
+        await waitFor(() => expect(confirm).toBeEnabled());
+        act(() => useSlicerStore.setState({ selectedSlicerId: "bambu_studio" }));
+        fireEvent.click(confirm);
+        await waitFor(() => expect(useConverterStore.getState().isGenerating).toBe(false));
+        expect(convertGenerate).toHaveBeenCalledOnce();
+      }
+
+      if (outcome === "confirm") {
+        expect(launchSlicer).toHaveBeenCalledExactlyOnceWith({
+          slicer_id: "orca_slicer",
+          download_url: "/api/files/confirmed-model",
+        });
+        expect(onArtifactAction).toHaveBeenCalledOnce();
+      } else {
+        await act(async () => { await submitFullPipeline(); });
+        expect(useConverterStore.getState().downloadUrl).toBe("/api/files/confirmed-model");
+        expect(launchSlicer).not.toHaveBeenCalled();
+        expect(onArtifactAction).not.toHaveBeenCalled();
+      }
+    });
   });
 
   it.each([
@@ -286,14 +579,18 @@ describe("SlicerSelector settings linkage", () => {
     });
   });
 
-  it("opens a generated /api/files artifact without requiring a disk path", async () => {
+  it.each([
+    { downloadUrl: "/api/files/calibration?download=1#file", threemfDiskPath: null },
+    { downloadUrl: null, threemfDiskPath: "C:\\Lumina\\output\\Calibration #2.3MF" },
+    { downloadUrl: null, threemfDiskPath: "/tmp/Calibration #2.3MF" },
+  ])("opens a 3MF from $downloadUrl $threemfDiskPath", async ({ downloadUrl, threemfDiskPath }) => {
     const onAutoGenerate = vi.fn(async () => null);
 
     render(
       <I18nProvider>
         <SlicerSelector
-          threemfDiskPath={null}
-          downloadUrl="/api/files/calibration"
+          threemfDiskPath={threemfDiskPath}
+          downloadUrl={downloadUrl}
           canSubmit
           onAutoGenerate={onAutoGenerate}
         />
@@ -307,10 +604,32 @@ describe("SlicerSelector settings linkage", () => {
     await waitFor(() => {
       expect(vi.mocked(launchSlicer)).toHaveBeenCalledWith({
         slicer_id: "orca_slicer",
-        download_url: "/api/files/calibration",
+        ...(downloadUrl ? { download_url: downloadUrl } : { file_path: threemfDiskPath }),
       });
     });
     expect(onAutoGenerate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { source: "/api/files/bundle", format: "zip" },
+    { source: "/tmp/model.stl", format: "3mf" },
+  ] as const)("rejects $source returned for a pending slicer launch", async ({ source, format }) => {
+    const onArtifactAction = vi.fn();
+    const onAutoGenerate = vi.fn(async (onGenerated?: GeneratedArtifactHandler) => {
+      onGenerated?.(source, format);
+    });
+    render(
+      <I18nProvider>
+        <SlicerSelector threemfDiskPath={null} downloadUrl={null} canSubmit
+          onAutoGenerate={onAutoGenerate} onArtifactAction={onArtifactAction} />
+      </I18nProvider>,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "生成并在 OrcaSlicer 中打开" }));
+    });
+    expect(onAutoGenerate).toHaveBeenCalledOnce();
+    expect(launchSlicer).not.toHaveBeenCalled();
+    expect(onArtifactAction).not.toHaveBeenCalled();
   });
 
   it("does not clean up the converter session when a direct 3MF download is expired", async () => {
@@ -544,10 +863,8 @@ describe("SlicerSelector settings linkage", () => {
 
     it("generates first and then downloads when no 3MF exists yet", async () => {
       assertResourceDownloadAvailableMock.mockResolvedValueOnce(undefined);
-      let latestDownloadUrl: string | null = null;
-      const onAutoGenerate = vi.fn(async () => {
-        latestDownloadUrl = "/api/files/fresh-model";
-        return latestDownloadUrl;
+      const onAutoGenerate = vi.fn(async (onGenerated?: GeneratedArtifactHandler) => {
+        onGenerated?.("/api/files/fresh-model", "3mf");
       });
       const onArtifactAction = vi.fn();
       const { anchor, anchorClick, restore } = stubAnchor();
@@ -560,7 +877,6 @@ describe("SlicerSelector settings linkage", () => {
               downloadUrl={null}
               canSubmit
               onAutoGenerate={onAutoGenerate}
-              getLatestDownloadUrl={() => latestDownloadUrl}
               onArtifactAction={onArtifactAction}
             />
           </I18nProvider>,

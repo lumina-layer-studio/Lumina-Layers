@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { useDialogFocusTrap } from "../../hooks/useDialogFocusTrap";
 import { useI18n } from "../../i18n/context";
 import Button from "../ui/Button";
+import { createEscapeSequenceTracker } from "./escapeSequence";
 
 /** Focus the primary "Start tour" action when the dialog opens. 打开时聚焦「开始引导」。 */
 const focusStartAction = (container: HTMLElement) =>
@@ -12,22 +13,27 @@ const focusStartAction = (container: HTMLElement) =>
 
 export interface TutorialWelcomeDialogProps {
   open: boolean;
+  mandatory?: boolean;
   onStart: () => void;
   onSkip: () => void;
+  onEscapeSequenceSkip?: () => void;
 }
 
 /**
- * First-run welcome dialog that offers the beginner tutorial.
- * 首次启动欢迎窗，询问用户是否开始新手引导。
+ * First-run welcome dialog that introduces the beginner tutorial.
+ * 首次启动欢迎窗，介绍新手引导。
  *
- * Closing the dialog in any way (Skip, the close button, Escape, or a backdrop
- * click) counts as skipping so the user never has to dismiss it twice.
- * 以任何方式关闭（跳过、关闭按钮、Esc、点击背景）都视为跳过，用户无需二次关闭。
+ * In mandatory first-run mode, explicit close/skip buttons, backdrop clicks,
+ * and single Escape presses are disabled; returning users can still dismiss it
+ * with 5 consecutive independent Escape presses.
+ * 首次启动强制模式下隐藏关闭与跳过入口、拦截遮罩点击和单次 Esc，老用户可连续按 5 次独立 Esc 跳过。
  */
 export default function TutorialWelcomeDialog({
   open,
+  mandatory = false,
   onStart,
   onSkip,
+  onEscapeSequenceSkip,
 }: TutorialWelcomeDialogProps): JSX.Element | null {
   const { t } = useI18n();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -37,14 +43,27 @@ export default function TutorialWelcomeDialog({
     if (!open) {
       return;
     }
+    const tracker = createEscapeSequenceTracker();
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (mandatory) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        if (tracker.handleKeyDown(event)) {
+          onEscapeSequenceSkip?.();
+        }
+        return;
+      }
+      if (event.key === "Escape" && !event.repeat) {
+        event.preventDefault();
+        event.stopPropagation();
         onSkip();
       }
     };
-    document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [open, onSkip]);
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
+  }, [open, mandatory, onSkip, onEscapeSequenceSkip]);
 
   if (!open || typeof document === "undefined") {
     return null;
@@ -54,7 +73,8 @@ export default function TutorialWelcomeDialog({
     <div
       className="fixed inset-0 z-[9000] flex items-center justify-center backdrop-blur-sm"
       style={{ background: "var(--surface-scrim)" }}
-      onClick={onSkip}
+      data-testid="tutorial-welcome-backdrop"
+      onClick={mandatory ? undefined : onSkip}
     >
       <div
         ref={dialogRef}
@@ -80,7 +100,9 @@ export default function TutorialWelcomeDialog({
               {t("tutorial_welcome_title")}
             </h2>
           </div>
-          <CloseButton label={t("tutorial_welcome_close")} onClick={onSkip} />
+          {!mandatory ? (
+            <CloseButton label={t("tutorial_welcome_close")} onClick={onSkip} />
+          ) : null}
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-5 py-4" data-testid="tutorial-welcome-body">
@@ -96,12 +118,14 @@ export default function TutorialWelcomeDialog({
           className="flex shrink-0 items-center justify-end gap-2 border-t border-slate-200 px-5 py-3 dark:border-slate-700"
           data-welcome-actions
         >
-          <Button
-            label={t("tutorial_welcome_skip")}
-            variant="secondary"
-            onClick={onSkip}
-            className="px-4"
-          />
+          {!mandatory ? (
+            <Button
+              label={t("tutorial_welcome_skip")}
+              variant="secondary"
+              onClick={onSkip}
+              className="px-4"
+            />
+          ) : null}
           <Button
             label={t("tutorial_welcome_start")}
             variant="primary"

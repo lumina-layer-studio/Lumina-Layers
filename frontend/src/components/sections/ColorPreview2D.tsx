@@ -1509,7 +1509,7 @@ export default function ColorPreview2D({
       canvas.height = previewPixelHeight;
     }
     // The brush size is in *display* pixels (what the user sees on screen).
-    // The draft canvas is in preview image pixel space, so we convert display
+    // The draft canvas is in preview image pixel space, so I convert display
     // pixels to image pixels. The image is letterboxed (object-fit contain)
     // inside the container, so the correct denominator is the *fitted* image
     // width on screen, not the full container width — otherwise the stroke is
@@ -1596,7 +1596,7 @@ export default function ColorPreview2D({
     return (
       <div
         data-testid="selection-brush-cursor"
-        className="pointer-events-none absolute z-30 rounded-full border border-pink-400 bg-pink-300/15 shadow-[0_0_0_1px_rgba(255,255,255,0.8)]"
+        className="pointer-events-none absolute z-30 rounded-full border border-pink-400 bg-pink-300/15 shadow-[var(--selection-brush-shadow)]"
         style={{
           width: `${diameter}px`,
           height: `${diameter}px`,

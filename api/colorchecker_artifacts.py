@@ -4,6 +4,7 @@ ColorChecker 内部临时产物辅助函数。
 
 from __future__ import annotations
 
+import warnings
 from typing import Sequence
 
 import numpy as np
@@ -11,6 +12,7 @@ from fastapi import HTTPException
 from PIL import Image, UnidentifiedImageError
 
 from api.file_registry import FileRegistry
+from core.errors import SourceImageTooLargeError
 
 COLORCHECKER_FULL_PENDING_PURPOSE = "colorchecker_full_pending"
 COLORCHECKER_FULL_PURPOSE = "colorchecker_full"
@@ -55,8 +57,20 @@ def load_colorchecker_full_rgb(registry: FileRegistry, file_id: str) -> np.ndarr
     """
     path = resolve_colorchecker_full_path(registry, file_id)
     try:
-        with Image.open(path) as image:
-            return np.array(image.convert("RGB"), dtype=np.uint8)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(path) as image:
+                return np.array(image.convert("RGB"), dtype=np.uint8)
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+        too_large = SourceImageTooLargeError()
+        raise HTTPException(
+            status_code=413,
+            detail={
+                "error": too_large.error_type,
+                "code": too_large.error_type,
+                "message": too_large.detail,
+            },
+        ) from exc
     except (UnidentifiedImageError, OSError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=_COLORCHECKER_FULL_UNREADABLE_DETAIL) from exc
 

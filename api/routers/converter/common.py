@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import pickle
 import time
-from typing import NoReturn
+from typing import NoReturn, TypeVar
 
 import cv2
 import numpy as np
@@ -22,6 +22,7 @@ from api.preview_cache_artifacts import (
     is_preview_cache_artifact_ref,
 )
 from api.selection_state import RECIPE_OVERRIDE_APPLIED_MASKS_KEY
+from api.schemas.converter import ConvertGenerateRequest, ModelingMode
 from api.session_store import SessionStore
 from api.structured_logging import bind_session_id, get_logger
 from core.print_layers import resolve_layer_height_mm
@@ -125,10 +126,27 @@ MATERIAL_SOLVER_CACHE_UNAVAILABLE_DETAIL = (
 )
 log = get_logger(__name__)
 
+_GenerateRequest = TypeVar("_GenerateRequest", bound=ConvertGenerateRequest)
+
+
+def _apply_svg_preview_raster_mode(
+    request: _GenerateRequest, session: dict, cache: dict,
+) -> _GenerateRequest:
+    if (
+        request.modeling_mode == ModelingMode.VECTOR
+        and session.get("modeling_mode") == ModelingMode.VECTOR
+        and cache.get("modeling_mode") == ModelingMode.HIGH_FIDELITY
+        and str(session.get("image_path", "")).lower().endswith(".svg")
+    ):
+        return request.model_copy(update={
+            "modeling_mode": ModelingMode.HIGH_FIDELITY,
+            "svg_hole_compensation_enabled": False,
+        })
+    return request
+
 
 def _validate_svg_hole_compensation(
     *, enabled: bool, image_path: str, modeling_mode: object,
-    color_mode: object = None, material_source: str = "lut",
 ) -> None:
     """Map unsupported SVG compensation scope to an actionable request error."""
     from core.errors import CoreValidationError
@@ -137,7 +155,6 @@ def _validate_svg_hole_compensation(
     try:
         validate_svg_compensation_scope(
             enabled=enabled, image_path=image_path, modeling_mode=modeling_mode,
-            color_mode=color_mode, material_source=material_source,
         )
     except CoreValidationError as exc:
         raise to_http_exception(exc, "SVG hole compensation") from exc

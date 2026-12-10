@@ -64,6 +64,28 @@ beforeEach(() => {
 });
 
 describe("Layers converter project adapter", () => {
+  it("preserves the vector material recipe and opaque checkpoint through portable reopen", async () => {
+    const editor = new File(["effective high-fidelity checkpoint"], "editor.zip", { type: "application/zip" });
+    useConverterStore.setState({
+      imageFile: new File(['<svg xmlns="http://www.w3.org/2000/svg"><rect opacity="0.5"/></svg>'], "opacity.svg", { type: "image/svg+xml" }),
+      modeling_mode: ModelingMode.VECTOR, source_version: "material",
+      selectedMaterialDirNames: ["white", "red"], materialDynamicLayerCountEnabled: true,
+      materialMinLayerCount: 5, materialMaxLayerCount: 30, materialLayerHeightMm: 0.04,
+    });
+    vi.mocked(captureConverterResources).mockResolvedValue({ lut: null, materials: new File(["materials"], "materials.zip") });
+    vi.mocked(exportEditorProject).mockResolvedValue(editor);
+    const project = await snapshot();
+    useConverterStore.setState({ ...DEFAULT_STATE });
+    await registry.restore(project, { projectId: "opacity", revisionId: "r", runtimeEpoch: 1 });
+    expect(useConverterStore.getState().modeling_mode).toBe(ModelingMode.VECTOR);
+    expect(vi.mocked(convertPreview).mock.calls[0][1].modeling_mode).toBe(ModelingMode.VECTOR);
+    expect(vi.mocked(convertPreview).mock.calls[0][1].material_source).toBe("material_archive");
+    expect(useConverterStore.getState().materialMaxLayerCount).toBe(30);
+    const restoredFile = vi.mocked(restoreEditorProject).mock.calls[0][1];
+    expect(await restoredFile.text()).toBe(await editor.text());
+    expect(useConverterStore.getState().selectionDocument?.selected_pixel_count).toBe(2);
+  });
+
   it("reopens the embedded custom wire map in a fresh backend session", async () => {
     useConverterStore.setState({ enable_cloisonne: true, cloisonne_wire_source: "custom", cloisonne_wire_map_invert: true,
       cloisonneWireMapFile: new File(["ink"], "ink.png", { type: "image/png" }) });

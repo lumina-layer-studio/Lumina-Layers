@@ -153,25 +153,19 @@ def test_relief_floor_includes_one_physical_backing_layer(height, mode, fixed, o
     assert f"{(optical + 1) * height:.2f} mm" in caught.value.detail
 
 
-def test_partial_svg_uses_visible_cover_and_hidden_paints_keep_native_geometry(tmp_path):
-    from core.pipeline.svg_opacity import should_use_opacity_safe_svg_raster_fallback
+def test_partial_svg_has_visible_cover(tmp_path):
     from utils.bambu_3mf_cover import CoverThumbnailBuilder, render_svg_cover
 
-    for opacity, fallback in [("0.5", True), ("0", False)]:
-        svg = tmp_path / f"tile-{opacity}.svg"
-        svg.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">'
-                       f'<rect width="32" height="32" fill="red" opacity="{opacity}"/></svg>')
-        assert should_use_opacity_safe_svg_raster_fallback(
-            image_path=str(svg), modeling_mode="vector", color_mode="4-Color (RYBW)", material_source="material_archive",
-        ) is fallback
-        if fallback:
-            image = render_svg_cover(str(svg))
-            assert max(image.size) <= 512
-            assert image.getchannel("A").getextrema()[0] == 0
-            bundle = CoverThumbnailBuilder().build(str(svg))
-            assert bundle.warning is None
-            cover = np.asarray(Image.open(BytesIO(bundle.plate_main)).convert("RGB"))
-            assert np.any(cover[:, :, 0].astype(int) > cover[:, :, 2].astype(int) + 30)
+    svg = tmp_path / "translucent-cover.svg"
+    svg.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">'
+                   '<rect width="32" height="32" fill="red" opacity="0.5"/></svg>')
+    image = render_svg_cover(str(svg))
+    assert max(image.size) <= 512
+    assert image.getchannel("A").getextrema()[0] == 0
+    bundle = CoverThumbnailBuilder().build(str(svg))
+    assert bundle.warning is None
+    cover = np.asarray(Image.open(BytesIO(bundle.plate_main)).convert("RGB"))
+    assert np.any(cover[:, :, 0].astype(int) > cover[:, :, 2].astype(int) + 30)
 
 
 @pytest.mark.parametrize("backend", ["memory", "sql"])

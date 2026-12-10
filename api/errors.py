@@ -24,6 +24,7 @@ from core.errors import (
     NativeMaterialSelectionError,
     PreviewCacheStorageError,
     ExportStorageError,
+    SourceImageTooLargeError,
     TemplateLayoutError,
     TemplateMaterialMappingError,
     TemplateSlotCapacityError,
@@ -144,6 +145,17 @@ def resource_error(exc: BaseException, stage: str) -> HTTPException | None:
         return None
     return HTTPException(status, detail={
         "code": code, "stage": stage, "message": message, "recoverable": True,
+    })
+
+
+def editor_project_error(exc: ValueError | OSError, *, exporting: bool = False) -> HTTPException:
+    """Keep actionable storage errors when wrapping editor archive failures."""
+    mapped = resource_error(exc, "project")
+    if mapped is not None:
+        return mapped
+    return HTTPException(status_code=422, detail={
+        "code": "editor_project_export_failed" if exporting else "editor_project_invalid",
+        "message": str(exc), "recoverable": False, "stage": "project",
     })
 
 
@@ -298,6 +310,15 @@ def to_http_exception(exc: Exception, context: str) -> HTTPException:
             "code": exc.error_type, "reason": exc.reason, "message": exc.detail,
             "recoverable": True, **exc.measurements,
         })
+    if isinstance(exc, SourceImageTooLargeError):
+        return HTTPException(
+            status_code=413,
+            detail={
+                "error": exc.error_type,
+                "code": exc.error_type,
+                "message": exc.detail,
+            },
+        )
     if isinstance(exc, CoreValidationError):
         guidance = {
             "cloisonne_no_printable_chamber": "请增大画幅、减小丝宽或选择含可见图形的原图。",

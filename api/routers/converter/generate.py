@@ -30,7 +30,6 @@ from PIL import Image
 from pydantic import BaseModel, StrictBool, TypeAdapter, ValidationError
 
 from core.color_modes import is_five_color_extended_mode
-from core.pipeline.svg_opacity import should_use_opacity_safe_svg_raster_fallback
 from core.projects.export import embed_project_in_generated_file
 from api.project_export import revision_bytes
 from api.dependencies import get_file_registry, get_session_store, get_worker_pool
@@ -274,6 +273,7 @@ from .common import (
     _validate_unique_dynamic_material_selection,
     _validate_material_source,
     _validate_svg_hole_compensation,
+    _apply_svg_preview_raster_mode,
     _validate_material_archive_relief_minimum_height,
 )
 
@@ -2008,6 +2008,7 @@ async def convert_generate(
     workspace = Path(resources.enter_context(tempfile.TemporaryDirectory(prefix="export_inputs_", dir=TEMP_DIR)))
     wire_map_params = pin_session_wire_map(request, store, body.session_id, directory=workspace)
     cache, cache_ref = _require_preview_cache_for_generate(session_data)
+    request = _apply_svg_preview_raster_mode(request, session_data, cache)
     validate_export_device_selection(
         printer_id=request.printer_id,
         slicer=request.slicer,
@@ -2028,7 +2029,6 @@ async def convert_generate(
         raise preview_session_expired(SOURCE_IMAGE_UNAVAILABLE_DETAIL)
     _validate_svg_hole_compensation(
         enabled=request.svg_hole_compensation_enabled,
-        color_mode=request.color_mode, material_source=session_material_source,
         image_path=image_path,
         modeling_mode=request.modeling_mode,
     )
@@ -2042,11 +2042,6 @@ async def convert_generate(
     # artifact is created. Native source SVGs retain their geometry and now
     # use the dynamic material contract directly.
     core_modeling_mode = CoreModelingMode(request.modeling_mode.value)
-    if should_use_opacity_safe_svg_raster_fallback(
-        image_path=image_path, color_mode=request.color_mode, modeling_mode=core_modeling_mode,
-        material_source=session_material_source,
-    ):
-        core_modeling_mode = CoreModelingMode.HIGH_FIDELITY
     dynamic_material_settings = _resolve_session_dynamic_material_settings(
         session_data=session_data,
         request=request,
@@ -3896,6 +3891,7 @@ async def convert_generate_large_format(
             detail=LARGE_FORMAT_MODEL_SURFACE_UNSUPPORTED_DETAIL,
         )
     cache, cache_ref = _require_preview_cache_for_generate(session_data)
+    request = _apply_svg_preview_raster_mode(request, session_data, cache)
     validate_export_device_selection(
         printer_id=request.printer_id,
         slicer=request.slicer,
@@ -3930,7 +3926,6 @@ async def convert_generate_large_format(
     )
     _validate_svg_hole_compensation(
         enabled=request.svg_hole_compensation_enabled,
-        color_mode=request.color_mode, material_source=session_material_source,
         image_path=image_path,
         modeling_mode=request.modeling_mode,
     )

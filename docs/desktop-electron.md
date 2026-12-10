@@ -22,7 +22,7 @@ Windows ARM、32 位或 free-threaded Python 尚无完整应用所需的 wheel �
 
 3MF 导出链路使用两个独立依赖：
 
-- 元数据 SDK：`fatcat-metadata==0.1.12`，Python 导入名为 `fatcat_metadata`。
+- 元数据 SDK：`fatcat-metadata==0.1.13`，Python 导入名为 `fatcat_metadata`。
   包含八款切片器快照、Bambu P3C 四种喷嘴口径与七热端库存、Orca 2.5.1 模板槽位投影，
   并保留 Windows 长路径和精确机型查询修复。Prusa 使用 3.0.0-alpha15 预览版。
 - 写包库：`neroued-3mf==0.4.2`，使用原作者正式发布的 PyPI wheel。
@@ -55,8 +55,8 @@ python -m pip install -r requirements.txt
 来源提交、仓库和版本由 `scripts/fatcat_packaging_contract.py`
 统一维护。FatCat 来自公开仓库
 [`MOVIBALE/fatcat-metadata`](https://github.com/MOVIBALE/fatcat-metadata)，固定
-完整提交 `d8f00680d3bdf0006ea329bcf81add49059f3757`。构建脚本从其根目录
-的 `pyproject.toml` 构建 `0.1.12` wheel，无需进入 `cpp/`，不会修改 SDK 源码。
+完整提交 `e00faee5d5813b5a50d5f905d5f27a11f56d66e8`。构建脚本从其根目录
+的 `pyproject.toml` 构建 `0.1.13` wheel，无需进入 `cpp/`，不会修改 SDK 源码。
 以下供维护者复现源码构建；普通用户使用上方 PyPI 安装即可。
 它需要 Git、CMake 和 C++20 编译器（FatCat 本身使用 C++17）。
 源码提交和版本必须与下方固定值一致。
@@ -68,7 +68,7 @@ writer 固定在上游 v0.4.2 提交 `656f87c55caf742cef2e958a7fc5199cdba2c6f0`�
 
 ```powershell
 git clone https://github.com/MOVIBALE/fatcat-metadata.git ..\fatcat-metadata
-git -C ..\fatcat-metadata checkout d8f00680d3bdf0006ea329bcf81add49059f3757
+git -C ..\fatcat-metadata checkout e00faee5d5813b5a50d5f905d5f27a11f56d66e8
 git clone https://github.com/Neroued/neroued_3mf.git ..\neroued-3mf
 git -C ..\neroued-3mf checkout 656f87c55caf742cef2e958a7fc5199cdba2c6f0
 

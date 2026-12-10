@@ -3,6 +3,7 @@ from __future__ import annotations
 import numpy as np
 import trimesh
 
+from core.manifold_compat import remove_degenerate_triangles
 from core.model_surface.types import MODEL_SURFACE_FATAL_ERRORS, ModelSurfaceError
 
 MODEL_SURFACE_MESH_NOT_WATERTIGHT = "model_surface_mesh_not_watertight"
@@ -84,10 +85,12 @@ def prepare_surface_base_for_export(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
         try:
             import manifold3d as m3d
 
-            solid = m3d.Manifold(m3d.Mesh64(
-                vertices,
-                np.asarray(mesh.faces, dtype=np.uint64),
-            ))
+            solid = remove_degenerate_triangles(
+                m3d.Manifold(m3d.Mesh64(
+                    vertices,
+                    np.asarray(mesh.faces, dtype=np.uint64),
+                ))
+            )
             if solid.status() != m3d.Error.NoError or solid.is_empty():
                 raise ModelSurfaceError(MODEL_SURFACE_BOOLEAN_FAILED)
             data = solid.to_mesh64()

@@ -16,7 +16,7 @@ Electron 主进程负责启动本机 Python 后端和 Vite 前端、管理窗口
 
 ## 创意工坊
 
-主进程注册 `lumina-workshop` 协议，将模块资源请求交给当前后端。`workshop-security.cjs` 检查 IPC 来源、窗口导航、下载和模块访问权限，保护用户本地文件与宿主状态。相关功能见 [`context/workshop/CONTEXT.md`](context/workshop/CONTEXT.md)。
+主进程注册 `lumina-workshop` 协议，将模块资源请求交给当前后端。`workshop-security.cjs` 检查 IPC 来源、窗口导航、下载和模块访问权限，保护用户本地文件与宿主状态。相关功能见 [创意工坊实现](../core/workshop/)。
 
 ## 验证入口
 

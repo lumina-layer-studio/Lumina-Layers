@@ -15,6 +15,7 @@ from typing import Any, Literal, Mapping, Sequence
 import numpy as np
 
 from api.structured_logging import get_logger
+from core.errors import SourceImageTooLargeError
 
 log = get_logger(__name__)
 
@@ -154,6 +155,8 @@ def decode_colorchecker_upload(
         raise ColorCheckerUnavailableError(
             "Local core.colorchecker package cannot be imported."
         ) from exc
+    except SourceImageTooLargeError:
+        raise
     except ValueError as exc:
         raise ColorCheckerCalibrationError(str(exc)) from exc
     _validate_image(image_bgr)
@@ -191,6 +194,8 @@ def decode_colorchecker_file(
         raise ColorCheckerUnavailableError(
             "Local core.colorchecker package cannot be imported."
         ) from exc
+    except SourceImageTooLargeError:
+        raise
     except ValueError as exc:
         raise ColorCheckerCalibrationError(str(exc)) from exc
     _validate_image(image_bgr)

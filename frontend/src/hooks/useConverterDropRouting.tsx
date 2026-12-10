@@ -181,7 +181,7 @@ export function ConverterDropIntentBanner({
       className="pointer-events-none fixed inset-x-0 top-4 z-[80] flex justify-center px-4"
     >
       <div className="flex max-w-[min(32rem,calc(100vw-2rem))] items-center gap-3 rounded-md border border-blue-300/80 bg-slate-100/94 px-4 py-3 text-sm font-semibold text-slate-800 shadow-xl backdrop-blur-md dark:border-blue-500/50 dark:bg-slate-950/90 dark:text-slate-100">
-        <span className="inline-flex size-2.5 rounded-full bg-blue-500 shadow-[0_0_0_4px_rgba(59,130,246,0.16)]" />
+        <span className="inline-flex size-2.5 rounded-full bg-blue-500 shadow-[var(--drop-indicator-shadow)]" />
         <span>{label}</span>
         <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
           {t("global_drop_import_release")}

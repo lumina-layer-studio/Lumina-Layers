@@ -15,6 +15,10 @@ from core.layered_coordinate_domain import (
     LayeredCoordinateDomain,
     read_layered_coordinate_domain,
 )
+from core.manifold_compat import (
+    cross_section_even_odd,
+    remove_degenerate_triangles,
+)
 from core.model_surface.types import (
     MODEL_SURFACE_FATAL_ERRORS,
     ModelSurfaceError,
@@ -351,10 +355,12 @@ def _cut_surface_polygon_pocket(
             footprint,
             z_offset_mm=-(float(pocket_depth_mm) + epsilon),
         )
-        base = m3d.Manifold(m3d.Mesh64(
-            np.asarray(prepared_base_mesh.vertices, dtype=np.float64),
-            np.asarray(prepared_base_mesh.faces, dtype=np.uint64),
-        ))
+        base = remove_degenerate_triangles(
+            m3d.Manifold(m3d.Mesh64(
+                np.asarray(prepared_base_mesh.vertices, dtype=np.float64),
+                np.asarray(prepared_base_mesh.faces, dtype=np.uint64),
+            ))
+        )
         # Export only the final solid: exporting/reimporting the intermediate
         # cutter loses native topology at tiny holes and coincident vertices.
         result = base - cutter.transform(transform[:3, :])
@@ -402,7 +408,7 @@ def _build_polygon_prism(
     try:
         import manifold3d as m3d
 
-        section = m3d.CrossSection(contours, m3d.FillRule.EvenOdd)
+        section = cross_section_even_odd(m3d, contours)
         solid = section.extrude(float(height_mm))
         if solid.is_empty() or solid.status() != m3d.Error.NoError:
             raise ModelSurfaceError("model_surface_boolean_failed")

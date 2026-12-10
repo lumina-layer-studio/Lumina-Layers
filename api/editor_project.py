@@ -12,7 +12,7 @@ from io import BytesIO
 import json
 import math
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 import zlib
 
 import numpy as np
@@ -20,11 +20,12 @@ import numpy as np
 from api.preview_cache_artifacts import hydrate_preview_cache_for_worker
 from api.replacement_history import (
     REPLACEMENT_CACHE_METADATA_FIELDS, REPLACEMENT_SESSION_FIELDS,
-    snapshot_replacement_state,
 )
 from api.selection_state import pack_applied_region_mask, resolve_recipe_override_masks
-from api.session_value_codec import decode_session_value, encode_session_value
+from api.session_value_codec import decode_session_value
+from api.editor_snapshot_archive import read_snapshot, write_snapshot
 from core.edit_projection import EditProjectionGrid
+from core.native_svg_adapter import svg_vector_requires_raster_compositing
 from config import normalize_svg_pixels_per_mm
 from core.material_lut_synthesis import infer_material_archive_base_channel_idx
 from utils.lut_manager import LUTManager
@@ -43,7 +44,7 @@ def _cache(session: dict[str, Any]) -> dict[str, Any]:
     cache = session.get("preview_cache")
     if not isinstance(cache, dict):
         raise ValueError("Preview data is unavailable; run preview before saving project edits")
-    return hydrate_preview_cache_for_worker(cache, mmap=False)
+    return hydrate_preview_cache_for_worker(cache, mmap=True)
 
 
 def _source_sha256(session: dict[str, Any]) -> str:
@@ -156,37 +157,24 @@ def _validate_checkpoint(checkpoint: dict[str, Any], shape: tuple[int, int]) -> 
     }
 
 
-def build_editor_project(session: dict[str, Any]) -> bytes:
-    """Encode current editable pixels, materials and spatial masks without paths.
-
-    使用既有快照与编解码机制保存可编辑像素、材料和空间掩码，不保存会话路径。
-
-    Args:
-        session: Authoritative editor session. 权威编辑会话。
-
-    Returns:
-        Compressed, path-free checkpoint data. 不含路径的压缩快照数据。
-    """
+def write_editor_project(session: dict[str, Any], stream: BinaryIO) -> None:
+    """Stream a portable checkpoint while the caller holds the editor lock."""
     cache = _cache(session)
-    checkpoint = snapshot_replacement_state(session, label="project", include_preview_cache=False)
+    # Export does not mutate the live session; only the outer field map changes
+    # during validation. Retain array views instead of cloning the full matrix.
     checkpoint = {
-        "session_fields": checkpoint["session_fields"],
-        "preview_cache_arrays": {
-            key: value for key, value in cache.items()
-            if key in _ARRAY_FIELDS | _METADATA_FIELDS
-        },
+        "session_fields": {key: session[key] for key in REPLACEMENT_SESSION_FIELDS if key in session},
+        "preview_cache_arrays": {key: value for key, value in cache.items() if key in _ARRAY_FIELDS | _METADATA_FIELDS},
     }
     _validate_checkpoint(checkpoint, np.asarray(cache["mask_solid"]).shape)
-    encoded = encode_session_value(checkpoint)
-    _validate_codec(encoded)
-    document = {
-        "format": "lumina-editor-checkpoint", "version": 1,
-        "binding": _binding(session, cache), "checkpoint": encoded,
-    }
-    raw = json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    if len(raw) > EDITOR_PROJECT_MAX_BYTES:
-        raise ValueError("Project edit data exceeds the 512 MiB asset limit")
-    return gzip.compress(raw, mtime=0)
+    write_snapshot(stream, _binding(session, cache), checkpoint)
+
+
+def build_editor_project(session: dict[str, Any]) -> bytes:
+    """Return a binary checkpoint for in-process callers; HTTP uses streaming IO."""
+    stream = BytesIO()
+    write_editor_project(session, stream)
+    return stream.getvalue()
 
 
 def _binding_shape(binding: dict[str, Any]) -> tuple[int, int]:
@@ -204,11 +192,17 @@ def _binding_shape(binding: dict[str, Any]) -> tuple[int, int]:
     return shape
 
 
-def _read_document(payload: bytes) -> dict[str, Any]:
+def _read_document(payload: bytes | BinaryIO) -> dict[str, Any]:
     try:
-        if len(payload) > EDITOR_PROJECT_MAX_BYTES:
-            raise ValueError("Project edit asset is too large")
-        with gzip.GzipFile(fileobj=BytesIO(payload)) as compressed:
+        stream = BytesIO(payload) if isinstance(payload, bytes) else payload
+        stream.seek(0)
+        signature = stream.read(4)
+        stream.seek(0)
+        if signature.startswith(b"PK"):
+            document = read_snapshot(stream, load_arrays=False)
+            _binding_shape(document["binding"])
+            return document
+        with gzip.GzipFile(fileobj=stream, mode="rb") as compressed:
             raw = compressed.read(EDITOR_PROJECT_MAX_BYTES + 1)
         if len(raw) > EDITOR_PROJECT_MAX_BYTES:
             raise ValueError("Project edit asset expands beyond the size limit")
@@ -223,7 +217,7 @@ def _read_document(payload: bytes) -> dict[str, Any]:
 
 
 def editor_project_preview_params(
-    payload: bytes, *, image_path: str, modeling_mode: str,
+    payload: bytes | BinaryIO, *, image_path: str, modeling_mode: str,
 ) -> dict[str, float]:
     """Keep the saved editing grid while document/print dimensions change.
 
@@ -232,11 +226,18 @@ def editor_project_preview_params(
     Source/material/footprint validation still runs when the checkpoint restores.
     """
     binding = _read_document(payload)["binding"]
+    # Recipes retain the requested mode; checkpoints bind to the actual renderer.
+    # Resolve from the incoming source and settings, never from archive claims.
+    effective_mode = (
+        "high-fidelity"
+        if svg_vector_requires_raster_compositing(image_path, modeling_mode)
+        else modeling_mode
+    )
     if (binding.get("source_sha256") != _source_sha256({"image_path": image_path})
-            or binding.get("modeling_mode") != modeling_mode):
+            or binding.get("modeling_mode") != effective_mode):
         raise ValueError("Project edit source or mode does not match the current preview")
     params = {"target_width_mm": float(binding["target_width_mm"])}
-    if image_path.lower().endswith(".svg") and modeling_mode == "high-fidelity" and binding.get("svg_pixels_per_mm") is not None:
+    if image_path.lower().endswith(".svg") and effective_mode == "high-fidelity" and binding.get("svg_pixels_per_mm") is not None:
         # Alpha cropping changes pixel_scale; it cannot recover the rasterizer
         # density. Older assets use the recipe's density supplied by the caller.
         params["svg_pixels_per_mm"] = normalize_svg_pixels_per_mm(binding["svg_pixels_per_mm"])
@@ -309,7 +310,7 @@ def _project_checkpoint(
 
 
 def decode_editor_project(
-    payload: bytes, session: dict[str, Any], *, allow_resize: bool = False,
+    payload: bytes | BinaryIO, session: dict[str, Any], *, allow_resize: bool = False,
 ) -> dict[str, Any]:
     """Validate a portable checkpoint and bind it to a fresh source preview.
 
@@ -339,7 +340,8 @@ def decode_editor_project(
         )
         if resized and not (allow_resize and compatible):
             raise ValueError("Project edit source or coordinates do not match the current preview")
-        checkpoint = decode_session_value(document["checkpoint"])
+        checkpoint = (read_snapshot(payload)["checkpoint"] if document["version"] == 2
+                      else decode_session_value(document["checkpoint"]))
         shape = np.asarray(cache["mask_solid"]).shape
         if _binding_shape(fresh_binding) != shape:
             raise ValueError("Project edit coordinates do not match the current preview")
@@ -355,6 +357,7 @@ def decode_editor_project(
         "session_fields": checkpoint["session_fields"],
         "preview_cache_arrays": (
             checkpoint["preview_cache_arrays"] if resized
-            else {**deepcopy(cache), **checkpoint["preview_cache_arrays"]}
+            else {**{key: deepcopy(value) for key, value in cache.items() if key not in checkpoint["preview_cache_arrays"]},
+                  **checkpoint["preview_cache_arrays"]}
         ),
     }

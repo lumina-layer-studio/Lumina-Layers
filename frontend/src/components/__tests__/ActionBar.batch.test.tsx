@@ -4,6 +4,9 @@ import { useConverterStore } from "../../stores/converter";
 import { buildLayerImagesSourceKey } from "../../stores/converter/store";
 import * as converterApi from "../../api/converter";
 import ActionBar from "../sections/ActionBar";
+import { getProjectWorkspace } from "../../plate/workspace";
+import type { ObjectDocument } from "../../plate/types";
+import type { GeneratedArtifactHandler } from "../../stores/converter/types";
 import { translations } from "../../i18n/translations";
 import { useSettingsStore } from "../../stores/settingsStore";
 
@@ -368,9 +371,11 @@ describe("ActionBar — auto batch mode", () => {
     render(<ActionBar />);
 
     expect(capturedSlicerSelectorProps?.canSubmit).toBe(true);
-    const onAutoGenerate = capturedSlicerSelectorProps?.onAutoGenerate as () => Promise<string | null>;
-    await expect(onAutoGenerate()).resolves.toBe("/api/files/single-model");
-    expect(submitFullPipeline).toHaveBeenCalledOnce();
+    const onAutoGenerate = capturedSlicerSelectorProps?.onAutoGenerate as
+      (onGenerated?: GeneratedArtifactHandler) => Promise<string | null>;
+    const onGenerated = vi.fn();
+    await expect(onAutoGenerate(onGenerated)).resolves.toBe("/api/files/single-model");
+    expect(submitFullPipeline).toHaveBeenCalledExactlyOnceWith(onGenerated);
   });
 
   it("reuses the slicer-open action for batch merged 3MF generation", async () => {
@@ -393,13 +398,63 @@ describe("ActionBar — auto batch mode", () => {
     expect(capturedSlicerSelectorProps?.canSubmit).toBe(true);
     expect(capturedSlicerSelectorProps?.largeFormat).toBe(false);
     const onAutoGenerate = capturedSlicerSelectorProps?.onAutoGenerate as
-      | (() => Promise<string | null>)
+      | ((onGenerated?: GeneratedArtifactHandler) => Promise<string | null>)
       | undefined;
     expect(onAutoGenerate).toBeTypeOf("function");
 
-    await expect(onAutoGenerate!()).resolves.toBe("/api/files/batch-merged");
-    expect(submitBatch).toHaveBeenCalledOnce();
+    const onGenerated = vi.fn();
+    await expect(onAutoGenerate!(onGenerated)).resolves.toBe("/api/files/batch-merged");
+    expect(submitBatch).toHaveBeenCalledExactlyOnceWith(onGenerated);
     expect(submitFullPipeline).not.toHaveBeenCalled();
+  });
+
+  it("routes a placed studio plate to the portal and forwards its generated artifact callback", async () => {
+    const workspace = getProjectWorkspace();
+    const original = workspace.project.getState().document;
+    const portal = document.createElement("div");
+    document.body.append(portal);
+    const exportPlate = vi.spyOn(workspace, "exportPlate").mockImplementation(async (onGenerated) => {
+      onGenerated?.("/api/files/whole-plate", "3mf");
+      return {
+        downloadUrl: "/api/files/whole-plate", threemfDiskPath: null,
+        preview3dUrl: null, warnings: [], projectId: original.id,
+        projectEpoch: 0, plateSignature: "", objectGenerations: {},
+      };
+    });
+    const submitFullPipeline = vi.fn();
+    try {
+      workspace.project.setState({
+        document: { ...original, objects: [{ id: "plate-object", placement: "plate" } as ObjectDocument] },
+      });
+      useConverterStore.setState({ largeFormatEnabled: true, submitFullPipeline });
+      render(<ActionBar studioMode outputContainer={portal} />);
+      expect(portal).toContainElement(screen.getByTestId("slicer-selector"));
+      expect(capturedSlicerSelectorProps?.largeFormat).toBe(false);
+      const onAutoGenerate = capturedSlicerSelectorProps?.onAutoGenerate as
+        (onGenerated?: GeneratedArtifactHandler) => Promise<string | null>;
+      const onGenerated = vi.fn();
+      await expect(onAutoGenerate(onGenerated)).resolves.toBe("/api/files/whole-plate");
+      expect(exportPlate).toHaveBeenCalledExactlyOnceWith(onGenerated);
+      expect(onGenerated).toHaveBeenCalledExactlyOnceWith("/api/files/whole-plate", "3mf");
+      expect(submitFullPipeline).not.toHaveBeenCalled();
+    } finally {
+      act(() => workspace.project.setState({ document: original }));
+      portal.remove();
+    }
+  });
+
+  it("offers a retained ZIP for download after leaving large-format mode", () => {
+    useConverterStore.setState({
+      imageFile: makeFile("art.png"),
+      lut_name: "test_lut",
+      largeFormatEnabled: false,
+      downloadUrl: "/api/files/retained-zip",
+      downloadFormat: "zip",
+    });
+
+    render(<ActionBar />);
+
+    expect(capturedSlicerSelectorProps?.largeFormat).toBe(true);
   });
 
   it("enables preview and automatic output before a native bundle session exists even when lut_name is empty", () => {

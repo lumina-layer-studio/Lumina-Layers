@@ -1,16 +1,17 @@
 import type { SavedMaterialLibraryItem } from "../api/types";
-import { filamentIdentity, materialDisplayName, type FilamentIdentity } from "./filamentIdentity";
+import { cleanContributorName, filamentIdentity, materialDisplayName, type FilamentIdentity } from "./filamentIdentity";
 import { lutDisplayIdentity } from "./resourcePresentation";
 import { translations } from "../i18n/translations";
 import { POLYMAKER_PANCHROMA_LOGO } from "../data/filamentBrands";
 
 export function savedMaterialIdentity(item: SavedMaterialLibraryItem, lang: "zh" | "en", market?: string) {
   const identity = materialDisplayName(filamentIdentity(item.brand, item.material_name, lang, item.display, market));
+  const contributor = cleanContributorName(item.contributor_name) ?? identity.contributor;
   return {
     ...identity,
-    contributor: item.contributor_name || identity.contributor,
+    contributor,
     searchText: [identity.searchText, item.material_type, item.material_product_id, item.material_profile_id,
-      item.directory_name, item.contributor_name].filter(Boolean).join(" "),
+      item.directory_name, contributor].filter(Boolean).join(" "),
   };
 }
 

@@ -45,27 +45,40 @@ describe("tutorialStore", () => {
     });
   });
 
-  it("offers the welcome once and records the offer immediately", () => {
+  it("keeps auto-offering first-run onboarding until completed", () => {
     useTutorialStore.getState().offerFirstRun();
 
     expect(useTutorialStore.getState().phase).toBe("welcome");
-    expect(readTutorialProgress()?.outcome).toBe("offered");
+    expect(useTutorialStore.getState().trigger).toBe("auto");
+    expect(readTutorialProgress()).toBeNull();
     expect(eventsNamed("lumina_tutorial_offered")).toHaveLength(1);
 
+    // Simulating a reload before completion still auto-offers mandatory onboarding.
     useTutorialStore.setState({ phase: "idle" });
     useTutorialStore.getState().offerFirstRun();
 
-    expect(useTutorialStore.getState().phase).toBe("idle");
-    expect(eventsNamed("lumina_tutorial_offered")).toHaveLength(1);
+    expect(useTutorialStore.getState().phase).toBe("welcome");
+    expect(eventsNamed("lumina_tutorial_offered")).toHaveLength(2);
   });
 
-  it("does not auto-offer when a previous outcome exists", () => {
-    writeTutorialProgress("skipped");
+  it("does not auto-offer once onboarding has been completed", () => {
+    writeTutorialProgress("completed");
 
     useTutorialStore.getState().offerFirstRun();
 
     expect(useTutorialStore.getState().phase).toBe("idle");
     expect(trackMock).not.toHaveBeenCalled();
+  });
+
+  it("still auto-offers when only a legacy offered or skipped record exists", () => {
+    writeTutorialProgress("offered");
+    useTutorialStore.getState().offerFirstRun();
+    expect(useTutorialStore.getState().phase).toBe("welcome");
+
+    useTutorialStore.setState({ phase: "idle" });
+    writeTutorialProgress("skipped");
+    useTutorialStore.getState().offerFirstRun();
+    expect(useTutorialStore.getState().phase).toBe("welcome");
   });
 
   it("treats an unreadable record as not offered", () => {
@@ -120,35 +133,68 @@ describe("tutorialStore", () => {
     expect(useTutorialStore.getState().stepIndex).toBe(1);
   });
 
-  it("skips mid-tour in one call and reports where the user left", () => {
+  it("blocks normal skips during mandatory first-run onboarding", () => {
+    const store = useTutorialStore.getState();
+    store.offerFirstRun();
+    store.skip("welcome");
+    expect(useTutorialStore.getState().phase).toBe("welcome");
+    expect(readTutorialProgress()).toBeNull();
+
+    store.startTour("auto");
+    useTutorialStore.getState().next();
+    useTutorialStore.getState().skip("skip_button");
+    useTutorialStore.getState().skip("escape");
+
+    expect(useTutorialStore.getState().phase).toBe("touring");
+    expect(readTutorialProgress()).toBeNull();
+    expect(eventsNamed("lumina_tutorial_skipped")).toHaveLength(0);
+  });
+
+  it("completes and closes mandatory onboarding when skipped via escape_sequence", () => {
     const store = useTutorialStore.getState();
     store.startTour("auto");
     useTutorialStore.getState().next();
     useTutorialStore.getState().next();
 
-    useTutorialStore.getState().skip("skip_button");
+    useTutorialStore.getState().skip("escape_sequence");
 
     expect(useTutorialStore.getState().phase).toBe("idle");
-    expect(readTutorialProgress()?.outcome).toBe("skipped");
+    expect(readTutorialProgress()?.outcome).toBe("completed");
     const [skipped] = eventsNamed("lumina_tutorial_skipped");
     expect(skipped?.[1]).toMatchObject({
       trigger: "auto",
-      via: "skip_button",
+      via: "escape_sequence",
       step_id: "materials-open",
       step_index: 3,
       total_steps: TOTAL,
     });
   });
 
-  it("skipping the welcome is reported as the welcome step", () => {
+  it("persists completed state when escape_sequence exits the mandatory welcome dialog", () => {
     const store = useTutorialStore.getState();
     store.offerFirstRun();
-    store.skip("welcome");
+    store.skip("escape_sequence");
 
     expect(useTutorialStore.getState().phase).toBe("idle");
-    expect(readTutorialProgress()?.outcome).toBe("skipped");
+    expect(readTutorialProgress()?.outcome).toBe("completed");
     const [skipped] = eventsNamed("lumina_tutorial_skipped");
-    expect(skipped?.[1]).toMatchObject({ via: "welcome", step_id: "welcome", step_index: 0 });
+    expect(skipped?.[1]).toMatchObject({
+      trigger: "auto",
+      via: "escape_sequence",
+      step_id: "welcome",
+      step_index: 0,
+    });
+  });
+
+  it("preserves completed status when manually reopened tutorial is skipped", () => {
+    writeTutorialProgress("completed");
+    useTutorialStore.getState().startTour("manual");
+    useTutorialStore.getState().next();
+
+    useTutorialStore.getState().skip("skip_button");
+
+    expect(useTutorialStore.getState().phase).toBe("idle");
+    expect(readTutorialProgress()?.outcome).toBe("completed");
   });
 
   it("opens the page and panel a step needs", () => {

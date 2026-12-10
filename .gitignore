@@ -347,7 +347,6 @@ lut-preset/_sync/luts/
 /resources/resource-release.json
 
 # Cascade per-round working files (historical prompts / PR bodies / patches)
-# Tracked: progress/governance-roadmap.md, progress/round-17-onwards-master-plan.md
 # Ignored: per-round drafting artifacts, archive directory
 progress/round-*-prompt.md
 progress/round-*-pr-body.md

@@ -1,5 +1,5 @@
 """Spec: SVG vector outline support Task 2.1
-(``progress/svg-vector-outline-preservation-baseline.md``)
+(``tests/test_raster_outline_preservation_properties.py``)
 
 Property 2 (Preservation) — Raster outline 字节级 / 结构级稳定。
 
@@ -32,7 +32,7 @@ The fingerprint captured per example consists of:
 3. ``ctx["outline_added"]`` — the boolean status flag returned by ``s08``
 4. ``"Outline" in preview_colors`` — outline colour entry presence
 
-We deliberately avoid raw vertex hashes (brittle across CV2 / NumPy /
+I deliberately avoid raw vertex hashes (brittle across CV2 / NumPy /
 trimesh micro-version changes) and prefer per-example structural
 invariants over a single global-equivalence check, because
 ``color_mode`` and ``outline_width`` legitimately change the layer count,
@@ -43,7 +43,7 @@ be too strong.
 Test surface
 ============
 
-We invoke ``core.pipeline.s08_auxiliary_meshes.run`` directly with the
+I invoke ``core.pipeline.s08_auxiliary_meshes.run`` directly with the
 same synthetic inputs the existing
 ``tests/test_puzzle_boundary_pipeline_unit.py`` uses. This gives the
 fastest, most deterministic exercise of the raster outline path and is
@@ -147,7 +147,7 @@ def _run_s08(
     # full_matrix is sized (Z=1, H, W) and filled with -1 (air) — the
     # outline path only consumes ``mask_solid`` + ``pixel_scale`` +
     # ``outline_width``, so the matrix content does not affect outline
-    # geometry. We still pass a valid shape because s08 keys on it.
+    # geometry. I still pass a valid shape because s08 keys on it.
     # full_matrix 仅在 separate_backing/free_color 等开关启用时才会被
     # mesher 消费；此用例只测 outline 路径，给一个全 air 矩阵即可。
     full_matrix = np.full((1, target_h, target_w), -1, dtype=int)

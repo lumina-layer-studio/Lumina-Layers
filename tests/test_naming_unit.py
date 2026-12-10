@@ -120,7 +120,7 @@ class TestEdgeCases:
 
     def test_unknown_modeling_mode_uses_unknown(self):
         # Simulate an unknown mode by passing a value not in the mapping
-        # We use a mock enum value that isn't in MODELING_MODE_TAGS
+        # I use a mock enum value that isn't in MODELING_MODE_TAGS
         filename = generate_model_filename("test", "not_a_real_mode", "4-Color")
         assert "_Unknown_" in filename
 
@@ -349,11 +349,11 @@ class TestGenerateSegmentedGlbFilename:
     ``generate_segmented_glb_filename`` 会话级唯一性测试.
 
     The helper exists to eliminate the cross-session GLB overwrite class of
-    bug documented in ``progress/glb-internals-audit-2026-04-30.md``: every
+    bug documented in ``tests/test_naming_unit.py``: every
     filename it returns must be unique on disk regardless of how rapidly the
     same or different sessions call it.
     该助手函数专门为了消除《分色 GLB 跨会话覆写》这类缺陷；
-    详见 ``progress/glb-internals-audit-2026-04-30.md``。不论同会话还是
+    详见 ``tests/test_naming_unit.py``。不论同会话还是
     跨会话，调用多频时返回的文件名都必须在磁盘上保持唯一。
     """
 

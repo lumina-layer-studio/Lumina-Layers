@@ -6,6 +6,11 @@
 import splashTranslations from '../../../electron/splash-text.json';
 import { projectTranslations } from './projects';
 export const translations: Record<string, Record<"zh" | "en", string>> = {
+  common_axis_x: { zh: "X", en: "X" },
+  common_axis_y: { zh: "Y", en: "Y" },
+  common_axis_z: { zh: "Z", en: "Z" },
+  common_unit_mm_symbol: { zh: "mm", en: "mm" },
+  model_surface_rotation_tooltip: { zh: "旋转角度提示", en: "Rotation angle" },
   ...splashTranslations,
   common_loading: { zh: "正在加载…", en: "Loading…" },
   resources_materials: { zh: "耗材档案", en: "Material profiles" },
@@ -557,6 +562,18 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "这组耗材预设的共同设置无法组合。请选择可共同使用的原生预设，或导入切片软件中已配置好的 3MF 模板。",
     en: "These filament presets have incompatible shared settings. Choose compatible native presets or import a 3MF template configured in your slicer.",
   },
+  tool_capacity_exceeded: {
+    zh: "已选用 {selected} 个耗材槽位，当前机型最多支持 {capacity} 个。请减少耗材数量、关闭镀层或更换机型。",
+    en: "This print uses {selected} filament slots. The selected printer supports up to {capacity}. Use fewer filaments, turn off coating, or choose another printer.",
+  },
+  native_material_tool_capacity_without_counts: {
+    zh: "所需的耗材槽位超过当前机型上限。请减少耗材数量、关闭镀层或更换机型。",
+    en: "This print exceeds the selected printer’s filament slot limit. Use fewer filaments, turn off coating, or choose another printer.",
+  },
+  native_material_issue_unknown: {
+    zh: "当前耗材配置未通过检查。请检查耗材预设、打印板和机型设置后重试。",
+    en: "This filament configuration did not pass validation. Check the filament presets, build plate, and printer, then try again.",
+  },
   file_save_saved: { zh: "文件已保存", en: "File saved" },
   file_save_download_started: { zh: "已开始下载", en: "Download started" },
   file_save_failed: { zh: "保存失败，请检查文件名、目标目录权限和可用空间后重试。", en: "Save failed. Check the filename, folder permissions and available space, then retry." },
@@ -760,6 +777,18 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   api_error_http_422: {
     zh: "请求缺少必填数据或包含无效值。",
     en: "The request is missing required data or contains invalid values.",
+  },
+  api_error_editor_project_export_failed: {
+    zh: "无法保存编辑快照。当前编辑仍保留在画布中；请保留窗口，检查预览和可用存储后再保存。",
+    en: "The editor snapshot could not be saved. Current edits remain on the canvas; keep this window open, check the preview and available storage, then save again.",
+  },
+  api_error_editor_project_invalid: {
+    zh: "编辑快照损坏、格式不受支持，或与当前原图及预览不匹配。请使用完整工程及对应原图重新打开。",
+    en: "The editor snapshot is damaged, unsupported, or does not match the current source and preview. Reopen the complete project with its matching source image.",
+  },
+  project_recovery_paused: {
+    zh: "自动恢复保存已暂停，当前修改尚未保存。继续编辑或手动保存后会重试。原因：{message}",
+    en: "Recovery saving is paused; current changes are not saved. Editing again or saving manually will retry. Reason: {message}",
   },
   api_error_material_archive_unavailable: {
     zh: "所选耗材已不可用或缺少校准数据。请从耗材库重新选择，或导入完整的耗材档案。",
@@ -6949,8 +6978,8 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   // TODO(vector-outline): canonical key names reserved by the acceptance
   // design decision matrix rows D5 / D6. Copy is intentionally a concise
   // placeholder; refine in a follow-up spec when D5 / D6 detection is wired
-  // and we have real product copy. See
-  // `progress/svg-vector-outline-acceptance-checkpoint.md` Open Question OQ-2.
+  // and I have real product copy. See
+  // `tests/test_vector_outline_pipeline_properties.py` Open Question OQ-2.
   // 仅作占位文案；当 D5/D6 真正命中并需要正式提示时再单独立 spec 完善。
   outline_enable_unsupported_alpha_unavailable: {
     zh: "无法在透明通道不可用的素材上启用外轮廓",
@@ -12699,6 +12728,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   tutorial_step_help_body: {
     zh: "设置项旁边的问号图标可以查看说明和在线文档；右上角这个菜单里的“反馈问题”可以把问题发给开发者。\n想再看一遍这份引导，随时打开这个菜单选择“新手引导”。祝打印顺利！",
     en: "The question-mark icons next to settings show explanations and link to the online docs, and Report a bug in this menu at the top right sends problems to the developers.\nTo see this tour again, open this menu and choose Beginner tour any time. Happy printing!",
+  },
+  tutorial_final_esc_tip: {
+    zh: "小贴士：以后重装、换电脑或清空缓存再次弹出本指引时，连续按 5 次 Esc 即可直接跳过。",
+    en: "Tip: If this guide appears again later (e.g. after reinstalling, switching devices, or clearing cache), press Esc 5 times in a row to skip it.",
   },
   material_workbench_materials_header: {
     zh: "耗材组合",

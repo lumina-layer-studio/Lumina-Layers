@@ -7,6 +7,7 @@ import Checkbox from "../ui/Checkbox"
 import CloseButton from "../ui/CloseButton"
 import { useSettingsStore } from "../../stores/settingsStore"
 import { supportsExternalSpool } from "../../stores/converter/nativeMaterialSelection"
+import { exportsSeparateBackingProject } from "../../stores/converter/sources"
 import { cardDividerClass } from "../ui/panelPrimitives"
 import BatchResultSummary from "../ui/BatchResultSummary"
 import LayerMaskViewerDialog from "../ui/LayerMaskViewerDialog"
@@ -83,8 +84,8 @@ export default function ActionBar({
   const submitFullPipeline = useConverterStore((s) => s.submitFullPipeline)
   const threemfDiskPath = useConverterStore((s) => s.threemfDiskPath)
   const downloadUrl = useConverterStore((s) => s.downloadUrl)
-  const backingOutput = useConverterStore((s) => s.backingOutput)
-  const separatedBacking = useConverterStore((s) => s.separate_backing)
+  const downloadFormat = useConverterStore((s) => s.downloadFormat)
+  const separateBackingProject = useConverterStore(exportsSeparateBackingProject)
   const generateWarnings = useConverterStore((s) => s.generateWarnings)
   const sessionId = useConverterStore((s) => s.sessionId)
   const largeFormatEnabled = useConverterStore((s) => s.largeFormatEnabled)
@@ -473,6 +474,7 @@ export default function ActionBar({
           tooltip={t("project_embed_detail")}
         />
         {(() => {
+          const exportWholePlate = !batchMode && studioMode && placedObjectCount > 0
           const slicerOutput = (
             <SlicerSelector
               threemfDiskPath={threemfDiskPath}
@@ -482,22 +484,21 @@ export default function ActionBar({
                 !nativeMaterialSelectionLoading &&
                 (batchMode
                   ? canBatchSubmit && !batchLoading
-                  : studioMode && placedObjectCount > 0
-                    ? sourceSelection.isReady && !projectBusy && !isLoading && !replacePreviewLoading && contentCommitStatus !== "unknown"
-                    : canSubmitSlicerOutput && !isLoading && !replacePreviewLoading && contentCommitStatus !== "unknown")
+                  : (exportWholePlate ? sourceSelection.isReady && !projectBusy : canSubmitSlicerOutput) &&
+                    !isLoading && !replacePreviewLoading && contentCommitStatus !== "unknown")
               }
-              largeFormat={batchMode ? false : largeFormatEnabled || (separatedBacking && backingOutput === "separate_project")}
-              onAutoGenerate={async () => {
+              largeFormat={downloadUrl && downloadFormat
+                ? downloadFormat === "zip"
+                : !batchMode && !exportWholePlate && (largeFormatEnabled || separateBackingProject)}
+              onAutoGenerate={async (onGenerated) => {
                 if (batchMode) {
-                  await submitBatch()
-                  const state = useConverterStore.getState()
-                  return state.downloadUrl ?? state.threemfDiskPath ?? null
-                }
-                if (studioMode && placedObjectCount > 0) {
-                  const artifact = await projectWorkspace.exportPlate()
+                  await submitBatch(onGenerated)
+                } else if (exportWholePlate) {
+                  const artifact = await projectWorkspace.exportPlate(onGenerated)
                   return artifact?.downloadUrl ?? artifact?.threemfDiskPath ?? null
+                } else {
+                  await submitFullPipeline(onGenerated)
                 }
-                await submitFullPipeline()
                 const state = useConverterStore.getState()
                 return state.downloadUrl ?? state.threemfDiskPath ?? null
               }}

@@ -2996,7 +2996,7 @@ def _paint_supersampled_roi_mask(
 
 
 def _rasterize_geometry_roi_mask(
-    geom,
+    geom: Any,
     *,
     canvas_shape: tuple[int, int],
     coord_scale: float | tuple[float, float],
@@ -3179,7 +3179,7 @@ def _apply_matched_rgb_overrides_to_analysis_impl(
     material_matrix: np.ndarray | None = None,
     original_material_matrix: np.ndarray | None = None,
     mask_solid: np.ndarray,
-    img_processor,
+    img_processor: Any,
     pixels_per_mm: float = 10.0,
     max_width_px: int = 1600,
     source_grid_shape: tuple[int, int] | None = None,
@@ -3619,7 +3619,7 @@ def _apply_matched_rgb_overrides_to_analysis_impl(
         shape_idx: int,
         component_idx: int,
         shape: dict,
-        geom,
+        geom: Any,
     ) -> dict | None:
         metrics_out["component_count"] += 1
         metrics_out["full_canvas_pixel_work"] += h_px * w_px
@@ -3890,7 +3890,7 @@ def apply_matched_rgb_overrides_to_analysis(
     material_matrix: np.ndarray | None = None,
     original_material_matrix: np.ndarray | None = None,
     mask_solid: np.ndarray,
-    img_processor,
+    img_processor: Any,
     pixels_per_mm: float = 10.0,
     max_width_px: int = 1600,
     source_grid_shape: tuple[int, int] | None = None,
@@ -4811,7 +4811,7 @@ class VectorProcessor:
         svg_path: str,
         target_width_mm: float,
         color_replacements: dict | list[dict] | None = None,
-        progress_fn=None,
+        progress_fn: Any = None,
     ) -> VectorAnalysis:
         """Parse, clip, and color-match an SVG — shared by preview and mesh.
         解析、裁剪、配色 SVG — 预览与 3D 构建共享此结果。

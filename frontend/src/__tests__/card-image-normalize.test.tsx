@@ -9,6 +9,7 @@ import {
   previewAutoWb,
   rotateExtractorImage,
 } from "../api/extractor";
+import { uploadImagePreview } from "../api/system";
 import { ColorcheckerConfirmDialogInner } from "../components/ColorcheckerConfirmDialog";
 import { I18nProvider } from "../i18n/context";
 import { tRuntime } from "../i18n/runtime";
@@ -398,6 +399,31 @@ describe("413 oversized image error messages (zh / en)", () => {
 
       vi.mocked(rotateExtractorImage).mockRejectedValueOnce(make413Error());
       await useSingleStageStore.getState().rotateWhiteImage("cw");
+      expect(useSingleStageStore.getState().extractError).toBe(expectedMessage);
+
+      // 4. Backend /system/image-preview (uploadImagePreview) 413 in both stores
+      const rawFile = new File(["raw"], "huge.dng", { type: "image/x-adobe-dng" });
+      vi.mocked(uploadImagePreview).mockRejectedValueOnce(make413Error());
+      useExtractorStore.setState({
+        imageFile: null,
+        imagePreviewUrl: null,
+        colorchecker_enabled: false,
+        isLoading: false,
+        error: null,
+      });
+      await useExtractorStore.getState().setImageFile(rawFile);
+      await vi.waitFor(() => {
+        expect(useExtractorStore.getState().error).toBe(expectedMessage);
+      });
+
+      const heicFile = new File(["heic"], "huge.heic", { type: "image/heic" });
+      vi.mocked(uploadImagePreview).mockRejectedValueOnce(make413Error());
+      await useSingleStageStore.getState().setWhiteImageFile(heicFile);
+      expect(useSingleStageStore.getState().extractError).toBe(expectedMessage);
+
+      const dngFile = new File(["dng"], "huge.dng", { type: "image/x-adobe-dng" });
+      vi.mocked(uploadImagePreview).mockRejectedValueOnce(make413Error());
+      await useSingleStageStore.getState().setBlackImageFile(dngFile);
       expect(useSingleStageStore.getState().extractError).toBe(expectedMessage);
 
       // 3. ColorChecker source prepare

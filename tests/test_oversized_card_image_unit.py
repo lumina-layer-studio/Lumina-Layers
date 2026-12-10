@@ -10,14 +10,19 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from fastapi import UploadFile
+from fastapi import HTTPException, UploadFile
 from fastapi.testclient import TestClient
 from PIL import Image
 
 import api.file_bridge as file_bridge
+import api.routers.system as system_router
 from api.app import create_app
 from api.dependencies import get_file_registry, get_session_store
-from api.file_bridge import UploadedImageTooLargeError, upload_to_ndarray
+from api.file_bridge import (
+    UploadedImageTooLargeError,
+    ensure_png_tempfile,
+    upload_to_ndarray,
+)
 from api.file_registry import FileRegistry
 from api.session_store import SessionStore
 
@@ -25,6 +30,12 @@ from api.session_store import SessionStore
 def _make_png_bytes(width: int = 8, height: int = 6) -> bytes:
     buf = io.BytesIO()
     Image.new("RGB", (width, height), (120, 140, 160)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _make_tiff_bytes(width: int = 8, height: int = 6) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (width, height), (120, 140, 160)).save(buf, format="TIFF")
     return buf.getvalue()
 
 
@@ -214,3 +225,115 @@ class TestCardRoutesReturn413OnOversizedImages:
 
         assert response.status_code == 413
         assert response.json()["detail"]["code"] == "source_image_too_large"
+
+
+class TestImagePreviewOversizedGuard:
+    """ensure_png_tempfile, _prepare_browser_preview, and /api/system/image-preview return 413 cleanly."""
+
+    def test_ensure_png_tempfile_decompression_bomb_error_returns_413_and_cleans_temp(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path,
+    ) -> None:
+        monkeypatch.setattr("config.TEMP_DIR", str(tmp_path))
+        monkeypatch.setattr(file_bridge, "HAS_HEIF", True)
+        monkeypatch.setattr(
+            file_bridge.Image,
+            "open",
+            lambda _path: (_ for _ in ()).throw(
+                Image.DecompressionBombError("private bomb detail")
+            ),
+        )
+        upload = _make_upload("huge.heic", _make_png_bytes(4, 3), "image/heic")
+
+        with pytest.raises(HTTPException) as exc_info:
+            asyncio.run(ensure_png_tempfile(upload))
+
+        assert exc_info.value.status_code == 413
+        assert exc_info.value.detail["code"] == "source_image_too_large"
+        assert "private bomb detail" not in exc_info.value.detail["message"]
+        assert list(tmp_path.iterdir()) == []
+
+    def test_ensure_png_tempfile_decompression_bomb_warning_returns_413_and_cleans_temp(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path,
+    ) -> None:
+        monkeypatch.setattr("config.TEMP_DIR", str(tmp_path))
+        monkeypatch.setattr(file_bridge, "HAS_HEIF", True)
+        monkeypatch.setattr(file_bridge.Image, "MAX_IMAGE_PIXELS", 8)
+        upload = _make_upload("huge.heic", _make_png_bytes(4, 3), "image/heic")
+
+        with pytest.raises(HTTPException) as exc_info:
+            asyncio.run(ensure_png_tempfile(upload))
+
+        assert exc_info.value.status_code == 413
+        assert exc_info.value.detail["code"] == "source_image_too_large"
+        assert list(tmp_path.iterdir()) == []
+
+    def test_prepare_browser_preview_decompression_bomb_raises_uploaded_image_too_large(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path,
+    ) -> None:
+        image_path = tmp_path / "huge.tiff"
+        image_path.write_bytes(_make_tiff_bytes(4, 3))
+        monkeypatch.setattr(system_router.Image, "MAX_IMAGE_PIXELS", 8)
+
+        with pytest.raises(UploadedImageTooLargeError) as exc_info:
+            system_router._prepare_browser_preview(str(image_path))
+
+        assert exc_info.value.status_code == 413
+        assert exc_info.value.http_detail["code"] == "source_image_too_large"
+
+    @pytest.mark.parametrize(
+        ("filename", "payload_fn", "mime_type"),
+        [
+            ("oversized.png", _make_png_bytes, "image/png"),
+            ("oversized.tiff", _make_tiff_bytes, "image/tiff"),
+        ],
+    )
+    def test_system_image_preview_route_returns_413_and_cleans_temp(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path,
+        filename: str,
+        payload_fn,
+        mime_type: str,
+    ) -> None:
+        monkeypatch.setattr("config.TEMP_DIR", str(tmp_path))
+        monkeypatch.setattr(system_router.Image, "MAX_IMAGE_PIXELS", 8)
+        client = _make_client()
+
+        response = client.post(
+            "/api/system/image-preview",
+            files={"file": (filename, payload_fn(4, 3), mime_type)},
+        )
+
+        assert response.status_code == 413
+        assert response.json()["detail"]["code"] == "source_image_too_large"
+        assert list(tmp_path.iterdir()) == []
+
+    def test_system_image_preview_route_decompression_bomb_error_returns_413_and_cleans_temp(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path,
+    ) -> None:
+        monkeypatch.setattr("config.TEMP_DIR", str(tmp_path))
+        monkeypatch.setattr(
+            system_router.Image,
+            "open",
+            lambda _path: (_ for _ in ()).throw(
+                Image.DecompressionBombError("200MP bomb")
+            ),
+        )
+        client = _make_client()
+
+        response = client.post(
+            "/api/system/image-preview",
+            files={"file": ("oversized_200mp.tiff", _make_tiff_bytes(4, 3), "image/tiff")},
+        )
+
+        assert response.status_code == 413
+        assert response.json()["detail"]["code"] == "source_image_too_large"
+        assert list(tmp_path.iterdir()) == []

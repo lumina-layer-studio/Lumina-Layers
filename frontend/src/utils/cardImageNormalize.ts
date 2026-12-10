@@ -270,7 +270,7 @@ async function renderScaledJpegBlob(
       }
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
-      ctx.fillStyle = "#ffffff";
+      ctx.fillStyle = "white";
       ctx.fillRect(0, 0, targetWidth, targetHeight);
       ctx.drawImage(source, 0, 0, targetWidth, targetHeight);
       return await new Promise<Blob | null>((resolve) => {
@@ -291,7 +291,7 @@ async function renderScaledJpegBlob(
       }
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
-      ctx.fillStyle = "#ffffff";
+      ctx.fillStyle = "white";
       ctx.fillRect(0, 0, targetWidth, targetHeight);
       ctx.drawImage(source, 0, 0, targetWidth, targetHeight);
       return await canvas.convertToBlob({

@@ -407,25 +407,42 @@ async def ensure_png_tempfile(file: UploadFile) -> str:
         )
 
     png_path: str | None = None
+    opened_img: Image.Image | None = None
+    img: Image.Image | None = None
     try:
-        if ext in RAW_EXTENSIONS:
-            with open(raw_path, "rb") as f:
-                data = f.read()
-            img = _decode_raw_to_pil(data)
-        else:
-            img = Image.open(raw_path)
-        img = _normalize_pil_orientation(img)
-        if img.mode != "RGB":
-            img = img.convert("RGB")
-        from config import TEMP_DIR
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            if ext in RAW_EXTENSIONS:
+                with open(raw_path, "rb") as f:
+                    data = f.read()
+                img = _decode_raw_to_pil(data)
+            else:
+                opened_img = Image.open(raw_path)
+                img = _normalize_pil_orientation(opened_img)
+            if img.mode != "RGB":
+                converted_img = img.convert("RGB")
+                if img is not opened_img:
+                    img.close()
+                img = converted_img
+            from config import TEMP_DIR
 
-        fd, png_path = tempfile.mkstemp(suffix=".png", dir=TEMP_DIR)
-        os.close(fd)
-        img.save(png_path, "PNG")
+            fd, png_path = tempfile.mkstemp(suffix=".png", dir=TEMP_DIR)
+            os.close(fd)
+            img.save(png_path, "PNG")
         os.unlink(raw_path)
         converted_path = png_path
         png_path = None
         return converted_path
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as e:
+        with suppress(OSError):
+            os.unlink(raw_path)
+        if png_path is not None:
+            with suppress(OSError):
+                os.unlink(png_path)
+        raise HTTPException(
+            status_code=413,
+            detail=UploadedImageTooLargeError().http_detail,
+        ) from e
     except HTTPException:
         with suppress(OSError):
             os.unlink(raw_path)
@@ -444,6 +461,13 @@ async def ensure_png_tempfile(file: UploadFile) -> str:
             status_code=422,
             detail=detail,
         ) from e
+    finally:
+        if img is not None and img is not opened_img:
+            with suppress(Exception):
+                img.close()
+        if opened_img is not None:
+            with suppress(Exception):
+                opened_img.close()
 
 
 def pil_to_png_bytes(img: Image.Image) -> bytes:

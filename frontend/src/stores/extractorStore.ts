@@ -19,7 +19,11 @@ import {
   type ColorcheckerDisplaySummary,
 } from "../api/extractor";
 import type { ExtractorPaletteEntry } from "../api/types";
-import { apiErrorToVisibleMessage, downloadResourceBlob } from "../api/client";
+import {
+  apiErrorToVisibleMessage,
+  downloadResourceBlob,
+  extractApiErrorMeta,
+} from "../api/client";
 import { clampValue } from "./converter";
 import { uploadImagePreview } from "../api/system";
 import { tRuntime } from "../i18n/runtime";
@@ -69,6 +73,10 @@ function visibleExtractorError(error: unknown, fallback: string): string {
 }
 
 function rawPreviewFailureMessage(error: unknown): string {
+  const meta = extractApiErrorMeta(error);
+  if (meta.statusCode === 413 || meta.code === "source_image_too_large") {
+    return visibleExtractorError(error, tRuntime("api_error_source_image_too_large"));
+  }
   const detail = visibleExtractorError(error, tRuntime("api_error_http_default"));
   return tRuntime("extractor_raw_preview_failed", { error: detail });
 }

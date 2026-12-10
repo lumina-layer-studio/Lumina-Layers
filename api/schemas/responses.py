@@ -1123,6 +1123,7 @@ class PreviewResponse(DynamicMaterialResultResponse):
     message: str
     preview_url: str
     preview_glb_url: Optional[str] = None
+    svg_hole_compensation_enabled: bool = False
     lut_match_mode: Optional[str] = None
     lut_match_info: Optional[dict[str, Any]] = None
     palette: list[dict]

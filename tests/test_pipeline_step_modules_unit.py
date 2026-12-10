@@ -850,8 +850,7 @@ class TestS01InputValidation:
         assert result["modeling_mode"] == ModelingMode.VECTOR
         assert "svg_vector_relief_fallback" not in result
 
-    def test_five_color_translucent_svg_vector_falls_back_to_high_fidelity(self, tmp_path):
-        """5-Color Extended native vector cannot preserve SVG opacity stacking."""
+    def test_five_color_translucent_svg_stays_vector(self, tmp_path):
         from core.pipeline.s01_input_validation import run
 
         svg_path = tmp_path / "translucent-line.svg"
@@ -872,9 +871,8 @@ class TestS01InputValidation:
         ctx["color_mode"] = "5-Color Extended"
         result = run(ctx)
 
-        assert result["is_svg_vector"] is False
-        assert result["modeling_mode"] == ModelingMode.HIGH_FIDELITY
-        assert result["svg_vector_opacity_fallback"] is True
+        assert result["is_svg_vector"] is True
+        assert result["modeling_mode"] == ModelingMode.VECTOR
 
     def test_five_color_opaque_svg_vector_stays_native(self, tmp_path):
         """Opaque 5-Color Extended SVGs should keep the native vector path."""
@@ -898,7 +896,6 @@ class TestS01InputValidation:
 
         assert result["is_svg_vector"] is True
         assert result["modeling_mode"] == ModelingMode.VECTOR
-        assert "svg_vector_opacity_fallback" not in result
 
     def test_five_color_unused_stylesheet_opacity_stays_native(self, tmp_path):
         """Unused stylesheet opacity must not downgrade an opaque SVG."""
@@ -923,10 +920,8 @@ class TestS01InputValidation:
 
         assert result["is_svg_vector"] is True
         assert result["modeling_mode"] == ModelingMode.VECTOR
-        assert "svg_vector_opacity_fallback" not in result
 
-    def test_five_color_matching_stylesheet_opacity_falls_back(self, tmp_path):
-        """Stylesheet opacity should still downgrade when it matches an element."""
+    def test_five_color_matching_stylesheet_opacity_stays_vector(self, tmp_path):
         from core.pipeline.s01_input_validation import run
 
         svg_path = tmp_path / "matching-style-opacity.svg"
@@ -948,9 +943,8 @@ class TestS01InputValidation:
         ctx["color_mode"] = "5-Color Extended"
         result = run(ctx)
 
-        assert result["is_svg_vector"] is False
-        assert result["modeling_mode"] == ModelingMode.HIGH_FIDELITY
-        assert result["svg_vector_opacity_fallback"] is True
+        assert result["is_svg_vector"] is True
+        assert result["modeling_mode"] == ModelingMode.VECTOR
 
     @staticmethod
     def _material(name: str, rgb: tuple[int, int, int]) -> MaterialParams:
@@ -2379,8 +2373,7 @@ class TestP01PreviewValidation:
 
         assert result["actual_lut_path"] == "/tmp/uploaded_lut.npy"
 
-    def test_five_color_translucent_svg_vector_preview_falls_back_to_high_fidelity(self, tmp_path):
-        """Preview must choose the same opacity-safe path as final generation."""
+    def test_five_color_translucent_svg_preview_stays_vector(self, tmp_path):
         from core.pipeline.p01_preview_validation import run
 
         svg_path = tmp_path / "translucent-line.svg"
@@ -2401,8 +2394,7 @@ class TestP01PreviewValidation:
         ctx["color_mode"] = "5-Color Extended"
         result = run(ctx)
 
-        assert result["modeling_mode"] == ModelingMode.HIGH_FIDELITY
-        assert result["svg_vector_opacity_fallback"] is True
+        assert result["modeling_mode"] == ModelingMode.VECTOR
 
     def test_empty_dict_raises_key_error(self):
         """空 dict 应抛出 KeyError。"""

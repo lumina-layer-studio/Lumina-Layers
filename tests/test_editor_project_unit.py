@@ -728,25 +728,28 @@ def test_editor_restore_route_rejects_different_source_before_session_mutation(s
 
 
 @pytest.mark.parametrize("legacy", [False, True])
-def test_opacity_fallback_binding_uses_requested_render_context(tmp_path: Path, legacy: bool) -> None:
+def test_gradient_fallback_binding_uses_effective_render_mode(tmp_path: Path, legacy: bool) -> None:
     from api.editor_project import build_editor_project, editor_project_preview_params
 
-    image = tmp_path / "opacity.svg"
-    image.write_text('<svg xmlns="http://www.w3.org/2000/svg"><rect width="6" height="4" opacity="0.5"/></svg>')
+    image = tmp_path / "gradient.svg"
+    image.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="fill">'
+        '<stop stop-color="red"/><stop offset="1" stop-color="blue"/>'
+        '</linearGradient></defs><rect width="6" height="4" fill="url(#fill)"/></svg>'
+    )
     source = _session(image)
     source["preview_cache"]["svg_pixels_per_mm"] = 18.1
     payload = build_editor_project(source)
     if legacy:
         payload = gzip.compress(json.dumps(_legacy_document(payload)).encode())
-    params = editor_project_preview_params(payload, image_path=str(image), modeling_mode="vector", material_source="material_archive", color_mode="4-Color (RYBW)")
+    params = editor_project_preview_params(payload, image_path=str(image), modeling_mode="vector")
     assert params["svg_pixels_per_mm"] == 18.1
-    for mode, material in [("vector", "lut"), ("pixel", "material_archive")]:
-        with pytest.raises(ValueError, match="source or mode"):
-            editor_project_preview_params(payload, image_path=str(image), modeling_mode=mode, material_source=material)
-    opaque = tmp_path / "opaque.svg"
-    opaque.write_text(image.read_text().replace('opacity="0.5"', 'opacity="1"'))
     with pytest.raises(ValueError, match="source or mode"):
-        editor_project_preview_params(payload, image_path=str(opaque), modeling_mode="vector", material_source="material_archive")
-    opaque_payload = build_editor_project(_session(opaque))
+        editor_project_preview_params(payload, image_path=str(image), modeling_mode="pixel")
+    solid = tmp_path / "solid.svg"
+    solid.write_text('<svg xmlns="http://www.w3.org/2000/svg"><rect width="6" height="4" opacity="0.5"/></svg>')
     with pytest.raises(ValueError, match="source or mode"):
-        editor_project_preview_params(opaque_payload, image_path=str(opaque), modeling_mode="vector", material_source="material_archive")
+        editor_project_preview_params(payload, image_path=str(solid), modeling_mode="vector")
+    solid_raster_payload = build_editor_project(_session(solid))
+    with pytest.raises(ValueError, match="source or mode"):
+        editor_project_preview_params(solid_raster_payload, image_path=str(solid), modeling_mode="vector")

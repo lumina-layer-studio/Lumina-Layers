@@ -484,10 +484,17 @@ def _enforce_preview_cache_size_limit(
     if max_bytes is None:
         return
 
+    from core.native_svg_adapter import svg_vector_requires_raster_compositing
+
+    effective_modeling_mode = (
+        "high-fidelity"
+        if svg_vector_requires_raster_compositing(image_path, modeling_mode)
+        else modeling_mode
+    )
     dimensions = _estimate_preview_target_dimensions(
         image_path,
         target_width_mm=target_width_mm,
-        modeling_mode=modeling_mode,
+        modeling_mode=effective_modeling_mode,
         svg_pixels_per_mm=svg_pixels_per_mm,
     )
     if dimensions is None:
@@ -1207,7 +1214,6 @@ async def convert_preview(
                 editor_params = await asyncio.to_thread(
                     editor_project_preview_params, project_editor.file,
                     image_path=temp_path, modeling_mode=modeling_mode,
-                    material_source=material_source, color_mode=color_mode,
                 )
             except ValueError as exc:
                 raise editor_project_error(exc) from exc
@@ -1219,7 +1225,6 @@ async def convert_preview(
         is_svg_upload = str(temp_path).lower().endswith(".svg")
         _validate_svg_hole_compensation(
             enabled=svg_hole_compensation_enabled,
-            color_mode=color_mode, material_source=material_source,
             image_path=temp_path,
             modeling_mode=modeling_mode,
         )
@@ -1980,6 +1985,9 @@ async def convert_preview(
                 message=status_msg or "Preview generated",
                 preview_url=f"/api/files/{preview_id}",
                 preview_glb_url=preview_glb_url,
+                svg_hole_compensation_enabled=bool(
+                    cache_data.get("svg_hole_compensation_enabled", False)
+                ),
                 lut_match_mode=(cache_data.get("lut_match_info", {}) or {}).get("match_mode"),
                 lut_match_info=cache_data.get("lut_match_info"),
                 palette=palette,

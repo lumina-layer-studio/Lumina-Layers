@@ -79,6 +79,23 @@ beforeEach(() => {
 afterEach(() => { useConverterStore.setState({ ...DEFAULT_STATE }); });
 
 describe("source SVG compensation product contract", () => {
+  it("uses the raster preview with compensation turned off for immediate export", async () => {
+    api.preview.mockResolvedValueOnce({
+      ...previewResponse(), svg_hole_compensation_enabled: false,
+    });
+    await useConverterStore.getState().submitPreview();
+    expect(api.preview.mock.calls[0][1]).toMatchObject(OPTIONS);
+    expect(useConverterStore.getState()).toMatchObject({
+      sessionId: "hole-session", svg_hole_compensation_enabled: false,
+      modeling_mode: ModelingMode.VECTOR,
+    });
+    await useConverterStore.getState().submitGenerate();
+    expect(api.generate.mock.calls[0][1]).toMatchObject({
+      ...OPTIONS, svg_hole_compensation_enabled: false,
+    });
+    expect(api.preview).toHaveBeenCalledOnce();
+  });
+
   it("is disabled by default with physical area and width defaults", () => {
     expect(DEFAULT_STATE).toMatchObject({
       svg_hole_compensation_enabled: false,

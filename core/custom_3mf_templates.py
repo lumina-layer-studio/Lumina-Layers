@@ -215,11 +215,8 @@ def template_export_process_settings(
         plan = resolve_export_plan(params if backing_height_mm is None else {**params, "bambu_base_height_mm": backing_height_mm})
     width = None
     if not plan.surface and str(params.get("modeling_mode")) == "vector":
-        from core.pipeline.svg_opacity import should_use_opacity_safe_svg_raster_fallback
-        if not should_use_opacity_safe_svg_raster_fallback(
-            image_path=params.get("image_path"), color_mode=params.get("color_mode"),
-            modeling_mode="vector", material_source=params.get("material_source"),
-        ):
+        from core.native_svg_adapter import svg_vector_requires_raster_compositing
+        if not svg_vector_requires_raster_compositing(params.get("image_path"), "vector"):
             width = resolve_vector_line_width_mm(params.get("nozzle_size"))
     return export_process_settings(slicer, DEFAULT_EXPORT_SETTINGS, plan.layer_settings(vector_line_width=width), plan.backing.density)
 

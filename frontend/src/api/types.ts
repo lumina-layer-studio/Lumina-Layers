@@ -517,6 +517,7 @@ export interface PreviewResponse extends DynamicMaterialResultResponse {
   message: string;
   preview_url: string;
   preview_glb_url: string | null; // GLB 3D 预览 URL
+  svg_hole_compensation_enabled?: boolean;
   lut_match_mode?: string | null;
   lut_match_info?: Record<string, unknown> | null;
   palette: PaletteEntry[];

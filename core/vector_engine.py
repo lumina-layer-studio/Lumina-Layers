@@ -5091,6 +5091,18 @@ class VectorProcessor:
                 while len(_VECTOR_PARSE_CLIP_CACHE) > _VECTOR_PARSE_CLIP_CACHE_MAX:
                     _VECTOR_PARSE_CLIP_CACHE.pop(next(iter(_VECTOR_PARSE_CLIP_CACHE)))
 
+        # The native compositor starts on a transparent canvas. Only visible
+        # regions that still carry alpha need the source canvas's white matte.
+        # Keep the original RGBA and paint provenance in the geometry cache.
+        for region in clipped_shapes:
+            rgba = region.get("rgba_f64")
+            if rgba is not None and 0.0 < rgba[3] < 1.0:
+                alpha = rgba[3]
+                region["color"] = tuple(
+                    int(255 * (channel * alpha + 1 - alpha) + 0.5)
+                    for channel in rgba[:3]
+                )
+
         # Keep pure parse caches independent of compensation settings. Apply the
         # optional edit once, before both material mapping and 2D preview output.
         if bool(getattr(self, "svg_hole_compensation_enabled", False)):

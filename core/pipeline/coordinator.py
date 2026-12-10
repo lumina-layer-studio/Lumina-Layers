@@ -159,7 +159,6 @@ def run_raster_pipeline(ctx: dict) -> dict:
     try:
         validate_svg_compensation_scope(
             enabled=ctx.get("svg_hole_compensation_enabled", False),
-            color_mode=ctx.get("color_mode"), material_source=ctx.get("material_source", "lut"),
             enable_cloisonne=ctx.get("enable_cloisonne", False),
             image_path=ctx.get("image_path", ""),
             modeling_mode=ctx.get("modeling_mode"),
@@ -286,7 +285,6 @@ def run_preview_pipeline(ctx: dict) -> dict:
     try:
         validate_svg_compensation_scope(
             enabled=ctx.get("svg_hole_compensation_enabled", False),
-            color_mode=ctx.get("color_mode"), material_source=ctx.get("material_source", "lut"),
             image_path=ctx.get("image_path", ""),
             modeling_mode=ctx.get("modeling_mode"),
         )

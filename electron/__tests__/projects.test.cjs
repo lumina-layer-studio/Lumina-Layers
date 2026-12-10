@@ -164,3 +164,39 @@ test('opens queued during a transient renderer stall resume when it responds', a
   await s.host.broker.entries.get('resume-open').promise;
   assert.equal(s.sent.at(-1)[0], 'project-open');
 });
+
+test('in-place saves reject external changes and Save As preserves both versions', async t => {
+  const s = await setup(t);
+  const target = path.join(s.root, 'original.lum');
+  const copy = path.join(s.root, 'copy.lum');
+  s.dialog.showSaveDialog = async () => ({ filePath: target });
+  const first = await s.call('projects-save', { bytes });
+  const external = new Uint8Array([...bytes, 8]);
+  const edited = new Uint8Array([...bytes, 9]);
+  await fs.writeFile(target, external);
+  s.dialog.showSaveDialog = () => assert.fail('conflict must not silently open a dialog');
+  await assert.rejects(s.call('projects-save', { bytes: edited, fileEntryId: first.entry.fileEntryId }), /changed outside Lumina/);
+  assert.deepEqual(new Uint8Array(await fs.readFile(target)), external);
+  s.dialog.showSaveDialog = async () => ({ filePath: copy });
+  const saved = await s.call('projects-save', { bytes: edited });
+  assert.notEqual(saved.entry.fileEntryId, first.entry.fileEntryId);
+  assert.deepEqual(new Uint8Array(await fs.readFile(copy)), edited);
+  assert.deepEqual(new Uint8Array(await fs.readFile(target)), external);
+});
+
+test('opening establishes the save baseline from the opened bytes', async t => {
+  const s = await setup(t);
+  const target = path.join(s.root, 'opened.lum');
+  await fs.writeFile(target, bytes);
+  await s.call('projects-ready');
+  s.dialog.showOpenDialog = async () => ({ filePaths: [target] });
+  const opened = await s.call('projects-open', 'test-baseline');
+  assert.equal(opened.state, 'opening');
+  const entry = await s.call('projects-complete', 'test-baseline', 'opened', {});
+  const changed = new Uint8Array([...bytes, 4]);
+  s.dialog.showSaveDialog = () => assert.fail('in-place save must not open a dialog');
+  await s.call('projects-save', { bytes: changed, fileEntryId: entry.fileEntryId });
+  assert.deepEqual(new Uint8Array(await fs.readFile(target)), changed);
+  await fs.unlink(target);
+  await assert.rejects(s.call('projects-save', { bytes, fileEntryId: entry.fileEntryId }), /missing or unreadable/);
+});

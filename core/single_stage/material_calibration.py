@@ -11,7 +11,6 @@ from typing import Any
 
 import cv2
 import numpy as np
-from scipy.optimize import least_squares
 
 from . import material_files
 from .kit import SINGLE_STAGE_SPEC, SingleStageSpec
@@ -367,6 +366,8 @@ def _fit_component(
         pred_white = e + (c0_white - e) * decay
         pred_black = e + (c0_black - e) * decay
         return np.concatenate([pred_white - white_obs, pred_black - black_obs])
+
+    from scipy.optimize import least_squares
 
     result = least_squares(
         _residuals,

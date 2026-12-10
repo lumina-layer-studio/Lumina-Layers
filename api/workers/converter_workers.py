@@ -15,7 +15,7 @@ Design rules:
 """
 
 import logging
-from typing import Literal
+from typing import Any, Literal
 
 from config import SVG_PIXELS_PER_MM_DEFAULT
 
@@ -286,7 +286,7 @@ def _get_or_rasterize_full_canvas(
 
 
 def _rasterize_tile_for_cover(
-    tile,
+    tile: Any,
     svg_path: str,
     total_width_mm: float,
     total_height_mm: float,

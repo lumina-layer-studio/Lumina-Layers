@@ -89,10 +89,8 @@ from core.color_merger import ColorMerger
 from core.color_replacement import ColorReplacementManager
 from core.gradient_group_analyzer import REGION_ID_ENCODING_MULTIPLIER
 from core.gradient_region_requantize import requantize_gradient_regions
-from core.converter import (
-    extract_color_palette,
-    generate_segmented_glb,
-)
+from core.pipeline.pipeline_utils import extract_color_palette
+from core.pipeline.s11_glb_preview import generate_segmented_glb
 from core.naming import generate_segmented_glb_filename
 from core.material_cache import DEFAULT_GRID_RESOLUTION, load_material_solver_cache_with_fallback
 from core.material_lut_synthesis import (

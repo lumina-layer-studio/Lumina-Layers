@@ -5937,6 +5937,74 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "已选",
     en: "Selected",
   },
+  material_selection_presets_title: {
+    zh: "耗材组合预设",
+    en: "Material selection presets",
+  },
+  material_selection_presets_hint: {
+    zh: "将已选耗材档案按顺序保存在本机。预设不包含打印机或切片软件参数。",
+    en: "Save ordered selections of material profiles on this device. Printer and slicer settings are not included.",
+  },
+  material_selection_presets_name: {
+    zh: "预设名称",
+    en: "Preset name",
+  },
+  material_selection_presets_save: {
+    zh: "保存当前组合",
+    en: "Save current selection",
+  },
+  material_selection_presets_pick_first: {
+    zh: "请先选好可用的耗材档案，再保存组合。",
+    en: "Select available material profiles before saving a preset.",
+  },
+  material_selection_presets_duplicate: {
+    zh: "已有同名预设，请换个名称。",
+    en: "A preset with that name already exists. Use a different name.",
+  },
+  material_selection_presets_storage_error: {
+    zh: "无法写入本机存储；预设没有更改。",
+    en: "Could not write to local storage. Presets were not changed.",
+  },
+  material_selection_presets_saved: {
+    zh: "耗材组合已保存。",
+    en: "Material selection saved.",
+  },
+  material_selection_presets_empty: {
+    zh: "暂无保存的耗材组合。",
+    en: "No saved material selections yet.",
+  },
+  material_selection_presets_count: {
+    zh: "{count} 个耗材档案",
+    en: "{count} material profiles",
+  },
+  material_selection_presets_missing: {
+    zh: "有 {count} 个档案不可用。请恢复原档案后再应用。",
+    en: "{count} profiles are unavailable. Restore the original profiles before applying.",
+  },
+  material_selection_presets_delete_hint: {
+    zh: "删除此预设不会删除耗材档案。",
+    en: "Deleting this preset does not remove its material profiles.",
+  },
+  material_selection_presets_keep: {
+    zh: "保留预设",
+    en: "Keep preset",
+  },
+  material_selection_presets_confirm_delete: {
+    zh: "确认删除预设",
+    en: "Confirm delete preset",
+  },
+  material_selection_presets_apply: {
+    zh: "应用预设",
+    en: "Apply preset",
+  },
+  material_selection_presets_delete: {
+    zh: "删除预设",
+    en: "Delete preset",
+  },
+  material_selection_presets_back: {
+    zh: "返回耗材列表",
+    en: "Back to material list",
+  },
   basic_material_picker_summary_more: {
     zh: "另有 {count} 种",
     en: "{count} more",

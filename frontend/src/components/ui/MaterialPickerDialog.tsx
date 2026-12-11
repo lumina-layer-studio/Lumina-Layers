@@ -34,6 +34,7 @@ import {
   saveMaterialProfileFavorites,
 } from "../../utils/materialPickerPreferences";
 import Button from "./Button";
+import MaterialSelectionPresets from "./MaterialSelectionPresets";
 import Dropdown from "./Dropdown";
 import type { ResourceSource } from "../../api/resources";
 import ResourceCatalogPanel from "../ResourceCatalogPanel";
@@ -226,6 +227,7 @@ export default function MaterialPickerDialog({
     () => new Map(materials.map((item) => [item.directory_name, item])),
     [materials],
   );
+  const [presetsOpen, setPresetsOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState<MaterialTypeFilter | "local">("all");
   const [brandKey, setBrandKey] = useState("all");
@@ -263,6 +265,7 @@ export default function MaterialPickerDialog({
     setStaged(initialSelectedRef.current);
     onOpenRef.current?.();
     setCatalogSource(null);
+    setPresetsOpen(false);
     setSelectionError(null);
     setResourceSuccess(null);
     setQuery(initialQueryRef.current);
@@ -284,6 +287,11 @@ export default function MaterialPickerDialog({
       previouslyFocusedRef.current?.focus();
     };
   }, [open]);
+
+  const returnFromPresets = () => {
+    setPresetsOpen(false);
+    window.setTimeout(() => searchInputRef.current?.focus(), 0);
+  };
 
   useEffect(() => {
     if (!cloudOpen) return;
@@ -312,6 +320,8 @@ export default function MaterialPickerDialog({
         } else if (cloudOpen) {
           setCatalogSource(null);
           window.setTimeout(() => searchInputRef.current?.focus(), 0);
+        } else if (presetsOpen) {
+          returnFromPresets();
         } else {
           onCancel();
         }
@@ -348,7 +358,7 @@ export default function MaterialPickerDialog({
 
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [onCancel, open, showMixedConfirmation, cloudOpen]);
+  }, [onCancel, open, showMixedConfirmation, cloudOpen, presetsOpen]);
 
   const stagedSet = useMemo(() => new Set(staged), [staged]);
   const groups = useMemo(
@@ -778,7 +788,9 @@ export default function MaterialPickerDialog({
           style={{
             borderColor: "var(--surface-card-outline)",
             background: "var(--surface-panel-strong)",
-            gridTemplateRows: cloudOpen ? "auto minmax(0,1fr)" : "auto auto auto minmax(0,1fr) auto",
+            gridTemplateRows: cloudOpen
+              ? "auto minmax(0,1fr)"
+              : presetsOpen ? "auto auto minmax(0,1fr) auto" : "auto auto auto minmax(0,1fr) auto",
           }}
           onMouseDown={(event) => event.stopPropagation()}
           data-testid="material-picker-dialog"
@@ -812,7 +824,7 @@ export default function MaterialPickerDialog({
             onRetry?.();
             setResourceSuccess(t("resources_installed_pick"));
           }} /></div> : <>
-          <div className="border-b border-slate-200/80 px-4 py-3 dark:border-slate-700/80 sm:px-6">
+          {!presetsOpen && <div className="border-b border-slate-200/80 px-4 py-3 dark:border-slate-700/80 sm:px-6">
             <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
               <div
                 role="tablist"
@@ -894,7 +906,7 @@ export default function MaterialPickerDialog({
                 </div>
               </div>
             </div>
-          </div>
+          </div>}
 
           {/* Selected materials pinned above the list, in selection order, so
               the current palette stays visible while browsing. An empty row
@@ -949,7 +961,18 @@ export default function MaterialPickerDialog({
             )}
           </div>
 
-          <div className="grid min-h-0 md:grid-cols-[13rem_minmax(0,1fr)]">
+          {presetsOpen ? (
+            <MaterialSelectionPresets
+              catalog={materialByDirectory}
+              staged={staged}
+              catalogReady={!loading && !loadError}
+              onApply={(selection) => {
+                setStaged(selection);
+                setSelectionError(null);
+                returnFromPresets();
+              }}
+            />
+          ) : <div className="grid min-h-0 md:grid-cols-[13rem_minmax(0,1fr)]">
             <aside
               className="hidden min-h-0 flex-col border-r border-slate-200/80 dark:border-slate-700/80 md:flex"
               data-testid="material-picker-brand-sidebar"
@@ -1068,7 +1091,7 @@ export default function MaterialPickerDialog({
                 )}
               </div>
             </main>
-          </div>
+          </div>}
 
           <footer
             className="border-t border-slate-200/80 px-4 py-3 dark:border-slate-700/80 sm:px-6"
@@ -1090,7 +1113,12 @@ export default function MaterialPickerDialog({
               <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
                 {t("basic_material_selected_count")}：{staged.length}
               </p>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {!trial && <Button
+                  label={t(presetsOpen ? "material_selection_presets_back" : "material_selection_presets_title")}
+                  onClick={() => presetsOpen ? returnFromPresets() : setPresetsOpen(true)}
+                  size="sm"
+                />}
                 <Button
                   label={t("basic_material_picker_deselect_all")}
                   onClick={() => setStaged([])}

@@ -15,6 +15,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { SavedMaterialLibraryItem } from "../api/types";
 import MaterialPickerDialog from "../components/ui/MaterialPickerDialog";
+import {
+  loadMaterialSelectionPresets,
+  snapshotMaterialSelection,
+  writeMaterialSelectionPresets,
+} from "../utils/materialSelectionPresets";
 import { useConverterStore } from "../stores/converter";
 import * as communityApi from "../api/community";
 import * as communityAccounts from "../api/contributions";
@@ -123,6 +128,81 @@ function renderPicker(
 
 // Selected names also appear in the pinned strip; look for cards in the grid.
 const cardGrid = () => screen.getByTestId("material-picker-card-grid");
+
+describe("saved material selections", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  function openPresets() {
+    fireEvent.click(screen.getByRole("button", { name: "耗材组合预设" }));
+  }
+
+  function saveSelection(name: string) {
+    fireEvent.change(screen.getByRole("textbox", { name: "预设名称" }), { target: { value: name } });
+    fireEvent.click(screen.getByRole("button", { name: "保存当前组合" }));
+  }
+
+  it("saves an ordered selection, restores it after remount, and waits for Done to apply it", () => {
+    const selection = [SINGLE_TYPE_MATERIALS[2].directory_name, SINGLE_TYPE_MATERIALS[0].directory_name];
+    const initial = renderPicker({ initialSelected: selection });
+    openPresets();
+    saveSelection("  My palette  ");
+    expect(screen.getByRole("status")).toHaveTextContent("耗材组合已保存");
+    saveSelection("ＭＹ palette");
+    expect(screen.getByRole("alert")).toHaveTextContent("已有同名预设");
+    expect(initial.props.onConfirm).not.toHaveBeenCalled();
+    initial.unmount();
+
+    const { props } = renderPicker();
+    openPresets();
+    expect(screen.getByText("My palette")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "应用预设" }));
+    expect(props.onConfirm).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "完成" }));
+    expect(props.onConfirm).toHaveBeenCalledWith(selection);
+  });
+
+  it("follows a moved profile ID and blocks missing profiles instead of applying a partial selection", () => {
+    const [red, yellow] = SINGLE_TYPE_MATERIALS;
+    const original = new Map([red, yellow].map((item) => [item.directory_name, item]));
+    writeMaterialSelectionPresets([{ name: "Two profiles", materials: snapshotMaterialSelection([...original.keys()], original)! }]);
+    const moved = { ...red, directory_name: "moved-red" };
+    const { props, rerender } = renderPicker({ materials: [moved] });
+    openPresets();
+    expect(screen.getByText(/有 1 个档案不可用/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "应用预设" })).toBeDisabled();
+    expect(props.onConfirm).not.toHaveBeenCalled();
+    rerender(<MaterialPickerDialog {...props} materials={[moved, yellow]} />);
+    fireEvent.click(screen.getByRole("button", { name: "应用预设" }));
+    fireEvent.click(screen.getByRole("button", { name: "完成" }));
+    expect(props.onConfirm).toHaveBeenCalledWith(["moved-red", yellow.directory_name]);
+  });
+
+  it("confirms deletion, keeps stored presets on write failure, and does not change the current selection", () => {
+    const dir = SINGLE_TYPE_MATERIALS[0].directory_name;
+    const { props } = renderPicker({ initialSelected: [dir] });
+    openPresets();
+    saveSelection("Keep or remove");
+    fireEvent.click(screen.getByRole("button", { name: "删除预设" }));
+    fireEvent.click(screen.getByRole("button", { name: "保留预设" }));
+    expect(loadMaterialSelectionPresets()).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "删除预设" }));
+    const storage = vi.spyOn(localStorage, "setItem").mockImplementation(() => { throw new Error("quota"); });
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "确认删除预设" }));
+      expect(screen.getByRole("alert")).toHaveTextContent("预设没有更改");
+      expect(loadMaterialSelectionPresets()).toHaveLength(1);
+    } finally {
+      storage.mockRestore();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "确认删除预设" }));
+    expect(loadMaterialSelectionPresets()).toEqual([]);
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    expect(props.onCancel).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "完成" }));
+    expect(props.onConfirm).toHaveBeenCalledWith([dir]);
+  });
+});
 
 describe("MaterialPickerDialog", () => {
   it("sorts through the shared menu and Escape closes only the menu", () => {

@@ -1356,15 +1356,15 @@ describe("BasicSettings", () => {
       name: /动态调整有效叠层数/,
     });
     expect(dynamicToggle).not.toBeChecked();
-    expect(screen.getByRole("slider", { name: "叠色层数" })).toHaveValue("7");
+    expect(screen.getByRole("slider", { name: "叠色层数" })).toHaveAttribute("aria-valuenow", "7");
     // Locked to 10 layers until the advanced switch is turned on.
     expect(screen.getByRole("slider", { name: "叠色层数" })).toHaveAttribute(
-      "max",
+      "aria-valuemax",
       "10",
     );
     act(() => useConverterStore.getState().setMaterialLayersUnlocked(true));
     expect(screen.getByRole("slider", { name: "叠色层数" })).toHaveAttribute(
-      "max",
+      "aria-valuemax",
       "30",
     );
     act(() => useConverterStore.getState().setMaterialLayersUnlocked(false));
@@ -1388,9 +1388,9 @@ describe("BasicSettings", () => {
     ).toHaveAttribute("step", "1");
     expect(
       screen.getByRole("slider", { name: "最大有效叠层数" }),
-    ).toHaveAttribute("max", "30");
+    ).toHaveAttribute("aria-valuemax", "30");
     fireEvent.change(screen.getByRole("slider", { name: "最大有效叠层数" }), {
-      target: { value: "30" },
+      target: { value: "1000" },
     });
     expect(useConverterStore.getState()).toMatchObject({
       materialLayersUnlocked: false, materialMaxLayerCount: 30,
@@ -1415,7 +1415,7 @@ describe("BasicSettings", () => {
 
     fireEvent.change(
       screen.getByRole("slider", { name: "最小有效叠层数" }),
-      { target: { value: "9" } },
+      { target: { value: String(Math.round(1000 * Math.log(9 / 5) / Math.log(30 / 5))) } },
     );
     expect(useConverterStore.getState()).toMatchObject({
       materialMinLayerCount: 9,
@@ -1424,7 +1424,7 @@ describe("BasicSettings", () => {
 
     fireEvent.change(
       screen.getByRole("slider", { name: "最大有效叠层数" }),
-      { target: { value: "6" } },
+      { target: { value: String(Math.round(1000 * Math.log(6 / 5) / Math.log(30 / 5))) } },
     );
     expect(useConverterStore.getState()).toMatchObject({
       materialMinLayerCount: 6,

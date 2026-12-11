@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const { randomUUID } = require('crypto');
+const { createHash, randomUUID } = require('crypto');
 const { ProjectOpenBroker, MAX_PROJECT_BYTES, validateProjectPath } = require('./project-protocol.cjs');
 const { isTrustedMainFrameSender } = require('./generated-file-directory.cjs');
 
@@ -33,12 +33,31 @@ async function atomicWrite(target, bytes, fileSystem = fs.promises) {
   }
 }
 
+function projectDigest(bytes) {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+// Bound reads even if an external writer grows the file after the check.
+async function readProjectDigest(target) {
+  const hash = createHash('sha256');
+  let length = 0;
+  for await (const chunk of fs.createReadStream(target)) {
+    length += chunk.length;
+    if (length > MAX_PROJECT_BYTES) throw new Error('Project exceeds its size limit');
+    hash.update(chunk);
+  }
+  return hash.digest('hex');
+}
+
 function createProjectsHost({ app, ipcMain, dialog, shell, getWindow, getTrustedUrl, env = process.env }) {
   const broker = new ProjectOpenBroker();
   let entries = null;
   let catalogLoad = null;
   let catalogQueue = Promise.resolve();
   const pickerRequests = new Set();
+  // Only the host records the bytes that were actually opened or written.
+  const savedProjectDigests = new Map();
+  let saveQueue = Promise.resolve();
   let dirty = false;
   let pendingClose = null;
   let rendererAvailable = true;
@@ -102,6 +121,8 @@ function createProjectsHost({ app, ipcMain, dialog, shell, getWindow, getTrusted
     entry.lastOpenedAt = new Date().toISOString();
     const older = rows.filter(item => item !== entry).sort((a, b) => Number(b.pinned) - Number(a.pinned) || String(b.lastOpenedAt).localeCompare(String(a.lastOpenedAt)));
     entries = [entry, ...older.slice(0, 127)];
+    const retainedIds = new Set(entries.map(item => item.fileEntryId));
+    for (const id of savedProjectDigests.keys()) if (!retainedIds.has(id)) savedProjectDigests.delete(id);
     try { await persist(); }
     catch (error) { return { ...entry, catalogWarning: `Project catalog update failed: ${error.message}` }; }
     return { ...entry };
@@ -197,14 +218,16 @@ function createProjectsHost({ app, ipcMain, dialog, shell, getWindow, getTrusted
     const accepted = broker.complete(requestId, { state });
     if (accepted && ['opened', 'limited'].includes(state)) {
       const filePath = response.result.path;
+      const digest = projectDigest(response.result.bytes);
       releaseBytes(requestId, filePath);
       const entry = await remember(filePath, metadata);
+      savedProjectDigests.set(entry.fileEntryId, digest);
       return entry;
     }
     if (accepted) releaseBytes(requestId);
     return accepted;
   });
-  handle('projects-save', async ({ bytes, fileEntryId, suggestedName, metadata, bundle = false }) => {
+  async function saveProject({ bytes, fileEntryId, suggestedName, metadata, bundle = false }) {
     if (!(bytes instanceof Uint8Array) || bytes.byteLength > MAX_PROJECT_BYTES || bytes.byteLength < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw new Error('Invalid project bytes');
     // Read the catalog before touching the destination, so a corrupt index
     // cannot turn an already-written project into an unacknowledged save.
@@ -218,15 +241,37 @@ function createProjectsHost({ app, ipcMain, dialog, shell, getWindow, getTrusted
       target = result.filePath;
     }
     if (!bundle) validateProjectPath(target);
-    await atomicWrite(target, Buffer.from(bytes));
-    return { state: 'saved', entry: bundle ? null : await remember(target, metadata) };
+    if (entry && !bundle) {
+      const expected = savedProjectDigests.get(entry.fileEntryId);
+      let actual;
+      try { actual = await readProjectDigest(target); }
+      catch (_) { throw new Error('The project file is missing or unreadable. Use Save As to preserve your changes.'); }
+      if (!expected || expected !== actual) {
+        throw new Error('The project file has changed outside Lumina. Use Save As to preserve your changes, or reopen the file.');
+      }
+    }
+    const contents = Buffer.from(bytes);
+    await atomicWrite(target, contents);
+    if (bundle) return { state: 'saved', entry: null };
+    const saved = await remember(target, metadata);
+    savedProjectDigests.set(saved.fileEntryId, projectDigest(contents));
+    return { state: 'saved', entry: saved };
+  }
+  handle('projects-save', payload => {
+    // Serialize native saves so two renderer requests cannot race the baseline.
+    const result = saveQueue.then(() => saveProject(payload));
+    saveQueue = result.catch(() => {});
+    return result;
   });
   handle('projects-catalog', async () => (await catalog()).map(item => ({ ...item })));
   handle('projects-update-entry', async (fileEntryId, change) => {
     const rows = await catalog();
     const entry = rows.find(item => item.fileEntryId === fileEntryId);
     if (!entry) return;
-    if (change === 'remove') entries = rows.filter(item => item !== entry);
+    if (change === 'remove') {
+      entries = rows.filter(item => item !== entry);
+      savedProjectDigests.delete(fileEntryId);
+    }
     else if (change === 'pin') entry.pinned = !entry.pinned;
     else if (change === 'locate') { shell.showItemInFolder(entry.path); return; }
     else throw new Error('Invalid project catalog action');

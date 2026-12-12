@@ -143,6 +143,7 @@ describe("submitBatch API 调用和状态管理", () => {
       spacer_thick: 1.2,
       backing_infill_density_percent: 100,
       structure_mode: StructureMode.DOUBLE_SIDED,
+      face_orientation: "down",
       color_mode: ColorMode.FOUR_COLOR_RYBW,
       modeling_mode: ModelingMode.HIGH_FIDELITY,
       color_layers: 5,

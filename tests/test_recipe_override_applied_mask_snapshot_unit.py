@@ -278,11 +278,17 @@ def test_generate_route_uses_snapshot_footprint_end_to_end(_iso, tmp_path, monke
     })
     assert cleared.status_code == 200, cleared.text
 
-    pool.submit = AsyncMock(return_value={
-        "threemf_path": str(out_path),
-        "glb_path": None,
-        "status_msg": "OK",
-    })
+    worker_inputs: dict = {}
+
+    async def read_inputs_while_queued(*args):
+        # The route removes its private export inputs once the job returns.
+        params = args[3]
+        with open(params["recipe_override_masks_path"], "rb") as f:
+            worker_inputs["masks"] = pickle.load(f)
+        worker_inputs["material_matrix"] = np.load(params["material_matrix_path"])
+        return {"threemf_path": str(out_path), "glb_path": None, "status_msg": "OK"}
+
+    pool.submit = AsyncMock(side_effect=read_inputs_while_queued)
 
     response = client.post("/api/convert/generate", json={
         "session_id": sid,
@@ -306,14 +312,13 @@ def test_generate_route_uses_snapshot_footprint_end_to_end(_iso, tmp_path, monke
     assert response.status_code == 200, response.text
     submitted_params = pool.submit.call_args.args[3]
     assert submitted_params["recipe_override_masks_path"] is not None
-    with open(submitted_params["recipe_override_masks_path"], "rb") as f:
-        masks = pickle.load(f)
+    masks = worker_inputs["masks"]
     assert masks.keys() == {region_ids[0]}
     expected_snapshot = unpack_applied_region_mask(
         store.get(sid)[RECIPE_OVERRIDE_APPLIED_MASKS_KEY][region_ids[0]]
     )
     np.testing.assert_array_equal(masks[region_ids[0]], expected_snapshot)
-    material_matrix = np.load(submitted_params["material_matrix_path"])
+    material_matrix = worker_inputs["material_matrix"]
     np.testing.assert_array_equal(
         material_matrix[expected_snapshot],
         np.tile(np.array([0, 1, 0], dtype=material_matrix.dtype), (int(expected_snapshot.sum()), 1)),

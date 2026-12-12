@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 from fastapi.testclient import TestClient
+import pytest
 
 from api.app import app
 from api.dependencies import get_file_registry, get_session_store
@@ -18,17 +19,19 @@ _test_store: SessionStore = SessionStore(ttl=1800)
 _test_registry: FileRegistry = FileRegistry()
 
 
-def setup_module(module) -> None:
+@pytest.fixture(autouse=True, scope="module")
+def _app_dependency_overrides():
+    """Install this module's dependencies and restore the shared app afterwards."""
+    original = dict(app.dependency_overrides)
     app.dependency_overrides[get_session_store] = lambda: _test_store
     app.dependency_overrides[get_file_registry] = lambda: _test_registry
+    try:
+        yield
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(original)
 
 
-def teardown_module(module) -> None:
-    app.dependency_overrides.pop(get_session_store, None)
-    app.dependency_overrides.pop(get_file_registry, None)
-
-
-setup_module(None)
 client = TestClient(app)
 
 

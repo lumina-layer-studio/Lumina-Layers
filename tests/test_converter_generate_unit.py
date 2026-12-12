@@ -71,26 +71,19 @@ _test_store: SessionStore = SessionStore(ttl=1800)
 _test_registry: FileRegistry = FileRegistry()
 _mock_pool: MagicMock = MagicMock(spec=WorkerPoolManager)
 
-def setup_module(module):
-    """Re-apply dependency overrides before this module's tests run.
-    在本模块测试运行前重新设置依赖覆盖，确保跨文件测试隔离。
-    """
+
+@pytest.fixture(autouse=True, scope="module")
+def _app_dependency_overrides():
+    """Install this module's dependencies and restore the shared app afterwards."""
+    original = dict(app.dependency_overrides)
     app.dependency_overrides[get_session_store] = lambda: _test_store
     app.dependency_overrides[get_file_registry] = lambda: _test_registry
     app.dependency_overrides[get_worker_pool] = lambda: _mock_pool
-
-
-def teardown_module(module):
-    """Remove this module's dependency overrides after all tests complete.
-    本模块所有测试完成后移除依赖覆盖。
-    """
-    app.dependency_overrides.pop(get_session_store, None)
-    app.dependency_overrides.pop(get_file_registry, None)
-    app.dependency_overrides.pop(get_worker_pool, None)
-
-
-# Apply overrides immediately for module-level client creation
-setup_module(None)
+    try:
+        yield
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(original)
 
 
 client: TestClient = TestClient(app)

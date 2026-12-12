@@ -13,6 +13,7 @@ import os
 import sys
 
 import numpy as np
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from fastapi.testclient import TestClient
@@ -28,7 +29,19 @@ from api.file_registry import FileRegistry
 
 # Isolated registry to avoid cross-test pollution
 _test_registry: FileRegistry = FileRegistry()
-app.dependency_overrides[get_file_registry] = lambda: _test_registry
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _app_dependency_overrides():
+    """Install this module's dependencies and restore the shared app afterwards."""
+    original = dict(app.dependency_overrides)
+    app.dependency_overrides[get_file_registry] = lambda: _test_registry
+    try:
+        yield
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(original)
+
 
 client: TestClient = TestClient(app)
 

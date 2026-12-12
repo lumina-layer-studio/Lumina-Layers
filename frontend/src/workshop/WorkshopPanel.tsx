@@ -53,6 +53,9 @@ import {
   workstationInputClass,
 } from "../components/ui/panelPrimitives";
 import { useWorkspaceMode } from "../hooks/useWorkspaceMode";
+import { stackResultApi } from "../api/stackResult";
+import { useConverterStore } from "../stores/converter/store";
+import { resolveConverterSettings } from "../stores/converter/project";
 import { useI18n } from "../i18n/context";
 import { useSettingsStore } from "../stores/settingsStore";
 import ModuleDetails from "./ModuleDetails";
@@ -62,6 +65,7 @@ import {
   type ManagedWorkshopProjectStorage,
   type WorkshopProjectStorageResult,
 } from "./projectStorage";
+import { createStackResultBridge } from "./stackResultBridge";
 import {
   WorkshopFrame,
   type WorkshopFrameProps,
@@ -1064,6 +1068,53 @@ export function WorkshopPanel({
       )
     : null;
 
+  // Workshop API 1.3.0: read committed converter stack results and save
+  // module-generated files. Tokens and download URLs stay in this host bridge.
+  // 1.3.0：读取已提交叠色结果并保存模块生成的文件；令牌与下载 URL 仅存在于宿主桥内存。
+  const stackResultBridge = useMemo(
+    () =>
+      createStackResultBridge({
+        api: stackResultApi,
+        getSession: () => {
+          const session = useConverterStore.getState();
+          return {
+            sessionId: session.sessionId,
+            contentCommitStatus: session.contentCommitStatus,
+            contentRevision:
+              session.confirmedEditorCommit?.contentRevision ?? null,
+          };
+        },
+        // Sample the live workspace once per read. Project settings override
+        // live settings, matching the converter request path; device
+        // identifiers never leave the host.
+        // 每次读取采样一次实时状态；项目设置优先，与转换器请求同一口径；设备标识不出宿主。
+        getLiveHints: () => {
+          const state = useConverterStore.getState();
+          const settings = resolveConverterSettings(
+            state,
+            useSettingsStore.getState(),
+          );
+          return {
+            coating: {
+              enableCoating: state.enable_coating,
+              modelSurfaceEnabled: state.modelSurfaceEnabled,
+              heightMm: state.coating_height_mm,
+            },
+            nozzleSize: { raw: settings.nozzleSize },
+          };
+        },
+      }),
+    [],
+  );
+  useEffect(() => {
+    // React StrictMode mounts, unmounts, and remounts this panel with the same
+    // memoized bridge, so every mount must reopen what the previous cleanup
+    // closed, or the remount would keep the bridge permanently disposed.
+    // StrictMode 会先挂载、卸载再挂载同一桥实例；每次挂载都需重新激活。
+    stackResultBridge.activate();
+    return () => stackResultBridge.dispose();
+  }, [stackResultBridge]);
+
   const handlers = useMemo(
     () =>
       createWorkshopManagerHandlers({
@@ -1076,8 +1127,15 @@ export function WorkshopPanel({
         onDiagnostics: setDiagnostics,
         backend: backendApi,
         materialImport: { confirm: confirmMaterialImport },
+        stackResult: stackResultBridge,
       }),
-    [backendApi, confirmMaterialImport, projectStorage, setDiagnostics],
+    [
+      backendApi,
+      confirmMaterialImport,
+      projectStorage,
+      setDiagnostics,
+      stackResultBridge,
+    ],
   );
   const syntheticHandlers = useMemo(
     () => createSyntheticWorkshopHandlers(),

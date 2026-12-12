@@ -1,7 +1,7 @@
-import type {
-  HostWorkshopRpcMethod,
-  WorkshopMaterialImportRequest,
-  WorkshopModuleIdentity,
+import {
+  type HostWorkshopRpcMethod,
+  type WorkshopMaterialImportRequest,
+  type WorkshopModuleIdentity,
 } from "../contracts";
 
 
@@ -27,6 +27,22 @@ const MAX_MATERIAL_SUMMARY_NOTES = 8;
 const MAX_MATERIAL_SUMMARY_TEXT = 120;
 const BACKEND_MIME_TYPE =
   /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$/;
+
+/** Workshop API 1.3.0 generic download contract. */
+const FILE_DOWNLOAD_NAME =
+  /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(3mf|zip|html|png|svg|json)$/;
+const FILE_DOWNLOAD_MIME_BY_EXTENSION = {
+  "3mf": "model/3mf",
+  zip: "application/zip",
+  html: "text/html;charset=utf-8",
+  png: "image/png",
+  svg: "image/svg+xml",
+  json: "application/json;charset=utf-8",
+} as const;
+
+/** Aggregate binary budget for one `stackResult.read` snapshot (64 MiB). */
+export const WORKSHOP_STACK_RESULT_BINARY_MAX_BYTES =
+  WORKSHOP_RPC_BINARY_PAYLOAD_BYTES;
 
 export type RpcPayloadValidationCode =
   | "rpc-payload-invalid"
@@ -711,6 +727,120 @@ function validateMaterialImport(
   };
 }
 
+function validateStackResultRead(payload: unknown): unknown {
+  if (
+    !isRecord(payload) ||
+    !hasOnlyKeys(payload, [], ["includePreviewPng", "includePixelMap"]) ||
+    ("includePreviewPng" in payload &&
+      typeof payload.includePreviewPng !== "boolean") ||
+    ("includePixelMap" in payload &&
+      typeof payload.includePixelMap !== "boolean")
+  ) {
+    return invalidPayload("Workshop stack-result read request is invalid.");
+  }
+  return {
+    includePreviewPng: payload.includePreviewPng !== false,
+    includePixelMap: payload.includePixelMap !== false,
+  };
+}
+
+function fileDownloadMimeForFileName(fileName: string): string | null {
+  const dot = fileName.lastIndexOf(".");
+  if (dot < 0) {
+    return null;
+  }
+  const extension = fileName.slice(dot + 1);
+  if (!Object.prototype.hasOwnProperty.call(
+    FILE_DOWNLOAD_MIME_BY_EXTENSION,
+    extension,
+  )) {
+    return null;
+  }
+  return FILE_DOWNLOAD_MIME_BY_EXTENSION[
+    extension as keyof typeof FILE_DOWNLOAD_MIME_BY_EXTENSION
+  ];
+}
+
+/**
+ * Generic bounded file download: exact keys, a pure ASCII basename, a strict
+ * suffix-to-MIME pairing, a plain ArrayBuffer, and a 1 byte..64 MiB payload.
+ * The size cap is checked before the handler copies any bytes.
+ * 通用文件下载校验：纯 ASCII 基名、后缀与 MIME 强绑定、普通 ArrayBuffer、1 字节–64 MiB。
+ */
+function validateFileDownload(payload: unknown): unknown {
+  if (
+    !isRecord(payload) ||
+    !hasOnlyKeys(payload, ["fileName", "mimeType", "content"]) ||
+    typeof payload.fileName !== "string" ||
+    !FILE_DOWNLOAD_NAME.test(payload.fileName) ||
+    typeof payload.mimeType !== "string" ||
+    payload.mimeType !== fileDownloadMimeForFileName(payload.fileName)
+  ) {
+    return invalidPayload("Workshop file download request is invalid.");
+  }
+  const content = payload.content;
+  if (
+    !(content instanceof ArrayBuffer) ||
+    (typeof SharedArrayBuffer !== "undefined" &&
+      content instanceof SharedArrayBuffer)
+  ) {
+    return invalidPayload(
+      "Workshop file download content must be a plain ArrayBuffer.",
+    );
+  }
+  if (content.byteLength > WORKSHOP_RPC_BINARY_PAYLOAD_BYTES) {
+    throw new RpcPayloadValidationError(
+      "rpc-binary-too-large",
+      "Workshop file download content exceeds 64 MiB.",
+    );
+  }
+  if (content.byteLength < 1) {
+    return invalidPayload(
+      "Workshop file download content must not be empty.",
+    );
+  }
+  return {
+    fileName: payload.fileName,
+    mimeType: payload.mimeType,
+    content,
+  };
+}
+
+/**
+ * Enforce the 64 MiB aggregate binary budget on a snapshot the host is about
+ * to hand to a module. The RPC schema permits one PNG plus one Uint16 buffer,
+ * so both count toward the same budget as other Workshop binary payloads.
+ * 校验即将交给模块的叠色快照二进制预算（PNG + 像素索引，合计 64 MiB）。
+ */
+export function assertStackResultBinaryBudget(
+  snapshot: unknown,
+  maximumBytes: number = WORKSHOP_STACK_RESULT_BINARY_MAX_BYTES,
+): void {
+  if (!isRecord(snapshot)) {
+    return;
+  }
+  let totalBytes = 0;
+  for (const [key, bufferKey] of [
+    ["previewImage", "pngBytes"],
+    ["pixelMap", "indexBuffer"],
+  ] as const) {
+    const value = snapshot[key];
+    if (!isRecord(value)) continue;
+    const buffer = value[bufferKey];
+    if (buffer instanceof ArrayBuffer) {
+      totalBytes += buffer.byteLength;
+    } else if (ArrayBuffer.isView(buffer)) {
+      totalBytes += buffer.byteLength;
+    }
+  }
+  if (totalBytes > maximumBytes) {
+    throw new RpcPayloadValidationError(
+      "rpc-binary-too-large",
+      "Workshop stack-result binary payload exceeds the RPC budget.",
+    );
+  }
+}
+
 export function validateMethodPayload(
   method: HostWorkshopRpcMethod,
   payload: unknown,
@@ -744,6 +874,10 @@ export function validateMethodPayload(
       return validateHandoff(payload, identity);
     case "material.import":
       return validateMaterialImport(payload);
+    case "stackResult.read":
+      return validateStackResultRead(payload);
+    case "file.download":
+      return validateFileDownload(payload);
     case "status.progress":
       return validateProgress(payload);
     case "status.error":

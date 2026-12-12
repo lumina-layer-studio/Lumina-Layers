@@ -17,6 +17,8 @@ export const METHOD_PERMISSION = {
   "colorLibrary.read": "color-library.read",
   "handoff.image": "handoff.image",
   "material.import": "material.import",
+  "stackResult.read": "stack-result.read",
+  "file.download": "file.download",
   "ui.getState": null,
   "status.progress": null,
   "status.error": null,

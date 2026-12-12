@@ -61,17 +61,19 @@ _test_registry: FileRegistry = FileRegistry()
 _GLB_STATUS_SAFE_ERROR = "3D preview could not be updated. Re-run preview and try again."
 
 
-def setup_module(module) -> None:
+@pytest.fixture(autouse=True, scope="module")
+def _app_dependency_overrides():
+    """Install this module's dependencies and restore the shared app afterwards."""
+    original = dict(app.dependency_overrides)
     app.dependency_overrides[get_session_store] = lambda: _test_store
     app.dependency_overrides[get_file_registry] = lambda: _test_registry
+    try:
+        yield
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(original)
 
 
-def teardown_module(module) -> None:
-    app.dependency_overrides.pop(get_session_store, None)
-    app.dependency_overrides.pop(get_file_registry, None)
-
-
-setup_module(None)
 client: TestClient = TestClient(app)
 
 

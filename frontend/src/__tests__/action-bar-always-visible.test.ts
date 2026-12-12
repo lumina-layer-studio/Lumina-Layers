@@ -1,7 +1,13 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { useConverterStore } from '../stores/converter';
 
 describe('submitFullPipeline', () => {
+  const { submitPreview, submitGenerate } = useConverterStore.getState();
+
+  afterEach(() => {
+    useConverterStore.setState({ submitPreview, submitGenerate });
+  });
+
   beforeEach(() => {
     useConverterStore.setState({
       sessionId: null,

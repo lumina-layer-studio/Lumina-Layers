@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
-from multiprocessing.connection import wait as wait_for_process_exit
 import gc
 import io
 import json
@@ -66,7 +65,9 @@ def test_runtime_switch_shutdown_failure_retires_worker(
     try:
         old_pid = pool.submit(os.getpid, task_name="writer", runtime_group=None).result(timeout=20)
         old_executor = executors[0]
-        sentinel = old_executor._processes[old_pid].sentinel
+        # Keep the process object: shutdown drops the executor's references, and
+        # on Windows that closes the handle a bare sentinel would point to.
+        old_process = old_executor._processes[old_pid]
         wakeup = old_executor._executor_manager_thread_wakeup
         notify_manager = wakeup.wakeup
         attempts = 0
@@ -85,7 +86,7 @@ def test_runtime_switch_shutdown_failure_retires_worker(
                 switch.result(timeout=20)
         assert attempts >= wakeup_failures
 
-        old_worker_exited = bool(wait_for_process_exit([sentinel], timeout=0))
+        old_worker_exited = old_process.exitcode is not None
         # Use the old group first. This would reuse a half-closed executor if
         # the failed switch never retired it.
         new_pid = pool.submit(os.getpid, task_name="next writer", runtime_group=None).result(timeout=20)

@@ -288,7 +288,10 @@ def test_directory_release_keeps_target_until_last_link_download_closes(file_sto
     target.write_bytes(b"retained")
     store.register_temp_file(session, str(owned))
     alias = tmp_path / "link"
-    alias.symlink_to(target)
+    try:
+        alias.symlink_to(target)
+    except OSError:
+        pytest.skip("File symlink creation is unavailable")
     download = registry.register_path("other", str(alias))
     store.close(session, registry=registry)
     assert Path(registry.resolve(download)[0]).read_bytes() == b"retained"
@@ -315,7 +318,10 @@ def test_last_symlink_releases_registered_names_only(file_stores, tmp_path, last
     _, registry = file_stores
     target, alias = tmp_path/"owned.bin", tmp_path/"registered-link"
     target.write_bytes(b"owned")
-    alias.symlink_to(target)
+    try:
+        alias.symlink_to(target)
+    except OSError:
+        pytest.skip("File symlink creation is unavailable")
     first = registry.register_path("first", str(target))
     last = registry.register_path("last", str(alias), ttl_seconds=0 if last_expires else None)
     assert registry.cleanup_file(first) == 1 and alias.read_bytes() == b"owned"

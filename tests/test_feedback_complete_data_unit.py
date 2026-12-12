@@ -3,6 +3,7 @@
 import asyncio
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -501,6 +502,10 @@ def test_log_archive_survives_disconnected_console(
         assert result["status"] == "attached"
         with zipfile.ZipFile(archive_path) as archive:
             assert len(archive.namelist()) == 1
-            assert archive.read(archive.namelist()[0]) == b"original preview failure\n"
+            # The text-mode handler writes the platform line ending; the
+            # archive keeps the log bytes unchanged.
+            assert archive.read(archive.namelist()[0]) == (
+                f"original preview failure{os.linesep}".encode()
+            )
     finally:
         handler.close()

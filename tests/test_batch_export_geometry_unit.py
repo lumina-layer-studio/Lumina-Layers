@@ -19,6 +19,19 @@ from utils.bambu_3mf_writer import export_scene_with_bambu_metadata
 from utils.merged_bambu_3mf_writer import MaterialSlot, MergedBambu3MFWriter, MergedItem, MergedWriteError
 
 
+TRACKED_RYBW_LUT = Path(__file__).parent / "fixtures/frozen_assets/luts/4c/Aliz&PLA&4色RYBW&20260211.npy"
+
+
+def _use_tracked_rybw_lut(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Resolve the catalog RYBW name to the repository's 4-colour LUT fixture."""
+    from utils.lut_manager import LUTManager
+
+    original = LUTManager.get_lut_path
+    monkeypatch.setattr(LUTManager, "get_lut_path", classmethod(
+        lambda cls, name: str(TRACKED_RYBW_LUT) if name == "bambulab - bambulab_pla_basic_rybw" else original(name)
+    ))
+
+
 def _source_artifacts(tmp_path: Path) -> tuple[Path, Path, Path]:
     image_path = tmp_path / "artwork.png"
     Image.new("RGB", (40, 30), "white").save(image_path)
@@ -215,8 +228,9 @@ def test_real_batch_footprint_matches_export_across_sources(
     assert result["xy_bbox_mm"] == pytest.approx(actual, abs=1e-5)
     if image_kind == "transparent-png":
         assert actual == pytest.approx([10, 8], abs=1e-5)
-    elif mode == "vector" and not extended:
-        # Native meshing can add a narrow outline; it retains canvas scale.
+    elif mode == "vector":
+        # Native meshing, including solid translucent paint, keeps canvas
+        # scale; it can add a narrow outline.
         assert actual == pytest.approx([10, 8], abs=0.1)
     else:
         assert actual[0] > 19
@@ -239,6 +253,7 @@ def test_api_footprint_failure_keeps_successful_download_after_session_close(
     monkeypatch.setattr(s09_export_3mf, "MODELS_DIR", str(tmp_path))
     monkeypatch.setattr(s11_glb_preview, "OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("LUMINA_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
+    _use_tracked_rybw_lut(monkeypatch)
 
     class InlinePool:
         """Run the real worker in process so only inspection can be faulted."""
@@ -337,6 +352,7 @@ def test_failed_merge_preserves_completed_models_after_session_close(
     monkeypatch.setattr(s09_export_3mf, "MODELS_DIR", str(tmp_path))
     monkeypatch.setattr(s11_glb_preview, "OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("LUMINA_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
+    _use_tracked_rybw_lut(monkeypatch)
 
     class InlinePool:
         max_workers = 1

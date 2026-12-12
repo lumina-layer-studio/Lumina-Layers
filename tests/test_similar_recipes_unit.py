@@ -19,6 +19,7 @@ from api.preview_cache_artifacts import externalize_preview_cache
 from api.routers.converter import replace as replace_module
 from api.routers.converter import similar_recipes as similar_recipes_module
 from api.session_store import SessionStore
+from tests.structured_error_assertions import expired_preview_message
 
 client = TestClient(app)
 
@@ -257,7 +258,10 @@ def test_similar_recipes_reports_unavailable_lut(_iso, monkeypatch) -> None:
         json={"session_id": sid, "target_color": "#dc1e1e"},
     )
     assert resp.status_code == 409
-    assert resp.json()["detail"] == similar_recipes_module.SIMILAR_RECIPES_LUT_UNAVAILABLE_DETAIL
+    assert (
+        expired_preview_message(resp.json()["detail"])
+        == similar_recipes_module.SIMILAR_RECIPES_LUT_UNAVAILABLE_DETAIL
+    )
 
 
 def test_similar_recipes_maps_lut_load_errors_to_409(_iso, monkeypatch) -> None:
@@ -285,7 +289,8 @@ def test_similar_recipes_validates_input(_iso) -> None:
         "/api/convert/similar-recipes",
         json={"session_id": "missing", "target_color": "#dc1e1e"},
     )
-    assert unknown.status_code == 404
+    assert unknown.status_code == 409
+    expired_preview_message(unknown.json()["detail"])
 
 
 def test_selection_mutate_color_range_toggle_selects_near_shades(_iso) -> None:
@@ -447,7 +452,10 @@ def test_similar_recipes_reports_unreadable_required_artifact_as_409(
     resp = _similar(sid)
 
     assert resp.status_code == 409, resp.text
-    assert resp.json()["detail"] == similar_recipes_module.PREVIEW_CACHE_UNAVAILABLE_DETAIL
+    assert (
+        expired_preview_message(resp.json()["detail"])
+        == similar_recipes_module.PREVIEW_CACHE_UNAVAILABLE_DETAIL
+    )
 
 
 def test_similar_recipes_lut_does_not_read_material_matrix(_iso, monkeypatch, tmp_path) -> None:

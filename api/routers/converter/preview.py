@@ -11,6 +11,7 @@ import os
 import pickle
 import tempfile
 import time
+import traceback
 import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -1387,6 +1388,7 @@ async def convert_preview(
         worker_raw_preview_png_path: str | None = None
         worker_cache_data_path: str | None = None
         worker_cache_artifact_ref: dict | None = None
+        cache_data: dict | None = None
         worker_vector_parse_clip_cache_path: str | None = None
         worker_response_palette: list[dict] | None = None
         worker_gradient_groups: list[dict] | None = None
@@ -1999,8 +2001,16 @@ async def convert_preview(
             )
             publication_succeeded = True
             return response
+        except BaseException as exc:
+            # Failed callees stay reachable from the traceback and can still
+            # reference the mmap-backed cache arrays released below.
+            traceback.clear_frames(exc.__traceback__)
+            raise
         finally:
             if not publication_succeeded:
+                # Release the read-only memory maps before unlinking their
+                # artifacts; Windows refuses to delete a mapped file.
+                cache_data = None
                 discard_project_resources(project_resources)
                 extra_temp_paths = (
                     temp_path,

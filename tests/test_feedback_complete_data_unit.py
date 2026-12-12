@@ -33,8 +33,7 @@ def test_report_preserves_full_diagnostics_and_unknown_workflow_state() -> None:
     assert dumped["context"]["workflow_state"] == payload["context"]["workflow_state"]
 
 
-def test_large_original_upload_is_kept_exactly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(feedback_assembler, "MAX_DIRECT_ORIGINAL_IMAGE_BYTES", 1, raising=False)
+def test_large_original_upload_is_kept_exactly(tmp_path: Path) -> None:
     data = b"<svg>original source</svg>"
     upload = UploadFile(io.BytesIO(data), filename="source.svg", size=len(data))
     result = asyncio.run(feedback_assembler.collect_direct_original_upload(
@@ -54,14 +53,11 @@ def test_original_upload_is_saved_without_a_workflow_reference(client, feedback_
     assert (ticket / "original.svg").read_bytes() == data
 
 
-def test_bundle_includes_every_file_without_size_or_type_filter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_bundle_includes_every_file_without_size_or_type_filter(tmp_path: Path) -> None:
     payload = {"ticket_id": "LUM-202610-12345678", "description": "failure", "context": {}}
     files = {"source.stl": b"solid model", "backend.log": b"Traceback", "empty.dat": b""}
     for name, data in files.items():
         (tmp_path / name).write_bytes(data)
-    monkeypatch.setattr(feedback_hosted, "MAX_UPLOAD_ATTACHMENT_BYTES", 1, raising=False)
-    monkeypatch.setattr(feedback_hosted, "MAX_UPLOAD_BUNDLE_FILE_BYTES", 1, raising=False)
-    monkeypatch.setattr(feedback_hosted, "MAX_UPLOAD_ATTACHMENTS", 1, raising=False)
     bundle = feedback_hosted.build_ticket_bundle(tmp_path, payload)
     assert {item.name for item in bundle.files} == set(files)
     assert bundle.held_back == []

@@ -237,12 +237,9 @@ def test_complete_ticket_with_32_luts_uploads_every_attachment(
     assert len(server.bundles[0]["report"]["attachments"]) == 36
 
 
-def test_former_request_budget_does_not_filter_files(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_former_request_budget_does_not_filter_files(tmp_path: Path) -> None:
     ticket_dir, payload = _ticket_dir(tmp_path)
     (ticket_dir / "final.3mf").write_bytes(b"PK" + b"0" * 30)
-    monkeypatch.setattr(feedback_hosted, "MAX_UPLOAD_BUNDLE_FILE_BYTES", len(PNG) + 6, raising=False)
 
     bundle = feedback_hosted.build_ticket_bundle(ticket_dir, payload)
 
@@ -251,9 +248,8 @@ def test_former_request_budget_does_not_filter_files(
     assert "final.3mf" in [item.name for item in bundle.files]
 
 
-def test_former_attachment_count_limit_does_not_filter_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_former_attachment_count_limit_does_not_filter_files(tmp_path: Path) -> None:
     ticket_dir, payload = _ticket_dir(tmp_path)
-    monkeypatch.setattr(feedback_hosted, "MAX_UPLOAD_ATTACHMENTS", 1, raising=False)
 
     bundle = feedback_hosted.build_ticket_bundle(ticket_dir, payload)
 

@@ -138,7 +138,7 @@ def test_material_sync_refresh_once_checks_catalog_without_install(monkeypatch) 
     def _catalog_refresh(**kwargs) -> dict[str, Any]:
         return {"materials": [{"material_id": "public"}], "total_count": 1}
 
-    def _registry_refresh() -> dict[str, Any]:
+    def _registry_install(*args: Any, **kwargs: Any) -> dict[str, Any]:
         raise AssertionError("background checks must never install packages")
 
     monkeypatch.setattr(
@@ -146,11 +146,12 @@ def test_material_sync_refresh_once_checks_catalog_without_install(monkeypatch) 
         _catalog_refresh,
         raising=False,
     )
-    monkeypatch.setattr(
-        "api.material_sync_scheduler.refresh_material_sync_from_registry",
-        _registry_refresh,
-        raising=False,
-    )
+    from core import single_stage
+    from core.single_stage import material_registry_client
+
+    for owner in (single_stage, material_registry_client):
+        for name in ("refresh_material_sync_from_registry", "install_material_registry_package"):
+            monkeypatch.setattr(owner, name, _registry_install)
     monkeypatch.setenv("LUMINA_LUT_REGISTRY_URL", "")
 
     async def _run() -> None:

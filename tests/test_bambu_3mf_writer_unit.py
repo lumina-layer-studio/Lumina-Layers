@@ -324,10 +324,6 @@ def test_writer_materializes_float32_without_a_full_python_mesh_audit() -> None:
 
 
 def test_neroued_040_keeps_final_indexed_topology_during_export(tmp_path) -> None:
-    n3mf = writer_module._get_n3mf()
-    if not hasattr(n3mf, "TriangleWriteMode"):
-        pytest.skip("neroued-3mf 0.4 is required")
-
     body = trimesh.creation.box(extents=(2.0, 2.0, 0.2))
     epsilon = 9.5367431640625e-7
     vertices = np.vstack(

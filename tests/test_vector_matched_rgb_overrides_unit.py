@@ -1059,14 +1059,8 @@ def test_packed_material_stack_vote_uses_one_numpy_code_buffer(
 
     # A former implementation split the rows into tiny chunks and accumulated
     # Python ``dict[int, int]`` entries. Across thousands of components those
-    # short-lived objects made the interpreter retain hundreds of MiB. Keep
-    # this stale knob present during the regression test to prove it is ignored.
-    monkeypatch.setattr(
-        _ve,
-        "_MATERIAL_STACK_PACK_CHUNK_ROWS",
-        2,
-        raising=False,
-    )
+    # short-lived objects made the interpreter retain hundreds of MiB; the
+    # recorded pack calls prove all rows are packed in one buffer.
     monkeypatch.setattr(
         _ve,
         "_pack_material_stacks_uint64",
@@ -1088,9 +1082,7 @@ def test_packed_material_stack_vote_uses_one_numpy_code_buffer(
     np.testing.assert_array_equal(actual_counts, expected_counts)
 
 
-def test_packed_material_stack_vote_stays_numpy_on_high_cardinality(
-    monkeypatch,
-) -> None:
+def test_packed_material_stack_vote_stays_numpy_on_high_cardinality() -> None:
     stacks = np.asarray(
         [
             [0, 0],
@@ -1099,12 +1091,6 @@ def test_packed_material_stack_vote_stays_numpy_on_high_cardinality(
             [1, 1],
         ],
         dtype=np.int8,
-    )
-    monkeypatch.setattr(
-        _ve,
-        "_MATERIAL_STACK_PACK_MAX_UNIQUE",
-        2,
-        raising=False,
     )
 
     expected_rows, expected_counts = np.unique(

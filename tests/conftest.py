@@ -51,11 +51,6 @@ REFERENCE_ASSET_TESTS = {
         "test_native_model_package_float_space_lab_preview_conversion_uses_reference_semantics",
     },
     "test_predictive_lut_unit.py": {
-        "test_native_model_package_discovers_compatible_vendor_bundle_db_paths",
-        "test_load_lut_native_model_package_uses_requested_bundle_mode_for_exact_lookup",
-        "test_load_lut_native_model_package_10l_mode_does_not_leak_first_mode_synthetic_stacks",
-        "test_load_lut_native_model_package_10l_mode_uses_db_first_baseline_from_selected_dbs",
-        "test_bambulab_native_model_package_resolves_white_base_channel_not_green",
         "test_load_lut_native_stage_model_uses_requested_bundle_mode_for_exact_lookup",
         "test_load_lut_native_model_package_uses_runtime_defaults_when_model_threshold_margin_unset",
         "test_reference_colordb_does_not_bind_incompatible_global_predictive_assets",

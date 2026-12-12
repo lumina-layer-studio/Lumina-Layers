@@ -109,19 +109,10 @@ def test_dual_kernel_equivalence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     # node_name -> Trimesh map from graph edges to make them comparable.
     def _named_meshes(scene: trimesh.Scene) -> dict[str, trimesh.Trimesh]:
         out: dict[str, trimesh.Trimesh] = {}
-        for node in scene.graph.nodes:
-            if node == "world":
-                continue
-            try:
-                _transform, geom_name = scene.graph[node]
-            except Exception:  # noqa: BLE001 — leaf nodes without geom
-                continue
-            if geom_name is None:
-                continue
-            geom = scene.geometry.get(geom_name)
-            if geom is None:
-                continue
-            out[node] = geom
+        # ``nodes_geometry`` excludes the root and transform-only nodes.
+        for node in scene.graph.nodes_geometry:
+            _transform, geom_name = scene.graph[node]
+            out[node] = scene.geometry[geom_name]
         return out
 
     meshes_v1 = _named_meshes(scene_v1)

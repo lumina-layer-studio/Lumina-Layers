@@ -4,16 +4,13 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from shapely.geometry import MultiPolygon, Polygon
 
 from config import PrinterConfig
 from core.pipeline.s11_glb_preview import _build_backing_plate_mesh, _iter_valid_polygons
 
 
 def test_iter_valid_polygons_handles_polygon_and_multipolygon() -> None:
-    shapely = pytest.importorskip("shapely.geometry")
-    Polygon = shapely.Polygon
-    MultiPolygon = shapely.MultiPolygon
-
     poly_a = Polygon([(0, 0), (1, 0), (1, 1), (0, 1)])
     poly_b = Polygon([(2, 2), (3, 2), (3, 3), (2, 3)])
     multi = MultiPolygon([poly_a, poly_b])
@@ -24,9 +21,6 @@ def test_iter_valid_polygons_handles_polygon_and_multipolygon() -> None:
 
 
 def test_iter_valid_polygons_filters_empty_and_tiny() -> None:
-    shapely = pytest.importorskip("shapely.geometry")
-    Polygon = shapely.Polygon
-
     tiny = Polygon([(0, 0), (1e-4, 0), (1e-4, 1e-4), (0, 1e-4)])
     valid = Polygon([(0, 0), (2, 0), (2, 1), (0, 1)])
 

@@ -2276,10 +2276,8 @@ def test_v2_batch_keeps_same_z_footprints_without_union(
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(
-        vector_glb_preview,
-        "disjoint_subset_union_all",
+        "core.vector_structure.disjoint_subset_union_all",
         lambda _footprints: pytest.fail("same-Z V2 batching should not call fast union"),
-        raising=False,
     )
     monkeypatch.setattr(
         vector_glb_preview,
@@ -2400,10 +2398,8 @@ def test_v2_batch_preserves_overlapping_footprints_without_union(
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(
-        vector_glb_preview,
-        "disjoint_subset_union_all",
+        "core.vector_structure.disjoint_subset_union_all",
         lambda _footprints: pytest.fail("same-Z V2 batching should not call fast union"),
-        raising=False,
     )
     monkeypatch.setattr(
         vector_glb_preview,

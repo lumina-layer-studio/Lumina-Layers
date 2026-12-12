@@ -112,18 +112,10 @@ def test_direct_original_short_read_failure_removes_partial_file(
     assert not (ticket_dir / "original.png").exists()
 
 
-def test_direct_original_stream_is_not_cut_off(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_direct_original_stream_is_not_cut_off(tmp_path: Path) -> None:
     ticket_dir = tmp_path / "LUM-202608-c0ffee00"
     ticket_dir.mkdir()
     upload = _ChunkedUpload(b"123", b"45")
-    monkeypatch.setattr(
-        "api.feedback_assembler.MAX_DIRECT_ORIGINAL_IMAGE_BYTES",
-        4,
-        raising=False,
-    )
 
     result = asyncio.run(
         collect_direct_original_upload(

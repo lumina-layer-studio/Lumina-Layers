@@ -2,7 +2,6 @@
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -10,10 +9,12 @@ from zipfile import ZipFile
 
 import pytest
 
+from core.workshop.backend.tooling import locate_uv_executable
+
 
 def test_uv_repair_ignores_foreign_project_environment(tmp_path):
-    uv = shutil.which("uv") or str(Path(sys.executable).parent / "uv")
-    if not Path(uv).is_file():
+    uv = locate_uv_executable()
+    if uv is None:
         pytest.skip("uv executable is required for offline repair integration")
     project = tmp_path / "project"
     project.mkdir()

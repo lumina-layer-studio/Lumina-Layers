@@ -11,8 +11,8 @@ after the bottom-to-top → top-to-bottom reversal was introduced.
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
+from core.calibration import get_top_1296_colors
 from core.extractor import (
     EIGHT_COLOR_FULL_TOTAL_PAGES,
     EIGHT_COLOR_FULL_TOTAL_RECIPES,
@@ -104,11 +104,6 @@ class TestSixColorStacksReversal:
 
     def test_reversed_matches_calibration_convention(self) -> None:
         """Verify _generate_recipes reverses vs raw get_top_1296_colors."""
-        try:
-            from core.calibration import get_top_1296_colors
-        except ImportError:
-            pytest.skip("calibration module not available")
-
         raw = get_top_1296_colors()
         recipes = _generate_recipes("6-Color", len(raw))
 
@@ -137,21 +132,11 @@ class TestSixColorStacksReversal:
         np.testing.assert_array_equal(recipes, raw[:3, ::-1])
 
     def test_shape_and_dtype(self) -> None:
-        try:
-            from core.calibration import get_top_1296_colors  # noqa: F401
-        except ImportError:
-            pytest.skip("calibration module not available")
-
         stacks = _generate_recipes("6-Color", 100)
         assert stacks.shape == (100, 5)
         assert stacks.dtype == np.int32
 
     def test_material_range(self) -> None:
-        try:
-            from core.calibration import get_top_1296_colors  # noqa: F401
-        except ImportError:
-            pytest.skip("calibration module not available")
-
         stacks = _generate_recipes("6-Color", 1296)
         assert stacks.min() >= 0
         assert stacks.max() <= 5
@@ -176,11 +161,6 @@ class TestCrossModeConvention:
 
     def test_six_color_surface_layer_varies(self) -> None:
         """6-Color stacks should have multiple distinct viewing-surface colors."""
-        try:
-            from core.calibration import get_top_1296_colors  # noqa: F401
-        except ImportError:
-            pytest.skip("calibration module not available")
-
         stacks = _generate_recipes("6-Color", 1296)
         unique_surface = set(stacks[:, 0].tolist())
         # Should have at least 4 distinct surface colors (all 6 ideally)

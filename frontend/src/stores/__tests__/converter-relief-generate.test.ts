@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ColorMode, ModelingMode, StructureMode } from "../api/types";
-import type { PaletteEntry } from "../api/types";
+import { ColorMode, ModelingMode, StructureMode } from "../../api/types";
+import type { PaletteEntry } from "../../api/types";
 
 const mocks = vi.hoisted(() => ({
   convertPreview: vi.fn(),
@@ -19,13 +19,13 @@ const mocks = vi.hoisted(() => ({
   showBrowserCompletionNotification: vi.fn(),
 }));
 
-vi.mock("../api/converter", async () => {
+vi.mock("../../api/converter", async () => {
   const actual =
-    await vi.importActual<typeof import("../api/converter")>("../api/converter");
+    await vi.importActual<typeof import("../../api/converter")>("../../api/converter");
   return {
     ...actual,
     getEditorSelection: vi.fn().mockResolvedValue({ selected_pixel_count: 0, selection_revision: 0, content_revision: 0 }),
-    fetchExportMaterialSelection: vi.fn(async () => (await import("./fixtures/exportMaterialSelection")).READY_EXPORT_MATERIAL_SELECTION),
+    fetchExportMaterialSelection: vi.fn(async () => (await import("../../__tests__/fixtures/exportMaterialSelection")).READY_EXPORT_MATERIAL_SELECTION),
     convertPreview: mocks.convertPreview,
     convertGenerate: mocks.convertGenerate,
     convertGenerateLargeFormat: mocks.convertGenerateLargeFormat,
@@ -41,33 +41,33 @@ vi.mock("../api/converter", async () => {
   };
 });
 
-vi.mock("../api/lut", async () => {
-  const actual = await vi.importActual<typeof import("../api/lut")>("../api/lut");
+vi.mock("../../api/lut", async () => {
+  const actual = await vi.importActual<typeof import("../../api/lut")>("../../api/lut");
   return {
     ...actual,
     fetchSessionLutInfo: mocks.fetchSessionLutInfo,
   };
 });
 
-vi.mock("../utils/browserNotifications", () => ({
+vi.mock("../../utils/browserNotifications", () => ({
   showBrowserCompletionNotification:
     mocks.showBrowserCompletionNotification,
 }));
 
 async function loadStore() {
-  const mod = await import("../stores/converter");
+  const mod = await import("../converter");
   return mod.useConverterStore;
 }
 
 async function loadConverterErrorKeys() {
-  const mod = await import("../stores/converter");
+  const mod = await import("../converter");
   return mod.CONVERTER_ERROR_KEYS;
 }
 
 async function loadStores() {
   const [{ useConverterStore }, { useSettingsStore }] = await Promise.all([
-    import("../stores/converter"),
-    import("../stores/settingsStore"),
+    import("../converter"),
+    import("../settingsStore"),
   ]);
   return { useConverterStore, useSettingsStore };
 }
@@ -246,7 +246,7 @@ describe("converter store relief generate flow", () => {
   });
 
   it.each(["replace", "clear", "redo"])("synchronizes the restored wire map before generation after %s", async (operation) => {
-    const { useConverterStore: store, converterDocumentHistory } = await import("../stores/converter");
+    const { useConverterStore: store, converterDocumentHistory } = await import("../converter");
     const a = new File(["vertical"], "a.png");
     const b = new File(["horizontal"], "b.png");
     let active: File | null = null;
@@ -278,7 +278,7 @@ describe("converter store relief generate flow", () => {
   });
 
   it("drains an older upload and restores the last undo intent before export", async () => {
-    const { useConverterStore: store, converterDocumentHistory } = await import("../stores/converter");
+    const { useConverterStore: store, converterDocumentHistory } = await import("../converter");
     const a = new File(["vertical"], "a.png");
     const b = new File(["horizontal"], "b.png");
     const pending = deferred<void>();

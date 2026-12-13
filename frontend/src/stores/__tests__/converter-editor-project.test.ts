@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ModelingMode } from "../api/types";
-import type { EditorCommitStatusResponse, PreviewResponse, SelectionDocumentResponse } from "../api/types";
+import { ModelingMode } from "../../api/types";
+import type { EditorCommitStatusResponse, PreviewResponse, SelectionDocumentResponse } from "../../api/types";
 
-vi.mock("../api/converter", async () => ({
-  ...await vi.importActual<typeof import("../api/converter")>("../api/converter"),
+vi.mock("../../api/converter", async () => ({
+  ...await vi.importActual<typeof import("../../api/converter")>("../../api/converter"),
   convertPreview: vi.fn(),
   exportEditorProject: vi.fn(),
   restoreEditorProject: vi.fn(),
@@ -12,12 +12,12 @@ vi.mock("../api/converter", async () => ({
   getGlbStatus: vi.fn().mockResolvedValue({ status: "idle", glb_url: null }),
   fetchGradientGroups: vi.fn().mockResolvedValue({ groups: [] }),
 }));
-vi.mock("../api/session", () => ({ closeSession: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("../../api/session", () => ({ closeSession: vi.fn().mockResolvedValue(undefined) }));
 
-import { applyRecipeOverride, convertPreview, exportEditorProject, getEditorSelection, restoreEditorProject } from "../api/converter";
-import { closeSession } from "../api/session";
-import { useConverterStore } from "../stores/converter";
-import { DEFAULT_STATE } from "../stores/converter/store";
+import { applyRecipeOverride, convertPreview, exportEditorProject, getEditorSelection, restoreEditorProject } from "../../api/converter";
+import { closeSession } from "../../api/session";
+import { useConverterStore } from "../converter";
+import { DEFAULT_STATE } from "../converter/store";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;

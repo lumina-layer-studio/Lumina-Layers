@@ -1,6 +1,6 @@
 import { waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { SelectionDocumentResponse } from "../api/types";
+import type { SelectionDocumentResponse } from "../../api/types";
 
 const apiMocks = vi.hoisted(() => ({
   colorHighlight: vi.fn(),
@@ -8,8 +8,8 @@ const apiMocks = vi.hoisted(() => ({
   mutateEditorSelection: vi.fn(),
 }));
 
-vi.mock("../api/converter", async () => ({
-  ...await vi.importActual<typeof import("../api/converter")>("../api/converter"),
+vi.mock("../../api/converter", async () => ({
+  ...await vi.importActual<typeof import("../../api/converter")>("../../api/converter"),
   ...apiMocks,
 }));
 
@@ -43,7 +43,7 @@ function selection(revision: number, colors: string[]): SelectionDocumentRespons
 }
 
 async function loadStore() {
-  const { useConverterStore } = await import("../stores/converter");
+  const { useConverterStore } = await import("../converter");
   useConverterStore.setState({
     sessionId: "session-highlight",
     selectionMode: "select-all",

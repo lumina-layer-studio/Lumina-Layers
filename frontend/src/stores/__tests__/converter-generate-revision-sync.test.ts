@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { useConverterStore } from "../stores/converter";
-import type { ExportMaterialSelection, SelectionDocumentResponse } from "../api/types";
+import { useConverterStore } from "../converter";
+import type { ExportMaterialSelection, SelectionDocumentResponse } from "../../api/types";
 
-vi.mock("../api/converter", async () => {
+vi.mock("../../api/converter", async () => {
   const actual =
-    await vi.importActual<typeof import("../api/converter")>(
-      "../api/converter",
+    await vi.importActual<typeof import("../../api/converter")>(
+      "../../api/converter",
     );
   return {
     ...actual,
@@ -22,7 +22,7 @@ import {
   fetchExportMaterialSelection,
   getEditorSelection,
   replacementHistory,
-} from "../api/converter";
+} from "../../api/converter";
 
 const mockedReplacementHistory = vi.mocked(replacementHistory);
 const mockedConvertGenerate = vi.mocked(convertGenerate);

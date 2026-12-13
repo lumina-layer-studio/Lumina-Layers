@@ -1,7 +1,7 @@
 import { describe, it, beforeEach, vi, expect } from "vitest";
-import { useConverterStore } from "../stores/converter";
-import type { ConverterState } from "../stores/converter";
-import type { RegionReplaceResponse } from "../api/types";
+import { useConverterStore } from "../converter";
+import type { ConverterState } from "../converter";
+import type { RegionReplaceResponse } from "../../api/types";
 
 /*
  * Regression tests for ``applyGradientRegionPixelReplace``.
@@ -17,7 +17,7 @@ import type { RegionReplaceResponse } from "../api/types";
  * gradient scope 调用 regionReplace，避免落回全图 hex 替换路径。
  */
 
-vi.mock("../api/converter", () => ({
+vi.mock("../../api/converter", () => ({
   fetchLutList: vi.fn(),
   convertPreview: vi.fn(),
   convertGenerate: vi.fn(),
@@ -38,7 +38,7 @@ vi.mock("../api/converter", () => ({
   fetchMaterialColorSuggestions: vi.fn(),
 }));
 
-import { getEditorCommitStatus, regionReplace } from "../api/converter";
+import { getEditorCommitStatus, regionReplace } from "../../api/converter";
 
 const mockRegionReplace = vi.mocked(regionReplace);
 const mockGetEditorCommitStatus = vi.mocked(getEditorCommitStatus);

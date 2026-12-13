@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { useConverterStore } from "../stores/converter";
-import type { ConverterState } from "../stores/converter";
+import { useConverterStore } from "../converter";
+import type { ConverterState } from "../converter";
 import type {
   ColorReplaceResponse,
   RegionReplaceResponse,
   SelectionDocumentResponse,
-} from "../api/types";
+} from "../../api/types";
 
 /*
  * Regression tests for :func:`confirmReplacement` when the pending
@@ -22,7 +22,7 @@ import type {
  * 确认 confirmReplacement 在 region 来源时走空间替换路径，而不是全图 hex 替换。
  */
 
-vi.mock("../api/converter", () => ({
+vi.mock("../../api/converter", () => ({
   fetchLutList: vi.fn(),
   convertPreview: vi.fn(),
   convertGenerate: vi.fn(),
@@ -49,7 +49,7 @@ vi.mock("../api/converter", () => ({
   fetchMaterialColorSuggestions: vi.fn(),
 }));
 
-import { regionReplace, replaceColorsBatch, mutateEditorSelection } from "../api/converter";
+import { regionReplace, replaceColorsBatch, mutateEditorSelection } from "../../api/converter";
 
 const mockRegionReplace = vi.mocked(regionReplace);
 const mockReplaceColorsBatch = vi.mocked(replaceColorsBatch);

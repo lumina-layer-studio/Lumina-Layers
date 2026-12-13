@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PreviewResponse, RecipeHistoryItem } from "../api/types";
+import type { PreviewResponse, RecipeHistoryItem } from "../../api/types";
 
 const convertPreviewMock = vi.hoisted(() => vi.fn());
 
-vi.mock("../api/converter", async () => {
-  const actual = await vi.importActual<typeof import("../api/converter")>(
-    "../api/converter",
+vi.mock("../../api/converter", async () => {
+  const actual = await vi.importActual<typeof import("../../api/converter")>(
+    "../../api/converter",
   );
   return {
     ...actual,
@@ -14,7 +14,7 @@ vi.mock("../api/converter", async () => {
 });
 
 async function loadStore() {
-  const mod = await import("../stores/converter");
+  const mod = await import("../converter");
   return mod.useConverterStore;
 }
 

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { useConverterStore } from "../stores/converter";
-import type { ConverterState } from "../stores/converter";
-import type { ReplacementHistoryResponse } from "../api/types";
+import { useConverterStore } from "../converter";
+import type { ConverterState } from "../converter";
+import type { ReplacementHistoryResponse } from "../../api/types";
 
 // The replacement undo/redo flow is server-checkpoint based since the selection
 // workstation work: ``undoColorRemap`` / ``redoColorRemap`` call
@@ -9,7 +9,7 @@ import type { ReplacementHistoryResponse } from "../api/types";
 // 选区工作站之后撤销/重做改为服务端 checkpoint 机制：``undoColorRemap`` /
 // ``redoColorRemap`` 调 ``replacementHistory``，再通过 ``buildHistoryRestoreState``
 // 重建状态。
-vi.mock("../api/converter", () => ({
+vi.mock("../../api/converter", () => ({
   replacementHistory: vi.fn(),
   resetReplacements: vi.fn(),
   replaceColorsBatch: vi.fn(),
@@ -29,7 +29,7 @@ vi.mock("../api/converter", () => ({
   }),
 }));
 
-import { replacementHistory } from "../api/converter";
+import { replacementHistory } from "../../api/converter";
 
 const mockReplacementHistory = vi.mocked(replacementHistory);
 const heightMap = { bee6f8: 0.48, "112233": 2.0 };

@@ -8577,6 +8577,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "拖放或点击上传图片进行矢量化",
     en: "Drag & drop or click to upload an image for vectorization",
   },
+  "vec.image_decode_failed": {
+    zh: "无法读取图片。请从原图重新导出 PNG 后再试。",
+    en: "The image could not be read. Please re-export the original as PNG and try again.",
+  },
   "vec.svg_input_hint": {
     zh: "SVG 已经是矢量图，请在「图像转换」中直接上传。",
     en: "SVG is already a vector format. Upload this file directly in Converter.",

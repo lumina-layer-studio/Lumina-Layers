@@ -11,9 +11,11 @@ from __future__ import annotations
 import asyncio
 import os
 import uuid
+import zlib
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from PIL import UnidentifiedImageError
 from pydantic import ValidationError
 
 from api.dependencies import get_file_registry, get_worker_pool
@@ -47,6 +49,27 @@ _VECTORIZER_BOUNDARY_ERRORS: tuple[type[Exception], ...] = (
     RuntimeError,
 )
 log = get_logger(__name__)
+
+
+def _is_image_decode_error(exc: Exception) -> bool:
+    """Only recognize decoder failures, never general worker or filesystem errors."""
+    if isinstance(exc, UnidentifiedImageError):
+        return True
+    message = str(exc).strip().lower()
+    if isinstance(exc, (ValueError, RuntimeError)):
+        return message == "failed to decode image buffer"
+    if isinstance(exc, zlib.error):
+        return "while decompressing data" in message
+    if isinstance(exc, SyntaxError):
+        return message.startswith(("broken png file (bad header checksum", "broken png file (bad checksum"))
+    return isinstance(exc, OSError) and exc.errno is None and (
+        message in {
+            "broken data stream when reading image file",
+            "unrecognized data stream contents when reading image file",
+            "buffer overrun when reading image file",
+        }
+        or message.startswith(("image file is truncated", "truncated file read"))
+    )
 
 
 def _sanitize_vectorizer_validation_errors(
@@ -244,6 +267,16 @@ async def vectorize_image(
             pending = _take_pending_cleanup_paths(e)
             if isinstance(e, UnsupportedVectorizerOptions):
                 raise HTTPException(status_code=422, detail=str(e)) from e
+            if _is_image_decode_error(e):
+                raise HTTPException(status_code=422, detail={
+                    "code": "vectorizer_image_decode_failed",
+                    "stage": "vectorizer",
+                    "recoverable": True,
+                    "message": (
+                        "无法读取图片。请从原图重新导出 PNG 后再试。 / "
+                        "The image could not be read. Please re-export the original as PNG and try again."
+                    ),
+                }) from e
             if not isinstance(e, _VECTORIZER_BOUNDARY_ERRORS):
                 raise
             _log_vectorize_failure("worker", e)

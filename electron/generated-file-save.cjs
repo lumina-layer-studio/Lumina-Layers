@@ -1,4 +1,5 @@
 const fs = require('node:fs/promises');
+const { existsSync: fileExists } = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { isTrustedMainFrameSender, resolveDefaultSavePath } = require('./generated-file-directory.cjs');
@@ -10,6 +11,35 @@ const formats = {
   screenshot: pngFormat,
   svg: { suffix: '.svg', name: 'SVG', extension: 'svg' },
 };
+
+const downloadExtensions = new Set([
+  '3mf', 'zip', 'glb', 'stl', 'obj', 'csv', 'npy', 'npz',
+  ...Object.values(formats).map(format => format.extension),
+]);
+
+function chooseDownloadPath({
+  filename, defaultDirectory, showSaveDialogSync, confirmOverwrite,
+  pathApi = path, existsSync = fileExists,
+}) {
+  const extension = pathApi.extname(filename).slice(1).toLowerCase();
+  const repairSuffix = pathApi === path.win32 && downloadExtensions.has(extension);
+  const filters = [{ name: 'All Files', extensions: ['*'] }];
+  if (repairSuffix) filters.unshift({ name: extension.toUpperCase(), extensions: [extension] });
+  const selected = showSaveDialogSync({
+    defaultPath: resolveDefaultSavePath(defaultDirectory, filename), filters,
+  });
+  if (!selected) return null;
+  if (!repairSuffix) return selected;
+  if (!pathApi.isAbsolute(selected)) return null;
+  const normalized = pathApi.normalize(selected);
+  const base = pathApi.basename(normalized).replace(/[. ]+$/, '');
+  if (!base) return null;
+  const finalName = pathApi.extname(base) ? base : base + '.' + extension;
+  const target = pathApi.join(pathApi.dirname(normalized), finalName);
+  // The native dialog only confirmed the path it returned, before suffix repair.
+  if (target !== normalized && existsSync(target) && !confirmOverwrite(target)) return null;
+  return target;
+}
 
 function hasSvgEnvelope(bytes) {
   // The vectorizer writes UTF-8 with an optional XML declaration. Inspect the
@@ -65,4 +95,4 @@ async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveD
     if (temporaryPath) await fileSystem.unlink(temporaryPath).catch(() => {});
   }
 }
-module.exports = { MAX_GENERATED_FILE_BYTES, saveGeneratedFile };
+module.exports = { chooseDownloadPath, MAX_GENERATED_FILE_BYTES, saveGeneratedFile };

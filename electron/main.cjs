@@ -26,13 +26,12 @@ if (launcherStartup.enabled) {
 }
 const { createCommunityVault } = require('./community-vault.cjs');
 let communityVault = null;
-const { saveGeneratedFile } = require("./generated-file-save.cjs");
+const { chooseDownloadPath, saveGeneratedFile } = require("./generated-file-save.cjs");
 const { createApplicationMenu } = require("./application-menu.cjs");
 const { createProjectsHost, projectOpenFromArgv } = require("./projects.cjs");
 const {
   createGeneratedFileDirectoryState,
   pickGeneratedFileDirectory,
-  resolveDefaultSavePath,
   setGeneratedFileDirectory,
   isTrustedMainFrameSender,
 } = require("./generated-file-directory.cjs");
@@ -694,10 +693,18 @@ function createWindow() {
       event.preventDefault();
       return;
     }
-    const filename = item.getFilename();
-    const savePath = dialog.showSaveDialogSync(win, {
-      defaultPath: resolveDefaultSavePath(generatedFileDirectory.get(), filename),
-      filters: [{ name: "All Files", extensions: ["*"] }],
+    const savePath = chooseDownloadPath({
+      filename: item.getFilename(),
+      defaultDirectory: generatedFileDirectory.get(),
+      showSaveDialogSync: options => dialog.showSaveDialogSync(win, options),
+      confirmOverwrite: target => dialog.showMessageBoxSync(win, {
+        type: "warning",
+        message: currentLang === "zh" ? "文件已存在，要替换它吗？" : "Replace the existing file?",
+        detail: target,
+        buttons: currentLang === "zh" ? ["取消", "替换"] : ["Cancel", "Replace"],
+        defaultId: 0,
+        cancelId: 0,
+      }) === 1,
     });
     if (savePath) {
       item.setSavePath(savePath);

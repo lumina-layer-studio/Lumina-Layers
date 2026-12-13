@@ -252,6 +252,7 @@ def _capture_generation_snapshot(
             )
 
 
+from .async_glb import resolve_registered_preview_glb
 from .common import (
     BATCH_DOWNLOAD_TTL_SECONDS,
     LUT_DATA_UNAVAILABLE_DETAIL,
@@ -551,35 +552,6 @@ def _require_preview_cache_for_generate(
     return cache, None
 
 
-def _resolve_registered_preview_glb(
-    *,
-    cache: dict,
-    sid: str,
-    registry: FileRegistry,
-) -> tuple[str, str] | None:
-    """Return the current session-owned preview GLB URL and disk path."""
-
-    glb_url = cache.get("glb_url")
-    if not isinstance(glb_url, str) or not glb_url.strip():
-        return None
-    url_path = glb_url.split("?", 1)[0].rstrip("/")
-    file_id = url_path.rsplit("/", 1)[-1] if "/api/files/" in url_path else ""
-    if not file_id:
-        return None
-
-    entry = registry.get_entry(file_id)
-    if entry is None or entry.get("session_id") != sid:
-        return None
-
-    resolved = registry.resolve(file_id)
-    if resolved is None:
-        return None
-    preview_glb_path, _filename = resolved
-    if not os.path.isfile(preview_glb_path):
-        return None
-    return glb_url, preview_glb_path
-
-
 def _resolve_reusable_preview_glb_path(
     *,
     cache: dict,
@@ -600,12 +572,12 @@ def _resolve_reusable_preview_glb_path(
     if preview_high_precision is not bool(request.high_precision_3d_preview):
         return None
 
-    resolved = _resolve_registered_preview_glb(
+    resolved = resolve_registered_preview_glb(
         cache=cache,
         sid=sid,
         registry=registry,
     )
-    return resolved[1] if resolved is not None else None
+    return resolved.path if resolved is not None else None
 
 
 def _paths_refer_to_same_file(left: str | None, right: str | None) -> bool:
@@ -2748,16 +2720,16 @@ async def convert_generate(
                     if is_preview_cache_artifact_ref(latest_cache_value)
                     else latest_cache_value
                 )
-                current_preview = _resolve_registered_preview_glb(
+                current_preview = resolve_registered_preview_glb(
                     cache=latest_cache,
                     sid=sid,
                     registry=registry,
                 )
                 if current_preview is not None and _paths_refer_to_same_file(
-                    current_preview[1],
+                    current_preview.path,
                     preview_glb_path,
                 ):
-                    preview_3d_url = current_preview[0]
+                    preview_3d_url = current_preview.url
             log.debug(
                 "Generated model reused the registered preview GLB",
                 extra={

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { beginDocumentGesture } from "../../stores/converter/documentGestures";
 import { cx } from "./panelPrimitives";
 import HelpDot from "./HelpDot";
@@ -52,16 +52,10 @@ export default function Slider(props: SliderProps) {
   } = props;
   const testId = props["data-testid"];
   const preciseInputMax = inputMax ?? max;
-  // 输入框的本地文本状态，编辑时不立即同步外部 value
-  const [inputText, setInputText] = useState(() => formatValue(value, step, displayDecimals));
-  const [isFocused, setIsFocused] = useState(false);
-
-  // 外部 value 变化时，如果输入框没有焦点，同步显示
-  useEffect(() => {
-    if (!isFocused) {
-      setInputText(formatValue(value, step, displayDecimals));
-    }
-  }, [value, step, displayDecimals, isFocused]);
+  const [draft, setDraft] = useState<string | null>(null);
+  const formattedCurrentValue = formatValue(value, step, displayDecimals);
+  const inputText = draft ?? formattedCurrentValue;
+  const cancelEdit = useRef(false);
 
   const clampAndRound = useCallback(
     (num: number) => {
@@ -90,11 +84,7 @@ export default function Slider(props: SliderProps) {
       // value when the field shows fewer decimal places than the source.
       if (text === formatValue(value, step, displayDecimals)) return;
       const num = parseFloat(text);
-      if (!Number.isFinite(num)) {
-        // 无效输入，恢复为当前值
-        setInputText(formatValue(value, step, displayDecimals));
-        return;
-      }
+      if (!Number.isFinite(num)) return;
       // Text input is the precise-entry path: clamp to [min, inputMax] and round
       // to the display precision. Same treatment as range drag — see
       // `clampAndRound` above.
@@ -104,31 +94,22 @@ export default function Slider(props: SliderProps) {
       const final = parseFloat(clamped.toFixed(decimals));
       const normalized = normalizeTextValue?.(final) ?? final;
       onChange(normalized);
-      setInputText(formatValue(normalized, step, displayDecimals));
     },
     [value, step, min, preciseInputMax, onChange, normalizeTextValue, displayDecimals],
   );
 
   const handleBlur = () => {
-    setIsFocused(false);
-    commitValue(inputText);
+    if (!cancelEdit.current) commitValue(inputText);
+    cancelEdit.current = false;
+    setDraft(null);
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") {
-      commitValue(inputText);
-      (e.target as HTMLInputElement).blur();
-    } else if (e.key === "Escape") {
-      setInputText(formatValue(value, step, displayDecimals));
-      (e.target as HTMLInputElement).blur();
-    }
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== "Enter" && event.key !== "Escape") return;
+    cancelEdit.current = event.key === "Escape";
+    if (event.currentTarget === document.activeElement) event.currentTarget.blur();
+    else handleBlur();
   };
-
-  // 计算输入框宽度：根据 max 值的字符数 + unit
-  const formattedCurrentValue = useMemo(
-    () => formatValue(value, step, displayDecimals),
-    [value, step, displayDecimals],
-  );
 
   const inputChars = Math.max(
     formatValue(max, step, displayDecimals).length,
@@ -164,8 +145,8 @@ export default function Slider(props: SliderProps) {
             inputMode="decimal"
             value={inputText}
             disabled={disabled}
-            onChange={(e) => setInputText(e.target.value)}
-            onFocus={() => setIsFocused(true)}
+            onChange={(e) => setDraft(e.target.value)}
+            onFocus={() => setDraft(formattedCurrentValue)}
             onBlur={handleBlur}
             onKeyDown={handleKeyDown}
             style={{ width: inputWidth }}

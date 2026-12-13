@@ -13,6 +13,7 @@ import { useSettingsStore } from "../stores/settingsStore";
 import VectorizerPanel, { buildFileUrl } from "../components/VectorizerPanel";
 import { I18nProvider } from "../i18n/context";
 import { translations } from "../i18n/translations";
+import { apiErrorToVisibleMessage } from "../api/errorDetails";
 import { vectorizeImage } from "../api/vectorizer";
 
 // Exercise the real language provider in the picker/drop regressions.
@@ -641,4 +642,16 @@ describe("buildFileUrl", () => {
     const url = buildFileUrl("");
     expect(url).toBe("/api");
   });
+});
+
+it.each(["zh", "en"] as const)("shows localized image decode guidance in %s", language => {
+  const previous = useSettingsStore.getState().language;
+  try {
+    useSettingsStore.setState({ language });
+    const detail = { code: "vectorizer_image_decode_failed", message: "decoder detail" };
+    const message = apiErrorToVisibleMessage({ response: { status: 422, data: { detail } } });
+    expect(message).toMatch(language === "zh" ? /重新导出 PNG/ : /re-export.*PNG/i);
+  } finally {
+    useSettingsStore.setState({ language: previous });
+  }
 });

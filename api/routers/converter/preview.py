@@ -538,6 +538,27 @@ def _enforce_preview_cache_size_limit(
     )
 
 
+def _clear_exception_frames(exc: BaseException) -> None:
+    """Clear finished frames reachable through an exception chain or group.
+
+    清理异常链与异常组中已结束的帧，释放其局部变量。
+    """
+    pending = [exc]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        traceback.clear_frames(current.__traceback__)
+        pending.extend(
+            linked for linked in (current.__cause__, current.__context__)
+            if linked is not None
+        )
+        if isinstance(current, BaseExceptionGroup):
+            pending.extend(current.exceptions)
+
+
 def _cleanup_pre_session_temp_paths(*paths: str | None) -> None:
     """Best-effort cleanup for temp files created before a session exists."""
 
@@ -1379,9 +1400,13 @@ async def convert_preview(
             )
 
     source_filename = image.filename
+    # The prewarm thread keeps the mmap-backed cache open, so it starts only
+    # after the response is delivered and can no longer be rolled back.
+    prewarm_cache: dict | None = None
 
     def publish_preview_result() -> PreviewResponse:
         """Adopt worker artifacts and assemble the response off the event loop."""
+        nonlocal prewarm_cache
         session_id: str | None = None
         publication_succeeded = False
         worker_preview_png_path: str | None = None
@@ -1746,12 +1771,6 @@ async def convert_preview(
                         enable_smooth_vector_preview
                     )
             store.put(session_id, "preview_cache", cache_session_value)
-            schedule_visible_region_cache_prewarm(
-                session_id,
-                store,
-                cache_data,
-                generation=0,
-            )
             if worker_gradient_groups is not None and worker_gradient_region_id_map is not None:
                 store.put(session_id, "gradient_groups", worker_gradient_groups)
                 store.put(
@@ -1999,18 +2018,22 @@ async def convert_preview(
                 performance_timing=performance_timing,
                 **dynamic_result.model_dump(),
             )
+            prewarm_cache = cache_data
             publication_succeeded = True
             return response
         except BaseException as exc:
-            # Failed callees stay reachable from the traceback and can still
-            # reference the mmap-backed cache arrays released below.
-            traceback.clear_frames(exc.__traceback__)
+            # Failed callees, including chained and grouped exceptions, stay
+            # reachable from the traceback and can still reference the
+            # mmap-backed cache arrays released below.
+            _clear_exception_frames(exc)
             raise
         finally:
             if not publication_succeeded:
-                # Release the read-only memory maps before unlinking their
-                # artifacts; Windows refuses to delete a mapped file.
-                cache_data = None
+                # Release every local that can alias the read-only memory maps
+                # before unlinking their artifacts; Windows refuses to delete a
+                # mapped file.
+                cache_data = raw_rgba = contours_data = None
+                _old_matched = _old_mm = _old_mask = _old_identity = None
                 discard_project_resources(project_resources)
                 extra_temp_paths = (
                     temp_path,
@@ -2033,7 +2056,7 @@ async def convert_preview(
     # cancellation from abandoning an active publisher that still owns files.
     publication = asyncio.create_task(asyncio.to_thread(publish_preview_result))
     try:
-        return await asyncio.shield(publication)
+        response = await asyncio.shield(publication)
     except asyncio.CancelledError:
         # A running thread cannot be cancelled. Drain it through repeated
         # request cancellations before reclaiming any input or output paths.
@@ -2045,6 +2068,7 @@ async def convert_preview(
             except Exception:
                 break  # The publisher's finally has already rolled back.
         if not publication.cancelled() and publication.exception() is None:
+            prewarm_cache = None
             unpublished_response = publication.result()
             rollback = asyncio.create_task(asyncio.to_thread(
                 _rollback_preview_session_after_failure,
@@ -2059,6 +2083,13 @@ async def convert_preview(
                     continue
             rollback.result()
         raise
+    schedule_visible_region_cache_prewarm(
+        response.session_id,
+        store,
+        prewarm_cache,
+        generation=0,
+    )
+    return response
 
 
 

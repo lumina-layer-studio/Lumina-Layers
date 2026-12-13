@@ -273,6 +273,7 @@ def test_svg_preview_and_immediate_export_share_compensation(tmp_path, monkeypat
         registry.clear_all()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("batch_regions", [False, True], ids=["single", "batch"])
 def test_dynamic_svg_edit_lifecycle_keeps_native_geometry_and_export_recipes(
     monkeypatch,
@@ -871,6 +872,7 @@ def test_dynamic_svg_global_replacement_rebuilds_exact_recipe_after_fresh_previe
         app.dependency_overrides.clear()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("snapshot_version", [1, 2])
 def test_gradient_material_svg_snapshot_reopens_and_refreshes(
     monkeypatch: pytest.MonkeyPatch, snapshot_version: int,

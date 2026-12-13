@@ -25,6 +25,8 @@ from helpers_fs import symlink_or_skip
 
 ROOT = Path(__file__).resolve().parents[1]
 ALEMBIC_INI = ROOT / "api" / "migrations" / "alembic.ini"
+# The in-memory variants stay in the fast tier; only the database variant needs Postgres.
+_POSTGRES = pytest.param("postgres", marks=pytest.mark.integration)
 
 
 def _integration_db_url() -> str:
@@ -64,6 +66,7 @@ def postgres_engine(monkeypatch: pytest.MonkeyPatch) -> Iterator[object]:
         engine.dispose()
 
 
+@pytest.mark.integration
 def test_postgres_session_backend_crud_and_close(postgres_engine: object) -> None:
     """Postgres session backend should support CRUD, temp-file cleanup, and close.
     Postgres session 后端应支持 CRUD、临时文件清理和关闭。
@@ -116,6 +119,7 @@ def test_postgres_session_backend_crud_and_close(postgres_engine: object) -> Non
     assert session_id in store.get_registry_cleanup_candidate_session_ids()
 
 
+@pytest.mark.integration
 def test_postgres_fit_result_commit_requires_active_session(postgres_engine, monkeypatch, tmp_path):
     from api.session_store_postgres import PostgresSessionBackend
 
@@ -142,6 +146,7 @@ def test_postgres_fit_result_commit_requires_active_session(postgres_engine, mon
     assert store.get_temp_file_paths(session_id) == []
 
 
+@pytest.mark.integration
 def test_postgres_file_registry_register_resolve_and_cleanup(postgres_engine: object) -> None:
     """Postgres registry should register, resolve, and clean session files.
     Postgres registry 应能注册、解析并清理 session 文件。
@@ -168,6 +173,7 @@ def test_postgres_file_registry_register_resolve_and_cleanup(postgres_engine: ob
     assert os.path.exists(path) is False
 
 
+@pytest.mark.integration
 def test_concurrent_cleanup_keeps_final_file_until_last_postgres_owner(postgres_engine, tmp_path):
     from concurrent.futures import ThreadPoolExecutor
     from api.file_registry_postgres import PostgresFileRegistryBackend
@@ -191,6 +197,7 @@ def test_concurrent_cleanup_keeps_final_file_until_last_postgres_owner(postgres_
     assert not path.exists()
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("previous_revision", ["003", "004"])
 def test_file_path_migration_preserves_legacy_downloads(postgres_engine, tmp_path, previous_revision):
     from sqlalchemy import text
@@ -220,6 +227,7 @@ def test_file_path_migration_preserves_legacy_downloads(postgres_engine, tmp_pat
     assert registry.resolve(kept) == (str(path), path.name)
 
 
+@pytest.mark.integration
 def test_postgres_file_registry_preserves_non_uuid_owner_ids(postgres_engine: object) -> None:
     """Postgres registry should retain arbitrary FileRegistry owner IDs.
     Postgres registry 应保留任意 FileRegistry owner ID。
@@ -243,7 +251,7 @@ def test_postgres_file_registry_preserves_non_uuid_owner_ids(postgres_engine: ob
     assert os.path.exists(path) is False
 
 
-@pytest.fixture(params=["memory", "postgres"])
+@pytest.fixture(params=["memory", _POSTGRES])
 def file_stores(request):
     from api.file_registry import FileRegistry
     from api.session_store import SessionStore
@@ -380,7 +388,7 @@ def test_registration_fails_after_last_cleanup_wins_the_path_lock(file_stores, t
             new.result(timeout=5)
 
 
-@pytest.mark.parametrize("backend", ["memory", "postgres"])
+@pytest.mark.parametrize("backend", ["memory", _POSTGRES])
 def test_active_wire_map_retention_and_replacement_during_export(backend, request, monkeypatch):
     from io import BytesIO
 
@@ -469,7 +477,7 @@ def _convert_after_session_change(image, lut, params, gate):
     return worker_generate_model(image, lut, params)
 
 
-@pytest.mark.parametrize("backend", ["memory", "postgres"])
+@pytest.mark.parametrize("backend", ["memory", _POSTGRES])
 def test_queued_export_download_survives_session_retirement(backend, request, tmp_path, monkeypatch):
     import asyncio
     import io

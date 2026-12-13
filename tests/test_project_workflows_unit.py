@@ -121,7 +121,7 @@ def test_restored_extractor_download_is_stable_after_edit_and_session_close(tmp_
 @pytest.mark.parametrize("color_mode,count,second_start,second_side,eight_color_full_export", [
     ("5-Color Extended", 2468, 1024, 38, False),
     ("8-Color Max", 2738, 1369, 37, False),
-    ("8-Color Max", 32768, 31487, 37, True),
+    pytest.param("8-Color Max", 32768, 31487, 37, True, marks=pytest.mark.slow),
 ])
 def test_restored_merged_lut_edits_both_cards_and_resolves_preview_clicks(
     color_mode, count, second_start, second_side, eight_color_full_export, tmp_path, project_api,

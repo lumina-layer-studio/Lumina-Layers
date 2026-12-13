@@ -494,84 +494,30 @@ describe("Feature: extractor-calibration-tab, Property 4: clearCornerPoints 重�
 // **Feature: extractor-calibration-tab, Property 5: 参数 setter 钳制正确性**
 // **Validates: Requirements 5.3, 5.4**
 describe("Feature: extractor-calibration-tab, Property 5: 参数 setter 钳制正确性", () => {
-  it("setOffsetX always clamps offset_x to [-30, 30] for any numeric input", () => {
-    fc.assert(
-      fc.property(
-        fc.double({
-          min: -1000,
-          max: 1000,
-          noNaN: true,
-          noDefaultInfinity: true,
-        }),
-        (value) => {
-          useExtractorStore.getState().setOffsetX(value);
-          const { offset_x } = useExtractorStore.getState();
-          resetExtractorStore();
-          return offset_x >= -30 && offset_x <= 30;
-        },
-      ),
-      { numRuns: 100 },
-    );
-  });
-
-  it("setOffsetY always clamps offset_y to [-30, 30] for any numeric input", () => {
-    fc.assert(
-      fc.property(
-        fc.double({
-          min: -1000,
-          max: 1000,
-          noNaN: true,
-          noDefaultInfinity: true,
-        }),
-        (value) => {
-          useExtractorStore.getState().setOffsetY(value);
-          const { offset_y } = useExtractorStore.getState();
-          resetExtractorStore();
-          return offset_y >= -30 && offset_y <= 30;
-        },
-      ),
-      { numRuns: 100 },
-    );
-  });
-
-  it("setZoom always clamps zoom to [0.8, 1.2] for any numeric input", () => {
-    fc.assert(
-      fc.property(
-        fc.double({
-          min: -1000,
-          max: 1000,
-          noNaN: true,
-          noDefaultInfinity: true,
-        }),
-        (value) => {
-          useExtractorStore.getState().setZoom(value);
-          const { zoom } = useExtractorStore.getState();
-          resetExtractorStore();
-          return zoom >= 0.8 && zoom <= 1.2;
-        },
-      ),
-      { numRuns: 100 },
-    );
-  });
-
-  it("setDistortion always clamps distortion to [-0.2, 0.2] for any numeric input", () => {
-    fc.assert(
-      fc.property(
-        fc.double({
-          min: -1000,
-          max: 1000,
-          noNaN: true,
-          noDefaultInfinity: true,
-        }),
-        (value) => {
-          useExtractorStore.getState().setDistortion(value);
-          const { distortion } = useExtractorStore.getState();
-          resetExtractorStore();
-          return distortion >= -0.2 && distortion <= 0.2;
-        },
-      ),
-      { numRuns: 100 },
-    );
+  type ClampCase = [
+    "setOffsetX" | "setOffsetY" | "setZoom" | "setDistortion",
+    "offset_x" | "offset_y" | "zoom" | "distortion",
+    number,
+    number,
+  ];
+  it.each<ClampCase>([
+    ["setOffsetX", "offset_x", -1000, -30],
+    ["setOffsetX", "offset_x", 12.5, 12.5],
+    ["setOffsetX", "offset_x", 30, 30],
+    ["setOffsetX", "offset_x", 1000, 30],
+    ["setOffsetY", "offset_y", -31, -30],
+    ["setOffsetY", "offset_y", -7, -7],
+    ["setOffsetY", "offset_y", 31, 30],
+    ["setZoom", "zoom", -5, 0.8],
+    ["setZoom", "zoom", 0.8, 0.8],
+    ["setZoom", "zoom", 1.05, 1.05],
+    ["setZoom", "zoom", 5, 1.2],
+    ["setDistortion", "distortion", -1, -0.2],
+    ["setDistortion", "distortion", 0.15, 0.15],
+    ["setDistortion", "distortion", 1, 0.2],
+  ])("%s(%d) stores %s = %d", (setter, field, input, expected) => {
+    useExtractorStore.getState()[setter](input);
+    expect(useExtractorStore.getState()[field]).toBeCloseTo(expected, 10);
   });
 });
 
@@ -754,26 +700,16 @@ describe("Extractor corner nudge tool", () => {
     resetExtractorStore();
   });
 
-  it("setNudgeStep clamps value to [1, 10] and rounds to integer", () => {
-    fc.assert(
-      fc.property(
-        fc.double({
-          min: -1000,
-          max: 1000,
-          noNaN: true,
-          noDefaultInfinity: true,
-        }),
-        (value) => {
-          useExtractorStore.getState().setNudgeStep(value);
-          const { nudge_step } = useExtractorStore.getState();
-          resetExtractorStore();
-          return (
-            Number.isInteger(nudge_step) && nudge_step >= 1 && nudge_step <= 10
-          );
-        },
-      ),
-      { numRuns: 100 },
-    );
+  it.each([
+    [-1000, 1],
+    [0.4, 1],
+    [2.5, 3],
+    [4.4, 4],
+    [10, 10],
+    [1000, 10],
+  ])("setNudgeStep(%d) rounds and clamps to %d", (value, expected) => {
+    useExtractorStore.getState().setNudgeStep(value);
+    expect(useExtractorStore.getState().nudge_step).toBe(expected);
   });
 
   it("setActiveCornerIndex rejects out-of-range indices but accepts valid ones and null", () => {

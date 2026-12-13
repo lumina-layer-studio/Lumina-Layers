@@ -249,42 +249,33 @@ describe("Auto-Batch Multiselect Property-Based Tests", () => {
       )
       .map(([name, type]) => new File(["data"], `${name}.txt`, { type }));
 
+    // Valid and invalid files interleaved in a fast-check-controlled order.
     const arbMixedFiles = fc
       .tuple(
         fc.array(arbValidFile, { minLength: 1, maxLength: 10 }),
         fc.array(arbInvalidFile, { minLength: 1, maxLength: 5 }),
       )
-      .map(([valid, invalid]) => [...valid, ...invalid]);
+      .chain(([valid, invalid]) => {
+        const mixed = [...valid, ...invalid];
+        return fc.shuffledSubarray(mixed, { minLength: mixed.length, maxLength: mixed.length });
+      });
 
-    it("mixed files: only valid image files are retained in store", () => {
+    it("mixed files: only valid image files are retained, in selection order", () => {
       fc.assert(
         fc.property(arbMixedFiles, (mixedFiles) => {
           resetStore();
 
-          // Shuffle to test different orderings
-          const shuffled = [...mixedFiles].sort(() => Math.random() - 0.5);
-          useConverterStore.getState().handleFilesSelect(shuffled);
+          useConverterStore.getState().handleFilesSelect(mixedFiles);
 
           const state = useConverterStore.getState();
-          const expectedValidCount = mixedFiles.filter((f) =>
-            isValidImageType(f.type),
-          ).length;
+          const expectedValid = mixedFiles.filter((f) => isValidImageType(f.type));
 
-          if (expectedValidCount === 0) {
-            // No valid files → store unchanged
-            expect(state.imageFile).toBeNull();
-            expect(state.batchFiles).toEqual([]);
-          } else if (expectedValidCount === 1) {
-            // Single valid file → SingleMode
-            expect(state.imageFile).not.toBeNull();
-            expect(isValidImageType(state.imageFile!.type)).toBe(true);
+          if (expectedValid.length === 1) {
+            expect(state.imageFile).toBe(expectedValid[0]);
             expect(state.batchFiles).toEqual([]);
           } else {
-            // Multiple valid files → BatchMode
-            expect(state.batchFiles).toHaveLength(expectedValidCount);
-            for (const f of state.batchFiles) {
-              expect(isValidImageType(f.type)).toBe(true);
-            }
+            expect(state.batchFiles).toHaveLength(expectedValid.length);
+            expectedValid.forEach((file, index) => expect(state.batchFiles[index]).toBe(file));
             expect(state.imageFile).toBeNull();
           }
         }),

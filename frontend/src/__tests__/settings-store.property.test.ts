@@ -1,4 +1,4 @@
-import { describe, it, beforeEach, expect } from "vitest";
+import { describe, it, beforeEach, expect, vi } from "vitest";
 import * as fc from "fast-check";
 import {
   useSettingsStore,
@@ -6,6 +6,13 @@ import {
   resolveBuildPlateSelection,
 } from "../stores/settingsStore";
 import type { SettingsState } from "../stores/settingsStore";
+import { act, renderHook } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
+import { I18nProvider, useI18n } from "../i18n/context";
+import { translations } from "../i18n/translations";
+
+// Exercise the real provider instead of the global test mock.
+vi.unmock("../i18n/context");
 
 // ========== Helpers ==========
 
@@ -129,126 +136,64 @@ describe("Feature: global-settings, Property 1: Settings persist round-trip", ()
   });
 });
 
-// ========== Property 4: Language toggle 自逆 ==========
+// ========== Property 4: language setter ==========
 
-// **Validates: Requirements 3.2, 3.3**
-describe("Feature: global-settings, Property 4: Language toggle 自逆", () => {
+// **Validates: Requirements 3.2, 3.3** (theme toggling: theme.property.test.ts)
+describe("Feature: global-settings, Property 4: language toggle", () => {
   beforeEach(() => {
     resetStore();
   });
 
-  it("toggling language twice returns to the original value", () => {
-    fc.assert(
-      fc.property(
-        fc.constantFrom("zh" as const, "en" as const),
-        (initialLang) => {
-          // Set initial language
-          useSettingsStore.setState({ language: initialLang });
+  it.each([
+    ["zh", "en"],
+    ["en", "zh"],
+  ] as const)("language %s -> %s and back persists the original", (initial, other) => {
+    useSettingsStore.setState({ language: initial });
 
-          // Toggle once: zh → en, en → zh
-          const { language: first } = useSettingsStore.getState();
-          const toggled = first === "zh" ? "en" : "zh";
-          useSettingsStore.getState().setLanguage(toggled);
+    useSettingsStore.getState().setLanguage(other);
+    expect(useSettingsStore.getState().language).toBe(other);
+    useSettingsStore.getState().setLanguage(initial);
 
-          // Toggle again
-          const { language: second } = useSettingsStore.getState();
-          const toggledBack = second === "zh" ? "en" : "zh";
-          useSettingsStore.getState().setLanguage(toggledBack);
-
-          // Should be back to original
-          return useSettingsStore.getState().language === initialLang;
-        }
-      ),
-      { numRuns: 100 }
-    );
+    expect(useSettingsStore.getState().language).toBe(initial);
+    const persisted: { state: SettingsState } = JSON.parse(localStorage.getItem("lumina-settings") ?? "{}");
+    expect(persisted.state.language).toBe(initial);
   });
 });
 
-// ========== Property 5: Theme toggle 自逆 ==========
+// ========== Property 2/3: I18nProvider translation lookup and fallback ==========
 
-// **Validates: Requirements 4.2, 4.3**
-describe("Feature: global-settings, Property 5: Theme toggle 自逆", () => {
+// **Validates: Requirements 2.1, 2.3, 2.4, 2.6**
+describe("Feature: global-settings, Property 2/3: translation lookup and fallback", () => {
   beforeEach(() => {
     resetStore();
   });
 
-  it("toggling theme twice returns to the original value", () => {
-    fc.assert(
-      fc.property(
-        fc.constantFrom("light" as const, "dark" as const),
-        (initialTheme) => {
-          // Set initial theme
-          useSettingsStore.setState({ theme: initialTheme });
+  const wrapper = ({ children }: { children: ReactNode }) => createElement(I18nProvider, null, children);
+  const knownKey = Object.keys(translations).find(
+    (key) => translations[key].zh && translations[key].en && translations[key].zh !== translations[key].en,
+  ) as string;
 
-          // Toggle once: light → dark, dark → light
-          const { theme: first } = useSettingsStore.getState();
-          const toggled = first === "light" ? "dark" : "light";
-          useSettingsStore.getState().setTheme(toggled);
+  it.each(["zh", "en"] as const)("t(key) follows the selected %s language", (language) => {
+    useSettingsStore.getState().setLanguage(language);
+    const { result } = renderHook(() => useI18n(), { wrapper });
 
-          // Toggle again
-          const { theme: second } = useSettingsStore.getState();
-          const toggledBack = second === "light" ? "dark" : "light";
-          useSettingsStore.getState().setTheme(toggledBack);
-
-          // Should be back to original
-          return useSettingsStore.getState().theme === initialTheme;
-        }
-      ),
-      { numRuns: 100 }
-    );
+    expect(result.current.lang).toBe(language);
+    expect(result.current.t(knownKey)).toBe(translations[knownKey][language]);
   });
-});
 
-
-// ========== i18n imports ==========
-
-import { translations } from "../i18n/translations";
-
-// ========== Property 2: Translation lookup 正确性 ==========
-
-// **Validates: Requirements 2.1, 2.3, 2.6**
-describe("Feature: global-settings, Property 2: Translation lookup 正确性", () => {
-  const allKeys = Object.keys(translations);
-
-  it("t(key) returns the correct translation for every key and language", () => {
-    fc.assert(
-      fc.property(
-        fc.constantFrom(...allKeys),
-        fc.constantFrom("zh" as const, "en" as const),
-        (key, lang) => {
-          const entry = translations[key];
-          // Build t() inline (same logic as I18nProvider)
-          const result = entry[lang] ?? entry["zh"] ?? key;
-          // Must be a string matching the dictionary (empty strings are valid for intentional omissions)
-          return (
-            typeof result === "string" &&
-            result === translations[key][lang]
-          );
-        }
-      ),
-      { numRuns: 100 }
-    );
+  it("re-translates when the language changes", () => {
+    const { result } = renderHook(() => useI18n(), { wrapper });
+    act(() => useSettingsStore.getState().setLanguage("en"));
+    expect(result.current.t(knownKey)).toBe(translations[knownKey].en);
+    act(() => useSettingsStore.getState().setLanguage("zh"));
+    expect(result.current.t(knownKey)).toBe(translations[knownKey].zh);
   });
-});
 
-// ========== Property 3: Translation fallback ==========
+  it("returns the key itself for a key missing from the dictionary", () => {
+    const { result } = renderHook(() => useI18n(), { wrapper });
+    const unknownKey = "settings.__missing_translation_key__";
 
-// **Validates: Requirements 2.4**
-describe("Feature: global-settings, Property 3: Translation fallback", () => {
-  it("t(key) returns the key itself for any key not in the dictionary", () => {
-    fc.assert(
-      fc.property(
-        fc.string({ minLength: 1, maxLength: 80 }).filter(
-          (s) => !(s in translations)
-        ),
-        (unknownKey) => {
-          // Replicate t() logic
-          const entry = translations[unknownKey];
-          if (!entry) return unknownKey === unknownKey; // fallback returns key
-          return false; // should never reach here since we filtered
-        }
-      ),
-      { numRuns: 100 }
-    );
+    expect(unknownKey in translations).toBe(false);
+    expect(result.current.t(unknownKey)).toBe(unknownKey);
   });
 });

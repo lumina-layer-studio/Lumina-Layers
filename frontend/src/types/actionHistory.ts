@@ -418,22 +418,24 @@ export interface WorkflowSnapshot {
  * Discriminator for every kind of user-visible action the store tracks.
  * 操作历史记录的类型枚举。
  */
-export type ActionType =
-  | "upload_image"
-  | "preview"
-  | "generate"
-  | "download"
-  | "apply_recipe"
-  | "region_replace"
-  | "switch_tab"
-  | "switch_subtab"
-  | "color_mode_change"
-  | "lut_change"
-  | "source_version_change"
-  | "material_selection_change"
-  | "material_param_commit"
-  | "api_error"
-  | "advanced_param_change";
+export const ACTION_TYPES = [
+  "upload_image",
+  "preview",
+  "generate",
+  "download",
+  "apply_recipe",
+  "region_replace",
+  "switch_tab",
+  "switch_subtab",
+  "color_mode_change",
+  "lut_change",
+  "source_version_change",
+  "material_selection_change",
+  "material_param_commit",
+  "api_error",
+  "advanced_param_change",
+] as const;
+export type ActionType = typeof ACTION_TYPES[number];
 
 /**
  * Extra error details attached only to `api_error` action entries.

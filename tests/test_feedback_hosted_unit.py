@@ -92,11 +92,11 @@ def _submit(ticket_dir: Path, payload: dict[str, Any], server: FakeServer,
         ticket_dir, payload, transport=httpx.MockTransport(server)))
 
 
-def test_server_url_defaults_to_official_service_and_can_be_disabled(
+def test_server_url_requires_an_explicit_endpoint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("LUMINA_FEEDBACK_SERVER_URL", raising=False)
-    assert feedback_hosted.feedback_server_url() == feedback_hosted.DEFAULT_FEEDBACK_SERVER_URL
+    assert feedback_hosted.feedback_server_url() is None
     monkeypatch.setenv("LUMINA_FEEDBACK_SERVER_URL", "http://127.0.0.1:8766/")
     assert feedback_hosted.feedback_server_url() == "http://127.0.0.1:8766"
     monkeypatch.setenv("LUMINA_FEEDBACK_SERVER_URL", "off")
@@ -188,9 +188,15 @@ def test_unreachable_server_fails_gracefully(tmp_path: Path, monkeypatch: pytest
     assert section["error_type"] == "ConnectError"
 
 
-def test_disabled_uploads_do_not_touch_network(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("value", [None, "", "  ", "off", "Disabled", "FALSE", "0", "none", "/"])
+def test_disabled_uploads_do_not_touch_network(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str | None,
+) -> None:
     ticket_dir, payload = _ticket_dir(tmp_path)
-    monkeypatch.setenv("LUMINA_FEEDBACK_SERVER_URL", "off")
+    if value is None:
+        monkeypatch.delenv("LUMINA_FEEDBACK_SERVER_URL", raising=False)
+    else:
+        monkeypatch.setenv("LUMINA_FEEDBACK_SERVER_URL", value)
 
     def _fail(request: httpx.Request) -> httpx.Response:
         raise AssertionError("network must not be used")

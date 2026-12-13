@@ -244,7 +244,7 @@ def client(
     monkeypatch.setenv("LUMINA_FEEDBACK_DUMP_DIR", str(feedback_root))
     monkeypatch.setenv("LUMINA_FEEDBACK_STARTUP_CLEANUP", "false")
     # Never reach the real feedback server from unit tests.
-    monkeypatch.setenv("LUMINA_FEEDBACK_SERVER_URL", "off")
+    monkeypatch.delenv("LUMINA_FEEDBACK_SERVER_URL", raising=False)
     app = create_app()
     return TestClient(app)
 

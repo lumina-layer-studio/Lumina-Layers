@@ -1317,6 +1317,7 @@ class HealthResponse(BaseModel):
     status: str
     service: str = "lumina-studio"
     desktop_instance_id: Optional[str] = None
+    feedback_upload_enabled: bool = False
     version: str
     uptime_seconds: float
     worker_pool: WorkerPoolStatus

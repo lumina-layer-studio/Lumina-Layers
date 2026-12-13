@@ -25,6 +25,7 @@ import LoadingSpinner from "./components/LoadingSpinner";
 import AnnouncementDialog from "./components/ui/AnnouncementDialog";
 import NativeMaterialSelectionDialog from "./components/ui/NativeMaterialSelectionDialog";
 import { I18nProvider, useI18n } from "./i18n/context";
+import { IssueFeedbackDialog } from "./components/IssueFeedback";
 import { BugReportModal } from "./components/BugReportModal";
 import { ErrorTicketPrompt } from "./components/ErrorTicketPrompt";
 import { buildErrorTicketDescription } from "./utils/errorTicketDescription";
@@ -230,7 +231,10 @@ function WidgetToggles() {
 
 /* ---------- App Content (inside I18nProvider) ---------- */
 
-function AppContent({ connected }: { connected: boolean | null }) {
+function AppContent({ connected, feedbackUploadEnabled }: {
+  connected: boolean | null;
+  feedbackUploadEnabled: boolean;
+}) {
   const projectOpening = useProjectSessionStore(state => state.status === "opening");
   const { t } = useI18n();
   const announcement = useAnnouncement();
@@ -614,18 +618,21 @@ function AppContent({ connected }: { connected: boolean | null }) {
         onClose={announcement.close}
         onDismissVersion={announcement.dismissThisVersion}
       />
-      <BugReportModal
-        open={bugReportOpen}
-        onClose={closeBugReport}
-        presetDescription={bugReportPreset}
-      />
+      {feedbackUploadEnabled ? (
+        <BugReportModal
+          open={bugReportOpen}
+          onClose={closeBugReport}
+          presetDescription={bugReportPreset}
+        />
+      ) : bugReportOpen && <IssueFeedbackDialog onClose={closeBugReport} />}
       {/* Ask whether to file a ticket after an unexpected error; hidden while
           the report form is open and during bug-report reproduction runs. */}
       <ErrorTicketPrompt
+        localOnly={!feedbackUploadEnabled}
         info={bugReportOpen || reproMode.enabled ? null : errorTicketPrompt}
         onReport={() => {
           if (errorTicketPrompt) {
-            openBugReport(buildErrorTicketDescription(errorTicketPrompt, t));
+            openBugReport(feedbackUploadEnabled ? buildErrorTicketDescription(errorTicketPrompt, t) : "");
           }
         }}
         onDismiss={dismissErrorTicketPrompt}
@@ -655,6 +662,7 @@ function AppReadiness() {
   const { t } = useI18n();
   const [connected, setConnected] = useState<boolean | null>(null);
   const [hasConnected, setHasConnected] = useState(false);
+  const [feedbackUploadEnabled, setFeedbackUploadEnabled] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -672,7 +680,10 @@ function AppReadiness() {
         if (!cancelled) {
           const ready = response.data.status === "ok";
           setConnected(ready);
-          if (ready) setHasConnected(true);
+          if (ready) {
+            setHasConnected(true);
+            setFeedbackUploadEnabled(response.data.feedback_upload_enabled === true);
+          }
         }
       } catch {
         if (!cancelled) setConnected(false);
@@ -691,7 +702,9 @@ function AppReadiness() {
 
   // Mount initialization effects only after the first successful health check.
   // Later disconnects preserve the workspace and its ordinary error handling.
-  if (hasConnected) return <AppContent connected={connected} />;
+  if (hasConnected) {
+    return <AppContent connected={connected} feedbackUploadEnabled={feedbackUploadEnabled} />;
+  }
   return (
     <main className="flex min-h-screen items-center justify-center bg-[var(--surface-panel-strong)] p-6">
       <section className="max-w-md space-y-4 text-center" role="status" aria-live="polite">

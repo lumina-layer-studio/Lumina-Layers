@@ -35,6 +35,16 @@ class TestHealthEndpoint:
         assert data["status"] == "ok"
         assert data.get("desktop_instance_id") is None
 
+    def test_health_reports_feedback_capability_without_exposing_endpoint(self, monkeypatch) -> None:
+        monkeypatch.delenv("LUMINA_FEEDBACK_SERVER_URL", raising=False)
+        assert client.get("/api/health").json()["feedback_upload_enabled"] is False
+        monkeypatch.setenv("LUMINA_FEEDBACK_SERVER_URL", "https://feedback.example.test/")
+        response = client.get("/api/health")
+        assert response.json()["feedback_upload_enabled"] is True
+        assert "feedback.example.test" not in response.text
+        monkeypatch.setenv("LUMINA_FEEDBACK_SERVER_URL", "off")
+        assert client.get("/api/health").json()["feedback_upload_enabled"] is False
+
     def test_health_returns_200(self) -> None:
         response = client.get("/api/health")
         assert response.status_code == 200

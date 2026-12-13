@@ -1,0 +1,89 @@
+name: Test Suite
+
+# Runs every collected test, split into tiers by pytest marker (see pytest.ini):
+#   fast         -m "not slow and not integration and not release"
+#   slow         -m "slow and not release": exhaustive matrices and >10 s cases
+#   integration  needs Postgres or external asset trees; skipped here when absent
+#   release      perf timing, run only by scripts/run_full_tests.py
+# The focused jobs in layered-mesh-geometry.yml keep their Windows/macOS coverage.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [dev-refactor, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}', github.event_name, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  python:
+    name: Python ${{ matrix.tier }} tier
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tier: fast
+            marker: not slow and not integration and not release
+          - tier: slow
+            marker: slow and not release
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+            core/requirements-glb-v2.txt
+
+      - name: Install published native 3MF wheels
+        uses: ./.github/actions/prepare-3mf-native-wheels
+
+      - name: Install test dependencies
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Run the ${{ matrix.tier }} tier
+        run: >-
+          python -m pytest -p no:cacheprovider -n auto
+          -m "${{ matrix.marker }}" --durations=20 -q
+
+  frontend-vitest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10.33.2
+          run_install: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - run: pnpm --dir frontend install --frozen-lockfile
+      - name: Run every Vitest file
+        run: pnpm --dir frontend exec vitest run
+      - name: Type-check the application
+        run: pnpm --dir frontend exec tsc --noEmit -p tsconfig.app.json
+
+  node-scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Run every Electron main-process test
+        run: node --test electron/__tests__/*.test.cjs
+      - name: Run the workflow script self-tests
+        run: node --test .github/scripts/*.test.cjs

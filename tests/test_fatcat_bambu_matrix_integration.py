@@ -39,6 +39,9 @@ from utils.fatcat_metadata import (
     read_project_layout,
 )
 
+# 855 exhaustive device x plate cases: about 19 CPU-minutes, run in the slow tier.
+pytestmark = pytest.mark.slow
+
 
 # --------------------------------------------------------------------------
 # A1 mini, A1 and P1S: selected materials and plates

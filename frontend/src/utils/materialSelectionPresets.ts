@@ -80,6 +80,7 @@ export function resolveMaterialSelection(
     if (id) byProfile.set(id, byProfile.has(id) ? null : item.directory_name);
   }
   const selection = new Set<string>();
+  const productIds = new Set<string>();
   let unavailable = 0;
   for (const { directory, profileId } of preset.materials) {
     const entry = catalog.get(directory);
@@ -88,8 +89,14 @@ export function resolveMaterialSelection(
       : entry?.material_profile_id?.trim() === profileId
         ? entry.directory_name
         : byProfile.get(profileId);
-    if (!match || selection.has(match)) unavailable += 1;
-    else selection.add(match);
+    // Mirror the picker: only a nonempty product ID identifies a shared product.
+    const productId = match ? catalog.get(match)?.material_product_id?.trim() : undefined;
+    if (!match || selection.has(match) || (productId && productIds.has(productId))) {
+      unavailable += 1;
+      continue;
+    }
+    selection.add(match);
+    if (productId) productIds.add(productId);
   }
   return { selection: [...selection], unavailable };
 }

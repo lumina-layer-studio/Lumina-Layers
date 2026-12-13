@@ -56,7 +56,7 @@ export default function MaterialSelectionPresets({
   };
 
   return (
-    <section aria-labelledby={titleId} className="dock-scrollbar min-h-0 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
+    <section aria-labelledby={titleId} className="dock-scrollbar min-h-0 overflow-y-auto overscroll-contain px-4 py-4 text-[var(--surface-text-muted)] sm:px-6">
       <h3 id={titleId} ref={heading} tabIndex={-1} className={settingsGroupHeadingClass}>
         {t("material_selection_presets_title")}
       </h3>
@@ -110,7 +110,9 @@ export default function MaterialSelectionPresets({
                     {t("material_selection_presets_count").replace("{count}", String(preset.materials.length))}
                   </p>
                   {catalogReady && unavailable > 0 && (
-                    <p className="text-xs">{t("material_selection_presets_missing").replace("{count}", String(unavailable))}</p>
+                    <StatusBanner tone="warning" className="mt-1">
+                      {t("material_selection_presets_missing").replace("{count}", String(unavailable))}
+                    </StatusBanner>
                   )}
                   {confirming && <p className="text-sm">{t("material_selection_presets_delete_hint")}</p>}
                 </div>

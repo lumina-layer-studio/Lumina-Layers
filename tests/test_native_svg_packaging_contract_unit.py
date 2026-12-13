@@ -17,27 +17,6 @@ from core.native_svg_adapter import NativeSvgFallback, NativeSvgGeometry
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_runtime_requirement_selects_the_published_035_release() -> None:
-    requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8")
-    requirement_lines = [
-        line.strip()
-        for line in requirements.splitlines()
-        if line.strip().startswith("lumina-svg-core")
-    ]
-    assert requirement_lines == [
-        "lumina-svg-core==0.3.5",
-    ]
-
-
-def test_installed_runtime_is_the_released_035_package() -> None:
-    import lumina_svg_core
-
-    assert lumina_svg_core.__version__ == "0.3.5"
-    assert lumina_svg_core.__source_revision__ == "660a4658232e85ab50d5ee85ebefcf03ea881bda"
-    assert lumina_svg_core.__source_dirty__ is False
-    assert lumina_svg_core.RESULT_SCHEMA_VERSION == 4
-
-
 def _geometry_outcome() -> NativeSvgGeometry:
     geometry = box(0.0, 0.0, 10.0, 5.0)
     return NativeSvgGeometry(

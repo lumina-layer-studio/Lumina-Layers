@@ -3,17 +3,37 @@
 import json
 from pathlib import Path
 
+from scripts.fatcat_packaging_contract import FATCAT_REQUIRED_DATA_FILES
 
-# Native slicer source versions bundled with the installed Fat Cat package.
-# Update here when Fat Cat adopts a new native snapshot.
-NATIVE_SOURCE_VERSIONS = {
-    "BambuStudio": "02.09.02.62", "OrcaSlicer": "2.5.3", "QIDIStudio": "02.07.02.73",
-    "ElegooSlicer": "1.5.3.5", "AnycubicSlicerNext": "2.0.0.7", "FlashStudio": "1.7.23",
-    "SnapmakerOrca": "2.4.2", "PrusaSlicer": "3.0.0-alpha15",
+
+# Target file prefix of each native slicer in Fat Cat's translation data.
+_TARGET_SLUGS = {
+    "BambuStudio": "bambu-studio", "OrcaSlicer": "orca-slicer", "QIDIStudio": "qidi-studio",
+    "ElegooSlicer": "elegoo-slicer", "AnycubicSlicerNext": "anycubic-slicer-next",
+    "FlashStudio": "flash-studio", "SnapmakerOrca": "snapmaker-orca", "PrusaSlicer": "prusa-slicer",
 }
-NATIVE_TARGET_FILES = {
-    "BambuStudio": f"bambu-studio-{NATIVE_SOURCE_VERSIONS['BambuStudio']}.json",
-    "OrcaSlicer": f"orca-slicer-{NATIVE_SOURCE_VERSIONS['OrcaSlicer']}.json",
+
+
+def _packaged_target_files():
+    names = [path.name for path in FATCAT_REQUIRED_DATA_FILES
+             if path.parent == Path("translations/targets")]
+    files = {}
+    for slicer, slug in _TARGET_SLUGS.items():
+        matches = [name for name in names
+                   if name.startswith(f"{slug}-") and name.endswith(".json")
+                   and name.removeprefix(f"{slug}-")[:1].isdigit()]
+        assert len(matches) == 1, f"{slicer}: expected one packaged target, found {matches}"
+        files[slicer] = matches[0]
+    assert sorted(files.values()) == sorted(names), "unmapped packaged target file"
+    return files
+
+
+# Native slicer source versions come from the single packaging contract in
+# scripts/fatcat_packaging_contract.py; tests must not repeat them as literals.
+NATIVE_TARGET_FILES = _packaged_target_files()
+NATIVE_SOURCE_VERSIONS = {
+    slicer: name.removeprefix(f"{_TARGET_SLUGS[slicer]}-").removesuffix(".json")
+    for slicer, name in NATIVE_TARGET_FILES.items()
 }
 
 # Bambu machines first routed in B7, and the P1P/X1-family aliases added in

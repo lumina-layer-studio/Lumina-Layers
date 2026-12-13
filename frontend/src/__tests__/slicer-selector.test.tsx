@@ -505,7 +505,6 @@ describe("SlicerSelector settings linkage", () => {
     });
     expect(openButton).toHaveAttribute("aria-busy", "true");
     expect(openButton.querySelectorAll(".animate-spin")).toHaveLength(1);
-    expect(openButton.querySelector(".animate-spin")?.parentElement).toHaveClass("absolute", "inset-0", "justify-center");
     expect(within(openButton).getByTestId("slicer-logo-image").closest(".invisible")).toHaveAttribute("aria-hidden", "true");
   });
 

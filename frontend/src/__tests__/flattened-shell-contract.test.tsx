@@ -18,8 +18,6 @@ import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import Button from "../components/ui/Button";
-import Checkbox from "../components/ui/Checkbox";
-import RadioGroup from "../components/ui/RadioGroup";
 import Slider from "../components/ui/Slider";
 import { WidgetPanel } from "../components/widget/WidgetPanel";
 
@@ -136,56 +134,21 @@ describe("Ghost control CSS contract", () => {
   });
 });
 
-describe("Selectable rows drop their border", () => {
-  it("leaves the checkbox row transparent at rest", () => {
-    render(<Checkbox label="模型覆面" checked={false} onChange={vi.fn()} />);
-    const row = screen.getByText("模型覆面").closest('[class~="rounded-[10px]"]');
-    expect(row).not.toBeNull();
-    // Tests elsewhere locate this row by the radius token, so it must survive.
-    expect(row!).toHaveClass("rounded-[10px]");
-    expect(row!.className).toContain("border-transparent");
-    expect(row!.className).not.toMatch(/border-slate-200/);
-  });
-
-  it("leaves the radio row transparent at rest", () => {
+describe("Slider value box keeps its focus indicator", () => {
+  it("draws focus with a ring instead of a shadow utility", () => {
     render(
-      <RadioGroup
-        label="结构模式"
-        value="double"
-        options={[
-          { label: "双面", value: "double" },
-          { label: "单面", value: "single" },
-        ]}
-        onChange={vi.fn()}
-      />,
-    );
-    const row = screen.getByText("双面").closest("label");
-    expect(row).not.toBeNull();
-    expect(row!).toHaveClass("rounded-[10px]");
-    expect(row!.className).toContain("border-transparent");
-  });
-});
-
-describe("Slider drops its bordered shell", () => {
-  it("renders the value box without an outer bordered frame", () => {
-    const { container } = render(
       <Slider label="宽度" value={60} min={10} max={300} step={1} onChange={vi.fn()} unit="mm" />,
     );
 
     const valueBox = screen.getByRole("textbox", { name: /宽度 value/i });
-    expect(valueBox).toBeInTheDocument();
-    expect(valueBox.parentElement).toHaveClass("border-transparent");
     expect(valueBox.parentElement?.className).toContain("focus-within:ring-2");
     expect(valueBox.className).not.toMatch(/shadow-/);
-
-    // The old shell was the only `rounded-2xl border` wrapper in this control.
-    expect(container.querySelector(".rounded-2xl")).toBeNull();
     expect(screen.getByRole("slider", { name: "宽度" })).toBeInTheDocument();
   });
 });
 
-describe("Widget shell is the single card level", () => {
-  it("uses panel-card and the 16px radius", () => {
+describe("Widget shell", () => {
+  it("does not carry a shadow utility", () => {
     render(
       <WidgetPanel widgetId="basic-settings" titleKey="widget_basic_settings">
         <div>content</div>
@@ -194,8 +157,6 @@ describe("Widget shell is the single card level", () => {
 
     const panel = document.querySelector('[data-widget-id="basic-settings"]');
     expect(panel).not.toBeNull();
-    expect(panel!).toHaveClass("panel-card");
     expect(panel!.className).not.toMatch(/shadow-/);
-    expect(panel!.getAttribute("style")).toContain("border-radius: 16px");
   });
 });

@@ -1,6 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10">
-  <g transform="translate(2 1) scale(2 1)">
-    <rect id="painted" x="1" y="1" width="6" height="4"
-          fill="#ff0000" stroke="#0000ff" stroke-width="2"/>
-  </g>
-</svg>

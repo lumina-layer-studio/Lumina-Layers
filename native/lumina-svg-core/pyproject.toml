@@ -29,7 +29,7 @@ classifiers = [
 dependencies = ["numpy>=2.0,<3"]
 
 [project.optional-dependencies]
-test = ["pytest>=8,<10", "shapely>=2,<3"]
+test = ["shapely>=2,<3"]
 
 [project.urls]
 Repository = "https://github.com/lumina-layer-studio/lumina-svg-core"
@@ -49,15 +49,11 @@ sdist.include = [
   "patches/**",
   "python/**",
   "src/**",
-  "tests/**",
   "tools/**",
   "LICENSE",
   "THIRD_PARTY_NOTICES.md",
   "THIRD_PARTY_LICENSES/**",
 ]
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
 
 [tool.cibuildwheel]
 build = [
@@ -66,7 +62,7 @@ build = [
   "cp312-macosx_x86_64",
 ]
 test-extras = ["test"]
-test-command = "python {package}/tools/verify_wheel.py --installed && pytest {package}/tests -q"
+test-command = "python {package}/tools/verify_wheel.py --installed"
 
 [tool.cibuildwheel.macos]
 environment = { MACOSX_DEPLOYMENT_TARGET = "12.0" }

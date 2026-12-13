@@ -40,8 +40,6 @@ def test_svg_absolute_length_parser_rejects_percentages_and_unknown_units() -> N
 
 def test_rasterize_svg_full_canvas_accepts_physical_units(tmp_path: Path) -> None:
     """SVG cover rasterization must handle mm-sized source artwork."""
-    pytest.importorskip("resvg_py")
-
     from core.pipeline.processing_ops.svg_rasterizer import rasterize_svg
 
     svg_path = tmp_path / "physical-units.svg"
@@ -71,7 +69,6 @@ def test_rasterize_svg_full_canvas_accepts_physical_units(tmp_path: Path) -> Non
 def test_rasterize_svg_thumbnail_caps_extreme_tall_canvas(tmp_path: Path) -> None:
     """A physical model width must not become an unbounded cover bitmap."""
 
-    pytest.importorskip("resvg_py")
     from core.pipeline.processing_ops.svg_rasterizer import rasterize_svg
 
     svg_path = tmp_path / "tall.svg"
@@ -102,7 +99,6 @@ def test_thumbnail_cap_uses_outer_viewport_before_mismatched_viewbox(
 ) -> None:
     """The pre-render cap must match the viewport aspect resvg actually uses."""
 
-    pytest.importorskip("resvg_py")
     from core.pipeline.processing_ops import svg_rasterizer
 
     svg_path = tmp_path / "viewport-mismatch.svg"
@@ -135,7 +131,6 @@ viewBox="0 0 10 10"><rect width="10" height="10" fill="#336699"/></svg>
 def test_thumbnail_cap_parses_exponent_viewport_lengths(tmp_path: Path) -> None:
     """Scientific-notation viewport lengths cannot bypass pre-render bounds."""
 
-    pytest.importorskip("resvg_py")
     from core.pipeline.processing_ops import svg_rasterizer
 
     svg_path = tmp_path / "exponent-viewport.svg"
@@ -170,7 +165,6 @@ def test_total_pixel_cap_uses_resvg_viewport_for_large_format_fallback(
 ) -> None:
     """A mismatched viewBox cannot multiply the fallback render budget."""
 
-    pytest.importorskip("resvg_py")
     from core.pipeline.processing_ops import svg_rasterizer
     from core.vector_large_format import inspect_svg_large_format_support
 
@@ -214,7 +208,6 @@ def test_bounded_raster_accepts_percentage_canvas_with_finite_viewbox(
 ) -> None:
     """A 100% canvas inherits its bounded aspect ratio from the viewBox."""
 
-    pytest.importorskip("resvg_py")
     from core.pipeline.processing_ops import svg_rasterizer
     from core.vector_large_format import inspect_svg_large_format_support
 

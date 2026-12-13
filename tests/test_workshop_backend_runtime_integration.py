@@ -40,7 +40,6 @@ from workshop_backend_fixture import (
 )
 
 UV = locate_uv_executable()
-pytestmark = pytest.mark.skipif(UV is None, reason="pinned uv from requirements.txt is not installed")
 MODEL_BYTES = b"synthetic-model-weights-" * 4096
 
 

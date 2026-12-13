@@ -127,7 +127,6 @@ def test_api_server_native_self_test_rejects_fallback(
 
 
 def test_api_server_native_self_test_runs_real_installed_extension() -> None:
-    pytest.importorskip("lumina_svg_core")
     fixture = (
         ROOT
         / "tests"

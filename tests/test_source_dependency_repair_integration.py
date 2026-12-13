@@ -7,15 +7,12 @@ import sys
 from pathlib import Path
 from zipfile import ZipFile
 
-import pytest
-
 from core.workshop.backend.tooling import locate_uv_executable
 
 
 def test_uv_repair_ignores_foreign_project_environment(tmp_path):
     uv = locate_uv_executable()
-    if uv is None:
-        pytest.skip("uv executable is required for offline repair integration")
+    assert uv is not None, "the pinned uv from requirements.txt is not installed"
     project = tmp_path / "project"
     project.mkdir()
     sources = []

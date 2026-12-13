@@ -97,7 +97,6 @@ def test_supported_document_uses_native_without_legacy_parse(
 
 
 def test_native_alpha_on_white_and_over_opaque_paint(tmp_path):
-    pytest.importorskip("lumina_svg_core")
     svg = tmp_path / "alpha.svg"
     svg.write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10">'
@@ -197,7 +196,6 @@ def test_unsupported_document_runs_one_complete_legacy_path(
 def test_large_legal_selector_is_processed_without_legacy_retry(
     tmp_path,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     svg_path = tmp_path / "selector-amplifier.svg"
     svg_path.write_text(
         "<svg viewBox='0 0 10 10'><style>"

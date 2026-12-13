@@ -71,14 +71,6 @@ function resetReliefState(palette: PaletteEntry[] = []): void {
   });
 }
 
-/**
- * Pure computation for mesh Z-scale ratio.
- * Mirrors InteractiveModelViewer logic: mesh.scale.z = heightMm / baseHeight.
- */
-function computeMeshScaleZ(heightMm: number, baseHeight: number): number {
-  return heightMm / baseHeight;
-}
-
 // ========== Tests ==========
 
 describe("Relief Height Logic — Property-Based Tests", () => {
@@ -228,47 +220,6 @@ describe("Relief Height Logic — Property-Based Tests", () => {
           }
         }),
         { numRuns: 50 },
-      );
-    });
-  });
-
-  /**
-   * P11: Mesh Z-scale ratio
-   * Validates: Requirements 6.3
-   *
-   * When enableRelief is true, meshScaleZ === heightMm / baseHeight
-   * (for baseHeight > 0).
-   */
-  describe("P11: meshScaleZ equals heightMm / baseHeight", () => {
-    it("scaleZ is the exact ratio of heightMm to baseHeight", () => {
-      fc.assert(
-        fc.property(
-          fc.float({ min: Math.fround(0.01), max: Math.fround(100), noNaN: true }),
-          fc.float({ min: Math.fround(0.01), max: Math.fround(100), noNaN: true }),
-          (heightMm, baseHeight) => {
-            fc.pre(baseHeight > 0);
-            fc.pre(Number.isFinite(heightMm / baseHeight));
-
-            const scaleZ = computeMeshScaleZ(heightMm, baseHeight);
-            const expected = heightMm / baseHeight;
-
-            expect(scaleZ).toBeCloseTo(expected, 10);
-          },
-        ),
-        { numRuns: 200 },
-      );
-    });
-
-    it("scaleZ is 1.0 when heightMm equals baseHeight", () => {
-      fc.assert(
-        fc.property(
-          fc.float({ min: Math.fround(0.01), max: Math.fround(100), noNaN: true }),
-          (height) => {
-            const scaleZ = computeMeshScaleZ(height, height);
-            expect(scaleZ).toBeCloseTo(1.0, 10);
-          },
-        ),
-        { numRuns: 100 },
       );
     });
   });

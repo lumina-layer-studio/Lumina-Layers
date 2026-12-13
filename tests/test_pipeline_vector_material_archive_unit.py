@@ -26,11 +26,19 @@ from core.vector_matchers import MATERIAL_ARCHIVE_LUT_SENTINEL
 
 @pytest.fixture(autouse=True)
 def _keep_legacy_parser_unit_tests_on_the_legacy_backend(
+    request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Keep mocked parse/clip internals on their intended legacy backend."""
+    """Keep mocked parse/clip internals on their intended legacy backend.
+
+    Tests that parse a real SVG request ``native_svg_outcomes`` instead and
+    keep the production native-first routing.
+    """
     from core import native_svg_adapter
     from core.native_svg_adapter import NativeSvgFallback
+
+    if "native_svg_outcomes" in request.fixturenames:
+        return
 
     monkeypatch.setattr(
         native_svg_adapter,
@@ -40,6 +48,23 @@ def _keep_legacy_parser_unit_tests_on_the_legacy_backend(
             native_version="test",
         ),
     )
+
+
+@pytest.fixture
+def native_svg_outcomes(monkeypatch: pytest.MonkeyPatch) -> list[object]:
+    """Record what the real native SVG engine returned for each analysis."""
+    from core import native_svg_adapter
+
+    outcomes: list[object] = []
+    analyze = native_svg_adapter.analyze_native_svg
+
+    def recording_analyze(*args, **kwargs):
+        outcome = analyze(*args, **kwargs)
+        outcomes.append(outcome)
+        return outcome
+
+    monkeypatch.setattr(native_svg_adapter, "analyze_native_svg", recording_analyze)
+    return outcomes
 
 
 def _material_archive_ctx() -> dict:
@@ -902,7 +927,10 @@ class TestAnalyzeSvgConsumesMatcherColorConf:
         ]
         assert analysis.num_channels == 8
 
-    def test_material_archive_gradient_svg_presolves_mid_green(self, tmp_path):
+    def test_material_archive_gradient_svg_presolves_mid_green(
+        self, tmp_path, native_svg_outcomes
+    ):
+        from core.native_svg_adapter import NativeSvgFallback
         from core.vector_engine import VectorProcessor
         from core.vector_matchers import _rgb_to_lab_static
 
@@ -966,6 +994,12 @@ class TestAnalyzeSvgConsumesMatcherColorConf:
             110 <= red <= 145 and green >= 250 and 110 <= blue <= 145
             for red, green, blue in seen
         )
+        # Real routing, not a forced fallback: the native engine hands gradient
+        # paint servers to the legacy parser, which is what production runs.
+        assert [
+            (type(outcome), getattr(outcome, "reason_code", None))
+            for outcome in native_svg_outcomes
+        ] == [(NativeSvgFallback, "unsupported_paint_server")]
 
 
 class TestAnalyzeSvgMaterialSmallShapeSnap:

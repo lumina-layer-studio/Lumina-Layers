@@ -90,9 +90,9 @@ class TestRegionReplaceNoNameError:
     **Validates: Requirements 1.1, 1.2**
     """
 
-    def test_region_replace_returns_200(self) -> None:
-        """Endpoint returns HTTP 200 without NameError.
-        端点返回 HTTP 200，不抛出 NameError。
+    def test_region_replace_returns_undoable_png_preview_without_glb(self) -> None:
+        """Endpoint returns 200, a downloadable PNG preview and no GLB URL.
+        端点返回 200、可下载的 PNG 预览，且 preview_glb_url 为 null。
         """
         sid = _create_session_with_region()
         response = client.post(
@@ -102,50 +102,30 @@ class TestRegionReplaceNoNameError:
                 "replacement_color": "#0000ff",
             },
         )
-        assert response.status_code == 200
-
-    def test_region_replace_preview_glb_url_is_none(self) -> None:
-        """Response preview_glb_url is null (None in JSON).
-        响应中 preview_glb_url 为 null。
-        """
-        sid = _create_session_with_region()
-        response = client.post(
-            "/api/convert/region-replace",
-            json={
-                "session_id": sid,
-                "replacement_color": "#0000ff",
-            },
-        )
+        assert response.status_code == 200, response.text
         body = response.json()
         assert body["preview_glb_url"] is None
-
-    def test_region_replace_returns_preview_url(self) -> None:
-        """Response contains a valid preview_url.
-        响应包含有效的 preview_url。
-        """
-        sid = _create_session_with_region()
-        response = client.post(
-            "/api/convert/region-replace",
-            json={
-                "session_id": sid,
-                "replacement_color": "#0000ff",
-            },
-        )
-        body = response.json()
         assert body["preview_url"].startswith("/api/files/")
+        assert body["can_undo"] is True
+        assert body["can_redo"] is False
+
+        preview = client.get(body["preview_url"])
+        assert preview.status_code == 200
+        assert preview.content.startswith(b"\x89PNG\r\n\x1a\n")
 
     def test_region_replace_updates_matched_rgb(self) -> None:
         """Region replacement modifies cache matched_rgb within the mask.
         区域替换修改了掩码范围内的 cache matched_rgb。
         """
         sid = _create_session_with_region()
-        client.post(
+        response = client.post(
             "/api/convert/region-replace",
             json={
                 "session_id": sid,
                 "replacement_color": "#0000ff",
             },
         )
+        assert response.status_code == 200, response.text
         data = _test_store.get(sid)
         cache = data["preview_cache"]
         matched = cache["matched_rgb"]

@@ -20,6 +20,8 @@ export function projectErrorMessage(cause: unknown, t: (key: string) => string):
   if (/[\u3400-\u9fff]/.test(message)) return message;
   if (/Request failed with status code|HTTP\s*\d{3}/i.test(message) || (cause && typeof cause === "object" && "response" in cause)) return apiErrorToVisibleMessage(cause, t("project_error_unknown"));
   if (/write access|permission|EACCES|EPERM|file_save_failed/i.test(message)) return t("file_save_failed");
+  if (/The project file has changed outside Lumina\./i.test(message)) return t("project_error_external_change");
+  if (/The project file is missing or unreadable\./i.test(message)) return t("project_error_source_unavailable");
   if (/changed while|Save again/.test(message)) return t("project_error_changed");
   if (/Wait for|pending|unresolved|commit.*unknown/i.test(message)) return t("recipe_export_wait_edits");
   if (/thumbnail could not/.test(message)) return t("project_error_thumbnail");

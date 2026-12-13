@@ -2,6 +2,8 @@ export const projectTranslations = {
   project_error_catalog: { zh: "工程文件已保存，但最近工程列表未能更新。可从保存位置重新打开。", en: "The project file was saved, but the recent list could not be updated. Reopen it from its saved location." },
   project_error_unknown: { zh: "工程操作未完成。请重试，或查看详情定位原因。", en: "The project operation did not finish. Retry or check the details." },
   project_error_changed: { zh: "保存期间工程发生了变化，请重新保存以包含最新修改。", en: "The project changed during capture. Save again to include the latest edits." },
+  project_error_external_change: { zh: "工程文件已被外部修改。请使用「另存为」保留当前修改，或重新打开原文件。", en: "The project file was changed outside Lumina. Use Save As to keep your edits, or reopen the original file." },
+  project_error_source_unavailable: { zh: "原工程文件已丢失或无法读取。请使用「另存为」保留当前修改。", en: "The original project file is missing or unreadable. Use Save As to keep your edits." },
   project_error_thumbnail: { zh: "无法生成工程预览图，请重新预览后保存。", en: "The project thumbnail could not be created. Preview again, then save." },
   project_error_missing: { zh: "找不到工程或所需文件，请重新选择文件。", en: "The project or a required file is missing. Choose the file again." },
   project_error_recovery: { zh: "无法读写本地恢复草稿。请手动保存工程，并检查可用存储空间。", en: "Local recovery drafts are unavailable. Save your project manually and check available storage." },

@@ -1,10 +1,11 @@
 # lumina-svg-core
 
-> Historical 0.3.0 source and benchmark snapshot. Lumina Studio now installs
-> the independent repository's [0.3.2 PyPI release](https://pypi.org/project/lumina-svg-core/0.3.2/)
-> through `requirements.txt`. Engine development and wheel builds
-> belong to that repository; this snapshot remains for existing benchmark
-> fixtures and compatibility checks.
+> Historical 0.3.0 source and benchmark snapshot. Lumina Studio installs the
+> independent repository's PyPI release pinned in the root `requirements.txt`.
+> Engine development, wheel builds and engine tests belong to that repository.
+> This snapshot remains for existing benchmark fixtures and tools; its own
+> test suite is retired. Lumina's compatibility tests are the root
+> `tests/test_native_svg_*` suite, which runs against the pinned release.
 
 `lumina-svg-core` is an Apache-2.0, print-oriented native SVG geometry engine.
 It uses a fixed LunaSVG/PlutoVG layout front end and Clipper2 integer polygon
@@ -158,7 +159,6 @@ gates.
 
 ```bash
 python -m build --wheel
-python -m pytest tests -q
 ```
 
 Release wheels target CPython 3.12 on Windows amd64, macOS arm64 and x86_64,

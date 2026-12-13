@@ -40,30 +40,13 @@ SVG_DIAGNOSIS_ROOT = REPO_ROOT / "artifacts" / "svg_diagnosis"
 
 REFERENCE_ASSET_TESTS = {
     "test_native_reference_compatibility_unit.py": {
-        "test_colordb_discovery_skips_incompatible_global_predictive_assets",
-        "test_direct_reference_colordb_stays_single_db_even_when_global_predictive_assets_exist",
-        "test_native_colordb_infers_cmyw_variant_from_palette_contents",
         "test_native_colordb_infers_rybwgk_variant_from_palette_contents",
-        "test_native_model_package_bundle_includes_subset_mode_colordbs",
-        "test_native_model_package_metadata_load_does_not_expose_arbitrary_first_mode_exact_stacks",
-        "test_native_stage_model_metadata_uses_white_base_channel_from_compatible_package",
-        "test_native_stage_model_non_exact_mode_lookup_keeps_converted_padding_and_white_base",
-        "test_native_model_package_float_space_lab_preview_conversion_uses_reference_semantics",
-    },
-    "test_predictive_lut_unit.py": {
-        "test_load_lut_native_stage_model_uses_requested_bundle_mode_for_exact_lookup",
-        "test_load_lut_native_model_package_uses_runtime_defaults_when_model_threshold_margin_unset",
-        "test_reference_colordb_does_not_bind_incompatible_global_predictive_assets",
-        "test_reference_colordb_preview_uses_palette_colors_and_in_range_layer_indices",
-        "test_native_model_package_preview_preserves_palette_order_colors",
-        "test_native_model_package_preview_uses_bundle_exact_lookup_instead_of_monochrome_blue",
     },
 }
 
 SVG_DIAGNOSIS_ASSET_TESTS = {
     "test_fill_eq_stroke_default_matches_b2_no_stroke_bounds",
     "test_fill_eq_stroke_legacy_mode_matches_b2_baseline_bounds",
-    "test_local_svg_without_stroke_keeps_shape_count",
 }
 
 

@@ -25,7 +25,8 @@ from utils.lut_manager import LUTManager
 def test_colordb_discovery_skips_incompatible_global_predictive_assets() -> None:
     """ColorDB discovery should ignore vendor-global predictive assets with mismatched channel sets."""
     path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "dbs",
@@ -51,7 +52,8 @@ def test_colordb_discovery_skips_incompatible_global_predictive_assets() -> None
 def test_direct_reference_colordb_stays_single_db_even_when_global_predictive_assets_exist() -> None:
     """Direct ColorDB selections should remain single-db exact lookups, even if a compatible global pack/model exists."""
     path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "dbs",
@@ -75,7 +77,8 @@ def test_direct_reference_colordb_stays_single_db_even_when_global_predictive_as
 def test_native_colordb_infers_cmyw_variant_from_palette_contents() -> None:
     """Native ColorDB loaders should infer the 4-color CMYW variant from palette names, not just palette size."""
     path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "dbs",
@@ -135,7 +138,8 @@ def test_native_model_package_infer_color_mode_uses_channel_contents() -> None:
 def test_native_model_package_bundle_includes_subset_mode_colordbs() -> None:
     """Vendor bundle discovery for an 8-channel package should retain compatible 4-channel DB members as subset modes."""
     path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "model_packs",
@@ -154,7 +158,8 @@ def test_native_model_package_bundle_includes_subset_mode_colordbs() -> None:
 def test_native_model_package_metadata_load_does_not_expose_arbitrary_first_mode_exact_stacks() -> None:
     """Direct msgpack metadata loads should expose runtime metadata without fake first-mode exact stacks."""
     path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "model_packs",
@@ -173,7 +178,8 @@ def test_native_model_package_metadata_load_does_not_expose_arbitrary_first_mode
 def test_native_stage_model_metadata_uses_white_base_channel_from_compatible_package() -> None:
     """Native stage-model metadata should inherit the correct white base channel instead of hardcoded index 0."""
     path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "models",
@@ -226,7 +232,8 @@ def test_native_stage_model_non_exact_mode_lookup_keeps_converted_padding_and_wh
         source_kind=SOURCE_KIND_STAGE_MODEL,
         primary_path="fake_stage.json",
         package_path=os.path.join(
-            "reference",
+            "assets",
+            "native_sources",
             "ChromaPrint3D",
             "data",
             "model_packs",
@@ -323,7 +330,8 @@ def test_native_bundle_selection_path_limits_runtime_db_subset() -> None:
 def test_native_model_package_float_space_lab_preview_conversion_uses_reference_semantics() -> None:
     """Native model packages should decode float-space OpenCV Lab payloads without blue bias."""
     path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "model_packs",

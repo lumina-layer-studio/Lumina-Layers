@@ -12,6 +12,7 @@ import time
 from fastapi import APIRouter, Depends
 
 from api.dependencies import get_worker_pool
+from api.feedback_hosted import feedback_server_url
 from api.schemas.responses import HealthResponse, WorkerPoolStatus
 from api.worker_pool import WorkerPoolManager
 
@@ -30,6 +31,7 @@ def health_check(
     return HealthResponse(
         status="ok",
         version="2.0",
+        feedback_upload_enabled=feedback_server_url() is not None,
         desktop_instance_id=os.environ.get("LUMINA_DESKTOP_INSTANCE_ID") or None,
         uptime_seconds=round(time.time() - _start_time, 2),
         worker_pool=WorkerPoolStatus(

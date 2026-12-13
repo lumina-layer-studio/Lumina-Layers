@@ -48,11 +48,8 @@ log = get_logger(__name__)
 
 SubmissionStatus = Literal["pending", "submitted", "failed", "disabled"]
 
-DEFAULT_FEEDBACK_SERVER_URL = "https://launcher.luminastudio.com.cn"
-"""Official Lumina Distribution feedback service base URL.
-
-官方 Lumina Distribution 反馈服务的基础地址。
-"""
+DEFAULT_FEEDBACK_SERVER_URL = None
+"""Uploads require an explicit service URL. 仅在明确配置服务地址后上传。"""
 
 ENV_FEEDBACK_SERVER_URL = "LUMINA_FEEDBACK_SERVER_URL"
 """Env var overriding the server base URL; ``off`` disables uploads.
@@ -123,7 +120,7 @@ def feedback_server_url() -> str | None:
     value = raw.strip()
     if value.lower() in _DISABLED_VALUES:
         return None
-    return value.rstrip("/")
+    return value.rstrip("/") or None
 
 
 def _timeout() -> httpx.Timeout:

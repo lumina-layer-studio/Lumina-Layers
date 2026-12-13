@@ -126,7 +126,30 @@ describe("App component", () => {
     localStorage.clear();
   });
 
+  it.each([false, undefined])("offers local diagnostics for upload capability %s", async (enabled) => {
+    vi.mocked(apiClient.get).mockResolvedValueOnce({
+      data: { status: "ok", feedback_upload_enabled: enabled },
+    });
+    render(<App />);
+    await screen.findByText("Lumina Studio 2");
+    act(() => {
+      useErrorTicketPromptStore.getState().reportApiError({
+        statusCode: 500, path: "/api/convert/preview", message: "sensitive error",
+      });
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "反馈问题" }));
+    expect(screen.getByRole("link", { name: "前往 GitHub Issues" })).toHaveAttribute(
+      "href", "https://github.com/lumina-layer-studio/Lumina-Layers/issues",
+    );
+    expect(screen.getByRole("dialog")).not.toHaveTextContent("sensitive error");
+    expect(screen.queryByTestId("bug-report-modal-stub")).toBeNull();
+    expect(apiClient.post).not.toHaveBeenCalledWith("/feedback/bug-report", expect.anything());
+  });
+
   it("offers a ticket after a server error and pre-fills the bug report", async () => {
+    vi.mocked(apiClient.get).mockResolvedValueOnce({
+      data: { status: "ok", feedback_upload_enabled: true },
+    });
     render(<App />);
     await screen.findByText("Lumina Studio 2");
 

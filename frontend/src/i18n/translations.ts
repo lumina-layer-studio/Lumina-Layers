@@ -646,6 +646,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "是否提交问题工单？工单会附带这条错误信息和最近的操作记录，便于定位原因。",
     en: "Submit a bug ticket? It includes this error and your recent actions to help the developer find the cause.",
   },
+  error_ticket_prompt_local: {
+    zh: "可以在 GitHub 提交问题，也可以先下载脱敏诊断包。应用不会自动上传。",
+    en: "Report this on GitHub or download a redacted diagnostics ZIP first. Nothing is uploaded automatically.",
+  },
   error_ticket_prompt_submit: { zh: "提交工单", en: "Submit ticket" },
   error_ticket_prompt_dismiss: { zh: "暂不", en: "Not now" },
   error_ticket_prompt_suppress: { zh: "本次不再提示", en: "Don't ask again this session" },
@@ -1987,8 +1991,23 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     en: "Uploading to the official bug collection service failed. The report is still saved on this device; retry later or send it manually below.",
   },
   bug_report_upload_disabled: {
-    zh: "本机已关闭反馈上传，报告只保存在本机。请用下面的方式手动发送。",
-    en: "Report uploads are turned off on this installation, so the report stays on this device. Send it manually below.",
+    zh: "反馈上传已关闭，完整报告仅保存在本地。请勿公开完整报告。",
+    en: "Uploads are disabled. The full report is stored locally. Keep it private.",
+  },
+  bug_report_issue_guide: {
+    zh: "先搜索相似问题。新建 Issue 时，请写明复现步骤、预期结果和实际情况。",
+    en: "Search GitHub Issues for similar reports. When opening an issue, describe the steps to reproduce it, what you expected and what happened.",
+  },
+  bug_report_issue_privacy: {
+    zh: "反馈上传已关闭。可在本地生成脱敏诊断包，只包含版本、当前页面、近期操作类型和 HTTP 状态码。Issue 公开可见，请检查后再自行附上 ZIP。",
+    en: "Uploads are disabled. The optional local ZIP contains only the version, current tab, recent action types and HTTP status codes. Issues are public. Review the ZIP before attaching it yourself.",
+  },
+  bug_report_issue_preview: { zh: "预览诊断包内容", en: "Preview diagnostics" },
+  bug_report_issue_download: { zh: "下载脱敏诊断包", en: "Download redacted ZIP" },
+  bug_report_issue_open: { zh: "前往 GitHub Issues", en: "Open GitHub Issues" },
+  bug_report_issue_download_failed: {
+    zh: "下载失败，请重试或从预览中复制诊断信息。",
+    en: "Download failed. Try again or copy the diagnostics from the preview.",
   },
   bug_report_upload_held_back: {
     zh: "以下文件太大或格式不支持，未上传，只保存在本机：{files}",

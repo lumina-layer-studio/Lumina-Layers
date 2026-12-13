@@ -2,6 +2,12 @@
 
 Use this guide before changing `/api/feedback/bug-report`, feedback ticket assembly, attachment collection, cleanup, server upload handling, `scripts/load_bug_repro.py`, or any converter generation parameter captured for reproduction.
 
+## Choosing a feedback channel
+
+Source builds default to local diagnostics. The dialog reads `feedback_upload_enabled` from the existing `GET /api/health` response. A missing or false flag shows a link to [GitHub Issues](https://github.com/lumina-layer-studio/Lumina-Layers/issues) and a ZIP download generated in the browser. The ZIP contains only the previewed JSON with the app version, active tab and up to 20 recent action types and HTTP status codes. Opening the link sends no report. Review the ZIP before attaching it to a public issue.
+
+An explicit service URL enables the full ticket form. The API also accepts direct local submissions when uploads are disabled. Those tickets keep all diagnostics and source files in the backend's feedback directory. Keep the full directory private.
+
 ## Ticket Storage
 
 - Bug reports submitted via `/api/feedback/bug-report` land as a ticket directory at `feedback/<YYYY-MM>/<ticket_id>/`
@@ -11,7 +17,7 @@ Use this guide before changing `/api/feedback/bug-report`, feedback ticket assem
 ## Submission Protocol
 
 - `POST /api/feedback/bug-report` continues to accept the legacy `application/json` payload
-- The feedback dialog requests a reply by default and asks for one email address, QQ number, or WeChat ID. It sends `needs_reply` and `user_contact`; email addresses also populate `user_email` for existing consumers. Turning off replies sends no contact. Clients sending only the legacy optional `user_email` still submit successfully, with reply intent inferred from whether they supplied an email address.
+- The hosted feedback dialog requests a reply by default and asks for one email address, QQ number, or WeChat ID. It sends `needs_reply` and `user_contact`; email addresses also populate `user_email` for existing consumers. Turning off replies sends no contact. Clients sending only the legacy optional `user_email` still submit successfully, with reply intent inferred from whether they supplied an email address.
 - Exact-source capture uses `multipart/form-data` with required `request_payload` JSON, optional `original_image`, and repeated `source_files` parts. Source files have no type, size, or count cap. Legacy `original_image_omission_reason=too_large` remains readable for older clients
 - `GET /api/feedback/bug-report/<ticket_id>/status` reports the upload state; `POST /api/feedback/bug-report/<ticket_id>/resubmit` retries a failed upload from the local ticket. Both are local-origin only
 
@@ -40,7 +46,7 @@ Use this guide before changing `/api/feedback/bug-report`, feedback ticket assem
 
 - `submit_bug_report` uses the hybrid assembly model
 - Before returning, the submission path captures browser sources, registered attachments, session data, and backend logs. Collection time depends on the complete data size
-- `finalize_ticket_async` runs via `BackgroundTasks` to pack `materials.zip`, render `index.md` / `summary.txt`, fix `assembly_status`, then upload the ticket to the feedback server
+- `finalize_ticket_async` runs via `BackgroundTasks` to pack `materials.zip`, render `index.md` / `summary.txt`, fix `assembly_status`, then upload the ticket if enabled
 - File copies and material packaging run in worker threads. Incoming/outgoing multipart files use reopenable streams so attachment count does not require one open file descriptor per source
 - `partial_failed` collection is explicitly shown in the dialog even when server upload succeeds. The dialog can recapture its frozen source files and context under a fresh ticket ID; ordinary upload retry preserves the existing ticket content
 
@@ -79,7 +85,7 @@ tests together when introducing new summary fields.
 - Materials bundling defaults to no timeout (`LUMINA_FEEDBACK_MATERIALS_BUNDLE_TIMEOUT_S=0`). Remove or set old positive overrides to zero to preserve complete material bundles
 - Clients hold no SMTP or server credentials. `api/feedback_hosted.py` uploads `ticket.json` (without the volatile `submission` section), `index.md`, `summary.txt`, and every regular attachment in the ticket directory, including empty files and arbitrary source types
 - There is no client attachment size, count, or whole-upload budget, no priority-based omission, and no fallback that reports success after sending only text. A server refusal leaves the complete local ticket available for retry and marks the submission failed
-- The upload targets `LUMINA_FEEDBACK_SERVER_URL` (default: the official Lumina Distribution feedback service; `off` keeps reports local). Each attempt solves the server's proof-of-work challenge; retries send an identical document so the server answers `duplicate` instead of creating a second ticket
+- The upload targets `LUMINA_FEEDBACK_SERVER_URL` (unset, blank or `off` disables uploads). Each attempt solves the server's proof-of-work challenge; retries send an identical document so the server answers `duplicate` instead of creating a second ticket
 - `X-Lumina-Bundle-SHA256` fingerprints the canonical document, including every attachment hash. The receiver can recover an already accepted matching receipt before reserving storage again; different content for the same ticket returns `409`
 - The server contract and operator export live in the private Distribution repository under `feedback-service/`. Deploy its matching complete-bundle intake first. Its attachment/request/hourly-byte limits default to zero (disabled); old positive `FEEDBACK_MAX_BUNDLE_MB`, `FEEDBACK_MAX_ATTACHMENT_MB`, `FEEDBACK_IP_HOURLY_MB`, or `FEEDBACK_GLOBAL_HOURLY_MB` overrides must be removed or set to zero. Proxy limits must also permit complete bundles. Storage exhaustion remains an explicit failed submission
 - A failed upload is not a partial assembly. The dialog polls the status endpoint and offers a retry; interrupted uploads are marked `failed` by startup cleanup

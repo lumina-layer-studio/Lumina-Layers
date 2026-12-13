@@ -2,6 +2,7 @@ export interface HealthResponse {
   status: string;
   version: string;
   uptime_seconds: number;
+  feedback_upload_enabled?: boolean;
 }
 
 // ========== Enums ==========

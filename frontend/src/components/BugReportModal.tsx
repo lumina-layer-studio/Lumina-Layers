@@ -1,3 +1,4 @@
+import { IssueFeedback } from "./IssueFeedback";
 import CloseButton from "./ui/CloseButton";
 import DisclosureSummary from "./ui/DisclosureSummary";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -809,8 +810,8 @@ export function BugReportModal({
                 </StatusBanner>
               )}
 
-              {(upload.status === "failed" || upload.status === "disabled") &&
-                submittedReportText && (
+              {upload.status === "disabled" && <IssueFeedback />}
+              {upload.status === "failed" && submittedReportText && (
                 <div
                   className="space-y-3 rounded-[18px] border px-4 py-3"
                   style={{

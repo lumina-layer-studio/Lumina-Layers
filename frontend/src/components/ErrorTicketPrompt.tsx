@@ -27,6 +27,7 @@ function truncateMessage(message: string): string {
 
 interface ErrorTicketPromptProps {
   info: ErrorTicketPromptInfo | null;
+  localOnly?: boolean;
   onReport: () => void;
   onDismiss: () => void;
   onSuppress: () => void;
@@ -39,6 +40,7 @@ interface ErrorTicketPromptProps {
  */
 export function ErrorTicketPrompt({
   info,
+  localOnly,
   onReport,
   onDismiss,
   onSuppress,
@@ -187,7 +189,7 @@ export function ErrorTicketPrompt({
         id="error-ticket-prompt-body"
         className="mt-2.5 text-xs leading-5 text-slate-600 dark:text-slate-300"
       >
-        {t("error_ticket_prompt_body")}
+        {t(localOnly ? "error_ticket_prompt_local" : "error_ticket_prompt_body")}
       </p>
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
         <button
@@ -205,7 +207,7 @@ export function ErrorTicketPrompt({
           onClick={handleDismiss}
         />
         <Button
-          label={t("error_ticket_prompt_submit")}
+          label={t(localOnly ? "bug_report_button_label" : "error_ticket_prompt_submit")}
           size="sm"
           onClick={onReport}
           variant="primary"

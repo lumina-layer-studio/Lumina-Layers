@@ -521,12 +521,9 @@ describe("BugReportModal", () => {
     expect(await screen.findByTestId("bug-report-ticket-id")).toHaveTextContent("abc12345");
     expect(screen.queryByTestId("bug-report-dump-path")).not.toBeInTheDocument();
     expect(screen.queryByText("feedback/20260429T162531Z_abc.json")).not.toBeInTheDocument();
-    expect(
-      screen.getByText(
-        "本机已关闭反馈上传，报告只保存在本机。请用下面的方式手动发送。",
-      ),
-    ).toBeInTheDocument();
-    expect(screen.getByTestId("bug-report-copy-submitted-report")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "前往 GitHub Issues" })).toBeInTheDocument();
+    expect(screen.queryByTestId("bug-report-copy-submitted-report")).toBeNull();
+    expect(screen.queryByTestId("bug-report-submitted-fallback-text")).toBeNull();
     expect(screen.getByRole("button", { name: "完成" })).toBeInTheDocument();
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.queryByLabelText("问题描述")).not.toBeInTheDocument();

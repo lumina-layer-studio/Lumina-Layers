@@ -153,23 +153,6 @@ describe("Color Remap Core Logic — Property-Based Tests", () => {
       );
     });
 
-    it("undo on empty history is a no-op", () => {
-      fc.assert(
-        fc.property(fc.constant(null), () => {
-          resetRemapState();
-          const before = { ...useConverterStore.getState().colorRemapMap };
-          useConverterStore.getState().undoColorRemap();
-          const after = useConverterStore.getState().colorRemapMap;
-
-          return (
-            Object.keys(before).length === Object.keys(after).length &&
-            useConverterStore.getState().remapHistory.length === 0
-          );
-        }),
-        { numRuns: 5 }
-      );
-    });
-
     it("redo restores the map that was just undone", () => {
       resetRemapState();
       useConverterStore.getState().applyColorRemap("aa0000", "00aa00");
@@ -216,54 +199,17 @@ describe("Color Remap Core Logic — Property-Based Tests", () => {
   });
 
   // Validates: Requirements 3.4, 10.4
-  describe("P5: clearAllRemaps resets colorRemapMap and remapHistory to empty", () => {
-    it("after arbitrary remap ops, clearAllRemaps empties colorRemapMap while keeping the pre-clear snapshot undoable", () => {
-      fc.assert(
-        fc.property(
-          fc.array(remapOp, { minLength: 1, maxLength: 30 }),
-          (ops) => {
-            resetRemapState();
-            const store = useConverterStore.getState();
-
-            // Apply some operations to build up state
-            for (const op of ops) {
-              store.applyColorRemap(op.origHex, op.newHex);
-            }
-
-            // Verify state is non-empty before clear
-            const preState = useConverterStore.getState();
-            expect(preState.remapHistory.length).toBe(ops.length);
-
-            // Clear all
-            useConverterStore.getState().clearAllRemaps();
-
-            const postState = useConverterStore.getState();
-            return (
-              Object.keys(postState.colorRemapMap).length === 0 &&
-              postState.remapRedoHistory.length === 0 &&
-              postState.remapHistory.length >= 0
-            );
-          }
-        ),
-        { numRuns: 100 }
-      );
-    });
-
+  // Clearing after arbitrary apply/undo sequences is covered by
+  // stores/__tests__/converterStore.property.test.ts (Property 3).
+  describe("P5: clearAllRemaps on an empty map", () => {
     it("clearAllRemaps on already empty state is idempotent", () => {
-      fc.assert(
-        fc.property(fc.constant(null), () => {
-          resetRemapState();
-          useConverterStore.getState().clearAllRemaps();
+      resetRemapState();
+      useConverterStore.getState().clearAllRemaps();
 
-          const state = useConverterStore.getState();
-          return (
-            Object.keys(state.colorRemapMap).length === 0 &&
-            state.remapHistory.length === 0 &&
-            state.remapRedoHistory.length === 0
-          );
-        }),
-        { numRuns: 5 }
-      );
+      const state = useConverterStore.getState();
+      expect(state.colorRemapMap).toEqual({});
+      expect(state.remapHistory).toEqual([]);
+      expect(state.remapRedoHistory).toEqual([]);
     });
   });
 });

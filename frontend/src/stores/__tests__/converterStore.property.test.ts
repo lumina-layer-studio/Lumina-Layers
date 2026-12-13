@@ -167,9 +167,10 @@ describe('Property 3: 颜色替换与撤销状态一致性', () => {
         useConverterStore.getState().clearAllRemaps();
 
         const state = useConverterStore.getState();
-        // The visible remap map is always emptied.
-        // 可见替换映射总是被清空。
+        // The visible remap map and the redo stack are always emptied.
+        // 可见替换映射与重做栈总是被清空。
         expect(state.colorRemapMap).toEqual({});
+        expect(state.remapRedoHistory).toEqual([]);
         // But "clear" is itself undoable in the local (session-less) flow: when
         // there were active remaps, their pre-clear snapshot stays on the stack
         // (one extra entry) instead of being wiped.

@@ -4,7 +4,7 @@ vi.hoisted(() => vi.resetModules());
 
 import { fetchLutList } from "../../api/converter";
 import { compareLuts, fetchLutInfo } from "../../api/lut";
-import type { CompareResponse, LutInfoResponse } from "../../api/types";
+import { ColorMode, type CompareResponse, type LutInfoResponse } from "../../api/types";
 import { tRuntime } from "../../i18n/runtime";
 import { useLutCompareStore } from "../lutCompareStore";
 
@@ -151,7 +151,7 @@ describe("useLutCompareStore error messages", () => {
 
     vi.mocked(fetchLutList).mockResolvedValueOnce({
       luts: [
-        { name: "LUT A", color_mode: "4-Color (RYBW)", path: "/fake/a.json" },
+        { name: "LUT A", color_mode: ColorMode.FOUR_COLOR_RYBW, path: "/fake/a.json" },
       ],
     });
     await useLutCompareStore.getState().fetchLutList();

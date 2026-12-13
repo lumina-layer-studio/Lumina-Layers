@@ -629,8 +629,11 @@ def _roi_degenerate_pixel_corpus() -> dict[str, object]:
 def test_roi_rasterizer_matches_degenerate_corpus_exactly(case, coord_scale) -> None:
     """Holes, slivers, half-integer edges, kissing vertices and clipped strips.
 
-    The corpus is authored in canvas pixels and mapped back to document units,
-    so every scale reproduces the same pixel-space singularity.
+    The corpus is authored in canvas pixels and mapped back to document units.
+    Dyadic scales (4.0) map every integer and half-integer vertex back exactly.
+    Non-dyadic scales (0.75, 25.3) can land a vertex 1 ULP below an integer, which
+    truncates to the previous pixel; both rasterizers multiply ``coords *
+    coord_scale`` the same way, so they still agree and the case stays exact.
     """
     geometry = affinity.scale(
         _roi_degenerate_pixel_corpus()[case],

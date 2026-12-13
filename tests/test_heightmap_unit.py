@@ -197,17 +197,31 @@ class TestResizeToTarget:
         assert (result[:, :20] == 0).all()
 
     def test_exact_half_downscale_averages_two_by_two_blocks(self):
-        """An exact 2x reduction reproduces the block pattern, including 0 and 255."""
-        half = (np.arange(32) * 255) // 31
-        pattern = np.vstack([np.tile(half, (12, 1)), np.tile(255 - half, (12, 1))]).astype(np.uint8)
-        grayscale = np.kron(pattern, np.ones((2, 2), dtype=np.uint8))
+        """An exact 2x reduction returns the mean of each non-uniform 2x2 block.
+
+        Each block is ``[v-3, v-1; v+1, v+3]`` with mean ``v``, so picking any
+        single source pixel (nearest neighbour) is off by 1-3 grey levels and
+        ringing kernels (cubic, Lanczos) overshoot.
+        """
+        half = 3 + (np.arange(32) * 249) // 31
+        pattern = np.vstack([np.tile(half, (12, 1)), np.tile(255 - half, (12, 1))]).astype(np.int16)
+        offsets = np.array([[-3, -1], [1, 3]], dtype=np.int16)
+        grayscale = (np.kron(pattern, np.ones((2, 2), dtype=np.int16)) + np.tile(offsets, (24, 32))).astype(np.uint8)
         assert grayscale.shape == (48, 64)
+        assert grayscale.min() == 0 and grayscale.max() == 255
 
         result = HeightmapLoader._resize_to_target(grayscale, 32, 24)
 
+        np.testing.assert_array_equal(result, pattern.astype(np.uint8))
+
+    def test_exact_half_downscale_keeps_constant_extremes(self):
+        """Constant 0 and 255 blocks survive an exact 2x reduction unchanged."""
+        pattern = np.array([[0, 255, 0], [255, 0, 255]], dtype=np.uint8)
+        grayscale = np.kron(pattern, np.ones((2, 2), dtype=np.uint8))
+
+        result = HeightmapLoader._resize_to_target(grayscale, 3, 2)
+
         np.testing.assert_array_equal(result, pattern)
-        assert result[0, 0] == 0 and result[0, -1] == 255
-        assert result[-1, 0] == 255 and result[-1, -1] == 0
 
 
 # ========== 9.4 高度钳制 (需求 4.5) ==========

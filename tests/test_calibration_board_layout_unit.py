@@ -35,12 +35,13 @@ def test_8color_board_grid_uses_one_voxel_gap_below_nozzle_width(
     assert calibration.EIGHT_COLOR_TOTAL_DIM == 39
     assert matrix.shape == (5 + 1, 39 * stride, 39 * stride)
     # Corner markers fill their 7x7 blocks on all five colour layers: TL=0,
-    # TR=page ID, BR=5, BL=4. The one-voxel gap after a block stays empty.
+    # TR=page ID, BR=5, BL=4. The TL block and the one-voxel gap after it
+    # (column 7) are both empty.
     last = 38 * stride
     assert np.all(matrix[:5, last:last + 7, last:last + 7] == 5)
     assert np.all(matrix[:5, last:last + 7, 0:7] == 4)
     assert np.all(matrix[:5, 0:7, last:last + 7] == page_mark)
-    assert np.all(matrix[:5, 0:7, 7] == 0)
+    assert np.all(matrix[:5, 0:7, 0:8] == 0)
     # The four data cells follow a one-cell padding along the first data row
     # (37 data columns inside the 39-cell frame) and keep their layer order.
     first_layer = matrix[0, ::stride, ::stride]

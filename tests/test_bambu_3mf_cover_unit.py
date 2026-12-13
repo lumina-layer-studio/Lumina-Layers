@@ -8,17 +8,28 @@
 - RGBA 半透明图像合成到不透明纯白底，alpha 不会泄漏到输出；
 - 占位 PNG 通过 ``PIL.Image.open(...).verify()``；
 - letterbox 不裁切（缩放后保留宽高比），剩余区域 RGB 等于 (255, 255, 255)；
-- 错误分类映射覆盖六类 ``error_type``，``cover_source is None`` 静默占位。
+- 错误分类映射覆盖六类 ``error_type``，``cover_source is None`` 静默占位；
+- WARNING 字段长度上限（``error_type`` ≤ 256、``error_message`` ≤ 2048）与
+  ``fallback_action`` 取值；
+- 路径来源的运行期缓存按 mtime 失效。
 
-呼应 Requirements 1.1, 2.1, 2.4, 2.5, 2.6, 2.7, 2.8, 6.1, 8.4 / Property 1, 5, 7。
+Writer-level export behaviour lives in
+``tests/test_bambu_3mf_cover_integration_unit.py``; timing lives in
+``tests/test_bambu_3mf_cover_perf_unit.py``.
+
+呼应 Requirements 1.1, 2.1, 2.4, 2.5, 2.6, 2.7, 2.8, 6.1, 6.3, 8.4, 10.1,
+10.4 / Property 1, 2, 3, 5, 7。
 """
 
 from __future__ import annotations
 
 import io
+import os
 from pathlib import Path
+from typing import Callable
 
 import pytest
+from hypothesis import HealthCheck, Phase, example, given, settings, strategies as st
 from PIL import Image
 
 from utils.bambu_3mf_cover import (
@@ -37,6 +48,8 @@ from utils import bambu_3mf_cover as cover_module
 
 
 _ALL_SPECS = COVER_THUMBNAIL_SPECS + COVER_PLATE_SPECS
+_ERROR_TYPE_LIMIT = 256
+_ERROR_MESSAGE_LIMIT = 2048
 
 
 def _decode_png(data: bytes) -> Image.Image:
@@ -201,14 +214,7 @@ class TestSuccessfulBuild:
     ) -> None:
         # Property 9 (one decode shared by every image size). Wraps the module-level
         # helpers via monkeypatch to count invocations.
-        decode_calls = []
-        original_decode = cover_module._decode_source
-
-        def counting_decode(source):
-            decode_calls.append(source)
-            return original_decode(source)
-
-        monkeypatch.setattr(cover_module, "_decode_source", counting_decode)
+        decode_calls = _count_decodes(monkeypatch)
         CoverThumbnailBuilder().build(red_rgb_image)
         assert len(decode_calls) == 1
 
@@ -240,6 +246,74 @@ class TestSuccessfulBuild:
             (251, 188),
             (512, 512),
         }
+
+
+class TestBuildOverInputSpace:
+    """Every source size and mode yields five verified RGB PNGs at spec size.
+
+    Fill colour does not affect the output geometry, so each example is a
+    uniform image; the arms bias toward tiny and typical sizes while still
+    reaching the ``4096`` edge of the accepted range.
+    """
+
+    _DIMS = st.one_of(
+        st.integers(min_value=1, max_value=8),
+        st.integers(min_value=9, max_value=300),
+        st.sampled_from([512, 1024, 2048, 4096]),
+    )
+
+    @settings(
+        max_examples=50,
+        deadline=None,
+        phases=tuple(p for p in Phase if p != Phase.shrink),
+        suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],
+    )
+    @given(
+        width=_DIMS,
+        height=_DIMS,
+        mode=st.sampled_from(["RGB", "RGBA", "L"]),
+        level=st.integers(0, 255),
+    )
+    @example(width=1, height=4096, mode="L", level=0)
+    @example(width=4096, height=1, mode="RGBA", level=7)
+    def test_build_outputs_match_spec_sizes_rgb_mode_and_verify(
+        self, width: int, height: int, mode: str, level: int
+    ) -> None:
+        fill = {"RGB": (level, 255 - level, 64), "RGBA": (level, 40, 200, level), "L": level}[mode]
+        bundle = CoverThumbnailBuilder().build(Image.new(mode, (width, height), fill))
+        for spec in _ALL_SPECS:
+            data = _bundle_field(bundle, spec)
+            _verify_png(data)
+            decoded = _decode_png(data)
+            assert decoded.size == (spec.width, spec.height), spec.logical_name
+            assert decoded.mode == "RGB", spec.logical_name
+
+    @pytest.mark.parametrize(
+        "source_size, white_corners",
+        [
+            ((4, 3), (False, False, False, False)),
+            ((257, 193), (False, True, False, True)),
+            ((680, 509), (False, False, True, True)),
+            ((100, 100), (True, True, True, True)),
+        ],
+    )
+    def test_letterbox_corners_preserve_content_and_white_padding(
+        self,
+        source_size: tuple[int, int],
+        white_corners: tuple[bool, bool, bool, bool],
+    ) -> None:
+        """Check exact fit, one-pixel bands and padding on both sides."""
+        content = (154, 37, 12)
+        bundle = CoverThumbnailBuilder().build(Image.new("RGB", source_size, content))
+        decoded = _decode_png(bundle.thumbnail_middle)
+        assert decoded.size == (680, 510)
+        corners = [
+            decoded.getpixel((0, 0)),
+            decoded.getpixel((679, 0)),
+            decoded.getpixel((0, 509)),
+            decoded.getpixel((679, 509)),
+        ]
+        assert corners == [(255, 255, 255) if white else content for white in white_corners]
 
 
 # ---------------------------------------------------------------------------
@@ -375,46 +449,46 @@ class TestSilentPlaceholder:
         assert b1.plate_main is b2.plate_main
 
 
-class TestErrorClassification:
-    """``error_type`` mapping covers the six documented categories."""
+def _write_bytes(path: Path, data: bytes) -> str:
+    path.write_bytes(data)
+    return str(path)
 
-    def test_string_path_not_existing_yields_source_unavailable(
-        self, tmp_path: Path
+
+_ERROR_CASES: list[tuple[str, Callable[[Path], object], str]] = [
+    ("missing_path", lambda tmp: str(tmp / "no_such.png"), "source_unavailable"),
+    ("zero_byte_file", lambda tmp: _write_bytes(tmp / "empty.png", b""), "source_empty"),
+    ("empty_bytes", lambda tmp: b"", "source_empty"),
+    ("corrupt_bytes", lambda tmp: b"not a png at all", "source_decode_error"),
+    (
+        "corrupt_file",
+        lambda tmp: _write_bytes(tmp / "bad.png", b"not really a png file"),
+        "source_decode_error",
+    ),
+    ("unsupported_type", lambda tmp: 12345, "source_unsupported_type"),
+]
+
+
+class TestErrorClassification:
+    """``error_type`` mapping covers the documented source categories."""
+
+    @pytest.mark.parametrize(
+        "make_source, expected_error_type",
+        [case[1:] for case in _ERROR_CASES],
+        ids=[case[0] for case in _ERROR_CASES],
+    )
+    def test_bad_source_yields_classified_placeholder_warning(
+        self,
+        tmp_path: Path,
+        make_source: Callable[[Path], object],
+        expected_error_type: str,
     ) -> None:
-        bundle = CoverThumbnailBuilder().build(str(tmp_path / "no_such.png"))
+        bundle = CoverThumbnailBuilder().build(make_source(tmp_path))
         assert bundle.is_placeholder is True
         assert bundle.warning is not None
-        assert bundle.warning["error_type"] == "source_unavailable"
+        assert bundle.warning["error_type"] == expected_error_type
         assert bundle.warning["fallback_action"] == "placeholder_written"
-
-    def test_zero_byte_file_yields_source_empty(self, tmp_path: Path) -> None:
-        empty = tmp_path / "empty.png"
-        empty.write_bytes(b"")
-        bundle = CoverThumbnailBuilder().build(str(empty))
-        assert bundle.warning is not None
-        assert bundle.warning["error_type"] == "source_empty"
-
-    def test_empty_bytes_yields_source_empty(self) -> None:
-        bundle = CoverThumbnailBuilder().build(b"")
-        assert bundle.warning is not None
-        assert bundle.warning["error_type"] == "source_empty"
-
-    def test_corrupt_bytes_yield_source_decode_error(self) -> None:
-        bundle = CoverThumbnailBuilder().build(b"not a png at all")
-        assert bundle.warning is not None
-        assert bundle.warning["error_type"] == "source_decode_error"
-
-    def test_corrupt_file_yields_source_decode_error(self, tmp_path: Path) -> None:
-        bad = tmp_path / "bad.png"
-        bad.write_bytes(b"not really a png file")
-        bundle = CoverThumbnailBuilder().build(str(bad))
-        assert bundle.warning is not None
-        assert bundle.warning["error_type"] == "source_decode_error"
-
-    def test_unsupported_type_yields_source_unsupported_type(self) -> None:
-        bundle = CoverThumbnailBuilder().build(12345)  # type: ignore[arg-type]
-        assert bundle.warning is not None
-        assert bundle.warning["error_type"] == "source_unsupported_type"
+        message = bundle.warning["error_message"]
+        assert isinstance(message, str) and 0 < len(message) <= _ERROR_MESSAGE_LIMIT
 
     def test_valid_path_returns_real_bundle(self, tmp_path: Path) -> None:
         path = tmp_path / "good.png"
@@ -430,26 +504,51 @@ class TestErrorClassification:
         assert bundle.is_placeholder is False
         assert bundle.warning is None
 
-    def test_warning_dict_contains_required_fields(self) -> None:
-        bundle = CoverThumbnailBuilder().build(b"")
+
+class TestWarningFieldLengths:
+    """R6.3 caps: ``error_type`` ≤ 256 and ``error_message`` ≤ 2048 characters."""
+
+    @pytest.mark.parametrize(
+        "value, limit, expected",
+        [
+            ("hello", 2048, "hello"),
+            ("hello", 5, "hello"),
+            ("x" * 256, 256, "x" * 256),
+            ("x" * 5000, 2048, "x" * 2045 + "..."),
+            ("y" * 1000, 256, "y" * 253 + "..."),
+            ("z" * 4096, 1024, "z" * 1021 + "..."),
+            ("abcdef", 3, "abc"),
+        ],
+        ids=["short", "short-at-limit", "at-limit", "message", "error-type", "path", "no-room-for-suffix"],
+    )
+    def test_truncate_cuts_with_ellipsis_only_when_over_limit(
+        self, value: str, limit: int, expected: str
+    ) -> None:
+        assert cover_module._truncate(value, limit) == expected
+
+    def test_make_warning_caps_long_error_message(self) -> None:
+        warning = cover_module._make_warning("source_decode_error", "x" * 5000)
+        assert len(warning["error_message"]) == _ERROR_MESSAGE_LIMIT
+        assert warning["error_message"].endswith("...")
+        assert warning["fallback_action"] == "placeholder_written"
+
+    def test_make_warning_caps_long_error_type(self) -> None:
+        warning = cover_module._make_warning("y" * 1000, "boom")
+        assert len(warning["error_type"]) == _ERROR_TYPE_LIMIT
+        assert warning["error_type"].endswith("...")
+
+    def test_builder_clamps_message_for_overlong_missing_path(
+        self, tmp_path: Path
+    ) -> None:
+        # The synthesized "no such file" message exceeds the cap; the path
+        # never has to exist on disk.
+        bundle = CoverThumbnailBuilder().build(str(tmp_path / f"{'x' * 3000}.png"))
+        assert bundle.is_placeholder is True
         assert bundle.warning is not None
-        assert set(bundle.warning.keys()) >= {
-            "error_type",
-            "error_message",
-            "fallback_action",
-        }
+        assert bundle.warning["error_type"] == "source_unavailable"
+        assert len(bundle.warning["error_message"]) == _ERROR_MESSAGE_LIMIT
+        assert bundle.warning["error_message"].endswith("...")
         assert bundle.warning["fallback_action"] == "placeholder_written"
-
-    def test_warning_field_lengths_are_truncated(self) -> None:
-        # Build a synthetic warning via the public path: feed a deeply nested
-        # bad bytes blob. We cannot directly exercise the truncation through
-        # the natural decode path easily, so we call the helper directly.
-        truncated = cover_module._truncate("x" * 5000, 2048)
-        assert len(truncated) <= 2048
-        assert truncated.endswith("...")
-
-    def test_truncate_short_value_is_unchanged(self) -> None:
-        assert cover_module._truncate("short", 2048) == "short"
 
 
 class TestEncodeFailureFallback:
@@ -531,25 +630,14 @@ class TestMemoryFailurePropagation:
 class TestEncodedPngsAreRgbWithoutAlpha:
     """Every encoded PNG must decode to mode ``"RGB"`` (R2.6 — no alpha)."""
 
-    def test_rgb_source_rgb_outputs(self) -> None:
-        bundle = CoverThumbnailBuilder().build(Image.new("RGB", (50, 50), 128))
+    @pytest.mark.parametrize(
+        "mode, fill",
+        [("RGB", 128), ("RGBA", (10, 20, 30, 200)), ("L", 100)],
+    )
+    def test_every_source_mode_encodes_rgb_outputs(self, mode: str, fill) -> None:
+        bundle = CoverThumbnailBuilder().build(Image.new(mode, (50, 50), fill))
         for spec in _ALL_SPECS:
-            decoded = _decode_png(_bundle_field(bundle, spec))
-            assert decoded.mode == "RGB"
-
-    def test_rgba_source_rgb_outputs(self) -> None:
-        bundle = CoverThumbnailBuilder().build(
-            Image.new("RGBA", (50, 50), (10, 20, 30, 200))
-        )
-        for spec in _ALL_SPECS:
-            decoded = _decode_png(_bundle_field(bundle, spec))
-            assert decoded.mode == "RGB"
-
-    def test_grayscale_source_rgb_outputs(self) -> None:
-        bundle = CoverThumbnailBuilder().build(Image.new("L", (50, 50), 100))
-        for spec in _ALL_SPECS:
-            decoded = _decode_png(_bundle_field(bundle, spec))
-            assert decoded.mode == "RGB"
+            assert _decode_png(_bundle_field(bundle, spec)).mode == "RGB"
 
 
 def test_encoded_roles_preserve_direct_lanczos_pixels_on_translucent_edges():
@@ -564,3 +652,59 @@ def test_encoded_roles_preserve_direct_lanczos_pixels_on_translucent_edges():
         expected.paste(opaque.resize(size, Image.Resampling.LANCZOS),
                        ((spec.width - size[0]) // 2, (spec.height - size[1]) // 2))
         assert _decode_png(_bundle_field(bundle, spec)).tobytes() == expected.tobytes()
+
+
+# ---------------------------------------------------------------------------
+# Runtime cache for path sources
+# ---------------------------------------------------------------------------
+
+
+def _count_decodes(monkeypatch: pytest.MonkeyPatch) -> list[object]:
+    calls: list[object] = []
+    original_decode = cover_module._decode_source
+
+    def counting_decode(source):
+        calls.append(source)
+        return original_decode(source)
+
+    monkeypatch.setattr(cover_module, "_decode_source", counting_decode)
+    return calls
+
+
+def test_cover_thumbnail_builder_reuses_cached_path_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Repeated unchanged path sources should not be decoded again."""
+    cover_path = tmp_path / "cover.png"
+    Image.new("RGB", (32, 24), (255, 0, 0)).save(cover_path)
+    cover_module.clear_cover_thumbnail_cache()
+    calls = _count_decodes(monkeypatch)
+
+    builder = CoverThumbnailBuilder()
+    first = builder.build(str(cover_path))
+    second = builder.build(str(cover_path))
+
+    assert len(calls) == 1
+    assert first.thumbnail_3mf == second.thumbnail_3mf
+    assert first.plate_main == second.plate_main
+
+
+def test_cover_thumbnail_builder_invalidates_cached_path_when_file_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A changed cover image at the same path must rebuild the PNG bundle."""
+    cover_path = tmp_path / "cover.png"
+    Image.new("RGB", (32, 24), (255, 0, 0)).save(cover_path)
+    first_mtime_ns = os.stat(cover_path).st_mtime_ns
+    cover_module.clear_cover_thumbnail_cache()
+    calls = _count_decodes(monkeypatch)
+
+    builder = CoverThumbnailBuilder()
+    first = builder.build(str(cover_path))
+    Image.new("RGB", (32, 24), (0, 0, 255)).save(cover_path)
+    changed_mtime_ns = first_mtime_ns + 1_000_000_000
+    os.utime(cover_path, ns=(changed_mtime_ns, changed_mtime_ns))
+    second = builder.build(str(cover_path))
+
+    assert len(calls) == 2
+    assert first.thumbnail_3mf != second.thumbnail_3mf

@@ -2032,8 +2032,8 @@ async def convert_preview(
                 # Release every local that can alias the read-only memory maps
                 # before unlinking their artifacts; Windows refuses to delete a
                 # mapped file.
-                cache_data = raw_rgba = contours_data = None
-                _old_matched = _old_mm = _old_mask = _old_identity = None
+                cache_data = cache_with_originals = raw_rgba = contours_data = None
+                _old_matched = _old_mm = _old_mask = _old_identity = _identity = None
                 discard_project_resources(project_resources)
                 extra_temp_paths = (
                     temp_path,

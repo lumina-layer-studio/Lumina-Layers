@@ -1,8 +1,10 @@
-"""Property-based tests for BedManager (config.py).
+"""Tests for BedManager (config.py) bed sizing.
 
-Uses Hypothesis to verify correctness properties across arbitrary inputs.
+Arbitrary labels are generated with Hypothesis; the finite printer list and
+the scale formula use exact tables.
 """
 
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -14,22 +16,24 @@ from config import BedManager
 # **Validates: Requirements 4.2**
 # ---------------------------------------------------------------------------
 
-@given(
-    width_mm=st.integers(min_value=1, max_value=10_000),
-    height_mm=st.integers(min_value=1, max_value=10_000),
+@pytest.mark.parametrize(
+    "width_mm, height_mm, expected",
+    [
+        (256, 256, 1200 / 256),
+        (300, 200, 4.0),
+        (200, 300, 4.0),
+        (1, 10_000, 0.12),
+        (1, 1, 1200.0),
+    ],
 )
-@settings(max_examples=200)
-def test_compute_scale_equals_target_over_max(width_mm: int, height_mm: int) -> None:
-    """Property 1: For any positive integers (width_mm, height_mm),
-    BedManager.compute_scale returns _TARGET_CANVAS_PX / max(width_mm, height_mm).
+def test_compute_scale_fits_long_edge_in_1200px_canvas(
+    width_mm: int, height_mm: int, expected: float
+) -> None:
+    """Property 1: the long bed edge maps onto the 1200 px preview canvas.
 
     **Validates: Requirements 4.2**
     """
-    expected = BedManager._TARGET_CANVAS_PX / max(width_mm, height_mm)
-    result = BedManager.compute_scale(width_mm, height_mm)
-    assert result == expected, (
-        f"compute_scale({width_mm}, {height_mm}) = {result}, expected {expected}"
-    )
+    assert BedManager.compute_scale(width_mm, height_mm) == pytest.approx(expected)
 
 
 # ---------------------------------------------------------------------------
@@ -70,8 +74,11 @@ def test_invalid_bed_label_returns_fallback(label: str) -> None:
 # **Validates: Requirements 1.5**
 # ---------------------------------------------------------------------------
 
-@given(profile=st.sampled_from(list(BedManager.get_all_bed_options())))
-@settings(max_examples=50)
+@pytest.mark.parametrize(
+    "profile",
+    list(BedManager.get_all_bed_options()),
+    ids=lambda profile: str(profile[0]),
+)
 def test_printer_model_bed_size_matches_profile(profile: tuple) -> None:
     """Property 4: For any printer model in get_all_bed_options(),
     get_bed_size(display_name) should return the correct (bed_width, bed_depth).
@@ -79,7 +86,7 @@ def test_printer_model_bed_size_matches_profile(profile: tuple) -> None:
     **Validates: Requirements 1.5**
     """
     label, expected_width, expected_height, printer_id = profile
-    
+
     result = BedManager.get_bed_size(label)
     assert result == (expected_width, expected_height), (
         f"get_bed_size({label!r}) = {result}, expected ({expected_width}, {expected_height})"

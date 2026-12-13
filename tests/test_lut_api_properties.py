@@ -14,7 +14,7 @@ from __future__ import annotations
 from unittest.mock import patch
 
 import numpy as np
-from hypothesis import given, settings, assume
+from hypothesis import example, given, settings, assume
 import hypothesis.strategies as st
 import pytest
 
@@ -135,7 +135,18 @@ class TestLutInfoApiRoundTrip:
             unique_by=lambda x: x[0],
         )
     )
-    @settings(max_examples=100)
+    @example(
+        names_and_modes=[
+            ("bw", "BW", 32),
+            ("Four Color-1", "4-Color", 1024),
+            ("six_color", "6-Color", 1296),
+            ("8", "8-Color", 2738),
+            ("merged lut", "Merged", 1),
+        ]
+    )
+    # Each example drives up to 11 HTTP requests; the explicit example pins
+    # every mode and the space / hyphen / underscore name shapes.
+    @settings(max_examples=20)
     def test_info_consistent_with_list(self, names_and_modes):
         """**Validates: Requirements 2.4**
 

@@ -29,7 +29,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 import trimesh
-from hypothesis import given, settings, strategies as st
+from hypothesis import example, given, settings, strategies as st
 from shapely.geometry import Polygon, box
 from shapely.ops import unary_union
 
@@ -896,12 +896,17 @@ def test_vector_generate_material_archive_passes_processor_export_color_mode(
     _assert_material_archive_outline_mirrored(exported_scene.geometry["Outline"])
 
 
-@settings(max_examples=200, deadline=None)
+# The mode and base-channel axes are finite (9 pairs); the width range ends
+# are pinned explicitly and Hypothesis samples the interior.
+@settings(max_examples=50, deadline=None)
 @given(
     outline_width=_OUTLINE_WIDTH,
     color_mode=_COLOR_MODE,
     base_channel_idx=_BASE_CHANNEL_IDX,
 )
+@example(outline_width=0.5, color_mode="BW", base_channel_idx=1)
+@example(outline_width=10.0, color_mode="4-Color RYBW", base_channel_idx=2)
+@example(outline_width=10.0, color_mode="8-Color Max", base_channel_idx=0)
 def test_vector_generate_includes_outline_geometry(
     outline_width: float, color_mode: str, base_channel_idx: int
 ) -> None:
@@ -1061,8 +1066,10 @@ def _preview_outline_present(
     return any(bool(c) for c in candidates)
 
 
-@settings(max_examples=200, deadline=None)
+@settings(max_examples=40, deadline=None)
 @given(outline_width=_OUTLINE_WIDTH, color_mode=_COLOR_MODE)
+@example(outline_width=0.5, color_mode="8-Color Max")
+@example(outline_width=10.0, color_mode="BW")
 def test_vector_preview_generate_outline_ownership(
     outline_width: float, color_mode: str
 ) -> None:

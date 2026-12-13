@@ -879,7 +879,8 @@ def test_load_native_bundle_exact_lookup_keeps_non_exact_selected_dbs_when_exact
 def test_load_lut_native_stage_model_uses_requested_bundle_mode_for_exact_lookup() -> None:
     """Native stage-model sources should select the matching bundle ColorDB for the requested mode."""
     path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "models",
@@ -974,7 +975,8 @@ def test_native_predictive_runtime_without_db_baseline_falls_back_to_runtime_onl
 def test_load_lut_native_model_package_uses_runtime_defaults_when_model_threshold_margin_unset() -> None:
     """Unset or negative overrides should keep the runtime package default threshold and margin."""
     path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "model_packs",
@@ -999,7 +1001,8 @@ def test_load_lut_native_model_package_uses_runtime_defaults_when_model_threshol
 def test_reference_colordb_does_not_bind_incompatible_global_predictive_assets() -> None:
     """A 4-color ReferenceDB source should not auto-bind an incompatible 8-color package/stage model."""
     path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "dbs",
@@ -1025,7 +1028,8 @@ def test_reference_colordb_does_not_bind_incompatible_global_predictive_assets()
 def test_reference_colordb_preview_uses_palette_colors_and_in_range_layer_indices() -> None:
     """ReferenceDB preview cache should keep layer indices within palette range and expose non-white preview colors."""
     lut_path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "dbs",
@@ -1075,7 +1079,8 @@ def test_reference_colordb_preview_uses_palette_colors_and_in_range_layer_indice
 def test_native_model_package_preview_preserves_palette_order_colors() -> None:
     """Direct native msgpack sources should preserve package palette order when deriving preview colors."""
     lut_path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "model_packs",
@@ -1122,7 +1127,8 @@ def test_native_model_package_preview_preserves_palette_order_colors() -> None:
 def test_native_model_package_preview_uses_bundle_exact_lookup_instead_of_monochrome_blue() -> None:
     """ReferencePack previews should use vendor-bundle ColorDB lookup, not the tiny synthetic package LUT."""
     lut_path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "model_packs",

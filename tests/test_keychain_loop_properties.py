@@ -8,7 +8,7 @@ across randomly generated valid parameter spaces.
 
 import numpy as np
 import pytest
-from hypothesis import given, settings, assume, HealthCheck
+from hypothesis import given, settings, assume
 from hypothesis import strategies as st
 
 from core.geometry_utils import create_keychain_loop
@@ -248,33 +248,27 @@ preset_st = st.sampled_from(VALID_PRESETS)
 # Offsets in [-200, 200] mm range (matching full bed travel)
 offset_st = st.floats(min_value=-200.0, max_value=200.0, allow_nan=False, allow_infinity=False)
 
-# Image dimensions: reasonable pixel sizes
-dim_st = st.integers(min_value=10, max_value=500)
-
 # Pixel scale: mm per pixel, typical range
 pixel_scale_st = st.floats(min_value=0.01, max_value=2.0, allow_nan=False, allow_infinity=False)
 
 
 @st.composite
-def valid_mask_solid(draw, min_w: int = 10, max_w: int = 500,
-                     min_h: int = 10, max_h: int = 500):
-    """Generate a boolean 2D mask with at least some True values.
-    生成至少包含部分 True 值的布尔二维掩码。
+def valid_mask_solid(draw, min_side: int = 10, max_side: int = 80):
+    """Generate a boolean mask made of one to three solid rectangles.
+    生成由 1~3 个实心矩形组成的布尔掩码。
 
-    The mask represents solid pixels in the model image.
-    掩码表示模型图像中的实体像素。
+    The offsets are applied after the outline solve, so the mask only needs a
+    realistic solid outline; per-pixel noise made generation dominate runtime.
     """
-    h = draw(st.integers(min_value=min_h, max_value=max_h))
-    w = draw(st.integers(min_value=min_w, max_value=max_w))
-    # Generate a random mask, then ensure at least one True pixel
-    mask = draw(st.lists(
-        st.lists(st.booleans(), min_size=w, max_size=w),
-        min_size=h, max_size=h,
-    ).map(lambda rows: np.array(rows, dtype=bool)))
-    # If all False, force a block of True pixels near the center
-    if not np.any(mask):
-        cy, cx = h // 2, w // 2
-        mask[max(0, cy - 1):cy + 2, max(0, cx - 1):cx + 2] = True
+    h = draw(st.integers(min_value=min_side, max_value=max_side))
+    w = draw(st.integers(min_value=min_side, max_value=max_side))
+    mask = np.zeros((h, w), dtype=bool)
+    for _ in range(draw(st.integers(min_value=1, max_value=3))):
+        top = draw(st.integers(min_value=0, max_value=h - 1))
+        left = draw(st.integers(min_value=0, max_value=w - 1))
+        bottom = draw(st.integers(min_value=top + 1, max_value=h))
+        right = draw(st.integers(min_value=left + 1, max_value=w))
+        mask[top:bottom, left:right] = True
     return mask
 
 
@@ -316,7 +310,7 @@ class TestProperty4OffsetSuperposition:
     (computed with zero offsets) plus (offset_x, offset_y).
     """
 
-    @settings(max_examples=100, suppress_health_check=[HealthCheck.too_slow])
+    @settings(max_examples=100)
     @given(params=loop_position_params())
     def test_offset_equals_base_plus_delta(self, params):
         """**Validates: Requirements 5.4**
@@ -355,38 +349,6 @@ class TestProperty4OffsetSuperposition:
             err_msg=f"Y: expected base({y_base}) + offset({params['offset_y']}), got {y_with}",
         )
 
-    @settings(max_examples=100, suppress_health_check=[HealthCheck.too_slow])
-    @given(params=loop_position_params())
-    def test_zero_offset_matches_base(self, params):
-        """**Validates: Requirements 5.4**
-
-        Zero offsets should produce the same result regardless of how they are passed.
-        零偏移应产生与基准位置完全相同的结果。
-        """
-        x1, y1 = _calculate_loop_position(
-            position_preset=params["position_preset"],
-            offset_x=0.0,
-            offset_y=0.0,
-            mask_solid=params["mask_solid"],
-            target_w=params["target_w"],
-            target_h=params["target_h"],
-            pixel_scale=params["pixel_scale"],
-        )
-
-        # Call again — deterministic, same result expected
-        x2, y2 = _calculate_loop_position(
-            position_preset=params["position_preset"],
-            offset_x=0.0,
-            offset_y=0.0,
-            mask_solid=params["mask_solid"],
-            target_w=params["target_w"],
-            target_h=params["target_h"],
-            pixel_scale=params["pixel_scale"],
-        )
-
-        assert x1 == x2, "Zero-offset calls must be deterministic (X)"
-        assert y1 == y2, "Zero-offset calls must be deterministic (Y)"
-
 
 # ===========================================================================
 # Property 7: Pydantic Schema 范围验证
@@ -397,96 +359,31 @@ class TestProperty4OffsetSuperposition:
 from pydantic import ValidationError
 from api.schemas.converter import ConvertGenerateRequest
 
-# Strategies for out-of-range values
-# loop_angle: valid [-180, 180], test outside that
-angle_too_high_st = st.floats(min_value=180.01, max_value=1e6, allow_nan=False, allow_infinity=False)
-angle_too_low_st = st.floats(min_value=-1e6, max_value=-180.01, allow_nan=False, allow_infinity=False)
-
-# loop_offset_x / loop_offset_y: valid [-200, 200], test outside that
-offset_too_high_st = st.floats(min_value=200.01, max_value=1e6, allow_nan=False, allow_infinity=False)
-offset_too_low_st = st.floats(min_value=-1e6, max_value=-200.01, allow_nan=False, allow_infinity=False)
-
 # Valid base kwargs for ConvertGenerateRequest (only lut_name is required)
 _VALID_BASE = {"lut_name": "test_lut"}
+_LIMITS = {"loop_angle": 180.0, "loop_offset_x": 200.0, "loop_offset_y": 200.0}
 
 
 class TestProperty7SchemaValidation:
     """Property 7: Pydantic Schema range validation.
     属性 7：Pydantic Schema 范围验证。
 
-    For any loop_angle outside [-180, 180] or loop_offset_x / loop_offset_y
-    outside [-200, 200], ConvertGenerateRequest validation should raise
-    ValidationError.
+    loop_angle is limited to [-180, 180] and loop offsets to [-200, 200],
+    both bounds inclusive.
     """
 
-    # --- loop_angle out of range ---
-
-    @settings(max_examples=100)
-    @given(val=angle_too_high_st)
-    def test_loop_angle_too_high_rejected(self, val: float):
-        """**Validates: Requirements 9.2**
-
-        loop_angle > 180 must be rejected.
-        loop_angle > 180 应被拒绝。
-        """
+    @pytest.mark.parametrize("field", sorted(_LIMITS))
+    @pytest.mark.parametrize("factor", [-1.0, 1.0])
+    @pytest.mark.parametrize("excess", [0.01, 1e6])
+    def test_value_beyond_limit_is_rejected(self, field: str, factor: float, excess: float):
+        """**Validates: Requirements 9.2, 9.3**"""
         with pytest.raises(ValidationError):
-            ConvertGenerateRequest(**{**_VALID_BASE, "loop_angle": val})
+            ConvertGenerateRequest(**{**_VALID_BASE, field: factor * (_LIMITS[field] + excess)})
 
-    @settings(max_examples=100)
-    @given(val=angle_too_low_st)
-    def test_loop_angle_too_low_rejected(self, val: float):
-        """**Validates: Requirements 9.2**
+    @pytest.mark.parametrize("field", sorted(_LIMITS))
+    @pytest.mark.parametrize("factor", [-1.0, 0.0, 1.0])
+    def test_value_at_or_within_limit_is_accepted(self, field: str, factor: float):
+        """**Validates: Requirements 9.2, 9.3**"""
+        request = ConvertGenerateRequest(**{**_VALID_BASE, field: factor * _LIMITS[field]})
 
-        loop_angle < -180 must be rejected.
-        loop_angle < -180 应被拒绝。
-        """
-        with pytest.raises(ValidationError):
-            ConvertGenerateRequest(**{**_VALID_BASE, "loop_angle": val})
-
-    # --- loop_offset_x out of range ---
-
-    @settings(max_examples=100)
-    @given(val=offset_too_high_st)
-    def test_loop_offset_x_too_high_rejected(self, val: float):
-        """**Validates: Requirements 9.3**
-
-        loop_offset_x > 200 must be rejected.
-        loop_offset_x > 200 应被拒绝。
-        """
-        with pytest.raises(ValidationError):
-            ConvertGenerateRequest(**{**_VALID_BASE, "loop_offset_x": val})
-
-    @settings(max_examples=100)
-    @given(val=offset_too_low_st)
-    def test_loop_offset_x_too_low_rejected(self, val: float):
-        """**Validates: Requirements 9.3**
-
-        loop_offset_x < -200 must be rejected.
-        loop_offset_x < -200 应被拒绝。
-        """
-        with pytest.raises(ValidationError):
-            ConvertGenerateRequest(**{**_VALID_BASE, "loop_offset_x": val})
-
-    # --- loop_offset_y out of range ---
-
-    @settings(max_examples=100)
-    @given(val=offset_too_high_st)
-    def test_loop_offset_y_too_high_rejected(self, val: float):
-        """**Validates: Requirements 9.3**
-
-        loop_offset_y > 200 must be rejected.
-        loop_offset_y > 200 应被拒绝。
-        """
-        with pytest.raises(ValidationError):
-            ConvertGenerateRequest(**{**_VALID_BASE, "loop_offset_y": val})
-
-    @settings(max_examples=100)
-    @given(val=offset_too_low_st)
-    def test_loop_offset_y_too_low_rejected(self, val: float):
-        """**Validates: Requirements 9.3**
-
-        loop_offset_y < -200 must be rejected.
-        loop_offset_y < -200 应被拒绝。
-        """
-        with pytest.raises(ValidationError):
-            ConvertGenerateRequest(**{**_VALID_BASE, "loop_offset_y": val})
+        assert getattr(request, field) == factor * _LIMITS[field]

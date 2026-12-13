@@ -178,6 +178,23 @@ describe("saved material selections", () => {
     expect(props.onConfirm).toHaveBeenCalledWith(["moved-red", yellow.directory_name]);
   });
 
+  it("blocks a moved preset profile that now shares a product with another selected profile", () => {
+    const [red, yellow] = SINGLE_TYPE_MATERIALS;
+    const original = new Map([red, yellow].map((item) => [item.directory_name, item]));
+    writeMaterialSelectionPresets([{ name: "Regrouped profiles", materials: snapshotMaterialSelection([...original.keys()], original)! }]);
+    const yellowGrouped = { ...yellow, material_product_id: "shared-product" };
+    const redMoved = { ...red, directory_name: "moved-red", material_product_id: " shared-product " };
+    const { props, rerender } = renderPicker({ materials: [redMoved, yellowGrouped] });
+    openPresets();
+    expect(screen.getByText(/有 1 个档案不可用/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "应用预设" })).toBeDisabled();
+    expect(props.onConfirm).not.toHaveBeenCalled();
+    rerender(<MaterialPickerDialog {...props} materials={[{ ...redMoved, material_product_id: "other-product" }, yellowGrouped]} />);
+    fireEvent.click(screen.getByRole("button", { name: "应用预设" }));
+    fireEvent.click(screen.getByRole("button", { name: "完成" }));
+    expect(props.onConfirm).toHaveBeenCalledWith(["moved-red", yellow.directory_name]);
+  });
+
   it("confirms deletion, keeps stored presets on write failure, and does not change the current selection", () => {
     const dir = SINGLE_TYPE_MATERIALS[0].directory_name;
     const { props } = renderPicker({ initialSelected: [dir] });

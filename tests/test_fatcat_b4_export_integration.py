@@ -12,6 +12,7 @@ import pytest
 import trimesh
 from PIL import Image
 
+from fatcat_native_source_fixtures import NATIVE_SOURCE_VERSIONS, NATIVE_TARGET_FILES
 from utils.bambu_3mf_writer import BambuStudio3MFWriter
 
 
@@ -244,13 +245,13 @@ def test_target_calls_cpp_metadata_and_writer_once(
 
         slice_root = ET.fromstring(package.read("Metadata/slice_info.config"))
         headers = slice_root.findall("header/header_item")
-        client_version = "02.08.01.55" if slicer == "OrcaSlicer" else "02.09.02.62"
+        client_version = "02.08.01.55" if slicer == "OrcaSlicer" else NATIVE_SOURCE_VERSIONS["BambuStudio"]
         expected_headers = [
             ("X-BBL-Client-Type", "slicer"),
             ("X-BBL-Client-Version", client_version),
         ]
         if slicer == "OrcaSlicer":
-            expected_headers.append(("OrcaSlicer-Version", "2.5.3"))
+            expected_headers.append(("OrcaSlicer-Version", NATIVE_SOURCE_VERSIONS["OrcaSlicer"]))
             assert project["precise_outer_wall"] == "0"
             assert "precise_outer_wall" in project["different_settings_to_system"][0].split(";")
             assert len(project["filament_flow_ratio"]) == active_count
@@ -276,7 +277,7 @@ def test_target_calls_cpp_metadata_and_writer_once(
             "Thumbnail_Small": "/Auxiliaries/.thumbnails/thumbnail_small.png",
         }
         if slicer == "OrcaSlicer":
-            expected_metadata["OrcaSlicer"] = "2.5.3"
+            expected_metadata["OrcaSlicer"] = NATIVE_SOURCE_VERSIONS["OrcaSlicer"]
         assert metadata == expected_metadata
         model_settings = ET.fromstring(
             package.read("Metadata/model_settings.config")
@@ -379,11 +380,7 @@ def test_target_calls_cpp_metadata_and_writer_once(
         for actual, expected in zip(actual_ranges, range_data["ranges"]):
             assert float(actual.attrib["min_z"]) == pytest.approx(expected["min_z"])
             assert float(actual.attrib["max_z"]) == pytest.approx(expected["max_z"])
-            target_filename = (
-                "bambu-studio-02.09.02.62.json"
-                if slicer == "BambuStudio"
-                else "orca-slicer-2.5.3.json"
-            )
+            target_filename = NATIVE_TARGET_FILES[slicer]
             fatcat_module = importlib.import_module("fatcat_metadata")
             target_path = (
                 Path(fatcat_module.__file__).resolve().parent

@@ -4,6 +4,34 @@ import json
 from pathlib import Path
 
 
+# Native slicer source versions bundled with the installed Fat Cat package.
+# Update here when Fat Cat adopts a new native snapshot.
+NATIVE_SOURCE_VERSIONS = {
+    "BambuStudio": "02.09.02.62", "OrcaSlicer": "2.5.3", "QIDIStudio": "02.07.02.73",
+    "ElegooSlicer": "1.5.3.5", "AnycubicSlicerNext": "2.0.0.7", "FlashStudio": "1.7.23",
+    "SnapmakerOrca": "2.4.2", "PrusaSlicer": "3.0.0-alpha15",
+}
+NATIVE_TARGET_FILES = {
+    "BambuStudio": f"bambu-studio-{NATIVE_SOURCE_VERSIONS['BambuStudio']}.json",
+    "OrcaSlicer": f"orca-slicer-{NATIVE_SOURCE_VERSIONS['OrcaSlicer']}.json",
+}
+
+# Bambu machines first routed in B7, and the P1P/X1-family aliases added in
+# B73 (registry machine suffix -> Lumina printer id).
+B7_MACHINES = ("a1-mini", "a1", "p1s")
+B73_PRINTERS = {"p1p": "bambu-p1p", "x1": "bambu-lab-x1",
+                "x1-carbon": "bambu-x1c", "x1e": "bambu-x1e"}
+
+
+def bambu_registry_devices(machines):
+    """Registry devices for the given Bambu machines on BambuStudio and OrcaSlicer."""
+    from core.machine_registry import load_machine_registry, resolve_machine_registry_root
+
+    registry = load_machine_registry(resolve_machine_registry_root() / "registry.json")
+    selected = {f"{s}:bbl:bambu-lab-{m}" for s in ("BambuStudio", "OrcaSlicer") for m in machines}
+    return [d for d in registry.devices_by_id.values() if d.machine_profile_id in selected]
+
+
 def complete_native_project(writer, material_types, colours=None, *, material_plate_uid=None):
     """Compose a full native slot set and give it the imported-3MF list shape.
 
@@ -54,10 +82,7 @@ def assert_source_material_snapshot(final, source, *, slicer, output_slots):
     """Compare custom-source material fields using their declared slot roles."""
     import fatcat_metadata
 
-    target_name = {
-        "BambuStudio": "bambu-studio-02.09.02.62.json",
-        "OrcaSlicer": "orca-slicer-2.5.3.json",
-    }[slicer]
+    target_name = NATIVE_TARGET_FILES[slicer]
     target = json.loads((Path(fatcat_metadata.__file__).parent / "fatcat_metadata_data"
                          / "translations" / "targets" / target_name).read_text(encoding="utf-8"))
     rules = target["package_dialect"]["filament_snapshot"]["array_rules"]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import json
@@ -242,6 +243,20 @@ def test_failed_seed_can_retry_after_correcting_hash(monkeypatch, tmp_path):
     assert install_material_seed_if_needed(materials_dir=str(root))["installed_count"] == 1
 
 
+def _symlink_or_skip(link: Path, target: Path, *, target_is_directory: bool = False) -> None:
+    """Create a symlink, skipping only when the platform refuses symlinks."""
+    try:
+        link.symlink_to(target, target_is_directory=target_is_directory)
+    except OSError as exc:
+        # 1314 = ERROR_PRIVILEGE_NOT_HELD on Windows without Developer Mode.
+        if getattr(exc, "winerror", None) != 1314 and exc.errno not in {
+            errno.EOPNOTSUPP, errno.ENOTSUP,
+        }:
+            raise
+        kind = "Directory" if target_is_directory else "File"
+        pytest.skip(f"{kind} symlink creation is unavailable")
+
+
 def test_material_bundle_accepts_resolved_directory_alias(tmp_path: Path) -> None:
     """A directory alias and its canonical path must identify the same bundle."""
     seed_path = tmp_path / "seed.zip"
@@ -251,10 +266,7 @@ def test_material_bundle_accepts_resolved_directory_alias(tmp_path: Path) -> Non
         archive.extractall(extracted)
         manifest = json.loads(archive.read("lumina_material_bundle.json"))
     alias = tmp_path / "alias"
-    try:
-        alias.symlink_to(extracted, target_is_directory=True)
-    except OSError:
-        pytest.skip("Directory symlink creation is unavailable")
+    _symlink_or_skip(alias, extracted, target_is_directory=True)
 
     _verify_material_bundle_package(
         extracted_root=alias, package=manifest["packages"][0]
@@ -272,10 +284,7 @@ def test_material_bundle_still_rejects_stage_file_outside_root(tmp_path: Path) -
     stage_file = extracted / "materials/SeedBrand/seed-pla/stage_A_parameters.json"
     outside = tmp_path / "outside.json"
     stage_file.rename(outside)
-    try:
-        stage_file.symlink_to(outside)
-    except OSError:
-        pytest.skip("File symlink creation is unavailable")
+    _symlink_or_skip(stage_file, outside)
 
     with pytest.raises(ValueError, match="inside the material directory"):
         _verify_material_bundle_package(
@@ -291,10 +300,7 @@ def test_material_seed_full_install_and_export_with_temp_directory_alias(
     canonical = tmp_path / "long-directory-name"
     canonical.mkdir()
     alias = tmp_path / "SHORT~1"
-    try:
-        alias.symlink_to(canonical, target_is_directory=True)
-    except OSError:
-        pytest.skip("Directory symlink creation is unavailable")
+    _symlink_or_skip(alias, canonical, target_is_directory=True)
     monkeypatch.setattr(material_files, "TEMP_DIR", str(alias))
     seed_path = tmp_path / "seed.zip"
     seed_sha256 = _write_seed_archive(seed_path)
@@ -343,12 +349,12 @@ def test_material_bundle_copy_rejects_files_outside_canonical_material(
     if escape_kind == "sibling":
         relative_path = "outside/secret.json"
     else:
-        link = material_dir / "linked"
-        try:
-            link.symlink_to(outside if escape_kind == "directory_symlink" else outside / "secret.json",
-                            target_is_directory=escape_kind == "directory_symlink")
-        except OSError:
-            pytest.skip("Symlink creation is unavailable")
+        is_directory = escape_kind == "directory_symlink"
+        _symlink_or_skip(
+            material_dir / "linked",
+            outside if is_directory else outside / "secret.json",
+            target_is_directory=is_directory,
+        )
         relative_path = "materials/brand/material/linked"
         if escape_kind == "directory_symlink":
             relative_path += "/secret.json"

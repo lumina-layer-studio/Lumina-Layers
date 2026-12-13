@@ -411,7 +411,6 @@ def test_candidate_runtime_lookup_honors_hue_reranking(monkeypatch) -> None:
         candidate_cache,
         "_hue_aware_rerank",
         _rerank_stub,
-        raising=False,
     )
 
     runtime.lookup(
@@ -443,7 +442,6 @@ def test_candidate_runtime_lookup_honors_neighbor_coherence(monkeypatch) -> None
         candidate_cache,
         "_neighbor_coherence_refine",
         _coherence_stub,
-        raising=False,
     )
 
     runtime.lookup(
@@ -481,7 +479,6 @@ def test_candidate_runtime_neighbor_coherence_uses_local_candidate_pool(
         candidate_cache,
         "_neighbor_coherence_refine",
         _coherence_stub,
-        raising=False,
     )
 
     runtime.lookup(

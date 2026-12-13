@@ -38,7 +38,7 @@ async def _compute_pid() -> int:
 async def test_material_computation_runs_in_a_worker_process(monkeypatch: pytest.MonkeyPatch) -> None:
     pool = WorkerPoolManager(max_workers=1)
     pool.start()
-    monkeypatch.setattr(single_stage, "get_worker_pool", lambda: pool, raising=False)
+    monkeypatch.setattr(single_stage, "get_worker_pool", lambda: pool)
     try:
         assert await _compute_pid() != os.getpid()
     finally:

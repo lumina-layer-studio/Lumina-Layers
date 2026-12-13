@@ -653,7 +653,7 @@ class TestFillRuleSubpathMerging:
             prepared_inputs.append(geom)
             return PreparedGeometry(geom)
 
-        monkeypatch.setattr(vector_engine, "prep", fake_prep, raising=False)
+        monkeypatch.setattr(vector_engine, "prep", fake_prep)
 
         merged = _combine_evenodd_polygons([outer, *holes])
 
@@ -926,7 +926,6 @@ class TestNormalizeContours:
             vector_engine,
             "resolve_task_parallelism_plan",
             lambda *_args, **_kwargs: SimpleNamespace(workers=4),
-            raising=False,
         )
         monkeypatch.setattr(
             vector_engine,
@@ -1075,7 +1074,7 @@ class TestNormalizeContours:
             calls.append((list(geometries), close_delta_mm))
             return [geom.buffer(0) for geom in geometries]
 
-        monkeypatch.setattr(vector_engine, "_normalize_contours_many", fake_normalize_many, raising=False)
+        monkeypatch.setattr(vector_engine, "_normalize_contours_many", fake_normalize_many)
 
         result = VectorProcessor._postprocess_clipped_shapes(
             [

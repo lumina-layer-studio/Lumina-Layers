@@ -68,12 +68,11 @@ def test_rectangle_merging_uses_the_compiled_exact_kernel(monkeypatch) -> None:
         calls.append(candidate)
         return expected.copy()
 
-    monkeypatch.setattr(layered_meshing, "_NUMBA_AVAILABLE", True, raising=False)
+    monkeypatch.setattr(layered_meshing, "_NUMBA_AVAILABLE", True)
     monkeypatch.setattr(
         layered_meshing,
         "_greedy_rectangles_numba",
         compiled_kernel,
-        raising=False,
     )
 
     actual = layered_meshing.merge_boolean_rectangles(mask)
@@ -153,7 +152,6 @@ def test_patch_edge_splitting_uses_the_compiled_exact_kernel(monkeypatch) -> Non
         layered_meshing,
         "_split_patch_edges_numba",
         compiled_kernel,
-        raising=False,
     )
 
     actual = layered_meshing._split_patch_edges(

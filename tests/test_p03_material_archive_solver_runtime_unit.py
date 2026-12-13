@@ -154,7 +154,6 @@ class TestP03BoundedRuntimeFallback:
             lambda **kwargs: (_ for _ in ()).throw(
                 AssertionError("old temporary exhaustive cache must not build")
             ),
-            raising=False,
         )
         monkeypatch.setattr(
             "core.material_lut_provider.load_solver_runtime",
@@ -199,7 +198,6 @@ class TestP03BoundedRuntimeFallback:
             lambda **kwargs: (_ for _ in ()).throw(
                 AssertionError("old temporary exhaustive cache must not build")
             ),
-            raising=False,
         )
         monkeypatch.setattr(
             "core.material_lut_provider.load_solver_runtime",
@@ -243,7 +241,6 @@ class TestP03BoundedRuntimeGuards:
             lambda **kwargs: (_ for _ in ()).throw(
                 AssertionError("old temporary exhaustive cache must not build")
             ),
-            raising=False,
         )
         monkeypatch.setattr(
             "core.material_lut_provider.load_solver_runtime",
@@ -293,7 +290,6 @@ class TestP03BoundedRuntimeGuards:
             lambda **kwargs: (_ for _ in ()).throw(
                 AssertionError("old temporary exhaustive cache must not build")
             ),
-            raising=False,
         )
         monkeypatch.setattr(
             "core.material_lut_provider.load_solver_runtime",
@@ -382,7 +378,6 @@ class TestP03BoundedRuntimeGuards:
             lambda **kwargs: (_ for _ in ()).throw(
                 AssertionError("old temporary exhaustive cache must not build")
             ),
-            raising=False,
         )
         monkeypatch.setattr(
             "core.material_lut_provider.load_solver_runtime",

@@ -23,8 +23,8 @@ union of:
 * ``modeling_mode == vector`` with ``enable_outline=false`` (vector
   without outline intent).
 
-Both halves are sampled below — the first via two PBT functions, the
-second via a dedicated PBT function so the strategies stay clean. A
+Both halves are sampled by the sanitizer properties below, and the
+end-to-end ticket round-trip runs every finite case of the domain. A
 plain (non-Hypothesis) anchor for ticket LUM-20260527-001's nearest
 non-bug-condition cousin (``modeling_mode=high-fidelity``,
 ``enable_outline=true``, ``outline_width=2.0``) is also included.
@@ -74,7 +74,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from hypothesis import HealthCheck, given, settings
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from api.routers.feedback import BugReportRequest
@@ -479,66 +479,45 @@ def _assert_end_to_end_round_trip(
     return ticket_json
 
 
-def _build_non_bug_condition_advanced_params(
-    case: dict[str, Any],
-) -> dict[str, Any]:
-    """Wrap a domain ``case`` into a full grouped ``advanced_params`` payload.
+# The end-to-end half of the domain is small: every non-vector mode with outline
+# on or off, and vector without outline intent, each with and without a width.
+# Exhaustive cases with a fresh feedback root replace 2 x 50 Hypothesis examples
+# that shared one function-scoped root and kept accumulating tickets.
+_ROUND_TRIP_CASES = [
+    *(
+        {"modeling_mode": mode, "enable_outline": enabled, "outline_width": width}
+        for mode in _NON_VECTOR_MODES
+        for enabled in (True, False)
+        for width in (None, 7.25)
+    ),
+    *(
+        {"modeling_mode": _VECTOR_MODE, "enable_outline": False, "outline_width": width}
+        for width in (None, 0.5, 10.0)
+    ),
+]
 
-    将域 case 包装为完整 grouped ``advanced_params`` 载荷。
-    """
-    return _build_advanced_params(case)
 
-
-@given(case=_non_vector_outline_strategy())
-@settings(
-    max_examples=50,
-    deadline=None,
-    suppress_health_check=[HealthCheck.function_scoped_fixture],
+@pytest.mark.parametrize(
+    "case",
+    _ROUND_TRIP_CASES,
+    ids=lambda case: f"{case['modeling_mode']}-outline_{case['enable_outline']}-width_{case['outline_width']}",
 )
-def test_round_trip_non_vector_outline_preservation(
+def test_round_trip_preserves_outline_outside_bug_condition(
     case: dict[str, Any],
     client: TestClient,
     feedback_root: Path,
     repro_root: Path,
 ) -> None:
-    """Property: full submit -> finalize -> load_bug_repro round-trip is
-    identity-on-outline for the ``modeling_mode != vector`` half of the
-    non-bug-condition domain.
+    """Full submit -> finalize -> load_bug_repro round-trip is identity-on-outline
+    across the non-bug-condition domain.
 
-    属性：``modeling_mode != vector`` 半域下，submit -> finalize ->
-    load_bug_repro 的完整 round-trip 对 outline 组保持身份。
-
-    Validates: Requirements 3.4 (Unchanged Behavior — bug-report path).
-    """
-    advanced_params = _build_non_bug_condition_advanced_params(case)
-    _assert_end_to_end_round_trip(
-        client, feedback_root, repro_root, advanced_params,
-    )
-
-
-@given(case=_vector_no_outline_strategy())
-@settings(
-    max_examples=50,
-    deadline=None,
-    suppress_health_check=[HealthCheck.function_scoped_fixture],
-)
-def test_round_trip_vector_without_outline_preservation(
-    case: dict[str, Any],
-    client: TestClient,
-    feedback_root: Path,
-    repro_root: Path,
-) -> None:
-    """Property: full round-trip is identity-on-outline for the
-    ``vector + enable_outline=false`` half of the non-bug-condition domain.
-
-    属性：``vector + enable_outline=false`` 半域下，完整 round-trip 对
-    outline 组保持身份。
+    非 bug-condition 域下，submit -> finalize -> load_bug_repro 的完整
+    round-trip 对 outline 组保持身份。
 
     Validates: Requirements 3.4 (Unchanged Behavior — bug-report path).
     """
-    advanced_params = _build_non_bug_condition_advanced_params(case)
     _assert_end_to_end_round_trip(
-        client, feedback_root, repro_root, advanced_params,
+        client, feedback_root, repro_root, _build_advanced_params(case),
     )
 
 

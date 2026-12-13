@@ -1,12 +1,12 @@
 import { describe, it, beforeEach, vi, expect } from "vitest";
-import { useConverterStore } from "../stores/converter";
-import type { ConverterState } from "../stores/converter";
+import { useConverterStore } from "../converter";
+import type { ConverterState } from "../converter";
 import type {
   ColorReplaceResponse,
   RecipeOverrideApplyResponse,
-} from "../api/types";
+} from "../../api/types";
 
-vi.mock("../api/converter", () => ({
+vi.mock("../../api/converter", () => ({
   fetchLutList: vi.fn(),
   convertPreview: vi.fn(),
   convertGenerate: vi.fn(),
@@ -30,7 +30,7 @@ import {
   replaceColor,
   replaceColorsBatch,
   applyRecipeOverride,
-} from "../api/converter";
+} from "../../api/converter";
 
 const mockReplaceColor = vi.mocked(replaceColor);
 const mockReplaceColorsBatch = vi.mocked(replaceColorsBatch);

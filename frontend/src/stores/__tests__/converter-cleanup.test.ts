@@ -7,8 +7,8 @@ const beaconCleanupSessionFilesMock = vi.hoisted(() => vi.fn());
 const convertPuzzleLayoutPreviewMock = vi.hoisted(() => vi.fn());
 const closeSessionMock = vi.hoisted(() => vi.fn());
 
-vi.mock("../api/converter", async () => {
-  const actual = await vi.importActual<typeof import("../api/converter")>("../api/converter");
+vi.mock("../../api/converter", async () => {
+  const actual = await vi.importActual<typeof import("../../api/converter")>("../../api/converter");
   return {
     ...actual,
     cleanupSessionFiles: cleanupSessionFilesMock,
@@ -18,17 +18,17 @@ vi.mock("../api/converter", async () => {
   };
 });
 
-vi.mock("../api/session", () => ({
+vi.mock("../../api/session", () => ({
   closeSession: closeSessionMock,
 }));
 
 async function loadStore() {
-  const mod = await import("../stores/converter");
+  const mod = await import("../converter");
   return mod.useConverterStore;
 }
 
 async function loadPuzzlePreviewHook() {
-  const mod = await import("../hooks/usePuzzleLayoutPreview");
+  const mod = await import("../../hooks/usePuzzleLayoutPreview");
   return mod.usePuzzleLayoutPreview;
 }
 
@@ -128,7 +128,7 @@ describe("converter store cleanup behavior", () => {
 
     useConverterStore.getState().cleanupAfterDownload();
 
-    const { collectConverterKeepFileIds } = await import("../stores/converter");
+    const { collectConverterKeepFileIds } = await import("../converter");
     expect(collectConverterKeepFileIds(useConverterStore.getState())).not.toContain("wire-guide");
     expect(cleanupSessionFilesMock).toHaveBeenCalledOnce();
     expect(cleanupSessionFilesMock).toHaveBeenCalledWith(
@@ -247,7 +247,7 @@ describe("converter store cleanup behavior", () => {
   });
 
   it("an older 404 cannot expire or finish the current preview's pending request", async () => {
-    const { useConverterStore } = await import("../stores/converter");
+    const { useConverterStore } = await import("../converter");
     let rejectOld!: (reason: unknown) => void;
     let resolveNew!: (response: LayerImagesPayload) => void;
     fetchLayerImagesMock.mockImplementationOnce(() => new Promise((_, reject) => { rejectOld = reject; }))
@@ -266,7 +266,7 @@ describe("converter store cleanup behavior", () => {
   });
 
   it("ignores stale layer image responses after the preview source changes within the same session", async () => {
-    const { buildLayerImagesSourceKey, useConverterStore } = await import("../stores/converter");
+    const { buildLayerImagesSourceKey, useConverterStore } = await import("../converter");
     let resolveFetch: ((value: LayerImagesPayload) => void) | undefined;
 
     fetchLayerImagesMock.mockImplementationOnce(

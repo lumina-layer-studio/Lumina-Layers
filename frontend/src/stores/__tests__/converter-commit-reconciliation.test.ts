@@ -1,34 +1,34 @@
-import { buildPreviewParams } from "../stores/converter/requests";
-import { DEFAULT_SETTINGS, useSettingsStore } from "../stores/settingsStore";
-import { useSlicerStore } from "../stores/slicerStore";
+import { buildPreviewParams } from "../converter/requests";
+import { DEFAULT_SETTINGS, useSettingsStore } from "../settingsStore";
+import { useSlicerStore } from "../slicerStore";
 import { createElement } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { converterDocumentHistory, useConverterStore } from "../stores/converter";
-import ActionBar from "../components/sections/ActionBar";
-import { launchSlicer } from "../api/slicer";
-import { assertResourceDownloadAvailable } from "../api/client";
+import { converterDocumentHistory, useConverterStore } from "../converter";
+import ActionBar from "../../components/sections/ActionBar";
+import { launchSlicer } from "../../api/slicer";
+import { assertResourceDownloadAvailable } from "../../api/client";
 import type {
   ColorReplacementItem,
   ExportMaterialSelection,
   RecipeOverrideItem,
   SelectionDocumentResponse,
-} from "../api/types";
+} from "../../api/types";
 
-vi.mock("../api/slicer", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../api/slicer")>(),
+vi.mock("../../api/slicer", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../api/slicer")>(),
   launchSlicer: vi.fn(),
 }));
 
-vi.mock("../api/client", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../api/client")>(),
+vi.mock("../../api/client", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../api/client")>(),
   assertResourceDownloadAvailable: vi.fn().mockResolvedValue(undefined),
 }));
 
-vi.mock("../api/converter", async () => {
+vi.mock("../../api/converter", async () => {
   const actual =
-    await vi.importActual<typeof import("../api/converter")>(
-      "../api/converter",
+    await vi.importActual<typeof import("../../api/converter")>(
+      "../../api/converter",
     );
   return {
     ...actual,
@@ -56,7 +56,7 @@ import {
   replacementHistory,
   replaceColorsBatch,
   resetReplacements,
-} from "../api/converter";
+} from "../../api/converter";
 
 const mockedResetReplacements = vi.mocked(resetReplacements);
 const mockedApplyRecipeOverride = vi.mocked(applyRecipeOverride);

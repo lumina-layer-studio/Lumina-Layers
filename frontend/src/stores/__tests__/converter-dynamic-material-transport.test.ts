@@ -11,13 +11,13 @@ const mocks = vi.hoisted(() => ({
   fetchSessionLutInfo: vi.fn(),
 }));
 
-vi.mock("../api/converter", async () => {
-  const actual = await vi.importActual<typeof import("../api/converter")>(
-    "../api/converter",
+vi.mock("../../api/converter", async () => {
+  const actual = await vi.importActual<typeof import("../../api/converter")>(
+    "../../api/converter",
   );
   return {
     ...actual,
-    fetchExportMaterialSelection: vi.fn(async () => (await import("./fixtures/exportMaterialSelection")).READY_EXPORT_MATERIAL_SELECTION),
+    fetchExportMaterialSelection: vi.fn(async () => (await import("../../__tests__/fixtures/exportMaterialSelection")).READY_EXPORT_MATERIAL_SELECTION),
     convertPreview: mocks.convertPreview,
     convertGenerate: mocks.convertGenerate,
     convertBatch: mocks.convertBatch,
@@ -28,9 +28,9 @@ vi.mock("../api/converter", async () => {
   };
 });
 
-vi.mock("../api/lut", async () => {
-  const actual = await vi.importActual<typeof import("../api/lut")>(
-    "../api/lut",
+vi.mock("../../api/lut", async () => {
+  const actual = await vi.importActual<typeof import("../../api/lut")>(
+    "../../api/lut",
   );
   return {
     ...actual,
@@ -38,9 +38,9 @@ vi.mock("../api/lut", async () => {
   };
 });
 
-import { ColorMode, ModelingMode } from "../api/types";
-import { DEFAULT_STATE, useConverterStore } from "../stores/converter";
-import { DEFAULT_SETTINGS, useSettingsStore } from "../stores/settingsStore";
+import { ColorMode, ModelingMode } from "../../api/types";
+import { DEFAULT_STATE, useConverterStore } from "../converter";
+import { DEFAULT_SETTINGS, useSettingsStore } from "../settingsStore";
 
 const DYNAMIC_RECIPES = [
   {

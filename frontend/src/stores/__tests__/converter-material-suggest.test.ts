@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   MaterialColorSuggestionsResponse,
-} from "../api/types";
+} from "../../api/types";
 
 const fetchMaterialColorSuggestionsMock = vi.hoisted(() => vi.fn());
 
-vi.mock("../api/materialCache", async () => {
-  const actual = await vi.importActual<typeof import("../api/materialCache")>(
-    "../api/materialCache",
+vi.mock("../../api/materialCache", async () => {
+  const actual = await vi.importActual<typeof import("../../api/materialCache")>(
+    "../../api/materialCache",
   );
   return {
     ...actual,
@@ -16,7 +16,7 @@ vi.mock("../api/materialCache", async () => {
 });
 
 async function loadStore() {
-  const mod = await import("../stores/converter");
+  const mod = await import("../converter");
   return mod.useConverterStore;
 }
 
@@ -265,7 +265,7 @@ describe("converter store — fetchMaterialSuggestions", () => {
 
   it("separates grid-resolution caches and rejects a result from the old grid", async () => {
     const useConverterStore = await loadStore();
-    const { useSettingsStore } = await import("../stores/settingsStore");
+    const { useSettingsStore } = await import("../settingsStore");
     resetStore(useConverterStore);
     useSettingsStore.setState({
       enableSolverCacheGridSelection: true,
@@ -324,7 +324,7 @@ describe("converter store — fetchMaterialSuggestions", () => {
 
   it("invalidates default-grid suggestions when grid selection is enabled", async () => {
     const useConverterStore = await loadStore();
-    const { useSettingsStore } = await import("../stores/settingsStore");
+    const { useSettingsStore } = await import("../settingsStore");
     resetStore(useConverterStore);
     useSettingsStore.setState({
       enableSolverCacheGridSelection: false,

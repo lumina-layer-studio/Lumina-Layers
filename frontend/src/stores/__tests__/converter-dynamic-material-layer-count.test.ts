@@ -5,11 +5,11 @@ import {
   getMaterialArchiveReliefMinimumTotalHeight,
   isDynamicMaterialActive,
   useConverterStore,
-} from "../stores/converter";
+} from "../converter";
 import {
   DEFAULT_SETTINGS,
   useSettingsStore,
-} from "../stores/settingsStore";
+} from "../settingsStore";
 
 const STALE_DYNAMIC_RECIPE = { target_srgb: [1, 2, 3] };
 const STALE_BENEFIT_POINT = { layer_cap: 7 };

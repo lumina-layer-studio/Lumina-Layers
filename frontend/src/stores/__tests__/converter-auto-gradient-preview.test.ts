@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { GradientGroupsResponse } from "../api/types";
+import type { GradientGroupsResponse } from "../../api/types";
 
 const mocks = vi.hoisted(() => ({
   convertPreview: vi.fn(),
@@ -8,14 +8,14 @@ const mocks = vi.hoisted(() => ({
   replaceColorsBatch: vi.fn(),
 }));
 
-vi.mock("../api/converter", async () => ({
-  ...await vi.importActual<typeof import("../api/converter")>("../api/converter"),
+vi.mock("../../api/converter", async () => ({
+  ...await vi.importActual<typeof import("../../api/converter")>("../../api/converter"),
   ...mocks,
   fetchExportMaterialSelection: vi.fn(async () =>
-    (await import("./fixtures/exportMaterialSelection")).READY_EXPORT_MATERIAL_SELECTION),
+    (await import("../../__tests__/fixtures/exportMaterialSelection")).READY_EXPORT_MATERIAL_SELECTION),
 }));
-vi.mock("../api/lut", async () => ({
-  ...await vi.importActual<typeof import("../api/lut")>("../api/lut"),
+vi.mock("../../api/lut", async () => ({
+  ...await vi.importActual<typeof import("../../api/lut")>("../../api/lut"),
   fetchSessionLutInfo: vi.fn().mockResolvedValue(null),
 }));
 
@@ -51,8 +51,8 @@ const replaced = {
 };
 
 async function seed(enabled = true) {
-  const { useConverterStore: store } = await import("../stores/converter");
-  const { useSettingsStore: settings, DEFAULT_SETTINGS } = await import("../stores/settingsStore");
+  const { useConverterStore: store } = await import("../converter");
+  const { useSettingsStore: settings, DEFAULT_SETTINGS } = await import("../settingsStore");
   settings.setState({ ...DEFAULT_SETTINGS, autoReplaceGradientBanding: enabled });
   store.setState({
     imageFile: new File(["<svg/>"], "gradient.svg", { type: "image/svg+xml" }),

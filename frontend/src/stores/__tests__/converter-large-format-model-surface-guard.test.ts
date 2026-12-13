@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { CONVERTER_ERROR_KEYS, useConverterStore } from "../stores/converter";
-import type { ExportMaterialSelection } from "../api/types";
+import { CONVERTER_ERROR_KEYS, useConverterStore } from "../converter";
+import type { ExportMaterialSelection } from "../../api/types";
 
-vi.mock("../api/converter", async () => {
+vi.mock("../../api/converter", async () => {
   const actual =
-    await vi.importActual<typeof import("../api/converter")>(
-      "../api/converter",
+    await vi.importActual<typeof import("../../api/converter")>(
+      "../../api/converter",
     );
   return {
     ...actual,
@@ -23,7 +23,7 @@ import {
   convertGenerateLargeFormat,
   convertGeneratePuzzle,
   fetchExportMaterialSelection,
-} from "../api/converter";
+} from "../../api/converter";
 
 const mockedConvertPreview = vi.mocked(convertPreview);
 const mockedConvertGenerate = vi.mocked(convertGenerate);

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../api/converter", () => ({
+vi.mock("../../api/converter", () => ({
   fetchLutList: vi.fn(),
   convertPreview: vi.fn(),
   convertGenerate: vi.fn(),
@@ -39,12 +39,12 @@ import {
   regionReplace,
   regionReplaceBatch,
   regionRequantize,
-} from "../api/converter";
-import type { GradientGroupItem } from "../api/types";
+} from "../../api/converter";
+import type { GradientGroupItem } from "../../api/types";
 import {
   useConverterStore,
   type ConverterState,
-} from "../stores/converter";
+} from "../converter";
 
 const mockRegionReplace = vi.mocked(regionReplace);
 const mockRegionReplaceBatch = vi.mocked(regionReplaceBatch);

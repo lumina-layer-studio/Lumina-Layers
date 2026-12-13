@@ -1,14 +1,14 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { useConverterStore } from "../stores/converter";
-import type { SelectionDocumentResponse } from "../api/types";
+import { useConverterStore } from "../converter";
+import type { SelectionDocumentResponse } from "../../api/types";
 
 // Mock the selection API so applySelectionMutation / hydrateSelectionDocument
 // resolve without hitting the network.
 // Mock 选区 API，让 mutation / hydration 不发真实请求。
-vi.mock("../api/converter", async () => {
+vi.mock("../../api/converter", async () => {
   const actual =
-    await vi.importActual<typeof import("../api/converter")>(
-      "../api/converter",
+    await vi.importActual<typeof import("../../api/converter")>(
+      "../../api/converter",
     );
   return {
     ...actual,
@@ -30,7 +30,7 @@ import {
   mutateFreeColors,
   getEditorCommitStatus,
   replacementHistory,
-} from "../api/converter";
+} from "../../api/converter";
 
 const mockedGet = vi.mocked(getEditorSelection);
 const mockedMutate = vi.mocked(mutateEditorSelection);

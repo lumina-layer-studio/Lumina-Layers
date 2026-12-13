@@ -32,7 +32,7 @@ import numpy as np
 import pytest
 from PIL import Image, ImageCms
 
-nv = pytest.importorskip("neroued_vectorizer")
+import neroued_vectorizer as nv
 
 
 @pytest.fixture()

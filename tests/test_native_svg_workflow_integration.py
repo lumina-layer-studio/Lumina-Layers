@@ -98,7 +98,6 @@ def _analyze(
     target_width_mm: float = 40.0,
     matcher: object | None = None,
 ):
-    pytest.importorskip("lumina_svg_core")
     processor = _processor(matcher=matcher)
     analysis = processor.analyze_svg(
         str(FIXTURES / filename),
@@ -161,7 +160,6 @@ def test_lumina_public_analysis_rejects_malformed_xml(
     svg: str,
     tmp_path: Path,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     svg_path = tmp_path / "malformed.svg"
     svg_path.write_text(svg, encoding="utf-8")
 
@@ -174,7 +172,6 @@ def test_native_analysis_preserves_component_hierarchy_without_geos_normalizer(
 ) -> None:
     """Native output must not be partially replaced by legacy GEOS cleanup."""
 
-    pytest.importorskip("lumina_svg_core")
     # Prove this contract cannot pass merely because the exact key was warm.
     _analyze("component_hierarchy.svg", target_width_mm=5.0)
     assert vector_engine._VECTOR_PARSE_CLIP_CACHE
@@ -233,7 +230,6 @@ def test_native_analysis_preserves_component_hierarchy_without_geos_normalizer(
 def test_native_adjacent_triangle_preserves_large_component_hole_and_shells() -> None:
     """Native adaptation must not repeat the destructive GEOS normalizer."""
 
-    pytest.importorskip("lumina_svg_core")
     outcome = analyze_native_svg(
         str(FIXTURES / "legacy_normalizer_adjacent_triangle.svg"),
         target_width_mm=40.0,
@@ -258,7 +254,6 @@ def test_native_image_vectorizer_preserves_preview_canvas_glb_anchor(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     svg_path = tmp_path / "image-vectorizer.svg"
     svg_path.write_text(
         "<?xml version='1.0'?><!-- leading comment -->"

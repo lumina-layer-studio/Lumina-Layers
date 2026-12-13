@@ -47,7 +47,6 @@ SUPPORTED_DOCUMENT_PARTS = [
 def test_arc_path_is_native_and_preserves_exact_paint_identity(
     tmp_path: Path,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "arc.svg"
     path.write_text(
         "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'>"
@@ -100,7 +99,6 @@ def test_unsupported_semantics_return_no_native_geometry_and_fallback_once(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "unsupported.svg"
     path.write_text(_document(part), encoding="utf-8")
     outcome = native_svg_adapter.analyze_native_svg(
@@ -156,7 +154,6 @@ def test_supported_shapes_and_ignored_metadata_stay_native(
     part: str,
     tmp_path: Path,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "supported.svg"
     path.write_text(_document(part), encoding="utf-8")
 
@@ -169,7 +166,6 @@ def test_supported_shapes_and_ignored_metadata_stay_native(
 def test_non_scaling_stroke_follows_the_requested_stroke_policy(
     tmp_path: Path,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "non-scaling-stroke.svg"
     path.write_text(
         _document(
@@ -208,7 +204,6 @@ def test_every_partial_paint_alpha_stays_native_and_exact(
     alpha: float,
     tmp_path: Path,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "partial-alpha.svg"
     path.write_text(
         _document(
@@ -248,7 +243,6 @@ def test_every_unknown_attribute_is_ignored(
     value: int,
     tmp_path: Path,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "unknown-property.svg"
     path.write_text(
         _document(
@@ -266,7 +260,6 @@ def test_every_unknown_attribute_is_ignored(
 def test_internal_doctype_entity_falls_back_to_legacy_red_geometry(
     tmp_path: Path,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "internal-entity.svg"
     path.write_text(
         "<!DOCTYPE svg [<!ENTITY c '#f00'>]>"

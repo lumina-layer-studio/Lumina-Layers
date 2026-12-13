@@ -733,9 +733,6 @@ def test_native_colordb_preserves_native_ten_layer_recipes_from_bundled_assets()
         "BambuLab",
         "RYBWCMKG_004_10L_001.json",
     )
-    if not os.path.exists(path):
-        pytest.skip(f"requires bundled native ColorDB: {path}")
-
     expected_recipe = [1, 1, 6, 0, 1, 4, 7, 5, 1, 4]
     with open(path, "r", encoding="utf-8") as fh:
         data = json.load(fh)
@@ -768,9 +765,6 @@ def test_native_package_db_first_black_match_keeps_black_recipe_from_bundled_ass
         "model_packs",
         "bambulab_pla.msgpack",
     )
-    if not os.path.exists(path):
-        pytest.skip(f"requires bundled native model package: {path}")
-
     loaded = load_lut(
         path,
         "8-Color Max",

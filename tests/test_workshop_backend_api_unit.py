@@ -18,7 +18,6 @@ from fastapi.testclient import TestClient
 import api.workshop_runtime_service as runtime_service
 from api.app import _run_cleanup_pass, create_app
 from api.routers import workshop as workshop_router
-from core.workshop.backend.tooling import locate_uv_executable
 from core.workshop.models import RegistryIndex, RegistryRefreshResult
 from workshop_backend_fixture import (
     backend_manifest,
@@ -29,10 +28,6 @@ from workshop_backend_fixture import (
     write_backend_package,
 )
 
-pytestmark = pytest.mark.skipif(
-    locate_uv_executable() is None,
-    reason="pinned uv from requirements.txt is not installed",
-)
 MODULE = "fixture.api-backend"
 
 

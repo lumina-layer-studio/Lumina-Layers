@@ -23,8 +23,6 @@ from PIL import Image
 
 from config import ModelingMode
 
-pytest.importorskip("resvg_py")
-
 TARGET_WIDTH_MM = 20.0
 
 # Content occupies the middle half of the canvas, so the alpha crop removes

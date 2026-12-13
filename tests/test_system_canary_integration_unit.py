@@ -119,7 +119,7 @@ class TestSystemImagePreviewCanary:
     """Sessionless endpoint canary verifies session_id is not bound."""
 
     def test_preview_decodes_actual_format_instead_of_trusting_png_filename(self) -> None:
-        pillow_heif = pytest.importorskip("pillow_heif")
+        import pillow_heif
         buffer = io.BytesIO()
         pillow_heif.from_pillow(Image.new("RGB", (24, 16), "red")).save(buffer)
         client, registry = _client_with_registry()

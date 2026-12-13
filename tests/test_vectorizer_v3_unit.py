@@ -240,10 +240,7 @@ def test_invalid_v3_option_returns_named_422(client, v3_binding, params, field):
 
 
 def test_real_v3_wheel_traces_flat_shapes_into_native_svg_geometry(tmp_path, monkeypatch):
-    nv = pytest.importorskip("neroued_vectorizer")
-    if not hasattr(nv, "TraceMethod"):
-        pytest.skip("Requires the V3 wheel")
-    pytest.importorskip("lumina_svg_core")
+    import neroued_vectorizer as nv
     from core.native_svg_adapter import NativeSvgGeometry, analyze_native_svg
 
     monkeypatch.setattr(config, "TEMP_DIR", str(tmp_path))

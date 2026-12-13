@@ -75,7 +75,6 @@ def test_process_alive_tolerates_subsecond_create_time_clock_jitter() -> None:
 
 def test_native_svg_keeps_vtracer_title_and_desc_on_native_path(tmp_path: Path) -> None:
     """VTracer-style SVGs with <title>, <desc>, and translate transforms must stay native."""
-    pytest.importorskip("lumina_svg_core")
     svg_path = tmp_path / "vtracer_style.svg"
     svg_path.write_text(
         '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -128,7 +127,6 @@ def test_native_svg_strips_non_rendering_authoring_metadata_namespaces(
     tmp_path: Path, fixture_name: str, svg_content: str,
 ) -> None:
     """Inkscape/Illustrator authoring metadata elements must not force a slow legacy fallback."""
-    pytest.importorskip("lumina_svg_core")
     svg_path = tmp_path / fixture_name
     svg_path.write_text(svg_content, encoding="utf-8")
 
@@ -142,7 +140,6 @@ def test_native_svg_strips_non_rendering_authoring_metadata_namespaces(
 
 def test_native_svg_still_falls_back_for_unknown_custom_namespace_elements(tmp_path: Path) -> None:
     """Unknown non-authoring XML namespaces must continue to fail closed to legacy."""
-    pytest.importorskip("lumina_svg_core")
     svg_path = tmp_path / "unknown_ns.svg"
     svg_path.write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" xmlns:custom="urn:unknown-render" '
@@ -228,7 +225,6 @@ def test_native_svg_stripping_does_not_mutate_global_namespace_map(tmp_path: Pat
 
 def test_native_svg_preserves_specific_retry_fallback_reason(tmp_path: Path) -> None:
     """When stripping authoring metadata exposes a real unsupported feature, return the new reason."""
-    pytest.importorskip("lumina_svg_core")
     svg_path = tmp_path / "inkscape_with_foreign_object.svg"
     svg_path.write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" '

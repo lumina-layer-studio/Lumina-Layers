@@ -28,13 +28,14 @@ client = TestClient(app)
 def _iso():
     store = SessionStore()
     registry = FileRegistry()
+    original = dict(app.dependency_overrides)
     app.dependency_overrides[get_session_store] = lambda: store
     app.dependency_overrides[get_file_registry] = lambda: registry
     try:
         yield store
     finally:
-        app.dependency_overrides.pop(get_session_store, None)
-        app.dependency_overrides.pop(get_file_registry, None)
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(original)
 
 
 def _preview_cache(rgb: np.ndarray) -> dict[str, object]:

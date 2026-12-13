@@ -1,23 +1,23 @@
 {
   "artifacts": {
     "luts": {
-      "bytes": 1532267,
-      "download_url": "https://github.com/lumina-layer-studio/Lumina-materials/releases/download/v2026.12.09.3/lumina-luts-seed.zip",
+      "bytes": 1532392,
+      "download_url": "https://github.com/lumina-layer-studio/Lumina-materials/releases/download/v2026.12.14.1/lumina-luts-seed.zip",
       "lut_count": 72,
       "manifest": "lumina_lut_seed.json",
       "path": "lumina-luts-seed.zip",
-      "sha256": "0caae51cd5569242d10f7e4750e3dd4821ee3405d620e5c5f7f07f672f21d97b"
+      "sha256": "683d331d019290418fe93dac0bbc911e0cb186011158f0936ed8a92e042839d8"
     },
     "materials": {
-      "bytes": 4114145,
-      "download_url": "https://github.com/lumina-layer-studio/Lumina-materials/releases/download/v2026.12.09.3/lumina-materials-seed.zip",
+      "bytes": 4147201,
+      "download_url": "https://github.com/lumina-layer-studio/Lumina-materials/releases/download/v2026.12.14.1/lumina-materials-seed.zip",
       "manifest": "lumina_material_seed.json",
-      "material_count": 388,
+      "material_count": 394,
       "path": "lumina-materials-seed.zip",
-      "sha256": "1b8bc3c3da7ada9390b9af6ff39067287652619d88602e8e43173290f1b9d099"
+      "sha256": "0a80745346647611fa9089b420921844a681690b7c84a053867f0c30500ea09e"
     }
   },
-  "dataset_version": "2026.12.09.3",
+  "dataset_version": "2026.12.14.1",
   "kind": "lumina_resource_release",
   "licenses": {
     "existing_data": "Original per-resource licenses and source information are retained; no retroactive relicensing",

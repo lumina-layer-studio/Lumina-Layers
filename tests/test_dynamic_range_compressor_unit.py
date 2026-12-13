@@ -147,25 +147,36 @@ class TestPureBlackReachesTargetFloor:
         assert l_star_white.min() >= 70.0 - 1.5
         assert l_star_white.max() <= 70.0 + 1.5
 
-    def test_outliers_do_not_dominate_pure_black_mapping(self) -> None:
-        """Soft knee still engages when a real shadow tail exists below p1.
+    def test_sparse_black_tail_lands_on_floor_without_flattening_midtones(self) -> None:
+        """A genuine sub-1st-percentile black tail only engages the shadow toe.
 
-        真正存在阴影尾部（低于 1st 百分位的离群像素）时仍保留 knee 软滚降，
-        避免回归修复退化为纯线性映射。
+        0.5 % pure-black pixels sit under a 120..200 grey ramp. The tail must map
+        exactly to the target floor while body midtones keep the identity slope;
+        a plain linear src->tgt remap would pull L* 50 up to about 57.
+        真正低于 1st 百分位的纯黑尾部只触发阴影 toe：黑点精确落到目标下限，
+        主体中间调保持恒等映射，防止退化为整段线性压缩。
         """
-        # Build a bright image (so p1 sits well above 0), then inject a 2%
-        # speckle of pure-black pixels so they form a real shadow tail
-        # below the 1st percentile.
-        rng = np.random.default_rng(0)
-        rgb = np.full((100, 100, 3), 200, dtype=np.uint8)
-        speckle_mask = rng.random((100, 100)) < 0.02
-        rgb[speckle_mask] = (0, 0, 0)
+        gray = np.linspace(120, 200, 10_000).astype(np.uint8)
+        gray[::200] = 0
+        rgb = np.repeat(gray.reshape(100, 100, 1), 3, axis=2)
+        tail = (gray == 0).reshape(100, 100)
+        l_in = _rgb_to_lab(rgb)[..., 0] / (255.0 / 100.0)
+        assert tail.mean() == pytest.approx(0.005)
+        # The black pixels are strictly below the 1st percentile: a real outlier tail.
+        assert np.percentile(l_in, 1) > 50.0
+
         out, info = apply_auto_dynamic_range(rgb, 20.0, 80.0)
+
         assert info["applied"] is True
-        lab_out = _rgb_to_lab(out)
-        # The speckle outliers must still land at/near the target floor.
-        l_out = lab_out[speckle_mask][:, 0] / (255.0 / 100.0)
-        assert l_out.max() <= 20.0 + 2.5
+        assert info["src_l_range"][0] == 0.0
+        l_out = _rgb_to_lab(out)[..., 0] / (255.0 / 100.0)
+        np.testing.assert_allclose(l_out[tail], 20.0, atol=0.5)
+        assert l_out[~tail].max() <= 80.0 + 0.5
+        midtones = ~tail & (l_in >= 45.0) & (l_in <= 75.0)
+        assert midtones.sum() > 5_000
+        np.testing.assert_allclose(l_out[midtones], l_in[midtones], atol=0.5)
+        order = np.argsort(l_in.ravel(), kind="stable")
+        assert np.diff(l_out.ravel()[order]).min() >= 0.0
 
 
 @pytest.mark.parametrize(

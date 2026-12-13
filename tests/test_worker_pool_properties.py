@@ -77,14 +77,16 @@ def _worker_sleep(seconds: float) -> str:
 
 
 class TestWorkerPoolMaxWorkersProperty:
-    """For any cpu_count (1–128), default max_workers == min(cpu_count, 4).
+    """Default max_workers follows the CPU count and caps at 4.
 
     **Validates: Requirements 1.1**
     """
 
-    @given(cpu_count=st.integers(min_value=1, max_value=128))
-    @settings(max_examples=100)
-    def test_max_workers_equals_min_cpu_count_4(self, cpu_count: int) -> None:
+    @pytest.mark.parametrize(
+        "cpu_count, expected",
+        [(1, 1), (3, 3), (4, 4), (5, 4), (128, 4)],
+    )
+    def test_max_workers_equals_min_cpu_count_4(self, cpu_count: int, expected: int) -> None:
         """Property 1: 进程池工作进程数上限.
         Property 1: 工作进程数上限。
 
@@ -95,7 +97,7 @@ class TestWorkerPoolMaxWorkersProperty:
         """
         with patch("api.worker_pool.os.cpu_count", return_value=cpu_count):
             pool = WorkerPoolManager(max_workers=None)
-        assert pool.max_workers == min(cpu_count, 4)
+        assert pool.max_workers == expected
 
 
 # ---------------------------------------------------------------------------

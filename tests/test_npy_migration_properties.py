@@ -10,6 +10,7 @@ import os
 import tempfile
 
 import numpy as np
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -310,11 +311,9 @@ _COLOR_MODE_CONFIGS = [
 ]
 
 
-@given(
-    mode_idx=st.integers(min_value=0, max_value=len(_COLOR_MODE_CONFIGS) - 1),
-    color_count=st.integers(min_value=1, max_value=2000),
-)
-@settings(max_examples=100)
+# color_count covers sizes that size-based inference would map elsewhere.
+@pytest.mark.parametrize("color_count", [1, 32, 1024, 1296, 2000])
+@pytest.mark.parametrize("mode_idx", range(len(_COLOR_MODE_CONFIGS)), ids=[c[0] for c in _COLOR_MODE_CONFIGS])
 def test_metadata_inference_correctness(mode_idx, color_count):
     """Property 4: 对于所有有效 color_mode（从 ColorSystem 支持的模式集合中选取），
     infer_default_metadata() 返回的 palette 条目数量应等于该模式的 slots 数量，

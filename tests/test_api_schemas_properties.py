@@ -293,32 +293,6 @@ def test_schema_serialization_round_trip(instance: BaseModel) -> None:
 
 
 # ===========================================================================
-# Property 2: Valid Data Passes Validation
-# Feature: fastapi-backend-scaffold, Property 2: 有效数据验证通过
-# ===========================================================================
-
-
-# **Validates: Requirements 3.6**
-@given(instance=st_any_schema)
-@settings(max_examples=100)
-def test_valid_data_passes_validation(instance: BaseModel) -> None:
-    """Property 2: For any randomly generated data dict that conforms to field
-    constraints (type, range, enum values), instantiating any Schema model
-    should succeed without raising ValidationError.
-
-    **Validates: Requirements 3.6**
-    """
-    # The instance was already created successfully by the strategy.
-    # Re-validate from dict to confirm model_validate also works.
-    data = instance.model_dump()
-    try:
-        restored = type(instance).model_validate(data)
-    except ValidationError as exc:
-        raise AssertionError(f"Valid data rejected for {type(instance).__name__}: {exc}") from exc
-    assert restored == instance
-
-
-# ===========================================================================
 # Property 3: Out-of-Range Values Are Rejected
 # Feature: fastapi-backend-scaffold, Property 3: 超出范围值被拒绝
 # ===========================================================================
@@ -409,38 +383,50 @@ def test_svg_pixels_per_mm_requires_tenth_step(model_cls: Type[BaseModel]) -> No
         model_cls(lut_name="test_lut", svg_pixels_per_mm=25.55)
 
 
+def _outside(bound: float, direction: int, distance: str) -> float:
+    """A value just past (or far past) ``bound`` in ``direction`` (-1 or +1)."""
+    if distance == "far":
+        return bound + direction * 1e6
+    step = 0.01 if isinstance(bound, float) else 1
+    return bound + direction * step
+
+
+_RANGE_IDS = [f"{model.__name__}.{field}" for model, field, _, _ in CONSTRAINED_FIELDS]
+
+
 # **Validates: Requirements 3.7, 5.3**
-@given(data=st.data())
-@settings(max_examples=100)
-def test_out_of_range_values_rejected(data: st.DataObject) -> None:
-    """Property 3: For any numeric field with ge/le constraints, providing a
-    value outside that range should raise ValidationError.
+@pytest.mark.parametrize("model_cls, field_name, min_val, max_val", CONSTRAINED_FIELDS, ids=_RANGE_IDS)
+@pytest.mark.parametrize("distance", ["just", "far"])
+@pytest.mark.parametrize("direction", [-1, 1], ids=["below", "above"])
+def test_out_of_range_values_rejected(
+    model_cls: Type[BaseModel],
+    field_name: str,
+    min_val: float,
+    max_val: float,
+    distance: str,
+    direction: int,
+) -> None:
+    """Property 3: every ge/le constrained field rejects values past either bound.
 
     **Validates: Requirements 3.7, 5.3**
     """
-    model_cls, field_name, min_val, max_val = data.draw(st.sampled_from(CONSTRAINED_FIELDS))
-
-    # Decide whether to go below min or above max
-    go_below = data.draw(st.booleans())
-
-    if go_below:
-        # Generate a value strictly below min_val
-        if isinstance(min_val, float):
-            bad_value = data.draw(st.floats(max_value=min_val, exclude_max=True, allow_nan=False, allow_infinity=False))
-        else:
-            bad_value = data.draw(st.integers(max_value=int(min_val) - 1))
-    else:
-        # Generate a value strictly above max_val
-        if isinstance(max_val, float):
-            bad_value = data.draw(st.floats(min_value=max_val, exclude_min=True, allow_nan=False, allow_infinity=False))
-        else:
-            bad_value = data.draw(st.integers(min_value=int(max_val) + 1))
-
+    bound = min_val if direction < 0 else max_val
     valid_data = _build_minimal_valid_data(model_cls)
-    valid_data[field_name] = bad_value
+    valid_data[field_name] = _outside(bound, direction, distance)
 
     with pytest.raises(ValidationError):
         model_cls(**valid_data)
+
+
+@pytest.mark.parametrize("model_cls, field_name, min_val, max_val", CONSTRAINED_FIELDS, ids=_RANGE_IDS)
+def test_range_bounds_are_inclusive(
+    model_cls: Type[BaseModel], field_name: str, min_val: float, max_val: float
+) -> None:
+    """The documented bounds themselves are accepted (ge/le, not gt/lt)."""
+    for bound in (min_val, max_val):
+        valid_data = _build_minimal_valid_data(model_cls)
+        valid_data[field_name] = bound
+        assert getattr(model_cls(**valid_data), field_name) == bound
 
 
 # ===========================================================================

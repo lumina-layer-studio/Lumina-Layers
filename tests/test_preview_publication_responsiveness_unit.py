@@ -447,7 +447,9 @@ def _chained_palette_failure(cache: dict) -> list:
         raise RuntimeError("Palette assembly failed") from inner
 
 
-@pytest.mark.parametrize("holder", ["prewarm", "raw_fallback", "chained_error"])
+@pytest.mark.parametrize(
+    "holder", ["prewarm", "raw_fallback", "chained_error", "color_card"],
+)
 def test_publication_rollback_releases_mapped_cache_before_unlink(
     holder: str,
     tmp_path: Path,
@@ -520,12 +522,16 @@ def test_publication_rollback_releases_mapped_cache_before_unlink(
         _chained_palette_failure if holder == "chained_error" else plain_palette_failure,
     )
     upload_bytes = Path(result["preview_png_path"]).read_bytes()
+    form = {"lut_name": "fixture", "target_width_mm": "1.2"}
+    if holder == "color_card":
+        # The colour-card branch reads source identities from the mapped cache.
+        form["modeling_mode"] = "color-card"
     try:
         with TestClient(test_app, raise_server_exceptions=False) as client:
             response = client.post(
                 "/api/convert/preview",
                 files={"image": ("source.png", upload_bytes, "image/png")},
-                data={"lut_name": "fixture", "target_width_mm": "1.2"},
+                data=form,
             )
         assert response.status_code == 500
         assert mapped, "Publication did not hydrate any memory-mapped field"

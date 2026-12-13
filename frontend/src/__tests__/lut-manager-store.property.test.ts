@@ -130,46 +130,4 @@ describe("LutManagerStore Property-Based Tests", () => {
       );
     });
   });
-
-  // **Validates: Requirements 2.3, 3.5, 5.2**
-  describe("Property 2: 合并按钮禁用状态不变量", () => {
-    it("merge button is disabled when primaryName is empty, primaryMode is invalid, or no secondaries selected", () => {
-      fc.assert(
-        fc.property(
-          fc.string({ minLength: 0, maxLength: 20 }),
-          fc.oneof(
-            fc.record({
-              color_mode: fc.constantFrom(...COLOR_MODES) as fc.Arbitrary<ColorMode>,
-            }),
-            fc.constant(null)
-          ),
-          fc.array(fc.string({ minLength: 1, maxLength: 20 }), {
-            minLength: 0,
-            maxLength: 10,
-          }),
-          (primaryName, primaryInfo, secondaryNames) => {
-            const isMergeable =
-              primaryInfo !== null &&
-              ["6-Color", "8-Color"].some((prefix) =>
-                primaryInfo.color_mode.startsWith(prefix)
-              );
-
-            const shouldBeDisabled =
-              primaryName === "" ||
-              secondaryNames.length === 0 ||
-              !isMergeable;
-
-            // When any disabling condition is true, button must be disabled
-            if (primaryName === "") return shouldBeDisabled === true;
-            if (secondaryNames.length === 0) return shouldBeDisabled === true;
-            if (!isMergeable) return shouldBeDisabled === true;
-
-            // All conditions met → button should be enabled
-            return shouldBeDisabled === false;
-          }
-        ),
-        { numRuns: 100 }
-      );
-    });
-  });
 });

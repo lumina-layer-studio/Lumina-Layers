@@ -40,40 +40,18 @@ describe("P5: Printer Model Selection Persistence Round-Trip", () => {
     resetStore();
   });
 
-  it("setPrinterModel writes to store state correctly for any valid printer ID", () => {
-    fc.assert(
-      fc.property(arbPrinterId, (printerId) => {
-        localStorage.clear();
-        useSettingsStore.setState({ ...DEFAULT_SETTINGS });
+  it.each(VALID_PRINTER_IDS)(
+    "setPrinterModel(%s) updates the store and persists to localStorage",
+    (printerId) => {
+      useSettingsStore.getState().setPrinterModel(printerId);
 
-        useSettingsStore.getState().setPrinterModel(printerId);
-
-        const storeValue = useSettingsStore.getState().printerModel;
-        expect(storeValue).toBe(printerId);
-      }),
-      { numRuns: 100 }
-    );
-  });
-
-  it("printerModel persists to localStorage and can be restored (round-trip)", () => {
-    fc.assert(
-      fc.property(arbPrinterId, (printerId) => {
-        localStorage.clear();
-        useSettingsStore.setState({ ...DEFAULT_SETTINGS });
-
-        useSettingsStore.getState().setPrinterModel(printerId);
-
-        const raw = localStorage.getItem("lumina-settings");
-        expect(raw).not.toBeNull();
-
-        const parsed = JSON.parse(raw!);
-        const persisted: SettingsState = parsed.state;
-
-        expect(persisted.printerModel).toBe(printerId);
-      }),
-      { numRuns: 100 }
-    );
-  });
+      expect(useSettingsStore.getState().printerModel).toBe(printerId);
+      const raw = localStorage.getItem("lumina-settings");
+      expect(raw).not.toBeNull();
+      const persisted: SettingsState = JSON.parse(raw!).state;
+      expect(persisted.printerModel).toBe(printerId);
+    },
+  );
 
   it("sequential printerModel changes always reflect the last written value", () => {
     fc.assert(

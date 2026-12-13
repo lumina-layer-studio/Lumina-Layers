@@ -79,8 +79,9 @@ it.each([false, true])("keeps the real disk savepoint when editing during a writ
 it("keeps an explicit save reachable inside a long pointer gesture", async () => {
   const finish = beginDocumentGesture();
   try {
+    converter.getState().setTargetWidthMm(110);
     converter.getState().setTargetWidthMm(120);
-    await saveCurrentProject();
+    expect(await saveCurrentProject()).toBe(true);
     converter.getState().setTargetWidthMm(140);
   } finally { finish(); }
   await history.undo();

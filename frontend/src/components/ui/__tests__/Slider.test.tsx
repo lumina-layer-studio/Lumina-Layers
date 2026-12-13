@@ -19,7 +19,9 @@
 
 import { describe, it, expect, vi } from "vitest";
 import { useState } from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { useStore } from "zustand";
+import { converterDocumentHistory as history, useConverterStore as converter } from "../../../stores/converter";
 import Slider from "../Slider";
 
 describe("Slider value preservation", () => {
@@ -177,6 +179,24 @@ describe("Slider value preservation", () => {
     expect(text).toHaveValue("10000");
   });
 
+  it("keeps a focused draft until Escape and commits Enter exactly once", () => {
+    const onChange = vi.fn();
+    const slider = (value: number) => <Slider label="Size" min={1} max={100} step={0.1} value={value} onChange={onChange} />;
+    const view = render(slider(5));
+    const text = screen.getByRole("textbox");
+    act(() => text.focus());
+    fireEvent.change(text, { target: { value: "12." } });
+    view.rerender(slider(7));
+    expect(text).toHaveValue("12.");
+    fireEvent.keyDown(text, { key: "Escape" });
+    expect(text).toHaveValue("7.0");
+    expect(onChange).not.toHaveBeenCalled();
+    act(() => text.focus());
+    fireEvent.change(text, { target: { value: "12.3" } });
+    fireEvent.keyDown(text, { key: "Enter" });
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(12.3);
+  });
+
   it("passes through already-aligned values unchanged", () => {
     const onChange = vi.fn();
     render(
@@ -194,4 +214,53 @@ describe("Slider value preservation", () => {
     fireEvent.change(range, { target: { value: "0.86" } });
     expect(onChange.mock.calls.at(-1)?.[0]).toBeCloseTo(0.86, 10);
   });
+});
+
+it("drags unlocked quantization from 256 to 8192 in one undo step without nested updates", async () => {
+  const original = converter.getState();
+  converter.setState({ quantize_colors_unlocked: true, quantize_colors: 256 });
+  history.reset();
+  const updates = vi.fn();
+  const unsubscribe = history.store.subscribe(updates);
+  const errors: string[] = [];
+  const capture = (event: ErrorEvent) => errors.push(event.message);
+  window.addEventListener("error", capture);
+  function Quantization() {
+    const value = converter(state => state.quantize_colors);
+    const position = useStore(history.store, state => state.position);
+    return <div data-position={position}>
+      <Slider label="Colors" min={8} max={8192} step={8} value={value} onChange={converter.getState().setQuantizeColors} />
+    </div>;
+  }
+  const view = render(<Quantization />);
+  try {
+    const slider = screen.getByRole("slider");
+    const text = screen.getByRole("textbox");
+    fireEvent.pointerDown(slider);
+    for (let value = 264; value <= 8192; value += 8) {
+      fireEvent.input(slider, { target: { value: String(value) } });
+      if (value === 4096) expect(text).toHaveValue("4096");
+    }
+    fireEvent.pointerUp(slider);
+    expect(errors.filter(message => /#185|maximum update depth/i.test(message))).toEqual([]);
+    expect(text).toHaveValue("8192");
+    expect(updates.mock.calls.length).toBeLessThanOrEqual(2);
+    await act(() => history.undo());
+    expect(text).toHaveValue("256");
+    expect(history.store.getState().canUndo).toBe(false);
+    await act(() => history.redo());
+    expect(text).toHaveValue("8192");
+    fireEvent.keyDown(slider, { key: "ArrowLeft" });
+    fireEvent.input(slider, { target: { value: "8184" } });
+    fireEvent.keyUp(slider, { key: "ArrowLeft" });
+    expect(text).toHaveValue("8184");
+    await act(() => history.undo());
+    expect(text).toHaveValue("8192");
+  } finally {
+    window.removeEventListener("error", capture);
+    unsubscribe();
+    view.unmount();
+    converter.setState(original, true);
+    history.reset();
+  }
 });

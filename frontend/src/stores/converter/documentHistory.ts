@@ -2,7 +2,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import { tRuntime } from "../../i18n/runtime";
 import { captureConverterDocument, equalDocumentValue, sameConverterDocument } from "./document";
 import { captureEditorRuntime, captureSourceRuntime, editorMutationPending, type EditorRuntime, type SourceRuntimeSnapshot } from "./editorRuntime";
-import { currentDocumentGesture } from "./documentGestures";
+import { currentDocumentGesture, publishOnGestureFrame } from "./documentGestures";
 import type { DocumentCommandOptions } from "./documentCommands";
 import { resolveSourceFile } from "../../utils/sourceFileOrigins";
 import { getSvgImageRotation } from "../../utils/imageRotation";
@@ -90,13 +90,18 @@ export function installConverterDocumentHistory(store: StoreApi<Store>, restore:
         && last.before.editor.value.pendingEditorProject === next.editor.value.pendingEditorProject);
       if (sameConverterDocument(last.before.document, next.document) && sameEditor) {
         past.pop(); current = last.before;
-      } else current = next;
+      } else {
+        current = next;
+        // The live store still updates for every input. Only coalesce notifications
+        // for the changing endpoint of an already visible undo entry.
+        if (group === currentDocumentGesture()) return true;
+      }
     } else {
       past.push({ kind, before: current, after: next, group });
       current = next;
     }
     future = [];
-    publish();
+    return false;
   };
   const finishNavigation = () => {
     if (!navigation) return;
@@ -122,14 +127,16 @@ export function installConverterDocumentHistory(store: StoreApi<Store>, restore:
       || commit.contentRevision > (handle.confirmed?.contentRevision ?? 0));
     const settled = !next.historyBusy && !next.replacePreviewLoading
       && next.contentCommitStatus !== "pending" && next.contentCommitStatus !== "unknown";
+    let mergedGesture = false;
     if (acknowledged && settled && !next.isLoading) {
       handle.confirmed = commit;
       if (navigation) finishNavigation();
       else record("editor", next, Symbol("editor commit"));
     } else {
       const group = syncGroup ?? [...asyncGroups.keys()].at(-1);
-      if (group && (!sameConverterDocument(previous, next) || (!next.sessionId && localEditorChanged(previous, next)))) record("document", next, group);
-      else {
+      if (group && (!sameConverterDocument(previous, next) || (!next.sessionId && localEditorChanged(previous, next)))) {
+        mergedGesture = record("document", next, group);
+      } else {
         // Source decoding/catalog normalization completes the same user command,
         // but still advances save ownership if it changes persisted inputs.
         if (!sameConverterDocument(previous, next)) current.id = `converter:${++serial}`;
@@ -139,7 +146,8 @@ export function installConverterDocumentHistory(store: StoreApi<Store>, restore:
       }
     }
     if (next.isLoading && acknowledged) handle.confirmed = commit;
-    publish();
+    if (mergedGesture) publishOnGestureFrame(publish);
+    else publish();
   });
 
   const raw = store.getState();

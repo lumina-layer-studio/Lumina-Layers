@@ -31,6 +31,7 @@ import { useResourceStore } from "../stores/resourceStore";
 
 import { normalizeResourceUrl } from "../utils/resourceUrl";
 import Button from "./ui/Button";
+import ResourceDialog from "./ui/ResourceDialog";
 import ResourceLibraryEmpty from "./ui/ResourceLibraryEmpty";
 import TransientBanner from "./ui/TransientBanner";
 import CloseButton from "./ui/CloseButton";
@@ -200,6 +201,8 @@ export default function MaterialLibraryPanel() {
   const [isImporting, setIsImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const [deleteTarget, setDeleteTarget] = useState<SavedMaterialLibraryItem | null>(null);
   const [pendingDeleteDirectoryName, setPendingDeleteDirectoryName] = useState<string | null>(null);
   const [pendingUpdateDirectoryName, setPendingUpdateDirectoryName] = useState<string | null>(null);
   const [historyMaterial, setHistoryMaterial] = useState<SavedMaterialLibraryItem | null>(null);
@@ -399,16 +402,6 @@ export default function MaterialLibraryPanel() {
   );
 
   const handleDeleteMaterial = useCallback(async (item: SavedMaterialLibraryItem) => {
-    const confirmed = window.confirm(
-      tRuntime("mat_gradient_library_delete_confirm", {
-        materialName: item.material_name,
-        directoryName: item.directory_name,
-        updatedAt: formatCreatedAt(item.updated_at || item.created_at),
-      }),
-    );
-    if (!confirmed) {
-      return;
-    }
     setPendingDeleteDirectoryName(item.directory_name);
     setError(null);
     try {
@@ -428,7 +421,7 @@ export default function MaterialLibraryPanel() {
     } finally {
       setPendingDeleteDirectoryName(null);
     }
-  }, [formatCreatedAt, t]);
+  }, [t]);
 
   const toggleMaterialSelection = useCallback((directoryName: string) => {
     setSelectedDirectoryNames((previous) =>
@@ -535,7 +528,11 @@ export default function MaterialLibraryPanel() {
             <Button label={t("mat_gradient_library_edit_btn")} variant="secondary" onClick={() => handleOpenEditDialog(item)} disabled={busy} />
             <Button label={t("mat_gradient_library_reverify_btn")} variant="secondary" onClick={() => handleStartVerification(item)} disabled={busy} />
             <Button label={t("mat_gradient_library_show_history_btn")} variant="secondary" onClick={() => handleOpenHistoryDialog(item)} disabled={busy} />
-            <Button label={t("mat_gradient_library_delete_btn")} variant="secondary" tone="danger" onClick={() => void handleDeleteMaterial(item)} disabled={busy} loading={pendingDeleteDirectoryName === item.directory_name} />
+            <Button label={t("mat_gradient_library_delete_btn")} variant="secondary" tone="danger" onClick={() => {
+              // ResourceDialog restores focus here even if deletion unmounts the trigger.
+              searchRef.current?.focus({ preventScroll: true });
+              setDeleteTarget(item);
+            }} disabled={busy || pendingDeleteDirectoryName !== null} loading={pendingDeleteDirectoryName === item.directory_name} />
           </div>
           <ResourceContribution kind="materials" resourceKey={item.directory_name}
             initialDisplay={{ brand: item.brand, material_type: item.material_type, ...item.display }} />
@@ -568,7 +565,7 @@ export default function MaterialLibraryPanel() {
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
           <div className="relative min-w-48 flex-1 xl:max-w-sm">
             <svg aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></svg>
-            <input type="search" aria-label={t("mat_gradient_library_search")} placeholder={t("mat_gradient_library_search")}
+            <input ref={searchRef} type="search" aria-label={t("mat_gradient_library_search")} placeholder={t("mat_gradient_library_search")}
               value={searchQuery} onChange={(event) => {
                 setSearchQuery(event.target.value);
                 setSearchCollapsedBrands([]);
@@ -643,6 +640,31 @@ export default function MaterialLibraryPanel() {
       ) : null}
 
       <TransientBanner data-testid="material-library-success" message={success} onDismiss={() => setSuccess(null)} />
+
+      {deleteTarget && (
+        <ResourceDialog
+          title={t("mat_gradient_library_delete_btn")}
+          width="sm"
+          onClose={() => setDeleteTarget(null)}
+          footer={(close) => (
+            <div className="flex justify-end gap-2">
+              <Button label={t("common_cancel")} onClick={close} />
+              <Button label={t("mat_gradient_library_delete_btn")} tone="danger" onClick={() => {
+                close();
+                void handleDeleteMaterial(deleteTarget);
+              }} />
+            </div>
+          )}
+        >
+          <p className="whitespace-pre-line break-words text-sm">
+            {tRuntime("mat_gradient_library_delete_confirm", {
+              materialName: deleteTarget.material_name,
+              directoryName: deleteTarget.directory_name,
+              updatedAt: formatCreatedAt(deleteTarget.updated_at || deleteTarget.created_at),
+            })}
+          </p>
+        </ResourceDialog>
+      )}
 
       {editingMaterial ? (
         <MaterialLibraryEditDialog

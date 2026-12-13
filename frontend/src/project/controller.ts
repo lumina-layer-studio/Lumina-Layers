@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { flushDocumentGesture } from "../stores/converter/documentGestures";
 import { useConverterStore, converterDocumentHistory } from "../stores/converter";
 import { useProjectSessionStore, type ProjectSavePoint } from "../stores/projectSessionStore";
 import { useWidgetStore } from "../stores/widgetStore";
@@ -101,6 +102,8 @@ export async function refreshProjects() {
   useProjectUi.setState({ entries: entries.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.lastOpenedAt.localeCompare(a.lastOpenedAt)), recoveries });
 }
 export async function captureCurrentProject(options?: { allowGenerating?: boolean }): Promise<{ snapshot: ProjectSnapshot; sequence: number; savePoint: ProjectSavePoint }> {
+  // A drag can update the document before its next animation-frame notification.
+  flushDocumentGesture();
   const session = useProjectSessionStore.getState();
   const sequence = session.changeSequence;
   const workflow = activeWorkflow();
@@ -120,6 +123,7 @@ export async function captureCurrentProject(options?: { allowGenerating?: boolea
   const entry = captures.find((item) => item.document.kind === workflow)?.document.documentId;
   if (entry) { snapshot.manifest.entryDocumentId = entry; snapshot.project.entryDocumentId = entry; }
   await attachProjectThumbnail(snapshot, workflow, workflow === "converter" ? useConverterStore.getState().previewBaseImageUrl : null);
+  flushDocumentGesture();
   if (useProjectSessionStore.getState().changeSequence !== sequence || useProjectSessionStore.getState().runtimeEpoch !== session.runtimeEpoch) throw new Error("The project changed while it was being captured. Save again to include the latest edits.");
   return { snapshot: session.snapshot ? createProjectRevision(session.snapshot, snapshot) : snapshot, sequence,
     savePoint: { runtimeEpoch: session.runtimeEpoch, documentVersions: { ...session.documentVersions } } };

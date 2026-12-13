@@ -20,6 +20,7 @@ from api.schemas.converter import (
 from api.session_store import SessionStore, session_asset_lock
 from api.structured_logging import get_logger
 
+from .async_glb import resolve_registered_preview_glb
 from .wire_map_assets import wire_map_thumbnail_id
 
 router = APIRouter()
@@ -81,6 +82,14 @@ def _cleanup_session_files(body: CleanupSessionFilesRequest, registry: FileRegis
     keep_file_ids = set(body.keep_file_ids) if body.keep_file_ids else set()
     if thumbnail_id := wire_map_thumbnail_id(session):
         keep_file_ids.add(thumbnail_id)
+    # A download can precede the browser's first poll for this publication.
+    cache = session.get("preview_cache")
+    if isinstance(cache, dict):
+        active = resolve_registered_preview_glb(
+            cache=cache, sid=body.session_id, registry=registry, include_previous=True,
+        )
+        if active:
+            keep_file_ids.add(active.file_id)
     session_entries = registry.get_session_entries(body.session_id)
     valid_keep_file_ids: set[str] = set()
     keep_paths = _collect_regeneration_input_paths(session)

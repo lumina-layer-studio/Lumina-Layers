@@ -2368,7 +2368,8 @@ def get_layer_images(
 def get_segmented_glb_status(
     session_id: str,
     store: SessionStore = Depends(get_session_store),
-):
+    registry: FileRegistry = Depends(get_file_registry),
+) -> dict[str, object]:
     """Return the async segmented-GLB build status for *session_id*.
 
     The replace endpoints (``/replace-color``, ``/region-replace``, batch
@@ -2400,13 +2401,14 @@ def get_segmented_glb_status(
     ``color_contours``，保证异步 preview 仍能拿到原同步响应提供的高亮轮廓。
     """
 
-    session_data = _require_session(store, session_id)
-    cache = session_data.get("preview_cache")
-    # No preview cache at all: treat as idle rather than erroring so the
-    # frontend can poll through the brief window between session create
-    # and first /preview completion without getting spurious 409s.
-    # 尚无 preview_cache：视为 idle，避免新会话短暂窗口期 polling 报 409。
-    snapshot = get_glb_status(cache if isinstance(cache, dict) else {})
+    with session_asset_lock(session_id):
+        session_data = _require_session(store, session_id)
+        cache = session_data.get("preview_cache")
+        # No preview cache at all: treat as idle rather than erroring so the
+        # frontend can poll through the brief window between session create
+        # and first /preview completion without getting spurious 409s.
+        # 尚无 preview_cache：视为 idle，避免新会话短暂窗口期 polling 报 409。
+        snapshot = get_glb_status(cache if isinstance(cache, dict) else {}, session_id, registry)
     if snapshot["status"] == "error":
         from .async_glb import glb_status_exception
 
@@ -2506,12 +2508,13 @@ def rebuild_vector_preview_renderer(
             "job_token": job_token,
         },
     )
-    latest = store.get(request.session_id)
-    latest_cache = latest.get("preview_cache") if latest else None
-    if isinstance(latest_cache, dict):
-        snapshot = get_glb_status(latest_cache)
-        if snapshot["job_token"] == job_token:
-            return VectorPreviewRendererResponse(session_id=request.session_id, **snapshot)
+    with session_asset_lock(request.session_id):
+        latest = store.get(request.session_id)
+        latest_cache = latest.get("preview_cache") if latest else None
+        if isinstance(latest_cache, dict):
+            snapshot = get_glb_status(latest_cache, request.session_id, registry)
+            if snapshot["job_token"] == job_token:
+                return VectorPreviewRendererResponse(session_id=request.session_id, **snapshot)
     # A subsequent edit may have superseded this job before the acknowledgement.
     return VectorPreviewRendererResponse(
         session_id=request.session_id,

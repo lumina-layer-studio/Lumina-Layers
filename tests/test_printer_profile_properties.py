@@ -1,11 +1,15 @@
 """Property-Based Tests for Printer Profile Registry and Templates.
 打印机配置注册表与模板的 Property-Based 测试。
 
-Uses Hypothesis to verify correctness properties across all printer profiles.
-使用 Hypothesis 验证所有打印机配置的正确性属性。
+The registry is finite, so every profile is checked by parametrization;
+Hypothesis only generates unknown printer IDs.
+注册表是有限集合，逐一参数化检查；Hypothesis 仅用于生成未知机型 ID。
 """
 
-from hypothesis import given, assume, settings
+from functools import lru_cache
+
+import pytest
+from hypothesis import given, assume
 from hypothesis import strategies as st
 
 from config import PRINTER_PROFILES, get_printer_profile, DEFAULT_PRINTER_ID
@@ -13,9 +17,21 @@ from core.machine_registry import load_machine_registry, resolve_machine_registr
 from utils.bambu_3mf_writer import load_export_project_settings
 
 
-# ---------------------------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------------------------
+_PROFILE_IDS = sorted(PRINTER_PROFILES)
+
+
+@lru_cache(maxsize=None)
+def _export_template(printer_id: str) -> dict:
+    """Load the export project template for the profile's supported slicer."""
+    profile = PRINTER_PROFILES[printer_id]
+    registry = load_machine_registry(resolve_machine_registry_root() / "registry.json")
+    slicer = next(
+        device.slicer_id for device in registry.devices_by_id.values()
+        if device.supported
+        and device.display_name.casefold() == profile.display_name.casefold()
+        and device.brand.casefold() == profile.brand.casefold()
+    )
+    return load_export_project_settings(printer_id, slicer=slicer)
 
 # ---------------------------------------------------------------------------
 # P1: 打印机注册表完整性 (Registry Integrity)
@@ -28,13 +44,15 @@ class TestP1RegistryIntegrity:
     and positive physical dimensions.
     """
 
-    @given(profile=st.sampled_from(list(PRINTER_PROFILES.values())))
-    def test_all_required_fields_present(self, profile):
+    @pytest.mark.parametrize("printer_id", _PROFILE_IDS)
+    def test_all_required_fields_present(self, printer_id):
         """Every printer profile has all required metadata fields.
         每个打印机配置必须包含所有必需的元数据字段。
 
         **Validates: Requirements 4.1**
         """
+        profile = PRINTER_PROFILES[printer_id]
+        assert profile.id == printer_id
         assert isinstance(profile.id, str) and len(profile.id) > 0
         assert isinstance(profile.display_name, str) and len(profile.display_name) > 0
         assert isinstance(profile.bed_width, int)
@@ -42,13 +60,14 @@ class TestP1RegistryIntegrity:
         assert isinstance(profile.bed_height, int)
         assert isinstance(profile.nozzle_count, int)
 
-    @given(profile=st.sampled_from(list(PRINTER_PROFILES.values())))
-    def test_physical_dimensions_positive(self, profile):
+    @pytest.mark.parametrize("printer_id", _PROFILE_IDS)
+    def test_physical_dimensions_positive(self, printer_id):
         """Bed dimensions must be positive and nozzle count >= 1.
         打印床尺寸必须为正值，喷头数量 >= 1。
 
         **Validates: Requirements 4.1**
         """
+        profile = PRINTER_PROFILES[printer_id]
         assert profile.bed_width > 0, f"{profile.id}: bed_width must be > 0"
         assert profile.bed_depth > 0, f"{profile.id}: bed_depth must be > 0"
         assert profile.bed_height > 0, f"{profile.id}: bed_height must be > 0"
@@ -66,8 +85,7 @@ class TestP2TemplateLoadingConsistency:
     where printer_model matches the registry's display_name.
     """
 
-    @given(printer_id=st.sampled_from(list(PRINTER_PROFILES.keys())))
-    @settings(max_examples=len(PRINTER_PROFILES))
+    @pytest.mark.parametrize("printer_id", _PROFILE_IDS)
     def test_template_printer_model_matches_display_name(self, printer_id):
         """Template printer_model must match registry display_name.
         模板中的 printer_model 必须与注册表中的 display_name 一致。
@@ -75,14 +93,7 @@ class TestP2TemplateLoadingConsistency:
         **Validates: Requirements 3.1, 3.2**
         """
         profile = PRINTER_PROFILES[printer_id]
-        registry = load_machine_registry(resolve_machine_registry_root() / "registry.json")
-        slicer = next(
-            device.slicer_id for device in registry.devices_by_id.values()
-            if device.supported
-            and device.display_name.casefold() == profile.display_name.casefold()
-            and device.brand.casefold() == profile.brand.casefold()
-        )
-        template = load_export_project_settings(printer_id, slicer=slicer)
+        template = _export_template(printer_id)
 
         assert "printer_model" in template, (
             f"Template for '{printer_id}' missing 'printer_model' field"
@@ -131,8 +142,7 @@ class TestP4BedSizeConsistency:
     width and depth must match the registry's bed_width and bed_depth.
     """
 
-    @given(printer_id=st.sampled_from(list(PRINTER_PROFILES.keys())))
-    @settings(max_examples=len(PRINTER_PROFILES))
+    @pytest.mark.parametrize("printer_id", _PROFILE_IDS)
     def test_printable_area_matches_bed_dimensions(self, printer_id):
         """Template printable_area dimensions must match registry bed size.
         模板中 printable_area 的尺寸必须与注册表中的打印床尺寸一致。
@@ -140,14 +150,7 @@ class TestP4BedSizeConsistency:
         **Validates: Requirements 3.3, 7.1**
         """
         profile = PRINTER_PROFILES[printer_id]
-        registry = load_machine_registry(resolve_machine_registry_root() / "registry.json")
-        slicer = next(
-            device.slicer_id for device in registry.devices_by_id.values()
-            if device.supported
-            and device.display_name.casefold() == profile.display_name.casefold()
-            and device.brand.casefold() == profile.brand.casefold()
-        )
-        template = load_export_project_settings(printer_id, slicer=slicer)
+        template = _export_template(printer_id)
 
         assert "printable_area" in template, (
             f"Template for '{printer_id}' missing 'printable_area' field"

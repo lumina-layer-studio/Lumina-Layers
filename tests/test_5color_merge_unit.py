@@ -88,13 +88,15 @@ class TestMerge5ColorExtendedSuccess:
             assert "/api/files/" in data["lut_download_url"]
             assert "5-Color Extended" in data["message"]
 
-    def test_merge_produces_correct_shape(self) -> None:
-        """Merged LUT shape should be (N+M, 3) after reshape + vstack."""
+    @pytest.mark.parametrize("n, m", [(1, 1), (50, 70), (100, 1), (1, 100)])
+    def test_merge_produces_correct_shape(self, n: int, m: int) -> None:
+        """Merged LUT is page 1 rows followed by page 2 rows, shape (N+M, 3)."""
         from utils.lut_manager import LUTManager
         from config import LUTMetadata, PaletteEntry
 
-        lut1 = np.random.randint(0, 256, (50, 3), dtype=np.uint8)
-        lut2 = np.random.randint(0, 256, (70, 3), dtype=np.uint8)
+        rng = np.random.default_rng(n * 1000 + m)
+        lut1 = rng.integers(0, 256, (n, 3), dtype=np.uint8)
+        lut2 = rng.integers(0, 256, (m, 3), dtype=np.uint8)
         metadata = LUTMetadata(palette=[
             PaletteEntry(color="White", material="PLA Basic"),
             PaletteEntry(color="Cyan", material="PLA Basic"),
@@ -106,10 +108,10 @@ class TestMerge5ColorExtendedSuccess:
         with tempfile.TemporaryDirectory() as tmpdir:
             LUTManager.save_keyed_json(
                 _real_path_join(tmpdir, "temp_5c_ext_page_1.json"),
-                lut1, np.zeros((50, 5), dtype=np.int32), metadata)
+                lut1, np.zeros((n, 5), dtype=np.int32), metadata)
             LUTManager.save_keyed_json(
                 _real_path_join(tmpdir, "temp_5c_ext_page_2.json"),
-                lut2, np.zeros((70, 5), dtype=np.int32), metadata)
+                lut2, np.zeros((m, 5), dtype=np.int32), metadata)
             merged_path = _real_path_join(tmpdir, "lumina_lut.json")
 
             with (
@@ -120,9 +122,9 @@ class TestMerge5ColorExtendedSuccess:
 
             assert response.status_code == 200
             merged_rgb, _, _ = LUTManager.load_lut_with_metadata(merged_path)
-            assert merged_rgb.shape == (120, 3)
-            np.testing.assert_array_equal(merged_rgb[:50], lut1)
-            np.testing.assert_array_equal(merged_rgb[50:], lut2)
+            assert merged_rgb.shape == (n + m, 3)
+            np.testing.assert_array_equal(merged_rgb[:n], lut1)
+            np.testing.assert_array_equal(merged_rgb[n:], lut2)
 
     def test_merge_pads_page1_and_exports_six_layer_metadata(self) -> None:
         """5-color merged JSON should keep Page 2's 6-layer recipes."""

@@ -3,6 +3,7 @@
 Uses Hypothesis to verify round-trip correctness properties across arbitrary inputs.
 """
 
+import pytest
 from hypothesis import given, settings, assume
 from hypothesis import strategies as st
 
@@ -225,11 +226,11 @@ def test_keyed_json_round_trip_preserves_color_mode(
 # ---------------------------------------------------------------------------
 
 
-@given(
-    color_mode=st.sampled_from(_VALID_COLOR_MODES),
-    n_entries=st.integers(min_value=0, max_value=3000),
-)
-@settings(max_examples=100)
+# Entry counts that would otherwise drive size-based inference: empty, the
+# BW tolerance band, both palette-variant counts, the 5-color and 8-color
+# sizes, and a non-standard size that would infer "Merged".
+@pytest.mark.parametrize("n_entries", [0, 32, 1024, 1296, 2468, 2738, 777])
+@pytest.mark.parametrize("color_mode", _VALID_COLOR_MODES)
 def test_stored_color_mode_takes_priority(
     color_mode: str,
     n_entries: int,
@@ -290,11 +291,7 @@ _VARIANT_CONFIGS = {
 }
 
 
-@given(
-    variant=st.sampled_from(["RYBW", "CMYW"]),
-    entry_count=st.sampled_from([1024, 1296]),
-)
-@settings(max_examples=100)
+@pytest.mark.parametrize(("variant", "entry_count"), list(_VARIANT_CONFIGS))
 def test_palette_names_distinguish_color_mode_variants(
     variant: str,
     entry_count: int,
@@ -343,8 +340,7 @@ def test_palette_names_distinguish_color_mode_variants(
 from config import ColorSystem
 
 
-@given(color_mode=st.sampled_from(_VALID_COLOR_MODES))
-@settings(max_examples=100)
+@pytest.mark.parametrize("color_mode", _VALID_COLOR_MODES)
 def test_infer_default_metadata_color_mode_priority(color_mode: str) -> None:
     """Property 5: For any valid color_mode string, when infer_default_metadata()
     is called with a color_mode parameter, the returned LUTMetadata's color_mode

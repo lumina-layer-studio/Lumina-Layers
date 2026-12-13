@@ -1,4 +1,4 @@
-import { describe, it, vi, beforeEach, expect } from "vitest";
+import { describe, it, vi, beforeEach, afterEach, expect } from "vitest";
 import * as fc from "fast-check";
 import { useExtractorStore } from "../stores/extractorStore";
 import { useConverterStore } from "../stores/converter";
@@ -494,6 +494,9 @@ describe("Feature: extractor-calibration-tab, Property 4: clearCornerPoints 重�
 // **Feature: extractor-calibration-tab, Property 5: 参数 setter 钳制正确性**
 // **Validates: Requirements 5.3, 5.4**
 describe("Feature: extractor-calibration-tab, Property 5: 参数 setter 钳制正确性", () => {
+  beforeEach(() => resetExtractorStore());
+  afterEach(() => resetExtractorStore());
+
   type ClampCase = [
     "setOffsetX" | "setOffsetY" | "setZoom" | "setDistortion",
     "offset_x" | "offset_y" | "zoom" | "distortion",

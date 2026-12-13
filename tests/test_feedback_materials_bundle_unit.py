@@ -10,7 +10,7 @@ import zipfile
 from pathlib import Path
 from typing import Iterator
 
-import pytest
+from helpers_fs import symlink_or_skip
 
 from api.feedback_materials_bundle import (
     MaterialsBundleResult,
@@ -176,10 +176,7 @@ def test_rejects_symlink_escape(tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "secret.txt").write_bytes(b"hunter2")
-    try:
-        (materials / "BrandA" / "leak.txt").symlink_to(outside / "secret.txt")
-    except (OSError, NotImplementedError):
-        pytest.skip("symlink creation not supported on this platform")
+    symlink_or_skip(materials / "BrandA" / "leak.txt", outside / "secret.txt")
     out = tmp_path / "out.zip"
 
     result = pack_materials(materials, ["BrandA"], out)
@@ -207,10 +204,7 @@ def test_rejects_symlink_directory_escape(tmp_path: Path) -> None:
     outside = tmp_path / "outside_dir"
     outside.mkdir()
     (outside / "external.txt").write_bytes(b"external-secret")
-    try:
-        (materials / "BrandA" / "linked_dir").symlink_to(outside)
-    except (OSError, NotImplementedError):
-        pytest.skip("symlink creation not supported on this platform")
+    symlink_or_skip(materials / "BrandA" / "linked_dir", outside, target_is_directory=True)
     out = tmp_path / "out.zip"
 
     result = pack_materials(materials, ["BrandA"], out)

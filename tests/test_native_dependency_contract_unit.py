@@ -1,14 +1,22 @@
-"""Contracts for the native 3MF writer dependency and frozen packaging."""
+"""The single version contract for native runtime dependencies.
+
+Pinned versions live in requirements.txt and scripts/fatcat_packaging_contract.py
+(Fat Cat, its writer and its packaged native slicer targets). This file checks
+that those sources agree with each other and with the installed runtime.
+Behavioural tests read versions from these sources instead of repeating them.
+"""
 
 from __future__ import annotations
 
 from importlib import metadata
 from pathlib import Path
+import re
 from types import SimpleNamespace
 
 import pytest
 from packaging.requirements import Requirement
 
+from fatcat_native_source_fixtures import NATIVE_SOURCE_VERSIONS, NATIVE_TARGET_FILES
 from scripts.fatcat_packaging_contract import (
     FATCAT_DISTRIBUTION, FATCAT_MODULE, FATCAT_VERSION,
     FATCAT_WRITER_DISTRIBUTION, FATCAT_WRITER_VERSION,
@@ -21,11 +29,27 @@ from scripts.fatcat_packaging_contract import (
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _requirement(distribution: str) -> Requirement:
+    matches = [
+        Requirement(line.strip())
+        for line in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith(("#", "-"))
+        and Requirement(line.strip()).name.lower() == distribution
+    ]
+    assert len(matches) == 1, f"requirements.txt must declare {distribution} exactly once"
+    return matches[0]
+
+
 def _neroued_requirement() -> Requirement:
-    for line in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines():
-        if line.strip().lower().startswith("neroued-3mf"):
-            return Requirement(line.strip())
-    raise AssertionError("requirements.txt does not declare neroued-3mf")
+    return _requirement("neroued-3mf")
+
+
+def _pinned_version(distribution: str) -> str:
+    specifiers = list(_requirement(distribution).specifier)
+    assert len(specifiers) == 1 and specifiers[0].operator == "==", (
+        f"{distribution} must be pinned with a single == specifier"
+    )
+    return specifiers[0].version
 
 
 def test_neroued_requirement_selects_official_production_path_release() -> None:
@@ -58,10 +82,8 @@ def test_fatcat_build_contract_uses_public_root_and_writer_source() -> None:
     )
 
     assert FATCAT_REPOSITORY == "https://github.com/MOVIBALE/fatcat-metadata"
-    assert FATCAT_VERSION == "0.1.13"
     assert len(FATCAT_SOURCE_COMMIT) == 40
     assert len(FATCAT_WRITER_SOURCE_COMMIT) == 40
-    assert FATCAT_WRITER_VERSION == "0.4.2"
     assert FATCAT_WRITER_REPOSITORY == "https://github.com/Neroued/neroued_3mf.git"
     assert 'fatcat_root / "pyproject.toml"' in build_script
     assert '"source_commit": writer_commit' in build_script
@@ -69,7 +91,9 @@ def test_fatcat_build_contract_uses_public_root_and_writer_source() -> None:
     assert 'fatcat_root / "cpp"' not in build_script
 
 
-@pytest.mark.parametrize("missing_target", ["bambu-studio-02.09.02.62.json", "orca-slicer-2.5.3.json"])
+@pytest.mark.parametrize(
+    "missing_target", [NATIVE_TARGET_FILES["BambuStudio"], NATIVE_TARGET_FILES["OrcaSlicer"]],
+)
 def test_shared_fatcat_packaging_contract_rejects_missing_target_data(
     monkeypatch,
     tmp_path: Path,
@@ -122,3 +146,36 @@ def test_installed_fatcat_includes_its_adapter_interfaces_and_native_data() -> N
     assert fatcat_metadata.__source_revision__ == FATCAT_SOURCE_COMMIT
     assert callable(fatcat_metadata_neroued.apply_root_model_metadata)
     assert callable(fatcat_metadata_neroued.apply_metadata_components)
+
+
+def test_installed_fatcat_publishes_exactly_the_packaged_native_targets() -> None:
+    import fatcat_metadata
+
+    targets = fatcat_metadata.list_targets()["targets"]
+    assert {row["slicer_id"]: row["application_version"] for row in targets} == NATIVE_SOURCE_VERSIONS
+
+
+def _svg_core_ci_revision() -> str:
+    workflow = (ROOT / ".github" / "workflows" / "native-svg-core.yml").read_text(encoding="utf-8")
+    revisions = set(re.findall(r"^\s*ref: ([0-9a-f]{40})\s*$", workflow, flags=re.MULTILINE))
+    assert len(revisions) == 1, "native-svg-core.yml must check out one svg-core release revision"
+    return revisions.pop()
+
+
+def test_svg_core_is_pinned_once_and_ci_tests_the_same_release() -> None:
+    version = _pinned_version("lumina-svg-core")
+    revision = _svg_core_ci_revision()
+    workflow = (ROOT / ".github" / "workflows" / "native-svg-core.yml").read_text(encoding="utf-8")
+
+    assert _requirement("lumina-svg-core").marker is None
+    assert f'lumina_svg_core.__version__ == "{version}"' in workflow
+    assert f'lumina_svg_core.__source_revision__ == "{revision}"' in workflow
+
+
+def test_installed_svg_core_is_the_pinned_clean_release() -> None:
+    import lumina_svg_core
+
+    assert lumina_svg_core.__version__ == _pinned_version("lumina-svg-core")
+    assert lumina_svg_core.__source_revision__ == _svg_core_ci_revision()
+    assert lumina_svg_core.__source_dirty__ is False
+    assert lumina_svg_core.RESULT_SCHEMA_VERSION == 4

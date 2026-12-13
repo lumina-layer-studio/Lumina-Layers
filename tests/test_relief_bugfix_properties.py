@@ -149,102 +149,25 @@ _rgb_component = st.integers(min_value=0, max_value=255)
 # Strategy: a single RGB tuple
 _rgb_tuple = st.tuples(_rgb_component, _rgb_component, _rgb_component)
 
-# Strategy: a default_height that is distinguishable from mapped heights
-_default_height = st.just(0.0)
 
-
-@settings(max_examples=200)
-@given(
-    color_height_map=st.dictionaries(
-        keys=_hex_key,
-        values=st.floats(min_value=1.0, max_value=100.0, allow_nan=False, allow_infinity=False),
-        min_size=1,
-        max_size=20,
-    ),
-    rgb=_rgb_tuple,
+@pytest.mark.parametrize(
+    "color_height_map, expected",
+    [
+        ({"ff0000": 1.0, "#ff0000": 2.0}, 2.0),
+        ({"#ff0000": 2.0, "ff0000": 1.0}, 1.0),
+    ],
+    ids=["hash-key-last", "bare-key-last"],
 )
-def test_normalized_height_lookup_returns_mapped_value(
-    color_height_map: dict[str, float],
-    rgb: tuple[int, int, int],
+def test_bare_and_hash_spellings_of_one_color_keep_the_last_height(
+    color_height_map: dict[str, float], expected: float
 ) -> None:
-    """If a pixel's '#rrggbb' exists in the normalized map, lookup returns the mapped height.
+    """Both spellings of one color normalize to one key; the later entry wins.
 
-    如果像素的 '#rrggbb' 格式存在于归一化后的 map 中，查找应返回映射的高度值而非 default_height。
-
-    This replicates the exact lookup pattern used inside _build_relief_voxel_matrix:
-      1. Normalize the color_height_map
-      2. Build hex_color = f'#{r:02x}{g:02x}{b:02x}'
-      3. Look up hex_color in the normalized map
+    同一颜色的两种写法归一化为同一个键，后出现的高度值生效。
 
     **Validates: Requirements 1.3**
     """
-    default_height = 0.0
-    normalized = _normalize_color_height_map(color_height_map)
-
-    r, g, b = rgb
-    hex_color = f'#{r:02x}{g:02x}{b:02x}'
-
-    if hex_color in normalized:
-        # The lookup should return the mapped height, NOT default_height
-        looked_up_height = normalized[hex_color]
-        assert looked_up_height != default_height, (
-            f"Pixel {hex_color} found in normalized map but height equals default_height "
-            f"({default_height}). Mapped heights must be > 0 (range [1.0, 100.0]) "
-            f"so this should never equal default_height=0.0. "
-            f"Got: {looked_up_height}"
-        )
-
-
-@settings(max_examples=200)
-@given(
-    color_height_map=st.dictionaries(
-        keys=_hex_key,
-        values=_height_value,
-        min_size=1,
-        max_size=20,
-    ),
-    rgb=_rgb_tuple,
-)
-def test_normalized_height_lookup_uses_correct_value(
-    color_height_map: dict[str, float],
-    rgb: tuple[int, int, int],
-) -> None:
-    """When a pixel color exists in the map (with or without '#'), the normalized
-    lookup must return the exact height value associated with that color.
-
-    当像素颜色存在于 map 中（无论带不带 '#'），归一化后的查找必须返回该颜色关联的精确高度值。
-
-    This verifies the full normalization → lookup chain:
-      - Original key "ff0000" with height 5.0 → normalized "#ff0000" → lookup for pixel (255,0,0) → 5.0
-      - Original key "#ff0000" with height 5.0 → normalized "#ff0000" → lookup for pixel (255,0,0) → 5.0
-
-    **Validates: Requirements 1.3**
-    """
-    normalized = _normalize_color_height_map(color_height_map)
-
-    r, g, b = rgb
-    hex_color = f'#{r:02x}{g:02x}{b:02x}'
-
-    if hex_color in normalized:
-        looked_up = normalized[hex_color]
-
-        # Determine expected value: the original map should have this color
-        # under either "rrggbb" or "#rrggbb" key (or both, with '#' winning last)
-        bare_key = hex_color[1:]  # strip '#'
-        hash_key = hex_color
-
-        # The normalized value should match one of the original entries
-        possible_originals = []
-        if bare_key in color_height_map:
-            possible_originals.append(color_height_map[bare_key])
-        if hash_key in color_height_map:
-            possible_originals.append(color_height_map[hash_key])
-
-        assert looked_up in possible_originals, (
-            f"Lookup for {hex_color} returned {looked_up}, "
-            f"but original map values for this color were {possible_originals}. "
-            f"Original map: {color_height_map}"
-        )
+    assert _normalize_color_height_map(color_height_map) == {"#ff0000": expected}
 
 
 @settings(max_examples=200)

@@ -72,19 +72,8 @@ def test_create_without_explicit_id_mints_uuid() -> None:
     assert len(sid) == 36
     assert sid.count("-") == 4
     assert uuid.UUID(sid).version == 4
+    assert str(uuid.UUID(sid)) == sid
     assert store.exists(sid)
-
-
-# **Validates: Requirements 1.1, 1.2, 1.3**
-def test_create_returns_valid_uuid4() -> None:
-    """create() returns a valid UUID4 format string."""
-    store = SessionStore()
-    session_id = store.create()
-
-    # Must be a valid UUID4
-    parsed = uuid.UUID(session_id)
-    assert str(parsed) == session_id
-    assert parsed.version == 4
 
 
 # **Validates: Requirements 1.1, 1.2, 1.3**

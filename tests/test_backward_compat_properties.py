@@ -78,17 +78,11 @@ class TestProperty4PublicImportCompatibility:
     """
 
     @pytest.mark.parametrize("func_name", _PUBLIC_IMPORT_NAMES)
-    def test_function_importable_from_converter(self, func_name: str):
-        """函数可通过 from core.converter import 导入。"""
+    def test_function_importable_from_converter_and_callable(self, func_name: str):
+        """函数可通过 from core.converter 导入，且为可调用对象。"""
         import core.converter as converter_mod
 
         assert hasattr(converter_mod, func_name), f"core.converter 缺少导出: {func_name}"
-
-    @pytest.mark.parametrize("func_name", _PUBLIC_IMPORT_NAMES)
-    def test_function_is_callable(self, func_name: str):
-        """导入的函数为可调用对象。"""
-        import core.converter as converter_mod
-
         obj = getattr(converter_mod, func_name)
         assert callable(obj), f"core.converter.{func_name} 不是可调用对象，类型为 {type(obj)}"
 
@@ -105,12 +99,6 @@ class TestProperty5ConvertImageTo3dSignature:
 
     不需要真正调用（需要真实文件），只验证签名。
     """
-
-    def test_function_exists_and_callable(self):
-        """convert_image_to_3d 函数存在且可调用。"""
-        from core.converter import convert_image_to_3d
-
-        assert callable(convert_image_to_3d)
 
     def test_signature_contains_required_params(self):
         """convert_image_to_3d 签名包含所有必需参数。"""
@@ -183,12 +171,6 @@ class TestProperty5ConvertImageTo3dSignature:
 class TestProperty5GenerateFinalModelSignature:
     """验证 generate_final_model 保持兼容签名并暴露新的冰箱贴参数。"""
 
-    def test_function_exists_and_callable(self):
-        """generate_final_model 函数存在且可调用。"""
-        from core.converter import generate_final_model
-
-        assert callable(generate_final_model)
-
     def test_signature_contains_fridge_magnet_params(self):
         """generate_final_model 签名包含新的冰箱贴可选参数。"""
         from core.converter import generate_final_model
@@ -212,12 +194,6 @@ class TestProperty6GeneratePreviewCachedSignature:
 
     不需要真正调用，只验证签名。
     """
-
-    def test_function_exists_and_callable(self):
-        """generate_preview_cached 函数存在且可调用。"""
-        from core.converter import generate_preview_cached
-
-        assert callable(generate_preview_cached)
 
     def test_signature_contains_required_params(self):
         """generate_preview_cached 签名包含所有必需参数。"""

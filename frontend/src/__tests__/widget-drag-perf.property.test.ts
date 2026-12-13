@@ -28,7 +28,7 @@ describe('Widget Drag Performance Property-Based Tests', () => {
             expect(['left', 'right']).toContain(computeSnap(widgetLeft, widgetLeft + WIDGET_WIDTH, containerWidth));
           }
         ),
-        { numRuns: 200, verbose: true }
+        { numRuns: 200 }
       );
     });
 
@@ -76,6 +76,8 @@ describe('Widget Drag Performance Property-Based Tests', () => {
   });
 
   // Feature: slider-drag-performance, Property 2: computeStackPositions 产生无重叠布局
+  // Also covers granular-floating-widgets Property 4 (堆叠位置不重叠,
+  // Requirements 9.1), formerly stack-positions-nonoverlap.property.test.ts.
   describe('Property 2: computeStackPositions 产生无重叠布局', () => {
     // All valid WidgetId values for generating realistic widgets
     const WIDGET_IDS: WidgetId[] = [
@@ -84,12 +86,12 @@ describe('Widget Drag Performance Property-Based Tests', () => {
       'keychain-loop', 'fridge-magnet-settings', 'puzzle-settings', 'action-bar'];
 
     /**
-     * Smart generator: creates a valid WidgetLayoutState with unique id and stackOrder.
-     * Uses the provided index to pick a unique WidgetId and assign stackOrder.
+     * A layout for ``id`` at stack position ``index`` with random collapse
+     * state and expanded height.
      */
-    const arbWidgetLayout = (index: number): fc.Arbitrary<WidgetLayoutState> =>
+    const arbWidgetLayout = (id: WidgetId, index: number): fc.Arbitrary<WidgetLayoutState> =>
       fc.record({
-        id: fc.constant(WIDGET_IDS[index % WIDGET_IDS.length]),
+        id: fc.constant(id),
         position: fc.record({
           x: fc.integer({ min: 0, max: 3000 }),
           y: fc.integer({ min: 0, max: 3000 }),
@@ -102,13 +104,12 @@ describe('Widget Drag Performance Property-Based Tests', () => {
       });
 
     /**
-     * Generator for a list of 1..N widgets with unique IDs and sequential stackOrder.
+     * Any non-empty subset of the widgets, in shuffled id order, up to the
+     * full stack, with sequential stackOrder.
      */
-    const arbWidgetList = (maxCount: number = 8): fc.Arbitrary<WidgetLayoutState[]> =>
-      fc.integer({ min: 1, max: Math.min(maxCount, WIDGET_IDS.length) }).chain((count) =>
-        fc.tuple(...Array.from({ length: count }, (_, i) => arbWidgetLayout(i))).map(
-          (widgets) => widgets
-        )
+    const arbWidgetList = (): fc.Arbitrary<WidgetLayoutState[]> =>
+      fc.shuffledSubarray(WIDGET_IDS, { minLength: 1 }).chain((ids) =>
+        fc.tuple(...ids.map((id, i) => arbWidgetLayout(id, i))),
       );
 
     /**
@@ -156,7 +157,7 @@ describe('Widget Drag Performance Property-Based Tests', () => {
             }
           }
         ),
-        { numRuns: 200, verbose: true }
+        { numRuns: 200 }
       );
     });
 

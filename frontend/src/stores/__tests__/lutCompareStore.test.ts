@@ -1,14 +1,22 @@
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.hoisted(() => vi.resetModules());
 
+import { fetchLutList } from "../../api/converter";
 import { compareLuts, fetchLutInfo } from "../../api/lut";
 import type { CompareResponse, LutInfoResponse } from "../../api/types";
+import { tRuntime } from "../../i18n/runtime";
 import { useLutCompareStore } from "../lutCompareStore";
 
 vi.mock("../../api/lut", () => ({
   compareLuts: vi.fn(),
   fetchLutInfo: vi.fn(),
+}));
+
+vi.mock("../../api/converter", () => ({
+  fetchLutList: vi.fn(),
+  convertPreview: vi.fn(),
+  convertGenerate: vi.fn(),
 }));
 
 function lutInfo(name: string, color_count: number): LutInfoResponse {
@@ -92,5 +100,154 @@ describe("LUT comparison selection ownership", () => {
     await first;
 
     expect(useLutCompareStore.getState()).toMatchObject({ compareResult: current, comparing: false, error: null });
+  });
+});
+
+function makeAxiosLikeError(
+  message: string,
+  status: number,
+  data: unknown,
+): Error & { response: { status: number; data: unknown; headers: Record<string, string> } } {
+  return Object.assign(new Error(message), {
+    response: { status, data, headers: {} },
+  });
+}
+
+function expectVisibleErrorLanguage(error: string | null): void {
+  expect(error).toBeTruthy();
+  expect(error).not.toMatch(/Request failed/i);
+  expect(error).not.toMatch(/status code\s+\d{3}/i);
+}
+
+function expectMissingLutMessage(error: string | null): void {
+  expect(error).toBe(tRuntime("lut_error_missing_refresh"));
+  expect(error).not.toMatch(/LUT not found/i);
+}
+
+describe("useLutCompareStore error messages", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useLutCompareStore.setState({
+      lutList: [],
+      lutListLoading: false,
+      lutAName: "",
+      lutBName: "",
+      lutAInfo: null,
+      lutBInfo: null,
+      lutAInfoLoading: false,
+      lutBInfoLoading: false,
+      comparing: false,
+      compareResult: null,
+      error: null,
+    });
+  });
+
+  it("clears stale list-load errors after a successful retry", async () => {
+    vi.mocked(fetchLutList).mockRejectedValueOnce(new Error("first load failed"));
+    await useLutCompareStore.getState().fetchLutList();
+
+    expect(useLutCompareStore.getState().error).toBe("first load failed");
+
+    vi.mocked(fetchLutList).mockResolvedValueOnce({
+      luts: [
+        { name: "LUT A", color_mode: "4-Color (RYBW)", path: "/fake/a.json" },
+      ],
+    });
+    await useLutCompareStore.getState().fetchLutList();
+
+    const state = useLutCompareStore.getState();
+    expect(state.error).toBeNull();
+    expect(state.lutList).toHaveLength(1);
+    expect(state.lutList[0].name).toBe("LUT A");
+  });
+
+  it("normalizes list load status errors", async () => {
+    vi.mocked(fetchLutList).mockRejectedValueOnce(
+      new Error("Request failed with status code 500"),
+    );
+
+    await useLutCompareStore.getState().fetchLutList();
+
+    expectVisibleErrorLanguage(useLutCompareStore.getState().error);
+  });
+
+  it("normalizes LUT info status errors", async () => {
+    vi.mocked(fetchLutInfo).mockRejectedValueOnce(
+      new Error("Request failed with status code 402"),
+    );
+
+    await useLutCompareStore.getState().selectLutA("LUT A");
+
+    expectVisibleErrorLanguage(useLutCompareStore.getState().error);
+  });
+
+  it("normalizes missing LUT A backend details", async () => {
+    vi.mocked(fetchLutInfo).mockRejectedValueOnce(
+      makeAxiosLikeError(
+        "Request failed with status code 404",
+        404,
+        { detail: "LUT not found: stale-a" },
+      ),
+    );
+
+    await useLutCompareStore.getState().selectLutA("stale-a");
+
+    expectMissingLutMessage(useLutCompareStore.getState().error);
+  });
+
+  it("normalizes second LUT info status errors", async () => {
+    vi.mocked(fetchLutInfo).mockRejectedValueOnce(
+      new Error("Request failed with status code 500"),
+    );
+
+    await useLutCompareStore.getState().selectLutB("LUT B");
+
+    expectVisibleErrorLanguage(useLutCompareStore.getState().error);
+  });
+
+  it("normalizes missing LUT B backend details", async () => {
+    vi.mocked(fetchLutInfo).mockRejectedValueOnce(
+      makeAxiosLikeError(
+        "Request failed with status code 404",
+        404,
+        { detail: "LUT not found: stale-b" },
+      ),
+    );
+
+    await useLutCompareStore.getState().selectLutB("stale-b");
+
+    expectMissingLutMessage(useLutCompareStore.getState().error);
+  });
+
+  it("normalizes compare status errors", async () => {
+    vi.mocked(compareLuts).mockRejectedValueOnce(
+      new Error("Request failed with status code 500"),
+    );
+    useLutCompareStore.setState({
+      lutAName: "LUT A",
+      lutBName: "LUT B",
+    });
+
+    await useLutCompareStore.getState().executeCompare();
+
+    expectVisibleErrorLanguage(useLutCompareStore.getState().error);
+  });
+
+  it("normalizes missing LUT backend details from compare failures", async () => {
+    vi.mocked(compareLuts).mockRejectedValueOnce(
+      makeAxiosLikeError(
+        "Request failed with status code 404",
+        404,
+        { detail: "LUT not found: stale-compare" },
+      ),
+    );
+    useLutCompareStore.setState({
+      lutAName: "LUT A",
+      lutBName: "stale-compare",
+    });
+
+    await useLutCompareStore.getState().executeCompare();
+
+    expectMissingLutMessage(useLutCompareStore.getState().error);
   });
 });

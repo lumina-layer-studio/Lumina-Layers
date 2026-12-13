@@ -18,7 +18,6 @@ from core.lut_merger import LUTMerger, _SIZE_TO_MODE, _MODE_PRIORITY
 # Strategies
 # ---------------------------------------------------------------------------
 
-standard_sizes = st.sampled_from([32, 1024, 1296, 2468, 2738])
 non_standard_sizes = st.integers(min_value=1, max_value=5000).filter(
     lambda x: x not in {32, 1024, 1296, 2468, 2738} and not (30 <= x <= 36)
 )
@@ -48,8 +47,7 @@ class TestColorModeDetection:
     **Validates: Requirements 2.2**
     """
 
-    @given(size=standard_sizes)
-    @settings(max_examples=100)
+    @pytest.mark.parametrize("size", [32, 1024, 1296, 2468, 2738])
     def test_standard_size_detection(self, size):
         """For any standard LUT size, detect_color_mode returns the correct mode."""
         with tempfile.TemporaryDirectory() as tmpdir:

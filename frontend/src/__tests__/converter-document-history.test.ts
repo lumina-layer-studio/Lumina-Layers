@@ -15,6 +15,7 @@ import { rememberDerivedImageSource } from "../utils/sourceFileOrigins";
 import { getSvgImageRotation, rotateImageFile } from "../utils/imageRotation";
 
 let stopTracking: (() => void) | undefined;
+let objectUrlCount = 0;
 const selection = (revision: number) => ({ selection_revision: revision, content_revision: revision, editor_content_revision: revision, selected_pixel_count: 0, selected_component_count: 0, selected_color_hexes: [], region_ids: [], components: [], contours: [], can_undo: revision > 0, can_redo: false });
 async function commitSelection(revision: number) {
   vi.mocked(mutateEditorSelection).mockResolvedValueOnce(selection(revision));
@@ -22,7 +23,8 @@ async function commitSelection(revision: number) {
 }
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.spyOn(URL, "createObjectURL").mockImplementation(() => `blob:${Math.random()}`);
+  objectUrlCount = 0;
+  vi.spyOn(URL, "createObjectURL").mockImplementation(() => `blob:object-${++objectUrlCount}`);
   vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
   useSettingsStore.setState({ ...DEFAULT_SETTINGS });
   converter.setState({ ...DEFAULT_STATE, target_width_mm: 100, target_height_mm: 100, imageFile: new File(["art"], "art.png"), imagePreviewUrl: "blob:source" });

@@ -10,7 +10,6 @@ and truncate the A4 tables around each test.
 
 from __future__ import annotations
 
-import errno
 import os
 import subprocess
 import sys
@@ -21,6 +20,7 @@ from typing import Iterator
 
 import numpy as np
 import pytest
+from helpers_fs import symlink_or_skip
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -280,18 +280,6 @@ def test_shared_file_survives_periodic_session_directory_cleanup(file_stores, tm
     assert not unused.exists()
 
 
-def _symlink_or_skip(alias: Path, target: Path) -> None:
-    try:
-        alias.symlink_to(target)
-    except OSError as exc:
-        # Skip only when the platform refuses symlinks; other failures are real.
-        if getattr(exc, "winerror", None) != 1314 and exc.errno not in {
-            errno.EOPNOTSUPP, errno.ENOTSUP,
-        }:
-            raise
-        pytest.skip("File symlink creation is unavailable")
-
-
 def test_directory_release_keeps_target_until_last_link_download_closes(file_stores, tmp_path):
     store, registry = file_stores
     session = store.create()
@@ -301,7 +289,7 @@ def test_directory_release_keeps_target_until_last_link_download_closes(file_sto
     target.write_bytes(b"retained")
     store.register_temp_file(session, str(owned))
     alias = tmp_path / "link"
-    _symlink_or_skip(alias, target)
+    symlink_or_skip(alias, target)
     download = registry.register_path("other", str(alias))
     store.close(session, registry=registry)
     assert Path(registry.resolve(download)[0]).read_bytes() == b"retained"
@@ -328,7 +316,7 @@ def test_last_symlink_releases_registered_names_only(file_stores, tmp_path, last
     _, registry = file_stores
     target, alias = tmp_path/"owned.bin", tmp_path/"registered-link"
     target.write_bytes(b"owned")
-    _symlink_or_skip(alias, target)
+    symlink_or_skip(alias, target)
     first = registry.register_path("first", str(target))
     last = registry.register_path("last", str(alias), ttl_seconds=0 if last_expires else None)
     assert registry.cleanup_file(first) == 1 and alias.read_bytes() == b"owned"

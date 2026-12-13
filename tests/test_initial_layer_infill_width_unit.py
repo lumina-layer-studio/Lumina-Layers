@@ -12,13 +12,40 @@ from core.machine_registry import load_machine_registry
 from utils.bambu_3mf_writer import BambuStudio3MFWriter
 
 
+_INFILL = "initial_layer_infill_line_width"
+_TOWER = "prime_tower_line_width"
+
+
 def _registered_devices():
     registry = load_machine_registry(Path(__file__).resolve().parents[1] / "machine_registry" / "registry.json")
     return [device for device in registry.devices_by_id.values() if device.nozzle_size in {"0.2", "0.4"}]
 
 
-@pytest.mark.parametrize("device", _registered_devices(), ids=lambda device: device.device_profile_id)
-def test_native_preset_only_overrides_supported_first_layer_infill_field(tmp_path, device):
+# One registered device per (slicer, nozzle, native preset declares the infill
+# width, native preset declares the tower width) class observed in the
+# registry. Composing all 140 native presets costs ~0.3 s per device, so the
+# full sweep runs in the release gate (``scripts/run_full_tests.py``).
+_REPRESENTATIVE_DEVICES: list[tuple[str, bool, bool]] = [
+    ("AnycubicSlicerNext:anycubic:anycubic-kobra-3:0.2", False, False),
+    ("AnycubicSlicerNext:anycubic:anycubic-kobra-1:0.4", False, False),
+    ("BambuStudio:bbl:bambu-lab-a1:0.2", True, True),
+    ("BambuStudio:bbl:bambu-lab-a1:0.4", True, True),
+    ("ElegooSlicer:elegoo:elegoo-centauri:0.2", False, False),
+    ("ElegooSlicer:elegoo:elegoo-centauri:0.4", False, False),
+    ("FlashStudio:flashforge:flashforge-ad5x:0.4", False, False),
+    ("OrcaSlicer:elegoo:elegoo-centauri:0.2", False, False),
+    ("OrcaSlicer:bbl:bambu-lab-a1:0.2", True, False),
+    ("OrcaSlicer:elegoo:elegoo-centauri:0.4", False, False),
+    ("OrcaSlicer:bbl:bambu-lab-a1:0.4", True, False),
+    ("PrusaSlicer:prusa-coreone:0.4", False, False),
+    ("QIDIStudio:qidi:q2:0.2", False, False),
+    ("QIDIStudio:qidi:q2:0.4", False, False),
+    ("SnapmakerOrca:snapmaker:snapmaker-u1:0.2", False, False),
+    ("SnapmakerOrca:snapmaker:snapmaker-u1:0.4", False, False),
+]
+
+
+def _export_native_project(tmp_path, device):
     output = tmp_path / "first-layer.3mf"
     writer = BambuStudio3MFWriter(
         str(output), printer_id=device.machine_profile_id, slicer=device.slicer_id,
@@ -35,13 +62,45 @@ def test_native_preset_only_overrides_supported_first_layer_infill_field(tmp_pat
     )
     with ZipFile(output) as package:
         project = json.loads(package.read(part))
-    infill = "initial_layer_infill_line_width"
-    tower = "prime_tower_line_width"
-    assert (infill in project) == (infill in native)
-    assert (tower in project) == (tower in native)
-    assert project.get(tower) == native.get(tower)
-    if infill in native:
-        assert project[infill] == {"0.2": "0.25", "0.4": "0.42"}[device.nozzle_size]
+    return native, project
+
+
+def _assert_only_supported_infill_field_is_overridden(device, native, project):
+    assert (_INFILL in project) == (_INFILL in native)
+    assert (_TOWER in project) == (_TOWER in native)
+    assert project.get(_TOWER) == native.get(_TOWER)
+    if _INFILL in native:
+        assert project[_INFILL] == {"0.2": "0.25", "0.4": "0.42"}[device.nozzle_size]
+
+
+@pytest.mark.parametrize(
+    ("device_profile_id", "declares_infill", "declares_tower"),
+    _REPRESENTATIVE_DEVICES,
+    ids=[row[0] for row in _REPRESENTATIVE_DEVICES],
+)
+def test_native_preset_only_overrides_supported_first_layer_infill_field(
+    tmp_path, device_profile_id, declares_infill, declares_tower,
+):
+    device = {d.device_profile_id: d for d in _registered_devices()}[device_profile_id]
+    native, project = _export_native_project(tmp_path, device)
+    assert (_INFILL in native, _TOWER in native) == (declares_infill, declares_tower)
+    _assert_only_supported_infill_field_is_overridden(device, native, project)
+
+
+def test_representative_devices_cover_every_registered_slicer_and_nozzle():
+    registered = {(d.slicer_id, d.nozzle_size) for d in _registered_devices()}
+    chosen = {
+        (device_id.split(":", 1)[0], device_id.rsplit(":", 1)[1])
+        for device_id, _, _ in _REPRESENTATIVE_DEVICES
+    }
+    assert chosen == registered
+
+
+@pytest.mark.release
+@pytest.mark.parametrize("device", _registered_devices(), ids=lambda device: device.device_profile_id)
+def test_every_registered_native_preset_only_overrides_supported_infill_field(tmp_path, device):
+    native, project = _export_native_project(tmp_path, device)
+    _assert_only_supported_infill_field_is_overridden(device, native, project)
 
 
 @pytest.mark.parametrize("printer", ["p3c", "h3c"])

@@ -210,6 +210,17 @@ def test_high_fragmentation_relative_invariants(
     # R7.3: real XY placement. Each color's projected top faces must sit on
     # exactly that color's source pixels, footprints must not overlap, and
     # together they must reproduce mask_solid.
+    # Completeness first: every RGB present in mask_solid owns a color node, so
+    # a rare few-pixel colour cannot vanish inside the 0.1% area tolerance below.
+    source_colors = {
+        "%02x%02x%02x" % tuple(int(v) for v in rgb)
+        for rgb in np.unique(cache["matched_rgb"][cache["mask_solid"]], axis=0)
+    }
+    exported_colors = {node.removeprefix("color_")[:6].lower() for node in color_nodes}
+    assert exported_colors == source_colors, (
+        f"missing color nodes: {sorted(source_colors - exported_colors)}; "
+        f"unexpected color nodes: {sorted(exported_colors - source_colors)}"
+    )
     footprints = []
     for node, mesh in zip(color_nodes, color_meshes):
         hex_code = node.removeprefix("color_")[:6]

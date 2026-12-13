@@ -166,13 +166,13 @@ class TestMergeConcatenation:
 
     @given(
         colors=st.lists(_rgb_triplets, min_size=2, max_size=40, unique=True),
-        split=st.integers(min_value=1, max_value=39),
         seed=st.integers(min_value=0, max_value=2**32 - 1),
+        data=st.data(),
     )
     @settings(max_examples=100)
-    def test_no_dedup_preserves_all(self, colors, split, seed):
+    def test_no_dedup_preserves_all(self, colors, seed, data):
         """With threshold=0 and no exact duplicates, merged count = sum of inputs."""
-        assume(split < len(colors))
+        split = data.draw(st.integers(min_value=1, max_value=len(colors) - 1), label="split")
         total = len(colors)
         n1, n2 = split, total - split
         rgb1 = np.array(colors[:split], dtype=np.uint8)

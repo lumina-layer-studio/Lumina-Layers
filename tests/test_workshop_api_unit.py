@@ -883,7 +883,10 @@ def test_modules_reports_storage_permission_failure_and_can_be_retried(
     monkeypatch.setattr(workshop_router, "get_workshop_installer", denied_installer)
     response = client.get("/api/workshop/v1/modules")
     assert response.status_code == 503
-    assert "permissions" in response.json()["detail"]
+    detail = response.json()["detail"]
+    assert detail["code"] == "workshop-storage-unavailable"
+    assert detail["recoverable"] is True
+    assert "app data folder permissions" in detail["message"]
     assert "/private/user/data" not in response.text
     monkeypatch.setattr(workshop_router, "get_workshop_installer", lambda: installer)
     assert client.get("/api/workshop/v1/modules").json() == {"modules": []}

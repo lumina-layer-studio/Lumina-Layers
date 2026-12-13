@@ -161,7 +161,7 @@ def _raise_workshop_http_error(
     event: str,
     exc: Exception,
     status_code: int,
-    detail: str | dict[str, str],
+    detail: str | dict[str, object],
     module_id: str | None = None,
     version: str | None = None,
     log_error_message: str | None = None,
@@ -522,10 +522,17 @@ def workshop_modules() -> WorkshopModulesResponse:
             event="workshop_modules_list_failed",
             exc=exc,
             status_code=503,
-            detail=(
-                "Creative Workshop storage is unavailable. "
-                "Check the app data folder permissions and available disk space, then retry."
-            ),
+            # A dict detail keeps this storage guidance; a string detail would be
+            # replaced by the generic mapping for the wrapped OSError.
+            detail={
+                "code": "workshop-storage-unavailable",
+                "stage": "workshop",
+                "message": (
+                    "Creative Workshop storage is unavailable. "
+                    "Check the app data folder permissions and available disk space, then retry."
+                ),
+                "recoverable": True,
+            },
         )
 
 

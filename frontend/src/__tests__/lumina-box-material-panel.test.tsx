@@ -240,7 +240,7 @@ describe("Lumina Box material workflow", () => {
     expect(screen.getByLabelText("X")).toHaveValue(null);
   });
 
-  it("recovers from a rejected device reading after confirmation without ACKing it or deleting saved samples", async () => {
+  function serialFixture() {
     let stream!: ReadableStreamDefaultController<Uint8Array>;
     const commands: Record<string, unknown>[] = [];
     const port = {
@@ -254,6 +254,54 @@ describe("Lumina Box material workflow", () => {
     const send = (frame: unknown) => stream.enqueue(new TextEncoder().encode(`${JSON.stringify(frame)}\n`));
     const pong = (pendingCount: number) => send({ protocol: "lumina-box", version: 3, type: "pong",
       capture_id: transport.getState().captureId, boot_id: "fixture-device-boot", pending_count: pendingCount, dropped_count: 0 });
+    return { commands, transport, unsubscribe, send, pong };
+  }
+
+  it("ACKs the exact USB delivery only after confirmed storage and replay", async () => {
+    const { commands, transport, unsubscribe, send, pong } = serialFixture();
+    const xyz = [120, 97, 98] as [number, number, number];
+    const detail = { code: "box_reflectance_out_of_range", reflectance_percent_xyz: xyz };
+    const parsed = wire.trim().split(/\r?\n/).map(parseLuminaBoxFrame)
+      .find(frame => frame.kind === "delivery" && frame.measurement.mode === "reflect");
+    if (parsed?.kind !== "delivery") throw new Error("Missing device fixture");
+    const measurement = { ...parsed.measurement, reflectance_xyz: xyz };
+    let finish!: (response: Awaited<ReturnType<typeof captureApi.saveBackedGradientCapture>>) => void;
+    vi.mocked(captureApi.saveBackedGradientCapture)
+      .mockRejectedValueOnce({ response: { status: 422, data: { detail } } })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const view = render(<LuminaBoxMaterialPanel />);
+    try {
+      await screen.findByTestId("box-material-measurements");
+      fireEvent.click(screen.getByRole("button", { name: "连接 Lumina Box" }));
+      await waitFor(() => expect(transport.getState().status).toBe("handshaking"));
+      await act(async () => { pong(1); });
+      const delivery = { protocol: "lumina-box", version: 3, type: "delivery", capture_id: transport.getState().captureId, measurement };
+      await act(async () => { send(delivery); });
+      const confirm = await screen.findByRole("button", { name: translations.box_reflectance_confirm_anomaly.zh });
+      await waitFor(() => expect(commands.some(command => command.type === "reject")).toBe(true));
+      fireEvent.click(confirm);
+      expect(confirm).toBeDisabled();
+      expect(confirm).toHaveAttribute("aria-busy", "true");
+      expect(commands.some(command => command.type === "ack" || command.type === "replay")).toBe(false);
+      const request = vi.mocked(captureApi.saveBackedGradientCapture).mock.calls[1][1];
+      expect(request).toMatchObject({ measurement, allow_anomalous_reference: true });
+      await act(async () => { finish(appendGradientCapture(dataset, request)); });
+      await waitFor(() => expect(commands.some(command => command.type === "replay")).toBe(true));
+      expect(commands.some(command => command.type === "ack")).toBe(false);
+      await act(async () => { send(delivery); });
+      await waitFor(() => expect(commands.filter(command => command.type === "ack")).toEqual([
+        expect.objectContaining({ capture_id: delivery.capture_id, measurement_id: measurement.measurement_id }),
+      ]));
+      expect(captureApi.saveBackedGradientCapture).toHaveBeenCalledTimes(2);
+    } finally {
+      view.unmount();
+      await transport.getState().disconnect();
+      unsubscribe();
+    }
+  });
+
+  it("recovers from a rejected device reading after confirmation without ACKing it or deleting saved samples", async () => {
+    const { commands, transport, unsubscribe, send, pong } = serialFixture();
     const rejected = wire.trim().split(/\r?\n/).map(parseLuminaBoxFrame)
       .find((frame) => frame.kind === "delivery" && frame.measurement.mode === "transmit");
     if (rejected?.kind !== "delivery") throw new Error("Missing transmit firmware fixture");
@@ -590,6 +638,7 @@ describe("Lumina Box material workflow", () => {
     await waitFor(() => expect(materialApi.listLuminaBoxBackingMaterials).toHaveBeenCalledTimes(2));
     await act(async () => { finishRefresh([{ ...whiteBacking, dataset_id: dataset.dataset_id, dataset_revision: dataset.revision }, blackBacking]); });
     expect(screen.getByText(translations.lumina_box_backing_saved.zh)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: translations.lumina_box_material_regenerate.zh })).toBeDisabled();
     expect(screen.queryByRole("button", { name: "继续采集黑色耗材" })).not.toBeInTheDocument();
     expect(within(screen.getByTestId("box-material-result")).getByRole("button", { name: "查看耗材库" })).toBeInTheDocument();
     expect(materialApi.startLuminaBoxMaterialFit).not.toHaveBeenCalled();
@@ -727,4 +776,42 @@ describe("Lumina Box material workflow", () => {
       expect(materialApi.saveLuminaBoxMaterialArchive).toHaveBeenLastCalledWith(gradientRun.fit_id, expect.objectContaining({ overwrite: true }));
     } else expect(materialApi.saveLuminaBoxMaterialArchive).toHaveBeenCalledOnce();
   });
+});
+
+it("offers separate bilingual bright-white confirmations for fitting and saving a profile", async () => {
+  const detail = { code: "box_bare_white_above_reference", reflectance_percent_xyz: [122.9, 122.78, 132.41], confirmation_token: "d".repeat(64) };
+  const error = { response: { status: 422, data: { detail } } };
+  vi.mocked(materialApi.startLuminaBoxMaterialFit).mockRejectedValueOnce(error);
+  vi.mocked(materialApi.saveLuminaBoxMaterialArchive).mockRejectedValueOnce(error);
+  render(<LuminaBoxMaterialPanel />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "生成耗材档案" })).not.toBeDisabled());
+  fireEvent.click(screen.getByRole("button", { name: "生成耗材档案" }));
+  const generate = await screen.findByRole("button", { name: translations.box_bare_white_confirm_fit.zh });
+  expect(screen.getByText("X 122.90% · Y 122.78% · Z 132.41%")).toBeInTheDocument();
+  fireEvent.click(generate);
+  fireEvent.click(await screen.findByRole("button", { name: "保存到耗材库" }));
+  fireEvent.click(await screen.findByRole("button", { name: translations.box_bare_white_confirm_archive.zh }));
+  await screen.findByText("已保存到耗材库");
+  expect(materialApi.startLuminaBoxMaterialFit).toHaveBeenCalledTimes(2);
+  expect(materialApi.saveLuminaBoxMaterialArchive).toHaveBeenLastCalledWith(gradientRun.fit_id, expect.objectContaining({
+    overwrite: false, white_confirmations: [detail.confirmation_token],
+  }));
+  expect(translations.box_bare_white_confirm_archive.en).toMatch(/save/i);
+  expect(translations.box_bare_white_confirm_fit.en).toMatch(/generate/i);
+});
+
+it("shows a manual capture warning instead of a storage error and resends the original measurement", async () => {
+  const detail = { code: "box_reflectance_out_of_range", reflectance_percent_xyz: [120, 97, 98] };
+  vi.mocked(captureApi.saveBackedGradientCapture).mockRejectedValueOnce({ response: { status: 422, data: { detail } } });
+  render(<LuminaBoxMaterialPanel />);
+  await screen.findByTestId("box-material-measurements");
+  fireEvent.click(screen.getByRole("button", { name: "手动输入" }));
+  ["120", "97", "98"].forEach((value, index) => fireEvent.change(screen.getByLabelText(["X", "Y", "Z"][index]), { target: { value } }));
+  fireEvent.click(screen.getByRole("button", { name: "保存读数" }));
+  const confirm = await screen.findByRole("button", { name: translations.box_reflectance_confirm_anomaly.zh });
+  expect(screen.queryByText(translations.lumina_box_material_pending_save.zh)).not.toBeInTheDocument();
+  const [, original] = vi.mocked(captureApi.saveBackedGradientCapture).mock.calls[0];
+  fireEvent.click(confirm);
+  await waitFor(() => expect(screen.queryByText(translations.box_reflectance_confirm_anomaly.zh)).not.toBeInTheDocument());
+  expect(captureApi.saveBackedGradientCapture).toHaveBeenLastCalledWith(dataset.dataset_id, { ...original, allow_anomalous_reference: true });
 });

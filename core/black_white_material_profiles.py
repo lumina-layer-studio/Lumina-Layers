@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from core import lumina_box_archive as archive
 from core.backed_gradient_archive import save_backed_gradient_material_archive
 from core.backed_gradient_backing_store import _prepare_backing_material_result, _write_backing_material_results
+from core.backed_gradient_reflectance import WhiteConfirmations
 from core.backed_gradient_smooth import SPECTRAL_SMOOTH_MODEL_ID
 from core.backed_gradient_store import BackedGradientStore
 from core.errors import MaterialArchiveConflictError
@@ -35,7 +36,8 @@ def black_white_archive_index(root: Path) -> dict[str, tuple[Path, dict]]:
     return result
 
 
-def publish_black_white_profiles(store: BackedGradientStore, entries: list[tuple[dict, dict | None]]) -> list[dict]:
+def publish_black_white_profiles(store: BackedGradientStore, entries: list[tuple[dict, dict | None]], *,
+                                 confirmations: WhiteConfirmations | None = None) -> list[dict]:
     """Publish models and ordinary archives together, restoring files on failure.
     同步发布模型与常规档案，失败时恢复文件。
 
@@ -76,7 +78,7 @@ def publish_black_white_profiles(store: BackedGradientStore, entries: list[tuple
             saved = save_backed_gradient_material_archive(
                 material_name=identity["name"], brand=identity["brand"], material_type=identity["material_type"],
                 notes=snapshot.get("notes", ""), measurement_payload=snapshot, fit_payload=fit,
-                overwrite=bool(previous), materials_dir=str(staging / "materials"))
+                confirmations=confirmations, overwrite=bool(previous), materials_dir=str(staging / "materials"))
             relative = Path(saved.archive_path).parent.relative_to(staging / "materials")
             if not previous and (store.root / relative).exists():
                 raise MaterialArchiveConflictError("A material with this brand and name already exists. Use its library record.")

@@ -6,6 +6,7 @@ import {
   listLuminaBoxBackingReferences, listLuminaBoxBackingMaterials,
   type LuminaBoxBackingReference, type LuminaBoxMaterialDataset, type LuminaBoxBackingMaterial, type LuminaBoxBackingMaterialRequest, type LuminaBoxBlackWhitePairRequest,
 } from "../api/luminaBoxMaterials";
+import { isPublishedBacking } from "../api/luminaBoxProfile";
 import { getLuminaBoxSerialApi } from "../api/luminaBoxSerial";
 import { useLuminaBoxBackedGradient } from "../hooks/useLuminaBoxBackedGradient";
 import { useLuminaBoxMaterialFit } from "../hooks/useLuminaBoxMaterialFit";
@@ -19,6 +20,7 @@ import LuminaBoxBackingSetup from "./LuminaBoxBackingSetup";
 import LuminaBoxConnectionDiagnostics from "./LuminaBoxConnectionDiagnostics";
 import LuminaBoxConnectionStatus from "./LuminaBoxConnectionStatus";
 import LuminaBoxProgressBar from "./LuminaBoxProgressBar";
+import LuminaBoxReflectanceWarning from "./LuminaBoxReflectanceWarning";
 import Button from "./ui/Button";
 import Dropdown from "./ui/Dropdown";
 import { cardClass, cardDividerClass, boxPanelSurfaceClass, StatusBanner, wellClass } from "./ui/panelPrimitives";
@@ -62,7 +64,7 @@ export default function LuminaBoxMaterialPanel({ inWorkspace = false }: { inWork
     black_name: materialWorkflow.backing_reference.black_name || listedReference?.black_name } : listedReference;
   const boundReferenceId = materialWorkflow ? materialWorkflow.reference_id : backing ? "" : boundReference?.reference_id ?? "";
   const backingId = dataset?.workflow?.kind === "material" ? dataset.workflow.backing_id : boundReference?.backing_id;
-  const fit = useLuminaBoxMaterialFit(dataset?.dataset_id ?? "", symbol, boundReferenceId, backingWorkflow ? "backing_material" : backing, backingId);
+  const fit = useLuminaBoxMaterialFit(dataset?.dataset_id ?? "", symbol, boundReferenceId, backingWorkflow ? "backing_material" : backing, backingId, dataset?.revision);
   const progress = luminaBoxMaterialProgress(dataset, symbol, false);
   const complete = progress.count === progress.total;
   const locked = capture.contextBlocked || !!capture.datasetBusy;
@@ -155,9 +157,7 @@ export default function LuminaBoxMaterialPanel({ inWorkspace = false }: { inWork
   const previewRgb = fit.result?.estimated_rgb;
   const hasFreshResult = !!fit.result && fit.result.status !== "not_converged" && !stale;
   const oppositeMaterial = backingWorkflow ? backingMaterials.find((item) => item.material_id === backingWorkflow.opposite_material_id) : undefined;
-  const activeBackingMaterial = backingWorkflow ? backingMaterials.find((item) => item.material_id === backingWorkflow.backing_material_id) : undefined;
-  const backingReadyForThisCapture = !stale && activeBackingMaterial?.status === "ready"
-    && activeBackingMaterial.dataset_id === dataset?.dataset_id && activeBackingMaterial.dataset_revision === dataset?.revision;
+  const backingReadyForThisCapture = !stale && !!dataset && isPublishedBacking(dataset, backingMaterials);
   const awaitingOpposite = fit.result?.status === "awaiting_opposite" && !backingReadyForThisCapture;
   const hasBackingPair = (["W", "K"] as const).every((role) => backingMaterials.some((item) => item.role === role && item.status === "ready"));
   const needsPartner = !!backingWorkflow && oppositeMaterial?.status !== "ready";
@@ -240,6 +240,8 @@ export default function LuminaBoxMaterialPanel({ inWorkspace = false }: { inWork
           {t("lumina_box_material_load_failed")}</StatusBanner> : null}
         {capture.captureNotice ? <StatusBanner tone="warning">{t(capture.captureNotice)}</StatusBanner> : null}
         {!capture.storageAvailable ? <StatusBanner tone="error">{t("lumina_box_material_storage_failed")}</StatusBanner> : null}
+        {capture.captureIssues.map(issue => <LuminaBoxReflectanceWarning key={issue.key} warning={issue.warning} stage="capture"
+          busy={issue.saving} disabled={capture.savingCount > 0} onConfirm={() => void capture.confirmCapture(issue.key)} />)}
         {capture.failedPending.length ? <StatusBanner tone="error" action={<Button size="sm" label={t("lumina_box_material_retry")}
           onClick={() => { for (const item of capture.failedPending) void capture.retry(item.key); }} />}>{t("lumina_box_material_pending_save")}</StatusBanner> : null}
         {capture.pending.length > 0 || capture.serial.pendingCount > 0 ? <StatusBanner tone="warning" title={t("lumina_box_bg_pending_title")}>
@@ -285,15 +287,20 @@ export default function LuminaBoxMaterialPanel({ inWorkspace = false }: { inWork
               ? oppositeMaterial?.status === "measured" ? "lumina_box_pair_generate" : "lumina_box_save_bw_readings"
               : "lumina_box_material_generate")}
               variant={hasFreshResult ? "secondary" : "primary"} loading={fit.busy === "start" || fit.running}
-              disabled={!complete || locked || capture.hasUnsavedManual || (!backing && !boundReferenceId) || !!fit.busy || fit.running} onClick={() => void fit.start()} />
+              disabled={!complete || selectionLocked || (!backing && !boundReferenceId) || !!fit.busy || fit.running
+                || (fit.result?.status === "awaiting_opposite" && backingReadyForThisCapture)}
+              onClick={() => void fit.start()} />
           </div>
         </> : null}
       </section>
-      {dataset && !formMode && (fit.run || fit.error) ? <section className={`${cardClass} space-y-4 p-5`} data-testid="box-material-result">
+      {dataset && !formMode && (fit.run || fit.error || fit.issue) ? <section className={`${cardClass} space-y-4 p-5`} data-testid="box-material-result">
+        {fit.issue && <LuminaBoxReflectanceWarning warning={fit.issue.warning} stage={fit.issue.operation.stage}
+          busy={!!fit.busy} disabled={selectionLocked || fit.running || !complete}
+          onConfirm={fit.issue.confirmedTokens ? () => void fit.confirm() : undefined} />}
         {fit.error ? <StatusBanner tone="error">{fit.error}</StatusBanner> : null}
         {fit.running ? <div className="space-y-2" role="status"><p className="text-sm">{t("lumina_box_material_generating")} · {Math.round((fit.run?.progress ?? 0) * 100)}%</p>
           <progress className="h-2 w-full accent-blue-500" value={fit.run?.progress ?? 0} max={1} /></div> : null}
-        {fit.run?.status === "failed" || fit.result?.status === "not_converged" ? <StatusBanner tone="error">{t("lumina_box_material_fit_failed")}</StatusBanner> : null}
+        {!fit.issue && (fit.run?.status === "failed" || fit.result?.status === "not_converged") ? <StatusBanner tone="error">{t("lumina_box_material_fit_failed")}</StatusBanner> : null}
         {stale ? <StatusBanner tone="info">{t("lumina_box_material_updated")}</StatusBanner> : null}
         {fit.result && fit.result.status !== "not_converged" && !stale ? backing ? <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="font-medium">{awaitingOpposite
@@ -308,7 +315,7 @@ export default function LuminaBoxMaterialPanel({ inWorkspace = false }: { inWork
             <div className="min-w-0 flex-1"><h3 className="text-base font-semibold">{materialName}</h3><p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{t(fit.saved ? "lumina_box_material_saved" : "lumina_box_material_ready")}</p></div>
             {fit.saved ? <div className="flex flex-wrap gap-2">
               <Button label={t("lumina_box_material_use_conversion")} onClick={() => navigation.useForConversion(fit.saved!.material.directory_name, symbol)} /></div>
-              : <Button label={t("lumina_box_material_save_archive")} loading={fit.busy === "save"} disabled={!!fit.busy}
+              : <Button label={t("lumina_box_material_save_archive")} loading={fit.busy === "save"} disabled={!!fit.busy || selectionLocked}
                 onClick={() => void fit.save({ name: materialName, brand: archiveIdentity?.brand ?? dataset.brand,
                   material_type: archiveIdentity?.material_type ?? dataset.material_type, notes: dataset.notes })} />}
           </div> : null}

@@ -19,6 +19,7 @@ from api.workers.backed_gradient_material_workers import fit_backed_gradient_pro
 from core.backed_gradient_product_store import (
     _save_backing_reference, backing_group_id, get_backing_reference, material_group_snapshot, uses_reference_backings,
 )
+from core.backed_gradient_reflectance import WhiteConfirmations, require_confirmed_reference, require_confirmed_reflectance
 from core.backed_gradient_store import BackedGradientStore, _json
 from core.errors import CoreError, CoreProcessingError, CoreValidationError
 
@@ -31,8 +32,8 @@ def _write_json(path: Path, value: dict) -> None:
     temporary.replace(path)
 
 
-def _prepare_group(store: BackedGradientStore, snapshot: dict, directory: Path) -> None:
-    group, members = material_group_snapshot(store, snapshot)
+def _prepare_group(store: BackedGradientStore, snapshot: dict, directory: Path, run: dict) -> None:
+    group, members = material_group_snapshot(store, snapshot, confirmations=WhiteConfirmations.for_run(run, snapshot))
     if group is None:
         raise CoreValidationError("The saved black/white backing readings are unavailable. Import the original backing measurements and try again.")
     snapshot["group"] = group
@@ -57,7 +58,7 @@ async def execute_product_fit(store: BackedGradientStore, pool: WorkerPoolManage
     mode = run["fit_mode"]
     can_refine = uses_reference_backings(snapshot)
     if mode == "material" and can_refine and (snapshot["reference"].get("source", {}).get("established") is False or snapshot.get("backing_role")):
-        _prepare_group(store, snapshot, directory)
+        _prepare_group(store, snapshot, directory, run)
         mode = "material_group"
 
     async def submit(selected_mode: str) -> dict:
@@ -71,7 +72,7 @@ async def execute_product_fit(store: BackedGradientStore, pool: WorkerPoolManage
     result = await submit(mode)
     if mode == "material" and can_refine and (result.get("converged") is False or float(result.get("rmse_pp", 0.)) > FIXED_REFERENCE_MAX_RMSE_PP):
         previous_rmse = result.get("rmse_pp")
-        _prepare_group(store, snapshot, directory)
+        _prepare_group(store, snapshot, directory, run)
         result = await submit("material_group")
         result["fixed_reference_rmse_pp"] = previous_rmse
         _write_json(directory / "result.json", result)
@@ -106,15 +107,20 @@ def publish_group_materials(store: BackedGradientStore, run: dict, directory: Pa
         raise CoreProcessingError("The shared fit belongs to a different backing group.")
     for key, fit in fits.items():
         member = members[key]
-        if fit.get("input_hash") != member["input_hash"] or fit["reference"]["reference_id"] != result["reference"]["reference_id"]:
+        if fit.get("input_hash") != member["input_hash"] or fit["reference"] != result["reference"]:
             raise CoreProcessingError("A material result does not match the shared fit inputs.")
         fit.update(capture_reference_id=member["capture_reference_id"], backing_id=group_id, fit_mode="material")
 
+    confirmations = WhiteConfirmations.for_run(run, snapshot).for_joint_result(snapshot["reference"], result["reference"])
+    require_confirmed_reference(result["reference"], confirmations)
+    run["white_confirmations"] = list(confirmations.tokens)
     original = get_backing_reference(store, run["capture_reference_id"])
     backing_documents = _refined_backing_documents(store, snapshot, result["reference"], run["fit_id"])
     if backing_documents:
         from core.backed_gradient_backing_transfer import collect_backing_documents
 
+        for document in backing_documents:
+            require_confirmed_reflectance(document["snapshot"]["samples"], confirmations)
         versions = {item["role"]: item["version_id"] for item in backing_documents}
         components = {item["role"]: deepcopy(item["component"]) for item in backing_documents}
         for key, fit in fits.items():
@@ -131,8 +137,8 @@ def publish_group_materials(store: BackedGradientStore, run: dict, directory: Pa
             if key in fits[own_key]})
     with _ARCHIVE_WRITE_LOCK, TemporaryDirectory(prefix=".publication-", dir=directory) as temporary:
         staging = Path(temporary)
-        candidates = _stage_group_archives(store, staging, group_id, members, fits, backing_documents)
-        sibling_runs = _stage_group_runs(store, staging, run, members, fits, result["reference"]["reference_id"])
+        candidates = _stage_group_archives(store, staging, group_id, members, fits, backing_documents, confirmations)
+        sibling_runs = _stage_group_runs(store, staging, run, members, fits, result["reference"]["reference_id"], confirmations)
         updated_archives = [relative.as_posix() for relative in candidates]
         result.update(updated_materials=updated_archives)
         _write_json(directory / "result.json", result)
@@ -162,7 +168,8 @@ def _refined_backing_documents(store: BackedGradientStore, snapshot: dict, refer
 
 
 def _stage_group_archives(store: BackedGradientStore, staging: Path, group_id: str,
-                          members: dict, fits: dict, backing_documents: list[dict] | None = None) -> list[Path]:
+                          members: dict, fits: dict, backing_documents: list[dict],
+                          confirmations: WhiteConfirmations) -> list[Path]:
     from core.backed_gradient_archive import load_backed_gradient_archive, save_backed_gradient_material_archive
     from core.backed_gradient_smooth import SPECTRAL_SMOOTH_MODEL_ID
 
@@ -177,7 +184,7 @@ def _stage_group_archives(store: BackedGradientStore, staging: Path, group_id: s
         if backing_group_id(previous["reference"]) != group_id:
             continue
         key = f"{previous['dataset_id']}:{previous['material_symbol']}"
-        backing = next((item for item in backing_documents or [] if item["material_id"] == main.get("backing_material_id")), None)
+        backing = next((item for item in backing_documents if item["material_id"] == main.get("backing_material_id")), None)
         if backing:
             member = {**deepcopy(backing["snapshot"]), "backing_material_id": backing["material_id"],
                       "material_symbol": backing["role"], "backing_documents": deepcopy(backing_documents)}
@@ -197,7 +204,7 @@ def _stage_group_archives(store: BackedGradientStore, staging: Path, group_id: s
         saved = save_backed_gradient_material_archive(
             material_name=main["material_name"], brand=main.get("brand"), material_type=main.get("material_type"),
             notes=main.get("notes"), measurement_payload=member, fit_payload=fitted,
-            overwrite=True, materials_dir=str(staging / "materials"),
+            confirmations=confirmations, overwrite=True, materials_dir=str(staging / "materials"),
         )
         updated = json.loads(Path(saved.archive_path).read_text(encoding="utf-8"))
         extras = {name: value for name, value in main.items() if name not in updated}
@@ -208,7 +215,7 @@ def _stage_group_archives(store: BackedGradientStore, staging: Path, group_id: s
 
 
 def _stage_group_runs(store: BackedGradientStore, staging: Path, run: dict, members: dict,
-                     fits: dict, reference_id: str) -> list[dict]:
+                     fits: dict, reference_id: str, confirmations: WhiteConfirmations) -> list[dict]:
     runs = []
     available_datasets = {item["dataset_id"] for item in store.list()}
     now = datetime.now(timezone.utc).isoformat()
@@ -222,6 +229,7 @@ def _stage_group_runs(store: BackedGradientStore, staging: Path, run: dict, memb
         _write_json(target / "input.json", member)
         _write_json(target / "result.json", fit)
         runs.append({"fit_id": identity, "dataset_id": member["dataset_id"],
+                        "white_confirmations": confirmations.for_member(member, fit["reference"]),
                         "dataset_revision": member["dataset_revision"], "input_hash": member["input_hash"],
                         "fit_mode": "material", "material_symbol": member["material_symbol"], "name": member["name"],
                         "reference_id": member["capture_reference_id"], "capture_reference_id": member["capture_reference_id"],

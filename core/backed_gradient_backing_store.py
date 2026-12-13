@@ -10,7 +10,7 @@ from typing import Any
 from uuid import uuid4
 
 from core.backed_gradient_material import BackedGradientComponent, BackedGradientReference
-from core.backed_gradient_reflectance import require_confirmed_reference, require_confirmed_reflectance
+from core.backed_gradient_reflectance import WhiteConfirmations, require_confirmed_reference, require_confirmed_reflectance
 from core.backed_gradient_store import (
     BackedGradientConflictError, BackedGradientNotFoundError, BackedGradientStore,
     THICKNESSES_MM, _digest, _json, _now, _text, _uuid, _xyz,
@@ -143,7 +143,8 @@ def create_backing_material_dataset(store: BackedGradientStore, payload: dict) -
     return dataset
 
 
-def backing_material_snapshot(store: BackedGradientStore, dataset_id: str) -> dict[str, Any]:
+def backing_material_snapshot(store: BackedGradientStore, dataset_id: str, *,
+                              white_confirmations: list[str] | None = None) -> dict[str, Any]:
     """Freeze seven cross-backed samples and this material's bare three-mm piece.
     冻结七张异底样片及该耗材自己的三毫米裸片。
 
@@ -168,11 +169,11 @@ def backing_material_snapshot(store: BackedGradientStore, dataset_id: str) -> di
         missing.append("3.00 mm bare")
     if missing:
         raise CoreValidationError("Complete the missing backing readings: " + ", ".join(missing))
-    require_confirmed_reflectance([*samples, bare])
     opposite = get_backing_material(store, workflow["opposite_material_id"], version_id=workflow.get("opposite_version_id"))
-    require_confirmed_reflectance(opposite.get("snapshot", {}).get("samples", []))
-    if opposite["status"] == "ready":
-        require_confirmed_reference(opposite["reference"])
+    if opposite.get("bare_xyz") is not None:
+        anchors = {role: bare["reflectance_percent_xyz"], opposite_role: opposite["bare_xyz"]}
+        if any(w <= k for w, k in zip(anchors["W"], anchors["K"], strict=True)):
+            raise CoreValidationError("Bare white XYZ must exceed bare black XYZ. Check the sample orientation.")
     snapshot = {
         "material_id": workflow["backing_material_id"], "role": role, "material_symbol": role,
         "dataset_id": dataset_id, "dataset_revision": dataset["revision"],
@@ -187,6 +188,11 @@ def backing_material_snapshot(store: BackedGradientStore, dataset_id: str) -> di
     if opposite["status"] == "ready":
         snapshot.update(reference=deepcopy(opposite["reference"]), opposite_component=deepcopy(opposite["component"]))
     snapshot["input_hash"] = _digest(snapshot)
+    confirmations = WhiteConfirmations.for_input(snapshot, white_confirmations)
+    require_confirmed_reflectance(snapshot["samples"], confirmations)
+    require_confirmed_reflectance(opposite.get("snapshot", {}).get("samples", []), confirmations)
+    if "reference" in snapshot:
+        require_confirmed_reference(snapshot["reference"], confirmations)
     return snapshot
 
 

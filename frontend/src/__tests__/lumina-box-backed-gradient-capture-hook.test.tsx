@@ -11,7 +11,7 @@ import { appendGradientCapture, gradientDataset } from "./fixtures/backedGradien
 import wire from "./fixtures/lumina-box-seven-thickness-v3.jsonl?raw";
 
 vi.mock("../api/luminaBoxBackedGradient", async (original) => ({ ...(await original<typeof api>()),
-  listBackedGradientDatasets: vi.fn(), loadBackedGradientDataset: vi.fn(), saveBackedGradientCapture: vi.fn(),
+  listBackedGradientFits: vi.fn(async () => []), listBackedGradientDatasets: vi.fn(), loadBackedGradientDataset: vi.fn(), saveBackedGradientCapture: vi.fn(),
   createBackedGradientDataset: vi.fn(), importBackedGradientDataset: vi.fn(),
 }));
 
@@ -385,4 +385,73 @@ describe("backed-gradient user input protection", () => {
     expect(api.importBackedGradientDataset).not.toHaveBeenCalled();
     expect(hook.result.current.dataset?.dataset_id).toBe("dataset-1");
   });
+});
+
+const captureWarning = { code: "box_reflectance_out_of_range", reflectance_percent_xyz: [120, 97, 98] };
+const captureError = { response: { status: 422, data: { detail: captureWarning } } };
+
+it("confirms only the pending USB frame and replays for ACK only after storage succeeds", async () => {
+  const hook = await ready();
+  act(() => hook.result.current.connect());
+  const parsed = wire.trim().split(/\r?\n/).map(parseLuminaBoxFrame)
+    .find(frame => frame.kind === "delivery" && frame.measurement.mode === "reflect" && frame.measurement.thickness_mm === .08);
+  if (parsed?.kind !== "delivery" || parsed.measurement.mode !== "reflect") throw new Error("Missing device fixture");
+  const frame = { ...parsed.measurement, reflectance_xyz: [120, 97, 98] as [number, number, number] };
+  const replay = useLuminaBoxBackedGradientSerialStore.getState().replay;
+  vi.mocked(api.saveBackedGradientCapture).mockRejectedValueOnce(captureError);
+  await act(async () => { expect(await receiver!(frame)).toBe("storage_unavailable"); });
+  const issue = hook.result.current.captureIssues[0];
+  expect(issue.warning).toEqual(captureWarning);
+  expect(hook.result.current.failedPending).toHaveLength(0);
+  expect(replay).not.toHaveBeenCalled();
+  await act(async () => { expect(await receiver!(frame)).toBe("storage_unavailable"); });
+  expect(api.saveBackedGradientCapture).toHaveBeenCalledOnce();
+  const [, original] = vi.mocked(api.saveBackedGradientCapture).mock.calls[0];
+  await act(async () => { await Promise.all([hook.result.current.confirmCapture(issue.key), hook.result.current.confirmCapture(issue.key)]); });
+  expect(replay).toHaveBeenCalledOnce();
+  expect(api.saveBackedGradientCapture).toHaveBeenLastCalledWith(dataset.dataset_id, { ...original, allow_anomalous_reference: true });
+  expect(hook.result.current.captureIssues).toEqual([]);
+  expect(hook.result.current.pending).toEqual([]);
+  await act(async () => { expect(await receiver!(frame)).toBe("applied"); });
+  expect(api.saveBackedGradientCapture).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(localStorage)).not.toContain("allow_anomalous_reference");
+});
+
+it("keeps failed capture confirmations pending until retry and forgets discarded keys", async () => {
+  const hook = await ready();
+  vi.mocked(api.saveBackedGradientCapture).mockRejectedValueOnce(captureError).mockRejectedValueOnce(new Error("offline"));
+  act(() => hook.result.current.updateDraft({ manualXYZ: ["120", "97", "98"] }));
+  await act(async () => { await hook.result.current.saveManual(); });
+  const key = hook.result.current.pending[0].key;
+  await act(async () => { await hook.result.current.confirmCapture(key); });
+  expect(hook.result.current.pending).toHaveLength(1);
+  expect(useLuminaBoxBackedGradientSerialStore.getState().replay).not.toHaveBeenCalled();
+  act(() => hook.result.current.discardPending());
+  expect(hook.result.current.captureIssues).toEqual([]);
+  await act(async () => { await hook.result.current.confirmCapture(key); });
+  expect(api.saveBackedGradientCapture).toHaveBeenCalledTimes(2);
+});
+
+it("restores the pending USB owner before opening a different requested dataset", async () => {
+  const hook = await ready();
+  act(() => hook.result.current.connect());
+  const parsed = wire.trim().split(/\r?\n/).map(parseLuminaBoxFrame)
+    .find(frame => frame.kind === "delivery" && frame.measurement.mode === "reflect");
+  if (parsed?.kind !== "delivery" || parsed.measurement.mode !== "reflect") throw new Error("Missing device fixture");
+  vi.mocked(api.saveBackedGradientCapture).mockRejectedValueOnce(captureError).mockRejectedValueOnce(captureError);
+  const frame: LuminaBoxMeasurement = { ...parsed.measurement, reflectance_xyz: [120, 97, 98] };
+  await act(async () => { await receiver!(frame); });
+  const key = hook.result.current.pending[0].key;
+  hook.unmount();
+  vi.mocked(api.loadBackedGradientDataset).mockImplementation(async id => gradientDataset(id));
+  const restored = renderHook(() => useLuminaBoxBackedGradient({ researchFits: false, initialDatasetId: "next" }));
+  await waitFor(() => expect(restored.result.current.datasetBusy).toBeNull());
+  expect(restored.result.current.draft.datasetId).toBe("dataset-1");
+  await act(async () => { await restored.result.current.retry(key); });
+  expect(restored.result.current.captureIssues.map(item => item.key)).toEqual([key]);
+  await act(async () => { await restored.result.current.confirmCapture(key); });
+  expect(restored.result.current.pending).toHaveLength(0);
+  await act(async () => { await restored.result.current.loadDataset("next"); });
+  expect(restored.result.current.draft.datasetId).toBe("next");
+  expect(restored.result.current.captureIssues).toHaveLength(0);
 });

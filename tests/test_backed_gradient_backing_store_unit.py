@@ -218,3 +218,29 @@ def test_bootstrap_publication_rolls_back_both_materials_if_second_write_fails(s
     saved = save_backing_material_results(store, entries)
     assert [item["status"] for item in saved] == ["ready", "ready"]
     assert save_backing_material_results(store, entries) == saved
+
+
+def test_white_confirmation_changes_neither_frozen_hash_nor_version_and_is_bound_to_record(store, monkeypatch):
+    from core.backed_gradient_reflectance import BoxReflectanceOutOfRangeError, WhiteConfirmations, require_confirmed_reflectance
+    from core.backed_gradient_backing_transfer import _immutable
+    from core.backed_gradient_store import _digest
+
+    dataset = create_black_white_pair(store, {"white": {"name": "White"}, "black": {"name": "Black"}})
+    with monkeypatch.context() as old:
+        old.setattr("core.backed_gradient_store.reflectance_warning", lambda _: None)
+        old.setattr("core.backed_gradient_reflectance.reflectance_warning", lambda _: None)
+        _capture(store, dataset, bare=(122.90, 122.78, 132.41))
+        original = backing_material_snapshot(store, dataset["dataset_id"])
+    with pytest.raises(BoxReflectanceOutOfRangeError) as raised:
+        backing_material_snapshot(store, dataset["dataset_id"])
+    tokens = [raised.value.warning["confirmation_token"]]
+    confirmed = backing_material_snapshot(store, dataset["dataset_id"], white_confirmations=tokens)
+    assert confirmed == original
+    guard = WhiteConfirmations.for_input(confirmed, tokens)
+    bare = confirmed["samples"][-1]
+    for changed in ({"record_id": str(uuid4())}, {"reflectance_percent_xyz": [122.90, 122.78, 132.42]}):
+        with pytest.raises(BoxReflectanceOutOfRangeError):
+            require_confirmed_reflectance([{**bare, **changed}], guard)
+    saved = save_backing_material_result(store, confirmed, None)
+    assert save_backing_material_result(store, original, None) == saved
+    assert saved["version_id"] == _digest(_immutable(saved))

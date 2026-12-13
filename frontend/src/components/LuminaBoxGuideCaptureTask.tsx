@@ -6,6 +6,7 @@ import { cardName, interpolate, type CardTrackData } from "../utils/luminaBoxGui
 import type { useLuminaBoxGuided } from "../hooks/useLuminaBoxGuided";
 import type { BoxMaterialSetup } from "../hooks/useLuminaBoxMaterialSetup";
 import LuminaBoxMaterialSetup from "./LuminaBoxMaterialSetup";
+import LuminaBoxReflectanceWarning from "./LuminaBoxReflectanceWarning";
 import Button from "./ui/Button";
 import { cardClass, StatusBanner } from "./ui/panelPrimitives";
 
@@ -19,7 +20,7 @@ export default function GuideCaptureTask({ guide, setup, ready, supported, block
   const { t } = useI18n();
   const { session, step, phase, pause, resume, reset, startCreatedDataset, confirmPosition } = guide;
   const warning = guide.reflectanceWarning;
-  const brightWhite = warning?.code === "box_bare_white_above_reference";
+  const archiving = guide.reflectanceStage === "archive";
   const active = !!session || guide.busy || phase === "done";
   const handleSetupStart = useCallback(() => {
     void startCreatedDataset(setup.create);
@@ -48,7 +49,7 @@ export default function GuideCaptureTask({ guide, setup, ready, supported, block
   const distance = step ? Math.max(0, step.patchIndex - previousPatch) * 20 : 20;
 
   const instruction = captureComplete && phase !== "generating"
-    ? t("box_guide_finished_pending")
+    ? t(archiving ? "box_guide_archive_pending" : "box_guide_finished_pending")
     : phase === "placing"
       ? describe(step?.target.sample_role === "bare_backing" ? "box_guide_place_bare" : "box_guide_place", step, Math.max(0, step?.patchIndex ?? 0) * 20)
       : phase === "moving"
@@ -79,25 +80,8 @@ export default function GuideCaptureTask({ guide, setup, ready, supported, block
       className={`${cardClass} flex min-w-0 shrink-0 flex-col gap-2.5 p-4 ${fitViewport ? "[@media(min-width:1024px)_and_(min-height:700px)]:max-h-[calc(100%-7rem)] [@media(min-width:1024px)_and_(min-height:700px)]:overflow-y-auto [&>*]:shrink-0" : ""}`}
       aria-live="polite"
     >
-      {warning && (
-        <StatusBanner tone={brightWhite ? "warning" : "error"} role="alert" title={t(warning.code)}>
-          <p className="text-xs font-medium tabular-nums">
-            {warning.reflectance_percent_xyz.map((value, index) => `${"XYZ"[index]} ${value.toFixed(2)}%`).join(" · ")}
-          </p>
-          {brightWhite && <p className="text-xs leading-5">{t("box_bare_white_above_reference_detail")}</p>}
-          <ol className="list-decimal space-y-0.5 ps-4 text-xs leading-5">
-            <li>{t("box_reflectance_check_face")}</li>
-            <li>{t("box_reflectance_check_diffuser")}</li>
-            <li>{t(brightWhite ? "box_bare_white_calibration_option" : "box_reflectance_check_recalibrate")}</li>
-          </ol>
-          {!brightWhite && <p className="text-xs leading-5">{t("box_reflectance_blocked")}</p>}
-          {guide.canConfirmReflectance && (
-            <Button variant="secondary" tone={brightWhite ? "default" : "danger"}
-              label={t(brightWhite ? "box_bare_white_confirm" : "box_reflectance_confirm_anomaly")}
-              onClick={guide.confirmReflectance} />
-          )}
-        </StatusBanner>
-      )}
+      {warning && <LuminaBoxReflectanceWarning warning={warning} stage={guide.reflectanceStage}
+        busy={guide.busy} onConfirm={guide.canConfirmReflectance ? guide.confirmReflectance : undefined} />}
 
       <div className="flex flex-col gap-1.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -217,7 +201,7 @@ export default function GuideCaptureTask({ guide, setup, ready, supported, block
                   phase === "done"
                     ? "box_guide_outcome_" + guide.outcome
                     : captureComplete
-                      ? "box_guide_retry_generation_detail"
+                      ? (archiving ? "box_guide_retry_archive_detail" : "box_guide_retry_generation_detail")
                       : session
                         ? "box_guide_orientation"
                         : "box_virtual_manual_hint",
@@ -259,7 +243,8 @@ export default function GuideCaptureTask({ guide, setup, ready, supported, block
             ) : session ? (
               <>
                 <Button
-                  label={t(captureComplete ? "box_guide_retry_generation" : warning ? "box_reflectance_remeasure" : "box_guide_resume")}
+                  label={t(captureComplete ? (archiving ? "box_guide_retry_archive" : "box_guide_retry_generation")
+                    : warning ? "box_reflectance_remeasure" : "box_guide_resume")}
                   disabled={!ready && !captureComplete}
                   onClick={resume}
                   className="min-w-[9.5rem]"

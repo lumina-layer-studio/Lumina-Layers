@@ -14,7 +14,7 @@ from api.routers.backed_gradient import router, get_gradient_store
 from core.backed_gradient_material import BackedGradientComponent, BackedGradientMaterialModel
 from core.backed_gradient_product_store import save_backing_reference
 from core.backed_gradient_store import BackedGradientStore, THICKNESSES_MM
-from tests.test_backed_gradient_product_api_unit import reference_fixture
+from tests.test_backed_gradient_product_api_unit import legacy_bright_reference, reference_fixture, white_confirmation
 
 URL = "/api/extractor/lumina-box/backed-gradient"
 
@@ -42,7 +42,7 @@ def _create(client, **body):
     return response.json()["dataset"]
 
 
-def _fill(client, dataset, reference, component, *, allow_anomalous_reference=False):
+def _fill(client, dataset, reference, component, *, allow_anomalous_reference=False, bare_xyz=None):
     role = dataset["workflow"]["material_symbol"]
     opposite = "K" if role == "W" else "W"
     model = BackedGradientMaterialModel(reference)
@@ -52,12 +52,14 @@ def _fill(client, dataset, reference, component, *, allow_anomalous_reference=Fa
                 "sample_role": "coated" if thickness else "bare_backing", "overlay_mm": thickness,
                 "reflectance_percent_xyz": model.predict_backed(component, opposite, thickness or 3.).tolist(),
                 "allow_anomalous_reference": allow_anomalous_reference}
+        if not thickness and bare_xyz is not None:
+            body["reflectance_percent_xyz"] = bare_xyz
         response = client.post(f"{URL}/datasets/{dataset['dataset_id']}/captures", json=body)
         assert response.status_code == 200, response.text
 
 
-def _finish(client, dataset):
-    response = client.post(f"{URL}/backing-material-datasets/{dataset['dataset_id']}/fit-runs", json={})
+def _finish(client, dataset, confirmation=None):
+    response = client.post(f"{URL}/backing-material-datasets/{dataset['dataset_id']}/fit-runs", json=confirmation or {})
     assert response.status_code == 200, response.text
     identity = response.json()["run"]["fit_id"]
     for _ in range(600):
@@ -138,3 +140,83 @@ def test_initial_peer_result_cannot_publish_under_another_input(context, tmp_pat
     with pytest.raises(CoreProcessingError, match="frozen measurements"):
         jobs.publish_backing_material_fit(store, {}, tmp_path, result)
     assert calls == []
+
+
+@pytest.mark.parametrize("role", ["W", "K"])
+def test_independent_legacy_white_keeps_saved_reference_and_versions(context, monkeypatch, role):
+    from core.backed_gradient_backing_store import get_backing_material
+    from core.backed_gradient_product_store import get_backing_reference
+    from tests.support.black_white_materials import register_black_white
+
+    client, store = context
+    reference = legacy_bright_reference(store)["reference"]
+    with monkeypatch.context() as old:
+        old.setattr("core.backed_gradient_archive.require_confirmed_reference", lambda *a, **kw: None)
+        old.setattr("core.backed_gradient_store.reflectance_warning", lambda _: None)
+        old.setattr("core.backed_gradient_reflectance.reflectance_warning", lambda _: None)
+        pair = register_black_white(store, reference)
+    opposite = pair["K" if role == "W" else "W"]
+    dataset = _create(client, name="New " + role, role=role, opposite_material_id=opposite["material_id"])
+    values = (-4., -4.1, -4.2, -4.3) if role == "W" else (2., 2.1, 2.2, 2.3)
+    _fill(client, dataset, reference_fixture(), BackedGradientComponent("color", (*values, .7, 1., .6)),
+          allow_anomalous_reference=True)
+    before = store.get(dataset["dataset_id"])
+    url = f"{URL}/backing-material-datasets/{dataset['dataset_id']}/fit-runs"
+    confirmation = white_confirmation(client.post(url, json={}))
+    if role == "K":
+        # The synthetic opposite's measured white and the calibration without history are distinct.
+        second = white_confirmation(client.post(url, json=confirmation))
+        assert second != confirmation
+        confirmation["white_confirmations"].extend(second["white_confirmations"])
+    result = _finish(client, dataset, confirmation)
+    assert result["status"] == "complete"
+    assert get_backing_reference(store, reference["reference_id"])["reference"] == reference
+    assert store.get(dataset["dataset_id"]) == before
+    version = get_backing_material(store, result["backing_material_id"])
+    assert version["reference"] == reference
+    assert "white_confirmations" not in json.dumps(version)
+    assert "allow_anomalous_reference" not in json.dumps(version)
+
+
+@pytest.mark.parametrize("first_role", ["K", "W"])
+def test_legacy_bright_pair_publishes_both_orders_without_editing_raw_readings(context, monkeypatch, first_role):
+    from core.backed_gradient_backing_store import get_backing_material
+    from core.backed_gradient_archive import load_backed_gradient_archive
+
+    client, store = context
+    calibration = reference_fixture()
+    white = client.post(URL + "/black-white-pairs", json={"white": {"name": "Ice"}, "black": {"name": "Ink"}}).json()["dataset"]
+    black = store.get(get_backing_material(store, white["workflow"]["opposite_material_id"])["active_dataset_id"])
+    with monkeypatch.context() as old:
+        old.setattr("core.backed_gradient_store.reflectance_warning", lambda _: None)
+        _fill(client, white, calibration, calibration.white, bare_xyz=[122.90, 122.78, 132.41])
+    _fill(client, black, calibration, calibration.black)
+    before = store.get(white["dataset_id"])
+    for index, dataset in enumerate((white, black) if first_role == "W" else (black, white)):
+        confirmation = None
+        if index or first_role == "W":
+            url = f"{URL}/backing-material-datasets/{dataset['dataset_id']}/fit-runs"
+            confirmation = white_confirmation(client.post(url, json={}))
+        result = _finish(client, dataset, confirmation)
+        assert result["status"] == ("complete" if index else "awaiting_opposite")
+    assert store.get(white["dataset_id"]) == before
+    for dataset in (white, black):
+        version = get_backing_material(store, dataset["workflow"]["backing_material_id"])
+        assert version["status"] == "ready"
+        main, measurements, fit = load_backed_gradient_archive(store.root / version["name"])
+        assert main["archive_consistency"]["reference_id"] == result["reference_id"] == version["reference_id"]
+        for field in ("white_confirmations", "allow_anomalous_reference", "confirmation_token"):
+            assert field not in json.dumps([version, measurements, fit])
+
+
+def test_even_capture_confirmed_swapped_black_is_rejected(context):
+    from tests.support.black_white_materials import register_black_white
+
+    client, store = context
+    calibration = reference_fixture()
+    pair = register_black_white(store, calibration.to_dict())
+    dataset = _create(client, name="Wrong side", role="K", opposite_material_id=pair["W"]["material_id"])
+    _fill(client, dataset, calibration, calibration.black, allow_anomalous_reference=True, bare_xyz=[121., 130., 140.])
+    response = client.post(f"{URL}/backing-material-datasets/{dataset['dataset_id']}/fit-runs", json={})
+    assert response.status_code == 422
+    assert not store.list_runs(dataset["dataset_id"])

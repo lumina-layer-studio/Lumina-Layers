@@ -139,3 +139,72 @@ describe("single-material fit ownership", () => {
     expect(result.current.error).toBeNull();
   });
 });
+
+const whiteWarning = { code: "box_bare_white_above_reference", reflectance_percent_xyz: [122.9, 122.78, 132.41],
+  confirmation_token: "b".repeat(64) };
+const outOfRange = { response: { status: 422, data: { detail: whiteWarning } } };
+const archiveMetadata = { name: "Original archive", brand: "Brand", material_type: "PETG", notes: "" };
+
+it("confirms a fit exactly once and treats a second warning as a new decision", async () => {
+  const next = { ...whiteWarning, confirmation_token: "c".repeat(64) };
+  vi.mocked(api.startLuminaBoxMaterialFit).mockRejectedValueOnce(outOfRange)
+    .mockRejectedValueOnce({ response: { status: 422, data: { detail: next } } });
+  const { result } = renderHook(() => useLuminaBoxMaterialFit("d", "K", "", "backing_material", undefined, 8));
+  await act(async () => { await result.current.start(); });
+  expect(result.current.issue?.operation).toMatchObject({ stage: "fit", datasetId: "d", revision: 8 });
+  await act(async () => { await Promise.all([result.current.confirm(), result.current.confirm()]); });
+  expect(api.startLuminaBoxMaterialFit).toHaveBeenCalledTimes(2);
+  expect(api.startLuminaBoxMaterialFit).toHaveBeenLastCalledWith("d", "backing_material", "K", "", [whiteWarning.confirmation_token]);
+  expect(result.current.issue?.warning).toEqual(next);
+  await act(async () => { await result.current.confirm(); });
+  expect(api.startLuminaBoxMaterialFit).toHaveBeenLastCalledWith("d", "backing_material", "K", "",
+    [whiteWarning.confirmation_token, next.confirmation_token]);
+  expect(result.current.issue).toBeNull();
+});
+
+it("confirms a historical archive then preserves 409 overwrite without a new fit", async () => {
+  vi.mocked(api.listLuminaBoxMaterialFits).mockResolvedValue([materialRun("legacy")]);
+  vi.mocked(api.saveLuminaBoxMaterialArchive).mockRejectedValueOnce(outOfRange).mockRejectedValueOnce({ response: { status: 409 } })
+    .mockResolvedValueOnce({ status: "ok", message: "saved", material: {
+      material_name: "Original archive", directory_name: "original", material_file_url: "/api/files/original", estimated_rgb: [125, 75, 30],
+    } });
+  const overwrite = vi.spyOn(window, "confirm").mockReturnValue(true);
+  const { result } = renderHook(() => useLuminaBoxMaterialFit("dataset-1", "material", "backing-1", false));
+  await waitFor(() => expect(result.current.result).toEqual(newResult));
+  await act(async () => { await result.current.save(archiveMetadata); });
+  expect(result.current.issue?.operation).toMatchObject({ stage: "archive", fitId: "legacy" });
+  await act(async () => { await result.current.confirm(); });
+  expect(api.startLuminaBoxMaterialFit).not.toHaveBeenCalled();
+  expect(overwrite).toHaveBeenCalledOnce();
+  expect(api.saveLuminaBoxMaterialArchive).toHaveBeenLastCalledWith("legacy", {
+    ...archiveMetadata, overwrite: true, white_confirmations: [whiteWarning.confirmation_token],
+  });
+  expect(result.current.issue).toBeNull();
+});
+
+it.each(["remeasure", "switch"])("discards a late 422 after %s", async transition => {
+  const pending = deferred<api.LuminaBoxMaterialFitRun>();
+  vi.mocked(api.startLuminaBoxMaterialFit).mockReturnValueOnce(pending.promise);
+  const { result, rerender } = renderHook(({ id, revision }) =>
+    useLuminaBoxMaterialFit(id, "R", "ref", false, undefined, revision), { initialProps: { id: "d", revision: 14 } });
+  let starting!: Promise<void>;
+  act(() => { starting = result.current.start(); });
+  rerender(transition === "switch" ? { id: "other", revision: 14 } : { id: "d", revision: 15 });
+  await act(async () => { pending.reject(outOfRange); await starting; });
+  expect(result.current.issue).toBeNull();
+  expect(result.current.busy).toBeNull();
+  expect(result.current.error).toBeNull();
+});
+
+it("shows an asynchronous group warning and clears it on revision change", async () => {
+  vi.mocked(api.startLuminaBoxMaterialFit).mockResolvedValue({ ...materialRun("group"), status: "queued", dataset_revision: 14 });
+  vi.mocked(api.loadLuminaBoxMaterialFit).mockResolvedValue({ ...materialRun("group"), status: "failed", dataset_revision: 14,
+    reflectance_warning: { code: "box_reflectance_out_of_range", reflectance_percent_xyz: [111, 98, 97] } });
+  const { result, rerender } = renderHook((revision: number) =>
+    useLuminaBoxMaterialFit("dataset-1", "material", "backing-1", false, undefined, revision), { initialProps: 14 });
+  await act(async () => { await result.current.start(); });
+  await waitFor(() => expect(result.current.issue?.operation.fitId).toBe("group"));
+  expect(result.current.issue?.confirmedTokens).toBeNull();
+  rerender(15);
+  expect(result.current.issue).toBeNull();
+});

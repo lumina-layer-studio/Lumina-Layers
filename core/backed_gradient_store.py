@@ -551,6 +551,17 @@ class BackedGradientStore:
                     return
             connection.execute("INSERT OR REPLACE INTO gradient_fit_runs VALUES (?,?,?)", (fit_id, dataset_id, _json(run)))
 
+    def save_archive_confirmations(self, run: dict, tokens: set[str]) -> None:
+        """Attach archive receipts without replacing a terminal job or its frozen input."""
+        with self._connection(write=True) as connection:
+            row = connection.execute("SELECT document FROM gradient_fit_runs WHERE fit_id=?", (run["fit_id"],)).fetchone()
+            saved = json.loads(row[0]) if row else {}
+            if saved.get("status") != "complete" or any(saved.get(key) != run[key] for key in
+                                                       ("dataset_id", "dataset_revision", "input_hash")):
+                raise BackedGradientConflictError("The completed fit is no longer available.")
+            saved["archive_white_confirmations"] = sorted(set(saved.get("archive_white_confirmations", [])) | tokens)
+            connection.execute("UPDATE gradient_fit_runs SET document=? WHERE fit_id=?", (_json(saved), run["fit_id"]))
+
     def get_run(self, fit_id: str) -> dict[str, Any]:
         """Read one fit state after navigation or restart. / 切页或重启后读取拟合状态。
 

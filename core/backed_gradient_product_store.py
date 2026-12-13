@@ -10,7 +10,7 @@ import sqlite3
 from typing import Any
 
 from core.backed_gradient_reflectance import (
-    BoxReflectanceOutOfRangeError, require_confirmed_reference, require_confirmed_reflectance,
+    BoxReflectanceOutOfRangeError, WhiteConfirmations, require_confirmed_reference, require_confirmed_reflectance,
 )
 from core.backed_gradient_store import (
     CAPTURE_MATERIAL_SYMBOLS, SINGLE_MATERIAL_SYMBOL, THICKNESSES_MM, BackedGradientConflictError,
@@ -213,7 +213,8 @@ def create_backing_dataset(store: BackedGradientStore, payload: dict) -> dict:
 
 
 def material_snapshot(store: BackedGradientStore, dataset_id: str, *, material_symbol: str | None = None,
-                      reference_id: str | None = None) -> dict[str, Any]:
+                      reference_id: str | None = None, white_confirmations: list[str] | None = None,
+                      group_confirmations: WhiteConfirmations | None = None) -> dict[str, Any]:
     """Freeze only one material's paired readings and selected reference.
     仅冻结一种材料的黑白底读数及选用标定。
 
@@ -244,10 +245,8 @@ def material_snapshot(store: BackedGradientStore, dataset_id: str, *, material_s
     original_reference = get_backing_reference(store, reference_key)
     reference = (latest_backing_reference(store, reference_key)
                  if uses_reference_backings(workflow, original_reference["reference"]) else original_reference)
-    require_confirmed_reference(reference["reference"])
     records = [row for row in dataset["captures"] if row["material_symbol"] == symbol and row["sample_role"] == "coated"]
     selected = [row for row in records if row["selected"]]
-    require_confirmed_reflectance(selected)
     _require_pairs(selected, (symbol,), controls=True)
     capture_export = store.export(dataset_id)
     bare_records = [row for row in dataset["captures"] if row["sample_role"] == "bare_backing"]
@@ -263,7 +262,7 @@ def material_snapshot(store: BackedGradientStore, dataset_id: str, *, material_s
                 "name": dataset["materials"][symbol], "brand": dataset["brand"],
                 "material_type": dataset["material_type"], "notes": dataset["notes"],
                 "material_symbol": symbol, "material_kind": {"W": "white", "K": "black"}.get(symbol, "color"),
-                "reference": reference["reference"], "reference_id": reference["reference_id"],
+                "reference": deepcopy(reference["reference"]), "reference_id": reference["reference_id"],
                 "capture_reference_id": reference_key, "backing_id": reference["backing_id"],
                 "conditions": {"total_mm": 3., "observation_face": "bed_contact", "diffuser_removed": True},
                 "samples": deepcopy(selected), "capture_history": deepcopy(records), "capture_export": capture_export,
@@ -277,14 +276,17 @@ def material_snapshot(store: BackedGradientStore, dataset_id: str, *, material_s
         from core.backed_gradient_backing_transfer import collect_backing_documents
 
         snapshot["backing_documents"] = collect_backing_documents(store, [snapshot])
-    snapshot["input_hash"] = _digest(snapshot)
     if dataset_id == reference["reference"].get("source", {}).get("dataset_id") and symbol in ("W", "K"):
         snapshot["backing_role"] = symbol
-        snapshot["input_hash"] = _digest({key: value for key, value in snapshot.items() if key != "input_hash"})
+    snapshot["input_hash"] = _digest(snapshot)
+    confirmations = group_confirmations or WhiteConfirmations.for_input(snapshot, white_confirmations)
+    require_confirmed_reference(snapshot["reference"], confirmations)
+    require_confirmed_reflectance(selected, confirmations)
     return snapshot
 
 
-def material_group_snapshot(store: BackedGradientStore, selected: dict) -> tuple[dict | None, list[dict]]:
+def material_group_snapshot(store: BackedGradientStore, selected: dict, *,
+                            confirmations: WhiteConfirmations | None = None) -> tuple[dict | None, list[dict]]:
     """Gather complete independently captured materials sharing one physical backing.
     汇集同一实体背板下已采集完整的独立耗材。
 
@@ -311,7 +313,8 @@ def material_group_snapshot(store: BackedGradientStore, selected: dict) -> tuple
         selected_rows = {(row["material_symbol"], row["backing"], row["overlay_mm"]): row for row in selected["samples"]}
         backing_samples = [selected_rows.get((row["material_symbol"], row["backing"], row["overlay_mm"]), row)
                            for row in backing_samples]
-    require_confirmed_reflectance(backing_samples)
+    require_confirmed_reference(reference, confirmations)
+    require_confirmed_reflectance(backing_samples, confirmations)
     group_id = selected["backing_id"]
     requests = {(selected["dataset_id"], selected["material_symbol"]): selected["capture_reference_id"]}
     for entry in source.get("material_inputs", []):
@@ -341,10 +344,6 @@ def material_group_snapshot(store: BackedGradientStore, selected: dict) -> tuple
         _, measurements, fit = load_backed_gradient_archive(path.parent, main)
         if backing_group_id(fit["reference"]) != group_id or not uses_reference_backings(measurements):
             continue
-        try:
-            require_confirmed_reflectance(measurements.get("samples", []))
-        except BoxReflectanceOutOfRangeError:
-            continue
         key = (fit["dataset_id"], fit["material_symbol"])
         snapshots_by_key[key] = {**deepcopy(measurements), "reference": deepcopy(reference),
                                  "reference_id": reference["reference_id"], "backing_id": group_id,
@@ -363,7 +362,10 @@ def material_group_snapshot(store: BackedGradientStore, selected: dict) -> tuple
             snapshot = selected
         else:
             try:
-                snapshot = material_snapshot(store, dataset_id, material_symbol=symbol, reference_id=capture_reference_id)
+                snapshot = material_snapshot(store, dataset_id, material_symbol=symbol, reference_id=capture_reference_id,
+                                             group_confirmations=confirmations)
+            except BoxReflectanceOutOfRangeError:
+                raise
             except (BackedGradientNotFoundError, CoreValidationError):
                 continue
         if snapshot["backing_id"] == group_id and uses_reference_backings(snapshot, reference):
@@ -374,6 +376,7 @@ def material_group_snapshot(store: BackedGradientStore, selected: dict) -> tuple
               "material_symbol", "material_kind", "samples", "selected_record_ids", "capture_reference_id", "backing_id",
               "backing_material_ids", "backing_material_versions", "capture_backing_material_versions", "backing_components")
     for snapshot in snapshots:
+        require_confirmed_reflectance(snapshot["samples"], confirmations)
         entry = {key: deepcopy(snapshot[key]) for key in fields if key in snapshot}
         if snapshot["dataset_id"] == source.get("dataset_id") and snapshot["material_symbol"] in ("W", "K"):
             entry["backing_role"] = snapshot["material_symbol"]

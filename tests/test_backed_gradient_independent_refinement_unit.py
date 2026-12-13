@@ -39,13 +39,13 @@ def _capture(store, dataset, symbol, backing, thickness, xyz, *, bare=False):
     })[0]
 
 
-def _backing_samples(store, dataset, model):
+def _backing_samples(store, dataset, model, bare_xyz=None):
     role = dataset["workflow"]["role"]
     opposite = "K" if role == "W" else "W"
     component = model.reference.white if role == "W" else model.reference.black
     for thickness in THICKNESSES_MM:
         _capture(store, dataset, role, opposite, thickness, model.predict_backed(component, opposite, thickness).tolist())
-    _capture(store, dataset, role, role, 0., list(model.reference.anchors[role]), bare=True)
+    _capture(store, dataset, role, role, 0., bare_xyz or list(model.reference.anchors[role]), bare=True)
 
 
 def _fit(snapshot, reference):
@@ -56,14 +56,23 @@ def _fit(snapshot, reference):
 
 
 @pytest.fixture
-def initial_group(tmp_path):
+def initial_group(tmp_path, request, monkeypatch):
+    legacy = getattr(request, "param", None)
+    with monkeypatch.context() as old:
+        if legacy:
+            old.setattr("core.backed_gradient_store.reflectance_warning", lambda _: None)
+            old.setattr("core.backed_gradient_reflectance.reflectance_warning", lambda _: None)
+        return _initial_group(tmp_path, legacy)
+
+
+def _initial_group(tmp_path, legacy):
     store = BackedGradientStore(tmp_path / "library")
     vector = _initial(("W", "K"), 0)
     operator = BackedGradientSmoothTransport({"W": vector[:5], "K": vector[5:]},
                                             {"W": [97., 98., 99.], "K": [0., 0., 0.]}, fitted_materials=("W", "K"))
     model = BackedGradientMaterialModel(reference_from_parameters(operator.to_parameters()))
     white_capture = create_black_white_pair(store, {"white": {"name": "White A"}, "black": {"name": "Black B"}})
-    _backing_samples(store, white_capture, model)
+    _backing_samples(store, white_capture, model, [122.90, 122.78, 132.41] if legacy else None)
     white_snapshot = backing_material_snapshot(store, white_capture["dataset_id"])
     white = save_backing_material_result(store, white_snapshot, None)
     black_capture = create_backing_material_dataset(store, {"name": "Black B", "role": "K", "material_id": white["opposite_material_id"]})
@@ -76,10 +85,18 @@ def initial_group(tmp_path):
         "backing_material_ids": {role: value["material_id"] for role, value in snapshots.items()},
         "backing_samples": [row for value in snapshots.values() for row in value["samples"] if row["sample_role"] == "coated"],
     }).to_dict()
+    if legacy:
+        reference["anchors"]["W"] = white_snapshot["bare_xyz"]
+        reference["source"].update(capture_history=white_snapshot["capture_history"],
+                                   selected_record_ids=white_snapshot["selected_record_ids"], established=legacy == "high_rmse")
     pair = {item["role"]: item for item in save_backing_material_results(store, [
         (value, {"component": reference["white" if role == "W" else "black"], "reference": reference})
         for role, value in snapshots.items()
     ])}
+    if legacy:
+        from core.black_white_material_profiles import publish_black_white_profiles
+
+        publish_black_white_profiles(store, [(item["snapshot"], item["fit"]) for item in pair.values()])
     members = []
     for name in ("Yellow", "Orange"):
         dataset = create_material_dataset(store, {"name": name, "white_backing_id": pair["W"]["material_id"],
@@ -393,3 +410,74 @@ def test_changed_frozen_backing_readings_are_rejected_before_import(initial_grou
     with pytest.raises(CoreValidationError, match="selected original readings"):
         restore_material_captures(restored, [(altered, fit, [])])
     assert restored.list() == []
+
+
+@pytest.mark.parametrize("initial_group", ["bootstrap", "high_rmse"], indirect=True)
+def test_legacy_joint_fit_uses_latest_members_and_publishes_confirmed_backings(initial_group, tmp_path):
+    from api import backed_gradient_jobs
+    from core.backed_gradient_reflectance import BoxReflectanceOutOfRangeError, WhiteConfirmations
+
+    store, pair, members, archive, _, _, result = initial_group
+    selected = members[1]["dataset_id"]
+    _capture(store, members[0], "material", "K", .08, [33., 22., 11.])
+    third = create_material_dataset(store, {"name": "Rose", "white_backing_id": pair["W"]["material_id"],
+                                            "black_backing_id": pair["K"]["material_id"]})
+    for backing in ("W", "K"):
+        for thickness in THICKNESSES_MM:
+            _capture(store, third, "material", backing, thickness, [30., 20., 10.])
+    modes = []
+    fitted = result["reference"]
+
+    class Pool:
+        async def submit(self, function, input_path, output, mode):
+            frozen = json.loads(Path(input_path).read_text(encoding="utf-8"))
+            modes.append(mode)
+            if mode == "material":
+                response = {**_fit(frozen, frozen["reference"]), "rmse_pp": 4.5}
+            else:
+                fits = {f"{item['dataset_id']}:material": _fit(item, fitted) for item in frozen["group_material_snapshots"]}
+                response = {**fits[f"{selected}:material"], "group_fits": fits, "group_input_hash": frozen["group"]["input_hash"]}
+            _write(Path(output) / "result.json", response)
+
+    async def generate():
+        with pytest.raises(BoxReflectanceOutOfRangeError) as raised:
+            backed_gradient_jobs.start_material_fit(store, Pool(), selected)
+        token = raised.value.warning["confirmation_token"]
+        run = backed_gradient_jobs.start_material_fit(store, Pool(), selected, white_confirmations=[token])
+        await backed_gradient_jobs._tasks[run["fit_id"]]
+        return store.get_run(run["fit_id"])
+
+    run = asyncio.run(generate())
+    assert run["status"] == "complete", run
+    assert modes == (["material", "material_group"] if fitted["source"]["established"] else ["material_group"])
+    frozen = json.loads((store.results_root / run["fit_id"] / "input.json").read_text(encoding="utf-8"))
+    assert {item["name"]: item["dataset_revision"] for item in frozen["group"]["materials"]} == {
+        "Yellow": 15, "Orange": 14, "Rose": 14,
+    }
+    assert "white_confirmations" not in json.dumps(frozen)
+    assert load_backed_gradient_archive(archive)[1]["dataset_revision"] == 15
+    for item in pair.values():
+        main, measurements, fit = load_backed_gradient_archive(store.root / item["name"])
+        assert main["reference_id"] == fitted["reference_id"]
+        assert "white_confirmations" not in json.dumps([measurements, fit])
+        assert get_backing_material(store, item["material_id"])["reference"] == fitted
+    sibling = store.list_runs(third["dataset_id"])[0]
+    directory = store.results_root / sibling["fit_id"]
+    source = json.loads((directory / "input.json").read_text(encoding="utf-8"))
+    saved = save_backed_gradient_material_archive(
+        material_name="Rose", measurement_payload=source,
+        fit_payload=json.loads((directory / "result.json").read_text(encoding="utf-8")),
+        confirmations=WhiteConfirmations.for_run(sibling, source, archive_tokens=[]), materials_dir=str(store.root),
+    )
+    assert load_backed_gradient_archive(Path(saved.archive_path).parent)[0]["reference_id"] == fitted["reference_id"]
+
+    from core.single_stage.materials import export_saved_stage_a_material_archives, import_saved_stage_a_material_archives
+
+    exported = export_saved_stage_a_material_archives(directory_names=["Rose"], materials_dir=str(store.root),
+                                                      output_path=str(tmp_path / "rose.zip"))
+    restored = BackedGradientStore(tmp_path / "restored")
+    imported = import_saved_stage_a_material_archives(archive_path=exported.archive_path, materials_dir=str(restored.root))
+    assert len(imported.imported_materials) == 1
+    with pytest.raises(BoxReflectanceOutOfRangeError) as raised:
+        material_snapshot(restored, third["dataset_id"])
+    assert raised.value.warning["code"] == "box_bare_white_above_reference"

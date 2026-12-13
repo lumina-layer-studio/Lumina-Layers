@@ -14,7 +14,7 @@ from core.backed_gradient_material import (
     BACKED_GRADIENT_PROTOCOL_ID, BackedGradientComponent,
     BackedGradientReference, BackedGradientMaterialModel,
 )
-from core.backed_gradient_reflectance import require_confirmed_reference, require_confirmed_reflectance
+from core.backed_gradient_reflectance import WhiteConfirmations, require_confirmed_reference, require_confirmed_reflectance
 from core.backed_gradient_smooth import SPECTRAL_SMOOTH_MODEL_ID, SPECTRAL_SMOOTH_OBJECTIVE_ID
 from core.errors import CoreValidationError, MaterialArchiveConflictError
 from core.km_xyz import KM_XYZ_COLOR_BRIDGE_ID, km_relative_xyz_to_srgb_uint8
@@ -23,12 +23,15 @@ BACKED_GRADIENT_ARCHIVE_SCHEMA_VERSION = "1.0"
 BACKED_GRADIENT_PARAMETERS_FILENAME = "lumina_box_backed_gradient_parameters.json"
 BACKED_GRADIENT_MEASUREMENTS_FILENAME = "lumina_box_backed_gradient_measurements.json"
 BACKED_GRADIENT_ARCHIVE_FILES = ("material.json", BACKED_GRADIENT_MEASUREMENTS_FILENAME, BACKED_GRADIENT_PARAMETERS_FILENAME)
-_GROUP_JOB_FIELDS = frozenset({"group", "group_material_snapshots", "group_fits"})
+_JOB_FIELDS = frozenset({
+    "group", "group_material_snapshots", "group_fits", "allow_anomalous_reference",
+    "white_confirmations", "archive_white_confirmations", "confirmation_token",
+})
 
 
 def _material_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     # Group job inputs live with the job; a portable archive owns one material.
-    return archive._json_clone({key: value for key, value in payload.items() if key not in _GROUP_JOB_FIELDS})
+    return archive._json_clone({key: value for key, value in payload.items() if key not in _JOB_FIELDS})
 
 
 def _validated_fit(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -101,6 +104,7 @@ def save_backed_gradient_material_archive(
     *, material_name: str, measurement_payload: Mapping[str, Any], fit_payload: Mapping[str, Any],
     brand: str | None = None, material_type: str | None = None, notes: str | None = None,
     overwrite: bool = False, materials_dir: str | None = None,
+    confirmations: WhiteConfirmations | None = None,
 ) -> archive.LuminaBoxMaterialArchiveSaveResult:
     """Save an independent material with its raw readings and embedded calibration.
     保存独立耗材、原始读数和内嵌背板标定。
@@ -120,9 +124,9 @@ def save_backed_gradient_material_archive(
     name = archive._clean_required_text(material_name, field_name="material_name")
     brand, material_type, notes = (archive._clean_optional_text(value) for value in (brand, material_type, notes))
     measurements = _material_payload(measurement_payload)
-    require_confirmed_reflectance(measurements.get("samples", []))
+    require_confirmed_reflectance(measurements.get("samples", []), confirmations)
     fit = _validated_fit(fit_payload)
-    require_confirmed_reference(fit["reference"])
+    require_confirmed_reference(fit["reference"], confirmations)
     for key in ("dataset_id", "dataset_revision", "input_hash"):
         if key in fit and key in measurements and fit[key] != measurements[key]:
             raise CoreValidationError("The fit belongs to a different set of material readings")

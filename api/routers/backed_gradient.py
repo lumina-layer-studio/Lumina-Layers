@@ -23,7 +23,7 @@ from api.local_origin_guard import require_local_app_origin
 from api.schemas.backed_gradient import (
     GradientCaptureRequest, GradientDatasetCreate, GradientFitRequest, GradientSelectionRequest,
     MaterialDatasetCreate, BackingDatasetCreate, MaterialFitRequest, MaterialArchiveSaveRequest,
-    BackingMaterialDatasetCreate, BlackWhitePairCreate,
+    BackingMaterialDatasetCreate, BackingMaterialFitRequest, BlackWhitePairCreate,
 )
 from api.structured_logging import get_logger
 from api.worker_pool import WorkerPoolManager
@@ -136,18 +136,22 @@ def create_black_white_materials(payload: BlackWhitePairCreate,
 
 
 @router.post("/backing-material-datasets/{dataset_id}/fit-runs")
-async def create_independent_backing_fit(dataset_id: UUID, store: BackedGradientStore = Depends(get_gradient_store),
+async def create_independent_backing_fit(dataset_id: UUID,
+                                         payload: BackingMaterialFitRequest | None = None,
+                                         store: BackedGradientStore = Depends(get_gradient_store),
                                          pool: WorkerPoolManager = Depends(get_worker_pool)) -> dict:
     """Save and fit one independently captured backing. / 保存并拟合独立采集的单个背板。
 
     Args:
         dataset_id: This backing's capture.（本背板采集身份。）
+        payload: Optional bright-white receipts.（可选的裸白超基准确认凭证。）
         store: Capture storage.（采集存储。）
         pool: Calculation workers.（计算进程。）
     Returns:
         Durable job.（持久任务。）
     """
-    run = _perform("backing_material_fit", lambda: start_backing_material_fit(store, pool, str(dataset_id)))
+    run = _perform("backing_material_fit", lambda: start_backing_material_fit(
+        store, pool, str(dataset_id), white_confirmations=payload.white_confirmations if payload else None))
     log.info("Independent backing fitting queued", extra={"event": "backed_gradient_backing_material_fit_queue_done", "fit_id": run["fit_id"]})
     return {"run": run}
 
@@ -250,6 +254,7 @@ def save_material_archive(fit_id: UUID, payload: MaterialArchiveSaveRequest,
         Saved material summary.（已存耗材摘要。）
     """
     from core.backed_gradient_archive import save_backed_gradient_material_archive
+    from core.backed_gradient_reflectance import WhiteConfirmations
     from core.single_stage import invalidate_material_library_cache
 
     def save() -> dict:
@@ -261,11 +266,16 @@ def save_material_archive(fit_id: UUID, payload: MaterialArchiveSaveRequest,
             measurement = json.loads((store.results_root / str(fit_id) / "input.json").read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise CoreProcessingError("The original fitted readings could not be loaded.") from exc
+        confirmations = WhiteConfirmations.for_run(run, measurement, archive_tokens=payload.white_confirmations)
         saved = save_backed_gradient_material_archive(
+            confirmations=confirmations,
             material_name=payload.name, brand=payload.brand, material_type=payload.material_type,
             notes=payload.notes, measurement_payload=measurement, fit_payload=fit,
             overwrite=payload.overwrite, materials_dir=str(store.root),
         )
+        accepted = confirmations.accepted_archive_tokens.difference(run.get("archive_white_confirmations", []))
+        if accepted:
+            store.save_archive_confirmations(run, accepted)
         invalidate_material_library_cache()
         return saved.material_summary
 

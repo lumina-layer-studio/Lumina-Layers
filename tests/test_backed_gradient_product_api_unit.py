@@ -320,3 +320,133 @@ def test_archive_http_replays_exact_result_and_conflicts_for_another_fit_on_the_
     assert new["component"]["coefficients"][0] == pytest.approx(old["component"]["coefficients"][0] + .35)
     assert new["estimated_xyz"] != old["estimated_xyz"]
     assert len(list((directory / ".history").iterdir())) == 1
+
+
+def legacy_bright_reference(store, xyz=(122.90, 122.78, 132.41)):
+    reference = reference_fixture().to_dict()
+    reference.update(reference_id="legacy-bright", anchors={"W": list(xyz), "K": [0., 0., 0.]})
+    return save_backing_reference(store, reference, "Legacy white")
+
+
+def white_confirmation(response):
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "box_bare_white_above_reference"
+    return {"white_confirmations": [detail["confirmation_token"]]}
+
+
+def test_bright_reference_confirmation_is_scoped_and_keeps_frozen_input_clean(context):
+    from core.backed_gradient_archive import load_backed_gradient_archive
+    from core.backed_gradient_store import _digest
+
+    client, store, _, pool = context
+    reference = legacy_bright_reference(store)
+    identity = make_material(client, reference)["dataset_id"]
+    endpoint = f"{URL}/material-datasets/{identity}/fit-runs"
+    fill_material(store, identity)
+    for invalid in [True, False, "true", 1]:
+        assert client.post(endpoint, json={"allow_anomalous_reference": invalid}).status_code == 422
+        assert client.post(endpoint, json={"white_confirmations": [invalid]}).status_code == 422
+    stale = white_confirmation(client.post(endpoint, json={}))
+    other = make_material(client, reference)["dataset_id"]
+    fill_material(store, other)
+    assert white_confirmation(client.post(f"{URL}/material-datasets/{other}/fit-runs", json=stale)) != stale
+    store.save_capture(identity, capture("R", "W", .08, [30., 20., 10.]))
+    confirmation = white_confirmation(client.post(endpoint, json=stale))
+    assert stale != confirmation
+    before = store.export(identity)
+    response = client.post(endpoint, json=confirmation)
+    run = completed(client, response.json()["run"]["fit_id"])
+    assert run["white_confirmations"] == confirmation["white_confirmations"]
+    frozen = pool.requests[-1][2]
+    assert _digest({k: v for k, v in frozen.items() if k != "input_hash"}) == run["input_hash"]
+    archive = f"{URL}/material-fit-runs/{run['fit_id']}/archive"
+    for _ in range(2):
+        saved = client.post(archive, json={"name": "Rose"})
+        assert saved.status_code == 200, saved.text
+    main, measurements, fit = load_backed_gradient_archive(store.root / "Rose")
+    assert main["archive_consistency"]["reference_id"] == reference["reference_id"]
+    assert measurements == frozen
+    assert measurements["reference"] == fit["reference"] == reference["reference"]
+    assert store.export(identity) == before
+    assert "white_confirmations" not in json.dumps([measurements, fit])
+    assert "allow_anomalous_reference" not in json.dumps([measurements, fit])
+
+
+def test_legacy_completed_fit_accepts_archive_confirmation_only_for_that_fit(context, monkeypatch):
+    client, store, _, pool = context
+    identity = make_material(client, legacy_bright_reference(store))["dataset_id"]
+    fill_material(store, identity)
+    endpoint = f"{URL}/material-datasets/{identity}/fit-runs"
+    with monkeypatch.context() as old:
+        old.setattr("core.backed_gradient_product_store.require_confirmed_reference", lambda *a, **kw: None)
+        runs = [completed(client, client.post(endpoint, json={}).json()["run"]["fit_id"]) for _ in range(2)]
+    first, second = [f"{URL}/material-fit-runs/{run['fit_id']}/archive" for run in runs]
+    metadata = {"name": "Legacy rose"}
+    confirmation = white_confirmation(client.post(first, json=metadata))
+    assert white_confirmation(client.post(second, json={**metadata, **confirmation})) != confirmation
+    for body in ({**metadata, **confirmation}, metadata):
+        assert client.post(first, json=body).status_code == 200
+    changed = {**metadata, "notes": "edited"}
+    assert client.post(first, json=changed).status_code == 409
+    assert client.post(first, json={**changed, "overwrite": True}).status_code == 200
+    assert len(pool.requests) == 2
+
+
+@pytest.mark.parametrize("xyz", [[70., 75., 72.], [120., 75., 94.]])
+def test_dark_or_mixed_white_has_no_fit_override(context, xyz):
+    client, store, _, pool = context
+    identity = make_material(client, legacy_bright_reference(store, xyz))["dataset_id"]
+    fill_material(store, identity)
+    response = client.post(f"{URL}/material-datasets/{identity}/fit-runs", json={"white_confirmations": ["0" * 64]})
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "box_bare_white_out_of_range"
+    assert "confirmation_token" not in response.json()["detail"]
+    assert not pool.requests
+
+
+def test_bright_confirmation_does_not_hide_unconfirmed_coated_sample(context, monkeypatch):
+    client, store, _, pool = context
+    identity = make_material(client, legacy_bright_reference(store))["dataset_id"]
+    fill_material(store, identity)
+    with monkeypatch.context() as old:
+        old.setattr("core.backed_gradient_store.reflectance_warning", lambda _: None)
+        store.save_capture(identity, capture("R", "W", .08, [120., 97., 98.]))
+    endpoint = f"{URL}/material-datasets/{identity}/fit-runs"
+    confirmation = white_confirmation(client.post(endpoint, json={}))
+    blocked = client.post(endpoint, json=confirmation)
+    assert blocked.status_code == 422
+    assert blocked.json()["detail"]["code"] == "box_reflectance_out_of_range"
+    assert "confirmation_token" not in blocked.json()["detail"]
+    assert not pool.requests
+
+
+def test_archive_rechecks_frozen_content_before_accepting_confirmation(context, monkeypatch):
+    client, store, _, _ = context
+    identity = make_material(client, legacy_bright_reference(store))["dataset_id"]
+    fill_material(store, identity)
+    with monkeypatch.context() as old:
+        old.setattr("core.backed_gradient_product_store.require_confirmed_reference", lambda *a, **kw: None)
+        response = client.post(f"{URL}/material-datasets/{identity}/fit-runs", json={})
+        run = completed(client, response.json()["run"]["fit_id"])
+    endpoint = f"{URL}/material-fit-runs/{run['fit_id']}/archive"
+    metadata = {"name": "Tampered"}
+    confirmation = white_confirmation(client.post(endpoint, json=metadata))
+    path = store.results_root / run["fit_id"] / "input.json"
+    frozen = json.loads(path.read_text(encoding="utf-8"))
+    frozen["samples"][0]["reflectance_percent_xyz"] = [22., 33., 44.]
+    path.write_text(json.dumps(frozen), encoding="utf-8")
+    assert client.post(endpoint, json={**metadata, **confirmation}).status_code == 422
+    assert not (store.root / "Tampered").exists()
+    assert not store.get_run(run["fit_id"]).get("archive_white_confirmations")
+
+
+def test_foreign_confirmation_is_not_stored_on_an_ordinary_archive(context):
+    client, store, reference, _ = context
+    identity = make_material(client, reference)["dataset_id"]
+    fill_material(store, identity)
+    fit = client.post(f"{URL}/material-datasets/{identity}/fit-runs", json={}).json()["run"]
+    completed(client, fit["fit_id"])
+    endpoint = f"{URL}/material-fit-runs/{fit['fit_id']}/archive"
+    assert client.post(endpoint, json={"name": "Normal", "white_confirmations": ["0" * 64]}).status_code == 200
+    assert not store.get_run(fit["fit_id"]).get("archive_white_confirmations")

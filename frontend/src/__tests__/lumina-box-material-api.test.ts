@@ -61,3 +61,15 @@ describe("Lumina Box product API contracts", () => {
     expect(post).toHaveBeenCalledWith(`${base}/material-fit-runs/fit-1/archive`, request, { timeout: 15000 });
   });
 });
+
+it("sends only exact white confirmation tokens for material, independent backing and archive requests", async () => {
+  post.mockResolvedValue({ data: { run: gradientRun } });
+  const white_confirmations = ["a".repeat(64)];
+  await api.startLuminaBoxMaterialFit("d", false, "R", "ref", white_confirmations);
+  expect(post.mock.calls.at(-1)?.[1]).toEqual({ material_symbol: "R", reference_id: "ref", white_confirmations });
+  await api.startLuminaBoxMaterialFit("w", "backing_material", "W", "", white_confirmations);
+  expect(post.mock.calls.at(-1)?.[1]).toEqual({ white_confirmations });
+  const metadata = { name: "Rose", brand: "", material_type: "PETG", notes: "", overwrite: false, white_confirmations };
+  await api.saveLuminaBoxMaterialArchive("f", metadata);
+  expect(post.mock.calls.at(-1)?.[1]).toEqual(metadata);
+});

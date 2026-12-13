@@ -137,6 +137,24 @@ describe("completed strip and next-strip progress", () => {
     expect(within(alert).getByText(retest)).toBeVisible();
   });
 
+  it.each(["zh", "en"] as const)("offers archive-only recovery after fitting in %s", async lang => {
+    i18n.lang = lang;
+    const guide = guideState();
+    const confirmReflectance = vi.fn();
+    vi.mocked(useLuminaBoxGuided).mockReturnValue({ ...guide, phase: "error", busy: false,
+      session: { ...guide.session!, index: guide.session!.steps.length },
+      reflectanceWarning: { code: "box_bare_white_above_reference", reflectance_percent_xyz: [122.9, 122.78, 132.41] },
+      canConfirmReflectance: true, reflectanceStage: "archive", confirmReflectance,
+    });
+    render(<LuminaBoxGuidedCapture />);
+    expect(screen.queryByText(translations.box_guide_finished_pending[lang])).not.toBeInTheDocument();
+    expect(await screen.findByText(translations.box_guide_archive_pending[lang])).toBeVisible();
+    expect(screen.getByRole("button", { name: translations.box_guide_retry_archive[lang] })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: translations.box_bare_white_confirm_archive[lang] }));
+    expect(confirmReflectance).toHaveBeenCalledOnce();
+    expect(guide.resume).not.toHaveBeenCalled();
+  });
+
   it("shows the lamp warmup, disables confirmation, and enables it for the next manual step", () => {
     const guide = guideState();
     vi.mocked(useLuminaBoxGuided).mockReturnValue({ ...guide, phase: "warming", captureMode: "manual" });

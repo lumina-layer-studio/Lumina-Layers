@@ -3,10 +3,10 @@ import { useEffect, useRef, useState } from "react";
 import {
   BACKED_GRADIENT_SYMBOLS,
   createBackedGradientDataset, deleteBackedGradientCapture, exportBackedGradientDataset,
-  getBackedGradientExportUrl, importBackedGradientDataset, listBackedGradientDatasets, loadBackedGradientDataset,
+  getBackedGradientExportUrl, getBoxReflectanceWarning, importBackedGradientDataset, listBackedGradientDatasets, loadBackedGradientDataset,
   saveBackedGradientCapture, selectBackedGradientCapture,
   type BackedGradientCapture, type BackedGradientCaptureRequest, type BackedGradientDataset,
-  type BackedGradientDatasetRequest,
+  type BackedGradientDatasetRequest, type BoxReflectanceWarning,
 } from "../api/luminaBoxBackedGradient";
 import type { LuminaBoxCaptureResult, LuminaBoxMeasurement } from "../api/luminaBoxSerial";
 import type { LuminaBoxMaterialDataset } from "../api/luminaBoxMaterials";
@@ -58,18 +58,20 @@ export function useLuminaBoxBackedGradient(options: {
 } = {}) {
   const { t } = useI18n();
   const serial = useLuminaBoxBackedGradientSerialStore();
+  const [journal, setJournal] = useState(restoreBackedGradientJournal);
   const [initialSelection] = useState(() => {
     const restored = restoreBackedGradientDraft();
     const requested = options.initialDatasetId ? { ...restored, datasetId: options.initialDatasetId,
       target: options.initialTarget ?? restored.target } : restored;
-    const blocked = restored.manualXYZ.some((value) => value.trim() !== "")
-      && backedGradientTargetKey(restored.datasetId, restored.target)
-        !== backedGradientTargetKey(requested.datasetId, requested.target);
-    return { draft: blocked ? restored : requested, blocked };
+    const changing = backedGradientTargetKey(restored.datasetId, restored.target)
+      !== backedGradientTargetKey(requested.datasetId, requested.target);
+    const pending = journal.entries.some(entry => entry.outcome === "pending" && entry.datasetId === restored.datasetId);
+    const notice = !changing ? null : pending ? "lumina_box_bg_finish_pending"
+      : restored.manualXYZ.some(value => value.trim() !== "") ? "lumina_box_bg_manual_unsaved" : null;
+    return { draft: notice ? restored : requested, notice };
   });
   const [draft, setDraft] = useState(initialSelection.draft);
   const draftRef = useRef(draft);
-  const [journal, setJournal] = useState(restoreBackedGradientJournal);
   const journalRef = useRef(journal);
   const [datasets, setDatasets] = useState<BackedGradientDataset[]>([]);
   const [dataset, setDataset] = useState<BackedGradientDataset | null>(null);
@@ -79,7 +81,7 @@ export function useLuminaBoxBackedGradient(options: {
   const [recordBusy, setRecordBusy] = useState<string | null>(null);
   const [storageAvailable, setStorageAvailable] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [captureNotice, setCaptureNotice] = useState<string | null>(initialSelection.blocked ? "lumina_box_bg_manual_unsaved" : null);
+  const [captureNotice, setCaptureNotice] = useState<string | null>(initialSelection.notice);
   const [lastCapture, setLastCapture] = useState<BackedGradientCapture | null>(null);
   const lastCaptureRef = useRef<BackedGradientCapture | null>(null);
   const captureOrderRef = useRef(new Map<string, number>());
@@ -90,6 +92,16 @@ export function useLuminaBoxBackedGradient(options: {
   const epochRef = useRef(0);
   const loadRequestRef = useRef(0);
   const inFlightRef = useRef(new Map<string, Promise<LuminaBoxCaptureResult>>());
+  const warningRef = useRef(new Map<string, BoxReflectanceWarning>());
+  const [warnings, setWarnings] = useState(warningRef.current);
+  const updateWarning = (key?: string, warning?: BoxReflectanceWarning) => {
+    const next = new Map(warningRef.current);
+    if (!key) next.clear();
+    else if (warning) next.set(key, warning);
+    else next.delete(key);
+    warningRef.current = next;
+    setWarnings(next);
+  };
   const deletedIdsRef = useRef(new Set<string>());
   const tRef = useRef(t);
   tRef.current = t;
@@ -296,17 +308,20 @@ export function useLuminaBoxBackedGradient(options: {
     persistDraft({ ...currentDraft, manualXYZ: ["", "", ""] });
   };
 
-  const saveEntry = (entry: BackedGradientJournalEntry): Promise<LuminaBoxCaptureResult> => {
+  const saveEntry = (entry: BackedGradientJournalEntry, confirmed = false): Promise<LuminaBoxCaptureResult> => {
     const existing = inFlightRef.current.get(entry.key);
     if (existing) return existing;
+    if (!confirmed && warningRef.current.has(entry.key)) return Promise.resolve("storage_unavailable");
     if (!entry.request || !mountedRef.current || !persistJournal(journalRef.current)) return Promise.resolve("storage_unavailable");
     if (!captureOrderRef.current.has(entry.key)) captureOrderRef.current.set(entry.key, ++nextCaptureOrderRef.current);
     const epoch = epochRef.current;
     const request = entry.request;
     const operation = (async (): Promise<LuminaBoxCaptureResult> => {
       try {
-        const response = await saveBackedGradientCapture(entry.datasetId, request);
+        const response = await saveBackedGradientCapture(entry.datasetId, confirmed
+          ? { ...request, allow_anomalous_reference: true } : request);
         if (!current(epoch)) return "storage_unavailable";
+        if (warningRef.current.has(entry.key)) updateWarning(entry.key);
         persistJournal({ ...journalRef.current, entries: journalRef.current.entries.map((item) => item.key === entry.key
           ? { ...item, outcome: "saved" as const, recordId: response.record.record_id } : item) });
         if (!deletedIdsRef.current.has(response.record.record_id)) {
@@ -327,10 +342,17 @@ export function useLuminaBoxBackedGradient(options: {
             }
           }
         }
-        if (!journalRef.current.entries.some((item) => item.outcome === "pending")) setError(null);
+        if (!journalRef.current.entries.some((item) => item.outcome === "pending")) {
+          setError(null);
+          setCaptureNotice(notice => notice === "lumina_box_bg_finish_pending" ? null : notice);
+        }
         return "applied";
       } catch (cause: unknown) {
-        if (current(epoch)) setError(tRef.current(backedGradientErrorKey(cause, "lumina_box_bg_save_failed")));
+        if (current(epoch)) {
+          const warning = getBoxReflectanceWarning(cause);
+          if (warning) { updateWarning(entry.key, warning); setError(null); }
+          else setError(tRef.current(backedGradientErrorKey(cause, "lumina_box_bg_save_failed")));
+        }
         return "storage_unavailable";
       } finally {
         inFlightRef.current.delete(entry.key);
@@ -413,10 +435,18 @@ export function useLuminaBoxBackedGradient(options: {
     if (entry && await saveEntry(entry) === "applied" && mountedRef.current) serial.replay();
   };
 
+  const confirmCapture = async (key: string) => {
+    if (!warningRef.current.has(key) || inFlightRef.current.has(key)) return;
+    const entry = journalRef.current.entries.find(item => item.key === key && item.outcome === "pending");
+    if (!entry || entry.datasetId !== draftRef.current.datasetId) return;
+    if (await saveEntry(entry, true) === "applied" && entry.request?.measurement && mountedRef.current) serial.replay();
+  };
+
   const discardPending = () => {
     if (inFlightRef.current.size > 0) return;
     if (!persistJournal({ ...journalRef.current, entries: journalRef.current.entries.map((entry) => entry.outcome === "pending"
       ? { ...entry, outcome: "abandoned" as const } : entry) })) return;
+    updateWarning();
     if (draftRef.current.datasetId) armScope(draftRef.current.datasetId, draftRef.current.target, true);
     setCaptureNotice(null);
     setError(null);
@@ -531,7 +561,11 @@ export function useLuminaBoxBackedGradient(options: {
   };
 
   const pending = journal.entries.filter((entry) => entry.outcome === "pending");
-  const failedPending = pending.filter((entry) => !inFlightRef.current.has(entry.key));
+  const captureIssues = pending.flatMap(entry => {
+    const warning = warnings.get(entry.key);
+    return warning && draft.datasetId === entry.datasetId ? [{ key: entry.key, warning, saving: inFlightRef.current.has(entry.key) }] : [];
+  });
+  const failedPending = pending.filter((entry) => !inFlightRef.current.has(entry.key) && !warnings.has(entry.key));
   const slotRecords = dataset?.captures.filter((record) => backedGradientCaptureSlot(record) === inspectedSlot)
     .sort((left, right) => right.received_at.localeCompare(left.received_at)) ?? [];
   const inspectedRecord = dataset?.captures.find((record) => record.record_id === inspectedRecordId)
@@ -540,7 +574,8 @@ export function useLuminaBoxBackedGradient(options: {
   return {
     draft, updateDraft, changeTarget, selectSlot, discardManual, hasUnsavedManual: hasUnsavedManual(), serial, connect, dataset, datasets, datasetBusy,
     loadDataset, refresh, createDataset, importDataset, exportDataset,
-    savingCount, pending, failedPending, retry, discardPending, contextBlocked: savingCount > 0 || pending.length > 0 || serial.pendingCount > 0,
+    captureIssues, confirmCapture, savingCount, pending, failedPending, retry, discardPending,
+    contextBlocked: savingCount > 0 || pending.length > 0 || serial.pendingCount > 0,
     storageAvailable, error, captureNotice, lastCapture, saveManual,
     manualValid: backedGradientManualXYZ(draft.manualXYZ) !== null,
     inspectedSlot, inspectSlot: (slot: string) => { setInspectedSlot(slot); setInspectedRecordId(""); },

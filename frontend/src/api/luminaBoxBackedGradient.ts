@@ -8,16 +8,20 @@ export type BackedGradientXYZ = [number, number, number];
 export interface BoxReflectanceWarning {
   code: "box_bare_white_above_reference" | "box_bare_white_out_of_range" | "box_reflectance_out_of_range";
   reflectance_percent_xyz: BackedGradientXYZ;
+  confirmation_token?: string;
 }
 
 export function getBoxReflectanceWarning(error: unknown): BoxReflectanceWarning | null {
-  const detail = (error as { response?: { data?: { detail?: Partial<BoxReflectanceWarning> } } } | null)
-    ?.response?.data?.detail;
+  const failure = error as { reflectance_warning?: Partial<BoxReflectanceWarning>;
+    response?: { status?: number; data?: { detail?: Partial<BoxReflectanceWarning> } } } | null;
+  const detail = failure?.response?.status === 422 ? failure.response.data?.detail : failure?.reflectance_warning;
   const xyz = detail?.reflectance_percent_xyz;
   if ((detail?.code === "box_bare_white_above_reference" || detail?.code === "box_bare_white_out_of_range"
     || detail?.code === "box_reflectance_out_of_range")
     && Array.isArray(xyz) && xyz.length === 3 && xyz.every(Number.isFinite)) {
-    return { code: detail.code, reflectance_percent_xyz: xyz };
+    const token = detail.code === "box_bare_white_above_reference" ? detail.confirmation_token : undefined;
+    return { code: detail.code, reflectance_percent_xyz: xyz,
+      ...(token && /^[0-9a-f]{64}$/.test(token) ? { confirmation_token: token } : {}) };
   }
   return null;
 }

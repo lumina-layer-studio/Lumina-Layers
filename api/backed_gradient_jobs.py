@@ -12,6 +12,7 @@ from uuid import uuid4
 from api.structured_logging import get_logger
 from api.worker_pool import WorkerPoolManager
 from api.workers.backed_gradient_workers import fit_backed_gradient_worker
+from core.backed_gradient_reflectance import BoxReflectanceOutOfRangeError
 from core.backed_gradient_store import (
     THICKNESSES_MM, BackedGradientConflictError, BackedGradientStore, _digest, _uuid,
 )
@@ -101,6 +102,8 @@ async def _execute(store: BackedGradientStore, pool: WorkerPoolManager, run: dic
     except (CoreError, RuntimeError, ValueError, TypeError, OSError, ImportError, LookupError, ArithmeticError) as exc:
         # The job boundary persists domain, worker, numeric and storage failures.
         message = "Fitting timed out. The original data remain saved." if isinstance(exc, asyncio.TimeoutError) else str(exc)
+        if isinstance(exc, BoxReflectanceOutOfRangeError):
+            run["reflectance_warning"] = exc.warning
         run.update(status="failed", stage="failed", error=message, updated_at=_now())
         store.save_run(run)
         log.warning("Backed-gradient fit failed", extra={"event": "backed_gradient_fit_failed", "fit_id": run["fit_id"],
@@ -139,7 +142,8 @@ def start_fit(store: BackedGradientStore, pool: WorkerPoolManager, dataset_id: s
 
 
 def start_material_fit(store: BackedGradientStore, pool: WorkerPoolManager, dataset_id: str,
-                       *, material_symbol: str | None = None, reference_id: str | None = None) -> dict:
+                       *, material_symbol: str | None = None, reference_id: str | None = None,
+                       white_confirmations: list[str] | None = None) -> dict:
     """Queue one independently captured material. / 提交独立采集耗材的拟合。
 
     Args:
@@ -148,14 +152,19 @@ def start_material_fit(store: BackedGradientStore, pool: WorkerPoolManager, data
         dataset_id: Capture identity.（采集身份。）
         material_symbol: Selection in an earlier multi-material capture.（历史采集的材料选择。）
         reference_id: Saved backing reference.（已存背板标定。）
+        white_confirmations: Bright-white warning receipts bound to this input.
 
     Returns:
         Persistent job state.（持久任务状态。）
     """
     from core.backed_gradient_product_store import material_snapshot
 
-    snapshot = material_snapshot(store, dataset_id, material_symbol=material_symbol, reference_id=reference_id)
+    snapshot = material_snapshot(
+        store, dataset_id, material_symbol=material_symbol, reference_id=reference_id,
+        white_confirmations=white_confirmations,
+    )
     return _queue_fit(store, pool, snapshot, "material", {
+        "white_confirmations": white_confirmations or [],
         "material_symbol": snapshot["material_symbol"], "reference_id": snapshot["capture_reference_id"],
         "capture_reference_id": snapshot["capture_reference_id"], "backing_id": snapshot["backing_id"],
         "fitted_reference_id": snapshot["reference_id"],
@@ -180,21 +189,24 @@ def start_backing_fit(store: BackedGradientStore, pool: WorkerPoolManager, datas
     return _queue_fit(store, pool, snapshot, "backing_reference", {"name": snapshot["name"], "backing_id": dataset_id})
 
 
-def start_backing_material_fit(store: BackedGradientStore, pool: WorkerPoolManager, dataset_id: str) -> dict:
+def start_backing_material_fit(store: BackedGradientStore, pool: WorkerPoolManager, dataset_id: str, *,
+                               white_confirmations: list[str] | None = None) -> dict:
     """Queue one backing independently. / 独立提交一个背板的保存与拟合。
 
     Args:
         store: Capture storage.（采集存储。）
         pool: Calculation workers.（计算进程。）
         dataset_id: This backing's capture identity.（本背板采集身份。）
+        white_confirmations: Bright-white warning receipts bound to this input.
     Returns:
         Persistent job.（持久任务。）
     """
     from core.backed_gradient_backing_store import backing_material_snapshot
 
-    snapshot = backing_material_snapshot(store, dataset_id)
+    snapshot = backing_material_snapshot(store, dataset_id, white_confirmations=white_confirmations)
     pair_key = ":".join(sorted((snapshot["material_id"], snapshot["opposite_material_id"])))
     return _queue_fit(store, pool, snapshot, "backing_material", {
+        "white_confirmations": white_confirmations or [],
         "name": snapshot["name"], "backing_material_id": snapshot["material_id"], "backing_id": pair_key,
     })
 

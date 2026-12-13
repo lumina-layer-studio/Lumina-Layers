@@ -121,3 +121,41 @@ def test_single_archive_does_not_embed_derived_group_job_payloads(tmp_path):
     assert restored_input == expected
     assert not {"group", "group_material_snapshots", "group_fits"}.intersection(restored_fit)
     assert restored_fit["reference"] == fit["reference"]
+
+
+def test_archive_checks_exact_white_source_and_never_trusts_measurement_flags(tmp_path):
+    from core.backed_gradient_reflectance import BoxReflectanceOutOfRangeError, WhiteConfirmations
+
+    fit, measurement = _inputs()
+    fit["reference"]["anchors"]["W"] = [122.90, 122.78, 132.41]
+    payload = {**measurement, "allow_anomalous_reference": True, "white_confirmations": ["fake"]}
+    options = dict(material_name="Rose", measurement_payload=payload, fit_payload=fit, materials_dir=str(tmp_path))
+    with pytest.raises(BoxReflectanceOutOfRangeError) as raised:
+        save_backed_gradient_material_archive(**options, confirmations=WhiteConfirmations.for_input(measurement))
+    guard = WhiteConfirmations.for_input(measurement, [raised.value.warning["confirmation_token"]])
+    for changed in ({"reference_id": "unrelated"}, {"anchors": {"W": [122.9, 122.78, 132.42], "K": [0.] * 3}}):
+        other = {**fit, "reference": {**fit["reference"], **changed}}
+        with pytest.raises(BoxReflectanceOutOfRangeError):
+            save_backed_gradient_material_archive(**{**options, "fit_payload": other}, confirmations=guard)
+    saved = save_backed_gradient_material_archive(**options, confirmations=guard)
+    assert load_backed_gradient_archive(Path(saved.archive_path).parent)[1] == measurement
+    fit["reference"]["anchors"]["K"] = [115.] * 3
+    with pytest.raises(BoxReflectanceOutOfRangeError) as black:
+        save_backed_gradient_material_archive(**options, confirmations=guard)
+    assert black.value.warning["code"] == "box_reflectance_out_of_range"
+    assert "confirmation_token" not in black.value.warning
+
+
+def test_bright_receipt_never_allows_reversed_anchor_channels(tmp_path):
+    from core.backed_gradient_reflectance import BoxReflectanceOutOfRangeError, WhiteConfirmations
+
+    fit, measurement = _inputs()
+    fit["reference"]["anchors"]["W"] = [122.9, 122.78, 132.41]
+    options = dict(material_name="Reversed", measurement_payload=measurement, fit_payload=fit, materials_dir=str(tmp_path))
+    with pytest.raises(BoxReflectanceOutOfRangeError) as raised:
+        save_backed_gradient_material_archive(**options, confirmations=WhiteConfirmations.for_input(measurement))
+    guard = WhiteConfirmations.for_input(measurement, [raised.value.warning["confirmation_token"]])
+    fit["reference"]["anchors"]["K"] = [0., 123., 0.]
+    with pytest.raises(CoreValidationError, match="Bare white XYZ must exceed"):
+        save_backed_gradient_material_archive(**options, confirmations=guard)
+    assert not (tmp_path / "Reversed").exists()

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import {
   listLuminaBoxMaterialFits, loadLuminaBoxMaterialFit, loadLuminaBoxMaterialFitResult,
-  startLuminaBoxMaterialFit, saveLuminaBoxMaterialArchive,
-  type LuminaBoxMaterialFitResult, type LuminaBoxMaterialFitRun, type LuminaBoxSavedMaterial,
+  startLuminaBoxMaterialFit,
+  type BoxArchiveMetadata, type LuminaBoxMaterialFitResult, type LuminaBoxMaterialFitRun, type LuminaBoxSavedMaterial,
 } from "../api/luminaBoxMaterials";
-import type { BackedGradientSymbol } from "../api/luminaBoxBackedGradient";
+import { BoxProfileWarning, boxRunWarning, saveBoxProfile } from "../api/luminaBoxProfile";
+import { getBoxReflectanceWarning, type BackedGradientSymbol } from "../api/luminaBoxBackedGradient";
 import { useI18n } from "../i18n/context";
 import { backedGradientErrorKey } from "../utils/luminaBoxBackedGradientCapture";
 
@@ -12,6 +13,7 @@ import { backedGradientErrorKey } from "../utils/luminaBoxBackedGradientCapture"
  * 管理单种耗材的异步拟合和档案保存。 */
 export function useLuminaBoxMaterialFit(
   datasetId: string, materialSymbol: BackedGradientSymbol, referenceId: string, backing: boolean | "backing_material", backingId?: string,
+  datasetRevision?: number,
 ) {
   const { t } = useI18n();
   const [run, setRun] = useState<LuminaBoxMaterialFitRun | null>(null);
@@ -19,7 +21,9 @@ export function useLuminaBoxMaterialFit(
   const [saved, setSaved] = useState<LuminaBoxSavedMaterial | null>(null);
   const [busy, setBusy] = useState<"start" | "save" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const context = `${datasetId}:${materialSymbol}:${referenceId}:${backing}`;
+  const [pendingIssue, setIssue] = useState<BoxProfileWarning | null>(null);
+  const inFlight = useRef(false);
+  const context = JSON.stringify([datasetId, materialSymbol, referenceId, backing, backingId, datasetRevision]);
   const contextRef = useRef(context);
   contextRef.current = context;
   const mountedRef = useRef(true);
@@ -29,6 +33,11 @@ export function useLuminaBoxMaterialFit(
   const isCurrentOperation = (owner: string, revision: number) => mountedRef.current
     && contextRef.current === owner && operationRevision.current === revision;
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+
+  useEffect(() => {
+    inFlight.current = false;
+    setBusy(null); setIssue(null); setError(null);
+  }, [context]);
 
   useEffect(() => {
     let active = true;
@@ -83,44 +92,54 @@ export function useLuminaBoxMaterialFit(
     return () => { active = false; };
   }, [fitId, complete]);
 
-  const start = async () => {
-    if (!datasetId || busy || running) return;
-    const owner = context;
-    const revision = ++operationRevision.current;
-    setBusy("start"); setError(null); setResult(null); setSaved(null);
+  const revision = datasetRevision ?? run?.dataset_revision ?? 0;
+  const issue = pendingIssue ?? (run && boxRunWarning(run, datasetId, revision));
+
+  const start = async (tokens?: string[]) => {
+    if (!datasetId || inFlight.current || running || contextRef.current !== context) return;
+    inFlight.current = true;
+    const ticket = ++operationRevision.current;
+    setBusy("start"); setError(null); setRun(null); setResult(null); setSaved(null);
+    setIssue(tokens ? issue : null);
     try {
-      const next = await startLuminaBoxMaterialFit(datasetId, backing, materialSymbol, referenceId);
-      if (isCurrentOperation(owner, revision)) setRun(next);
+      const next = tokens
+        ? await startLuminaBoxMaterialFit(datasetId, backing, materialSymbol, referenceId, tokens)
+        : await startLuminaBoxMaterialFit(datasetId, backing, materialSymbol, referenceId);
+      if (isCurrentOperation(context, ticket)) { setRun(next); setIssue(null); }
     } catch (cause: unknown) {
-      if (isCurrentOperation(owner, revision)) setError(tRef.current(backedGradientErrorKey(cause, "lumina_box_material_fit_failed")));
+      if (!isCurrentOperation(context, ticket)) return;
+      const warning = getBoxReflectanceWarning(cause);
+      setIssue(warning ? new BoxProfileWarning(warning, { stage: "fit", datasetId, revision }, tokens) : null);
+      if (!warning) setError(tRef.current(backedGradientErrorKey(cause, "lumina_box_material_fit_failed")));
     } finally {
-      if (isCurrentOperation(owner, revision)) setBusy(null);
+      if (isCurrentOperation(context, ticket)) { inFlight.current = false; setBusy(null); }
     }
   };
 
-  const save = async (metadata: { name: string; brand: string; material_type: string; notes: string }) => {
-    if (!fitId || !complete || busy) return;
-    const owner = context;
-    const revision = operationRevision.current;
+  const save = async (metadata: BoxArchiveMetadata, tokens?: string[]) => {
+    if (!fitId || !complete || inFlight.current || contextRef.current !== context) return;
+    inFlight.current = true;
+    const ticket = ++operationRevision.current;
     setBusy("save"); setError(null);
+    if (!tokens) setIssue(null);
     try {
-      let archive: LuminaBoxSavedMaterial;
-      try {
-        archive = await saveLuminaBoxMaterialArchive(fitId, { ...metadata, overwrite: false });
-      } catch (cause: unknown) {
-        const status = cause && typeof cause === "object" ? (cause as { response?: { status?: number } }).response?.status : undefined;
-        if (status !== 409) throw cause;
-        if (!isCurrentOperation(owner, revision)) return;
-        if (!window.confirm(tRef.current("lumina_box_material_update_confirm"))) return;
-        archive = await saveLuminaBoxMaterialArchive(fitId, { ...metadata, overwrite: true });
-      }
-      if (isCurrentOperation(owner, revision)) setSaved(archive);
+      const archive = await saveBoxProfile({ stage: "archive", fitId, datasetId, revision, metadata },
+        () => isCurrentOperation(context, ticket) && window.confirm(tRef.current("lumina_box_material_update_confirm")), tokens);
+      if (isCurrentOperation(context, ticket) && archive) { setSaved(archive); setIssue(null); }
     } catch (cause: unknown) {
-      if (isCurrentOperation(owner, revision)) setError(tRef.current(backedGradientErrorKey(cause, "lumina_box_material_save_failed")));
+      if (!isCurrentOperation(context, ticket)) return;
+      if (cause instanceof BoxProfileWarning) setIssue(cause);
+      else setError(tRef.current(backedGradientErrorKey(cause, "lumina_box_material_save_failed")));
     } finally {
-      if (isCurrentOperation(owner, revision)) setBusy(null);
+      if (isCurrentOperation(context, ticket)) { inFlight.current = false; setBusy(null); }
     }
   };
 
-  return { run, result, saved, busy, running, error, start, save };
+  const confirm = async () => {
+    if (!issue?.confirmedTokens || issue.operation.datasetId !== datasetId || issue.operation.revision !== revision) return;
+    if (issue.operation.stage === "fit") await start(issue.confirmedTokens);
+    else if (issue.operation.fitId === fitId) await save(issue.operation.metadata, issue.confirmedTokens);
+  };
+
+  return { run, result, saved, busy, running, error, start, save, issue, confirm };
 }

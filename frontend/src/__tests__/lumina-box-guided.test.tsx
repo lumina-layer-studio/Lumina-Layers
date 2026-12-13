@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BoxProfileWarning } from "../api/luminaBoxProfile";
 import { finishGuideProfiles } from "../api/luminaBoxGuideFit";
 import { BoxGuideReader } from "../api/luminaBoxGuided";
 import { buildBoxGuideSteps, isBoxGuideStepCurrent } from "../api/luminaBoxGuidePlan";
@@ -451,6 +452,40 @@ describe("hands-free capture saves", () => {
     const [, second] = vi.mocked(saveBackedGradientCapture).mock.calls[1];
     expect(second).toEqual({ ...first, allow_anomalous_reference: true });
     expect(BoxGuideReader.prototype.measure).toHaveBeenCalledOnce();
+  });
+
+  it.each(["confirm", "retry"])("explicit %s works after switching off automatic generation and cannot double-submit", async action => {
+    const hook = await mount();
+    const issue = new BoxProfileWarning({
+      code: "box_bare_white_above_reference", reflectance_percent_xyz: [122.9, 122.78, 132.41], confirmation_token: "a".repeat(64),
+    }, { stage: "fit", datasetId: dataset.dataset_id, revision: 1 });
+    vi.mocked(finishGuideProfiles).mockRejectedValueOnce(issue).mockResolvedValueOnce("backing");
+    act(() => { hook.result.current.setGenerate(true); hook.result.current.startDataset(dataset); });
+    await feed(12);
+    expect(hook.result.current.canConfirmReflectance).toBe(true);
+    act(() => hook.result.current.setGenerate(false));
+    const retry = action === "confirm" ? hook.result.current.confirmReflectance : hook.result.current.resume;
+    act(() => { retry(); retry(); });
+    await waitForGuide(() => expect(hook.result.current.phase).toBe("done"));
+    expect(finishGuideProfiles).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(finishGuideProfiles).mock.calls[1][2]).toBe(action === "confirm" ? issue : undefined);
+    expect(hook.result.current.outcome).toBe("backing");
+    expect(hook.result.current.reflectanceWarning).toBeNull();
+    expect(BoxGuideReader.prototype.measure).toHaveBeenCalledOnce();
+  });
+
+  it("blocks non-white fit overrides and forgets the warning on reset", async () => {
+    const hook = await mount();
+    const issue = new BoxProfileWarning({ code: "box_reflectance_out_of_range", reflectance_percent_xyz: [120, 97, 98] },
+      { stage: "fit", datasetId: dataset.dataset_id, revision: 1 });
+    vi.mocked(finishGuideProfiles).mockRejectedValueOnce(issue);
+    act(() => { hook.result.current.setGenerate(true); hook.result.current.startDataset(dataset); });
+    await feed(12);
+    expect(hook.result.current.reflectanceWarning).toEqual(issue.warning);
+    expect(hook.result.current.canConfirmReflectance).toBe(false);
+    act(() => { hook.result.current.confirmReflectance(); hook.result.current.reset(); });
+    expect(finishGuideProfiles).toHaveBeenCalledOnce();
+    expect(hook.result.current.reflectanceWarning).toBeNull();
   });
 
   it("pauses before a stable stop and leaves live display active without saving", async () => {

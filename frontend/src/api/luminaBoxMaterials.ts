@@ -2,7 +2,7 @@ import apiClient from "./client";
 import type { SavedMaterialLibraryItem } from "./types";
 import type {
   BackedGradientDataset, BackedGradientDatasetRequest, BackedGradientFitRun,
-  BackedGradientPrediction, BackedGradientSymbol,
+  BackedGradientPrediction, BackedGradientSymbol, BoxReflectanceWarning,
 } from "./luminaBoxBackedGradient";
 
 export const LUMINA_BOX_PRODUCTION_MODEL_ID = "backed_gradient_spectral_four_flux_smooth/v3" as const;
@@ -87,6 +87,8 @@ export interface LuminaBoxMaterialFitRun extends Omit<BackedGradientFitRun, "fit
   reference_id?: string;
   capture_reference_id?: string;
   fitted_reference_id?: string;
+  reflectance_warning?: BoxReflectanceWarning;
+  white_confirmations?: string[];
   backing_id?: string;
 }
 
@@ -102,6 +104,8 @@ export interface LuminaBoxMaterialFitResult {
   predictions?: BackedGradientPrediction[];
   backing_material_id?: string;
 }
+
+export type BoxArchiveMetadata = { name: string; brand: string; material_type: string; notes: string };
 
 export interface LuminaBoxSavedMaterial {
   status: string;
@@ -154,9 +158,13 @@ export async function createLuminaBoxBackingDataset(payload: LuminaBoxBackingReq
 /** Fit only the selected material or backing pair. / 拟合选定耗材或背板组合。 */
 export async function startLuminaBoxMaterialFit(
   datasetId: string, backing: boolean | "backing_material", materialSymbol: BackedGradientSymbol, referenceId: string,
+  whiteConfirmations?: string[],
 ): Promise<LuminaBoxMaterialFitRun> {
   const family = backing === "backing_material" ? "backing-material-datasets" : backing ? "backing-datasets" : "material-datasets";
-  const payload = backing ? {} : { material_symbol: materialSymbol, reference_id: referenceId };
+  const payload = {
+    ...(!backing ? { material_symbol: materialSymbol, reference_id: referenceId } : {}),
+    ...(backing !== true && whiteConfirmations?.length ? { white_confirmations: whiteConfirmations } : {}),
+  };
   return (await apiClient.post<{ run: LuminaBoxMaterialFitRun }>(`${endpoint}/${family}/${idPath(datasetId)}/fit-runs`, payload, options)).data.run;
 }
 
@@ -177,7 +185,7 @@ export async function loadLuminaBoxMaterialFitResult(fitId: string): Promise<Lum
 
 /** Save a generated material into the library. / 将生成的耗材档案保存到耗材库。 */
 export async function saveLuminaBoxMaterialArchive(
-  fitId: string, payload: { name: string; brand: string; material_type: string; notes: string; overwrite: boolean },
+  fitId: string, payload: BoxArchiveMetadata & { overwrite: boolean; white_confirmations?: string[] },
 ): Promise<LuminaBoxSavedMaterial> {
   return (await apiClient.post<LuminaBoxSavedMaterial>(`${endpoint}/material-fit-runs/${idPath(fitId)}/archive`, payload, options)).data;
 }

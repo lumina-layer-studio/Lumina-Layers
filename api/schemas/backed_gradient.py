@@ -1,6 +1,6 @@
 """Backed-gradient input contracts. / 黑白底梯度输入契约。"""
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -159,20 +159,25 @@ class BackingDatasetCreate(BaseModel):
     black_name: str = Field(min_length=1, max_length=200)
 
 
-class MaterialFitRequest(BaseModel):
+class BackingMaterialFitRequest(BaseModel):
+    """Exact bright-white warning receipts for one frozen input."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    white_confirmations: list[Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]] = Field(default_factory=list, max_length=16)
+
+
+class MaterialFitRequest(BackingMaterialFitRequest):
     """Optional material selection when reusing earlier full captures.
     复用旧整套采集时的可选材料选择。
     """
 
-    model_config = ConfigDict(extra="forbid", strict=True)
     material_symbol: CaptureMaterialSymbol | None = None
     reference_id: str | None = None
 
 
-class MaterialArchiveSaveRequest(BaseModel):
-    """User-editable archive identity only. / 仅接收可编辑档案身份。"""
+class MaterialArchiveSaveRequest(BackingMaterialFitRequest):
+    """Archive identity and confirmation for the selected fit."""
 
-    model_config = ConfigDict(extra="forbid", strict=True)
     name: str = Field(min_length=1, max_length=200)
     brand: str = ""
     material_type: str = "PETG"

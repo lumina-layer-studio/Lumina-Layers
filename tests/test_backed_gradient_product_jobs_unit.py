@@ -293,3 +293,62 @@ def test_existing_references_keep_fast_path_and_bootstrap_or_mismatch_refine_gro
 
     asyncio.run(product_jobs.execute_product_fit(store, ModesPool(), run, directory))
     assert modes == expected
+
+
+@pytest.mark.parametrize("source", ["backing", "sibling"])
+def test_async_group_reflectance_failure_retains_xyz_and_leaves_archives_untouched(group, monkeypatch, source):
+    store, original, snapshots, _, run, directory, _ = group
+    xyz = [111., 97., 98.]
+    if source == "backing":
+        frozen = json.loads((directory / "input.json").read_text(encoding="utf-8"))
+        frozen["reference"]["source"]["backing_samples"][0]["reflectance_percent_xyz"] = xyz
+        _write(directory / "input.json", frozen)
+    else:
+        with monkeypatch.context() as old:
+            old.setattr("core.backed_gradient_store.reflectance_warning", lambda _: None)
+            store.save_capture(snapshots[0]["dataset_id"], {
+                "capture_id": "remeasured", "measurement_id": str(uuid4()), "material_symbol": "R",
+                "backing": "W", "overlay_mm": .08, "sample_role": "coated", "reflectance_percent_xyz": xyz,
+            })
+    before = _library_bytes(store.root)
+    asyncio.run(jobs._execute(store, None, run, directory))
+    failed = jobs.read_run(store, run["fit_id"])
+    assert failed["status"] == "failed"
+    assert failed["reflectance_warning"]["code"] == "box_reflectance_out_of_range"
+    assert failed["reflectance_warning"]["reflectance_percent_xyz"] == xyz
+    assert "confirmation_token" not in failed["reflectance_warning"]
+    assert get_backing_reference(store, original["reference_id"]) == original
+    assert _library_bytes(store.root) == before
+
+
+def test_history_free_confirmed_anchor_is_carried_only_to_the_joint_result_and_its_siblings(group):
+    from core.backed_gradient_reflectance import BoxReflectanceOutOfRangeError, WhiteConfirmations
+
+    store, original, snapshots, archives, run, directory, _ = group
+    reference = deepcopy(original["reference"])
+    reference["reference_id"] = "history-free-white"
+    reference["anchors"]["W"] = [122.90, 122.78, 132.41]
+    save_backing_reference(store, reference, "Bright white")
+    identity = snapshots[-1]["dataset_id"]
+    with pytest.raises(BoxReflectanceOutOfRangeError) as raised:
+        material_snapshot(store, identity)
+    tokens = [raised.value.warning["confirmation_token"]]
+    selected = material_snapshot(store, identity, white_confirmations=tokens)
+    grouped, members = material_group_snapshot(store, selected, confirmations=WhiteConfirmations.for_input(selected, tokens))
+    _write(directory / "input.json", {**selected, "group": grouped, "group_material_snapshots": members})
+    run.update(input_hash=selected["input_hash"], white_confirmations=tokens)
+    refined = {**reference, "reference_id": "refined-white"}
+    fits = {f"{item['dataset_id']}:{item['material_symbol']}": _fit(item, refined) for item in members}
+    result = {**fits[f"{identity}:Y"], "group_fits": fits, "group_input_hash": grouped["input_hash"]}
+    product_jobs.publish_group_materials(store, run, directory, result)
+    assert all(load_backed_gradient_archive(path)[0]["reference_id"] == "refined-white" for path in archives)
+    for member in members:
+        saved = store.list_runs(member["dataset_id"])[0]
+        guard = WhiteConfirmations.for_run(saved, member, archive_tokens=[])
+        save_backed_gradient_material_archive(material_name=member["name"], brand="Test", measurement_payload=member,
+            fit_payload=fits[f"{member['dataset_id']}:{member['material_symbol']}"], confirmations=guard,
+            materials_dir=str(store.root))
+        with pytest.raises(BoxReflectanceOutOfRangeError):
+            save_backed_gradient_material_archive(material_name="Wrong", measurement_payload=member,
+                fit_payload=_fit(member, {**refined, "reference_id": "unrelated"}), confirmations=guard,
+                materials_dir=str(store.root))

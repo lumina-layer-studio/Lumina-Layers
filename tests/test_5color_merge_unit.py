@@ -31,6 +31,26 @@ _mock_preview: Image.Image = Image.fromarray(
 # Save real os.path.join to avoid recursion when patching
 _real_path_join = os.path.join
 
+# Explicit page LUTs covering the RGB extremes and a cross-page collision:
+# [10, 20, 30] appears on both pages with different recipes and must survive
+# the merge twice, in page order, with its own stack each time.
+_PAGE1_RGB = np.array([[0, 0, 0], [255, 255, 255], [10, 20, 30]], dtype=np.uint8)
+_PAGE1_STACKS = np.array(
+    [[4, 4, 4, 4, 4], [0, 0, 0, 0, 0], [1, 2, 3, 0, 0]], dtype=np.int32
+)
+_PAGE2_RGB = np.array([[10, 20, 30], [255, 0, 0]], dtype=np.uint8)
+_PAGE2_STACKS = np.array(
+    [[3, 2, 1, 0, 0, 0], [0, 0, 0, 1, 1, 1]], dtype=np.int32
+)
+
+
+def _save_page(tmpdir: str, page: int, rgb: np.ndarray, stacks: np.ndarray, metadata: Any) -> None:
+    from utils.lut_manager import LUTManager
+
+    LUTManager.save_keyed_json(
+        _real_path_join(tmpdir, f"temp_5c_ext_page_{page}.json"), rgb, stacks, metadata
+    )
+
 
 def _make_join_redirector(assets_dir: str):
     """Create an os.path.join side_effect that redirects temp_5c files to assets_dir."""
@@ -56,8 +76,6 @@ class TestMerge5ColorExtendedSuccess:
         from utils.lut_manager import LUTManager
         from config import LUTMetadata, PaletteEntry
 
-        lut1 = np.random.randint(0, 256, (100, 3), dtype=np.uint8)
-        lut2 = np.random.randint(0, 256, (80, 3), dtype=np.uint8)
         metadata = LUTMetadata(palette=[
             PaletteEntry(color="White", material="PLA Basic"),
             PaletteEntry(color="Cyan", material="PLA Basic"),
@@ -67,12 +85,8 @@ class TestMerge5ColorExtendedSuccess:
         ])
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            LUTManager.save_keyed_json(
-                _real_path_join(tmpdir, "temp_5c_ext_page_1.json"),
-                lut1, np.zeros((100, 5), dtype=np.int32), metadata)
-            LUTManager.save_keyed_json(
-                _real_path_join(tmpdir, "temp_5c_ext_page_2.json"),
-                lut2, np.zeros((80, 5), dtype=np.int32), metadata)
+            _save_page(tmpdir, 1, _PAGE1_RGB, _PAGE1_STACKS, metadata)
+            _save_page(tmpdir, 2, _PAGE2_RGB, _PAGE2_STACKS, metadata)
             merged_path = _real_path_join(tmpdir, "lumina_lut.json")
 
             with (
@@ -87,6 +101,16 @@ class TestMerge5ColorExtendedSuccess:
             assert data["session_id"]
             assert "/api/files/" in data["lut_download_url"]
             assert "5-Color Extended" in data["message"]
+
+            merged_rgb, merged_stacks, _ = LUTManager.load_lut_with_metadata(merged_path)
+            np.testing.assert_array_equal(merged_rgb, np.vstack([_PAGE1_RGB, _PAGE2_RGB]))
+            assert merged_stacks.tolist() == [
+                [-1, 4, 4, 4, 4, 4],
+                [-1, 0, 0, 0, 0, 0],
+                [-1, 1, 2, 3, 0, 0],
+                [3, 2, 1, 0, 0, 0],
+                [0, 0, 0, 1, 1, 1],
+            ]
 
     @pytest.mark.parametrize("n, m", [(1, 1), (50, 70), (100, 1), (1, 100)])
     def test_merge_produces_correct_shape(self, n: int, m: int) -> None:
@@ -177,8 +201,6 @@ class TestMerge5ColorExtendedSuccess:
         from utils.lut_manager import LUTManager
         from config import LUTMetadata, PaletteEntry
 
-        lut1 = np.random.randint(0, 256, (20, 3), dtype=np.uint8)
-        lut2 = np.random.randint(0, 256, (30, 3), dtype=np.uint8)
         metadata = LUTMetadata(
             palette=[
                 PaletteEntry(color="White", material="PLA Basic", color_name="Jade White"),
@@ -192,18 +214,8 @@ class TestMerge5ColorExtendedSuccess:
         )
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            LUTManager.save_keyed_json(
-                _real_path_join(tmpdir, "temp_5c_ext_page_1.json"),
-                lut1,
-                np.zeros((20, 5), dtype=np.int32),
-                metadata,
-            )
-            LUTManager.save_keyed_json(
-                _real_path_join(tmpdir, "temp_5c_ext_page_2.json"),
-                lut2,
-                np.zeros((30, 5), dtype=np.int32),
-                metadata,
-            )
+            _save_page(tmpdir, 1, _PAGE1_RGB, _PAGE1_STACKS, metadata)
+            _save_page(tmpdir, 2, _PAGE2_RGB, _PAGE2_STACKS, metadata)
             merged_path = _real_path_join(tmpdir, "lumina_lut.json")
 
             with (
@@ -247,11 +259,11 @@ class TestMerge5ColorExtendedMissingFiles:
         assert "Missing temp pages" in response.json()["detail"]
 
     def test_missing_page2_returns_400(self) -> None:
-        """Only page 1 exists → HTTP 400."""
-        lut1 = np.random.randint(0, 256, (50, 3), dtype=np.uint8)
+        """Only a valid page 1 JSON exists → HTTP 400."""
+        from config import LUTMetadata
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            np.save(_real_path_join(tmpdir, "temp_5c_ext_page_1.npy"), lut1)
+            _save_page(tmpdir, 1, _PAGE1_RGB, _PAGE1_STACKS, LUTMetadata())
 
             with patch(
                 "api.routers.extractor.os.path.join",
@@ -263,11 +275,11 @@ class TestMerge5ColorExtendedMissingFiles:
         assert "Missing temp pages" in response.json()["detail"]
 
     def test_missing_page1_returns_400(self) -> None:
-        """Only page 2 exists → HTTP 400."""
-        lut2 = np.random.randint(0, 256, (50, 3), dtype=np.uint8)
+        """Only a valid page 2 JSON exists → HTTP 400."""
+        from config import LUTMetadata
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            np.save(_real_path_join(tmpdir, "temp_5c_ext_page_2.npy"), lut2)
+            _save_page(tmpdir, 2, _PAGE2_RGB, _PAGE2_STACKS, LUTMetadata())
 
             with patch(
                 "api.routers.extractor.os.path.join",

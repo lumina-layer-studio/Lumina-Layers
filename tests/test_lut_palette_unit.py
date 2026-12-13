@@ -149,15 +149,18 @@ class TestLUTManager:
         """加载旧版 .npy 文件，验证推断的默认元数据 palette 长度正确。"""
         with tempfile.NamedTemporaryFile(suffix=".npy", delete=False) as f:
             tmp_path = f.name
-            rgb = np.random.randint(0, 256, size=(1024, 3), dtype=np.uint8)
+            # Deterministic rows spanning the full byte range, ending on both extremes.
+            rgb = (np.arange(1024 * 3).reshape(1024, 3) * 37 % 256).astype(np.uint8)
+            rgb[0] = [0, 0, 0]
+            rgb[-1] = [255, 255, 255]
             np.save(tmp_path, rgb)
 
         try:
             loaded_rgb, stacks, metadata = LUTManager.load_lut_with_metadata(tmp_path)
-            assert loaded_rgb.shape == (1024, 3)
+            np.testing.assert_array_equal(loaded_rgb, rgb)
             assert stacks is None
-            # 默认推断的 palette 长度应 > 0
-            assert len(metadata.palette) > 0
+            # 1024 rows = 4^5 recipes, inferred as the 4-colour CMYW palette.
+            assert [entry.color for entry in metadata.palette] == ["White", "Cyan", "Magenta", "Yellow"]
             # 打印参数应为默认值
             assert metadata.layer_height_mm == pytest.approx(PrinterConfig.LAYER_HEIGHT)
             assert metadata.line_width_mm == pytest.approx(PrinterConfig.NOZZLE_WIDTH)
@@ -490,14 +493,18 @@ class TestLUTManager:
             tmp_path = f.name
 
         try:
-            rgb = np.random.randint(0, 256, size=(100, 3), dtype=np.uint8)
-            stacks = np.zeros((100, 5), dtype=np.int32)
+            rgb = np.array([[0, 0, 0], [255, 255, 255], [10, 20, 30], [10, 20, 30]], dtype=np.uint8)
+            # Duplicate RGB rows with different recipes must both survive the load.
+            stacks = np.array(
+                [[3, 3, 3, 3, 3], [0, 0, 0, 0, 0], [1, 2, 0, 0, 0], [2, 1, 0, 0, 0]],
+                dtype=np.int32,
+            )
             np.savez(tmp_path, rgb=rgb, stacks=stacks)
 
             loaded_rgb, loaded_stacks, metadata = LUTManager.load_lut_with_metadata(tmp_path)
-            assert loaded_rgb.shape == (100, 3)
+            np.testing.assert_array_equal(loaded_rgb, rgb)
             assert loaded_stacks is not None
-            assert loaded_stacks.shape == (100, 5)
+            np.testing.assert_array_equal(loaded_stacks, stacks)
             # 无 metadata_json → 推断默认元数据
             assert metadata.layer_height_mm == pytest.approx(PrinterConfig.LAYER_HEIGHT)
         finally:

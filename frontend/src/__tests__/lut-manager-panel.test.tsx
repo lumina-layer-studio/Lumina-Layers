@@ -123,4 +123,26 @@ describe("LutManagerPanel", () => {
 
     expect(screen.getByRole("button", { name: "合并并保存" })).toBeDisabled();
   });
+
+  it.each([
+    ["BW (Black & White)", true],
+    ["4-Color (RYBW)", true],
+    ["Merged", true],
+    ["6-Color (CMYWGK 1296)", false],
+    ["8-Color", false],
+  ])("primary mode %s disables merge: %s", (primaryMode, disabled) => {
+    useLutManagerStore.setState({
+      primaryName: "Test LUT",
+      primaryInfo: { name: "Test LUT", color_mode: primaryMode, color_count: 32 },
+      secondaryNames: ["LUT B"],
+    });
+    render(<LutManagerPanel />);
+
+    const button = screen.getByRole("button", { name: "合并并保存" });
+    if (disabled) {
+      expect(button).toBeDisabled();
+    } else {
+      expect(button).toBeEnabled();
+    }
+  });
 });

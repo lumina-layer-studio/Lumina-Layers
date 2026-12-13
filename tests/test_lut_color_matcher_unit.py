@@ -54,6 +54,29 @@ def test_neutral_lut_matching_prefers_achromatic_dark_candidate() -> None:
     assert result.tolist() == [1]
 
 
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_neutral_lut_matching_takes_lowest_of_many_duplicate_rows(seed: int) -> None:
+    """More duplicates than the neutral neighbour budget must not truncate the tie."""
+    rng = np.random.default_rng(seed)
+    rows = np.concatenate((
+        rng.integers(60, 256, (40, 3), dtype=np.uint8),
+        np.zeros((160, 3), dtype=np.uint8),
+    ))
+    lut_rgb = rows[rng.permutation(len(rows))]
+    lut_lab = _rgb_to_lab(lut_rgb)
+    lowest_black = int(np.flatnonzero((lut_rgb == 0).all(axis=1)).min())
+    unique_colors = np.array([[0, 0, 2]], dtype=np.uint8)
+
+    results = {
+        leafsize: match_colors_to_lut(
+            unique_colors, lut_rgb, lut_lab, KDTree(lut_lab, leafsize=leafsize),
+        ).tolist()
+        for leafsize in (1, 4, 16, 64)
+    }
+
+    assert results == {leafsize: [lowest_black] for leafsize in (1, 4, 16, 64)}
+
+
 def test_chromatic_dark_lut_matching_keeps_colored_candidate() -> None:
     unique_colors = np.array([[20, 28, 40]], dtype=np.uint8)
     lut_rgb = np.array(

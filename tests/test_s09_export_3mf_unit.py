@@ -274,19 +274,6 @@ def test_s09_falls_back_to_safe_defaults_when_ctx_missing_keys(tmp_path) -> None
     assert kwargs["backing_infill_density_percent"] == 100
 
 
-def test_s09_passes_face_up_for_five_color(tmp_path) -> None:
-    with patch.object(s09_export_3mf, "MODELS_DIR", str(tmp_path)), patch.object(
-        s09_export_3mf,
-        "generate_model_filename",
-        lambda *_args: "face-up.3mf",
-    ), patch.object(s09_export_3mf, "export_scene_with_bambu_metadata", autospec=True) as mock_export:
-        mock_export.return_value = str(tmp_path / "face-up.3mf")
-
-        s09_export_3mf.run(_make_minimal_s09_ctx(tmp_path, bambu_face_orientation="up"))
-
-    assert mock_export.call_args.kwargs["face_orientation"] == "up"
-
-
 def test_s09_does_not_x_mirror_face_up_single_sided_exports(tmp_path) -> None:
     captured: dict[str, object] = {}
     export_transform_metadata: dict[str, object] = {}
@@ -326,35 +313,31 @@ def test_s09_does_not_x_mirror_face_up_single_sided_exports(tmp_path) -> None:
     assert export_transform_metadata["mirror_span_mm"] == pytest.approx(16.0)
 
 
-def test_s09_passes_face_double_for_doublesided(tmp_path) -> None:
+@pytest.mark.parametrize(
+    ("ctx_overrides", "kwarg", "expected"),
+    [
+        ({"bambu_face_orientation": "up"}, "face_orientation", "up"),
+        ({"bambu_face_orientation": "double"}, "face_orientation", "double"),
+        (
+            {"device_profile_id": "BambuStudio:bbl:bambu-lab-h2d:0.4"},
+            "device_profile_id",
+            "BambuStudio:bbl:bambu-lab-h2d:0.4",
+        ),
+    ],
+)
+def test_s09_forwards_face_orientation_and_device_profile_to_exporter(
+    tmp_path, ctx_overrides: dict, kwarg: str, expected: str,
+) -> None:
     with patch.object(s09_export_3mf, "MODELS_DIR", str(tmp_path)), patch.object(
         s09_export_3mf,
         "generate_model_filename",
-        lambda *_args: "face-double.3mf",
+        lambda *_args: "forwarded.3mf",
     ), patch.object(s09_export_3mf, "export_scene_with_bambu_metadata", autospec=True) as mock_export:
-        mock_export.return_value = str(tmp_path / "face-double.3mf")
+        mock_export.return_value = str(tmp_path / "forwarded.3mf")
 
-        s09_export_3mf.run(_make_minimal_s09_ctx(tmp_path, bambu_face_orientation="double"))
+        s09_export_3mf.run(_make_minimal_s09_ctx(tmp_path, **ctx_overrides))
 
-    assert mock_export.call_args.kwargs["face_orientation"] == "double"
-
-
-def test_s09_passes_device_profile_id_to_exporter(tmp_path) -> None:
-    with patch.object(s09_export_3mf, "MODELS_DIR", str(tmp_path)), patch.object(
-        s09_export_3mf,
-        "generate_model_filename",
-        lambda *_args: "registry-device.3mf",
-    ), patch.object(s09_export_3mf, "export_scene_with_bambu_metadata", autospec=True) as mock_export:
-        mock_export.return_value = str(tmp_path / "registry-device.3mf")
-
-        s09_export_3mf.run(
-            _make_minimal_s09_ctx(
-                tmp_path,
-                device_profile_id="BambuStudio:bbl:bambu-lab-h2d:0.4",
-            )
-        )
-
-    assert mock_export.call_args.kwargs["device_profile_id"] == "BambuStudio:bbl:bambu-lab-h2d:0.4"
+    assert mock_export.call_args.kwargs[kwarg] == expected
 
 
 def test_s09_trims_template_filament_slots_for_material_archive(tmp_path) -> None:

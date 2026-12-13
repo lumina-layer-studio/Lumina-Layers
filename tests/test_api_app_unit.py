@@ -130,14 +130,17 @@ class TestSwaggerUI:
     验证 Swagger UI 可访问。
     """
 
-    def test_docs_returns_200(self, client: TestClient) -> None:
-        """GET /docs should return 200 (Swagger UI page).
-        访问 /docs 应返回 200 状态码。
+    def test_docs_serves_swagger_ui_for_the_openapi_spec(self, client: TestClient) -> None:
+        """GET /docs serves the Swagger UI HTML wired to /openapi.json.
+        /docs 返回指向 /openapi.json 的 Swagger UI 页面。
 
         _Requirements: 9.4_
         """
         resp = client.get("/docs")
         assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("text/html")
+        assert "swagger-ui" in resp.text
+        assert "/openapi.json" in resp.text
 
 
 # ===========================================================================
@@ -150,14 +153,17 @@ class TestOpenAPIJSON:
     验证 OpenAPI JSON 规范的完整性和正确性。
     """
 
-    def test_openapi_json_returns_200(self, client: TestClient) -> None:
-        """GET /openapi.json should return 200.
-        访问 /openapi.json 应返回 200 状态码。
+    def test_openapi_json_identifies_the_api(self, client: TestClient) -> None:
+        """GET /openapi.json returns an OpenAPI 3 document for this API.
+        /openapi.json 返回本 API 的 OpenAPI 3 文档。
 
         _Requirements: 9.5_
         """
         resp = client.get("/openapi.json")
         assert resp.status_code == 200
+        spec = resp.json()
+        assert spec["openapi"].startswith("3.")
+        assert spec["info"]["title"] == "Lumina Studio API"
 
     def test_openapi_json_contains_all_endpoints(self, client: TestClient) -> None:
         """OpenAPI JSON should contain all 8 registered endpoint paths.

@@ -438,4 +438,8 @@ class TestDependencyOverrideIsolation:
             data={"session_id": session_id},
         )
 
-        assert response.status_code == 200
+        assert response.status_code == 200, response.text
+        # The result landed in this module's store, not the tampered one.
+        assert _test_store.get(session_id)["heightmap_color_height_map"] == (
+            response.json()["color_height_map"]
+        )

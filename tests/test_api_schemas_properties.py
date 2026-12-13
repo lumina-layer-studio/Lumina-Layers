@@ -386,7 +386,7 @@ def test_svg_pixels_per_mm_requires_tenth_step(model_cls: Type[BaseModel]) -> No
 def _outside(bound: float, direction: int, distance: str) -> float:
     """A value just past (or far past) ``bound`` in ``direction`` (-1 or +1)."""
     if distance == "far":
-        return bound + direction * 1e6
+        return bound + direction * (1_000_000 if isinstance(bound, int) else 1e6)
     step = 0.01 if isinstance(bound, float) else 1
     return bound + direction * step
 

@@ -813,6 +813,7 @@ describe("recipe/importFlow", () => {
     }
 
     expect(save.mock.calls.map(([request]) => request.purpose)).toEqual(["share-card", "project"]);
+    expect(save.mock.calls[0][0].filename).toBe("lotus-share.png");
     expect(save.mock.calls[1][0].filename).toBe("lotus.lumina.json");
   });
 });

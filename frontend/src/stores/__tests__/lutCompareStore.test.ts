@@ -42,12 +42,13 @@ function comparison(a: string, b: string, matched_recipe_count: number): Compare
   };
 }
 
+afterAll(() => vi.resetModules());
+
 describe("LUT comparison selection ownership", () => {
   afterEach(() => {
     useLutCompareStore.setState(useLutCompareStore.getInitialState());
     vi.resetAllMocks();
   });
-  afterAll(() => vi.resetModules());
 
   it.each(["selectLutA", "selectLutB"] as const)("ignores old LUT metadata after an A–B–A sequence in %s", async (select) => {
     let finishFirst!: (info: LutInfoResponse) => void;

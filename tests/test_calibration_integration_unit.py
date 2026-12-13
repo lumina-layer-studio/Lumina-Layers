@@ -290,7 +290,11 @@ class TestColorModeRouting:
     ) -> None:
         with patch(
             f"api.routers.calibration.{target}",
-            return_value=(calibration_artifacts["3mf"], _mock_preview, "OK"),
+            return_value=(
+                calibration_artifacts["zip" if target.endswith("_zip") else "3mf"],
+                _mock_preview,
+                "OK",
+            ),
         ) as mock_fn:
             response = client.post(
                 "/api/calibration/generate",

@@ -161,12 +161,14 @@ def _prefer_achromatic_matches_for_neutral_inputs(
         candidate_lch[:, :, 1] * _NEUTRAL_CHROMA_SCORE_WEIGHT
     )
     masked_scores = np.where(acceptable, neutral_scores, np.inf)
-    best_local = np.argmin(masked_scores, axis=1)
-    has_candidate = np.isfinite(masked_scores[np.arange(len(neutral_rows)), best_local])
+    best_scores = np.min(masked_scores, axis=1)
+    has_candidate = np.isfinite(best_scores)
     if np.any(has_candidate):
-        selected_rows = neutral_rows[has_candidate]
-        selected_local = best_local[has_candidate]
-        resolved[selected_rows] = neighbour_indices[has_candidate, selected_local].astype(np.int32)
+        # KDTree lists equal-distance neighbours in a build-dependent order, so
+        # duplicate LUT colours take the lowest index, as nearest-match ties do.
+        tied = masked_scores <= (best_scores[:, np.newaxis] + _TIE_DISTANCE_ATOL)
+        lowest_tied = np.min(np.where(tied, neighbour_indices, len(lut_lab)), axis=1)
+        resolved[neutral_rows[has_candidate]] = lowest_tied[has_candidate].astype(np.int32)
 
     return resolved
 

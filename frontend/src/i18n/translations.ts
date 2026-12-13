@@ -12540,9 +12540,17 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "下一步",
     en: "Next",
   },
+  tutorial_next_countdown: {
+    zh: "下一步 ({seconds}s)",
+    en: "Next ({seconds}s)",
+  },
   tutorial_done: {
     zh: "完成",
     en: "Done",
+  },
+  tutorial_done_countdown: {
+    zh: "完成 ({seconds}s)",
+    en: "Done ({seconds}s)",
   },
   tutorial_flow_label: {
     zh: "操作步骤",

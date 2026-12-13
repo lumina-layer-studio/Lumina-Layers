@@ -10,6 +10,11 @@ import { useTutorialStore } from "../../stores/tutorialStore";
 import Button from "../ui/Button";
 import { wellPadClass } from "../ui/panelPrimitives";
 import { createEscapeSequenceTracker } from "./escapeSequence";
+import {
+  remainingReadSeconds,
+  TUTORIAL_COUNTDOWN_TICK_MS,
+  TUTORIAL_STEP_MIN_READ_MS,
+} from "./stepReadGate";
 import { computeTutorialCardPosition } from "./tutorialPlacement";
 import { PrintSizeIllustration, TutorialPalettes } from "./TutorialVisuals";
 import type { TutorialRect, TutorialSize } from "./tutorialPlacement";
@@ -249,6 +254,7 @@ export default function TutorialTour(): JSX.Element | null {
   const { t } = useI18n();
   const stepIndex = useTutorialStore((s) => s.stepIndex);
   const trigger = useTutorialStore((s) => s.trigger);
+  const startedAtMs = useTutorialStore((s) => s.startedAtMs);
   const next = useTutorialStore((s) => s.next);
   const back = useTutorialStore((s) => s.back);
   const skip = useTutorialStore((s) => s.skip);
@@ -263,9 +269,56 @@ export default function TutorialTour(): JSX.Element | null {
   const bodyRef = useRef<HTMLDivElement>(null);
   const [cardSize, setCardSize] = useState<TutorialSize>(DEFAULT_CARD_SIZE);
   const [suspended, setSuspended] = useState(false);
+  const [remainingMsByStep, setRemainingMsByStep] = useState<Record<string, number>>({});
+  const showCard = anchor.status !== "searching";
+  const stepReadKey = `${startedAtMs ?? "none"}:${stepIndex}`;
+  const remainingMs = isMandatory
+    ? (remainingMsByStep[stepReadKey] ?? TUTORIAL_STEP_MIN_READ_MS)
+    : 0;
+  const remainingSeconds = remainingReadSeconds(remainingMs);
+  const isNextLocked = isMandatory && remainingSeconds > 0;
+  const isStepPendingRead = isMandatory && remainingMs > 0;
+  // Keep latest lock state in a ref so keyboard listeners do not re-register
+  // (which would reset the 5-Escape sequence tracker across the 5s boundary).
+  // 通过 ref 读取锁定状态，避免 5 秒解锁瞬间重建监听导致连续 5 次 Esc 计数清零。
+  const isNextLockedRef = useRef(isNextLocked);
+  useLayoutEffect(() => {
+    isNextLockedRef.current = isNextLocked;
+  }, [isNextLocked]);
   // Interactive steps let focus move into the spotlight (e.g. a search box).
   // 可操作的步骤允许焦点进入高亮区域（例如搜索框）。
   useDialogFocusTrap(cardRef, !step.interactive && !suspended);
+
+  useEffect(() => {
+    if (!isStepPendingRead || suspended || !showCard) {
+      return undefined;
+    }
+    let lastTickAt = Date.now();
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      if (typeof document !== "undefined" && document.hidden) {
+        lastTickAt = now;
+        return;
+      }
+      const elapsed = Math.max(0, now - lastTickAt);
+      lastTickAt = now;
+      if (elapsed <= 0) {
+        return;
+      }
+      setRemainingMsByStep((prev) => {
+        const current = prev[stepReadKey] ?? TUTORIAL_STEP_MIN_READ_MS;
+        if (current <= 0) {
+          return prev;
+        }
+        const nextMs = Math.max(0, current - elapsed);
+        if (nextMs === current) {
+          return prev;
+        }
+        return { ...prev, [stepReadKey]: nextMs };
+      });
+    }, TUTORIAL_COUNTDOWN_TICK_MS);
+    return () => window.clearInterval(timer);
+  }, [isStepPendingRead, suspended, showCard, stepReadKey]);
 
   useEffect(() => {
     const check = () => {
@@ -358,8 +411,13 @@ export default function TutorialTour(): JSX.Element | null {
         if (isEditableTarget(event.target)) return;
         event.preventDefault();
         event.stopPropagation();
-        if (event.key === "ArrowRight") next();
-        else back();
+        if (event.key === "ArrowRight") {
+          if (!isNextLockedRef.current) {
+            next();
+          }
+        } else {
+          back();
+        }
       } else if (event.key === "Tab" && !step.interactive) {
         event.stopPropagation();
       }
@@ -388,8 +446,13 @@ export default function TutorialTour(): JSX.Element | null {
   const position = computeTutorialCardPosition(spotlight, cardSize, viewport, {
     inside: Boolean(step.cardInside),
   });
-  const showCard = anchor.status !== "searching";
   const passThroughHole = step.interactive && spotlight ? spotlight : null;
+  const nextButtonLabel = isNextLocked
+    ? t(isLast ? "tutorial_done_countdown" : "tutorial_next_countdown").replace(
+        "{seconds}",
+        String(remainingSeconds),
+      )
+    : t(isLast ? "tutorial_done" : "tutorial_next");
 
   return createPortal(
     <div className="pointer-events-none fixed inset-0 z-[10005]" data-testid="tutorial-tour">
@@ -500,10 +563,13 @@ export default function TutorialTour(): JSX.Element | null {
             <Button label={t("tutorial_back")} variant="secondary" size="sm" onClick={back} />
           ) : null}
           <Button
-            label={isLast ? t("tutorial_done") : t("tutorial_next")}
+            data-testid="tutorial-next-button"
+            label={nextButtonLabel}
             variant="primary"
             size="sm"
-            onClick={next}
+            disabled={isNextLocked}
+            className="tabular-nums"
+            onClick={isNextLocked ? undefined : next}
           />
         </div>
       </div>

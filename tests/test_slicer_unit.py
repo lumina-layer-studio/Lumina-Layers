@@ -83,7 +83,7 @@ def _configure_slicer_output(
     output_root = root / "output"
     temp_root = output_root / "temp"
     temp_root.mkdir(parents=True)
-    monkeypatch.setattr(slicer_router, "OUTPUT_DIR", str(output_root), raising=False)
+    monkeypatch.setattr(slicer_router, "OUTPUT_DIR", str(output_root))
     monkeypatch.setattr(slicer_router, "TEMP_DIR", str(temp_root))
     return output_root
 

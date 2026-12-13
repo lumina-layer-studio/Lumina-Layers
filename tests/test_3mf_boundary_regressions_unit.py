@@ -83,7 +83,7 @@ def test_import_budget_preserves_existing_template(template_api, monkeypatch, li
     assert original.status_code == 200, original.text
     saved = root / f"{original.json()['id']}.json"
     saved_bytes = saved.read_bytes()
-    monkeypatch.setattr(custom_3mf_templates, limit, value, raising=False)
+    monkeypatch.setattr(custom_3mf_templates, limit, value)
 
     response = client.post(TEMPLATE_ROUTE, files={"file": ("over budget.3mf", payload)})
 
@@ -123,7 +123,7 @@ def test_native_template_directory_budget_rejects_before_allocating_zipinfo(temp
 
         monkeypatch.setattr(zipfile, "_EndRecData", underreported_end_record)
     if limit == "ZIP_MAX_CENTRAL_DIRECTORY_BYTES":
-        monkeypatch.setattr(zip_budget, limit, 1, raising=False)
+        monkeypatch.setattr(zip_budget, limit, 1)
     else:
         monkeypatch.setattr(custom_3mf_templates, "TEMPLATE_MAX_ENTRIES", 1)
     response = client.post(TEMPLATE_ROUTE, files={"file": ("native.3mf", payload)})
@@ -164,7 +164,7 @@ def test_3mf_bounds_part_read_when_declared_size_is_lower(template_api, monkeypa
         limit = archive.getinfo(SETTINGS_PART).file_size - 1
     monkeypatch.setattr(ZipFile, "getinfo", lambda archive, name: declared_info(original_getinfo(archive, name)))
     monkeypatch.setattr(ZipFile, "infolist", lambda archive: [declared_info(info) for info in original_infolist(archive)])
-    monkeypatch.setattr(custom_3mf_templates, "TEMPLATE_MAX_PART_BYTES", limit, raising=False)
+    monkeypatch.setattr(custom_3mf_templates, "TEMPLATE_MAX_PART_BYTES", limit)
 
     response = client.post(TEMPLATE_ROUTE, files={"file": ("template.3mf", payload)})
 

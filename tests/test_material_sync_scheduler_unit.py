@@ -86,7 +86,6 @@ def test_material_sync_refresh_lock_skips_overlapping_registry_refresh(monkeypat
     monkeypatch.setattr(
         "api.material_sync_scheduler._check_resource_catalogs",
         _blocking_refresh,
-        raising=False,
     )
 
     async def _run() -> None:
@@ -144,7 +143,6 @@ def test_material_sync_refresh_once_checks_catalog_without_install(monkeypatch) 
     monkeypatch.setattr(
         "api.material_sync_scheduler.list_material_registry_catalog",
         _catalog_refresh,
-        raising=False,
     )
     from core import single_stage
     from core.single_stage import material_registry_client
@@ -171,7 +169,6 @@ def test_material_sync_refresh_returns_none_when_registry_refresh_fails(monkeypa
     monkeypatch.setattr(
         "api.material_sync_scheduler._check_resource_catalogs",
         _failing_refresh,
-        raising=False,
     )
 
     async def _run() -> None:

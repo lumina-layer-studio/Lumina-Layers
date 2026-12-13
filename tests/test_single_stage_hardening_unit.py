@@ -58,7 +58,7 @@ def test_dataset_budget_rejects_before_opening_members(
 ):
     app, store, _ = calibration_app
     payload = _dataset()
-    monkeypatch.setattr(processing, limit, value, raising=False)
+    monkeypatch.setattr(processing, limit, value)
     opened = []
     original_open = ZipFile.open
 
@@ -99,7 +99,7 @@ def test_dataset_lower_declared_size_cannot_hide_stream_bytes(
         return entries
 
     monkeypatch.setattr(ZipFile, "infolist", underreported_infolist)
-    monkeypatch.setattr(processing, limit, value, raising=False)
+    monkeypatch.setattr(processing, limit, value)
     with TestClient(app, raise_server_exceptions=False) as client:
         response = client.post("/api/extractor/extract-single-stage", files={
             "dataset_zip": ("dataset.zip", payload),

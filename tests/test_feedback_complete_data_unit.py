@@ -260,7 +260,7 @@ def test_finalize_uses_the_installed_material_library(
     source = material_root / "selected-material" / "profile.json"
     source.parent.mkdir(parents=True)
     source.write_bytes(b"installed material profile")
-    monkeypatch.setattr(feedback_assembler, "MATERIALS_DIR", str(material_root), raising=False)
+    monkeypatch.setattr(feedback_assembler, "MATERIALS_DIR", str(material_root))
     monkeypatch.setenv("LUMINA_FEEDBACK_SERVER_URL", "off")
     ticket = tmp_path / "ticket"
     ticket.mkdir()

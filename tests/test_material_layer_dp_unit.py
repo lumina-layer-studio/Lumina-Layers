@@ -130,7 +130,7 @@ def test_dense_cell_merging_keeps_the_sorted_recipe_choices(monkeypatch: pytest.
         _mat(str(index), (value,) * 3, (8.0,) * 3)
         for index, value in enumerate(np.linspace(0.03, 0.99, 9))
     ]
-    monkeypatch.setattr(material_layer_dp, "_DENSE_SELECTION_MIN_CANDIDATES", 10**9, raising=False)
+    monkeypatch.setattr(material_layer_dp, "_DENSE_SELECTION_MIN_CANDIDATES", 10**9)
     reference = generate_layer_dp_recipes(palette, 8, 0.08, state_cell_lab=1.7, max_states=500)
     monkeypatch.setattr(material_layer_dp, "_DENSE_SELECTION_MIN_CANDIDATES", 64)
     sorted_counts: list[int] = []

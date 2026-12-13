@@ -11,6 +11,7 @@ import trimesh
 import numpy as np
 
 from core import custom_3mf_templates
+from fatcat_native_source_fixtures import NATIVE_SOURCE_VERSIONS
 import utils.bambu_3mf_writer as writer_module
 from utils.fatcat_metadata import compose_builtin_project_settings
 
@@ -30,7 +31,7 @@ def test_orca_251_seven_slot_export_preserves_scoped_rows_and_system_printer(tmp
     materials = [{"name": f"Slot {i}", "colour": "#%02X%02X%02X" % rgb, "material_type": "PLA"}
                  for i, rgb in enumerate(colours)]
     request = {"project_source": "fatcat_native", "slicer_id": "OrcaSlicer",
-               "application_version": "2.5.3", "machine_uid": "bambu-lab:p1s",
+               "application_version": NATIVE_SOURCE_VERSIONS["OrcaSlicer"], "machine_uid": "bambu-lab:p1s",
                "nozzle_uid": "nozzle:0.4mm", "source_materials": materials}
     native = json.loads(compose_builtin_project_settings(request)["project_settings_json"])
     # Fields shared by the saved 2.5.1 project format and the current P1S preset.

@@ -12,6 +12,7 @@ import pytest
 import trimesh
 
 from config import get_printer_profile
+from fatcat_native_source_fixtures import NATIVE_SOURCE_VERSIONS
 from core import custom_3mf_templates
 from core.machine_registry import load_machine_registry
 import utils.bambu_3mf_writer as exporter
@@ -19,11 +20,7 @@ from utils.merged_bambu_3mf_writer import MaterialSlot, MergedBambu3MFWriter, Me
 from utils.slicer_3mf_metadata import complete_native_metadata
 
 
-SNAPSHOTS = {
-    "BambuStudio": "02.09.02.62", "OrcaSlicer": "2.5.3", "QIDIStudio": "02.07.02.73",
-    "ElegooSlicer": "1.5.3.5", "AnycubicSlicerNext": "2.0.0.7", "FlashStudio": "1.7.23",
-    "SnapmakerOrca": "2.4.2", "PrusaSlicer": "3.0.0-alpha15",
-}
+SNAPSHOTS = NATIVE_SOURCE_VERSIONS
 
 
 def test_picker_matches_every_published_machine_and_nozzle():
@@ -155,6 +152,6 @@ def test_p3c_imported_manual_routing_keeps_physical_hotends(tmp_path, monkeypatc
             plate_width_mm=256, plate_depth_mm=256, printer_id="bambu-p3c",
         )
     assert error.value.layout["material_position"] == 2
-    assert error.value.layout["source_version"] == "02.09.02.62"
+    assert error.value.layout["source_version"] == NATIVE_SOURCE_VERSIONS["BambuStudio"]
     assert error.value.layout["field"] == "filament_nozzle_map"
     assert not rejected.exists()

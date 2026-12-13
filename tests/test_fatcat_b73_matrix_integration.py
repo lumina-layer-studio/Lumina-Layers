@@ -16,8 +16,10 @@ from fatcat_material_assertions import (
     assert_native_materials, native_materials_support_plate,
     native_material_profile_gap, native_plate_binding,
 )
-from fatcat_native_source_fixtures import complete_native_project, assert_source_material_snapshot
-from test_fatcat_b73_routing_unit import PRINTERS, new_devices
+from fatcat_native_source_fixtures import (
+    B73_PRINTERS as PRINTERS, assert_source_material_snapshot, bambu_registry_devices,
+    complete_native_project,
+)
 import utils.bambu_3mf_writer as writer_module
 from utils.fatcat_metadata import (
     compose_builtin_project_settings,
@@ -25,7 +27,7 @@ from utils.fatcat_metadata import (
     read_project_layout,
 )
 
-DEVICES = new_devices()
+DEVICES = bambu_registry_devices(PRINTERS)
 MATRIX = [(device, plate) for device in DEVICES for plate in device.build_plates]
 
 

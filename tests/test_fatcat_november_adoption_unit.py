@@ -8,6 +8,7 @@ import pytest
 import trimesh
 
 from core.machine_registry import load_machine_registry
+from fatcat_native_source_fixtures import NATIVE_SOURCE_VERSIONS
 from utils.bambu_3mf_writer import BambuStudio3MFWriter
 
 
@@ -24,7 +25,7 @@ def test_h3c_native_profile_resolves_export_target(nozzle):
     target = writer._select_metadata_target()
     assert target.machine_uid == "bambu-lab:h3c"
     assert target.nozzle_uid == f"nozzle:{nozzle}mm"
-    assert target.application_version == "02.09.02.62"
+    assert target.application_version == NATIVE_SOURCE_VERSIONS["BambuStudio"]
     writer.add_mesh(trimesh.creation.box(), "PLA", (150, 150, 150))
     assert writer._get_base_config_template()["printer_settings_id"] == (
         f"Bambu Lab H3C {nozzle} nozzle"
@@ -78,7 +79,7 @@ def test_current_prusa_picker_has_artwork_for_every_native_machine():
                if device.slicer_id == "PrusaSlicer"]
     assert devices
     for device in devices:
-        assert device.source_version == "3.0.0-alpha15"
+        assert device.source_version == NATIVE_SOURCE_VERSIONS["PrusaSlicer"]
         assert device.thumbnail
         assert (ROOT / "machine_registry" / device.thumbnail).is_file()
 

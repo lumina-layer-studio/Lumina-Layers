@@ -9,18 +9,17 @@ import pytest
 import trimesh
 
 from core.errors import NativeMaterialSelectionError
-from core.machine_registry import load_machine_registry, resolve_machine_registry_root
 from utils.bambu_3mf_writer import BambuStudio3MFWriter
 from utils.fatcat_metadata import compose_builtin_project_settings
 from fatcat_material_assertions import assert_native_materials, native_materials_support_plate, native_plate_binding
-from fatcat_native_source_fixtures import complete_native_project, assert_source_material_snapshot
+from fatcat_native_source_fixtures import (
+    B7_MACHINES, assert_source_material_snapshot, bambu_registry_devices, complete_native_project,
+)
 
 
 
 def _matrix():
-    registry = load_machine_registry(resolve_machine_registry_root() / "registry.json")
-    selected = {f"{s}:bbl:bambu-lab-{m}" for s in ("BambuStudio", "OrcaSlicer") for m in ("a1-mini", "a1", "p1s")}
-    return [(d, p) for d in registry.devices_by_id.values() if d.machine_profile_id in selected for p in d.build_plates]
+    return [(d, p) for d in bambu_registry_devices(B7_MACHINES) for p in d.build_plates]
 
 
 @pytest.mark.parametrize("device,plate", _matrix(), ids=[f"{d.device_profile_id}/{p.id}" for d, p in _matrix()])

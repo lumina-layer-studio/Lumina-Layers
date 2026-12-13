@@ -30,6 +30,7 @@ import weakref
 import numpy as np
 import pytest
 from scipy.spatial import cKDTree
+from shapely import affinity
 from shapely.geometry import (
     GeometryCollection,
     LineString,
@@ -548,18 +549,29 @@ def test_roi_rasterizer_matches_full_canvas_mask_exactly(geometry) -> None:
         None,
     )
     assert callable(roi_rasterizer)
+    _assert_roi_reconstructs_full_canvas(
+        geometry,
+        canvas_shape=(80, 120),
+        coord_scale=10.0,
+    )
 
+
+def _assert_roi_reconstructs_full_canvas(
+    geometry,
+    *,
+    canvas_shape: tuple[int, int],
+    coord_scale: float,
+) -> None:
     full_mask = _legacy_full_canvas_mask(
         geometry,
-        canvas_shape=(80, 120),
-        coord_scale=10.0,
+        canvas_shape=canvas_shape,
+        coord_scale=coord_scale,
     )
-    roi_result = roi_rasterizer(
+    roi_result = _ve._rasterize_geometry_roi_mask(
         geometry,
-        canvas_shape=(80, 120),
-        coord_scale=10.0,
+        canvas_shape=canvas_shape,
+        coord_scale=coord_scale,
     )
-
     if full_mask is None:
         assert roi_result is None
         return
@@ -570,38 +582,87 @@ def test_roi_rasterizer_matches_full_canvas_mask_exactly(geometry) -> None:
     np.testing.assert_array_equal(reconstructed, full_mask)
 
 
-def test_roi_rasterizer_matches_seeded_polygon_corpus_exactly() -> None:
-    roi_rasterizer = _ve._rasterize_geometry_roi_mask
-    rng = np.random.default_rng(20260730)
+_ROI_PIXEL_CANVAS = (40, 60)
 
-    for canvas_shape, coord_scale in (
-        ((7, 11), 0.75),
-        ((80, 120), 10.0),
-        ((211, 317), 25.3),
-    ):
-        for _index in range(64):
-            points = rng.uniform(
-                low=(-5.0, -4.0),
-                high=(17.0, 12.0),
-                size=(12, 2),
-            )
-            geometry = Polygon(points).convex_hull
-            full_mask = _legacy_full_canvas_mask(
-                geometry,
-                canvas_shape=canvas_shape,
+
+def _roi_degenerate_pixel_corpus() -> dict[str, object]:
+    """Rasterisation edge cases, in pixel units of a 40x60 canvas."""
+    return {
+        "donut-integer-hole": Polygon(
+            [(5, 5), (35, 5), (35, 30), (5, 30)],
+            holes=[[(12, 11), (28, 11), (28, 24), (12, 24)]],
+        ),
+        "donut-half-integer-hole": Polygon(
+            [(4.5, 4.5), (40.5, 4.5), (40.5, 33.5), (4.5, 33.5)],
+            holes=[[(12.5, 11.5), (27.5, 11.5), (27.5, 23.5), (12.5, 23.5)]],
+        ),
+        "concave-wedge": Polygon([(2, 2), (50, 20), (2, 38), (20, 20)]),
+        "sub-half-pixel-sliver": Polygon(
+            [(3, 30.1), (55, 30.2), (55, 30.5), (3, 30.4)]
+        ),
+        "needle-spike": Polygon([(10, 10), (58, 12.2), (10, 12.4), (20, 11.2)]),
+        "half-integer-box": box(10.5, 5.5, 20.5, 15.5),
+        "half-integer-triangle": Polygon([(30.5, 2.5), (45.5, 2.5), (30.5, 17.5)]),
+        "vertex-kissing-squares": MultiPolygon(
+            [box(20, 10, 30, 20), box(30, 20, 40, 30)]
+        ),
+        "vertex-kissing-triangles": MultiPolygon(
+            [
+                Polygon([(5, 5), (15, 5), (10, 10)]),
+                Polygon([(10, 10), (15, 15), (5, 15)]),
+            ]
+        ),
+        "strip-across-top-edge": Polygon(
+            [(-10, -0.4), (70, -0.4), (70, 0.6), (-10, 0.6)]
+        ),
+        "strip-across-left-edge": Polygon(
+            [(-0.6, -5), (0.3, -5), (0.3, 50), (-0.6, 50)]
+        ),
+        "partly-negative-multipolygon": MultiPolygon(
+            [box(-12, -12, -2, -2), box(-3.5, 20.5, 4.5, 24.5), box(55.5, 35.5, 70, 50)]
+        ),
+    }
+
+
+@pytest.mark.parametrize("coord_scale", [0.75, 4.0, 10.0, 25.3])
+@pytest.mark.parametrize("case", sorted(_roi_degenerate_pixel_corpus()))
+def test_roi_rasterizer_matches_degenerate_corpus_exactly(case, coord_scale) -> None:
+    """Holes, slivers, half-integer edges, kissing vertices and clipped strips.
+
+    The corpus is authored in canvas pixels and mapped back to document units,
+    so every scale reproduces the same pixel-space singularity.
+    """
+    geometry = affinity.scale(
+        _roi_degenerate_pixel_corpus()[case],
+        xfact=1.0 / coord_scale,
+        yfact=1.0 / coord_scale,
+        origin=(0.0, 0.0),
+    )
+    _assert_roi_reconstructs_full_canvas(
+        geometry,
+        canvas_shape=_ROI_PIXEL_CANVAS,
+        coord_scale=coord_scale,
+    )
+
+
+def test_roi_rasterizer_matches_seeded_star_polygons_exactly() -> None:
+    """A compact seeded differential over non-convex star polygons."""
+    rng = np.random.default_rng(20260730)
+    angles = np.linspace(0.0, 2.0 * np.pi, 14, endpoint=False)
+    for _index in range(8):
+        centre = rng.uniform(low=(-4.0, -4.0), high=(64.0, 44.0))
+        radii = np.where(np.arange(14) % 2 == 0, 1.0, 0.35) * rng.uniform(3.0, 20.0, size=14)
+        points = np.column_stack(
+            [centre[0] + radii * np.cos(angles), centre[1] + radii * np.sin(angles)]
+        )
+        star = Polygon(points)
+        assert star.is_valid and not star.equals(star.convex_hull)
+        for coord_scale in (0.75, 10.0):
+            _assert_roi_reconstructs_full_canvas(
+                affinity.scale(star, 1.0 / coord_scale, 1.0 / coord_scale, origin=(0.0, 0.0)),
+                canvas_shape=_ROI_PIXEL_CANVAS,
                 coord_scale=coord_scale,
             )
-            roi_result = roi_rasterizer(
-                geometry,
-                canvas_shape=canvas_shape,
-                coord_scale=coord_scale,
-            )
-            assert full_mask is not None
-            assert roi_result is not None
-            y_slice, x_slice, roi_mask = roi_result
-            reconstructed = np.zeros_like(full_mask, dtype=bool)
-            reconstructed[y_slice, x_slice] = roi_mask
-            np.testing.assert_array_equal(reconstructed, full_mask)
 
 
 def test_roi_rasterizer_explicit_fully_outside_and_one_pixel_cases() -> None:

@@ -37,7 +37,7 @@ def _reference_cleanup(materials, rgb, target):
 def test_cleanup_matches_recipe_oracle_across_tile_edges(monkeypatch, shape, layers):
     from core import isolated_pixel_cleanup as cleanup
 
-    monkeypatch.setattr(cleanup, "_CLEANUP_TILE_EDGE", 4, raising=False)
+    monkeypatch.setattr(cleanup, "_CLEANUP_TILE_EDGE", 4)
     rng = np.random.default_rng(251113)
     palette = rng.integers(-1, 4, (5, layers), dtype=np.int32)
     # Reversed views also exercise non-contiguous material and RGB arrays.
@@ -55,10 +55,54 @@ def test_cleanup_matches_recipe_oracle_across_tile_edges(monkeypatch, shape, lay
         np.testing.assert_array_equal(source, original)
 
 
+@pytest.mark.parametrize("tile_edge", [4, 256])
+def test_cross_tile_seam_pixels_are_cleaned_or_kept_like_one_grid(monkeypatch, tile_edge):
+    """Seam pixels see their neighbours in the adjacent tile.
+
+    With 4-pixel tiles, rows/columns 3|4 and 7|8 are seams. A lone pixel on
+    the last row/column of a tile must still be replaced, while a 2-pixel
+    bridge whose halves sit in different tiles must survive untouched.
+    """
+    from core import isolated_pixel_cleanup as cleanup
+
+    monkeypatch.setattr(cleanup, "_CLEANUP_TILE_EDGE", tile_edge)
+    background, lone, bridge = (
+        np.array([0, 0, 0], dtype=np.int32),
+        np.array([1, 2, 3], dtype=np.int32),
+        np.array([3, 3, 1], dtype=np.int32),
+    )
+    materials = np.broadcast_to(background, (12, 12, 3)).copy()
+    rgb = np.full((12, 12, 3), 10, dtype=np.uint8)
+    target = np.full((12, 12, 3), 20, dtype=np.uint8)
+    lone_pixels = [(3, 3), (3, 9), (7, 0), (11, 7)]  # tile-corner and edge seams
+    bridge_pixels = [(10, 3), (10, 4), (7, 10), (8, 10)]  # straddle x=3|4 and y=7|8
+    for y, x in lone_pixels:
+        materials[y, x], rgb[y, x], target[y, x] = lone, 200, 210
+    for y, x in bridge_pixels:
+        materials[y, x], rgb[y, x], target[y, x] = bridge, 90, 95
+
+    got_rgb, got_materials, got_target = cleanup.cleanup_isolated_pixels_with_target_map(
+        materials, rgb, target
+    )
+
+    expected_materials = np.broadcast_to(background, materials.shape).copy()
+    expected_rgb = np.full_like(rgb, 10)
+    expected_target = np.full_like(target, 20)
+    for y, x in bridge_pixels:
+        expected_materials[y, x], expected_rgb[y, x], expected_target[y, x] = bridge, 90, 95
+    np.testing.assert_array_equal(got_materials, expected_materials)
+    np.testing.assert_array_equal(got_rgb, expected_rgb)
+    np.testing.assert_array_equal(got_target, expected_target)
+    oracle_rgb, oracle_materials, oracle_target = _reference_cleanup(materials, rgb, target)
+    np.testing.assert_array_equal(got_materials, oracle_materials)
+    np.testing.assert_array_equal(got_rgb, oracle_rgb)
+    np.testing.assert_array_equal(got_target, oracle_target)
+
+
 def test_large_uniform_image_uses_bounded_scratch_without_copying_outputs(monkeypatch):
     from core import isolated_pixel_cleanup as cleanup
 
-    monkeypatch.setattr(cleanup, "_CLEANUP_TILE_EDGE", 8, raising=False)
+    monkeypatch.setattr(cleanup, "_CLEANUP_TILE_EDGE", 8)
     encode = cleanup._encode_stacks
     seen = []
 

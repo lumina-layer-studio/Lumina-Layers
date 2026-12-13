@@ -26,7 +26,7 @@
       "lut_id": "2c_bw",
       "lut_rel": "luts/2c/Bambulab&PLA&BW&白-黑.npy",
       "color_mode": "BW (Black & White)",
-      "preview_status": "[OK] Preview (600x528px, 12 colors) | Click image to place loop",
+      "preview_status": "[OK] Preview (600x528px, 13 colors) | Click image to place loop",
       "generate_status": "Conversion complete (High-Fidelity)! Resolution: 600x528px",
       "threemf_exists": true,
       "glb_exists": true,
@@ -36,20 +36,20 @@
         2.0
       ],
       "effective_layers": 5,
-      "recipe_top10_coverage": 0.8419536893992837,
+      "recipe_top10_coverage": 0.8952519578864648,
       "recipe_top10_distribution": [
-        0.15239813185930007,
-        0.10921300554548458,
-        0.10388630417116884,
-        0.08906262557709653,
-        0.08576301760088585,
-        0.06817106167900484,
-        0.06207192163096184,
+        0.1585999660662779,
+        0.1523936668958681,
+        0.10920407561862068,
+        0.08904923068680068,
+        0.08575408767402196,
+        0.06816213175214095,
+        0.062062991704097945,
         0.06122804354232339,
         0.055517355312859985,
-        0.054642222480197886
+        0.05328040863345329
       ],
-      "recipe_unique_count": 14
+      "recipe_unique_count": 13
     },
     "high-fidelity__4c_rybw": {
       "case_id": "high-fidelity__4c_rybw",
@@ -222,11 +222,11 @@
         2.0
       ],
       "effective_layers": 5,
-      "recipe_top10_coverage": 0.8326699570132146,
+      "recipe_top10_coverage": 0.8876771214774717,
       "recipe_top10_distribution": [
         0.1555484795414743,
+        0.14973730297723292,
         0.12744785862123867,
-        0.09473013851297564,
         0.07339595605795256,
         0.07204266836491005,
         0.07084859098869607,
@@ -235,7 +235,7 @@
         0.05763413469192804,
         0.056121636682057
       ],
-      "recipe_unique_count": 18
+      "recipe_unique_count": 16
     },
     "pixel__4c_rybw": {
       "case_id": "pixel__4c_rybw",

@@ -55,6 +55,7 @@ from core.vector_structure import (
 log = get_logger(__name__)
 
 _VECTOR_GLB_KERNEL_ENV_VAR = "LUMINA_VECTOR_GLB_KERNEL"
+_GLTF_UINT8_COMPONENT_TYPE = 5121
 _GLTF_UINT16_COMPONENT_TYPE = 5123
 _GLTF_UINT32_COMPONENT_TYPE = 5125
 _GLTF_FLOAT_COMPONENT_TYPE = 5126
@@ -551,9 +552,63 @@ def _scene_reuse_chunks_for_uint16_indices(
 
 def _ordered_key_at(mapping: dict, index: object) -> object | None:
     try:
-        return list(mapping.keys())[int(index)]
-    except (IndexError, TypeError, ValueError):
+        idx = int(index)
+    except (TypeError, ValueError):
         return None
+    if idx < 0:
+        return None
+    keys = list(mapping.keys())
+    if idx >= len(keys):
+        return None
+    return keys[idx]
+
+
+def _buffer_view_has_byte_stride(tree: dict, buffer_view: int) -> bool:
+    buffer_views = tree.get("bufferViews")
+    if isinstance(buffer_views, list):
+        if 0 <= buffer_view < len(buffer_views):
+            view = buffer_views[buffer_view]
+            return isinstance(view, dict) and bool(view.get("byteStride"))
+        return False
+    if isinstance(buffer_views, dict):
+        view_key = _ordered_key_at(buffer_views, buffer_view)
+        if view_key is not None:
+            view = buffer_views.get(view_key)
+            return isinstance(view, dict) and bool(view.get("byteStride"))
+    return False
+
+
+def _accessor_buffer_key(buffer_items: dict, accessor: object) -> object | None:
+    if not isinstance(accessor, dict):
+        return None
+    try:
+        buffer_view = int(accessor["bufferView"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return _ordered_key_at(buffer_items, buffer_view)
+
+
+def _index_accessor_dtype(accessor: dict) -> str | None:
+    component_type = accessor.get("componentType")
+    if component_type == _GLTF_UINT8_COMPONENT_TYPE:
+        return "<u1"
+    if component_type == _GLTF_UINT16_COMPONENT_TYPE:
+        return "<u2"
+    if component_type == _GLTF_UINT32_COMPONENT_TYPE:
+        return "<u4"
+    return None
+
+
+def _byte_ranges_overlap(ranges: set[tuple[int, int]]) -> bool:
+    if len(ranges) <= 1:
+        return False
+    ordered = sorted(ranges)
+    prev_end = ordered[0][1]
+    for start, end in ordered[1:]:
+        if start < prev_end:
+            return True
+        prev_end = max(prev_end, end)
+    return False
 
 
 def _downcast_v2_index_buffers_to_uint16(buffer_items: dict, tree: dict) -> None:
@@ -561,9 +616,44 @@ def _downcast_v2_index_buffers_to_uint16(buffer_items: dict, tree: dict) -> None
     if not isinstance(accessors, dict):
         return
 
+    accessor_keys_by_buffer_key: dict[object, set[object]] = {}
+    for accessor_key, accessor in accessors.items():
+        buffer_key = _accessor_buffer_key(buffer_items, accessor)
+        if buffer_key is not None:
+            accessor_keys_by_buffer_key.setdefault(buffer_key, set()).add(accessor_key)
+
+    index_accessor_keys: set[object] = set()
+    unsafe_buffer_keys: set[object] = set()
+    for mesh in tree.get("meshes", []) or []:
+        if not isinstance(mesh, dict):
+            continue
+        for primitive in mesh.get("primitives", []) or []:
+            if not isinstance(primitive, dict):
+                continue
+            indices_key = _ordered_key_at(accessors, primitive.get("indices"))
+            if indices_key is not None:
+                index_accessor_keys.add(indices_key)
+            for attr_index in (primitive.get("attributes") or {}).values():
+                attr_key = _ordered_key_at(accessors, attr_index)
+                attr_buffer_key = _accessor_buffer_key(buffer_items, accessors.get(attr_key))
+                if attr_buffer_key is not None:
+                    unsafe_buffer_keys.add(attr_buffer_key)
+            for target in primitive.get("targets") or []:
+                if not isinstance(target, dict):
+                    continue
+                for attr_index in target.values():
+                    attr_key = _ordered_key_at(accessors, attr_index)
+                    attr_buffer_key = _accessor_buffer_key(buffer_items, accessors.get(attr_key))
+                    if attr_buffer_key is not None:
+                        unsafe_buffer_keys.add(attr_buffer_key)
+
     converted_views: dict[int, tuple[list[int], list[int]]] = {}
     for mesh in tree.get("meshes", []) or []:
+        if not isinstance(mesh, dict):
+            continue
         for primitive in mesh.get("primitives", []) or []:
+            if not isinstance(primitive, dict):
+                continue
             accessor_index = primitive.get("indices")
             if accessor_index is None:
                 continue
@@ -573,13 +663,21 @@ def _downcast_v2_index_buffers_to_uint16(buffer_items: dict, tree: dict) -> None
             accessor = accessors.get(accessor_key)
             if not isinstance(accessor, dict):
                 continue
-            if accessor.get("componentType") != _GLTF_UINT32_COMPONENT_TYPE:
+            if (
+                accessor.get("componentType") != _GLTF_UINT32_COMPONENT_TYPE
+                or accessor.get("type") != "SCALAR"
+                or accessor.get("sparse") is not None
+            ):
                 continue
             try:
                 min_index = int(accessor.get("min", [0])[0])
                 max_index = int(accessor.get("max", [0])[0])
                 buffer_view = int(accessor["bufferView"])
+                byte_offset = int(accessor.get("byteOffset", 0) or 0)
+                count = int(accessor.get("count", 0) or 0)
             except (KeyError, TypeError, ValueError, IndexError):
+                continue
+            if byte_offset != 0 or count <= 0 or _buffer_view_has_byte_stride(tree, buffer_view):
                 continue
             if buffer_view in converted_views:
                 accessor["componentType"] = _GLTF_UINT16_COMPONENT_TYPE
@@ -588,13 +686,25 @@ def _downcast_v2_index_buffers_to_uint16(buffer_items: dict, tree: dict) -> None
             if min_index < 0 or max_index > _GLTF_UINT16_MAX_INDEX:
                 continue
             buffer_key = _ordered_key_at(buffer_items, buffer_view)
-            if buffer_key is None:
+            if buffer_key is None or buffer_key in unsafe_buffer_keys:
+                continue
+            sharing_keys = accessor_keys_by_buffer_key.get(buffer_key, set())
+            if not sharing_keys or any(
+                key not in index_accessor_keys
+                or not isinstance(accessors.get(key), dict)
+                or accessors[key].get("componentType") != _GLTF_UINT32_COMPONENT_TYPE
+                or accessors[key].get("type") != "SCALAR"
+                or accessors[key].get("sparse") is not None
+                or int(accessors[key].get("byteOffset", 0) or 0) != 0
+                or int(accessors[key].get("count", 0) or 0) != count
+                for key in sharing_keys
+            ):
                 continue
             raw = buffer_items.get(buffer_key)
-            if raw is None:
+            if not isinstance(raw, (bytes, bytearray)):
                 continue
             try:
-                data = np.frombuffer(raw, dtype="<u4", count=int(accessor.get("count", 0)))
+                data = np.frombuffer(raw, dtype="<u4", count=count)
             except ValueError:
                 continue
             if data.size == 0 or int(data.max(initial=0)) > _GLTF_UINT16_MAX_INDEX:
@@ -616,6 +726,75 @@ def _sort_v2_triangle_index_buffers_for_gzip(buffer_items: dict, tree: dict) -> 
     if not isinstance(accessors, dict):
         return
 
+    unsafe_buffer_keys: set[object] = set()
+    used_accessor_keys: set[object] = set()
+    index_views_by_buffer_key: dict[object, set[tuple[int, int, str]]] = {}
+
+    for mesh in tree.get("meshes", []) or []:
+        if not isinstance(mesh, dict):
+            continue
+        for primitive in mesh.get("primitives", []) or []:
+            if not isinstance(primitive, dict):
+                continue
+            mode = int(primitive.get("mode", 4) or 4)
+            for attr_index in (primitive.get("attributes") or {}).values():
+                attr_key = _ordered_key_at(accessors, attr_index)
+                if attr_key is not None:
+                    used_accessor_keys.add(attr_key)
+                    attr_bk = _accessor_buffer_key(buffer_items, accessors.get(attr_key))
+                    if attr_bk is not None:
+                        unsafe_buffer_keys.add(attr_bk)
+            for target in primitive.get("targets") or []:
+                if not isinstance(target, dict):
+                    continue
+                for attr_index in target.values():
+                    attr_key = _ordered_key_at(accessors, attr_index)
+                    if attr_key is not None:
+                        used_accessor_keys.add(attr_key)
+                        attr_bk = _accessor_buffer_key(buffer_items, accessors.get(attr_key))
+                        if attr_bk is not None:
+                            unsafe_buffer_keys.add(attr_bk)
+            idx_key = _ordered_key_at(accessors, primitive.get("indices"))
+            if idx_key is None:
+                continue
+            used_accessor_keys.add(idx_key)
+            idx_accessor = accessors.get(idx_key)
+            idx_bk = _accessor_buffer_key(buffer_items, idx_accessor)
+            if idx_bk is None:
+                continue
+            dtype = _index_accessor_dtype(idx_accessor) if isinstance(idx_accessor, dict) else None
+            if (
+                mode != 4
+                or not isinstance(idx_accessor, dict)
+                or idx_accessor.get("type") != "SCALAR"
+                or idx_accessor.get("sparse") is not None
+                or dtype is None
+            ):
+                unsafe_buffer_keys.add(idx_bk)
+                continue
+            try:
+                count = int(idx_accessor.get("count", 0) or 0)
+                buffer_view = int(idx_accessor["bufferView"])
+                byte_offset = int(idx_accessor.get("byteOffset", 0) or 0)
+            except (KeyError, TypeError, ValueError):
+                unsafe_buffer_keys.add(idx_bk)
+                continue
+            if count <= 0 or count % 3 != 0 or byte_offset < 0 or _buffer_view_has_byte_stride(tree, buffer_view):
+                unsafe_buffer_keys.add(idx_bk)
+                continue
+            index_views_by_buffer_key.setdefault(idx_bk, set()).add((byte_offset, count, dtype))
+
+    for acc_key, acc in accessors.items():
+        if acc_key not in used_accessor_keys:
+            bk = _accessor_buffer_key(buffer_items, acc)
+            if bk is not None:
+                unsafe_buffer_keys.add(bk)
+
+    for bk, views in index_views_by_buffer_key.items():
+        ranges = {(offset, offset + count * np.dtype(dtype).itemsize) for offset, count, dtype in views}
+        if _byte_ranges_overlap(ranges):
+            unsafe_buffer_keys.add(bk)
+
     sorted_views: set[tuple[object, int, int, str]] = set()
     for mesh in tree.get("meshes", []) or []:
         if not isinstance(mesh, dict):
@@ -632,14 +811,14 @@ def _sort_v2_triangle_index_buffers_for_gzip(buffer_items: dict, tree: dict) -> 
             if accessor_key is None:
                 continue
             accessor = accessors.get(accessor_key)
-            if not isinstance(accessor, dict) or accessor.get("type") != "SCALAR":
+            if (
+                not isinstance(accessor, dict)
+                or accessor.get("type") != "SCALAR"
+                or accessor.get("sparse") is not None
+            ):
                 continue
-            component_type = accessor.get("componentType")
-            if component_type == _GLTF_UINT16_COMPONENT_TYPE:
-                dtype = "<u2"
-            elif component_type == _GLTF_UINT32_COMPONENT_TYPE:
-                dtype = "<u4"
-            else:
+            dtype = _index_accessor_dtype(accessor)
+            if dtype is None:
                 continue
             try:
                 count = int(accessor.get("count", 0) or 0)
@@ -650,7 +829,7 @@ def _sort_v2_triangle_index_buffers_for_gzip(buffer_items: dict, tree: dict) -> 
             if count <= 0 or count % 3 != 0:
                 continue
             buffer_key = _ordered_key_at(buffer_items, buffer_view)
-            if buffer_key is None:
+            if buffer_key is None or buffer_key in unsafe_buffer_keys:
                 continue
             raw = buffer_items.get(buffer_key)
             if not isinstance(raw, (bytes, bytearray)):
@@ -685,6 +864,37 @@ def _quantize_v2_position_buffers_to_uint16(buffer_items: dict, tree: dict) -> N
         return
     meshes = tree.get("meshes") or []
     nodes = tree.get("nodes") or []
+
+    accessor_count_by_buffer_key: dict[object, int] = {}
+    for accessor in accessors.values():
+        buffer_key = _accessor_buffer_key(buffer_items, accessor)
+        if buffer_key is not None:
+            accessor_count_by_buffer_key[buffer_key] = (
+                accessor_count_by_buffer_key.get(buffer_key, 0) + 1
+            )
+
+    mesh_indices_by_buffer_key: dict[object, set[int]] = {}
+    primitive_refs_by_buffer_key: dict[object, int] = {}
+    for mesh_index, mesh in enumerate(meshes):
+        if not isinstance(mesh, dict):
+            continue
+        for primitive in mesh.get("primitives") or []:
+            if not isinstance(primitive, dict):
+                continue
+            ref_indices: list[object] = []
+            if primitive.get("indices") is not None:
+                ref_indices.append(primitive.get("indices"))
+            ref_indices.extend((primitive.get("attributes") or {}).values())
+            for target in primitive.get("targets") or []:
+                if isinstance(target, dict):
+                    ref_indices.extend(target.values())
+            for acc_index in ref_indices:
+                acc_key = _ordered_key_at(accessors, acc_index)
+                bk = _accessor_buffer_key(buffer_items, accessors.get(acc_key))
+                if bk is not None:
+                    mesh_indices_by_buffer_key.setdefault(bk, set()).add(mesh_index)
+                    primitive_refs_by_buffer_key[bk] = primitive_refs_by_buffer_key.get(bk, 0) + 1
+
     converted_any = False
 
     for mesh_index, mesh in enumerate(meshes):
@@ -707,6 +917,22 @@ def _quantize_v2_position_buffers_to_uint16(buffer_items: dict, tree: dict) -> N
             continue
         accessor = accessors.get(position_accessor_key)
         if not _is_quantizable_position_accessor(accessor):
+            continue
+        if accessor.get("sparse") is not None:
+            continue
+        try:
+            position_buffer_view = int(accessor["bufferView"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if _buffer_view_has_byte_stride(tree, position_buffer_view):
+            continue
+        position_buffer_key = _ordered_key_at(buffer_items, position_buffer_view)
+        if (
+            position_buffer_key is None
+            or accessor_count_by_buffer_key.get(position_buffer_key, 0) != 1
+            or mesh_indices_by_buffer_key.get(position_buffer_key) != {mesh_index}
+            or primitive_refs_by_buffer_key.get(position_buffer_key, 0) != 1
+        ):
             continue
         mesh_nodes = [
             node
@@ -741,47 +967,311 @@ def _sort_quantized_position_buffers_for_gzip(buffer_items: dict, tree: dict) ->
     if not isinstance(accessors, dict):
         return
 
-    position_orders: dict[tuple[object, int, int], tuple[np.ndarray, np.ndarray]] = {}
-    remapped_index_views: set[tuple[object, int, int, str]] = set()
-    sorted_attribute_views: set[tuple[object, int, int, str, int]] = set()
+    unsafe_buffer_keys: set[object] = set()
+    unsafe_pos_views: set[tuple[object, int, int]] = set()
+    used_accessor_keys: set[object] = set()
+
+    pos_views_by_buffer_key: dict[object, set[tuple[object, int, int]]] = {}
+    index_buffer_owners: dict[object, set[tuple[object, int, int]]] = {}
+    attr_buffer_owners: dict[object, set[tuple[object, int, int]]] = {}
+    index_ranges_by_buffer_key: dict[object, set[tuple[int, int]]] = {}
+    attr_ranges_by_buffer_key: dict[object, set[tuple[int, int]]] = {}
+
+    # Per pos_view: list of (index_accessor, idx_view, [(attr_view)])
+    candidates_by_pos_view: dict[
+        tuple[object, int, int],
+        list[
+            tuple[
+                dict,
+                tuple[object, int, int, str],
+                list[tuple[object, int, int, str, int]],
+            ]
+        ],
+    ] = {}
+
+    def _mark_primitive_buffers_unsafe(primitive: dict) -> None:
+        refs: list[object] = []
+        if primitive.get("indices") is not None:
+            refs.append(primitive.get("indices"))
+        refs.extend((primitive.get("attributes") or {}).values())
+        for target in primitive.get("targets") or []:
+            if isinstance(target, dict):
+                refs.extend(target.values())
+        for acc_index in refs:
+            acc_key = _ordered_key_at(accessors, acc_index)
+            if acc_key is not None:
+                used_accessor_keys.add(acc_key)
+                bk = _accessor_buffer_key(buffer_items, accessors.get(acc_key))
+                if bk is not None:
+                    unsafe_buffer_keys.add(bk)
+
     for mesh in tree.get("meshes") or []:
         if not isinstance(mesh, dict):
             continue
         for primitive in mesh.get("primitives", []) or []:
             if not isinstance(primitive, dict):
                 continue
-            if int(primitive.get("mode", 4) or 4) != 4:
+            attributes = primitive.get("attributes")
+            if not isinstance(attributes, dict):
+                _mark_primitive_buffers_unsafe(primitive)
                 continue
-            position_accessor = _quantized_position_accessor_for_primitive(
-                primitive,
-                accessors,
-            )
-            if position_accessor is None:
+            if int(primitive.get("mode", 4) or 4) != 4 or primitive.get("targets"):
+                _mark_primitive_buffers_unsafe(primitive)
                 continue
-            index_accessor = _index_accessor_for_primitive(primitive, accessors)
-            if index_accessor is None:
+
+            pos_accessor_key = _ordered_key_at(accessors, attributes.get("POSITION"))
+            pos_accessor = _quantized_position_accessor_for_primitive(primitive, accessors)
+            idx_accessor_key = _ordered_key_at(accessors, primitive.get("indices"))
+            idx_accessor = _index_accessor_for_primitive(primitive, accessors)
+            if (
+                pos_accessor_key is None
+                or pos_accessor is None
+                or idx_accessor_key is None
+                or idx_accessor is None
+                or pos_accessor.get("sparse") is not None
+                or idx_accessor.get("sparse") is not None
+            ):
+                _mark_primitive_buffers_unsafe(primitive)
                 continue
-            sort_result = _sort_quantized_position_accessor(
-                buffer_items,
-                position_accessor,
-                position_orders,
-            )
-            if sort_result is None:
+
+            idx_dtype = _index_accessor_dtype(idx_accessor)
+            if idx_dtype is None:
+                _mark_primitive_buffers_unsafe(primitive)
                 continue
-            order, remap = sort_result
-            _sort_vertex_attribute_accessors_for_position_order(
-                buffer_items,
-                primitive,
-                accessors,
-                order,
-                sorted_attribute_views,
+
+            try:
+                pos_count = int(pos_accessor.get("count", 0) or 0)
+                pos_buffer_view = int(pos_accessor["bufferView"])
+                pos_byte_offset = int(pos_accessor.get("byteOffset", 0) or 0)
+                idx_count = int(idx_accessor.get("count", 0) or 0)
+                idx_buffer_view = int(idx_accessor["bufferView"])
+                idx_byte_offset = int(idx_accessor.get("byteOffset", 0) or 0)
+            except (KeyError, TypeError, ValueError):
+                _mark_primitive_buffers_unsafe(primitive)
+                continue
+
+            pos_buffer_key = _ordered_key_at(buffer_items, pos_buffer_view)
+            idx_buffer_key = _ordered_key_at(buffer_items, idx_buffer_view)
+            if (
+                pos_count <= 0
+                or pos_byte_offset < 0
+                or idx_count <= 0
+                or idx_byte_offset < 0
+                or pos_buffer_key is None
+                or idx_buffer_key is None
+                or _buffer_view_has_byte_stride(tree, pos_buffer_view)
+                or _buffer_view_has_byte_stride(tree, idx_buffer_view)
+                or pos_count - 1 > int(np.iinfo(np.dtype(idx_dtype)).max)
+            ):
+                _mark_primitive_buffers_unsafe(primitive)
+                continue
+
+            pos_view = (pos_buffer_key, pos_byte_offset, pos_count)
+            idx_view = (idx_buffer_key, idx_byte_offset, idx_count, idx_dtype)
+
+            used_accessor_keys.add(pos_accessor_key)
+            used_accessor_keys.add(idx_accessor_key)
+            pos_views_by_buffer_key.setdefault(pos_buffer_key, set()).add(pos_view)
+            index_buffer_owners.setdefault(idx_buffer_key, set()).add(pos_view)
+            idx_byte_length = idx_count * np.dtype(idx_dtype).itemsize
+            index_ranges_by_buffer_key.setdefault(idx_buffer_key, set()).add(
+                (idx_byte_offset, idx_byte_offset + idx_byte_length)
             )
-            _remap_index_accessor_for_sorted_positions(
-                buffer_items,
-                index_accessor,
-                remap,
-                remapped_index_views,
+
+            attr_views: list[tuple[object, int, int, str, int]] = []
+            attrs_valid = True
+            for attr_name, attr_acc_index in attributes.items():
+                if attr_name == "POSITION":
+                    continue
+                attr_acc_key = _ordered_key_at(accessors, attr_acc_index)
+                attr_accessor = accessors.get(attr_acc_key) if attr_acc_key is not None else None
+                if attr_acc_key is not None:
+                    used_accessor_keys.add(attr_acc_key)
+                if not isinstance(attr_accessor, dict) or attr_accessor.get("sparse") is not None:
+                    attrs_valid = False
+                    break
+                attr_dtype, attr_components = _vertex_attribute_accessor_layout(attr_accessor)
+                if attr_dtype is None or attr_components <= 0:
+                    attrs_valid = False
+                    break
+                try:
+                    attr_count = int(attr_accessor.get("count", 0) or 0)
+                    attr_buffer_view = int(attr_accessor["bufferView"])
+                    attr_byte_offset = int(attr_accessor.get("byteOffset", 0) or 0)
+                except (KeyError, TypeError, ValueError):
+                    attrs_valid = False
+                    break
+                attr_buffer_key = _ordered_key_at(buffer_items, attr_buffer_view)
+                if (
+                    attr_count != pos_count
+                    or attr_byte_offset < 0
+                    or attr_buffer_key is None
+                    or _buffer_view_has_byte_stride(tree, attr_buffer_view)
+                ):
+                    attrs_valid = False
+                    break
+                attr_byte_length = attr_count * attr_components * np.dtype(attr_dtype).itemsize
+                attr_raw = buffer_items.get(attr_buffer_key)
+                if (
+                    not isinstance(attr_raw, (bytes, bytearray))
+                    or attr_byte_offset + attr_byte_length > len(attr_raw)
+                ):
+                    attrs_valid = False
+                    break
+                attr_views.append(
+                    (attr_buffer_key, attr_byte_offset, attr_count, attr_dtype, attr_components)
+                )
+                attr_buffer_owners.setdefault(attr_buffer_key, set()).add(pos_view)
+                attr_ranges_by_buffer_key.setdefault(attr_buffer_key, set()).add(
+                    (attr_byte_offset, attr_byte_offset + attr_byte_length)
+                )
+
+            if not attrs_valid:
+                unsafe_pos_views.add(pos_view)
+                _mark_primitive_buffers_unsafe(primitive)
+                continue
+
+            candidates_by_pos_view.setdefault(pos_view, []).append(
+                (idx_accessor, idx_view, attr_views)
             )
+
+    for acc_key, acc in accessors.items():
+        if acc_key not in used_accessor_keys:
+            bk = _accessor_buffer_key(buffer_items, acc)
+            if bk is not None:
+                unsafe_buffer_keys.add(bk)
+
+    for bk, ranges in index_ranges_by_buffer_key.items():
+        if _byte_ranges_overlap(ranges):
+            unsafe_buffer_keys.add(bk)
+    for bk, ranges in attr_ranges_by_buffer_key.items():
+        if _byte_ranges_overlap(ranges):
+            unsafe_buffer_keys.add(bk)
+
+    for pos_view, primitive_entries in candidates_by_pos_view.items():
+        pos_buffer_key, pos_byte_offset, pos_count = pos_view
+        if (
+            pos_view in unsafe_pos_views
+            or pos_buffer_key in unsafe_buffer_keys
+            or pos_views_by_buffer_key.get(pos_buffer_key) != {pos_view}
+            or pos_buffer_key in index_buffer_owners
+            or pos_buffer_key in attr_buffer_owners
+        ):
+            continue
+
+        pos_raw = buffer_items.get(pos_buffer_key)
+        pos_byte_length = pos_count * 3 * np.dtype("<u2").itemsize
+        if (
+            not isinstance(pos_raw, (bytes, bytearray))
+            or pos_byte_offset + pos_byte_length > len(pos_raw)
+        ):
+            continue
+
+        try:
+            positions = np.frombuffer(
+                pos_raw[pos_byte_offset : pos_byte_offset + pos_byte_length],
+                dtype="<u2",
+            ).reshape((pos_count, 3))
+        except ValueError:
+            continue
+
+        all_safe = True
+        validated_index_arrays: dict[tuple[object, int, int, str], np.ndarray] = {}
+        unique_attr_views: list[tuple[object, int, int, str, int]] = []
+        seen_attr_views: set[tuple[object, int, int, str, int]] = set()
+
+        for _, idx_view, attr_views in primitive_entries:
+            idx_buffer_key, idx_byte_offset, idx_count, idx_dtype = idx_view
+            if (
+                idx_buffer_key in unsafe_buffer_keys
+                or idx_buffer_key in pos_views_by_buffer_key
+                or idx_buffer_key in attr_buffer_owners
+                or index_buffer_owners.get(idx_buffer_key) != {pos_view}
+            ):
+                all_safe = False
+                break
+            if idx_view not in validated_index_arrays:
+                idx_raw = buffer_items.get(idx_buffer_key)
+                idx_byte_length = idx_count * np.dtype(idx_dtype).itemsize
+                if (
+                    not isinstance(idx_raw, (bytes, bytearray))
+                    or idx_byte_offset + idx_byte_length > len(idx_raw)
+                ):
+                    all_safe = False
+                    break
+                try:
+                    idx_arr = np.frombuffer(
+                        idx_raw[idx_byte_offset : idx_byte_offset + idx_byte_length],
+                        dtype=idx_dtype,
+                    )
+                except ValueError:
+                    all_safe = False
+                    break
+                if idx_arr.size == 0 or int(idx_arr.max(initial=0)) >= pos_count:
+                    all_safe = False
+                    break
+                validated_index_arrays[idx_view] = idx_arr
+
+            for attr_view in attr_views:
+                attr_buffer_key = attr_view[0]
+                if (
+                    attr_buffer_key in unsafe_buffer_keys
+                    or attr_buffer_key in pos_views_by_buffer_key
+                    or attr_buffer_key in index_buffer_owners
+                    or attr_buffer_owners.get(attr_buffer_key) != {pos_view}
+                ):
+                    all_safe = False
+                    break
+                if attr_view not in seen_attr_views:
+                    seen_attr_views.add(attr_view)
+                    unique_attr_views.append(attr_view)
+            if not all_safe:
+                break
+
+        if not all_safe:
+            continue
+
+        order = np.lexsort((positions[:, 2], positions[:, 1], positions[:, 0]))
+        if np.array_equal(order, np.arange(pos_count, dtype=np.int64)):
+            continue
+        remap = np.empty(pos_count, dtype=np.int64)
+        remap[order] = np.arange(pos_count, dtype=np.int64)
+
+        sorted_positions = positions[order].astype("<u2", copy=False)
+        updated_pos = bytearray(pos_raw)
+        updated_pos[pos_byte_offset : pos_byte_offset + pos_byte_length] = sorted_positions.tobytes()
+        buffer_items[pos_buffer_key] = bytes(updated_pos)
+
+        for attr_buffer_key, attr_byte_offset, attr_count, attr_dtype, attr_components in unique_attr_views:
+            attr_raw = buffer_items[attr_buffer_key]
+            attr_byte_length = attr_count * attr_components * np.dtype(attr_dtype).itemsize
+            attr_data = np.frombuffer(
+                attr_raw[attr_byte_offset : attr_byte_offset + attr_byte_length],
+                dtype=attr_dtype,
+            ).reshape((attr_count, attr_components))
+            sorted_attr = attr_data[order].astype(attr_dtype, copy=False)
+            updated_attr = bytearray(attr_raw)
+            updated_attr[attr_byte_offset : attr_byte_offset + attr_byte_length] = sorted_attr.tobytes()
+            buffer_items[attr_buffer_key] = bytes(updated_attr)
+
+        remapped_bounds: dict[tuple[object, int, int, str], tuple[list[int], list[int]]] = {}
+        for idx_view, idx_arr in validated_index_arrays.items():
+            idx_buffer_key, idx_byte_offset, idx_count, idx_dtype = idx_view
+            idx_raw = buffer_items[idx_buffer_key]
+            idx_byte_length = idx_count * np.dtype(idx_dtype).itemsize
+            remapped = remap[idx_arr].astype(idx_dtype, copy=False)
+            updated_idx = bytearray(idx_raw)
+            updated_idx[idx_byte_offset : idx_byte_offset + idx_byte_length] = remapped.tobytes()
+            buffer_items[idx_buffer_key] = bytes(updated_idx)
+            remapped_bounds[idx_view] = (
+                [int(remapped.min(initial=0))],
+                [int(remapped.max(initial=0))],
+            )
+
+        for idx_accessor, idx_view, _ in primitive_entries:
+            min_vals, max_vals = remapped_bounds[idx_view]
+            idx_accessor["min"] = list(min_vals)
+            idx_accessor["max"] = list(max_vals)
 
 
 def _quantized_position_accessor_for_primitive(
@@ -817,128 +1307,10 @@ def _index_accessor_for_primitive(primitive: dict, accessors: dict) -> dict | No
     return accessor
 
 
-def _sort_quantized_position_accessor(
-    buffer_items: dict,
-    accessor: dict,
-    position_orders: dict[tuple[object, int, int], tuple[np.ndarray, np.ndarray]],
-) -> tuple[np.ndarray, np.ndarray] | None:
-    try:
-        count = int(accessor.get("count", 0) or 0)
-        buffer_view = int(accessor["bufferView"])
-        byte_offset = int(accessor.get("byteOffset", 0) or 0)
-    except (KeyError, TypeError, ValueError):
-        return None
-    if count <= 0 or byte_offset < 0:
-        return None
-    buffer_key = _ordered_key_at(buffer_items, buffer_view)
-    if buffer_key is None:
-        return None
-    view_key = (buffer_key, byte_offset, count)
-    if view_key in position_orders:
-        return position_orders[view_key]
-    raw = buffer_items.get(buffer_key)
-    if not isinstance(raw, (bytes, bytearray)):
-        return None
-    byte_length = count * 3 * np.dtype("<u2").itemsize
-    if byte_offset + byte_length > len(raw):
-        return None
-    try:
-        positions = np.frombuffer(
-            raw[byte_offset : byte_offset + byte_length],
-            dtype="<u2",
-        ).reshape((count, 3))
-    except ValueError:
-        return None
-    order = np.lexsort((positions[:, 2], positions[:, 1], positions[:, 0]))
-    inverse = np.empty(len(order), dtype=np.int64)
-    inverse[order] = np.arange(len(order), dtype=np.int64)
-    if not np.array_equal(order, np.arange(len(order), dtype=np.int64)):
-        sorted_positions = positions[order].astype("<u2", copy=False)
-        updated = bytearray(raw)
-        updated[byte_offset : byte_offset + byte_length] = sorted_positions.tobytes()
-        buffer_items[buffer_key] = bytes(updated)
-    result = (order, inverse)
-    position_orders[view_key] = result
-    return result
-
-
-def _sort_vertex_attribute_accessors_for_position_order(
-    buffer_items: dict,
-    primitive: dict,
-    accessors: dict,
-    order: np.ndarray,
-    sorted_attribute_views: set[tuple[object, int, int, str, int]],
-) -> None:
-    attributes = primitive.get("attributes")
-    if not isinstance(attributes, dict):
-        return
-    for attribute_name, accessor_index in attributes.items():
-        if attribute_name == "POSITION":
-            continue
-        accessor_key = _ordered_key_at(accessors, accessor_index)
-        if accessor_key is None:
-            continue
-        accessor = accessors.get(accessor_key)
-        if not isinstance(accessor, dict):
-            continue
-        _sort_vertex_attribute_accessor_for_position_order(
-            buffer_items,
-            accessor,
-            order,
-            sorted_attribute_views,
-        )
-
-
-def _sort_vertex_attribute_accessor_for_position_order(
-    buffer_items: dict,
-    accessor: dict,
-    order: np.ndarray,
-    sorted_attribute_views: set[tuple[object, int, int, str, int]],
-) -> None:
-    if accessor.get("sparse") is not None:
-        return
-    dtype, component_count = _vertex_attribute_accessor_layout(accessor)
-    if dtype is None or component_count <= 0:
-        return
-    try:
-        count = int(accessor.get("count", 0) or 0)
-        buffer_view = int(accessor["bufferView"])
-        byte_offset = int(accessor.get("byteOffset", 0) or 0)
-    except (KeyError, TypeError, ValueError):
-        return
-    if count != len(order) or count <= 0 or byte_offset < 0:
-        return
-    buffer_key = _ordered_key_at(buffer_items, buffer_view)
-    if buffer_key is None:
-        return
-    raw = buffer_items.get(buffer_key)
-    if not isinstance(raw, (bytes, bytearray)):
-        return
-    itemsize = np.dtype(dtype).itemsize
-    byte_length = count * component_count * itemsize
-    if byte_offset + byte_length > len(raw):
-        return
-    view_key = (buffer_key, byte_offset, count, dtype, component_count)
-    if view_key in sorted_attribute_views:
-        return
-    try:
-        data = np.frombuffer(
-            raw[byte_offset : byte_offset + byte_length],
-            dtype=dtype,
-        ).reshape((count, component_count))
-    except ValueError:
-        return
-    sorted_data = data[order].astype(dtype, copy=False)
-    updated = bytearray(raw)
-    updated[byte_offset : byte_offset + byte_length] = sorted_data.tobytes()
-    buffer_items[buffer_key] = bytes(updated)
-    sorted_attribute_views.add(view_key)
-
-
 def _vertex_attribute_accessor_layout(accessor: dict) -> tuple[str | None, int]:
     component_type_to_dtype = {
         5120: "<i1",
-        5121: "<u1",
+        _GLTF_UINT8_COMPONENT_TYPE: "<u1",
         5122: "<i2",
         _GLTF_UINT16_COMPONENT_TYPE: "<u2",
         _GLTF_UINT32_COMPONENT_TYPE: "<u4",
@@ -953,58 +1325,6 @@ def _vertex_attribute_accessor_layout(accessor: dict) -> tuple[str | None, int]:
     dtype = component_type_to_dtype.get(accessor.get("componentType"))
     component_count = type_to_component_count.get(accessor.get("type"), 0)
     return dtype, component_count
-
-
-def _remap_index_accessor_for_sorted_positions(
-    buffer_items: dict,
-    accessor: dict,
-    remap: np.ndarray,
-    remapped_index_views: set[tuple[object, int, int, str]],
-) -> None:
-    component_type = accessor.get("componentType")
-    if component_type == _GLTF_UINT16_COMPONENT_TYPE:
-        dtype = "<u2"
-    elif component_type == _GLTF_UINT32_COMPONENT_TYPE:
-        dtype = "<u4"
-    else:
-        return
-    try:
-        count = int(accessor.get("count", 0) or 0)
-        buffer_view = int(accessor["bufferView"])
-        byte_offset = int(accessor.get("byteOffset", 0) or 0)
-    except (KeyError, TypeError, ValueError):
-        return
-    if count <= 0 or byte_offset < 0:
-        return
-    buffer_key = _ordered_key_at(buffer_items, buffer_view)
-    if buffer_key is None:
-        return
-    view_key = (buffer_key, byte_offset, count, dtype)
-    if view_key in remapped_index_views:
-        return
-    raw = buffer_items.get(buffer_key)
-    if not isinstance(raw, (bytes, bytearray)):
-        return
-    itemsize = np.dtype(dtype).itemsize
-    byte_length = count * itemsize
-    if byte_offset + byte_length > len(raw):
-        return
-    try:
-        indices = np.frombuffer(
-            raw[byte_offset : byte_offset + byte_length],
-            dtype=dtype,
-        )
-    except ValueError:
-        return
-    if indices.size == 0 or int(indices.max(initial=0)) >= len(remap):
-        return
-    remapped = remap[indices].astype(dtype, copy=False)
-    updated = bytearray(raw)
-    updated[byte_offset : byte_offset + byte_length] = remapped.tobytes()
-    buffer_items[buffer_key] = bytes(updated)
-    accessor["min"] = [int(remapped.min(initial=0))]
-    accessor["max"] = [int(remapped.max(initial=0))]
-    remapped_index_views.add(view_key)
 
 
 def _is_quantizable_position_accessor(accessor: object) -> bool:

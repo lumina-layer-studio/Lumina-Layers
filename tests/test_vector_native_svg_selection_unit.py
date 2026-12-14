@@ -119,6 +119,83 @@ def test_native_alpha_on_white_and_over_opaque_paint(tmp_path):
         }
 
 
+def test_native_analyze_svg_filters_near_transparent_ghosts_and_rebuilds_silhouette_and_bounds(
+    tmp_path,
+):
+    import pickle
+    from core.vector_structure import resolve_structure_plan
+
+    vector_engine._VECTOR_PARSE_CLIP_CACHE.clear()
+    processor = _processor()
+
+    # 1. Inside-viewBox corner ghost (alpha=0.007843) plus group/rgba ghosts and valid 0.15 path.
+    ghost_svg = tmp_path / "corner_ghost.svg"
+    ghost_svg.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 70 70">'
+        '  <rect x="10" y="10" width="25" height="25" fill="#dc143c"/>'
+        '  <rect x="12" y="12" width="10" height="10" fill="#0064f0" fill-opacity="0.15"/>'
+        '  <path d="M69 70 L70 69 L70 70 Z" fill="rgb(95%,92%,91%)" fill-opacity="0.007843"/>'
+        '  <g opacity="0.1"><path d="M65 70 L67 70 L67 68 Z" fill="#ffffff" fill-opacity="0.05"/></g>'
+        '  <path d="M60 70 L62 70 L62 68 Z" fill="rgba(255,0,0,0.08)" fill-opacity="0.08"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    analysis = processor.analyze_svg(str(ghost_svg), 70.0)
+    assert analysis.stage_timings["geometry_backend"] == "native"
+    sx0, sy0, sx1, sy1 = (value * analysis.scale_factor for value in analysis.silhouette.bounds)
+    assert (sx0, sy0, sx1, sy1) == pytest.approx((10.0, 10.0, 35.0, 35.0), abs=1e-4)
+    structure = resolve_structure_plan(analysis)
+    bx0, by0, bx1, by1 = (value * structure.mm_per_unit for value in structure.body.bounds)
+    assert (bx0 + bx1) / 2.0 == pytest.approx(22.5, abs=0.05)
+    assert (by0 + by1) / 2.0 == pytest.approx(22.5, abs=0.05)
+    assert bx1 - bx0 < 26.0
+    assert by1 - by0 < 26.0
+    assert len(analysis.clipped_shapes) == 2
+
+    # 2. Out-of-viewBox ghost must not skew bbox, origin shift, or scale_factor.
+    clean_svg = tmp_path / "nonzero_vb_clean.svg"
+    clean_svg.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="100 200 70 70">'
+        '  <rect x="110" y="210" width="25" height="25" fill="#dc143c"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    shifted_ghost_svg = tmp_path / "nonzero_vb_left_ghost.svg"
+    shifted_ghost_svg.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="100 200 70 70">'
+        '  <rect x="110" y="210" width="25" height="25" fill="#dc143c"/>'
+        '  <path d="M70 180 L72 180 L72 182 Z" fill="#ffffff" fill-opacity="0.005"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    clean_native = native_svg_adapter.analyze_native_svg(str(clean_svg), 70.0, 0.02)
+    ghost_native = native_svg_adapter.analyze_native_svg(str(shifted_ghost_svg), 70.0, 0.02)
+    assert isinstance(clean_native, native_svg_adapter.NativeSvgGeometry)
+    assert isinstance(ghost_native, native_svg_adapter.NativeSvgGeometry)
+    clean_mm = [v * clean_native.scale_factor for v in clean_native.silhouette.bounds]
+    ghost_mm = [v * ghost_native.scale_factor for v in ghost_native.silhouette.bounds]
+    assert ghost_mm == pytest.approx(clean_mm, abs=1e-4)
+    assert [v * ghost_native.scale_factor for v in ghost_native.bbox[2:]] == pytest.approx(
+        [70.0, 70.0], abs=1e-4,
+    )
+    # Precision grid must survive pickle serialization cleanly.
+    restored = pickle.loads(pickle.dumps(ghost_native))
+    assert [v * restored.scale_factor for v in restored.silhouette.bounds] == pytest.approx(
+        clean_mm, abs=1e-4,
+    )
+
+    # 3. Ghost-only SVG must raise the standard empty-geometry ValueError.
+    ghost_only_svg = tmp_path / "ghost_only.svg"
+    ghost_only_svg.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 70 70">'
+        '  <path d="M69 70 L70 69 L70 70 Z" fill="rgb(95%,92%,91%)" fill-opacity="0.007843"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="No valid shapes found in SVG"):
+        processor.analyze_svg(str(ghost_only_svg), 70.0)
+
+
 def test_native_success_clears_warning_from_previous_legacy_document(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,

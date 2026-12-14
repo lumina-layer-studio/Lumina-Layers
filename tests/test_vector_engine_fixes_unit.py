@@ -1559,6 +1559,7 @@ class TestNormalizeContours:
             '  <path d="M 0 0 L 5 0 L 5 5 L 0 5 Z" fill="#102030" fill-opacity="0.5%"/>'
             '  <path d="M 0 10 L 5 10 L 5 15 L 0 15 Z" fill="#203040" opacity="0.1" fill-opacity="0.05"/>'
             '  <path d="M 0 20 L 5 20 L 5 25 L 0 25 Z" fill="rgba(40,50,60,0.007843)"/>'
+            '  <path d="M 0 25 L 5 25 L 5 30 L 0 30 Z" fill="rgba(255,0,0,0.08)" fill-opacity="0.08"/>'
             '  <path d="M 0 30 L 10 30" fill="none" stroke="#304050" stroke-width="2" stroke-opacity="0.005"/>'
             '  <path d="M 10 10 L 20 10 L 20 20 L 10 20 Z" fill="#aa0000" fill-opacity="0.005" stroke="#00aa00" stroke-width="2" stroke-opacity="0.5"/>'
             '  <path d="M 25 10 L 35 10 L 35 20 L 25 20 Z" fill="#112233" fill-opacity="0.15"/>'

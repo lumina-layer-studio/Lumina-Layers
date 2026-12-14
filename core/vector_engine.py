@@ -1772,18 +1772,77 @@ def _svg_element_opacity(element: object) -> float:
     return 1.0 if opacity is None else opacity
 
 
-def _svg_paint_opacity(element: object, paint_color: object, attr_name: str) -> float:
+def _svg_element_raw_attr(element: object, attr_name: str) -> str | None:
+    """Return a raw SVG presentation attribute or CSS style value."""
+
+    values = getattr(element, "values", None)
+    raw_values = []
+    raw_styles = []
+    if isinstance(values, dict):
+        raw_values.append(values.get(attr_name))
+        raw_styles.append(values.get("style"))
+        attrs = values.get("attributes")
+        if isinstance(attrs, dict):
+            raw_values.append(attrs.get(attr_name))
+            raw_styles.append(attrs.get("style"))
+    raw_styles.append(getattr(element, "style", None))
+
+    for raw_value in raw_values:
+        if raw_value is not None:
+            text = str(raw_value).strip()
+            if text:
+                return text
+    for raw_style in raw_styles:
+        style = str(raw_style or "")
+        for declaration in style.split(";"):
+            name, sep, value = declaration.partition(":")
+            if not sep:
+                continue
+            if name.strip().lower() == attr_name:
+                text = value.strip()
+                if text:
+                    return text
+    return None
+
+
+def _svg_paint_literal_opacity(raw_paint: str | None) -> float | None:
+    """Return the intrinsic 0..1 alpha of a raw SVG fill/stroke color literal."""
+
+    if not raw_paint:
+        return None
+    text = raw_paint.strip()
+    lower = text.lower()
+    if lower.endswith("!important"):
+        text = text[: -len("!important")].strip()
+        lower = text.lower()
+    if not text or lower == "none" or lower.startswith("url("):
+        return None
+    try:
+        return _svg_color_opacity(Color(text))
+    except VECTOR_HANDLED_ERRORS:
+        return None
+
+
+def _svg_paint_opacity(
+    element: object,
+    paint_color: object,
+    paint_attr: str,
+    opacity_attr: str,
+) -> float:
     """Return effective normalized 0..1 paint opacity for fill or stroke."""
 
-    color_opacity = _svg_color_opacity(paint_color)
-    attr_opacity = _svg_element_attr_opacity(element, attr_name)
-    if color_opacity is not None and attr_opacity is not None:
-        return min(color_opacity, attr_opacity)
-    if color_opacity is not None:
-        return color_opacity
+    attr_opacity = _svg_element_attr_opacity(element, opacity_attr)
     if attr_opacity is not None:
+        raw_paint = _svg_element_raw_attr(element, paint_attr)
+        literal_opacity = _svg_paint_literal_opacity(raw_paint)
+        if literal_opacity is not None:
+            return literal_opacity * attr_opacity
+        color_opacity = _svg_color_opacity(paint_color)
+        if color_opacity is not None:
+            return min(color_opacity, attr_opacity)
         return attr_opacity
-    return 1.0
+    color_opacity = _svg_color_opacity(paint_color)
+    return 1.0 if color_opacity is None else color_opacity
 
 
 def _normalize_svg_css_token(raw_value):
@@ -9172,6 +9231,7 @@ class VectorProcessor:
                 effective_fill_opacity = element_opacity * _svg_paint_opacity(
                     element,
                     element.fill,
+                    "fill",
                     "fill-opacity",
                 )
                 if effective_fill_opacity < _SVG_VISIBLE_OPACITY_THRESHOLD:
@@ -9185,6 +9245,7 @@ class VectorProcessor:
                 effective_stroke_opacity = element_opacity * _svg_paint_opacity(
                     element,
                     getattr(element, "stroke", None),
+                    "stroke",
                     "stroke-opacity",
                 )
                 if effective_stroke_opacity < _SVG_VISIBLE_OPACITY_THRESHOLD:

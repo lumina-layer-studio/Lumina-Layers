@@ -20,7 +20,8 @@ from xml.sax.saxutils import escape as _xml_escape, quoteattr as _xml_quoteattr
 
 import numpy as np
 import shapely
-from core.svg_coordinate_domain import SvgCoordinateDomain
+from shapely import affinity as _shapely_affinity
+from core.svg_coordinate_domain import SvgCoordinateDomain, _area_geometry
 
 from core.errors import (
     NativeSvgInternalError,
@@ -29,6 +30,7 @@ from core.errors import (
 
 
 NATIVE_RESULT_SCHEMA_VERSION = 4
+_VISIBLE_OPACITY_THRESHOLD = 0.01
 _SOURCE_KIND_FILL = 0
 _SOURCE_KIND_STROKE = 1
 _SOURCE_KIND_COMPOSITE = 3
@@ -1046,6 +1048,176 @@ def _visible_shapes(
     return items
 
 
+def _translate_on_grid(
+    geometry: Any,
+    dx_work: float,
+    dy_work: float,
+    grid_size: float,
+) -> Any:
+    if dx_work == 0.0 and dy_work == 0.0:
+        return geometry
+    shifted = _shapely_affinity.translate(geometry, xoff=-dx_work, yoff=-dy_work)
+    return shapely.set_precision(shifted, grid_size, mode="pointwise")
+
+
+def _filter_near_transparent_native_geometry(
+    *,
+    shape_data: list[dict[str, Any]],
+    clipped_shapes: list[dict[str, Any]],
+    silhouette: Any,
+    svg_domain: SvgCoordinateDomain,
+    target_width_mm: float,
+    raw_visible_geometry_count: int,
+    visible_rgba_f64: np.ndarray,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], Any, SvgCoordinateDomain, int]:
+    """Drop < 0.01 effective-opacity native regions and rebuild silhouette/bounds."""
+    if visible_rgba_f64.size == 0 or not np.any(
+        visible_rgba_f64[:, 3] < _VISIBLE_OPACITY_THRESHOLD
+    ):
+        return (
+            shape_data,
+            clipped_shapes,
+            silhouette,
+            svg_domain,
+            raw_visible_geometry_count,
+        )
+
+    kept_visible_paint_count = int(
+        np.count_nonzero(visible_rgba_f64[:, 3] >= _VISIBLE_OPACITY_THRESHOLD)
+    )
+    kept_clipped: list[dict[str, Any]] = []
+    for item in clipped_shapes:
+        rgba_f64 = item.get("rgba_f64")
+        alpha = float(rgba_f64[3]) if rgba_f64 is not None else 1.0
+        if alpha < _VISIBLE_OPACITY_THRESHOLD:
+            continue
+        updated = dict(item)
+        updated["draw_order"] = len(kept_clipped)
+        kept_clipped.append(updated)
+
+    if not kept_clipped:
+        _invalid_result("empty_geometry")
+
+    referenced_draws = {
+        contributor.native_draw_order
+        for item in kept_clipped
+        for contributor in (item.get("native_paint_contributors") or ())
+    }
+    kept_raw: list[dict[str, Any]] = []
+    for item in shape_data:
+        rgba_f64 = item.get("rgba_f64")
+        alpha = float(rgba_f64[3]) if rgba_f64 is not None else 1.0
+        if (
+            alpha < _VISIBLE_OPACITY_THRESHOLD
+            and item.get("native_draw_order") not in referenced_draws
+        ):
+            continue
+        kept_raw.append(dict(item))
+    if not kept_raw:
+        _invalid_result("empty_geometry")
+
+    grid_size = svg_domain.grid_size
+    rebuilt_silhouette = _area_geometry(
+        shapely.union_all(
+            [item["geometry"] for item in kept_clipped],
+            grid_size=grid_size,
+        )
+    )
+    rebuilt_silhouette = shapely.set_precision(
+        rebuilt_silhouette, grid_size, mode="pointwise"
+    )
+    if rebuilt_silhouette is None or rebuilt_silhouette.is_empty:
+        _invalid_result("empty_geometry")
+
+    factor = svg_domain.source_units_per_unit
+    sil_x0, sil_y0, sil_x1, sil_y1 = rebuilt_silhouette.bounds
+    kx0, ky0, kx1, ky1 = (
+        sil_x0 * factor,
+        sil_y0 * factor,
+        sil_x1 * factor,
+        sil_y1 * factor,
+    )
+    source_viewport = svg_domain.source_viewport_bounds
+    has_viewport = (
+        source_viewport is not None
+        and len(source_viewport) == 4
+        and all(np.isfinite(source_viewport))
+        and source_viewport[2] > 0.0
+        and source_viewport[3] > 0.0
+    )
+    if has_viewport and source_viewport is not None:
+        vx0, vy0, vw, vh = source_viewport
+        new_gx0 = min(kx0, vx0)
+        new_gy0 = min(ky0, vy0)
+        new_gx1 = max(kx1, vx0 + vw)
+        new_gy1 = max(ky1, vy0 + vh)
+    else:
+        new_gx0, new_gy0, new_gx1, new_gy1 = kx0, ky0, kx1, ky1
+
+    new_w = new_gx1 - new_gx0
+    new_h = new_gy1 - new_gy0
+    if not np.isfinite(new_w) or not np.isfinite(new_h) or new_w <= 0.0 or new_h <= 0.0:
+        _invalid_result("empty_geometry")
+
+    src_x0, src_y0, src_w, src_h = svg_domain.source_bbox
+    tol = 1e-9 * max(1.0, src_w, src_h)
+    bounds_changed = (
+        abs(new_gx0) > tol
+        or abs(new_gy0) > tol
+        or abs(new_w - src_w) > tol
+        or abs(new_h - src_h) > tol
+    )
+    if not bounds_changed:
+        return (
+            kept_raw,
+            kept_clipped,
+            rebuilt_silhouette,
+            svg_domain,
+            kept_visible_paint_count,
+        )
+
+    dx_work = round((new_gx0 / factor) / grid_size) * grid_size
+    dy_work = round((new_gy0 / factor) / grid_size) * grid_size
+    if dx_work != 0.0 or dy_work != 0.0:
+        for item in kept_raw:
+            item["poly"] = _translate_on_grid(item["poly"], dx_work, dy_work, grid_size)
+        for item in kept_clipped:
+            item["geometry"] = _translate_on_grid(
+                item["geometry"], dx_work, dy_work, grid_size
+            )
+        rebuilt_silhouette = _translate_on_grid(
+            rebuilt_silhouette, dx_work, dy_work, grid_size
+        )
+
+    dx_source = dx_work * factor
+    dy_source = dy_work * factor
+    new_source_bbox = (src_x0 + dx_source, src_y0 + dy_source, new_w, new_h)
+    new_source_scale = float(target_width_mm) / new_w
+    new_source_viewport = (
+        (
+            source_viewport[0] - dx_source,
+            source_viewport[1] - dy_source,
+            source_viewport[2],
+            source_viewport[3],
+        )
+        if has_viewport and source_viewport is not None
+        else None
+    )
+    updated_domain = SvgCoordinateDomain(
+        svg_domain.source_grid_size,
+        new_source_scale,
+        new_source_bbox,
+        source_viewport_bounds=new_source_viewport,
+    )
+    return (
+        kept_raw,
+        kept_clipped,
+        rebuilt_silhouette,
+        updated_domain,
+        kept_visible_paint_count,
+    )
+
+
 def _invalid_result(reason_code: str) -> None:
     if reason_code == "empty_geometry":
         # Preserve VectorProcessor's established public error contract even
@@ -1240,12 +1412,29 @@ def analyze_native_svg(
     clipped_shapes = _visible_shapes(visible_metadata, visible_geometries)
     if not shape_data or not clipped_shapes:
         _invalid_result("empty_geometry")
+    (
+        shape_data,
+        clipped_shapes,
+        silhouette,
+        svg_domain,
+        kept_visible_paint_count,
+    ) = _filter_near_transparent_native_geometry(
+        shape_data=shape_data,
+        clipped_shapes=clipped_shapes,
+        silhouette=silhouette_geometries[0],
+        svg_domain=svg_domain,
+        target_width_mm=target_width_mm,
+        raw_visible_geometry_count=int(result.visible.geometry_count),
+        visible_rgba_f64=visible_metadata.rgba_f64,
+    )
     adapter_seconds = time.perf_counter() - adapter_started
 
     image_vectorizer_bounds = None
     if bool(getattr(result, "image_vectorizer_origin", False)):
-        viewport_bounds = tuple(
-            float(value) for value in result.viewport_bounds
+        viewport_bounds = (
+            svg_domain.source_viewport_bounds
+            if svg_domain.source_viewport_bounds is not None
+            else tuple(float(value) for value in result.viewport_bounds)
         )
         viewport_x, viewport_y, viewport_width, viewport_height = (
             viewport_bounds
@@ -1269,7 +1458,7 @@ def analyze_native_svg(
     return NativeSvgGeometry(
         shape_data=shape_data,
         clipped_shapes=clipped_shapes,
-        silhouette=silhouette_geometries[0],
+        silhouette=silhouette,
         scale_factor=svg_domain.mm_per_unit,
         bbox=svg_domain.bbox,
         svg_coordinate_domain=svg_domain,
@@ -1325,9 +1514,9 @@ def analyze_native_svg(
             "geos_version": str(shapely.geos_version_string),
             "native_fallback_reason": "",
             "native_input_paint_count": input_paint_count,
-            "native_raw_paint_count": int(result.raw.geometry_count),
-            "native_output_paint_count": int(result.visible.geometry_count),
-            "native_component_count": int(result.visible.component_count),
+            "native_raw_paint_count": len(shape_data),
+            "native_output_paint_count": kept_visible_paint_count,
+            "native_component_count": len(clipped_shapes),
             "native_hole_count": int(result.visible.hole_count),
             "native_unprintable_fragment_count": len(
                 unprintable_fragments

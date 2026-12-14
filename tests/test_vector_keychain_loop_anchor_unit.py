@@ -416,3 +416,73 @@ def test_resolve_keychain_anchor_endpoint_switches_center_by_active_vector_glb_r
     finally:
         store.clear_all()
         registry.clear_all()
+
+
+def test_native_vector_keychain_loop_ignores_near_transparent_corner_ghost(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Default native SVG path must exclude < 0.01 opacity ghosts from 3MF keychain placement."""
+    monkeypatch.setattr(config, "MODELS_DIR", str(tmp_path))
+    monkeypatch.setenv("LUMINA_VECTOR_SKIP_2D_PREVIEW", "1")
+    monkeypatch.setenv("LUMINA_MAX_WORKERS", "1")
+    svg = tmp_path / "badge_with_ghost.svg"
+    svg.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 70 70">'
+        '  <rect x="10" y="10" width="25" height="25" fill="#dc143c"/>'
+        '  <path d="M69 70 L70 69 L70 70 Z" fill="rgb(95%,92%,91%)" fill-opacity="0.007843"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    lut = tmp_path / "palette.json"
+    lut.write_text(
+        json.dumps(
+            {
+                "palette": ["White", "Red", "Yellow", "Blue"],
+                "color_mode": "4-Color (RYBW)",
+                "layer_order": "Top2Bottom",
+                "max_color_layers": 5,
+                "layer_height_mm": 0.08,
+                "entries": [
+                    {"rgb": [255, 255, 255], "recipe": ["White"] * 5},
+                    {"rgb": [220, 20, 60], "recipe": ["Red"] * 5},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = worker_generate_model(
+        str(svg),
+        str(lut),
+        {
+            "modeling_mode": config.ModelingMode.VECTOR,
+            "target_width_mm": 70.0,
+            "spacer_thick": 1.2,
+            "structure_mode": "Double-sided",
+            "color_mode": "4-Color (RYBW)",
+            "add_loop": True,
+            "loop_position_preset": "top-center",
+            "loop_width": 4.0,
+            "loop_length": 5.5,
+            "loop_hole": 2.5,
+            "loop_angle": 0.0,
+            "loop_pos": None,
+            "printer_id": "bambu-a1",
+            "enable_wipe_tower_auto_placement": False,
+        },
+    )
+    assert result["threemf_path"], result["status_msg"]
+    parts = _read_named_exported_parts(Path(result["threemf_path"]))
+    assert "Keychain_Loop" in parts
+    non_loop_xy = np.vstack(
+        [pts[:, :2] for name, entries in parts.items() if name != "Keychain_Loop" for pts, _ in entries]
+    )
+    loop_xy = parts["Keychain_Loop"][0][0][:, :2]
+    body_cx = float(non_loop_xy[:, 0].min() + non_loop_xy[:, 0].max()) / 2.0
+    body_span_x = float(non_loop_xy[:, 0].max() - non_loop_xy[:, 0].min())
+    loop_cx = float(loop_xy[:, 0].min() + loop_xy[:, 0].max()) / 2.0
+    # Main badge is 25 mm wide (+0.15 mm backing margin per side = 25.3 mm);
+    # without filtering the corner ghost it would span ~60.3 mm and pull the
+    # top-center loop toward the badge's top-right corner.
+    assert body_span_x < 26.0
+    assert loop_cx == pytest.approx(body_cx, abs=0.05)

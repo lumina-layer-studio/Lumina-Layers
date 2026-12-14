@@ -1684,7 +1684,7 @@ def _direct_path_visibility_requires_full_svg_parse(elem):
 _SVG_VISIBLE_OPACITY_THRESHOLD = 0.01
 
 
-def _parse_svg_opacity_scalar(raw_value):
+def _parse_svg_opacity_scalar(raw_value: object) -> float | None:
     """Parse an SVG opacity scalar, returning None when it is absent or invalid."""
 
     if raw_value is None:
@@ -1706,7 +1706,7 @@ def _parse_svg_opacity_scalar(raw_value):
     return min(max(parsed, 0.0), 1.0)
 
 
-def _svg_color_opacity(color):
+def _svg_color_opacity(color: object) -> float | None:
     """Return a normalized 0..1 opacity scalar from an svgelements Color."""
 
     if color is None:
@@ -1730,7 +1730,7 @@ def _svg_color_opacity(color):
     return None
 
 
-def _svg_element_attr_opacity(element, attr_name):
+def _svg_element_attr_opacity(element: object, attr_name: str) -> float | None:
     """Return an explicit or inherited SVG opacity attribute as 0..1, or None."""
 
     values = getattr(element, "values", None)
@@ -1765,14 +1765,14 @@ def _svg_element_attr_opacity(element, attr_name):
     return None
 
 
-def _svg_element_opacity(element):
+def _svg_element_opacity(element: object) -> float:
     """Return inherited SVG element opacity as a normalized 0..1 scalar."""
 
     opacity = _svg_element_attr_opacity(element, "opacity")
     return 1.0 if opacity is None else opacity
 
 
-def _svg_paint_opacity(element, paint_color, attr_name):
+def _svg_paint_opacity(element: object, paint_color: object, attr_name: str) -> float:
     """Return effective normalized 0..1 paint opacity for fill or stroke."""
 
     color_opacity = _svg_color_opacity(paint_color)
@@ -1836,7 +1836,7 @@ def _svg_element_hidden_by_visibility(element):
     return False
 
 
-def _direct_path_fill_rgb(fill_value):
+def _direct_path_fill_rgb(fill_value: object) -> tuple[int, int, int] | None:
     """Parse a direct path fill color into an RGB tuple."""
 
     value = str(fill_value or "").strip()

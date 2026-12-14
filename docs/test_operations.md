@@ -59,7 +59,7 @@ If behavior intentionally changes, update affected callers, regression tests, an
 `.github/workflows/test-suite.yml` runs every collected test, split into the marker tiers from `pytest.ini`:
 
 - fast: `python -m pytest -n auto -m "not slow and not integration and not release"`. `-n` uses `pytest-xdist` from `requirements-dev.txt`, so write files under `tmp_path`, not shared names.
-- slow: `-m "slow and not release"`. Use it for exhaustive matrices and single cases over about 10 s. Mark one heavy case with `pytest.param(..., marks=pytest.mark.slow)` rather than shrinking its coverage.
+- slow: `-m "slow and not integration and not release"`. Use it for exhaustive matrices and single cases over about 10 s. Mark one heavy case with `pytest.param(..., marks=pytest.mark.slow)` rather than shrinking its coverage.
 - integration: needs Postgres (`LUMINA_INTEGRATION_DB_URL`) or an external asset tree, and skips when absent.
 - release: perf timing, run only by `scripts/run_full_tests.py`.
 

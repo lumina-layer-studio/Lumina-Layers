@@ -213,7 +213,8 @@ class RepositoryRuleTests(unittest.TestCase):
                        "if True:\n    setup_module(None)\n"):
             with self.subTest(source=source):
                 self.assertEqual(self.rules(source), ["test_import_state"])
-        self.assertEqual(self.rules("saved = dict(app.dependency_overrides)\n"
+        self.assertEqual(self.rules("_saved_dependency_overrides = {}\n_saved_dependency_overrides.update(x)\n"
+                                    "saved = dict(app.dependency_overrides)\n"
                                     "def fixture():\n    app.dependency_overrides[get_store] = store\n"
                                     "def setup_module(module):\n    pass\n"), [])
 
@@ -238,8 +239,11 @@ class RepositoryRuleTests(unittest.TestCase):
                      "monkeypatch.setattr(module, name, 1, raising=False)"):
             self.assertEqual(self.rules(call + "\n"), ["monkeypatch_raising_false"])
         self.assertEqual(self.rules("monkeypatch.setattr(module, 'LIMIT', 1)\n"), [])
-        self.assertEqual(self.rules("monkeypatch.setattr(sys, 'frozen', True, raising=False)\n",
-                                    "tests/test_source_dependencies_unit.py"), [])
+        for call in ("monkeypatch.setattr(sys, 'frozen', True, raising=False)",
+                     "monkeypatch.setattr('sys.frozen', 'macosx_app', raising=False)"):
+            self.assertEqual(self.rules(call + "\n", "tests/test_source_dependencies_unit.py"), [])
+        self.assertEqual(self.rules("monkeypatch.setattr('sys.other', 'frozen', raising=False)\n",
+                                    "tests/test_source_dependencies_unit.py"), ["monkeypatch_raising_false"])
 
     def test_test_modules_stay_below_the_line_ceiling(self) -> None:
         self.assertEqual(self.rules("x = 1\n" * TEST_FILE_LINE_CEILING), [])

@@ -182,7 +182,7 @@ def test_concurrent_cleanup_keeps_final_file_until_last_postgres_owner(postgres_
     path = tmp_path / "layer.png"
     path.write_bytes(b"layer")
     alias = tmp_path / "alternative.png"
-    alias.symlink_to(path)
+    symlink_or_skip(alias, path)
     ids = [registry.register_path(f"session-{i}", str(alias if i % 2 else path)) for i in range(7)]
     ids.append(registry.register_path("last", str(path)))
     # A row from a previous server keeps its original spelling during a rolling upgrade.
@@ -206,7 +206,7 @@ def test_file_path_migration_preserves_legacy_downloads(postgres_engine, tmp_pat
     path = tmp_path / "cached.png"
     path.write_bytes(b"preview")
     alias = tmp_path / "old-spelling.png"
-    alias.symlink_to(path)
+    symlink_or_skip(alias, path)
     registry = PostgresFileRegistryBackend(postgres_engine)
     old = registry.register_path("old", str(alias))
     kept = registry.register_path("kept", str(path))

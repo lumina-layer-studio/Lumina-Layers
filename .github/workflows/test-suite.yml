@@ -2,7 +2,7 @@ name: Test Suite
 
 # Runs every collected test, split into tiers by pytest marker (see pytest.ini):
 #   fast         -m "not slow and not integration and not release"
-#   slow         -m "slow and not release": exhaustive matrices and >10 s cases
+#   slow         -m "slow and not integration and not release": exhaustive matrices and >10 s cases
 #   integration  needs Postgres or external asset trees; skipped here when absent
 #   release      perf timing, run only by scripts/run_full_tests.py
 # The focused jobs in layered-mesh-geometry.yml keep their Windows/macOS coverage.
@@ -31,7 +31,7 @@ jobs:
           - tier: fast
             marker: not slow and not integration and not release
           - tier: slow
-            marker: slow and not release
+            marker: slow and not integration and not release
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -83,7 +83,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
+      # One file at a time: backend-endpoint and health-probe both probe, release and
+      # re-bind loopback ports, which races when files run concurrently (about 6 s total).
       - name: Run every Electron main-process test
-        run: node --test electron/__tests__/*.test.cjs
+        run: node --test --test-concurrency=1 electron/__tests__/*.test.cjs
       - name: Run the workflow script self-tests
         run: node --test .github/scripts/*.test.cjs

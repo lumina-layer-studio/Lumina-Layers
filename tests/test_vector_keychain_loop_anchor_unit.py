@@ -265,3 +265,154 @@ def test_vector_keychain_loop_blocked_by_wide_outline_raises_validation_error(
                 "enable_wipe_tower_auto_placement": False,
             },
         )
+
+
+def test_worker_keychain_anchor_aligns_vector_anchor_to_segmented_preview_mask_center(
+    tmp_path: Path,
+) -> None:
+    import shapely
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+    from api.workers.keychain import worker_keychain_anchor
+    from core.keychain_attachment import LoopProfile, solve_vector_loop
+
+    # Main artwork sits at X=[10, 60], Y_screen=[10, 60] (center 35, -35),
+    # while a sub-pixel corner remnant at [69.95, 70] shifts vector body bounds
+    # center to (40, -40) without appearing in the 10 px/mm raster preview mask.
+    body_svg = unary_union([box(10.0, 10.0, 60.0, 60.0), box(69.95, 69.95, 70.0, 70.0)])
+    body_path = tmp_path / "keychain_vector_body.npy"
+    np.save(body_path, np.frombuffer(shapely.to_wkb(body_svg), dtype=np.uint8))
+
+    mask = np.zeros((700, 700), dtype=bool)
+    mask[100:600, 100:600] = True
+    mask_path = tmp_path / "mask_solid.npy"
+    np.save(mask_path, mask)
+    backing_path = tmp_path / "backing_mask.npy"
+    np.save(backing_path, mask)
+
+    profile = LoopProfile(width=4.0, length=5.5, hole=2.5, angle=0.0)
+    body_mm = shapely.affinity.scale(body_svg, 1.0, -1.0, origin=(0, 0))
+    expected_x, expected_y = solve_vector_loop(body_mm, profile, "top-center")
+
+    segmented_ax, segmented_ay = worker_keychain_anchor(
+        str(body_path),
+        str(backing_path),
+        0.1,
+        1.0,
+        profile,
+        "top-center",
+        preview_mask_path=str(mask_path),
+        use_raster_preview_center=True,
+    )
+    # Segmented GLB center in world space is (35.0, 35.0); canvas height is 70.0,
+    # so artwork coordinate (x, y) lives at world (x, y + 70.0).
+    assert 35.0 + segmented_ax == pytest.approx(expected_x, abs=1e-6)
+    assert 35.0 + segmented_ay == pytest.approx(expected_y + 70.0, abs=1e-6)
+
+    analytic_ax, analytic_ay = worker_keychain_anchor(
+        str(body_path),
+        str(backing_path),
+        0.1,
+        1.0,
+        profile,
+        "top-center",
+        preview_mask_path=str(mask_path),
+        use_raster_preview_center=False,
+    )
+    assert 40.0 + analytic_ax == pytest.approx(expected_x, abs=1e-6)
+    assert 30.0 + analytic_ay == pytest.approx(expected_y + 70.0, abs=1e-6)
+
+
+def test_resolve_keychain_anchor_endpoint_switches_center_by_active_vector_glb_renderer(
+    tmp_path: Path,
+) -> None:
+    import shapely
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+    from api.dependencies import get_file_registry, get_session_store, get_worker_pool
+    from api.file_registry import FileRegistry
+    from api.preview_cache_artifacts import externalize_preview_cache
+    from api.routers.converter import preview as preview_router
+    from api.session_store import SessionStore
+    from core.keychain_attachment import LoopProfile, solve_vector_loop
+
+    class _InlinePool:
+        async def submit(self, worker, *args):
+            return worker(*args)
+
+    store = SessionStore(ttl=600)
+    registry = FileRegistry()
+    app = FastAPI()
+    app.include_router(preview_router.router, prefix="/api/convert")
+    app.dependency_overrides[get_session_store] = lambda: store
+    app.dependency_overrides[get_file_registry] = lambda: registry
+    app.dependency_overrides[get_worker_pool] = _InlinePool
+
+    body_svg = unary_union([box(10.0, 10.0, 60.0, 60.0), box(69.95, 69.95, 70.0, 70.0)])
+    mask = np.zeros((700, 700), dtype=bool)
+    mask[100:600, 100:600] = True
+    profile = LoopProfile(width=4.0, length=5.5, hole=2.5, angle=0.0)
+    body_mm = shapely.affinity.scale(body_svg, 1.0, -1.0, origin=(0, 0))
+    expected_x, expected_y = solve_vector_loop(body_mm, profile, "top-center")
+
+    def _make_session(glb_renderer: str) -> str:
+        session_id = store.create()
+        raw_cache = {
+            "modeling_mode": config.ModelingMode.VECTOR,
+            "glb_renderer": glb_renderer,
+            "target_width_mm": 70.0,
+            "target_w": 700,
+            "target_h": 700,
+            "pixel_scale": 0.1,
+            "mask_solid": mask,
+            "backing_mask": mask,
+            "keychain_vector_body": np.frombuffer(shapely.to_wkb(body_svg), dtype=np.uint8),
+            "keychain_vector_mm_per_unit": 1.0,
+        }
+        store.put(
+            session_id,
+            "preview_cache",
+            externalize_preview_cache(session_id, store, raw_cache, root_dir=tmp_path),
+        )
+        return session_id
+
+    try:
+        with TestClient(app) as client:
+            seg_session = _make_session("segmented")
+            resp_seg = client.post(
+                "/api/convert/keychain-anchor",
+                json={
+                    "session_id": seg_session,
+                    "width": 4.0,
+                    "length": 5.5,
+                    "hole": 2.5,
+                    "angle": 0.0,
+                    "preset": "top-center",
+                },
+            )
+            assert resp_seg.status_code == 200, resp_seg.text
+            seg = resp_seg.json()
+            assert 35.0 + seg["x"] == pytest.approx(expected_x, abs=1e-6)
+            assert 35.0 + seg["y"] == pytest.approx(expected_y + 70.0, abs=1e-6)
+
+            ana_session = _make_session("vector_analytic")
+            resp_ana = client.post(
+                "/api/convert/keychain-anchor",
+                json={
+                    "session_id": ana_session,
+                    "width": 4.0,
+                    "length": 5.5,
+                    "hole": 2.5,
+                    "angle": 0.0,
+                    "preset": "top-center",
+                },
+            )
+            assert resp_ana.status_code == 200, resp_ana.text
+            ana = resp_ana.json()
+            assert 40.0 + ana["x"] == pytest.approx(expected_x, abs=1e-6)
+            assert 30.0 + ana["y"] == pytest.approx(expected_y + 70.0, abs=1e-6)
+    finally:
+        store.clear_all()
+        registry.clear_all()

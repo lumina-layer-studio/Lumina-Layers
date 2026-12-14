@@ -1681,6 +1681,9 @@ def _direct_path_visibility_requires_full_svg_parse(elem):
     return False
 
 
+_SVG_VISIBLE_OPACITY_THRESHOLD = 0.01
+
+
 def _parse_svg_opacity_scalar(raw_value):
     """Parse an SVG opacity scalar, returning None when it is absent or invalid."""
 
@@ -1689,6 +1692,8 @@ def _parse_svg_opacity_scalar(raw_value):
     value = str(raw_value).strip()
     if not value:
         return None
+    if value.lower().endswith("!important"):
+        value = value[: -len("!important")].strip()
     try:
         if value.endswith("%"):
             parsed = float(value[:-1].strip()) / 100.0
@@ -1701,22 +1706,83 @@ def _parse_svg_opacity_scalar(raw_value):
     return min(max(parsed, 0.0), 1.0)
 
 
-def _svg_element_opacity(element):
-    """Return inherited SVG element opacity as a normalized 0..1 scalar."""
+def _svg_color_opacity(color):
+    """Return a normalized 0..1 opacity scalar from an svgelements Color."""
+
+    if color is None:
+        return None
+    opacity = getattr(color, "opacity", None)
+    if opacity is not None:
+        try:
+            parsed = float(opacity)
+            if math.isfinite(parsed):
+                return min(max(parsed, 0.0), 1.0)
+        except (TypeError, ValueError):
+            pass
+    alpha = getattr(color, "alpha", None)
+    if alpha is not None:
+        try:
+            parsed = float(alpha)
+            if math.isfinite(parsed):
+                return min(max(parsed / 255.0, 0.0), 1.0)
+        except (TypeError, ValueError):
+            pass
+    return None
+
+
+def _svg_element_attr_opacity(element, attr_name):
+    """Return an explicit or inherited SVG opacity attribute as 0..1, or None."""
 
     values = getattr(element, "values", None)
     raw_values = []
+    raw_styles = []
     if isinstance(values, dict):
-        raw_values.append(values.get("opacity"))
+        raw_values.append(values.get(attr_name))
+        raw_styles.append(values.get("style"))
         attrs = values.get("attributes")
         if isinstance(attrs, dict):
-            raw_values.append(attrs.get("opacity"))
-    raw_values.append(getattr(element, "opacity", None))
+            raw_values.append(attrs.get(attr_name))
+            raw_styles.append(attrs.get("style"))
+    py_attr = attr_name.replace("-", "_")
+    raw_values.append(getattr(element, py_attr, None))
+    raw_styles.append(getattr(element, "style", None))
 
     for raw_value in raw_values:
         opacity = _parse_svg_opacity_scalar(raw_value)
         if opacity is not None:
             return opacity
+
+    for raw_style in raw_styles:
+        style = str(raw_style or "")
+        for declaration in style.split(";"):
+            name, sep, value = declaration.partition(":")
+            if not sep:
+                continue
+            if name.strip().lower() == attr_name:
+                opacity = _parse_svg_opacity_scalar(value)
+                if opacity is not None:
+                    return opacity
+    return None
+
+
+def _svg_element_opacity(element):
+    """Return inherited SVG element opacity as a normalized 0..1 scalar."""
+
+    opacity = _svg_element_attr_opacity(element, "opacity")
+    return 1.0 if opacity is None else opacity
+
+
+def _svg_paint_opacity(element, paint_color, attr_name):
+    """Return effective normalized 0..1 paint opacity for fill or stroke."""
+
+    color_opacity = _svg_color_opacity(paint_color)
+    attr_opacity = _svg_element_attr_opacity(element, attr_name)
+    if color_opacity is not None and attr_opacity is not None:
+        return min(color_opacity, attr_opacity)
+    if color_opacity is not None:
+        return color_opacity
+    if attr_opacity is not None:
+        return attr_opacity
     return 1.0
 
 
@@ -1778,8 +1844,8 @@ def _direct_path_fill_rgb(fill_value):
         return None
     try:
         color = Color(value)
-        alpha = getattr(color, "alpha", None)
-        if alpha is not None and float(alpha) < 0.01:
+        opacity = _svg_color_opacity(color)
+        if opacity is not None and opacity < _SVG_VISIBLE_OPACITY_THRESHOLD:
             return None
         return (int(color.red), int(color.green), int(color.blue))
     except VECTOR_HANDLED_ERRORS:
@@ -9090,9 +9156,10 @@ class VectorProcessor:
                 (),
             )
 
+            element_opacity = _svg_element_opacity(element)
             if (
                 _svg_element_hidden_by_visibility(element)
-                or _svg_element_opacity(element) < 0.01
+                or element_opacity < _SVG_VISIBLE_OPACITY_THRESHOLD
             ):
                 continue
 
@@ -9101,11 +9168,27 @@ class VectorProcessor:
                 and element.fill.value is not None
                 and str(element.fill.value).lower() != "none"
             )
+            if has_fill:
+                effective_fill_opacity = element_opacity * _svg_paint_opacity(
+                    element,
+                    element.fill,
+                    "fill-opacity",
+                )
+                if effective_fill_opacity < _SVG_VISIBLE_OPACITY_THRESHOLD:
+                    has_fill = False
             has_stroke = (
                 getattr(element, "stroke", None) is not None
                 and getattr(element.stroke, "value", None) is not None
                 and str(element.stroke.value).lower() != "none"
             )
+            if has_stroke:
+                effective_stroke_opacity = element_opacity * _svg_paint_opacity(
+                    element,
+                    getattr(element, "stroke", None),
+                    "stroke-opacity",
+                )
+                if effective_stroke_opacity < _SVG_VISIBLE_OPACITY_THRESHOLD:
+                    has_stroke = False
             stroke_rgb = None
             stroke_hex = None
             stroke_width = 0.0
@@ -9203,8 +9286,11 @@ class VectorProcessor:
                     # stroke-expansion path instead of discarding the element entirely.
                     # 跳过完全透明的填色（如 rgba(0,0,0,0)），它们代表"无填色"
                     # 而非黑色形状。若元素同时有可见描边，则走描边扩展路径。
-                    fill_alpha = getattr(element.fill, "alpha", None)
-                    if fill_alpha is not None and float(fill_alpha) < 0.01:
+                    fill_opacity = _svg_color_opacity(element.fill)
+                    if (
+                        fill_opacity is not None
+                        and (element_opacity * fill_opacity) < _SVG_VISIBLE_OPACITY_THRESHOLD
+                    ):
                         rgb = None
                         has_fill = False  # let stroke-only path handle it
                 except (AttributeError, TypeError, ValueError):

@@ -2485,12 +2485,27 @@ async def resolve_keychain_anchor(
     pixel_scale = metadata.get("pixel_scale")
     if not pixel_scale:
         pixel_scale = float(metadata["target_width_mm"]) / int(metadata["target_w"])
+    glb_renderer = metadata.get("glb_renderer")
+    use_raster_preview_center = is_vector and (
+        glb_renderer == "segmented"
+        or (
+            glb_renderer is None
+            and metadata.get("enable_smooth_vector_preview") is False
+        )
+    )
+    preview_mask_path = (
+        get_preview_cache_field_path(cache, "mask_solid")
+        if use_raster_preview_center
+        else None
+    )
     try:
         x, y = await pool.submit(
             worker_keychain_anchor,
             path, get_preview_cache_field_path(cache, "backing_mask"), float(pixel_scale),
             float(metadata["keychain_vector_mm_per_unit"]) if is_vector else None,
             LoopProfile(request.width, request.length, request.hole, request.angle), request.preset,
+            preview_mask_path,
+            use_raster_preview_center,
         )
     except FileNotFoundError as exc:
         raise preview_session_expired(PREVIEW_CACHE_UNAVAILABLE_DETAIL) from exc

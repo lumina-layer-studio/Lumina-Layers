@@ -1547,6 +1547,52 @@ class TestNormalizeContours:
         with pytest.raises(ValueError, match="No valid shapes found in SVG"):
             vp._parse_svg(str(svg_path), target_width_mm=20.0)
 
+    def test_svg_parser_skips_near_transparent_fills_and_strokes_while_keeping_semitransparent_paths(
+        self,
+        tmp_path,
+    ):
+        svg_path = tmp_path / "opacity_filter.svg"
+        svg_path.write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 70 70">'
+            '  <path d="M 69 70 L 70 69 L 70 70 Z" fill="rgb(95%,92%,91%)" fill-opacity="0.007843"/>'
+            '  <path d="M 0 0 L 5 0 L 5 5 L 0 5 Z" fill="#102030" fill-opacity="0.5%"/>'
+            '  <path d="M 0 10 L 5 10 L 5 15 L 0 15 Z" fill="#203040" opacity="0.1" fill-opacity="0.05"/>'
+            '  <path d="M 0 20 L 5 20 L 5 25 L 0 25 Z" fill="rgba(40,50,60,0.007843)"/>'
+            '  <path d="M 0 30 L 10 30" fill="none" stroke="#304050" stroke-width="2" stroke-opacity="0.005"/>'
+            '  <path d="M 10 10 L 20 10 L 20 20 L 10 20 Z" fill="#aa0000" fill-opacity="0.005" stroke="#00aa00" stroke-width="2" stroke-opacity="0.5"/>'
+            '  <path d="M 25 10 L 35 10 L 35 20 L 25 20 Z" fill="#112233" fill-opacity="0.15"/>'
+            '  <path d="M 40 10 L 50 10 L 50 20 L 40 20 Z" fill="#445566" fill-opacity="15%"/>'
+            "</svg>",
+            encoding="utf-8",
+        )
+        vp = VectorProcessor.__new__(VectorProcessor)
+        vp.sampling_precision = 0.02
+        vp._parse_expand_stroke_to_fill = True
+
+        shapes, _scale, _bbox = vp._parse_svg(str(svg_path), target_width_mm=70.0)
+        colors = [shape["color"] for shape in shapes]
+
+        assert colors == [(0, 170, 0), (17, 34, 51), (68, 85, 102)]
+
+    def test_direct_parser_skips_near_transparent_rgba_and_hex8_fills(self, tmp_path):
+        svg_path = tmp_path / "direct_rgba_ghost.svg"
+        svg_path.write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">'
+            '  <path d="M 19 20 L 20 19 L 20 20 Z" fill="rgba(244,235,234,0.007843)" fill-rule="nonzero"/>'
+            '  <path d="M 0 0 L 2 0 L 2 2 L 0 2 Z" fill="#00ff0002" fill-rule="nonzero"/>'
+            '  <path d="M 4 4 L 12 4 L 12 12 L 4 12 Z" fill="#ff000026" fill-rule="nonzero"/>'
+            "</svg>",
+            encoding="utf-8",
+        )
+        vp = VectorProcessor.__new__(VectorProcessor)
+        vp.sampling_precision = 0.02
+        vp._parse_expand_stroke_to_fill = False
+
+        shapes, _scale, _bbox = vp._parse_svg(str(svg_path), target_width_mm=20.0)
+        assert [shape["color"] for shape in shapes] == [(255, 0, 0)]
+
     def test_direct_parser_rejects_group_svg_before_gap_filter(self, tmp_path, monkeypatch):
         svg_path = tmp_path / "grouped.svg"
         svg_path.write_text(

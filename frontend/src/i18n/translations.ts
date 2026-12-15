@@ -2183,10 +2183,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "高度",
     en: "Height",
   },
-  crop_use_original: {
-    zh: "使用原图",
-    en: "Use original",
-  },
   crop_confirm: {
     zh: "确认裁剪",
     en: "Confirm crop",
@@ -8334,8 +8330,8 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     en: "Free",
   },
   crop_modal_use_original: {
-    zh: "取消",
-    en: "Cancel",
+    zh: "使用原图",
+    en: "Use Original",
   },
   crop_modal_confirm: {
     zh: "应用更改",

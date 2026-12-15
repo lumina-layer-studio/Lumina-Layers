@@ -118,6 +118,8 @@ import {
 import {
   getSvgImageRotation,
   isSvgImageFile,
+  renderRasterPng,
+  sourceCropRect,
   resolveRotatedImageSize,
   rotateImageFile,
   type ImageRotationDegrees,
@@ -2133,6 +2135,7 @@ export const DEFAULT_STATE: ConverterState = {
   modelBounds: null,
   enableCrop: loadEnableCrop(),
   cropModalOpen: false,
+  cropModalOrigin: "manual",
   isCropping: false,
   autoDetectColorsLoading: false,
   isLoading: false,
@@ -2646,6 +2649,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
             : currentState.modeling_mode,
           ...buildPreviewSessionResetState(currentState),
           cropModalOpen: shouldOpenCrop,
+          cropModalOrigin: "upload",
         });
         uploadImagePreview(file)
           .then(({ preview_url, width, height }) => {
@@ -2701,6 +2705,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         modeling_mode: modelingMode,
         ...buildPreviewSessionResetState(currentState),
         cropModalOpen: shouldOpenCrop,
+        cropModalOrigin: "upload",
       });
     }, { joinAsync: true }),
 
@@ -7598,9 +7603,23 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       }
     },
 
-    setCropModalOpen: (open: boolean) => set({ cropModalOpen: open }),
+    setCropModalOpen: (open: boolean) => {
+      const state = _get();
+      const acceptUpload = !open && state.cropModalOpen && state.cropModalOrigin === "upload";
+      set({
+        cropModalOpen: open,
+        cropModalOrigin: "manual",
+        ...(acceptUpload && resolveConverterSourceSelection(state).isReady
+          ? { previewAutoRefreshPending: true }
+          : {}),
+      });
+    },
 
-    submitCrop: documentCommand(async (x: number, y: number, width: number, height: number, rotation: 0 | ImageRotationDegrees = 0) => {
+    submitCrop: documentCommand(async (
+      x: number, y: number, width: number, height: number,
+      rotation: 0 | ImageRotationDegrees = 0,
+      sourceSize?: { width: number; height: number },
+    ) => {
       const state = _get();
       if (!state.imageFile) {
         set({ error: "No image file to crop" });
@@ -7608,21 +7627,32 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       }
       set({ isCropping: true, error: null });
       try {
-        // Keep rotation as a draft until the entire crop succeeds.
-        const cropSource = rotation && state.imagePreviewUrl
-          ? await rotateImageFile(state.imageFile, state.imagePreviewUrl, rotation)
-          : state.imageFile;
-        const response = await apiCropImage(
-          cropSource,
-          x,
-          y,
-          width,
-          height,
-        );
-        const croppedFullUrl = `${response.cropped_url}`;
-
-        // Fetch cropped image as Blob to create a new File
-        const blob = await downloadResourceBlob(croppedFullUrl);
+        const file = state.imageFile;
+        const url = state.imagePreviewUrl;
+        const heif = /\.hei[cf]$/i.test(file.name) || /^image\/hei[cf](?:-sequence)?(?:;|$)/i.test(file.type);
+        const local = url && url.startsWith("blob:") && !isRawFileConverter(file) && !heif && !isSvgImageFile(file);
+        let blob = local
+          ? await renderRasterPng(url, rotation, { x, y, width, height }).catch(() => null)
+          : null;
+        let ratio = width / height;
+        if (!blob && rotation && sourceSize) {
+          // A failed source decode cannot be reused to rotate before upload.
+          const rect = sourceCropRect(sourceSize, { x, y, width, height }, rotation);
+          const response = await apiCropImage(file, rect.x, rect.y, rect.width, rect.height);
+          const croppedUrl = URL.createObjectURL(await downloadResourceBlob(response.cropped_url));
+          try {
+            blob = await renderRasterPng(croppedUrl, rotation);
+          } finally {
+            URL.revokeObjectURL(croppedUrl);
+          }
+          const size = resolveRotatedImageSize(response.width, response.height, rotation);
+          ratio = size.width / size.height;
+        } else if (!blob) {
+          const cropSource = rotation && url ? await rotateImageFile(file, url, rotation) : file;
+          const response = await apiCropImage(cropSource, x, y, width, height);
+          blob = await downloadResourceBlob(response.cropped_url);
+          ratio = response.width / response.height;
+        }
         const sourceBaseName = state.imageFile.name.replace(/\.[^.]+$/, "") || "image";
         const croppedFile = new File([blob], `${sourceBaseName}_cropped.png`, {
           type: "image/png",
@@ -7642,9 +7672,6 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
 
         const newPreviewUrl = URL.createObjectURL(croppedFile);
 
-        // Update aspect ratio from cropped dimensions
-        const ratio = response.width / response.height;
-
         set({
           imageFile: croppedFile,
           imagePreviewUrl: newPreviewUrl,
@@ -7652,6 +7679,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           workshopSource: null,
           ...buildPreviewSessionResetState(currentState),
           cropModalOpen: false,
+          previewAutoRefreshPending: resolveConverterSourceSelection(currentState).isReady,
           isCropping: false,
         });
       } catch (err) {
@@ -7717,6 +7745,8 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           set({
             batchFiles: [],
             imageFile: lastFile,
+            cropModalOpen: state.enableCrop && !isSvgImageFile(lastFile),
+            cropModalOrigin: "upload",
             imagePreviewUrl: null,
             aspectRatio: null,
             workshopSource: null,
@@ -7760,6 +7790,8 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           set({
             batchFiles: [],
             imageFile: lastFile,
+            cropModalOpen: state.enableCrop && !isSvgImageFile(lastFile),
+            cropModalOrigin: "upload",
             imagePreviewUrl: previewUrl,
             aspectRatio: null,
             workshopSource: null,
@@ -7953,6 +7985,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
             previewAutoRefreshPending: false,
             previewRequestRevision: nextPreviewRevision,
             cropModalOpen: state.enableCrop,
+            cropModalOrigin: "upload",
             layerImages: [],
             layerImagesOpen: false,
             batchResult: null,
@@ -8019,6 +8052,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           previewAutoRefreshPending: false,
           previewRequestRevision: nextPreviewRevision,
           cropModalOpen: isSvg ? false : state.enableCrop,
+          cropModalOrigin: "upload",
           layerImages: [],
           layerImagesOpen: false,
           batchResult: null,

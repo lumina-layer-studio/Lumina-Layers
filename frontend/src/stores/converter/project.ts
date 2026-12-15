@@ -64,16 +64,19 @@ export function projectMaterialNames(state: Pick<ConverterState, "selectedMateri
 
 export function converterSourceKey(state: Pick<ConverterState,
   "source_version" | "lut_name" | "lut_names" | "selectedNativeBrandKey" | "selectedNativeDbNames" | "selectedMaterialDirNames" | "materialBackingMaterialDirName"
->): string {
-  return JSON.stringify(state.source_version === "material"
-    ? ["material", projectMaterialNames(state)]
-    : state.source_version === "native"
+>): string | string[] {
+  if (state.source_version === "material") return [...projectMaterialNames(state)];
+  return JSON.stringify(state.source_version === "native"
       ? ["native", state.selectedNativeBrandKey, state.selectedNativeDbNames]
       : ["legacy", state.lut_name, state.lut_names]);
 }
 
 export function boundProjectResources(state: ConverterState) {
-  return state.projectSourceKey === converterSourceKey(state)
+  const key = state.projectSourceKey;
+  const bound = state.source_version === "material"
+    ? Array.isArray(key) && projectMaterialNames(state).every(name => key.includes(name))
+    : key === converterSourceKey(state);
+  return bound
     ? { lut: state.projectLutFile, materials: state.projectMaterialArchiveFile }
     : { lut: null, materials: null };
 }

@@ -366,10 +366,11 @@ class ConvertPreviewRequest(LutSourceSelection, SvgHoleCompensationOptions):
     )
     hue_weight: float = Field(0.0, ge=0.0, le=1.0, description="色相保护权重 (0=纯色差, 0.5=推荐, 1.0=最强)")
     chroma_gate: float = Field(15.0, ge=0.0, le=50.0, description="暗色彩度门槛 (0=禁用, 15=默认)")
+    material_backing_material_dir_name: str | None = None
     material_backing_material_index: int | None = Field(
         None,
         ge=0,
-        description="耗材档案模式底板耗材索引（基于 selected_materials 的 0-based 索引）",
+        description="底板输出槽从 0 开始。独立底板须传目录名，槽号为 selected_materials 的长度。",
     )
     material_dynamic_layer_count_enabled: bool = Field(
         False,
@@ -619,10 +620,11 @@ class ConvertGenerateRequest(LutSourceSelection, CloisonneOptions):
     )
     hue_weight: float = Field(0.0, ge=0.0, le=1.0, description="色相保护权重 (0=纯色差, 0.5=推荐, 1.0=最强)")
     chroma_gate: float = Field(15.0, ge=0.0, le=50.0, description="暗色彩度门槛 (0=禁用, 15=默认)")
+    material_backing_material_dir_name: str | None = None
     material_backing_material_index: int | None = Field(
         None,
         ge=0,
-        description="耗材档案模式底板耗材索引（基于 selected_materials 的 0-based 索引）",
+        description="底板输出槽从 0 开始。独立底板须传目录名，槽号为 selected_materials 的长度。",
     )
     material_dynamic_layer_count_enabled: bool = Field(
         False,

@@ -26,7 +26,7 @@ from api.schemas.converter import ConvertGenerateRequest, ModelingMode
 from api.session_store import SessionStore
 from api.structured_logging import bind_session_id, get_logger
 from core.print_layers import resolve_layer_height_mm
-from core.material_lut_synthesis import infer_material_archive_base_channel_idx
+from core.material_lut_synthesis import infer_material_archive_base_channel_idx, material_output_names
 from core.model_surface.types import MODEL_SURFACE_ARTWORK_NO_OVERLAP
 from core.model_surface.validation import (
     MODEL_SURFACE_BOOLEAN_FAILED,
@@ -477,7 +477,9 @@ def _resolve_session_dynamic_material_settings(
         and session_values["material_dynamic_layer_count_enabled"]
         and "material_backing_material_index" in fields_set
     ):
-        selected_materials = session_data.get("selected_materials") or []
+        selected_materials = material_output_names(
+            session_data.get("selected_materials"), session_data.get("material_backing_material_dir_name"),
+        )
         session_backing_index = _resolve_material_backing_index(
             selected_materials,
             session_data.get("material_backing_material_index"),
@@ -844,6 +846,15 @@ def _require_preview_cache(
             )
             raise preview_session_expired(PREVIEW_CACHE_UNAVAILABLE_DETAIL) from exc
     return cache
+
+
+def _resolve_material_backing(names: list[str], index: int | None, name: str | None) -> tuple[int, str | None]:
+    if not name:
+        return _resolve_material_backing_index(names, index), None
+    slots = material_output_names(names, name)
+    if not names or (index is not None and index != slots.index(name)):
+        raise HTTPException(422, "Backing material does not match the requested slot.")
+    return slots.index(name), name if name not in names else None
 
 
 def _resolve_material_backing_index(

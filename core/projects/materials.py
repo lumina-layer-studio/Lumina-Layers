@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import io
 import json
 import lzma
@@ -49,7 +50,7 @@ def _solver_files(material: dict, stage: dict) -> dict[str, bytes]:
     summary = material.get("material_summary")
     if isinstance(summary, dict) and isinstance(summary.get("estimated_rgb"), list):
         rgb = summary["estimated_rgb"]
-        if len(rgb) >= 3:
+        if len(rgb) == 3 and all(type(v) in (float, int) and 0 <= v <= 255 for v in rgb):
             metadata["material_summary"] = {"estimated_rgb": [int(v) for v in rgb[:3]]}
     metadata["stage_a_params_file"] = "stage_a.json"
     return {
@@ -59,6 +60,27 @@ def _solver_files(material: dict, stage: dict) -> dict[str, bytes]:
             "substrates": [{"substrate_id": "white", "C0": white.tolist()}],
         }}),
     }
+
+
+def _identity(path: Path) -> tuple[int, int, int, int]:
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+
+def _capture(directory: Path) -> dict[str, bytes]:
+    # Library publication replaces the directory. Check it as well as both
+    # files so that an intervening replacement cannot join two revisions.
+    source = directory / "material.json"
+    before = _identity(directory), _identity(source)
+    if source.resolve().parent != directory:
+        raise ValueError("External material file")
+    material = _object(source.read_bytes())
+    path = files._resolve_stage_a_params_path(directory, {"stage_a_params_file": _stage_name(material)})
+    stage_before = _identity(path)
+    stage = _object(path.read_bytes())
+    if stage_before != _identity(path) or before != (_identity(directory), _identity(source)):
+        raise OSError("Material changed during capture")
+    return _solver_files(material, stage)
 
 
 def pack_material_source(directory_names: list[str], *, materials_dir: str | None = None) -> bytes:
@@ -74,13 +96,7 @@ def pack_material_source(directory_names: list[str], *, materials_dir: str | Non
                 name, directory.relative_to(root.resolve()).as_posix(),
             )):
                 raise ValueError("Internal material directory")
-            source = directory / "material.json"
-            if source.resolve().parent != directory:
-                raise ValueError("External material file")
-            material = _object(source.read_bytes())
-            stage = _stage_name(material)
-            path = files._resolve_stage_a_params_path(directory, {"stage_a_params_file": stage})
-            payload = _solver_files(material, _object(path.read_bytes()))
+            payload = _capture(directory)
             records = []
             for filename, data in payload.items():
                 member = f"materials/{name}/{filename}"
@@ -102,10 +118,19 @@ def pack_material_source(directory_names: list[str], *, materials_dir: str | Non
 
 
 def _stage_name(material: dict) -> str:
-    return _relative(material.get("stage_a_params_file", "stage_A_parameters.json"))
+    return _relative(material.get("stage_a_params_file") or "stage_A_parameters.json")
 
 
-def _verify_package(package: dict, prefix: str, members: dict[str, bytes]) -> None:
+def _file_key(path: str) -> tuple[str, str]:
+    # Keep material directory identity exact while tolerating filename case.
+    directory, _, filename = path.rpartition("/")
+    return directory, filename.casefold()
+
+
+def _verify_package(package: dict, prefix: str, member: Callable[[str], bytes]) -> None:
+    for key in ("material_id", "revision_id"):
+        if not isinstance(package.get(key), str) or not package[key].strip():
+            raise ValueError("Invalid package identity")
     records = package.get("files")
     if not isinstance(records, list) or not records:
         raise MaterialSourceError("missing_material_file")
@@ -117,8 +142,9 @@ def _verify_package(package: dict, prefix: str, members: dict[str, bytes]) -> No
         path = _relative(record.get("path"))
         if path in seen or not path.startswith(prefix):
             raise ValueError("Invalid package path")
+        record["path"] = path
         seen.add(path)
-        data = members[path]
+        data = member(path)
         if (record.get("bytes") is not None and int(record["bytes"]) != len(data)
                 or record.get("sha256") != bundle._sha256_bytes(data)):
             raise MaterialSourceError("integrity_mismatch")
@@ -130,13 +156,13 @@ def _verify_package(package: dict, prefix: str, members: dict[str, bytes]) -> No
     if len(roles) != 2:
         raise MaterialSourceError("missing_material_file")
     metadata = prefix + "material.json"
-    if (roles["material_archive"] != metadata
-            or roles["stage_a_parameters"] != prefix + _stage_name(_object(members[metadata]))
+    if (_file_key(roles["material_archive"]) != _file_key(metadata)
+            or _file_key(roles["stage_a_parameters"]) != _file_key(prefix + _stage_name(_object(member(metadata))))
             or package.get("content_hash") != bundle._material_content_hash_from_file_records(records)):
         raise MaterialSourceError("integrity_mismatch")
 
 
-def _read_snapshot(data: bytes) -> dict[str, dict[str, bytes]]:
+def _read_snapshot(data: bytes, required_names: list[str] | None) -> dict[str, dict[str, bytes]]:
     if len(data) > bundle.material_package_max_archive_bytes():
         raise ValueError("Oversized material archive")
     members = {}
@@ -154,13 +180,22 @@ def _read_snapshot(data: bytes) -> dict[str, dict[str, bytes]]:
 
     bundle_name = bundle._MATERIAL_BUNDLE_MANIFEST_FILENAME
     export_name = bundle._MATERIAL_EXPORT_MANIFEST_FILENAME
-    # A folder-wrapped export was accepted by the original importer.
+    # A single raw brand can look like a wrapper. Preserve exact names
+    # referenced by the recipe before trying the legacy one-folder layout.
+    members = {k: v for k, v in members.items() if not k.startswith((".", "__MACOSX/"))}
     roots = {path.split("/")[0] for path in members}
     if len(roots) == 1:
         wrapper = next(iter(roots)) + "/"
-        if any(wrapper + name in members for name in (bundle_name, export_name)) or (
-            wrapper != "materials/" and any(path.startswith(wrapper + "materials/") for path in members)
-        ):
+        archives = {path.rsplit("/", 1)[0] for path in members if path.casefold().endswith("/material.json")}
+        required = {_relative(name) for name in required_names or []}
+        wrapped_raw = (
+            wrapper != "materials/" and archives and not required.intersection(archives)
+            and (any(wrapper + name in archives for name in required)
+                 or all(name.count("/") >= 2 for name in archives))
+        )
+        if (any(wrapper + name in members for name in (bundle_name, export_name))
+                or any(path.startswith(wrapper + "materials/") for path in members)
+                or wrapped_raw):
             members = {path.removeprefix(wrapper): value for path, value in members.items()}
     return _material_payloads(members)
 
@@ -169,13 +204,24 @@ def _material_payloads(members: dict[str, bytes]) -> dict[str, dict[str, bytes]]
     bundle_name = bundle._MATERIAL_BUNDLE_MANIFEST_FILENAME
     export_name = bundle._MATERIAL_EXPORT_MANIFEST_FILENAME
     base = "materials/" if any(path.startswith("materials/") for path in members) else ""
+    # Older archives were read on case-insensitive filesystems.
+    folded = {}
+    for path in members:
+        key = _file_key(path)
+        if key in folded:
+            raise ValueError("Ambiguous material archive path")
+        folded[key] = path
+
+    def member(path: str) -> bytes:
+        return members[folded[_file_key(path)]]
+
     names = []
     if export_name in members:
         export = _object(members[export_name])
         if export.get("kind") != "lumina_material_export" or not isinstance(export.get("directory_names"), list):
             raise ValueError("Invalid material export")
-        names = [_relative(name) for name in export["directory_names"]]
-        if not names or export.get("material_count", len(names)) != len(names):
+        names = list(dict.fromkeys(_relative(name) for name in export["directory_names"]))
+        if not names or export.get("material_count", len(names)) not in (len(names), len(export["directory_names"])):
             raise MaterialSourceError("integrity_mismatch")
     if bundle_name in members:
         manifest = _object(members[bundle_name])
@@ -190,7 +236,7 @@ def _material_payloads(members: dict[str, bytes]) -> dict[str, dict[str, bytes]]
             name = _relative(package.get("local_directory"))
             if name in verified:
                 raise ValueError("Duplicate material package")
-            _verify_package(package, f"materials/{name}/", members)
+            _verify_package(package, f"materials/{name}/", member)
             verified.append(name)
         if manifest.get("material_count", len(verified)) != len(verified):
             raise MaterialSourceError("integrity_mismatch")
@@ -198,8 +244,11 @@ def _material_payloads(members: dict[str, bytes]) -> dict[str, dict[str, bytes]]
             raise MaterialSourceError("integrity_mismatch")
         names = verified
     elif export_name not in members:
-        names = [path.removeprefix(base).removesuffix("/material.json") for path in members
-                 if path.startswith(base) and path.endswith("/material.json")]
+        directories = {path.removeprefix(base).rsplit("/", 1)[0] for path in members
+                       if path.startswith(base) and path.casefold().endswith("/material.json")}
+        names = sorted(name for name in directories if not any(
+            parent.as_posix() in directories for parent in Path(name).parents
+        ))
     if not names:
         raise MaterialSourceError("missing_material_file")
     result = {}
@@ -207,15 +256,15 @@ def _material_payloads(members: dict[str, bytes]) -> dict[str, dict[str, bytes]]
         if not name or name in result:
             raise ValueError("Invalid material name")
         prefix = base + name + "/"
-        material = _object(members[prefix + "material.json"])
-        result[name] = _solver_files(material, _object(members[prefix + _stage_name(material)]))
+        material = _object(member(prefix + "material.json"))
+        result[name] = _solver_files(material, _object(member(prefix + _stage_name(material))))
     return result
 
 
-def unpack_material_source(data: bytes, directory: Path) -> str:
+def unpack_material_source(data: bytes, directory: Path, required_names: list[str] | None = None) -> str:
     """Validate the entire archive before creating any session files."""
     try:
-        snapshot = _read_snapshot(data)
+        snapshot = _read_snapshot(data, required_names)
     except MaterialSourceError:
         raise
     except KeyError as exc:
@@ -224,7 +273,7 @@ def unpack_material_source(data: bytes, directory: Path) -> str:
             NotImplementedError, EOFError, zlib.error) as exc:
         raise MaterialSourceError("corrupt_archive") from exc
 
-    directory.mkdir(parents=True, exist_ok=True)
+    directory.mkdir(exist_ok=False)
     index = {}
     for number, (name, payload) in enumerate(snapshot.items()):
         index[name] = str(number)

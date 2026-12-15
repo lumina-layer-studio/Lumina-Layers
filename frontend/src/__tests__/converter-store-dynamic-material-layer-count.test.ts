@@ -198,6 +198,14 @@ describe("converter store dynamic material layer count", () => {
       materialLayerBenefitCurve: [STALE_BENEFIT_POINT],
     });
   });
+  it("refreshes a fixed preview when an independent backing slot is added or removed", () => {
+    useConverterStore.setState({ selectedMaterialDirNames: ["red", "blue"], materialBackingMaterialDirName: "blue" });
+    for (const name of ["white", "blue"]) {
+      seedPreviewArtifacts();
+      useConverterStore.getState().setMaterialBackingMaterialDirName(name);
+      expectPreviewArtifactsCleared();
+    }
+  });
   it("keeps fixed-mode backing selection behavior unchanged", () => {
     useConverterStore.setState({
       source_version: "material",

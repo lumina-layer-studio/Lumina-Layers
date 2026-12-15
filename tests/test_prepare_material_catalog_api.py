@@ -47,7 +47,7 @@ def test_cancelled_request_keeps_project_materials_until_worker_finishes(
         class Pool:
             async def submit(self, worker, *args):
                 assert worker is preview.worker_prepare_material_catalog
-                assert args == (["red", "white"], 1, 0.08, 5, 9, str(embedded))
+                assert args == (["red", "white"], 1, 0.08, 5, 9, str(embedded), None)
                 started.set()
                 await finish.wait()
                 assert embedded.is_dir()

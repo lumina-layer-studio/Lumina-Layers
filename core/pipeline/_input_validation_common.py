@@ -190,7 +190,11 @@ def _apply_material_archive_branch(
         return "error"
 
     try:
-        materials = load_materials(selected_materials, **({"materials_dir": ctx["materials_dir"]} if ctx.get("materials_dir") else {}))
+        from core.material_lut_synthesis import material_output_names, with_independent_backing
+
+        backing = ctx.get("material_backing_material_dir_name")
+        output_names = material_output_names(selected_materials, backing)
+        materials = load_materials(output_names, **({"materials_dir": ctx["materials_dir"]} if ctx.get("materials_dir") else {}))
     except (FileNotFoundError, ValueError) as exc:
         ctx["error"] = f"[ERROR] Failed to load materials: {exc}"
         return "error"
@@ -229,6 +233,10 @@ def _apply_material_archive_branch(
     ctx["color_layers"] = material_layer_count
     ctx["layer_height_mm"] = material_layer_height
     ctx["material_base_channel_idx"] = base_channel_idx
+    if len(output_names) > len(selected_materials):
+        ctx["material_base_channel_idx"] = len(selected_materials)
+        materials = (with_independent_backing(materials, backing)
+                     if ctx.get("material_dynamic_layer_count_enabled") else materials[:-1])
     ctx["_material_params"] = materials
     ctx["material_source"] = "material_archive"
 

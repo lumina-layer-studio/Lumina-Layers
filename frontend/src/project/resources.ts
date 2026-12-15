@@ -16,6 +16,13 @@ export async function restoreProjectTemplate(template: File) {
   return response.data;
 }
 
+export async function validateProjectMaterials(materials: File, names: string[]): Promise<void> {
+  const form = new FormData();
+  form.append("project_materials", materials);
+  for (const name of names) form.append("directory_names", name);
+  await apiClient.post("/projects/material-source/validate", form, { timeout: 60_000 });
+}
+
 export async function captureConverterResources(state: ConverterState): Promise<{ lut: File | null; materials: File | null }> {
   const bound = boundProjectResources(state);
   if (state.source_version === "material") {

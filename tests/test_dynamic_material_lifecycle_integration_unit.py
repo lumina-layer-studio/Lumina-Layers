@@ -429,3 +429,74 @@ def test_fixed_archive_exports_color_and_grayscale_relief_with_a_longer_region_r
         registry.clear_all()
         store.clear_all(registry=registry)
         client.close()
+
+
+@pytest.mark.parametrize("backing,index", [(None, 0), ("red", 0), ("blue", 1), ("white", 2)])
+def test_embedded_backing_preview_to_download(backing: str | None, index: int) -> None:
+    from core.projects.materials import pack_material_source
+
+    archive = pack_material_source(["red", "blue", "white"], materials_dir=str(_FIXTURE_MATERIALS))
+    app = create_app()
+    store, registry, pool = SessionStore(ttl=1800), FileRegistry(), _InlineWorkerPool()
+    pool.max_workers = 1
+    app.dependency_overrides[get_session_store] = lambda: store
+    app.dependency_overrides[get_file_registry] = lambda: registry
+    app.dependency_overrides[get_worker_pool] = lambda: pool
+    client = TestClient(app)
+    params = {
+        "material_source": "material_archive", "selected_materials": ["red", "blue"],
+        "material_layer_height_mm": 0.08, "material_dynamic_layer_count_enabled": True,
+        "material_min_layer_count": 5, "material_max_layer_count": 7,
+    }
+    if backing:
+        params["material_backing_material_index"] = index
+    if index == 2:
+        params["material_backing_material_dir_name"] = backing
+    files = {"project_materials": ("materials.zip", archive)}
+    try:
+        response = client.post("/api/convert/prepare-material-catalog", files=files, data=params)
+        assert response.status_code == 200, response.text
+        response = client.post("/api/convert/preview", files={**files, "image": _png_upload_from_fixture()},
+                               data={**params, "target_width_mm": 10, "modeling_mode": "high-fidelity"})
+        assert response.status_code == 200, response.text
+        preview = response.json()
+        sid = preview["session_id"]
+        session = store.get(sid)
+        assert session["selected_materials"] == ["red", "blue"]
+        assert session["material_backing_material_index"] == index
+        recipes = preview["material_dynamic_recipes"]
+        assert recipes
+        for item in recipes:
+            assert set(item["actual_recipe_top_to_bottom"]) <= {0, 1}
+            assert item["print_recipe_top_to_bottom"][item["actual_layer_count"]:] == [index] * item["padding_layer_count"]
+        if index == 2:
+            replacement = client.post("/api/convert/replace-color", json={
+                "session_id": sid, "selected_color": _hex(recipes[0]["matched_srgb"]), "replacement_color": "#787878",
+            })
+            assert replacement.status_code == 200, replacement.text
+            assert all(set(item["actual_recipe_top_to_bottom"]) <= {0, 1}
+                       for item in replacement.json()["material_dynamic_recipes"])
+        response = client.post("/api/convert/generate", json={"session_id": sid, "params": {
+            **params, "lut_name": "__material_archive__", "target_width_mm": 10,
+            "modeling_mode": "high-fidelity", "color_layers": 7, "layer_height_mm": 0.08,
+        }})
+        assert response.status_code == 200, response.text
+        download = client.get(response.json()["download_url"])
+        assert download.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(download.content)) as model:
+            assert model.testzip() is None
+            assert "3D/3dmodel.model" in model.namelist()
+        if index == 2:
+            batch = client.post("/api/convert/batch", files={**files, "images": _png_upload_from_fixture()},
+                                data={**params, "material_dynamic_layer_count_enabled": False,
+                                      "material_layer_count": 5, "target_width_mm": 10,
+                                      "modeling_mode": "high-fidelity", "printer_id": "bambu-x1c"})
+            assert batch.status_code == 200, batch.text
+            assert batch.json()["results"][0]["status"] == "success", batch.text
+            with zipfile.ZipFile(io.BytesIO(client.get(batch.json()["download_url"]).content)) as model:
+                assert b"fixture-white" in model.read("Metadata/model_settings.config")
+    finally:
+        client.close()
+        store.clear_all()
+        registry.clear_all()
+        app.dependency_overrides.clear()

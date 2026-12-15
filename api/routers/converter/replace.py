@@ -96,6 +96,8 @@ from core.material_cache import DEFAULT_GRID_RESOLUTION, load_material_solver_ca
 from core.material_lut_synthesis import (
     infer_material_archive_base_channel_idx,
     load_multiple_materials,
+    material_output_names,
+    with_independent_backing,
     solve_image_colors_optimal,
 )
 from core.material_color_solver import MITM_MAX_LAYER_COUNT, predict_material_recipe_srgb
@@ -493,15 +495,17 @@ def _preview_cache_transaction_with_history(
 
 def _recalc_matched_rgb_for_padded_pixels(
     *,
-    updated_rgb,
-    material_matrix,
-    non_override_mask,
+    updated_rgb: np.ndarray,
+    material_matrix: np.ndarray,
+    non_override_mask: np.ndarray,
     session_data: dict,
     layer_height_mm: float,
     substrate: str,
 ) -> None:
     import numpy as np
-    selected_materials = session_data.get('selected_materials') or []
+    selected_materials = material_output_names(
+        session_data.get("selected_materials"), session_data.get("material_backing_material_dir_name"),
+    )
     try:
         materials = load_multiple_materials(selected_materials, **({"materials_dir": session_data["project_materials_dir"]} if session_data.get("project_materials_dir") else {}))
     except Exception:
@@ -1112,6 +1116,8 @@ def _sync_material_archive_matrix_for_diff(
             )
         return
 
+    independent = session_data.get("material_backing_material_dir_name") if dynamic_enabled else None
+    selected_materials = material_output_names(selected_materials, independent)
     try:
         materials = load_multiple_materials(selected_materials, **({"materials_dir": session_data["project_materials_dir"]} if session_data.get("project_materials_dir") else {}))
     except (FileNotFoundError, OSError, TypeError, ValueError) as exc:
@@ -1189,7 +1195,7 @@ def _sync_material_archive_matrix_for_diff(
             target_rgb_map=target_rgb_map,
             solid_mask=np.asarray(cache.get("mask_solid"), dtype=bool),
             material_matrix=np.asarray(material_matrix),
-            materials=materials,
+            materials=with_independent_backing(materials, independent),
             backing_material_index=backing_index,
             layer_height_mm=layer_height_mm,
             substrate=substrate,
@@ -4683,7 +4689,9 @@ def predict_recipe(
             # fallback so multi-layer recipes predict correctly.
             # 耗材档案会话：使用 Beer-Lambert 前向模型计算多层叠层后的真实颜色，
             # 替代之前仅返回最顶层颜色的简单兜底。
-            selected_materials = session_data.get("selected_materials") or []
+            selected_materials = material_output_names(
+                session_data.get("selected_materials"), session_data.get("material_backing_material_dir_name"),
+            )
             try:
                 materials = load_multiple_materials(selected_materials, **({"materials_dir": session_data["project_materials_dir"]} if session_data.get("project_materials_dir") else {}))
                 prediction_recipe = list(request.recipe)
@@ -5026,7 +5034,7 @@ def _prepare_dynamic_manual_recipe(
         )
     selected_materials = session_data.get("selected_materials") or []
     backing_index = _resolve_material_backing_index(
-        selected_materials,
+        material_output_names(selected_materials, session_data.get("material_backing_material_dir_name")),
         session_data.get("material_backing_material_index"),
     )
     if any(
@@ -5099,7 +5107,7 @@ def _resolve_dynamic_region_actual_recipe(
         )
     try:
         backing_index = _resolve_material_backing_index(
-            selected_materials,
+            material_output_names(selected_materials, session_data.get("material_backing_material_dir_name")),
             session_data.get("material_backing_material_index"),
         )
     except HTTPException:
@@ -5474,7 +5482,9 @@ def apply_recipe_override(
                         "No predictive runtime is available for virtual materials"
                     )
                 if is_material_archive:
-                    selected_materials = session_data.get("selected_materials") or []
+                    selected_materials = material_output_names(
+                        session_data.get("selected_materials"), session_data.get("material_backing_material_dir_name"),
+                    )
                     try:
                         materials = load_multiple_materials(selected_materials, **({"materials_dir": session_data["project_materials_dir"]} if session_data.get("project_materials_dir") else {}))
                         prediction_recipe = (

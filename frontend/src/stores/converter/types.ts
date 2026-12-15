@@ -263,7 +263,7 @@ export interface ConverterDocumentState {
 export interface ConverterSourceRuntimeState {
   modelSurfacePreviewUrl: string | null;
   imagePreviewUrl: string | null;
-  projectSourceKey: string | null;
+  projectSourceKey: string | string[] | null;
   projectResourceSessionIds: string[];
   aspectRatio: number | null;
   conversionParameterContext: "defaults" | "restoring" | "project";

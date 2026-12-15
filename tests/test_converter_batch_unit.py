@@ -1142,7 +1142,8 @@ class TestBatchWorkerPoolSubmit:
             assert params["cloisonne_options"] is None
 
     @pytest.mark.parametrize("portable", [False, True])
-    def test_batch_submits_material_archive_source_to_worker(self, portable: bool, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("independent", [False, True])
+    def test_batch_submits_material_archive_source_to_worker(self, portable: bool, independent: bool, tmp_path: Path) -> None:
         """Batch endpoint forwards material-archive source params to worker."""
         _mock_pool.submit = AsyncMock(
             return_value=_make_worker_result("material.png", 30.0, 20.0),
@@ -1177,7 +1178,8 @@ class TestBatchWorkerPoolSubmit:
                     "material_layer_count": "7",
                     "material_layer_height_mm": "0.06",
                     "material_grid_resolution": "33",
-                    "material_backing_material_index": "1",
+                    "material_backing_material_index": "2" if independent else "1",
+                    **({"material_backing_material_dir_name": "Backing/White"} if independent else {}),
                     "material_dynamic_layer_count_enabled": "true",
                     "material_min_layer_count": "6",
                     "material_max_layer_count": "9",
@@ -1204,7 +1206,8 @@ class TestBatchWorkerPoolSubmit:
         assert worker_args["material_layer_count"] == 7
         assert worker_args["material_layer_height_mm"] == 0.06
         assert worker_args["material_grid_resolution"] == 33
-        assert worker_args["material_backing_material_index"] == 1
+        assert worker_args["material_backing_material_index"] == (2 if independent else 1)
+        assert worker_args["material_backing_material_dir_name"] == ("Backing/White" if independent else None)
         assert worker_args["separate_backing"] is True
         assert worker_args["material_dynamic_layer_count_enabled"] is True
         assert worker_args["material_min_layer_count"] == 6

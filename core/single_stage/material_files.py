@@ -191,16 +191,20 @@ def resolve_saved_material_dir(base_dir: Path, directory_name: str) -> Path:
     """
     normalized = _normalize_relative_directory_name(directory_name)
     index_path = base_dir / PROJECT_MATERIALS_INDEX
-    if index_path.is_file():
-        index = _load_json_object(index_path, "Invalid project material index")
+    try:
+        raw_index = index_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        candidate = base_dir / normalized
+    else:
+        index = json.loads(raw_index)
+        if not isinstance(index, dict):
+            raise ValueError("Invalid project material index")
         if normalized not in index:
             raise MaterialNotInProject("Material not in project")
         slot = index[normalized]
         if not isinstance(slot, str) or not re.fullmatch(r"0|[1-9][0-9]{0,5}", slot):
             raise ValueError("Invalid project material slot")
         candidate = base_dir / slot
-    else:
-        candidate = base_dir / normalized
     try:
         resolved = candidate.resolve()
         root_resolved = base_dir.resolve()

@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import zipfile
+from typing import Any, Callable, TypeVar
 
 from fastapi import HTTPException, UploadFile
 
@@ -54,6 +55,20 @@ async def _read_resource(upload: UploadFile) -> bytes:
     return data
 
 
+_T = TypeVar("_T")
+
+
+async def _stage_in_thread(function: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
+    # A cancelled await does not stop the executor. Join the writer before
+    # removing its session tree, including on Windows with open file handles.
+    job = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    try:
+        return await asyncio.shield(job)
+    except asyncio.CancelledError:
+        await asyncio.gather(job, return_exceptions=True)
+        raise
+
+
 async def stage_project_resources(
     lut: UploadFile | None,
     materials: UploadFile | None,
@@ -72,15 +87,15 @@ async def stage_project_resources(
         materials_dir = None
         if lut is not None:
             try:
-                lut_path = await asyncio.to_thread(unpack_lut_source, await _read_resource(lut), root / "lut")
+                lut_path = await _stage_in_thread(unpack_lut_source, await _read_resource(lut), root / "lut")
             except (ValueError, KeyError, OSError, zipfile.BadZipFile) as exc:
                 raise HTTPException(422, f"Invalid project color resources: {exc}") from exc
         if materials is not None:
             try:
-                materials_dir = await asyncio.to_thread(
-                    unpack_material_source, await _read_resource(materials), root / "materials",
+                materials_dir = await _stage_in_thread(
+                    unpack_material_source, await _read_resource(materials), root / "materials", selected_materials,
                 )
-                await asyncio.to_thread(load_multiple_materials, selected_materials, materials_dir=materials_dir)
+                await _stage_in_thread(load_multiple_materials, selected_materials, materials_dir=materials_dir)
             except (ValueError, OSError) as exc:
                 raise material_resource_error(exc, "open") from exc
         return ProjectResources(str(root), lut_path, materials_dir)

@@ -11,7 +11,7 @@ import type { ConverterRecipe } from "../../recipe/types";
 import { DEFAULT_STATE, useConverterStore, converterDocumentHistory } from "../../stores/converter";
 import { editorCommitResultStateFromResponse, selectionStateFromDocument } from "../../stores/converter/editorState";
 import {
-  captureProjectSettings, converterSourceKey, PROJECT_SETTING_KEYS, resolveConverterSettings,
+  captureProjectSettings, converterSourceKey, projectMaterialNames, PROJECT_SETTING_KEYS, resolveConverterSettings,
   type ProjectConverterSettings,
 } from "../../stores/converter/project";
 import { previewResultState } from "../../stores/converter/previewResult";
@@ -26,7 +26,7 @@ import { rememberDerivedImageSource, resolveSourceFile } from "../../utils/sourc
 import { getSvgImageRotation, restoreSvgImageRotation, SVG_ROTATION_MODEL_VERSION, type ImageRotationDegrees } from "../../utils/imageRotation";
 import { fileAsset, projectFile } from "../assets";
 import { newProjectIdentity } from "../identity";
-import { captureConverterResources, captureProjectTemplate, restoreProjectTemplate } from "../resources";
+import { captureConverterResources, captureProjectTemplate, restoreProjectTemplate, validateProjectMaterials } from "../resources";
 import type { JsonObject, ProjectAsset, ProjectSnapshot, WorkflowDocument } from "../types";
 import { assertRestoreIsCurrent, type PreparedProjectRestore, type ProjectAdapter, type ProjectRestoreContext } from "./types";
 import { legacyConverterPayload, legacyHasOrderedEdits, replayLegacyConverter } from "./legacyConverter";
@@ -36,6 +36,7 @@ const SCHEMA = 2;
 
 export interface ConverterPayload {
   recipe: ConverterRecipe;
+  packedMaterialNames?: string[];
   settings: ProjectConverterSettings;
   files: { primary: string | null; original: string | null; heightmap: string | null; wireMap?: string | null; editor: string | null; lut: string | null; materials: string | null; model: string | null; template: string | null; batch: string[] };
   model: { enabled: boolean; faceIndex: number | null; rotation: ConverterState["modelSurfaceModelRotation"]; placement: ConverterState["modelSurfacePlacement"] };
@@ -150,6 +151,9 @@ async function capture(options: { allowGenerating?: boolean } = {}) {
   }
   const payload: ConverterPayload = {
     recipe: exportConverterRecipe(state, settings),
+    ...(resources.materials ? { packedMaterialNames:
+      resources.materials === state.projectMaterialArchiveFile && Array.isArray(state.projectSourceKey)
+        ? state.projectSourceKey : projectMaterialNames(state) } : {}),
     settings: { ...captureProjectSettings(settings), custom3mfTemplateId: files.template ? null : settings.custom3mfTemplateId }, files,
     model: { enabled: state.modelSurfaceEnabled, faceIndex: selectedFaceIndex(state), rotation: state.modelSurfaceModelRotation, placement: state.modelSurfacePlacement },
     nativeBrand: portableNativeBrand(state),
@@ -223,7 +227,9 @@ async function prepareRestore(snapshot: ProjectSnapshot, context: ProjectRestore
     modelSurfaceEnabled: payload.model.enabled,
     modelSurfaceFile: model, modelSurfacePlacement: payload.model.placement, modelSurfaceModelRotation: payload.model.rotation,
   };
-  state.projectSourceKey = converterSourceKey(state);
+  state.projectSourceKey = materials && Array.isArray(payload.packedMaterialNames)
+    && payload.packedMaterialNames.every(name => typeof name === "string")
+    ? [...new Set([...payload.packedMaterialNames, ...projectMaterialNames(state)])] : converterSourceKey(state);
   if (document.schemaVersion === 1 && legacyHasOrderedEdits(document)) {
     state.replacement_regions = []; state.colorRemapMap = {}; state.recipe_overrides = [];
   }
@@ -231,6 +237,10 @@ async function prepareRestore(snapshot: ProjectSnapshot, context: ProjectRestore
   let templateSessionId: string | null = null;
   let submittedSmooth: boolean | null = null;
   try {
+    if (materials && (!image || !payload.editor.hadPreview) && state.selectedMaterialDirNames.length) {
+      await validateProjectMaterials(materials, projectMaterialNames(state));
+      assertRestoreIsCurrent(context);
+    }
     const template = projectFile(snapshot, files.template ?? null);
     if (template) {
       const restored = await restoreProjectTemplate(template);

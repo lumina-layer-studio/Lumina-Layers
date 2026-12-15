@@ -1,3 +1,4 @@
+import { boundProjectResources } from "../../stores/converter/project";
 import { useRef, useEffect, useMemo, useState, useCallback } from "react";
 import { ScissorsIcon } from "@heroicons/react/24/outline";
 import { effectiveViewingFace, viewingFaceLock } from "../../stores/converter/sources";
@@ -858,7 +859,7 @@ export default function BasicSettings() {
   }, [materialLibraryLoadAttempt, source_version, materialLibraryNeeded]);
 
   useEffect(() => {
-    if (source_version !== "material" || !materialLibraryLoaded) return;
+    if (source_version !== "material" || !materialLibraryLoaded || boundProjectResources(useConverterStore.getState()).materials) return;
     const { names: reconciled, changed } = reconcileDirectoryNames(
       selectedMaterialDirNames,
       materialLibrary,
@@ -1028,19 +1029,18 @@ export default function BasicSettings() {
     () => new Map(materialLibrary.map((mat) => [mat.directory_name, savedMaterialIdentity(mat, lang, filamentMarket).name])),
     [materialLibrary, lang, filamentMarket],
   );
+  const packedNames = useConverterStore(s => boundProjectResources(s).materials && Array.isArray(s.projectSourceKey)
+    ? s.projectSourceKey : null);
   const materialBackingOptions = useMemo(
     () =>
-      selectedMaterialDirNames.map((dirName, index) => ({
+      [...new Set([...selectedMaterialDirNames, ...(packedNames ?? []), ...(materialBackingMaterialDirName ? [materialBackingMaterialDirName] : [])])].map((dirName, index) => ({
         label: `${index + 1}. ${materialNameLookup.get(dirName) ?? dirName}`,
         value: dirName,
       })),
-    [selectedMaterialDirNames, materialNameLookup],
+    [selectedMaterialDirNames, materialNameLookup, packedNames, materialBackingMaterialDirName],
   );
   const resolvedMaterialBackingDirName =
-    materialBackingMaterialDirName &&
-    selectedMaterialDirNames.includes(materialBackingMaterialDirName)
-      ? materialBackingMaterialDirName
-      : (inferDefaultMaterialBackingDirName(selectedMaterialDirNames) ?? "");
+    materialBackingMaterialDirName || inferDefaultMaterialBackingDirName(selectedMaterialDirNames) || "";
   const workshopColorLibrary =
     workshopSource === null
       ? null

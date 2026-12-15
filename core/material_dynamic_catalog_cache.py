@@ -295,7 +295,7 @@ def build_dynamic_catalog_cache_key(
         raise ValueError("algorithm_version must not be empty")
 
     return DynamicCatalogCacheKey(
-        algorithm_version=normalized_version,
+        algorithm_version=normalized_version + ("/backing-only" if materials[backing_index].backing_only else ""),
         candidate_source_version=HYBRID_CANDIDATE_ALGORITHM_VERSION,
         palette_descriptor=_serialized_palette(materials),
         backing_material_descriptor=_serialized_material(

@@ -1197,11 +1197,12 @@ def _build_dynamic_candidate_catalog_from_runtimes(
     config: DynamicMaterialSolveConfig,
     runtime_loader: MaterialRuntimeLoader,
 ) -> tuple[DynamicCandidateCatalog, int, tuple[int, ...]]:
-    canonical_to_user = np.asarray(
-        canonical_palette_order(materials),
-        dtype=np.int32,
-    )
-    if canonical_to_user.shape != (len(materials),):
+    # Catalog canonicalization can move the backing anywhere. Enumerate
+    # only paint slots, then map their recipes back before simulating padding.
+    slots = [i for i, material in enumerate(materials) if not material.backing_only]
+    candidates = [materials[i] for i in slots]
+    canonical_to_user = np.asarray(slots, dtype=np.int32)[list(canonical_palette_order(candidates))]
+    if canonical_to_user.shape != (len(candidates),):
         raise ValueError("canonical palette mapping has an invalid shape")
     substrate_linear = (
         np.ones(3, dtype=np.float64)
@@ -1224,7 +1225,7 @@ def _build_dynamic_candidate_catalog_from_runtimes(
         report_worker_stage("dynamic_runtime_load", row_count=before_count)
         try:
             loaded = runtime_loader(
-                materials,
+                candidates,
                 layer_count,
                 layer_height_mm,
                 substrate,
@@ -1252,7 +1253,7 @@ def _build_dynamic_candidate_catalog_from_runtimes(
         canonical_recipes = _runtime_recipes_canonical(
             runtime,
             layer_count=layer_count,
-            material_count=len(materials),
+            material_count=len(candidates),
         )
         report_worker_stage("dynamic_catalog_prediction", row_count=len(canonical_recipes))
         padding_count = config.max_layer_count - layer_count

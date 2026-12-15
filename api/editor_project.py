@@ -27,7 +27,7 @@ from api.editor_snapshot_archive import read_snapshot, write_snapshot
 from core.edit_projection import EditProjectionGrid
 from core.native_svg_adapter import svg_vector_requires_raster_compositing
 from config import normalize_svg_pixels_per_mm
-from core.material_lut_synthesis import infer_material_archive_base_channel_idx
+from core.material_lut_synthesis import infer_material_archive_base_channel_idx, material_output_names
 from utils.lut_manager import LUTManager
 
 EDITOR_PROJECT_MAX_BYTES = 512 * 1024 * 1024
@@ -73,7 +73,8 @@ def _binding(session: dict[str, Any], cache: dict[str, Any]) -> dict[str, Any]:
     if session.get("material_source") == "material_archive":
         # Recipe editing adds LUTMetadata to material caches. Bind both the
         # fresh preview and edited checkpoint to the original material channels.
-        slot_names = list(cache.get("slot_names") or selected_materials)[:len(selected_materials)]
+        outputs = material_output_names(selected_materials, session.get("material_backing_material_dir_name"))
+        slot_names = list(cache.get("slot_names") or outputs)[:len(outputs)]
         base_index = session.get("material_backing_material_index")
         if base_index is None:
             base_index = infer_material_archive_base_channel_idx(
@@ -82,7 +83,7 @@ def _binding(session: dict[str, Any], cache: dict[str, Any]) -> dict[str, Any]:
         metadata = {
             "palette": {
                 str(slot): {"material": str(material)}
-                for slot, material in zip(slot_names, selected_materials, strict=True)
+                for slot, material in zip(slot_names, outputs, strict=True)
             },
             "base_channel_idx": int(base_index),
             "layer_order": "Top2Bottom",

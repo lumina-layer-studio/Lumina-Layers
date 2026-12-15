@@ -148,3 +148,195 @@ def test_failures_are_redacted_and_remove_session(tmp_path, monkeypatch, caplog,
     assert not list(temp.iterdir())
     assert any(getattr(record, "error_code", None) == code for record in caplog.records)
     assert "PrivateBrand" not in caplog.text
+
+
+def _members(data: bytes) -> dict[str, bytes]:
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        return {key: archive.read(key) for key in archive.namelist()}
+
+
+@pytest.mark.parametrize("kind", ["raw_wrapper", "hidden_wrapper", "history", "legacy_case"])
+def test_legacy_project_layouts(tmp_path: Path, kind: str) -> None:
+    name = "Brand/Red"
+    _material(tmp_path, name)
+    members = _members(pack_material_source([name], materials_dir=str(tmp_path)))
+    if kind == "hidden_wrapper":
+        members["lumina_material_export.json"] = json.dumps({
+            "kind": "lumina_material_export", "directory_names": [name],
+        }).encode()
+        members = {"Folder/" + key: data for key, data in members.items()}
+        members.update({".DS_Store": b"-", "__MACOSX/Folder/._material.json": b"-"})
+    else:
+        prefix = ("Folder/" if kind == "raw_wrapper" else "materials/") + name + "/"
+        stage = "STAGE_a_PARAMETERS.JSON" if kind == "legacy_case" else "stage_A_parameters.json"
+        members = {
+            prefix + "material.json": b'{"material_name":"Red","stage_a_params_file":null}',
+            prefix + stage: members["materials/Brand/Red/stage_a.json"],
+        }
+        if kind == "history":
+            members[prefix + "runs/001/material.json"] = b"{}"
+        if kind == "legacy_case":
+            members["lumina_material_export.json"] = json.dumps({
+                "kind": "lumina_material_export", "directory_names": [name, name], "material_count": 1,
+            }).encode()
+    staged = _open(_zip(members), [name])
+    try:
+        assert load_materials([name], materials_dir=staged.materials_dir)[0].name == "Red"
+        assert json.loads((Path(staged.materials_dir) / material_files.PROJECT_MATERIALS_INDEX).read_bytes()) == {name: "0"}
+    finally:
+        resources.discard_project_resources(staged)
+
+
+@pytest.mark.parametrize("field", [None, "material_id", "revision_id"])
+def test_windows_manifest_paths_and_identity(tmp_path: Path, field: str | None) -> None:
+    _material(tmp_path, "Red")
+    members = _members(pack_material_source(["Red"], materials_dir=str(tmp_path)))
+    members["materials/Red/STAGE_A.JSON"] = members.pop("materials/Red/stage_a.json")
+    key = "lumina_material_bundle.json"
+    manifest = json.loads(members[key])
+    package = manifest["packages"][0]
+    for record in package["files"]:
+        record["path"] = record["path"].replace("/", "\\")
+    if field:
+        package[field] = " " if field == "revision_id" else 123
+    members[key] = json.dumps(manifest).encode()
+    if field:
+        with pytest.raises(HTTPException) as error:
+            _open(_zip(members), ["Red"])
+        assert error.value.detail["code"] == "corrupt_archive"
+    else:
+        resources.discard_project_resources(_open(_zip(members), ["Red"]))
+
+
+@pytest.mark.parametrize("value", [-1, 256, float("nan"), float("inf"), None])
+def test_invalid_preview_rgb_is_discarded(tmp_path: Path, value: float | None) -> None:
+    _material(tmp_path, "Red")
+    path = tmp_path / "Red/material.json"
+    metadata = json.loads(path.read_bytes())
+    metadata["material_summary"]["estimated_rgb"][1] = value
+    path.write_text(json.dumps(metadata))
+    data = pack_material_source(["Red"], materials_dir=str(tmp_path))
+    assert "material_summary" not in json.loads(_members(data)["materials/Red/material.json"])
+    resources.discard_project_resources(_open(data, ["Red"]))
+
+
+def test_replacement_between_identity_and_stage_read_aborts_capture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _material(tmp_path, "Red")
+    original = Path.read_bytes
+
+    def replace_after_read(path: Path) -> bytes:
+        data = original(path)
+        if path == tmp_path / "Red/material.json":
+            path.parent.rename(tmp_path / "old")
+            _material(tmp_path, "Red")
+            stage = tmp_path / "Red/data/参数.json"
+            stage.write_bytes(original(stage).replace(b"0.1", b"0.9"))
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", replace_after_read)
+    with pytest.raises(OSError, match="changed during capture"):
+        pack_material_source(["Red"], materials_dir=str(tmp_path))
+
+
+def test_unreadable_project_index_is_filesystem_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _material(tmp_path, "Red")
+    data = pack_material_source(["Red"], materials_dir=str(tmp_path))
+    original = Path.read_text
+
+    def deny_index(path: Path, **kwargs: object) -> str:
+        if path.name == material_files.PROJECT_MATERIALS_INDEX:
+            raise PermissionError("index")
+        return original(path, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", deny_index)
+    with pytest.raises(HTTPException) as error:
+        _open(data, ["Red"])
+    assert error.value.detail["code"] == "filesystem_error"
+
+
+def test_cancel_joins_unpack_before_cleanup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    started, finish = threading.Event(), threading.Event()
+    monkeypatch.setattr(resources, "TEMP_DIR", str(tmp_path))
+
+    def delayed(data: bytes, destination: Path, names: list[str]) -> str:
+        started.set()
+        assert finish.wait(5)
+        destination.mkdir(parents=True)
+        return str(destination)
+
+    monkeypatch.setattr(resources, "unpack_material_source", delayed)
+
+    async def cancel() -> None:
+        task = asyncio.create_task(resources.stage_project_resources(None, UploadFile(file=io.BytesIO(b"x")), ["Red"]))
+        assert await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        await asyncio.sleep(0)
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(cancel())
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("index,backing,expected", [(None, None, 0), (1, None, 1), (2, "Backing/White", 2), (2, "Absent", None)])
+def test_project_catalog_backing(tmp_path: Path, index: int | None, backing: str | None, expected: int | None) -> None:
+    from api.dependencies import get_worker_pool
+    from api.routers.converter import preview
+    from core.pipeline._input_validation_common import _apply_material_archive_branch
+    import logging
+
+    names = ["Brand/Red", "Blue"]
+    for name in [*names, "Backing/White"]:
+        _material(tmp_path, name)
+    data = pack_material_source([*names, "Backing/White"], materials_dir=str(tmp_path))
+
+    class Pool:
+        async def submit(self, worker, *args):
+            assert args[:2] == (names, expected)
+            assert args[-1] == backing
+            for dynamic in (False, True):
+                ctx = {"selected_materials": names, "material_backing_material_index": expected,
+                       "material_backing_material_dir_name": backing, "materials_dir": args[-2],
+                       "material_dynamic_layer_count_enabled": dynamic}
+                assert _apply_material_archive_branch(ctx, log=logging.getLogger(), event_prefix="test") == "validated"
+                assert ctx["slot_names"][expected] == ["Red", "Blue", "White"][expected]
+                assert [m.directory_name for m in ctx["_material_params"] if not m.backing_only] == names
+            return True
+
+    app = FastAPI()
+    app.include_router(preview.router)
+    app.dependency_overrides[get_worker_pool] = Pool
+    fields = dict(selected_materials=names, material_min_layer_count=5, material_max_layer_count=6, material_layer_height_mm=.08)
+    if index is not None:
+        fields["material_backing_material_index"] = index
+    if backing:
+        fields["material_backing_material_dir_name"] = backing
+    with TestClient(app) as client:
+        response = client.post("/prepare-material-catalog", data=fields, files={"project_materials": ("m.zip", data)})
+    if expected is None:
+        assert response.status_code == 422
+        assert response.json()["detail"]["code"] == "material_not_in_project"
+    else:
+        assert response.json() == {"cached": True}
+
+
+def test_draft_requires_embedded_backing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _material(tmp_path, "Red")
+    data = pack_material_source(["Red"], materials_dir=str(tmp_path))
+    temp = tmp_path / "sessions"
+    temp.mkdir()
+    monkeypatch.setattr(resources, "TEMP_DIR", str(temp))
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        for names in [["Red"], ["Red", "Backing/White"]]:
+            response = client.post("/api/projects/material-source/validate", data={"directory_names": names},
+                                   files={"project_materials": ("materials.zip", data)})
+            if len(names) == 1:
+                assert response.status_code == 204
+            else:
+                assert response.json()["detail"]["code"] == "material_not_in_project"
+            assert not list(temp.iterdir())

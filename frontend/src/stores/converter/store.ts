@@ -3333,7 +3333,8 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       const state = _get();
       const currentBacking = state.materialBackingMaterialDirName;
       const nextBacking =
-        currentBacking && names.includes(currentBacking)
+        currentBacking && (names.includes(currentBacking) ||
+          (boundProjectResources(state).materials && !state.selectedMaterialDirNames.includes(currentBacking)))
           ? currentBacking
           : inferDefaultMaterialBackingDirName(names);
       const selectionUnchanged =
@@ -3478,7 +3479,12 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
     }),
     setMaterialBackingMaterialDirName: documentCommand((name: string | null) => {
       persistMaterialBackingMaterialDirName(name);
-      if (isDynamicMaterialActive(_get())) {
+      const state = _get();
+      const changesSlots = state.source_version === "material" && state.selectedMaterialDirNames.length > 0 &&
+        name !== state.materialBackingMaterialDirName && [state.materialBackingMaterialDirName, name].some(
+          backing => backing && !state.selectedMaterialDirNames.includes(backing),
+        );
+      if (isDynamicMaterialActive(state) || changesSlots) {
         set({
           materialBackingMaterialDirName: name,
           ...buildPreviewSessionResetState(_get(), true),

@@ -1100,7 +1100,8 @@ class TestSessionContainsPreviewCache:
             for value in cache_ref["metadata"].values()
         )
 
-    def test_preview_compacts_material_matrix_before_externalizing(self) -> None:
+    @pytest.mark.parametrize("independent", [False, True])
+    def test_preview_compacts_material_matrix_before_externalizing(self, independent: bool) -> None:
         """Material matrices should not keep int32 when a smaller signed dtype fits."""
         buf = _make_test_image_buf()
         material_matrix = np.full((80, 120, 9), 17, dtype=np.int32)
@@ -1137,7 +1138,8 @@ class TestSessionContainsPreviewCache:
                     "material_min_layer_count": "6",
                     "material_max_layer_count": "9",
                     "material_delta_e00_tolerance": "0.4",
-                    "material_backing_material_index": "1",
+                    "material_backing_material_index": "18" if independent else "1",
+                    **({"material_backing_material_dir_name": "Backing/White"} if independent else {}),
                 },
             )
 
@@ -1146,7 +1148,9 @@ class TestSessionContainsPreviewCache:
         submitted = dict(
             zip(inspect.signature(worker_generate_preview).parameters, call_args[1:])
         )
-        assert submitted["material_backing_material_index"] == 1
+        assert submitted["material_backing_material_index"] == (18 if independent else 1)
+        assert submitted["material_backing_material_dir_name"] == ("Backing/White" if independent else None)
+        assert len(submitted["selected_materials"]) == 18
         assert submitted["material_dynamic_layer_count_enabled"] is True
         assert submitted["material_min_layer_count"] == 6
         assert submitted["material_max_layer_count"] == 9

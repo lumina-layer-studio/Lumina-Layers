@@ -1,6 +1,14 @@
 import { apiErrorToVisibleMessage } from "../api/client";
 import { translations } from "../i18n/translations";
 
+const materialProjectErrorKeys = [
+  "project_material_corrupt_archive",
+  "project_material_missing_material_file",
+  "project_material_integrity_mismatch",
+  "project_material_material_not_in_project",
+  "project_material_filesystem_error",
+] as const;
+
 const workshopProjectErrorKeys = [
   "workshop_project_snapshots_unsupported",
   "workshop_project_save_disconnected",
@@ -14,6 +22,9 @@ export function workshopProjectError(key: typeof workshopProjectErrorKeys[number
 /** User-facing explanations; callers keep the original error in details. */
 export function projectErrorMessage(cause: unknown, t: (key: string) => string): string {
   const message = cause instanceof Error ? cause.message : String(cause);
+  const materialKey = materialProjectErrorKeys.find(key =>
+    translations[key].en === message || translations[key].zh === message);
+  if (materialKey) return t(materialKey);
   const workshopErrorKey = workshopProjectErrorKeys.find((key) => translations[key].en === message);
   if (workshopErrorKey) return t(workshopErrorKey);
   if (/Project catalog update failed/.test(message)) return t("project_error_catalog");

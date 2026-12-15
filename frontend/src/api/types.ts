@@ -390,6 +390,7 @@ export interface RegionRecipeRequest {
 }
 
 export interface RegionRecipeEntry {
+  virtual_materials?: VirtualMaterial[];
   region_id: string;
   recipe: number[];
   color_layers: number;

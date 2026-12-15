@@ -215,7 +215,7 @@ def resolve_export_material_selection(
 
                 backing_index = _resolve_material_archive_backing_color_id(
                     material_output_names(source.get("selected_materials"), source.get("material_backing_material_dir_name")),
-                    params.get("material_backing_material_index"),
+                    source.get("material_backing_material_index", params.get("material_backing_material_index")),
                 )
             else:
                 color_config = ColorSystem.get(str(params.get("color_mode") or "4-Color (RYBW)"))

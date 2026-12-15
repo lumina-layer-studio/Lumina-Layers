@@ -498,6 +498,21 @@ describe("CustomRecipeDialog", () => {
     expect(payload.recipe).toEqual([4, 4]);
   });
 
+  it("keeps a restored virtual channel local when reapplying a material recipe", async () => {
+    converterStoreState.source_version = "material";
+    const virtuals = [{ name: "Black", hex: "#111111" }];
+    fetchRegionRecipeMock.mockResolvedValueOnce({
+      recipes: [{ recipe: [2, 2], virtual_materials: virtuals }],
+    });
+    applyRecipeOverrideMock.mockResolvedValueOnce(applyResponse());
+    renderDialog();
+    await waitFor(() => expect(screen.getAllByTitle("Black").length).toBeGreaterThan(0));
+    fireEvent.click(screen.getByRole("button", { name: "recipe_custom_apply" }));
+    expect(applyRecipeOverrideMock).toHaveBeenCalledWith(expect.objectContaining({
+      recipe: [2, 2], virtual_materials: virtuals,
+    }));
+  });
+
   it("uses selected material count for virtual primaries while material archive session palette is loading", async () => {
     // Material-archive mode now shows materials in original order without
     // canonical-primary grouping. When palette is empty, effectivePalette

@@ -65,7 +65,13 @@ async def _stage_in_thread(function: Callable[..., _T], *args: Any, **kwargs: An
     try:
         return await asyncio.shield(job)
     except asyncio.CancelledError:
-        await asyncio.gather(job, return_exceptions=True)
+        # A second cancellation must not cancel the join or its executor task.
+        joined = asyncio.gather(job, return_exceptions=True)
+        while not joined.done():
+            try:
+                await asyncio.shield(joined)
+            except asyncio.CancelledError:
+                continue
         raise
 
 

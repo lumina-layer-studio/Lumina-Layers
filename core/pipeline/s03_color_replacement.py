@@ -312,108 +312,10 @@ def _prepare_authoritative_material_override(
     )
 
 
-def _extend_ctx_palette_with_virtuals(
-    ctx: dict,
-    lut_palette_length: int,
-    virtual_registry: list[dict[str, str]],
-) -> None:
-    """Append user-declared virtual materials to the pipeline palette.
-
-    把用户声明的虚拟耗材追加进 pipeline 的 ``slot_names`` /
-    ``preview_colors`` / ``color_conf``，让下游 s07 / s08 / s09 按新索引渲染。
-
-    The registry is a list of ``{"name", "hex"}`` dicts; the ``k``-th entry
-    lands at channel index ``lut_palette_length + k`` so the material_matrix
-    writes in s03 stay consistent with the palette the meshers read later.
-
-    Args:
-        ctx: Pipeline context; mutated in place.
-        lut_palette_length: Native LUT palette length; virtuals start after.
-        virtual_registry: Deduped ordered list of virtual materials.
-    """
-    if not virtual_registry:
-        return
-    # CRITICAL: in the raster pipeline ``ctx["color_conf"]`` /
-    # ``ctx["preview_colors"]`` / ``ctx["slot_names"]`` may be direct
-    # references into ``ColorSystem.get(color_mode)`` (see
-    # ``p01_preview_validation`` and ``s01_input_validation``). Appending in
-    # place would permanently pollute the process-wide ColorSystem dict for
-    # every subsequent request handled by this worker — manifesting as
-    # transparent channels collapsing into opaque blocks, s07 over-counting
-    # materials, and non-override regions losing their recipes. Copy-on-write
-    # the containers before we extend them.
-    # 栅格管线里这三个 ctx 键常常直接指向进程级共享的 ColorSystem dict，
-    # 就地 ``append`` 会永久污染后续请求（表现为透明失效、模型变方块、
-    # 非 override 区域丢配方）。先 copy-on-write 再追加。
-    slot_names_src = ctx.get("slot_names")
-    slot_names = (
-        list(slot_names_src)
-        if isinstance(slot_names_src, (list, tuple))
-        else []
-    )
-    ctx["slot_names"] = slot_names
-    preview_colors_src = ctx.get("preview_colors")
-    preview_colors = (
-        dict(preview_colors_src) if isinstance(preview_colors_src, dict) else {}
-    )
-    ctx["preview_colors"] = preview_colors
-    color_conf_src = ctx.get("color_conf")
-    color_conf = (
-        dict(color_conf_src) if isinstance(color_conf_src, dict) else {}
-    )
-    ctx["color_conf"] = color_conf
-    conf_preview_src = color_conf.get("preview")
-    conf_preview = (
-        dict(conf_preview_src) if isinstance(conf_preview_src, dict) else {}
-    )
-    color_conf["preview"] = conf_preview
-    conf_slots_src = color_conf.get("slots")
-    conf_slots = (
-        list(conf_slots_src)
-        if isinstance(conf_slots_src, (list, tuple))
-        else []
-    )
-    color_conf["slots"] = conf_slots
-
-    for offset, material in enumerate(virtual_registry):
-        cache_index = lut_palette_length + offset
-        try:
-            r, g, b = _hex_to_rgb_tuple(material["hex"])
-        except (ValueError, TypeError, KeyError):
-            continue
-        rgba = [int(r), int(g), int(b), 255]
-        preview_colors[cache_index] = rgba
-        conf_preview[cache_index] = rgba
-        name = str(material.get("name") or f"Virtual_{offset}")
-        while len(slot_names) < cache_index:
-            slot_names.append(f"Slot_{len(slot_names)}")
-        if len(slot_names) == cache_index:
-            slot_names.append(name)
-        else:
-            slot_names[cache_index] = name
-        while len(conf_slots) < cache_index:
-            conf_slots.append(f"Slot_{len(conf_slots)}")
-        if len(conf_slots) == cache_index:
-            conf_slots.append(name)
-        else:
-            conf_slots[cache_index] = name
-
-
-def _resolve_recipe_native_palette_length(
-    ctx: dict,
-    lut_metadata: object | None,
-) -> int:
-    """Return the number of real source channels before virtual materials.
-
-    In normal LUT sessions this is ``len(lut_metadata.palette)``. In
-    material-archive sessions there is no LUT metadata in the generation
-    worker, so the selected material count is the native palette length and
-    user-declared virtual materials must start after it.
-
-    普通 LUT 会话用 ``lut_metadata.palette`` 的长度；耗材档案生成 worker
-    没有 LUT metadata，此时已选耗材数量就是原生通道数，虚拟耗材必须从
-    这个数量之后开始编号。
-    """
+def _resolve_recipe_native_palette_length(ctx: dict, lut_metadata: object | None) -> int:
+    """Count editable recipe channels, excluding a backing-only output."""
+    if ctx.get("material_source") == "material_archive" and ctx.get("selected_materials"):
+        return len(ctx["selected_materials"])
     palette = getattr(lut_metadata, "palette", None) if lut_metadata is not None else None
     if palette:
         return len(palette)
@@ -1519,19 +1421,16 @@ def run(ctx: dict) -> dict:
             # ``lut_palette_length`` 开始给每条虚拟耗材分配稳定的全局通道索引；
             # 各 region 的本地虚拟索引再统一重映射到该全局表，保证
             # material_matrix 里的通道 id 跨 region 一致。
-            lut_palette_length = _resolve_recipe_native_palette_length(ctx, lut_metadata)
-            from core.recipe_virtual_materials import build_virtual_material_registry
-
-            virtual_registry, per_region_virtual_maps = build_virtual_material_registry(
-                recipe_overrides, lut_palette_length,
+            from core.recipe_virtual_materials import (
+                build_virtual_material_registry, extend_virtual_palette, physical_palette_length,
             )
 
-            if virtual_registry:
-                _extend_ctx_palette_with_virtuals(
-                    ctx,
-                    lut_palette_length,
-                    virtual_registry,
-                )
+            recipe_channels = _resolve_recipe_native_palette_length(ctx, lut_metadata)
+            lut_palette_length = physical_palette_length(ctx, recipe_channels)
+            virtual_registry, per_region_virtual_maps = build_virtual_material_registry(
+                recipe_overrides, lut_palette_length, recipe_channels=recipe_channels,
+            )
+            extend_virtual_palette(ctx, lut_palette_length, virtual_registry)
 
             for item in recipe_overrides:
                 if not isinstance(item, dict):
@@ -1595,10 +1494,8 @@ def run(ctx: dict) -> dict:
                         int(local_map.get(int(v), int(v))) for v in recipe_raw
                     ]
                     if dynamic_print_recipe is not None:
-                        dynamic_print_recipe = [
-                            int(local_map.get(int(v), int(v)))
-                            for v in dynamic_print_recipe
-                        ]
+                        # Padding already contains physical backing indices.
+                        dynamic_print_recipe[:len(recipe_raw)] = recipe_raw
                 recipe_order = str(item.get("layer_order", target_order))
                 if dynamic_print_recipe is not None:
                     normalized_recipe = dynamic_print_recipe

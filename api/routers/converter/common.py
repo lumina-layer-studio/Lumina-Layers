@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import pickle
 import time
-from typing import NoReturn, TypeVar
+from typing import Any, Mapping, NoReturn, TypeVar
 
 import cv2
 import numpy as np
@@ -846,6 +846,22 @@ def _require_preview_cache(
             )
             raise preview_session_expired(PREVIEW_CACHE_UNAVAILABLE_DETAIL) from exc
     return cache
+
+
+def _resolve_session_material_backing_index(
+    session_data: Mapping[str, Any],
+    request: ConvertGenerateRequest,
+) -> int:
+    selected_materials = session_data.get("selected_materials") or []
+    requested_index = (
+        request.material_backing_material_index
+        if request.material_backing_material_index is not None
+        else session_data.get("material_backing_material_index")
+    )
+    independent = session_data.get("material_backing_material_dir_name")
+    if getattr(request, "material_backing_material_dir_name", None) not in (None, independent):
+        raise HTTPException(409, "Backing material changed. Refresh preview.")
+    return _resolve_material_backing(selected_materials, requested_index, independent)[0]
 
 
 def _resolve_material_backing(names: list[str], index: int | None, name: str | None) -> tuple[int, str | None]:

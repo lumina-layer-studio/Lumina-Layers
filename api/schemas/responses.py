@@ -10,7 +10,7 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field, field_validator
 
 from api.schemas.dynamic_material import DynamicMaterialResultResponse
-from api.schemas.converter import RecipeOverrideItem, SelectionDocumentResponse
+from api.schemas.converter import RecipeOverrideItem, SelectionDocumentResponse, VirtualMaterial
 from api.schemas.lut import (
     LutCoverageStatsResponse,
     LutHullPoint,
@@ -1074,6 +1074,7 @@ class RegionRecipeEntry(BaseModel):
 
     region_id: str
     recipe: list[int] = Field(default_factory=list)
+    virtual_materials: list[VirtualMaterial] | None = None
     color_layers: int = 0
     layer_height_mm: float = 0.08
     layer_order: str = "Top2Bottom"

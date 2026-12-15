@@ -186,18 +186,31 @@ def _read_snapshot(data: bytes, required_names: list[str] | None) -> dict[str, d
     roots = {path.split("/")[0] for path in members}
     if len(roots) == 1:
         wrapper = next(iter(roots)) + "/"
-        archives = {path.rsplit("/", 1)[0] for path in members if path.casefold().endswith("/material.json")}
-        required = {_relative(name) for name in required_names or []}
+        archives = {path.rsplit("/", 1)[0].casefold() for path in members if path.casefold().endswith("/material.json")}
+        required = {_relative(name).casefold() for name in required_names or []}
         wrapped_raw = (
             wrapper != "materials/" and archives and not required.intersection(archives)
-            and (any(wrapper + name in archives for name in required)
+            and (any(wrapper.casefold() + name in archives for name in required)
                  or all(name.count("/") >= 2 for name in archives))
         )
         if (any(wrapper + name in members for name in (bundle_name, export_name))
                 or any(path.startswith(wrapper + "materials/") for path in members)
                 or wrapped_raw):
             members = {path.removeprefix(wrapper): value for path, value in members.items()}
-    return _material_payloads(members)
+    snapshot = _material_payloads(members)
+    if bundle_name in members:
+        return snapshot
+
+    # v1 exports came from case-insensitive filesystems. Resolve spellings
+    # only inside this archive, before creating the exact session index.
+    canonical = {name.casefold(): name for name in snapshot}
+    if len(canonical) != len(snapshot):
+        raise ValueError("Ambiguous legacy material directory")
+    requested = {_relative(name) for name in required_names or []}
+    aliases = {name.casefold(): name for name in requested}
+    if len(aliases) != len(requested):
+        raise ValueError("Duplicate legacy material reference")
+    return {aliases.get(name.casefold(), name): payload for name, payload in snapshot.items()}
 
 
 def _material_payloads(members: dict[str, bytes]) -> dict[str, dict[str, bytes]]:
@@ -205,15 +218,18 @@ def _material_payloads(members: dict[str, bytes]) -> dict[str, dict[str, bytes]]
     export_name = bundle._MATERIAL_EXPORT_MANIFEST_FILENAME
     base = "materials/" if any(path.startswith("materials/") for path in members) else ""
     # Older archives were read on case-insensitive filesystems.
+    def key_for(path: str) -> tuple[str, str]:
+        return _file_key(path if bundle_name in members else path.casefold())
+
     folded = {}
     for path in members:
-        key = _file_key(path)
+        key = key_for(path)
         if key in folded:
             raise ValueError("Ambiguous material archive path")
         folded[key] = path
 
     def member(path: str) -> bytes:
-        return members[folded[_file_key(path)]]
+        return members[folded[key_for(path)]]
 
     names = []
     if export_name in members:

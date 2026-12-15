@@ -340,3 +340,64 @@ def test_draft_requires_embedded_backing(tmp_path: Path, monkeypatch: pytest.Mon
             else:
                 assert response.json()["detail"]["code"] == "material_not_in_project"
             assert not list(temp.iterdir())
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+def test_v1_directory_case_requires_unique_match(tmp_path, ambiguous):
+    _material(tmp_path, "brand/red")
+    members = {"materials/" + path.relative_to(tmp_path).as_posix(): path.read_bytes()
+               for path in tmp_path.rglob("*.json")}
+    names = ["brand/red"]
+    if ambiguous:
+        names.append("BRAND/RED")
+        members.update({key.replace(names[0], names[1]): data for key, data in members.items()})
+    members["lumina_material_export.json"] = json.dumps({
+        "kind": "lumina_material_export", "directory_names": names,
+    })
+    if ambiguous:
+        with pytest.raises(HTTPException) as error:
+            _open(_zip(members), ["Brand/Red"])
+        assert error.value.detail["code"] == "corrupt_archive"
+        return
+    staged = _open(_zip(members), ["Brand/Red"])
+    try:
+        assert load_materials(["Brand/Red"], materials_dir=staged.materials_dir)[0].name == "red"
+    finally:
+        resources.discard_project_resources(staged)
+
+
+def test_repeated_cancel_waits_for_real_lut_unpack(tmp_path, monkeypatch):
+    import threading
+    import numpy as np
+    from core.projects.dependencies import pack_lut_source
+
+    source = tmp_path / "classic.npy"
+    np.save(source, np.zeros((32, 3), dtype=np.uint8))
+    upload = UploadFile(file=io.BytesIO(pack_lut_source(str(source))))
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    monkeypatch.setattr(resources, "TEMP_DIR", str(sessions))
+    started, finish = threading.Event(), threading.Event()
+    unpack = resources.unpack_lut_source
+
+    def delayed(data, destination):
+        started.set()
+        assert finish.wait(5)
+        return unpack(data, destination)
+
+    monkeypatch.setattr(resources, "unpack_lut_source", delayed)
+
+    async def cancel():
+        task = asyncio.create_task(resources.stage_project_resources(upload, None, []))
+        assert await asyncio.to_thread(started.wait, 5)
+        for _ in range(2):
+            task.cancel()
+            await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(cancel())
+    assert not list(sessions.iterdir())

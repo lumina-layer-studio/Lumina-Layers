@@ -269,7 +269,7 @@ from .common import (
     _require_session,
     _resolve_session_dynamic_material_settings,
     _resolve_material_backing,
-    _resolve_material_backing_index,
+    _resolve_session_material_backing_index,
     _handle_core_error,
     _validate_dynamic_material_settings,
     _validate_unique_dynamic_material_selection,
@@ -1638,32 +1638,6 @@ def _serialize_recipe_override_for_worker(
             dict(vm) for vm in item["virtual_materials"]
         ]
     return payload
-
-
-
-
-
-
-
-
-
-
-def _resolve_session_material_backing_index(
-    session_data: dict,
-    request: ConvertGenerateRequest,
-) -> int:
-    selected_materials = session_data.get("selected_materials") or []
-    requested_index = (
-        request.material_backing_material_index
-        if request.material_backing_material_index is not None
-        else session_data.get("material_backing_material_index")
-    )
-    independent = session_data.get("material_backing_material_dir_name")
-    if getattr(request, "material_backing_material_dir_name", None) not in (None, independent):
-        raise HTTPException(409, "Backing material changed. Refresh preview.")
-    return _resolve_material_backing_index(material_output_names(selected_materials, independent), requested_index)
-
-
 
 
 def _prepare_recipe_override_worker_inputs(

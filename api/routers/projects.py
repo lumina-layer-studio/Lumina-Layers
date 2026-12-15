@@ -8,20 +8,29 @@ import shutil
 import tempfile
 import zipfile
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from PIL import Image, UnidentifiedImageError
 
 from api.colorchecker_artifacts import COLORCHECKER_FULL_PURPOSE, resolve_colorchecker_full_path
 from api.dependencies import get_file_registry, get_session_store
 from api.file_registry import FileRegistry
-from api.project_resources import _read_resource
+from api.project_resources import _read_resource, material_resource_error
 from api.project_workflows import pack_workflow_session, unpack_workflow_session
 from api.session_store import SessionStore
 from config import TEMP_DIR
 from core.projects.dependencies import unpack_lut_source
+from core.projects.materials import pack_material_source
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
+
+
+@router.post("/material-source")
+def capture_material_source(directory_names: list[str] = Body(embed=True)) -> Response:
+    try:
+        return Response(pack_material_source(directory_names), media_type="application/zip")
+    except (ValueError, TypeError, OverflowError, OSError) as exc:
+        raise material_resource_error(exc, "save") from exc
 
 
 @router.get("/templates/{template_id}")

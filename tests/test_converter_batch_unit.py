@@ -1153,6 +1153,7 @@ class TestBatchWorkerPoolSubmit:
             files.append(("project_materials", ("materials.zip", b"staged test archive", "application/zip")))
 
         with (
+            patch("api.routers.converter.generate.record_material_usage") as usage,
             patch("api.routers.converter.generate.stage_project_resources", new_callable=AsyncMock, return_value=resources),
             patch(
                 "api.routers.converter.generate.ensure_png_tempfile",
@@ -1186,6 +1187,7 @@ class TestBatchWorkerPoolSubmit:
             )
 
         assert response.status_code == 200
+        assert usage.call_count == (0 if portable else 1)
         call_args = _mock_pool.submit.call_args
         from api.workers.converter_workers import worker_batch_convert_item
 

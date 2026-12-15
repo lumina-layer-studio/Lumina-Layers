@@ -55,11 +55,18 @@ export function resolveProjectDeviceSettings(
   return next;
 }
 
+/** Keep solver slot order intact and include a separately referenced backing once. */
+export function projectMaterialNames(state: Pick<ConverterState, "selectedMaterialDirNames" | "materialBackingMaterialDirName">) {
+  const names = state.selectedMaterialDirNames;
+  const backing = state.materialBackingMaterialDirName;
+  return backing && !names.includes(backing) ? [...names, backing] : names;
+}
+
 export function converterSourceKey(state: Pick<ConverterState,
-  "source_version" | "lut_name" | "lut_names" | "selectedNativeBrandKey" | "selectedNativeDbNames" | "selectedMaterialDirNames"
+  "source_version" | "lut_name" | "lut_names" | "selectedNativeBrandKey" | "selectedNativeDbNames" | "selectedMaterialDirNames" | "materialBackingMaterialDirName"
 >): string {
   return JSON.stringify(state.source_version === "material"
-    ? ["material", state.selectedMaterialDirNames]
+    ? ["material", projectMaterialNames(state)]
     : state.source_version === "native"
       ? ["native", state.selectedNativeBrandKey, state.selectedNativeDbNames]
       : ["legacy", state.lut_name, state.lut_names]);

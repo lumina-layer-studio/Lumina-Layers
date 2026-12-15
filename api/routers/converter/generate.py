@@ -2804,7 +2804,7 @@ async def convert_generate(
         },
     )
 
-    if session_material_source == "material_archive":
+    if session_material_source == "material_archive" and not session_data.get("project_materials_dir"):
         _record_material_archive_usage_safe(
             selected_materials=session_data.get("selected_materials"),
             color_mode=request.color_mode,
@@ -4270,7 +4270,7 @@ async def convert_generate_large_format(
         },
     )
 
-    if str(session_data.get("material_source") or "lut") == "material_archive":
+    if str(session_data.get("material_source") or "lut") == "material_archive" and not session_data.get("project_materials_dir"):
         _record_material_archive_usage_safe(
             selected_materials=session_data.get("selected_materials"),
             color_mode=request.color_mode,
@@ -4978,7 +4978,7 @@ async def convert_batch(
                     if threemf_path and os.path.exists(threemf_path):
                         successful_entries.append(result)
                         results.append(BatchItemResult(filename=filename, status="success"))
-                        if material_source == "material_archive":
+                        if material_source == "material_archive" and not project_resources:
                             _record_material_archive_usage_safe(
                                 selected_materials=selected_material_names,
                                 color_mode=color_mode,

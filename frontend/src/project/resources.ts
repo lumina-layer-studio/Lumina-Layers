@@ -1,6 +1,5 @@
-import apiClient, { downloadResourceBlob } from "../api/client";
-import { exportGradientCardMaterials } from "../api/extractor";
-import { boundProjectResources } from "../stores/converter/project";
+import apiClient from "../api/client";
+import { boundProjectResources, projectMaterialNames } from "../stores/converter/project";
 import { buildConversionSourceParams } from "../stores/converter/sources";
 import type { ConverterState } from "../stores/converter/types";
 
@@ -22,8 +21,9 @@ export async function captureConverterResources(state: ConverterState): Promise<
   if (state.source_version === "material") {
     if (bound.materials) return bound;
     if (!state.selectedMaterialDirNames.length) return { lut: null, materials: null };
-    const exported = await exportGradientCardMaterials(state.selectedMaterialDirNames);
-    const blob = await downloadResourceBlob(exported.download_url);
+    const { data: blob } = await apiClient.post<Blob>("/projects/material-source", {
+      directory_names: projectMaterialNames(state),
+    }, { responseType: "blob", timeout: 60_000 });
     return { lut: null, materials: new File([blob], "materials.zip", { type: "application/zip" }) };
   }
   if (bound.lut) return bound;

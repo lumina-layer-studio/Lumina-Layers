@@ -338,6 +338,7 @@ export default function BasicSettings() {
     enable_relief,
     enableCrop,
     cropModalOpen,
+    cropModalOrigin,
     isCropping,
     batchMode,
     batchFiles,
@@ -406,6 +407,7 @@ export default function BasicSettings() {
     enable_relief: s.enable_relief,
     enableCrop: s.enableCrop,
     cropModalOpen: s.cropModalOpen,
+    cropModalOrigin: s.cropModalOrigin,
     isCropping: s.isCropping,
     batchMode: s.batchMode,
     batchFiles: s.batchFiles,
@@ -1142,12 +1144,16 @@ export default function BasicSettings() {
   }, [isRefreshingLut]);
 
   const handleCropConfirm = (data: CropData) => {
+    if (data.unchanged) {
+      setCropModalOpen(false);
+      return;
+    }
     if (isSvgImageFile(imageFile)) {
       if (data.rotation) void rotateImageForExport(data.rotation);
       else setCropModalOpen(false);
       return;
     }
-    void submitCrop(data.x, data.y, data.width, data.height, data.rotation);
+    void submitCrop(data.x, data.y, data.width, data.height, data.rotation, data.sourceSize);
   };
 
   const printerModel = useSettingsStore((s) => s.printerModel);
@@ -1298,6 +1304,7 @@ export default function BasicSettings() {
 
         <CropModal
           open={cropModalOpen}
+          origin={cropModalOrigin}
           imageSrc={imagePreviewUrl ?? ""}
           allowCrop={!isSvgImageFile(imageFile)}
           onConfirm={handleCropConfirm}

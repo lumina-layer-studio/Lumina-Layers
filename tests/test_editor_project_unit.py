@@ -753,3 +753,85 @@ def test_gradient_fallback_binding_uses_effective_render_mode(tmp_path: Path, le
     solid_raster_payload = build_editor_project(_session(solid))
     with pytest.raises(ValueError, match="source or mode"):
         editor_project_preview_params(solid_raster_payload, image_path=str(solid), modeling_mode="vector")
+
+
+def _backing_session(image, *, independent):
+    session = _session(image)
+    session.update(material_source="material_archive", selected_materials=["Brand/Red", "Blue"],
+                   material_backing_material_index=2 if independent else 0,
+                   material_backing_material_dir_name="Backing/White" if independent else None)
+    cache = session["preview_cache"]
+    cache.pop("lut_metadata")
+    cache["slot_names"] = ["Red", "Blue", "White"] if independent else ["Red", "Blue"]
+    return session
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_main_only_checkpoint_restores_selection_and_repads_only_below_recipe(source_image, edited):
+    from api.editor_project import build_editor_project, decode_editor_project
+
+    old = _backing_session(source_image, independent=False)
+    mask = old["editor_selection_mask"]
+    if edited:
+        old["recipe_overrides"] = [{"region_id": "r", "recipe": [0, 1], "layer_order": "Bottom2Top"}]
+        old["recipe_override_applied_masks"] = {"r": pack_applied_region_mask(mask)}
+        old["preview_cache"]["material_matrix"][mask] = [1, 0, 0]
+    fresh = _backing_session(source_image, independent=True)
+    restored = decode_editor_project(build_editor_project(old), fresh, allow_resize=True)
+    fields, cache = restored["session_fields"], restored["preview_cache_arrays"]
+    np.testing.assert_array_equal(fields["editor_selection_mask"], mask)
+    assert fields["recipe_overrides"] == old["recipe_overrides"]
+    assert cache["slot_names"] == ["Red", "Blue", "White"]
+    assert np.all(cache["material_matrix"][~mask] == 0)
+    assert np.all(cache["material_matrix"][mask] == ([1, 0, 2] if edited else [0, 0, 0]))
+
+
+@pytest.mark.parametrize("change", [
+    {"source_sha256": "different"}, {"selected_materials": ["Blue", "Brand/Red"]},
+    {"palette": {"Red": {"material": "Blue"}, "Blue": {"material": "Brand/Red"}}},
+    {"palette": {}}, {"target_width_mm": 1.2}, {"width": 12}, {"base_channel_idx": False},
+    {"base_channel_idx": 1}, {"base_channel_idx": "0"}, {"pixel_scale": 0.2},
+    {"palette": {"Red": {"material": "Brand/Red"}, "Blue": {"material": "Blue"},
+                 "Black": {"material": "Backing/White"}}, "base_channel_idx": 2},
+])
+def test_backing_migration_rejects_changed_identity_or_grid(source_image, change):
+    from api.editor_project import build_editor_project, decode_editor_project
+
+    document = _legacy_document(build_editor_project(_backing_session(source_image, independent=False)))
+    document["binding"].update(change)
+    fresh = _backing_session(source_image, independent=True)
+    with pytest.raises(ValueError):
+        decode_editor_project(gzip.compress(json.dumps(document).encode()), fresh, allow_resize=True)
+
+
+def test_collision_repair_requires_matching_virtual_declaration_and_pixels(source_image):
+    from api.editor_project import build_editor_project, decode_editor_project
+
+    old = _backing_session(source_image, independent=True)
+    mask = old["editor_selection_mask"]
+    old["preview_cache"]["slot_names"][-1] = "Black"
+    old["recipe_overrides"] = [{"region_id": "r", "recipe": [2] * 3, "layer_order": "Top2Bottom",
+                                "virtual_materials": [{"name": "Black", "hex": "#111111"}]}]
+    old["recipe_override_applied_masks"] = {"r": pack_applied_region_mask(mask)}
+    fresh = _backing_session(source_image, independent=True)
+    with pytest.raises(ValueError, match="pixels"):
+        decode_editor_project(build_editor_project(old), fresh)
+    old["preview_cache"]["material_matrix"][mask] = 2
+    cache = decode_editor_project(build_editor_project(old), fresh)["preview_cache_arrays"]
+    assert cache["slot_names"] == ["Red", "Blue", "White", "Black"]
+    assert np.all(cache["material_matrix"][mask] == 3)
+
+
+def test_legacy_dynamic_padding_uses_recorded_optical_depth(source_image):
+    from api.editor_project import build_editor_project, decode_editor_project
+
+    old = _backing_session(source_image, independent=False)
+    option = {"actual_recipe_top_to_bottom": [0, 0], "print_recipe_top_to_bottom": [0, 0, 0]}
+    old["preview_cache"]["material_dynamic_layer_info"] = {
+        "colors": [{**option, "target_srgb": [210, 20, 30], "layer_cap_options": [option]}],
+    }
+    fresh = _backing_session(source_image, independent=True)
+    cache = decode_editor_project(build_editor_project(old), fresh)["preview_cache_arrays"]
+    assert np.all(cache["material_matrix"] == [0, 0, 2])
+    color = cache["material_dynamic_layer_info"]["colors"][0]
+    assert color["print_recipe_top_to_bottom"] == color["layer_cap_options"][0]["print_recipe_top_to_bottom"] == [0, 0, 2]

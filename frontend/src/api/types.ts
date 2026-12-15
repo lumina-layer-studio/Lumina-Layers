@@ -110,6 +110,7 @@ export type ConvertPreviewRequest = ConvertSourceSelection & {
   material_layer_height_mm?: number;
   material_grid_resolution?: number;
   material_backing_material_index?: number;
+  material_backing_material_dir_name?: string;
   material_dynamic_layer_count_enabled?: boolean;
   material_min_layer_count?: number;
   material_max_layer_count?: number;
@@ -389,6 +390,7 @@ export interface RegionRecipeRequest {
 }
 
 export interface RegionRecipeEntry {
+  virtual_materials?: VirtualMaterial[];
   region_id: string;
   recipe: number[];
   color_layers: number;
@@ -2160,6 +2162,7 @@ export interface BatchConvertParams {
   material_layer_height_mm?: number;
   material_grid_resolution?: number;
   material_backing_material_index?: number;
+  material_backing_material_dir_name?: string;
   material_dynamic_layer_count_enabled?: boolean;
   material_min_layer_count?: number;
   material_max_layer_count?: number;

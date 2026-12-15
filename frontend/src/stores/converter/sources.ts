@@ -583,8 +583,8 @@ export function buildLegacySourceParams(
 
 export function materialBackingSlot(state: Pick<ConverterState, "materialBackingMaterialDirName" | "selectedMaterialDirNames">): number {
   const selected = state.materialBackingMaterialDirName;
-  const name = selected && state.selectedMaterialDirNames.includes(selected)
-    ? selected : inferDefaultMaterialBackingDirName(state.selectedMaterialDirNames);
+  if (selected && !state.selectedMaterialDirNames.includes(selected)) return state.selectedMaterialDirNames.length;
+  const name = selected || inferDefaultMaterialBackingDirName(state.selectedMaterialDirNames);
   return name ? Math.max(0, state.selectedMaterialDirNames.indexOf(name)) : 0;
 }
 
@@ -616,6 +616,8 @@ export function buildMaterialSourceParams(
     material_layer_height_mm: state.materialLayerHeightMm,
     material_grid_resolution: materialGridResolution,
     material_backing_material_index: materialBackingSlot(state),
+    ...(state.materialBackingMaterialDirName && !state.selectedMaterialDirNames.includes(state.materialBackingMaterialDirName)
+      ? { material_backing_material_dir_name: state.materialBackingMaterialDirName } : {}),
     material_dynamic_layer_count_enabled: isDynamicMaterialActive(state),
     material_min_layer_count: state.materialMinLayerCount,
     material_max_layer_count: state.materialMaxLayerCount,

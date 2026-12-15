@@ -58,7 +58,6 @@ from api.schemas.converter import (
     EditorCommitStatusResponse,
     SourceColorPickRequest,
     SourceColorPickResponse,
-    VirtualMaterial,
 )
 from api.schemas.responses import (
     ColorReplaceResponse,
@@ -96,6 +95,8 @@ from core.material_cache import DEFAULT_GRID_RESOLUTION, load_material_solver_ca
 from core.material_lut_synthesis import (
     infer_material_archive_base_channel_idx,
     load_multiple_materials,
+    material_output_names,
+    with_independent_backing,
     solve_image_colors_optimal,
 )
 from core.material_color_solver import MITM_MAX_LAYER_COUNT, predict_material_recipe_srgb
@@ -108,6 +109,7 @@ from core.pipeline.material_dynamic_layers import (
     solve_dynamic_material_targets,
 )
 from core.predictive_lut import predict_recipe_color
+from core.recipe_virtual_materials import build_virtual_material_registry, extend_virtual_palette, physical_palette_length
 from core.recipe_order import (
     convert_recipe_between_orders,
     normalize_layer_order,
@@ -493,15 +495,17 @@ def _preview_cache_transaction_with_history(
 
 def _recalc_matched_rgb_for_padded_pixels(
     *,
-    updated_rgb,
-    material_matrix,
-    non_override_mask,
+    updated_rgb: np.ndarray,
+    material_matrix: np.ndarray,
+    non_override_mask: np.ndarray,
     session_data: dict,
     layer_height_mm: float,
     substrate: str,
 ) -> None:
     import numpy as np
-    selected_materials = session_data.get('selected_materials') or []
+    selected_materials = material_output_names(
+        session_data.get("selected_materials"), session_data.get("material_backing_material_dir_name"),
+    )
     try:
         materials = load_multiple_materials(selected_materials, **({"materials_dir": session_data["project_materials_dir"]} if session_data.get("project_materials_dir") else {}))
     except Exception:
@@ -1112,6 +1116,8 @@ def _sync_material_archive_matrix_for_diff(
             )
         return
 
+    independent = session_data.get("material_backing_material_dir_name") if dynamic_enabled else None
+    selected_materials = material_output_names(selected_materials, independent)
     try:
         materials = load_multiple_materials(selected_materials, **({"materials_dir": session_data["project_materials_dir"]} if session_data.get("project_materials_dir") else {}))
     except (FileNotFoundError, OSError, TypeError, ValueError) as exc:
@@ -1189,7 +1195,7 @@ def _sync_material_archive_matrix_for_diff(
             target_rgb_map=target_rgb_map,
             solid_mask=np.asarray(cache.get("mask_solid"), dtype=bool),
             material_matrix=np.asarray(material_matrix),
-            materials=materials,
+            materials=with_independent_backing(materials, independent),
             backing_material_index=backing_index,
             layer_height_mm=layer_height_mm,
             substrate=substrate,
@@ -4577,11 +4583,11 @@ def _resolve_recipe_source_metadata(
         # 已有的 slot_name，退而用目录名，保持日志/错误信息可读。
         slot_names_raw = cache.get("slot_names")
         slot_names = list(slot_names_raw) if isinstance(slot_names_raw, (list, tuple)) else []
-        base_channel_idx = infer_material_archive_base_channel_idx(
-            selected_materials,
-            slot_names,
-            cache.get("preview_colors") or {},
-        )
+        base_channel_idx = session_data.get("material_backing_material_index")
+        if base_channel_idx is None:
+            base_channel_idx = infer_material_archive_base_channel_idx(
+                selected_materials, slot_names, cache.get("preview_colors") or {},
+            )
         palette_entries: list[PaletteEntry] = []
         for idx, dir_name in enumerate(selected_materials):
             raw_slot = slot_names[idx] if idx < len(slot_names) else None
@@ -4666,7 +4672,26 @@ def predict_recipe(
     )
 
     try:
-        if not is_material_archive:
+        channels = len(metadata.palette)
+        if is_material_archive and any(not 0 <= ch < channels for ch in request.recipe):
+            virtuals = request.virtual_materials or []
+            if (session_data.get("material_dynamic_layer_count_enabled")
+                    or any(not 0 <= ch < channels + len(virtuals) for ch in request.recipe)):
+                raise HTTPException(422, "Invalid material recipe channel")
+            top = _top_layer_channel(request.recipe, request.layer_order)
+            if top is None:
+                raise HTTPException(422, "Missing recipe layer")
+            if top >= channels:
+                rgb = np.asarray(_hex_to_rgb_triple(virtuals[top - channels].hex), dtype=np.uint8)
+            else:
+                rgb = _cache_preview_rgb(get_preview_cache_metadata(cache), top)
+                if rgb is None:
+                    raise ValueError("Missing material preview colour")
+            prediction = {
+                "rgb": rgb.tolist(), "lab": _rgb_to_lab(rgb).reshape(3).tolist(),
+                "source": "virtual_material",
+            }
+        elif not is_material_archive:
             # LUT-backed session: keep the predictive forward model path.
             # LUT 会话：走前向模型预测。
             prediction = predict_recipe_color(
@@ -4683,7 +4708,9 @@ def predict_recipe(
             # fallback so multi-layer recipes predict correctly.
             # 耗材档案会话：使用 Beer-Lambert 前向模型计算多层叠层后的真实颜色，
             # 替代之前仅返回最顶层颜色的简单兜底。
-            selected_materials = session_data.get("selected_materials") or []
+            selected_materials = material_output_names(
+                session_data.get("selected_materials"), session_data.get("material_backing_material_dir_name"),
+            )
             try:
                 materials = load_multiple_materials(selected_materials, **({"materials_dir": session_data["project_materials_dir"]} if session_data.get("project_materials_dir") else {}))
                 prediction_recipe = list(request.recipe)
@@ -4867,111 +4894,6 @@ def _hex_to_rgb_triple(hex_value: str) -> tuple[int, int, int]:
     return (value >> 16) & 0xFF, (value >> 8) & 0xFF, value & 0xFF
 
 
-def _extend_cache_palette_with_virtuals(
-    cache: dict,
-    lut_palette_length: int,
-    virtual_materials: list[VirtualMaterial] | None,
-) -> list[tuple[int, tuple[int, int, int], str]]:
-    """Append user-declared virtual materials into the preview cache palette.
-
-    把用户声明的虚拟耗材追加到预览缓存的调色板，保证 material_matrix 里
-    ``>= LUT.N`` 的索引能被 preview/3MF 正确解析。Returns the list of
-    ``(cache_index, rgb, name)`` triples that were written so callers can
-    honour the user's per-layer intent when computing the overall preview
-    colour.
-
-    Virtual materials are indexed strictly above the LUT palette so LUT-native
-    channels stay at their canonical positions; the ``cache_index`` returned
-    is ``lut_palette_length + virtual_position``.
-    """
-    if not virtual_materials:
-        return []
-    # CRITICAL: ``cache["color_conf"]`` / ``cache["preview_colors"]`` /
-    # ``cache["slot_names"]`` may be direct references into the process-wide
-    # ``ColorSystem.get(color_mode)`` dict (populated by ``p01`` +
-    # ``p04_cache_building``). Appending to them in place permanently pollutes
-    # every subsequent request handled by this worker: 透明通道被额外槽位顶掉、
-    # s07 按错误的 ``num_materials`` 生成方块、非 override 区域丢配方。
-    # 所以必须先做 copy-on-write，把 cache 里的引用换成独立副本，再追加。
-    color_conf_src = cache.get("color_conf")
-    color_conf = (
-        dict(color_conf_src) if isinstance(color_conf_src, dict) else {}
-    )
-    cache["color_conf"] = color_conf
-    conf_preview_src = color_conf.get("preview")
-    conf_preview = (
-        dict(conf_preview_src) if isinstance(conf_preview_src, dict) else {}
-    )
-    color_conf["preview"] = conf_preview
-    conf_slots_src = color_conf.get("slots")
-    conf_slots = (
-        list(conf_slots_src)
-        if isinstance(conf_slots_src, (list, tuple))
-        else []
-    )
-    color_conf["slots"] = conf_slots
-
-    # Standard color modes (CMYW / RYBW / BW) don't pre-populate
-    # ``cache["preview_colors"]`` or ``cache["slot_names"]`` — those keys are
-    # only populated for Merged LUTs. The ``/layer-images`` endpoint reads
-    # ``preview_colors`` with priority and only falls back to
-    # ``color_conf.preview`` when it's missing. Seeding ``preview_colors``
-    # with a fresh empty dict here and writing only virtuals into it means the
-    # endpoint would switch from the complete ``color_conf`` fallback to an
-    # incomplete virtuals-only ``preview_colors`` mid-session, and every
-    # native layer would render as background grey — exactly the "分层预览
-    # 只显示改过配方的那几层，原预览变灰" regression. Seed both keys from the
-    # already-copied ``conf_preview`` / ``conf_slots`` so the cache always
-    # reflects the FULL palette (natives + upcoming virtuals) after apply.
-    # 标准色模式（CMYW / RYBW / BW）下 cache 没有 preview_colors / slot_names，
-    # 只有 Merged LUT 才会预置这两个键。/layer-images 端点优先读 preview_colors，
-    # 缺失时才回退到 color_conf.preview。如果这里新建空字典只塞虚拟耗材，
-    # 端点就会从完整的 color_conf 兜底切换到只有虚拟耗材的残缺字典，native
-    # 层全部变灰（就是分层预览只剩配方层的现象）。用已复制的 conf_preview /
-    # conf_slots 做种子，保证 apply 后 cache 里的调色板始终是 native + 虚拟
-    # 的完整集合。
-    preview_colors_src = cache.get("preview_colors")
-    if isinstance(preview_colors_src, dict):
-        preview_colors = dict(preview_colors_src)
-    else:
-        preview_colors = dict(conf_preview)
-    cache["preview_colors"] = preview_colors
-    slot_names_src = cache.get("slot_names")
-    if isinstance(slot_names_src, (list, tuple)):
-        slot_names = list(slot_names_src)
-    else:
-        slot_names = list(conf_slots)
-    cache["slot_names"] = slot_names
-
-    written: list[tuple[int, tuple[int, int, int], str]] = []
-    for offset, material in enumerate(virtual_materials):
-        cache_index = lut_palette_length + offset
-        r, g, b = _hex_to_rgb_triple(material.hex)
-        rgba = [int(r), int(g), int(b), 255]
-        preview_colors[cache_index] = rgba
-        # slot_names is addressed by int index; pad with None placeholders if
-        # the current list is shorter (shouldn't happen in practice but keeps
-        # behaviour deterministic for sparse caches).
-        while len(slot_names) < cache_index:
-            slot_names.append(f"Slot_{len(slot_names)}")
-        if len(slot_names) == cache_index:
-            slot_names.append(material.name)
-        else:
-            slot_names[cache_index] = material.name
-        # color_conf mirrors preview_colors/slot_names for downstream helpers
-        # (e.g. pipeline color configuration). Keep them in lockstep so any
-        # path that reads color_conf[*] sees the virtual entry.
-        conf_preview[cache_index] = rgba
-        while len(conf_slots) < cache_index:
-            conf_slots.append(f"Slot_{len(conf_slots)}")
-        if len(conf_slots) == cache_index:
-            conf_slots.append(material.name)
-        else:
-            conf_slots[cache_index] = material.name
-        written.append((cache_index, (int(r), int(g), int(b)), material.name))
-    return written
-
-
 def _top_layer_channel(recipe: list[int], layer_order: str) -> int | None:
     """Return the channel index of the visually topmost layer in ``recipe``.
 
@@ -5026,7 +4948,7 @@ def _prepare_dynamic_manual_recipe(
         )
     selected_materials = session_data.get("selected_materials") or []
     backing_index = _resolve_material_backing_index(
-        selected_materials,
+        material_output_names(selected_materials, session_data.get("material_backing_material_dir_name")),
         session_data.get("material_backing_material_index"),
     )
     if any(
@@ -5099,7 +5021,7 @@ def _resolve_dynamic_region_actual_recipe(
         )
     try:
         backing_index = _resolve_material_backing_index(
-            selected_materials,
+            material_output_names(selected_materials, session_data.get("material_backing_material_dir_name")),
             session_data.get("material_backing_material_index"),
         )
     except HTTPException:
@@ -5474,7 +5396,9 @@ def apply_recipe_override(
                         "No predictive runtime is available for virtual materials"
                     )
                 if is_material_archive:
-                    selected_materials = session_data.get("selected_materials") or []
+                    selected_materials = material_output_names(
+                        session_data.get("selected_materials"), session_data.get("material_backing_material_dir_name"),
+                    )
                     try:
                         materials = load_multiple_materials(selected_materials, **({"materials_dir": session_data["project_materials_dir"]} if session_data.get("project_materials_dir") else {}))
                         prediction_recipe = (
@@ -5584,16 +5508,16 @@ def apply_recipe_override(
                 runtime_mode_key = None
                 match_mode = prediction_source
 
-        # Extend the preview cache with any user-declared virtual materials so
-        # downstream GLB rendering / 3MF export (which index preview_colors and
-        # slot_names by material id) can resolve indices beyond LUT.N.
-        # 扩展预览缓存里的 preview_colors / slot_names / color_conf，让下游
-        # GLB 渲染和 3MF 导出按索引读 preview_colors 时能解析到虚拟耗材。
-        _extend_cache_palette_with_virtuals(
-            cache,
-            lut_palette_length,
-            virtual_materials or None,
+        # Persist the editor's local recipe. Only physical matrices and palettes
+        # reserve the backing channel and deduplicate virtuals across regions.
+        physical_count = physical_palette_length(session_data, lut_palette_length)
+        virtual_materials_payload = [{"name": m.name, "hex": m.hex} for m in virtual_materials]
+        pending = {"region_id": region_mask_items[0][0], "virtual_materials": virtual_materials_payload}
+        registry_entries, mappings = build_virtual_material_registry(
+            [*existing_overrides, pending], physical_count, recipe_channels=lut_palette_length,
         )
+        extend_virtual_palette(cache, physical_count, registry_entries)
+        channel_map = mappings[pending["region_id"]]
 
         current_layers = int(material_matrix.shape[2])
         target_layers = int(request.color_layers)
@@ -5666,7 +5590,7 @@ def apply_recipe_override(
             )
         else:
             recipe_top_to_bottom = convert_recipe_between_orders(
-                request.recipe,
+                [channel_map.get(channel, channel) for channel in request.recipe],
                 request.layer_order,
                 "Top2Bottom",
             )
@@ -5810,14 +5734,6 @@ def apply_recipe_override(
         # pydantic models) so the session store stays JSON-serialisable.
         # 把 per-region 的虚拟耗材和 recipe 一并持久化到会话里，让 generate
         # 端点在新 worker 进程里也能重建扩展调色板；存 dict 保证 JSON 可序列化。
-        virtual_materials_payload = (
-            [
-                {"name": material.name, "hex": material.hex}
-                for material in virtual_materials
-            ]
-            if virtual_materials
-            else None
-        )
         existing_overrides.extend(
             {
                 "region_id": region_id,
@@ -6061,7 +5977,7 @@ def _sample_region_recipe_top2bottom(
     return recipe
 
 
-@router.post("/region-recipe", response_model=RegionRecipeResponse)
+@router.post("/region-recipe", response_model=RegionRecipeResponse, response_model_exclude_none=True)
 def region_recipe(
     request: RegionRecipeRequest,
     store: SessionStore = Depends(get_session_store),
@@ -6114,6 +6030,16 @@ def region_recipe(
         cache.get("layer_height_mm") or session_data.get("material_layer_height_mm") or 0.08
     )
 
+    virtuals = []
+    channels = len(session_data.get("selected_materials") or [])
+    if channels and not dynamic_enabled and session_data.get("material_source") == "material_archive":
+        physical_count = physical_palette_length(session_data, channels)
+        virtuals, _ = build_virtual_material_registry(
+            session_data.get("recipe_overrides") or [], physical_count, recipe_channels=channels,
+        )
+    else:
+        physical_count = channels
+
     entries: list[RegionRecipeEntry] = []
     for region_id, region_mask in region_mask_items:
         # ``material_matrix`` storage is always Top2Bottom (s03 docstring is
@@ -6145,11 +6071,18 @@ def region_recipe(
                 region_mask=region_mask,
                 print_recipe_top_to_bottom=recipe_t2b,
             )
+        elif physical_count > channels:
+            # Return editable channels only. A shorter fixed recipe has
+            # substrate-side padding that is reconstructed when applied.
+            while recipe_t2b and recipe_t2b[-1] == channels:
+                recipe_t2b.pop()
+            recipe_t2b = [ch - 1 if ch >= physical_count else ch for ch in recipe_t2b]
         recipe_out = convert_recipe_between_orders(recipe_t2b, "Top2Bottom", target_order)
         entries.append(
             RegionRecipeEntry(
                 region_id=region_id,
                 recipe=recipe_out,
+                virtual_materials=virtuals or None,
                 color_layers=len(recipe_out),
                 layer_height_mm=layer_height_mm,
                 layer_order=target_order,

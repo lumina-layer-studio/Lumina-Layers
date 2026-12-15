@@ -226,6 +226,10 @@ function extractReadableDetail(data: unknown): string | null {
   if (isRecord(detail)) {
     const detailCode =
       typeof detail.error === "string" ? detail.error : detail.code;
+    if (detail.stage === "project_material" && typeof detailCode === "string" &&
+        ["corrupt_archive", "missing_material_file", "integrity_mismatch", "material_not_in_project", "filesystem_error"].includes(detailCode)) {
+      return tRuntime(`project_material_${detailCode}`);
+    }
     if (detailCode === "internal_processing_error") {
       const stage = typeof detail.stage === "string" && ERROR_STAGES.has(detail.stage) ? detail.stage : "api";
       return tRuntime("api_error_internal_stage", { stage: tRuntime(`api_stage_${stage}`) });

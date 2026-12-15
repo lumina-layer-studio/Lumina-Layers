@@ -1,4 +1,9 @@
 export const projectTranslations = {
+  project_material_corrupt_archive: { zh: "工程耗材包损坏或格式无效，请使用完整的工程副本。", en: "The material archive is damaged or invalid. Open an intact project copy." },
+  project_material_missing_material_file: { zh: "缺少耗材档案或标定参数，请补齐耗材文件后重新保存工程。", en: "A material file or its calibration parameters are missing. Restore the files and save the project again." },
+  project_material_integrity_mismatch: { zh: "工程耗材文件与校验清单不符，请从原工程重新导出。", en: "Material files do not match the project manifest. Export the original project again." },
+  project_material_material_not_in_project: { zh: "工程未包含配方引用的耗材，请在原设备上选齐耗材后重新保存。", en: "A material used by the recipe is absent from this project. Select all required materials on the original device and save again." },
+  project_material_filesystem_error: { zh: "无法读写工程耗材文件，请检查磁盘空间和目录权限。", en: "Cannot read or write project materials. Check disk space and folder permissions." },
   project_error_catalog: { zh: "工程文件已保存，但最近工程列表未能更新。可从保存位置重新打开。", en: "The project file was saved, but the recent list could not be updated. Reopen it from its saved location." },
   project_error_unknown: { zh: "工程操作未完成。请重试，或查看详情定位原因。", en: "The project operation did not finish. Retry or check the details." },
   project_error_changed: { zh: "保存期间工程发生了变化，请重新保存以包含最新修改。", en: "The project changed during capture. Save again to include the latest edits." },

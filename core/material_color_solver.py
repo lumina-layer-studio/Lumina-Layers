@@ -88,6 +88,7 @@ class MaterialParams:
     C0_white: np.ndarray  # (3,) float64, linear
     estimated_rgb: np.ndarray  # (3,) uint8
     material_type: str | None = None
+    backing_only: bool = False
 
 
 # ---------------------------------------------------------------------------

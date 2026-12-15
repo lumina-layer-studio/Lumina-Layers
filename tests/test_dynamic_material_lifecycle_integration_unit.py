@@ -429,3 +429,196 @@ def test_fixed_archive_exports_color_and_grayscale_relief_with_a_longer_region_r
         registry.clear_all()
         store.clear_all(registry=registry)
         client.close()
+
+
+@pytest.mark.parametrize("backing,index", [(None, 0), ("red", 0), ("blue", 1), ("white", 2)])
+def test_embedded_backing_preview_to_download(backing: str | None, index: int) -> None:
+    from core.projects.materials import pack_material_source
+
+    archive = pack_material_source(["red", "blue", "white"], materials_dir=str(_FIXTURE_MATERIALS))
+    app = create_app()
+    store, registry, pool = SessionStore(ttl=1800), FileRegistry(), _InlineWorkerPool()
+    pool.max_workers = 1
+    app.dependency_overrides[get_session_store] = lambda: store
+    app.dependency_overrides[get_file_registry] = lambda: registry
+    app.dependency_overrides[get_worker_pool] = lambda: pool
+    client = TestClient(app)
+    params = {
+        "material_source": "material_archive", "selected_materials": ["red", "blue"],
+        "material_layer_height_mm": 0.08, "material_dynamic_layer_count_enabled": True,
+        "material_min_layer_count": 5, "material_max_layer_count": 7,
+    }
+    if backing:
+        params["material_backing_material_index"] = index
+    if index == 2:
+        params["material_backing_material_dir_name"] = backing
+    files = {"project_materials": ("materials.zip", archive)}
+    try:
+        response = client.post("/api/convert/prepare-material-catalog", files=files, data=params)
+        assert response.status_code == 200, response.text
+        response = client.post("/api/convert/preview", files={**files, "image": _png_upload_from_fixture()},
+                               data={**params, "target_width_mm": 10, "modeling_mode": "high-fidelity"})
+        assert response.status_code == 200, response.text
+        preview = response.json()
+        sid = preview["session_id"]
+        session = store.get(sid)
+        assert session["selected_materials"] == ["red", "blue"]
+        assert session["material_backing_material_index"] == index
+        recipes = preview["material_dynamic_recipes"]
+        assert recipes
+        for item in recipes:
+            assert set(item["actual_recipe_top_to_bottom"]) <= {0, 1}
+            assert item["print_recipe_top_to_bottom"][item["actual_layer_count"]:] == [index] * item["padding_layer_count"]
+        if index == 2:
+            replacement = client.post("/api/convert/replace-color", json={
+                "session_id": sid, "selected_color": _hex(recipes[0]["matched_srgb"]), "replacement_color": "#787878",
+            })
+            assert replacement.status_code == 200, replacement.text
+            assert all(set(item["actual_recipe_top_to_bottom"]) <= {0, 1}
+                       for item in replacement.json()["material_dynamic_recipes"])
+        response = client.post("/api/convert/generate", json={"session_id": sid, "params": {
+            **params, "lut_name": "__material_archive__", "target_width_mm": 10,
+            "modeling_mode": "high-fidelity", "color_layers": 7, "layer_height_mm": 0.08,
+        }})
+        assert response.status_code == 200, response.text
+        download = client.get(response.json()["download_url"])
+        assert download.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(download.content)) as model:
+            assert model.testzip() is None
+            assert "3D/3dmodel.model" in model.namelist()
+        if index == 2:
+            batch = client.post("/api/convert/batch", files={**files, "images": _png_upload_from_fixture()},
+                                data={**params, "material_dynamic_layer_count_enabled": False,
+                                      "material_layer_count": 5, "target_width_mm": 10,
+                                      "modeling_mode": "high-fidelity", "printer_id": "bambu-x1c"})
+            assert batch.status_code == 200, batch.text
+            assert batch.json()["results"][0]["status"] == "success", batch.text
+            with zipfile.ZipFile(io.BytesIO(client.get(batch.json()["download_url"]).content)) as model:
+                assert b"fixture-white" in model.read("Metadata/model_settings.config")
+    finally:
+        client.close()
+        store.clear_all()
+        registry.clear_all()
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize("dynamic", [False, True], ids=["virtual-black", "petg-preflight"])
+def test_independent_backing_after_library_removal(tmp_path, dynamic):
+    import shutil
+    from xml.etree import ElementTree
+    from core.projects.materials import pack_material_source
+
+    library = tmp_path / "library"
+    shutil.copytree(_FIXTURE_MATERIALS, library)
+    if dynamic:
+        white = library / "white/material.json"
+        white.write_text(json.dumps({**json.loads(white.read_text()), "material_type": "PETG"}))
+    archive = pack_material_source(["red", "blue", "white"], materials_dir=str(library))
+    missing = pack_material_source(["red", "blue"], materials_dir=str(library))
+    shutil.rmtree(library)
+    app = create_app()
+    store, registry, pool = SessionStore(ttl=1800), FileRegistry(), _InlineWorkerPool()
+    pool.max_workers = 1
+    app.dependency_overrides[get_session_store] = lambda: store
+    app.dependency_overrides[get_file_registry] = lambda: registry
+    app.dependency_overrides[get_worker_pool] = lambda: pool
+    client = TestClient(app)
+    params = {
+        "material_source": "material_archive", "selected_materials": ["red", "blue"],
+        "material_layer_height_mm": 0.08, "material_dynamic_layer_count_enabled": dynamic,
+        "material_min_layer_count": 5, "material_max_layer_count": 7, "material_layer_count": 5,
+        "material_backing_material_index": 2, "material_backing_material_dir_name": "white",
+        "target_width_mm": 10, "modeling_mode": "high-fidelity", "printer_id": "bambu-x1c",
+        "color_layers": 7 if dynamic else 5, "layer_height_mm": 0.08, "structure_mode": "Single-sided",
+        "lut_name": "__material_archive__",
+    }
+
+    def preview():
+        response = client.post("/api/convert/preview", data=params, files={
+            "image": _png_upload_from_fixture(), "project_materials": ("materials.zip", archive),
+        })
+        assert response.status_code == 200, response.text
+        return response.json()["session_id"]
+
+    def project_preflight(data):
+        return client.post("/api/convert/project-export-materials", data={"request_json": json.dumps({"params": params})},
+                           files={"project_materials": ("materials.zip", data)})
+
+    try:
+        sid = preview()
+        if dynamic:
+            error = project_preflight(missing)
+            assert error.status_code == 422
+            assert error.json()["detail"] == {"stage": "project_material", "code": "material_not_in_project"}
+            project = project_preflight(archive)
+            assert project.status_code == 200, project.text
+            session = client.post("/api/convert/export-materials", json={"session_id": sid, "params": params})
+            assert session.status_code == 200, session.text
+            assert project.json()["materials"] == session.json()["materials"]
+            backing = session.json()["materials"][2]
+            assert backing["material_type"] == "PETG"
+            first = backing["profiles"][0]
+            assert first["available"] and first["material_type"] == "PETG"
+            params["native_filament_profiles"] = {backing["name"]: first["name"]}
+        else:
+            virtuals = [{"name": "Black", "hex": "#111111"}]
+            recipe = {"session_id": sid, "recipe": [2] * 5, "virtual_materials": virtuals,
+                      "layer_order": "Top2Bottom", "color_layers": 5, "layer_height_mm": 0.08}
+            prediction = client.post("/api/convert/predict-recipe", json=recipe)
+            assert prediction.json()["rgb"] == [17, 17, 17]
+            region = client.post("/api/convert/region-detect", json={"session_id": sid, "x": 1, "y": 1})
+            applied = client.post("/api/convert/apply-recipe-override", json={
+                **recipe, "region_ids": [region.json()["region_id"]],
+            })
+            assert applied.status_code == 200, applied.text
+            names = ["fixture-red", "fixture-blue", "fixture-white", "Black"]
+            before = hydrate_preview_cache(store.get(sid)["preview_cache"])
+            from api.recipe_override_resolution import _recover_virtual_materials_from_preview_cache
+
+            assert _recover_virtual_materials_from_preview_cache(store.get(sid), [2] * 5) == virtuals
+            assert before["slot_names"] == names
+            assert np.count_nonzero(np.all(before["material_matrix"] == 3, axis=2)) == 3300
+            saved = client.get(f"/api/convert/editor-project/{sid}")
+            assert saved.status_code == 200, saved.text
+            sid = preview()
+            restored = client.post(f"/api/convert/editor-project/{sid}/restore", data={"operation_id": "restore"},
+                                   files={"file": ("checkpoint", saved.content)})
+            assert restored.status_code == 200, restored.text
+            after = hydrate_preview_cache(store.get(sid)["preview_cache"])
+            assert after["slot_names"] == names
+            np.testing.assert_array_equal(before["material_matrix"], after["material_matrix"])
+            region = client.post("/api/convert/region-detect", json={"session_id": sid, "x": 1, "y": 1})
+            sampled = client.post("/api/convert/region-recipe", json={
+                "session_id": sid, "region_ids": [region.json()["region_id"]], "layer_order": "Top2Bottom",
+            }).json()["recipes"][0]
+            assert sampled["recipe"] == [2] * 5 and sampled["virtual_materials"] == virtuals
+
+        response = client.post("/api/convert/generate", json={"session_id": sid, "params": params})
+        assert response.status_code == 200, response.text
+        download = client.get(response.json()["download_url"])
+        assert download.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(download.content)) as model:
+            assert model.testzip() is None
+            settings = json.loads(model.read("Metadata/project_settings.config"))
+            if dynamic:
+                assert settings["filament_type"] == ["PLA", "PLA", "PETG"]
+                assert settings["filament_settings_id"][2] == first["name"]
+                return
+            assert settings["filament_colour"] == ["#BE444C", "#33539A", "#DBE0E5", "#111111"]
+            parts = ElementTree.fromstring(model.read("Metadata/model_settings.config")).findall(".//part")
+            mesh = ElementTree.fromstring(model.read("3D/Objects/object_1.model"))
+            bounds = {}
+            for part in parts:
+                meta = {entry.get("key"): entry.get("value") for entry in part.findall("metadata")}
+                assert names[int(meta["extruder"]) - 1] == meta["name"]
+                obj = mesh.find(f".//{{*}}object[@id='{part.get('id')}']")
+                xyz = np.array([[float(v.get(axis)) for axis in "xyz"] for v in obj.findall(".//{*}vertex")])
+                bounds[meta["name"]] = (*np.ptp(xyz[:, :2], axis=0), xyz[:, 2].min(), xyz[:, 2].max())
+            assert set(bounds) == set(names)
+            assert bounds["fixture-white"] == pytest.approx((10, 5, .4, 1.6), abs=1e-5)
+            assert bounds["Black"] == pytest.approx((10, 3.3, 0, .4), abs=1e-5)
+    finally:
+        client.close()
+        store.clear_all()
+        registry.clear_all()
+        app.dependency_overrides.clear()

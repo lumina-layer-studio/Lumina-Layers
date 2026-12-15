@@ -2546,14 +2546,15 @@ def _material_matrix_dtype_for_vector_analysis(analysis: "VectorAnalysis") -> np
 def apply_recipe_overrides_to_analysis(
     analysis: "VectorAnalysis",
     *,
-    recipe_overrides,
-    region_masks,
-    target_layers=None,
+    recipe_overrides: list[dict[str, Any]],
+    region_masks: dict[str, np.ndarray],
+    target_layers: int | None = None,
+    recipe_channels: int | None = None,
     base_channel_idx: int = 0,
     pixels_per_mm: float = 10.0,
     max_width_px: int = 1600,
     min_overlap_ratio: float = 0.5,
-    img_processor=None,
+    img_processor: object | None = None,
     source_grid_shape: tuple[int, int] | None = None,
 ) -> None:
     """Apply user-declared per-region recipe overrides to a ``VectorAnalysis``.
@@ -2590,6 +2591,7 @@ def apply_recipe_overrides_to_analysis(
             "virtual_materials"?}`` dicts coming from the generate request.
         region_masks: Mapping of ``region_id`` to a boolean mask that was
             computed at preview time and lives on the preview grid.
+        recipe_channels: Editable channels before local virtuals, excluding backing-only slots.
         target_layers: Requested ``color_layers`` from the generate request;
             used to extend ``analysis.num_layers`` when the user appended
             layers. ``None`` falls back to the max length found in
@@ -2689,10 +2691,10 @@ def apply_recipe_overrides_to_analysis(
 
     # --- Build a global virtual-material registry (dedupe by name+hex) ---
     lut_palette_length = int(analysis.num_channels)
-    from core.recipe_virtual_materials import build_virtual_material_registry
+    from core.recipe_virtual_materials import build_virtual_material_registry, extend_virtual_palette
 
     virtual_registry, per_region_virtual_maps = build_virtual_material_registry(
-        recipe_overrides, lut_palette_length,
+        recipe_overrides, lut_palette_length, recipe_channels=recipe_channels,
     )
 
     # --- Compute effective target layer count ---
@@ -2710,42 +2712,15 @@ def apply_recipe_overrides_to_analysis(
 
     # --- Extend slot_names / preview_colors / color_conf with virtuals ---
     if virtual_registry:
-        new_slot_names = list(analysis.slot_names)
-        new_preview_colors = dict(analysis.preview_colors)
-        new_color_conf = dict(analysis.color_conf)
-        conf_preview = dict(new_color_conf.get("preview") or {})
-        conf_slots = list(new_color_conf.get("slots") or [])
-        new_color_conf["preview"] = conf_preview
-        new_color_conf["slots"] = conf_slots
-        for offset, material in enumerate(virtual_registry):
-            cache_index = lut_palette_length + offset
-            try:
-                r, g, b = _hex_to_rgb_tuple(material["hex"])
-            except (ValueError, TypeError, KeyError):
-                continue
-            rgba = [int(r), int(g), int(b), 255]
-            name = str(material.get("name") or f"Virtual_{offset}")
-            while len(new_slot_names) < cache_index:
-                new_slot_names.append(f"Slot_{len(new_slot_names)}")
-            if len(new_slot_names) == cache_index:
-                new_slot_names.append(name)
-            else:
-                new_slot_names[cache_index] = name
-            while len(conf_slots) < cache_index:
-                conf_slots.append(f"Slot_{len(conf_slots)}")
-            if len(conf_slots) == cache_index:
-                conf_slots.append(name)
-            else:
-                conf_slots[cache_index] = name
-            new_preview_colors[cache_index] = rgba
-            conf_preview[cache_index] = rgba
-        analysis.slot_names = new_slot_names
-        analysis.preview_colors = new_preview_colors
-        analysis.color_conf = new_color_conf
-        analysis.num_channels = max(
-            int(analysis.num_channels),
-            lut_palette_length + len(virtual_registry),
-        )
+        palette = {
+            "slot_names": analysis.slot_names, "preview_colors": analysis.preview_colors,
+            "color_conf": analysis.color_conf,
+        }
+        extend_virtual_palette(palette, lut_palette_length, virtual_registry)
+        analysis.slot_names = palette["slot_names"]
+        analysis.preview_colors = palette["preview_colors"]
+        analysis.color_conf = palette["color_conf"]
+        analysis.num_channels = lut_palette_length + len(virtual_registry)
 
     # --- Rasterise every shape onto the preview grid ---
     def _iter_polygon_components(geom):

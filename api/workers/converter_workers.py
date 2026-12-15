@@ -51,13 +51,15 @@ class LargeFormatCachedAnalysisError(RuntimeError):
 def worker_prepare_material_catalog(
     names: list[str], backing_index: int, layer_height_mm: float,
     min_layers: int, max_layers: int, materials_dir: str | None,
+    independent: str | None = None,
 ) -> bool:
     from core.material_dynamic_solver import (
         DynamicMaterialSolveConfig, prepare_dynamic_material_catalog,
     )
-    from core.material_lut_synthesis import load_multiple_materials
+    from core.material_lut_synthesis import load_multiple_materials, material_output_names, with_independent_backing
 
-    materials = load_multiple_materials(names, materials_dir=materials_dir)
+    materials = load_multiple_materials(material_output_names(names, independent), materials_dir=materials_dir)
+    materials = with_independent_backing(materials, independent)
     catalog = prepare_dynamic_material_catalog(
         materials, backing_index, layer_height_mm, "white",
         DynamicMaterialSolveConfig(min_layers, max_layers, 0.0),
@@ -495,6 +497,7 @@ def worker_generate_preview(
     svg_hole_max_area_mm2: float = 0.5,
     svg_hole_max_width_mm: float = 0.1,
     materials_dir: str | None = None,
+    material_backing_material_dir_name: str | None = None,
 ) -> dict:
     """Execute preview generation in a worker process.
     在工作进程中执行预览生成。
@@ -616,6 +619,7 @@ def worker_generate_preview(
             high_precision_3d_preview=high_precision_3d_preview,
             material_source=material_source,
             materials_dir=materials_dir,
+            material_backing_material_dir_name=material_backing_material_dir_name,
             selected_materials=selected_materials,
             material_layer_count=material_layer_count,
             material_layer_height_mm=material_layer_height_mm,
@@ -968,6 +972,7 @@ def worker_batch_convert_item(
     materials_dir: str | None = None,
     cloisonne_options: dict | None = None,
     face_orientation: Literal["down", "up"] | None = None,
+    material_backing_material_dir_name: str | None = None,
 ) -> dict:
     """Execute a single batch conversion item in a worker process.
     在工作进程中执行单个批量转换项。
@@ -1106,6 +1111,7 @@ def worker_batch_convert_item(
         enable_wipe_tower_auto_placement=enable_wipe_tower_auto_placement,
         material_source=material_source,
         materials_dir=materials_dir,
+        material_backing_material_dir_name=material_backing_material_dir_name,
         native_filament_profiles=native_filament_profiles,
         selected_materials=selected_materials,
         material_layer_count=material_layer_count,

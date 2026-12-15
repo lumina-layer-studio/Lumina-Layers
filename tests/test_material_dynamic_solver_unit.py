@@ -1153,3 +1153,23 @@ def test_material_layer_benefit_curve_rejects_invalid_pixel_counts(
 
     with pytest.raises((TypeError, ValueError)):
         dynamic_solver.build_material_layer_benefit_curve((match, match), pixel_counts)
+
+
+def test_independent_backing_only_pads_recipes_even_in_canonical_order() -> None:
+    from dataclasses import replace
+
+    materials = [
+        _task1b_material("Red", (0.9, 0.1, 0.1)),
+        replace(_task1b_material("White", (0.9, 0.9, 0.9)), backing_only=True),
+        _task1b_material("Blue", (0.1, 0.1, 0.9)),
+    ]
+
+    def load(candidates, count, height, substrate):
+        assert [item.name for item in candidates] == ["Red", "Blue"]
+        return _task1b_runtime(np.array([[0] * count, [1] * count]), count), 8
+
+    catalog, _, _ = dynamic_solver._build_dynamic_candidate_catalog_from_runtimes(
+        materials, 1, 0.08, "white", dynamic_solver.DynamicMaterialSolveConfig(5, 6, 0), load,
+    )
+    assert set(catalog.print_recipes[:, 0]) == {0, 1, 2}
+    assert set(catalog.print_recipes[:, 1:].flat) == {0, 2}

@@ -34,6 +34,7 @@ export interface MaterialSolverCacheKey {
 export interface DynamicMaterialCatalogSelection {
   materialDirectoryNames: string[];
   backingMaterialIndex: number;
+  backingMaterialName?: string;
   layerHeightMm: number;
   minLayers: number;
   maxLayers: number;
@@ -46,6 +47,7 @@ export async function prepareDynamicMaterialCatalog(
 ): Promise<void> {
   const form = new FormData();
   for (const name of selection.materialDirectoryNames) form.append("selected_materials", name);
+  if (selection.backingMaterialName) form.append("material_backing_material_dir_name", selection.backingMaterialName);
   form.append("material_backing_material_index", String(selection.backingMaterialIndex));
   form.append("material_layer_height_mm", String(selection.layerHeightMm));
   form.append("material_min_layer_count", String(selection.minLayers));

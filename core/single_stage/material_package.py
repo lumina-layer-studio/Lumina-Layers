@@ -284,6 +284,15 @@ def _build_material_bundle_package_manifest(
         raise FileNotFoundError(
             f"Saved material archive is missing required files: {relative_directory_name}"
         )
+    return bundle_package_manifest(relative_directory_name, archive_payload, file_records), files_to_write
+
+
+def bundle_package_manifest(
+    relative_directory_name: str,
+    archive_payload: dict[str, Any],
+    file_records: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Build the same v2 identity and checksums for full and solver-only bundles."""
     content_hash = _material_content_hash_from_file_records(file_records)
     display = _display_payload_from_material_archive(
         archive_payload,
@@ -295,27 +304,24 @@ def _build_material_bundle_package_manifest(
         content_hash=content_hash,
         existing_material_id=archive_payload.get("material_id"),
     )
-    return (
-        {
-            "material_id": material_id,
-            "revision_id": revision_id,
-            "content_hash": content_hash,
-            "channel": "manual",
-            "visibility": "private",
-            "local_directory": relative_directory_name,
-            "display": display,
-            "files": file_records,
-            "compatibility": {
-                "min_app_version": "0.0.0",
-                "material_schema_version": str(
-                    archive_payload.get("schema_version")
-                    or archive_payload.get("material_schema_version")
-                    or "1"
-                ),
-            },
+    return {
+        "material_id": material_id,
+        "revision_id": revision_id,
+        "content_hash": content_hash,
+        "channel": "manual",
+        "visibility": "private",
+        "local_directory": relative_directory_name,
+        "display": display,
+        "files": file_records,
+        "compatibility": {
+            "min_app_version": "0.0.0",
+            "material_schema_version": str(
+                archive_payload.get("schema_version")
+                or archive_payload.get("material_schema_version")
+                or "1"
+            ),
         },
-        files_to_write,
-    )
+    }
 
 
 def _safe_extract_material_zip(zip_path: str, dest_dir: Path) -> Path:

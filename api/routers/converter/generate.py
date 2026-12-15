@@ -116,7 +116,7 @@ from core.vector_large_format import (
     resolve_large_format_axis_count,
     resolve_large_format_grid_shape,
 )
-from core.material_lut_synthesis import infer_material_archive_base_channel_idx
+from core.material_lut_synthesis import infer_material_archive_base_channel_idx, material_output_names
 from core.material_dynamic_solver import (
     DynamicMaterialCandidateError,
     DynamicMaterialSolverError,
@@ -268,7 +268,8 @@ from .common import (
     public_model_surface_error_detail,
     _require_session,
     _resolve_session_dynamic_material_settings,
-    _resolve_material_backing_index,
+    _resolve_material_backing,
+    _resolve_session_material_backing_index,
     _handle_core_error,
     _validate_dynamic_material_settings,
     _validate_unique_dynamic_material_selection,
@@ -1639,29 +1640,6 @@ def _serialize_recipe_override_for_worker(
     return payload
 
 
-
-
-
-
-
-
-
-
-def _resolve_session_material_backing_index(
-    session_data: dict,
-    request: ConvertGenerateRequest,
-) -> int:
-    selected_materials = session_data.get("selected_materials") or []
-    requested_index = (
-        request.material_backing_material_index
-        if request.material_backing_material_index is not None
-        else session_data.get("material_backing_material_index")
-    )
-    return _resolve_material_backing_index(selected_materials, requested_index)
-
-
-
-
 def _prepare_recipe_override_worker_inputs(
     *,
     cache: dict,
@@ -1710,7 +1688,9 @@ def _prepare_recipe_override_worker_inputs(
         and str(session_data.get("material_source") or "lut") == "material_archive"
     ):
         selected_materials = session_data.get("selected_materials") or []
-        if isinstance(selected_materials, (list, tuple)) and selected_materials:
+        if session_data.get("material_backing_material_index") is not None:
+            base_channel_idx = _resolve_session_material_backing_index(session_data, request)
+        elif isinstance(selected_materials, (list, tuple)) and selected_materials:
             slot_names_src = cache.get("slot_names") or (cache.get("color_conf") or {}).get("slots") or []
             slot_names = list(slot_names_src) if isinstance(slot_names_src, (list, tuple)) else []
             preview_colors = cache.get("preview_colors")
@@ -2548,6 +2528,7 @@ async def convert_generate(
         params["cached_raster_pixel_scale"] = float(cached_scale)
     if session_material_source == "material_archive":
         selected_materials = session_data.get("selected_materials") or []
+        params["material_backing_material_dir_name"] = session_data.get("material_backing_material_dir_name")
         params["selected_materials"] = selected_materials
         params["material_layer_count"] = session_data.get("material_layer_count")
         params["material_layer_height_mm"] = session_data.get("material_layer_height_mm")
@@ -2804,7 +2785,7 @@ async def convert_generate(
         },
     )
 
-    if session_material_source == "material_archive":
+    if session_material_source == "material_archive" and not session_data.get("project_materials_dir"):
         _record_material_archive_usage_safe(
             selected_materials=session_data.get("selected_materials"),
             color_mode=request.color_mode,
@@ -2922,7 +2903,7 @@ def _require_heightmap_for_relief(session_data: dict, request) -> None:
 
 def _resolve_large_format_shared_params(
     session_data: dict,
-    request,
+    request: LargeFormatConvertGenerateRequest,
     relief_global_max_height: float | None,
     *,
     dynamic_material_settings: tuple[bool, int, int, float] = (
@@ -2986,6 +2967,7 @@ def _resolve_large_format_shared_params(
     if str(session_data.get("material_source") or "lut") == "material_archive":
         params["materials_dir"] = session_data.get("project_materials_dir")
         params["material_source"] = "material_archive"
+        params["material_backing_material_dir_name"] = session_data.get("material_backing_material_dir_name")
         params["selected_materials"] = session_data.get("selected_materials") or []
         params["material_layer_count"] = session_data.get("material_layer_count")
         params["material_layer_height_mm"] = session_data.get("material_layer_height_mm")
@@ -4270,7 +4252,7 @@ async def convert_generate_large_format(
         },
     )
 
-    if str(session_data.get("material_source") or "lut") == "material_archive":
+    if str(session_data.get("material_source") or "lut") == "material_archive" and not session_data.get("project_materials_dir"):
         _record_material_archive_usage_safe(
             selected_materials=session_data.get("selected_materials"),
             color_mode=request.color_mode,
@@ -4529,6 +4511,7 @@ async def convert_batch(
     ),
     material_layer_height_mm: float | None = Form(None, gt=0.0, le=1.0, description="耗材模式层高 (mm)"),
     material_grid_resolution: int | None = Form(None, description="耗材穷举缓存网格分辨率"),
+    material_backing_material_dir_name: Annotated[str | None, Form()] = None,
     material_backing_material_index: int | None = Form(None, ge=0, description="耗材档案底板耗材索引"),
     target_width_mm: float = Form(60.0, description="目标宽度 (mm)"),
     spacer_thick: float = Form(
@@ -4679,6 +4662,7 @@ async def convert_batch(
     if layer_height_mm is not None:
         material_layer_height_mm = layer_height_mm
     selected_material_names: list[str] = []
+    independent = None
     resolved_material_backing_index = 0
     temp_native_bundle_path: str | None = None
     if material_source == "material_archive":
@@ -4688,9 +4672,8 @@ async def convert_batch(
                 status_code=422,
                 detail="Batch material archive mode requires selected_materials",
             )
-        resolved_material_backing_index = _resolve_material_backing_index(
-            selected_material_names,
-            material_backing_material_index,
+        resolved_material_backing_index, independent = _resolve_material_backing(
+            selected_material_names, material_backing_material_index, material_backing_material_dir_name,
         )
         lut_path = "__material_archive__"
         resolved_lut_name = "__material_archive__"
@@ -4748,7 +4731,7 @@ async def convert_batch(
     try:
         if (project_lut is not None and material_source == "material_archive") or (project_materials is not None and material_source != "material_archive"):
             raise HTTPException(422, "Project resources do not match the selected color source")
-        project_resources = await stage_project_resources(project_lut, project_materials, selected_material_names)
+        project_resources = await stage_project_resources(project_lut, project_materials, material_output_names(selected_material_names, independent))
         if project_resources and project_resources.lut_path:
             lut_path = project_resources.lut_path
         try:
@@ -4767,6 +4750,7 @@ async def convert_batch(
             "material_type": material_type, "vendor": vendor,
             "db_names": _normalize_batch_string_list(db_names),
             "material_source": material_source, "selected_materials": selected_material_names,
+            "material_backing_material_dir_name": independent, "material_backing_material_index": resolved_material_backing_index,
             "materials_dir": project_resources.materials_dir if project_resources else None,
             "printer_id": printer_id, "slicer": slicer, "nozzle_size": nozzle_size,
             "device_profile_id": device_profile_id, "build_plate_id": build_plate_id,
@@ -4957,6 +4941,7 @@ async def convert_batch(
         project_resources.materials_dir if project_resources else None,
         cloisonne_options,
         face_orientation,
+        independent,
     )
     batch_size = max(1, int(pool.max_workers))
     workers_completed = False
@@ -4978,7 +4963,7 @@ async def convert_batch(
                     if threemf_path and os.path.exists(threemf_path):
                         successful_entries.append(result)
                         results.append(BatchItemResult(filename=filename, status="success"))
-                        if material_source == "material_archive":
+                        if material_source == "material_archive" and not project_resources:
                             _record_material_archive_usage_safe(
                                 selected_materials=selected_material_names,
                                 color_mode=color_mode,

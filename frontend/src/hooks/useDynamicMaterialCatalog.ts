@@ -7,7 +7,7 @@ import { boundProjectResources } from "../stores/converter/project";
 import { buildMaterialSourceParams, isDynamicMaterialActive } from "../stores/converter/sources";
 
 type Selection = readonly [
-  archive: File | null, backing: number, height: number, min: number, max: number, ...names: string[],
+  archive: File | null, backing: number, backingName: string | undefined, height: number, min: number, max: number, ...names: string[],
 ];
 
 interface Warmup {
@@ -21,8 +21,8 @@ let running = Promise.resolve();
 
 async function prepare(selection: Selection, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return;
-  const [projectMaterials, backingMaterialIndex, layerHeightMm, minLayers, maxLayers, ...materialDirectoryNames] = selection;
-  const params = { projectMaterials, backingMaterialIndex, layerHeightMm, minLayers, maxLayers, materialDirectoryNames };
+  const [projectMaterials, backingMaterialIndex, backingMaterialName, layerHeightMm, minLayers, maxLayers, ...materialDirectoryNames] = selection;
+  const params = { projectMaterials, backingMaterialIndex, ...(backingMaterialName ? { backingMaterialName } : {}), layerHeightMm, minLayers, maxLayers, materialDirectoryNames };
   try {
     await prepareDynamicMaterialCatalog(params, signal);
   } catch (error) {
@@ -74,7 +74,7 @@ export function useDynamicMaterialCatalog(enabled: boolean): void {
     if (!enabled || !isDynamicMaterialActive(state) || !state.selectedMaterialDirNames.length) return null;
     const params = buildMaterialSourceParams(state);
     return [
-      boundProjectResources(state).materials, params.material_backing_material_index,
+      boundProjectResources(state).materials, params.material_backing_material_index, params.material_backing_material_dir_name,
       params.material_layer_height_mm, params.material_min_layer_count, params.material_max_layer_count,
       ...params.selected_materials,
     ];

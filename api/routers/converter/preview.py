@@ -78,6 +78,7 @@ from config import (
     TEMP_DIR,
     normalize_svg_pixels_per_mm,
 )
+from core.material_lut_synthesis import material_output_names
 from core.pipeline.s11_glb_preview import generate_empty_bed_glb, generate_segmented_glb
 from core.errors import CoreError, CoreValidationError
 from core.keychain_attachment import LoopProfile
@@ -106,7 +107,7 @@ from .common import (
     _public_pipeline_validation_detail,
     _require_preview_cache,
     _require_session,
-    _resolve_material_backing_index,
+    _resolve_material_backing,
     _validate_dynamic_material_settings,
     _validate_unique_dynamic_material_selection,
     _validate_material_source,
@@ -713,18 +714,19 @@ async def prepare_material_catalog(
     material_backing_material_index: Annotated[int | None, Form()] = None,
     project_materials: Annotated[UploadFile | None, File()] = None,
     pool: WorkerPoolManager = Depends(get_worker_pool),
+    material_backing_material_dir_name: Annotated[str | None, Form()] = None,
 ) -> dict[str, bool]:
     """Prepare the same image-independent candidate catalog that preview consumes."""
     names = _parse_selected_materials(selected_materials)
     if not names or material_min_layer_count > material_max_layer_count:
         raise HTTPException(422, "Select materials and an ordered dynamic layer range.")
     _validate_unique_dynamic_material_selection(names)
-    backing = _resolve_material_backing_index(names, material_backing_material_index)
-    resources = await stage_project_resources(None, project_materials, names)
+    backing, independent = _resolve_material_backing(names, material_backing_material_index, material_backing_material_dir_name)
+    resources = await stage_project_resources(None, project_materials, material_output_names(names, independent))
     job = asyncio.create_task(pool.submit(
         worker_prepare_material_catalog, names, backing, material_layer_height_mm,
         material_min_layer_count, material_max_layer_count,
-        resources.materials_dir if resources else None,
+        resources.materials_dir if resources else None, independent,
     ))
     try:
         return {"cached": await asyncio.shield(job)}
@@ -1048,9 +1050,10 @@ async def convert_preview(
             "穷举缓存 Lab 网格分辨率，None 时走后端默认。"
         ),
     ),
+    material_backing_material_dir_name: Annotated[str | None, Form()] = None,
     material_backing_material_index: int | None = Form(
         None,
-        description="耗材档案模式底板耗材索引（基于 selected_materials 的 0-based 索引）",
+        description="底板输出槽从 0 开始。独立底板须传目录名，槽号为 selected_materials 的长度。",
     ),
     large_format_enabled: bool = Form(False, description="是否处于大画幅模式"),
     replacement_regions: str | None = Form(None, description="颜色替换列表 JSON"),
@@ -1105,6 +1108,7 @@ async def convert_preview(
     )
 
     _selected_mats: list[str] | None = None
+    independent = None
     _material_backing_index = 0
     if material_source == "material_archive":
         _selected_mats = (
@@ -1112,9 +1116,8 @@ async def convert_preview(
             if selected_materials is not None
             else []
         )
-        _material_backing_index = _resolve_material_backing_index(
-            _selected_mats,
-            material_backing_material_index,
+        _material_backing_index, independent = _resolve_material_backing(
+            _selected_mats or [], material_backing_material_index, material_backing_material_dir_name,
         )
         if material_dynamic_layer_count_enabled:
             _validate_unique_dynamic_material_selection(_selected_mats)
@@ -1195,7 +1198,7 @@ async def convert_preview(
     try:
         if (project_lut is not None and material_source == "material_archive") or (project_materials is not None and material_source != "material_archive"):
             raise HTTPException(422, "Project resources do not match the selected color source")
-        project_resources = await stage_project_resources(project_lut, project_materials, _selected_mats or [])
+        project_resources = await stage_project_resources(project_lut, project_materials, material_output_names(_selected_mats, independent))
         if project_resources and project_resources.lut_path:
             lut_path = project_resources.lut_path
         # 1. File upload (I/O, main thread)
@@ -1352,7 +1355,7 @@ async def convert_preview(
             svg_hole_compensation_enabled,
             svg_hole_max_area_mm2,
             svg_hole_max_width_mm,
-            project_resources.materials_dir if project_resources else None,
+            project_resources.materials_dir if project_resources else None, independent,
         )
         _t_worker = time.perf_counter() - _worker_t0
         worker_completed = True
@@ -1841,6 +1844,7 @@ async def convert_preview(
                 material_delta_e00_tolerance,
             )
             if material_source == "material_archive":
+                store.put(session_id, "material_backing_material_dir_name", independent)
                 store.put(session_id, "selected_materials", _selected_mats or [])
                 store.put(session_id, "material_layer_count", material_layer_count)
                 store.put(session_id, "material_layer_height_mm", material_layer_height_mm)

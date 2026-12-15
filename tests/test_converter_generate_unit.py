@@ -9118,7 +9118,8 @@ def test_direct_converter_uses_requested_material_archive_backing_index() -> Non
     assert captured_ctx["separate_backing"] is False
 
 
-def test_generate_route_infers_material_archive_white_backing_when_unspecified(tmp_path) -> None:
+@pytest.mark.parametrize("independent", [False, True])
+def test_generate_route_resolves_material_archive_white_backing(tmp_path, independent: bool) -> None:
     _test_store.clear_all()
     image_path = tmp_path / "input.png"
     out_path = tmp_path / "out.3mf"
@@ -9132,8 +9133,11 @@ def test_generate_route_infers_material_archive_white_backing_when_unspecified(t
     _test_store.put(
         session_id,
         "selected_materials",
-        ["brand/pla-green", "brand/pla-yellow", "brand/pla-white"],
+        ["brand/pla-green", "brand/pla-yellow"] + ([] if independent else ["brand/pla-white"]),
     )
+    if independent:
+        _test_store.put(session_id, "material_backing_material_dir_name", "brand/pla-white")
+        _test_store.put(session_id, "material_backing_material_index", 2)
     _test_store.put(session_id, "material_layer_count", 7)
     _test_store.put(session_id, "material_layer_height_mm", 0.08)
     _test_store.put(session_id, "replacement_regions", [])
@@ -9167,6 +9171,9 @@ def test_generate_route_infers_material_archive_white_backing_when_unspecified(t
     assert response.status_code == 200, response.text
     submitted_params = _mock_pool.submit.call_args.args[3]
     assert submitted_params["material_backing_material_index"] == 2
+    if independent:
+        assert submitted_params["selected_materials"] == ["brand/pla-green", "brand/pla-yellow"]
+        assert submitted_params["material_backing_material_dir_name"] == "brand/pla-white"
 
 
 def test_generate_route_inherits_dynamic_settings_and_maps_typed_error(

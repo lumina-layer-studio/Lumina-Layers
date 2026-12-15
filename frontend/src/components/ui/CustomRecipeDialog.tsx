@@ -614,6 +614,10 @@ export default function CustomRecipeDialog({
   const dynamicMaterialEnabled = useConverterStore(
     (state) => state.materialDynamicLayerCountEnabled,
   );
+  const independentBacking = useConverterStore(
+    (state) => Boolean(state.materialBackingMaterialDirName &&
+      !state.selectedMaterialDirNames.includes(state.materialBackingMaterialDirName)),
+  );
   const selectedMaterialDirNames = useConverterStore(
     (state) => state.selectedMaterialDirNames,
   );
@@ -729,10 +733,16 @@ export default function CustomRecipeDialog({
     [effectivePalette, baseChannelIdx, sourceVersion],
   );
 
-  const displayPalette = useMemo(
-    () => buildDisplayPalette(effectivePalette, resolvedBaseChannelIdx, sourceVersion),
-    [effectivePalette, resolvedBaseChannelIdx, sourceVersion],
-  );
+  const [regionVirtuals, setRegionVirtuals] = useState<VirtualMaterial[]>([]);
+  const displayPalette = useMemo(() => {
+    const entries = buildDisplayPalette(effectivePalette, resolvedBaseChannelIdx, sourceVersion);
+    if (sourceVersion === "material") {
+      for (const { name, hex } of regionVirtuals) {
+        entries.push({ color: name, hex, lutIndex: entries.length, native: false });
+      }
+    }
+    return entries;
+  }, [effectivePalette, resolvedBaseChannelIdx, sourceVersion, regionVirtuals]);
 
   const markDraftEdited = () => {
     draftEditedRef.current = true;
@@ -756,6 +766,7 @@ export default function CustomRecipeDialog({
       return;
     }
     initializedKeyRef.current = initializationKey;
+    setRegionVirtuals([]);
     requestVersionRef.current += 1;
     draftVersionRef.current += 1;
     const requestVersion = requestVersionRef.current;
@@ -841,7 +852,13 @@ export default function CustomRecipeDialog({
         });
         const translate = (lutIdx: number): number =>
           nativeMap.get(lutIdx) ?? anyMap.get(lutIdx) ?? 0;
-        const translated = firstEntry.recipe.map(translate);
+        const virtuals = firstEntry.virtual_materials ?? [];
+        setRegionVirtuals(virtuals);
+        const translated = firstEntry.recipe.map((channel) =>
+          sourceVersion === "material" && virtuals[channel - effectivePalette.length]
+            ? channel
+            : translate(channel),
+        );
         // Size the recipe to the dialog's expected ``colorLayers`` so the
         // per-layer rows stay aligned. Pad side matches the backend's
         // ``pad_recipe_to_layer_count`` contract (Top2Bottom pads at the
@@ -851,13 +868,13 @@ export default function CustomRecipeDialog({
         // 把 recipe 调整到对话框期望的 colorLayers 长度：Top2Bottom 在末
         // 尾补 / 从末尾裁，Bottom2Top 在开头补 / 从开头裁，跟后端 pad
         // 语义一致，保证可见的顶层不被截掉。
-        // Dynamic material responses already carry the authoritative actual
+        // Dynamic and independent-backing responses carry the actual
         // recipe length. Do not expand it back to the maximum print width;
         // the backend adds substrate-side backing material after submission.
         // 动态耗材返回的是权威实际层数，不能在编辑器里重新扩成最大打印宽度；
         // 提交后由后端在非观赏面补齐基板耗材。
         const targetLen =
-          sourceVersion === "material" && dynamicMaterialEnabled
+          sourceVersion === "material" && (dynamicMaterialEnabled || independentBacking)
             ? firstEntry.recipe.length
             : colorLayers;
         const defaultRecipe = buildDefaultRecipe(
@@ -895,7 +912,9 @@ export default function CustomRecipeDialog({
     sessionId,
     layerOrder,
     displayPalette,
+    effectivePalette.length,
     dynamicMaterialEnabled,
+    independentBacking,
     stableRegionIds,
     nextRecipeRowId,
     sourceVersion,
@@ -1087,13 +1106,13 @@ export default function CustomRecipeDialog({
         }
         const hex = entry.hex.startsWith("#") ? entry.hex : `#${entry.hex}`;
         const key = `${entry.color.trim().toLowerCase()}|${hex.toLowerCase()}`;
-        let globalIdx = virtualLookup.get(key);
-        if (globalIdx === undefined) {
-          globalIdx = lutPaletteLength + virtualMaterials.length;
+        let localIdx = virtualLookup.get(key);
+        if (localIdx === undefined) {
+          localIdx = lutPaletteLength + virtualMaterials.length;
           virtualMaterials.push({ name: entry.color, hex });
-          virtualLookup.set(key, globalIdx);
+          virtualLookup.set(key, localIdx);
         }
-        apiRecipe.push(globalIdx);
+        apiRecipe.push(localIdx);
       }
       return { apiRecipe, virtualMaterials };
     },

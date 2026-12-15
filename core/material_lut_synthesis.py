@@ -319,6 +319,23 @@ def load_material_params(
     )
 
 
+def material_output_names(selected: list[str] | None, backing: str | None) -> list[str]:
+    """Order physical slots without changing which materials can form recipes."""
+    names = list(selected or [])
+    if names and backing and backing not in names:
+        names.append(backing)
+    return names
+
+
+def with_independent_backing(materials: list[MaterialParams], backing: str | None) -> list[MaterialParams]:
+    """Mark the extra physical slot without mutating a memoized palette."""
+    from dataclasses import replace
+
+    if backing and materials and materials[-1].directory_name == backing:
+        return [*materials[:-1], replace(materials[-1], backing_only=True)]
+    return materials
+
+
 def load_multiple_materials(
     directory_names: list[str],
     *,

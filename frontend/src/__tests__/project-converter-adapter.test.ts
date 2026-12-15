@@ -9,7 +9,7 @@ vi.mock("../api/converter", async () => ({
   replaceColorsBatch: vi.fn(), mutateEditorSelection: vi.fn(),
 }));
 vi.mock("../api/session", () => ({ closeSession: vi.fn().mockResolvedValue(undefined) }));
-vi.mock("../project/resources", () => ({ captureConverterResources: vi.fn(), captureProjectTemplate: vi.fn().mockResolvedValue(null), restoreProjectTemplate: vi.fn() }));
+vi.mock("../project/resources", () => ({ captureConverterResources: vi.fn(), validateProjectMaterials: vi.fn(), captureProjectTemplate: vi.fn().mockResolvedValue(null), restoreProjectTemplate: vi.fn() }));
 
 import { convertPreview, exportEditorProject, getEditorSelection, rebuildVectorPreviewRenderer, restoreEditorProject, selectModelSurface, uploadModelSurface, replaceColorsBatch, mutateEditorSelection } from "../api/converter";
 import { closeSession } from "../api/session";
@@ -18,7 +18,7 @@ import { createConverterProjectAdapter } from "../project/adapters/converterAdap
 import { ProjectAdapterRegistry } from "../project/adapters/registry";
 import { parseProject, serializeProject } from "../project/archive";
 import { createProjectSnapshot } from "../project/identity";
-import { captureConverterResources } from "../project/resources";
+import { captureConverterResources, validateProjectMaterials } from "../project/resources";
 import { DEFAULT_STATE, useConverterStore } from "../stores/converter";
 import { captureProjectSettings } from "../stores/converter/project";
 import { externalSpoolPaletteKey } from "../stores/converter/nativeMaterialSelection";
@@ -297,4 +297,34 @@ describe("Layers converter project adapter", () => {
     expect(useConverterStore.getState().sessionId).toBe("source");
     expect(closeSession).toHaveBeenCalledWith("fresh");
   });
+});
+
+it.each([[null, 0], ["Brand/Red", 0], ["Blue", 1], ["Backing/White", 2]] as const)(
+  "restores backing %s without changing the recipe palette", async (backing, index) => {
+    const names = ["Brand/Red", "Blue"];
+    useConverterStore.setState({ source_version: "material", selectedMaterialDirNames: names,
+      materialBackingMaterialDirName: backing, materialDynamicLayerCountEnabled: true });
+    vi.mocked(captureConverterResources).mockResolvedValue({ lut: null, materials: new File(["data"], "materials.zip") });
+    const project = await snapshot();
+    useConverterStore.setState({ ...DEFAULT_STATE });
+    await registry.restore(project, { projectId: "materials", revisionId: "r", runtimeEpoch: 1 });
+    const state = useConverterStore.getState();
+    const [, params, , files] = vi.mocked(convertPreview).mock.calls[0];
+    expect(files?.materials).toBe(state.projectMaterialArchiveFile);
+    for (const request of [params, buildGenerateParams(state, useSettingsStore.getState(),
+      buildConversionSourceParams(state)!, undefined, undefined)]) {
+      expect(request).toMatchObject({ selected_materials: names, material_backing_material_index: index });
+      if (index === 2) expect(request).toMatchObject({ material_backing_material_dir_name: backing });
+    }
+  },
+);
+
+it("validates independent backing when a draft has no preview to reopen", async () => {
+  useConverterStore.setState({ sessionId: null, source_version: "material", selectedMaterialDirNames: ["Red"],
+    materialBackingMaterialDirName: "Backing/White", selectionDocument: null, regionReplacementCount: 0 });
+  vi.mocked(captureConverterResources).mockResolvedValue({ lut: null, materials: new File(["data"], "materials.zip") });
+  const project = await snapshot();
+  await registry.restore(project, { projectId: "draft", revisionId: "r", runtimeEpoch: 1 });
+  expect(validateProjectMaterials).toHaveBeenCalledWith(expect.any(File), ["Red", "Backing/White"]);
+  expect(convertPreview).not.toHaveBeenCalled();
 });

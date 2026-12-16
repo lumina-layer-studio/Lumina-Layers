@@ -30,19 +30,21 @@ function resetOutlineRelatedState(modeling_mode: ModelingMode): void {
     modeling_mode,
     enable_outline: false,
     outline_width: 2.0,
+    enable_inner_outline: false,
+    inner_outline_width: 2.0,
   } as never);
 }
 
 /**
  * Resolve the outline checkbox via its visible label. The component renders a
  * sr-only `<input type="checkbox">` wrapped in a label whose visible text is
- * the i18n string `outline_enable` (zh: "启用外轮廓", en: "Enable Outline").
+ * the i18n string `outline_enable` (zh: "启用外轮廓", en: "Enable Outer Outline").
  * `screen.getByLabelText` resolves the actual `<input>` so we can assert
  * `disabled` directly.
  * 通过可见标签拿到 sr-only checkbox 的 input 节点。
  */
 function getOutlineCheckbox(): HTMLInputElement {
-  return screen.getByLabelText(/启用外轮廓|Enable Outline/i) as HTMLInputElement;
+  return screen.getByLabelText(/启用外轮廓|Enable Outer Outline/i) as HTMLInputElement;
 }
 
 /**
@@ -74,6 +76,24 @@ describe("OutlineSettings — vector outline exploration (Task 1.1)", () => {
   });
 
   // ---------------------------------------------------------------------
+  it("allows inner-only outlines and retains independent 0.1 mm settings", () => {
+    const { unmount } = render(<OutlineSettings />);
+    try {
+      const inner = screen.getByLabelText(/启用内轮廓|Enable Inner Outline/i);
+      fireEvent.click(inner);
+      expect(getOutlineCheckbox().checked).toBe(false);
+      const slider = screen.getByRole("slider", { name: /内轮廓宽度|Inner Outline Width/i });
+      expect(slider.getAttribute("step")).toBe("0.1");
+      fireEvent.change(slider, { target: { value: "0.8" } });
+      clickOutlineLabel();
+      expect(useConverterStore.getState()).toMatchObject({
+        enable_outline: true, outline_width: 2, enable_inner_outline: true, inner_outline_width: 0.8,
+      });
+    } finally {
+      unmount();
+    }
+  });
+
   // Reverse-direction sanity (currently PASSes on main) — guards against
   // selector typos that would also make the bug-condition assertion
   // trivially fail.

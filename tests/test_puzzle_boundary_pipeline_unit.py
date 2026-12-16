@@ -37,6 +37,7 @@ def _run_s08_outline_case(
     outline_width: float,
     boundary_geometry: Polygon | None,
     structure_mode: str = "Single-sided",
+    enable_inner_outline: bool | None = None,
 ) -> dict:
     target_h, target_w = mask_solid.shape
     return s08_auxiliary_meshes.run(
@@ -61,6 +62,7 @@ def _run_s08_outline_case(
             "coating_height_mm": coating_height_mm,
             "enable_outline": True,
             "outline_width": outline_width,
+            "enable_inner_outline": enable_inner_outline,
             "structure_mode": structure_mode,
             "free_color_set": None,
             "add_loop": False,
@@ -213,7 +215,8 @@ def _mesh_xy_footprint(mesh: trimesh.Trimesh) -> BaseGeometry:
     return unary_union(projected_faces)
 
 
-def test_s08_boundary_coating_covers_concave_outline_with_hole() -> None:
+@pytest.mark.parametrize("inner", [None, False])
+def test_s08_boundary_coating_covers_concave_outline_with_hole(inner: bool | None) -> None:
     """Double-sided boundary coating should cover concave and hole outline rings."""
 
     boundary_geometry = Polygon(
@@ -232,12 +235,17 @@ def test_s08_boundary_coating_covers_concave_outline_with_hole() -> None:
         outline_width=1.0,
         boundary_geometry=boundary_geometry,
         structure_mode="Double-sided",
+        enable_inner_outline=inner,
     )
 
     coating = result["scene"].geometry["Coating"]
     outline = result["scene"].geometry["Outline"]
     coating_footprint = _mesh_xy_footprint(coating)
     outline_footprint = _mesh_xy_footprint(outline)
+    # The mesher changes the image-space Y axis to the print-space Y axis.
+    hole = Polygon([(x, 10 - y) for x, y in boundary_geometry.interiors[0].coords])
+    for footprint in (outline_footprint, coating_footprint):
+        assert footprint.intersection(hole).area == pytest.approx(0 if inner is False else hole.area)
 
     assert len(coating.split(only_watertight=False)) == 2
     assert coating.bounds[0, 2] == pytest.approx(-PrinterConfig.LAYER_HEIGHT)

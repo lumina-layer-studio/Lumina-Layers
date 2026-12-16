@@ -2064,6 +2064,8 @@ export const DEFAULT_STATE: ConverterState = {
   heightmap_max_height: 3.0,
   enable_outline: false,
   outline_width: 2.0,
+  enable_inner_outline: false,
+  inner_outline_width: 2.0,
   enable_cloisonne: false,
   cloisonne_wire_source: "structural",
   cloisonne_fill_mode: "printed",
@@ -4156,7 +4158,11 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         downloadUrl: null,
       })),
     setOutlineWidth: documentCommand((width: number) =>
-      set({ outline_width: clampValue(width, 0.5, 10.0) })),
+      set({ outline_width: clampValue(width, 0.5, 10.0), threemfDiskPath: null, downloadUrl: null })),
+    setEnableInnerOutline: documentCommand((enabled: boolean) =>
+      set({ enable_inner_outline: enabled, threemfDiskPath: null, downloadUrl: null })),
+    setInnerOutlineWidth: documentCommand((width: number) =>
+      set({ inner_outline_width: clampValue(width, 0.5, 10.0), threemfDiskPath: null, downloadUrl: null })),
 
     // --- 掐丝珐琅（互斥） ---
     setEnableCloisonne: documentCommand((enabled: boolean) =>

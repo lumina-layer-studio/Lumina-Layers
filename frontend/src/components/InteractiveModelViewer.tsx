@@ -79,6 +79,7 @@ export interface InteractiveModelViewerProps {
   spacerThick?: number;    // 底板厚度 (mm)，默认 1.2
   structureMode?: string;  // "Double-sided" | "Single-sided"
   enableOutline?: boolean;   // 是否启用外轮廓预览，默认 false
+  innerOutlineWidth?: number;
   outlineWidth?: number;     // 外轮廓厚度 (mm)，默认 2.0
   wireMapUrl?: string | null;
   invertWireMap?: boolean;
@@ -712,6 +713,7 @@ function InteractiveModelViewer({
   structureMode = "Double-sided",
   enableOutline = false,
   outlineWidth = 2.0,
+  innerOutlineWidth = outlineWidth,
   enableCloisonne = false,
   wireMapUrl, invertWireMap, hollowCloisonne = false,
   wireWidthMm = 0.4,
@@ -1329,6 +1331,7 @@ function InteractiveModelViewer({
           visibleColorHeightMm={visibleColorHeightMm}
           enableOutline={enableOutline}
           outlineWidthMm={outlineWidth}
+          innerOutlineWidthMm={innerOutlineWidth}
           displayScale={previewSpace?.scaleX ?? 1}
           rasterCellSize={rasterCellSize}
         />
@@ -1349,11 +1352,12 @@ function InteractiveModelViewer({
       <OutlineFrame3D
         enabled={applyQuickPreviewGeometry && enableOutline}
         outlineWidth={outlineWidth}
+        innerOutlineWidth={innerOutlineWidth}
         backingPlateMesh={backingMesh}
         sourceMeshes={colorMeshes.length > 0 ? colorMeshes : undefined}
         modelMaxZ={outlinePreviewHeight}
         rasterCellSize={rasterCellSize}
-        fillInteriorHoles={enableFridgeMagnet}
+        fillInteriorHoles={enableFridgeMagnet && colorMeshes.length === 0}
         previewSpace={previewSpace}
       />
       {/* 景泰蓝金色线条预览 */}

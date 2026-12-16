@@ -611,6 +611,7 @@ interface BatchPreviewModelsProps {
   structureMode: string;
   enableOutline: boolean;
   outlineWidth: number;
+  innerOutlineWidth: number;
   enableCloisonne: boolean;
   wireWidthMm: number;
   wireHeightMm: number;
@@ -629,6 +630,7 @@ function BatchPreviewModels({
   structureMode,
   enableOutline,
   outlineWidth,
+  innerOutlineWidth,
   enableCloisonne,
   wireWidthMm,
   wireHeightMm,
@@ -720,6 +722,7 @@ function BatchPreviewModels({
             structureMode={structureMode}
             enableOutline={enableOutline}
             outlineWidth={outlineWidth}
+            innerOutlineWidth={innerOutlineWidth}
             enableCloisonne={enableCloisonne}
             wireWidthMm={wireWidthMm}
             wireHeightMm={wireHeightMm}
@@ -996,8 +999,9 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const wallBackingSlot = useConverterStore((s) => s.source_version === "material" ? materialBackingSlot(s) : undefined);
   const spacerThick = useConverterStore((s) => s.spacer_thick);
   const structureMode = useConverterStore((s) => s.structure_mode);
-  const enableOutline = useConverterStore((s) => s.enable_outline);
-  const outlineWidth = useConverterStore((s) => s.outline_width);
+  const outlineWidth = useConverterStore((s) => s.enable_outline ? s.outline_width : 0);
+  const innerOutlineWidth = useConverterStore((s) => s.enable_inner_outline ? s.inner_outline_width : 0);
+  const enableOutline = outlineWidth > 0 || innerOutlineWidth > 0;
   const wireWidthMm = useConverterStore((s) => s.wire_width_mm);
   const wireHeightMm = useConverterStore((s) => s.wire_height_mm);
   const enableCoating = useConverterStore((s) => s.enable_coating);
@@ -1691,6 +1695,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
               structureMode={structureMode}
               enableOutline={enableOutline}
               outlineWidth={outlineWidth}
+              innerOutlineWidth={innerOutlineWidth}
               enableCloisonne={enableCloisonne}
               wireWidthMm={wireWidthMm}
               wireHeightMm={wireHeightMm}
@@ -1715,6 +1720,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
               structureMode={structureMode}
               enableOutline={enableOutline}
               outlineWidth={outlineWidth}
+              innerOutlineWidth={innerOutlineWidth}
               enableCloisonne={enableCloisonne}
               wireWidthMm={wireWidthMm}
               wireHeightMm={wireHeightMm}
@@ -1742,6 +1748,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
               structureMode={structureMode}
               enableOutline={enableOutline}
               outlineWidth={outlineWidth}
+              innerOutlineWidth={innerOutlineWidth}
               enableCloisonne={enableCloisonne && (!customWireMap || Boolean(wireMapUrl))}
               wireMapUrl={customWireMap ? wireMapUrl : null}
               invertWireMap={invertWireMap}

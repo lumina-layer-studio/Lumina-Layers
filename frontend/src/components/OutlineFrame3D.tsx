@@ -385,7 +385,7 @@ function pointInTriangle(
   return a >= -0.01 && b >= -0.01 && c >= -0.01;
 }
 
-function fillEnclosedGridHoles(grid: Uint8Array, gridW: number, gridH: number): void {
+function exteriorGrid(grid: Uint8Array, gridW: number, gridH: number): Uint8Array {
   const exterior = new Uint8Array(gridW * gridH);
   const queue: number[] = [];
   const enqueue = (x: number, y: number) => {
@@ -416,6 +416,11 @@ function fillEnclosedGridHoles(grid: Uint8Array, gridW: number, gridH: number): 
     if (y < gridH - 1) enqueue(x, y + 1);
   }
 
+  return exterior;
+}
+
+function fillEnclosedGridHoles(grid: Uint8Array, gridW: number, gridH: number): void {
+  const exterior = exteriorGrid(grid, gridW, gridH);
   for (let idx = 0; idx < grid.length; idx++) {
     if (grid[idx] === 0 && exterior[idx] === 0) {
       grid[idx] = 1;
@@ -733,9 +738,27 @@ export function extractBoundaryContour(
 
 // ========== Component ==========
 
+/** Classify the original background before expanding either contour. */
+// eslint-disable-next-line react-refresh/only-export-components -- shared with the coating preview
+export function expandOutlineGrid(
+  grid: Uint8Array, width: number, height: number, outer: number, inner: number,
+): Uint8Array {
+  const expanded = outer > 0 ? dilateGrid(grid, width, height, outer) : grid.slice();
+  if (inner === outer) return expanded;
+  const exterior = exteriorGrid(grid, width, height);
+  let interior: Uint8Array | undefined;
+  for (let i = 0; i < grid.length; i++) {
+    if (grid[i] || exterior[i]) continue;
+    interior ??= dilateGrid(grid, width, height, inner);
+    expanded[i] = interior[i];
+  }
+  return expanded;
+}
+
 export interface OutlineFrame3DProps {
   enabled: boolean;
   outlineWidth: number;
+  innerOutlineWidth?: number;
   backingPlateMesh: THREE.Mesh | null;
   sourceMeshes?: THREE.Mesh[];
   modelMaxZ: number;
@@ -762,6 +785,7 @@ export interface ExpandedFootprintGeometryOptions {
   backingPlateMesh: THREE.Mesh | null;
   sourceMeshes?: THREE.Mesh[];
   expansionMm: number;
+  innerExpansionMm?: number;
   rasterCellSize?: number;
   fillInteriorHoles?: boolean;
   previewSpace?: PreviewSpace | null;
@@ -771,6 +795,7 @@ function prepareExpandedFootprint({
   backingPlateMesh,
   sourceMeshes,
   expansionMm,
+  innerExpansionMm = expansionMm,
   rasterCellSize,
   fillInteriorHoles = false,
   previewSpace = null,
@@ -831,14 +856,13 @@ function prepareExpandedFootprint({
     }
   }
 
+  const innerPixels = innerExpansionMm > 0
+    ? Math.max(1, Math.round(innerExpansionMm / cellSize))
+    : 0;
+  const dilatedGrid = expandOutlineGrid(paddedGrid, paddedWidth, paddedHeight, expansionPixels, innerPixels);
   return {
     originalGrid: paddedGrid,
-    dilatedGrid: dilateGrid(
-      paddedGrid,
-      paddedWidth,
-      paddedHeight,
-      expansionPixels,
-    ),
+    dilatedGrid,
     originalWidth,
     originalHeight,
     paddedWidth,
@@ -881,6 +905,7 @@ export function buildExpandedFootprintGeometry(
 export default function OutlineFrame3D({
   enabled,
   outlineWidth,
+  innerOutlineWidth = outlineWidth,
   backingPlateMesh,
   sourceMeshes,
   modelMaxZ,
@@ -890,13 +915,14 @@ export default function OutlineFrame3D({
 }: OutlineFrame3DProps) {
   const geometry = useMemo(() => {
     const buildStart = performance.now();
-    if (!enabled || outlineWidth <= 0 || modelMaxZ <= 0) {
+    if (!enabled || (outlineWidth <= 0 && innerOutlineWidth <= 0) || modelMaxZ <= 0) {
       return null;
     }
     const prepared = prepareExpandedFootprint({
       backingPlateMesh,
       sourceMeshes,
       expansionMm: outlineWidth,
+      innerExpansionMm: innerOutlineWidth,
       rasterCellSize,
       fillInteriorHoles,
       previewSpace,
@@ -944,7 +970,7 @@ export default function OutlineFrame3D({
     });
 
     return geo;
-  }, [enabled, backingPlateMesh, sourceMeshes, outlineWidth, modelMaxZ, rasterCellSize, fillInteriorHoles, previewSpace]);
+  }, [enabled, backingPlateMesh, sourceMeshes, outlineWidth, innerOutlineWidth, modelMaxZ, rasterCellSize, fillInteriorHoles, previewSpace]);
 
   useEffect(() => {
     cancelPendingOutlineFrameGeometryDispose(geometry);

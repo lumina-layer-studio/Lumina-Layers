@@ -32,6 +32,8 @@ function buildConversionInputParams(
     enable_cleanup: state.enable_cleanup,
     enable_outline: state.enable_outline,
     outline_width: state.outline_width,
+    enable_inner_outline: state.enable_inner_outline,
+    inner_outline_width: state.inner_outline_width,
     svg_pixels_per_mm: spec.settings.svgPixelsPerMm,
     ...svgHoleCompensationOptions(state),
     ...resolveColorMatchingWeights(state),

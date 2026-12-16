@@ -1233,7 +1233,7 @@ def _can_reuse_preview_analysis(
         return False, "cloisonne_enabled"
     if request.enable_fridge_magnet:
         return False, "fridge_magnet_enabled"
-    if request.enable_outline:
+    if request.enable_outline or request.enable_inner_outline:
         return False, "outline_enabled"
     if request.enable_coating:
         return False, "coating_enabled"
@@ -4587,6 +4587,8 @@ async def convert_batch(
     backing_output: Literal["same_project", "separate_project"] = Form("same_project"),
     enable_outline: bool = Form(False, description="启用外边框"),
     outline_width: float = Form(2.0, ge=0.5, le=10.0, allow_inf_nan=False, description="外边框宽度 (mm)"),
+    enable_inner_outline: bool | None = Form(None, description="内轮廓开关，省略时沿用外轮廓设置"),
+    inner_outline_width: float = Form(2.0, ge=0.5, le=10.0, allow_inf_nan=False, description="内轮廓宽度 (mm)"),
     enable_cloisonne: Annotated[bool, Form()] = False,
     cloisonne_wire_width_mm: Annotated[float, Form()] = 0.4,
     cloisonne_wire_height_mm: Annotated[float, Form()] = 0.4,
@@ -4942,6 +4944,8 @@ async def convert_batch(
         cloisonne_options,
         face_orientation,
         independent,
+        enable_inner_outline,
+        inner_outline_width,
     )
     batch_size = max(1, int(pool.max_workers))
     workers_completed = False

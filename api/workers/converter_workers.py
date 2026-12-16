@@ -498,6 +498,8 @@ def worker_generate_preview(
     svg_hole_max_width_mm: float = 0.1,
     materials_dir: str | None = None,
     material_backing_material_dir_name: str | None = None,
+    enable_inner_outline: bool | None = None,
+    inner_outline_width: float = 2.0,
 ) -> dict:
     """Execute preview generation in a worker process.
     在工作进程中执行预览生成。
@@ -580,6 +582,8 @@ def worker_generate_preview(
             "enable_cleanup": enable_cleanup,
             "enable_outline": enable_outline,
             "outline_width": outline_width,
+            "enable_inner_outline": enable_inner_outline,
+            "inner_outline_width": inner_outline_width,
             "svg_pixels_per_mm": svg_pixels_per_mm,
             "material_source": material_source,
             "selected_material_count": len(selected_materials or []),
@@ -607,6 +611,8 @@ def worker_generate_preview(
             enable_cleanup=enable_cleanup,
             enable_outline=enable_outline,
             outline_width=outline_width,
+            enable_inner_outline=enable_inner_outline,
+            inner_outline_width=inner_outline_width,
             svg_pixels_per_mm=svg_pixels_per_mm,
             svg_hole_compensation_enabled=svg_hole_compensation_enabled,
             svg_hole_max_area_mm2=svg_hole_max_area_mm2,
@@ -973,6 +979,8 @@ def worker_batch_convert_item(
     cloisonne_options: dict | None = None,
     face_orientation: Literal["down", "up"] | None = None,
     material_backing_material_dir_name: str | None = None,
+    enable_inner_outline: bool | None = None,
+    inner_outline_width: float = 2.0,
 ) -> dict:
     """Execute a single batch conversion item in a worker process.
     在工作进程中执行单个批量转换项。
@@ -1131,6 +1139,8 @@ def worker_batch_convert_item(
         coating_material=coating_material,
         enable_outline=enable_outline,
         outline_width=outline_width,
+        enable_inner_outline=enable_inner_outline,
+        inner_outline_width=inner_outline_width,
         **(cloisonne_options or {}),
         batch_preview=True,
         managed_download={},
@@ -1680,6 +1690,7 @@ def worker_generate_large_format_svg_native(
         _update_bambu_base_layer_ctx_for_vector,
     )
     from core.print_layers import resolve_coating_height_mm
+    from core.outline_geometry import outline_widths
     from core.vector_structure import resolve_structure_plan
     from core.vector_engine import (
         _MASK_SUPERSAMPLE,
@@ -1940,11 +1951,13 @@ def worker_generate_large_format_svg_native(
     )
 
     vector_processor.face_orientation = worker_ctx["bambu_face_orientation"]
-    vector_processor.enable_outline = bool(params.get("enable_outline", False))
-    vector_processor.outline_width_mm = float(params.get("outline_width", 2.0))
+    outer_width, inner_width = outline_widths(params)
+    vector_processor.enable_outline = bool(outer_width or inner_width)
+    vector_processor.outline_width_mm = outer_width
+    vector_processor.inner_outline_width_mm = inner_width
     vector_processor.enable_coating = bool(params.get("enable_coating", False))
     analysis.structure_plan = resolve_structure_plan(
-        analysis, vector_processor.outline_width_mm if vector_processor.enable_outline else 0.0,
+        analysis, outer_width, inner_width,
     )
     tile_analyses = slice_vector_analysis_into_tiles(
         analysis=analysis,
@@ -2057,6 +2070,7 @@ def worker_generate_large_format_svg_native(
                 outline = _generate_vector_outline_mesh(
                     tile.analysis, vector_processor.outline_width_mm,
                     outline_color, outline_material, worker_ctx,
+                    inner_outline_width_mm=inner_width,
                     export_color_mode=vector_processor.color_mode,
                 )
                 if outline is not None:

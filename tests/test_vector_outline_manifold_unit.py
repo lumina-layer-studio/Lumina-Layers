@@ -75,7 +75,7 @@ def _patch_ring(monkeypatch: pytest.MonkeyPatch, ring) -> None:
     monkeypatch.setattr(
         vector_branch,
         "resolve_structure_plan",
-        lambda _analysis, _width: VectorStructurePlan(
+        lambda _analysis, _width, _inner_width: VectorStructurePlan(
             source, source.union(ring), set_precision(ring, 0.0001), 1.0,
         ),
     )

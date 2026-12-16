@@ -5826,6 +5826,7 @@ class VectorProcessor:
         t0 = time.perf_counter()
         structure = resolve_structure_plan(
             analysis, float(outline_width_mm) if enable_outline else 0.0,
+            getattr(self, "inner_outline_width_mm", None) if enable_outline else 0.0,
         )
         # Extrusion and cavity helpers still consume SVG units.
         silhouette = structure.in_units(structure.body, scale_factor)

@@ -240,6 +240,17 @@ function runRoundTrip(state: ConverterState) {
 
 // ========== Tests ==========
 
+it("round-trips inner-only widths and restores legacy paired outlines", () => {
+  const state = buildVectorNoOutlineState(ANCHOR_OVERRIDES);
+  const { recipe1, restored } = runRoundTrip({
+    ...state, enable_inner_outline: true, inner_outline_width: 0.8,
+  });
+  expect(restored).toMatchObject({ enable_outline: false, enable_inner_outline: true, inner_outline_width: 0.8 });
+  recipe1.outline = { enable_outline: true, outline_width: 1.4 };
+  const legacy = restoreConverterRecipe(wrapRecipe(recipe1), LOCAL_LUTS);
+  expect(legacy.state).toMatchObject({ enable_inner_outline: true, inner_outline_width: 1.4 });
+});
+
 describe("recipe round-trip preservation: vector + enable_outline=false", () => {
   it(
     "anchor: LUM-20260527-001 vector + outline=false + 8-Color Max round-trips byte-equal",

@@ -15,7 +15,7 @@ def outline_widths(params: Mapping) -> tuple[float, float]:
     return outer, float(params.get("inner_outline_width", 2.0)) if enabled else 0.0
 
 
-def expand_outline(body: BaseGeometry, outer: float, inner: float, **options) -> BaseGeometry:
+def expand_outline(body: BaseGeometry, outer: float, inner: float, **options: str | float) -> BaseGeometry:
     """Classify bounded background faces before buffering, including nested islands."""
     expanded = body.buffer(outer, **options) if outer else body
     if outer == inner or body.is_empty or (body.geom_type == "Polygon" and not body.interiors):

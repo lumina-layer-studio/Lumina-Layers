@@ -28,7 +28,7 @@ from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm
 from core.geometry_utils import create_keychain_loop
 from core.layered_meshing import build_labeled_surface_mesh
 from core.outline_geometry import expand_outline, outline_widths
-from core.mesh_generators import rasterize_boundary_geometry
+from core.mesh_generators import BaseMesher, rasterize_boundary_geometry
 from core.mesh_export_parts import (
     copy_mesh_export_part_ranges,
     set_concatenated_mesh_export_part_ranges,
@@ -207,8 +207,8 @@ def _generate_outline_mesh(
 
 
 def _generate_boundary_fill_mesh(
-    mesher,
-    boundary_geometry,
+    mesher: BaseMesher,
+    boundary_geometry: BaseGeometry | None,
     target_h: int,
     target_w: int,
     num_layers: int,

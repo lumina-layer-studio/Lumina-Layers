@@ -5558,7 +5558,7 @@ class VectorProcessor:
         analysis: VectorAnalysis,
         thickness_mm: float,
         structure_mode: str = "Single-sided",
-        progress_fn=None,
+        progress_fn: Any = None,
         backing_color_id: int = 0,
         enable_relief: bool = False,
         height_mode: str = "color",

@@ -796,7 +796,7 @@ def _apply_vector_outline_export_transform(
 
 
 def _generate_vector_outline_mesh(
-    analysis,
+    analysis: VectorAnalysis,
     outline_width_mm: float,
     base_aux_color: list[int],
     base_aux_material_name: str | None,

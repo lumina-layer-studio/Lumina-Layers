@@ -27,7 +27,14 @@ def batch_client(
     from api.file_registry import FileRegistry
     from core import material_lut_provider, material_lut_synthesis
     from core.pipeline import s09_export_3mf, s11_glb_preview
+    from utils.lut_manager import LUTManager
 
+    # Resolve the catalog RYBW name to the repository's 4-colour LUT fixture.
+    rybw_lut = Path(__file__).parent / "fixtures/frozen_assets/luts/4c/Aliz&PLA&4色RYBW&20260211.npy"
+    get_lut_path = LUTManager.get_lut_path
+    monkeypatch.setattr(LUTManager, "get_lut_path", classmethod(
+        lambda cls, name: str(rybw_lut) if name == "bambulab - bambulab_pla_basic_rybw" else get_lut_path(name)
+    ))
     for name in ("MODELS_DIR", "OUTPUT_DIR", "TEMP_DIR"):
         monkeypatch.setattr(f"config.{name}", str(tmp_path))
     monkeypatch.setattr(s09_export_3mf, "MODELS_DIR", str(tmp_path))

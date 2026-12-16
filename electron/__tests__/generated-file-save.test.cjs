@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { saveGeneratedFile, MAX_GENERATED_FILE_BYTES } = require('../generated-file-save.cjs');
+const { chooseDownloadPath, saveGeneratedFile, MAX_GENERATED_FILE_BYTES } = require('../generated-file-save.cjs');
 
 function setup(overrides = {}) {
   const mainFrame = { url: 'file:///app/index.html' };
@@ -97,4 +97,55 @@ test('writes exact bytes atomically and keeps old target when rename fails', asy
     assert.equal((await saveGeneratedFile(s)).status, 'saved');
     assert.equal(await fs.readFile(target, 'utf8'), '{}');
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test('Windows download filters follow the suggested artifact and preserve explicit extensions', () => {
+  for (const [source, name, expected, filter] of [
+    ['model.3mf', 'part', 'part.3mf', '3mf'],
+    ['model.3mf', 'part.3mf', 'part.3mf', '3mf'],
+    ['model.3mf', 'part.3MF', 'part.3MF', '3mf'],
+    ['model.3mf', 'part. ', 'part.3mf', '3mf'],
+    ['tiles.ZIP', 'part', 'part.zip', 'zip'],
+    ['tiles.zip', 'part.zip', 'part.zip', 'zip'],
+    ['model.3mf', 'custom.zip', 'custom.zip', '3mf'],
+  ]) {
+    const selected = chooseDownloadPath({
+      filename: source, pathApi: path.win32,
+      showSaveDialogSync(options) {
+        assert.deepEqual(options.filters[0].extensions, [filter]);
+        assert.deepEqual(options.filters.at(-1).extensions, ['*']);
+        return 'D:\\folder.v1\\sub\\..\\' + name;
+      },
+      existsSync: () => false,
+    });
+    assert.equal(selected, 'D:\\folder.v1\\' + expected);
+  }
+});
+
+test('a suffix added after the native dialog requires overwrite consent on the final path', () => {
+  const target = 'D:\\part.3mf';
+  const options = {
+    filename: 'model.3mf', pathApi: path.win32, showSaveDialogSync: () => 'D:\\part',
+    existsSync: file => file === target,
+  };
+  assert.equal(chooseDownloadPath({ ...options, confirmOverwrite: file => {
+    assert.equal(file, target);
+    return false;
+  } }), null);
+  assert.equal(chooseDownloadPath({ ...options, confirmOverwrite: () => true }), target);
+  assert.equal(chooseDownloadPath({ ...options, showSaveDialogSync: () => undefined }), null);
+});
+
+test('other platforms and unknown downloads keep the native selection', () => {
+  for (const [filename, pathApi, selected] of [
+    ['model.3mf', path.posix, '/tmp/renamed'],
+    ['unknown.bin', path.win32, 'D:\\renamed'],
+  ]) {
+    assert.equal(chooseDownloadPath({
+      filename, pathApi, showSaveDialogSync(options) {
+        assert.deepEqual(options.filters, [{ name: 'All Files', extensions: ['*'] }]);
+        return selected;
+      },
+    }), selected);
+  }
 });

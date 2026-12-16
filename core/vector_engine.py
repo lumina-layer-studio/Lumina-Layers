@@ -1681,7 +1681,10 @@ def _direct_path_visibility_requires_full_svg_parse(elem):
     return False
 
 
-def _parse_svg_opacity_scalar(raw_value):
+_SVG_VISIBLE_OPACITY_THRESHOLD = 0.01
+
+
+def _parse_svg_opacity_scalar(raw_value: object) -> float | None:
     """Parse an SVG opacity scalar, returning None when it is absent or invalid."""
 
     if raw_value is None:
@@ -1689,6 +1692,8 @@ def _parse_svg_opacity_scalar(raw_value):
     value = str(raw_value).strip()
     if not value:
         return None
+    if value.lower().endswith("!important"):
+        value = value[: -len("!important")].strip()
     try:
         if value.endswith("%"):
             parsed = float(value[:-1].strip()) / 100.0
@@ -1701,23 +1706,143 @@ def _parse_svg_opacity_scalar(raw_value):
     return min(max(parsed, 0.0), 1.0)
 
 
-def _svg_element_opacity(element):
-    """Return inherited SVG element opacity as a normalized 0..1 scalar."""
+def _svg_color_opacity(color: object) -> float | None:
+    """Return a normalized 0..1 opacity scalar from an svgelements Color."""
+
+    if color is None:
+        return None
+    opacity = getattr(color, "opacity", None)
+    if opacity is not None:
+        try:
+            parsed = float(opacity)
+            if math.isfinite(parsed):
+                return min(max(parsed, 0.0), 1.0)
+        except (TypeError, ValueError):
+            pass
+    alpha = getattr(color, "alpha", None)
+    if alpha is not None:
+        try:
+            parsed = float(alpha)
+            if math.isfinite(parsed):
+                return min(max(parsed / 255.0, 0.0), 1.0)
+        except (TypeError, ValueError):
+            pass
+    return None
+
+
+def _svg_element_attr_opacity(element: object, attr_name: str) -> float | None:
+    """Return an explicit or inherited SVG opacity attribute as 0..1, or None."""
 
     values = getattr(element, "values", None)
     raw_values = []
+    raw_styles = []
     if isinstance(values, dict):
-        raw_values.append(values.get("opacity"))
+        raw_values.append(values.get(attr_name))
+        raw_styles.append(values.get("style"))
         attrs = values.get("attributes")
         if isinstance(attrs, dict):
-            raw_values.append(attrs.get("opacity"))
-    raw_values.append(getattr(element, "opacity", None))
+            raw_values.append(attrs.get(attr_name))
+            raw_styles.append(attrs.get("style"))
+    py_attr = attr_name.replace("-", "_")
+    raw_values.append(getattr(element, py_attr, None))
+    raw_styles.append(getattr(element, "style", None))
 
     for raw_value in raw_values:
         opacity = _parse_svg_opacity_scalar(raw_value)
         if opacity is not None:
             return opacity
-    return 1.0
+
+    for raw_style in raw_styles:
+        style = str(raw_style or "")
+        for declaration in style.split(";"):
+            name, sep, value = declaration.partition(":")
+            if not sep:
+                continue
+            if name.strip().lower() == attr_name:
+                opacity = _parse_svg_opacity_scalar(value)
+                if opacity is not None:
+                    return opacity
+    return None
+
+
+def _svg_element_opacity(element: object) -> float:
+    """Return inherited SVG element opacity as a normalized 0..1 scalar."""
+
+    opacity = _svg_element_attr_opacity(element, "opacity")
+    return 1.0 if opacity is None else opacity
+
+
+def _svg_element_raw_attr(element: object, attr_name: str) -> str | None:
+    """Return a raw SVG presentation attribute or CSS style value."""
+
+    values = getattr(element, "values", None)
+    raw_values = []
+    raw_styles = []
+    if isinstance(values, dict):
+        raw_values.append(values.get(attr_name))
+        raw_styles.append(values.get("style"))
+        attrs = values.get("attributes")
+        if isinstance(attrs, dict):
+            raw_values.append(attrs.get(attr_name))
+            raw_styles.append(attrs.get("style"))
+    raw_styles.append(getattr(element, "style", None))
+
+    for raw_value in raw_values:
+        if raw_value is not None:
+            text = str(raw_value).strip()
+            if text:
+                return text
+    for raw_style in raw_styles:
+        style = str(raw_style or "")
+        for declaration in style.split(";"):
+            name, sep, value = declaration.partition(":")
+            if not sep:
+                continue
+            if name.strip().lower() == attr_name:
+                text = value.strip()
+                if text:
+                    return text
+    return None
+
+
+def _svg_paint_literal_opacity(raw_paint: str | None) -> float | None:
+    """Return the intrinsic 0..1 alpha of a raw SVG fill/stroke color literal."""
+
+    if not raw_paint:
+        return None
+    text = raw_paint.strip()
+    lower = text.lower()
+    if lower.endswith("!important"):
+        text = text[: -len("!important")].strip()
+        lower = text.lower()
+    if not text or lower == "none" or lower.startswith("url("):
+        return None
+    try:
+        return _svg_color_opacity(Color(text))
+    except VECTOR_HANDLED_ERRORS:
+        return None
+
+
+def _svg_paint_opacity(
+    element: object,
+    paint_color: object,
+    paint_attr: str,
+    opacity_attr: str,
+) -> float:
+    """Return effective normalized 0..1 paint opacity for fill or stroke."""
+
+    attr_opacity = _svg_element_attr_opacity(element, opacity_attr)
+    if attr_opacity is not None:
+        raw_paint = _svg_element_raw_attr(element, paint_attr)
+        literal_opacity = _svg_paint_literal_opacity(raw_paint)
+        if literal_opacity is not None:
+            return literal_opacity * attr_opacity
+        color_opacity = _svg_color_opacity(paint_color)
+        if color_opacity is not None:
+            return min(color_opacity, attr_opacity)
+        return attr_opacity
+    color_opacity = _svg_color_opacity(paint_color)
+    return 1.0 if color_opacity is None else color_opacity
 
 
 def _normalize_svg_css_token(raw_value):
@@ -1770,7 +1895,7 @@ def _svg_element_hidden_by_visibility(element):
     return False
 
 
-def _direct_path_fill_rgb(fill_value):
+def _direct_path_fill_rgb(fill_value: object) -> tuple[int, int, int] | None:
     """Parse a direct path fill color into an RGB tuple."""
 
     value = str(fill_value or "").strip()
@@ -1778,8 +1903,8 @@ def _direct_path_fill_rgb(fill_value):
         return None
     try:
         color = Color(value)
-        alpha = getattr(color, "alpha", None)
-        if alpha is not None and float(alpha) < 0.01:
+        opacity = _svg_color_opacity(color)
+        if opacity is not None and opacity < _SVG_VISIBLE_OPACITY_THRESHOLD:
             return None
         return (int(color.red), int(color.green), int(color.blue))
     except VECTOR_HANDLED_ERRORS:
@@ -2421,14 +2546,15 @@ def _material_matrix_dtype_for_vector_analysis(analysis: "VectorAnalysis") -> np
 def apply_recipe_overrides_to_analysis(
     analysis: "VectorAnalysis",
     *,
-    recipe_overrides,
-    region_masks,
-    target_layers=None,
+    recipe_overrides: list[dict[str, Any]],
+    region_masks: dict[str, np.ndarray],
+    target_layers: int | None = None,
+    recipe_channels: int | None = None,
     base_channel_idx: int = 0,
     pixels_per_mm: float = 10.0,
     max_width_px: int = 1600,
     min_overlap_ratio: float = 0.5,
-    img_processor=None,
+    img_processor: object | None = None,
     source_grid_shape: tuple[int, int] | None = None,
 ) -> None:
     """Apply user-declared per-region recipe overrides to a ``VectorAnalysis``.
@@ -2465,6 +2591,7 @@ def apply_recipe_overrides_to_analysis(
             "virtual_materials"?}`` dicts coming from the generate request.
         region_masks: Mapping of ``region_id`` to a boolean mask that was
             computed at preview time and lives on the preview grid.
+        recipe_channels: Editable channels before local virtuals, excluding backing-only slots.
         target_layers: Requested ``color_layers`` from the generate request;
             used to extend ``analysis.num_layers`` when the user appended
             layers. ``None`` falls back to the max length found in
@@ -2564,10 +2691,10 @@ def apply_recipe_overrides_to_analysis(
 
     # --- Build a global virtual-material registry (dedupe by name+hex) ---
     lut_palette_length = int(analysis.num_channels)
-    from core.recipe_virtual_materials import build_virtual_material_registry
+    from core.recipe_virtual_materials import build_virtual_material_registry, extend_virtual_palette
 
     virtual_registry, per_region_virtual_maps = build_virtual_material_registry(
-        recipe_overrides, lut_palette_length,
+        recipe_overrides, lut_palette_length, recipe_channels=recipe_channels,
     )
 
     # --- Compute effective target layer count ---
@@ -2585,42 +2712,15 @@ def apply_recipe_overrides_to_analysis(
 
     # --- Extend slot_names / preview_colors / color_conf with virtuals ---
     if virtual_registry:
-        new_slot_names = list(analysis.slot_names)
-        new_preview_colors = dict(analysis.preview_colors)
-        new_color_conf = dict(analysis.color_conf)
-        conf_preview = dict(new_color_conf.get("preview") or {})
-        conf_slots = list(new_color_conf.get("slots") or [])
-        new_color_conf["preview"] = conf_preview
-        new_color_conf["slots"] = conf_slots
-        for offset, material in enumerate(virtual_registry):
-            cache_index = lut_palette_length + offset
-            try:
-                r, g, b = _hex_to_rgb_tuple(material["hex"])
-            except (ValueError, TypeError, KeyError):
-                continue
-            rgba = [int(r), int(g), int(b), 255]
-            name = str(material.get("name") or f"Virtual_{offset}")
-            while len(new_slot_names) < cache_index:
-                new_slot_names.append(f"Slot_{len(new_slot_names)}")
-            if len(new_slot_names) == cache_index:
-                new_slot_names.append(name)
-            else:
-                new_slot_names[cache_index] = name
-            while len(conf_slots) < cache_index:
-                conf_slots.append(f"Slot_{len(conf_slots)}")
-            if len(conf_slots) == cache_index:
-                conf_slots.append(name)
-            else:
-                conf_slots[cache_index] = name
-            new_preview_colors[cache_index] = rgba
-            conf_preview[cache_index] = rgba
-        analysis.slot_names = new_slot_names
-        analysis.preview_colors = new_preview_colors
-        analysis.color_conf = new_color_conf
-        analysis.num_channels = max(
-            int(analysis.num_channels),
-            lut_palette_length + len(virtual_registry),
-        )
+        palette = {
+            "slot_names": analysis.slot_names, "preview_colors": analysis.preview_colors,
+            "color_conf": analysis.color_conf,
+        }
+        extend_virtual_palette(palette, lut_palette_length, virtual_registry)
+        analysis.slot_names = palette["slot_names"]
+        analysis.preview_colors = palette["preview_colors"]
+        analysis.color_conf = palette["color_conf"]
+        analysis.num_channels = lut_palette_length + len(virtual_registry)
 
     # --- Rasterise every shape onto the preview grid ---
     def _iter_polygon_components(geom):
@@ -9090,9 +9190,10 @@ class VectorProcessor:
                 (),
             )
 
+            element_opacity = _svg_element_opacity(element)
             if (
                 _svg_element_hidden_by_visibility(element)
-                or _svg_element_opacity(element) < 0.01
+                or element_opacity < _SVG_VISIBLE_OPACITY_THRESHOLD
             ):
                 continue
 
@@ -9101,11 +9202,29 @@ class VectorProcessor:
                 and element.fill.value is not None
                 and str(element.fill.value).lower() != "none"
             )
+            if has_fill:
+                effective_fill_opacity = element_opacity * _svg_paint_opacity(
+                    element,
+                    element.fill,
+                    "fill",
+                    "fill-opacity",
+                )
+                if effective_fill_opacity < _SVG_VISIBLE_OPACITY_THRESHOLD:
+                    has_fill = False
             has_stroke = (
                 getattr(element, "stroke", None) is not None
                 and getattr(element.stroke, "value", None) is not None
                 and str(element.stroke.value).lower() != "none"
             )
+            if has_stroke:
+                effective_stroke_opacity = element_opacity * _svg_paint_opacity(
+                    element,
+                    getattr(element, "stroke", None),
+                    "stroke",
+                    "stroke-opacity",
+                )
+                if effective_stroke_opacity < _SVG_VISIBLE_OPACITY_THRESHOLD:
+                    has_stroke = False
             stroke_rgb = None
             stroke_hex = None
             stroke_width = 0.0
@@ -9203,8 +9322,11 @@ class VectorProcessor:
                     # stroke-expansion path instead of discarding the element entirely.
                     # 跳过完全透明的填色（如 rgba(0,0,0,0)），它们代表"无填色"
                     # 而非黑色形状。若元素同时有可见描边，则走描边扩展路径。
-                    fill_alpha = getattr(element.fill, "alpha", None)
-                    if fill_alpha is not None and float(fill_alpha) < 0.01:
+                    fill_opacity = _svg_color_opacity(element.fill)
+                    if (
+                        fill_opacity is not None
+                        and (element_opacity * fill_opacity) < _SVG_VISIBLE_OPACITY_THRESHOLD
+                    ):
                         rgb = None
                         has_fill = False  # let stroke-only path handle it
                 except (AttributeError, TypeError, ValueError):

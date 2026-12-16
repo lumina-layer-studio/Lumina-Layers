@@ -4,12 +4,21 @@ import { translations } from "../i18n/translations";
 
 describe("beginner tutorial steps", () => {
   it("reference translation keys that exist with non-empty zh and en text", () => {
-    const keys = [...collectTutorialStepKeys(), "tutorial_final_esc_tip"];
+    const keys = [
+      ...collectTutorialStepKeys(),
+      "tutorial_final_esc_tip",
+      "tutorial_next_countdown",
+      "tutorial_done_countdown",
+    ];
     const problems = keys.filter((key) => {
       const entry = translations[key];
       return !entry || !entry.zh.trim() || !entry.en.trim();
     });
     expect(problems).toEqual([]);
+    for (const countdownKey of ["tutorial_next_countdown", "tutorial_done_countdown"]) {
+      expect(translations[countdownKey].zh).toContain("{seconds}");
+      expect(translations[countdownKey].en).toContain("{seconds}");
+    }
   });
 
   it("have unique ids", () => {

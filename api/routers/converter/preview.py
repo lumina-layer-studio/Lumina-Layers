@@ -11,6 +11,7 @@ import os
 import pickle
 import tempfile
 import time
+import traceback
 import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -77,7 +78,8 @@ from config import (
     TEMP_DIR,
     normalize_svg_pixels_per_mm,
 )
-from core.converter import generate_empty_bed_glb, generate_segmented_glb
+from core.material_lut_synthesis import material_output_names
+from core.pipeline.s11_glb_preview import generate_empty_bed_glb, generate_segmented_glb
 from core.errors import CoreError, CoreValidationError
 from core.keychain_attachment import LoopProfile
 from core.naming import generate_segmented_glb_filename
@@ -105,7 +107,7 @@ from .common import (
     _public_pipeline_validation_detail,
     _require_preview_cache,
     _require_session,
-    _resolve_material_backing_index,
+    _resolve_material_backing,
     _validate_dynamic_material_settings,
     _validate_unique_dynamic_material_selection,
     _validate_material_source,
@@ -537,6 +539,27 @@ def _enforce_preview_cache_size_limit(
     )
 
 
+def _clear_exception_frames(exc: BaseException) -> None:
+    """Clear finished frames reachable through an exception chain or group.
+
+    清理异常链与异常组中已结束的帧，释放其局部变量。
+    """
+    pending = [exc]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        traceback.clear_frames(current.__traceback__)
+        pending.extend(
+            linked for linked in (current.__cause__, current.__context__)
+            if linked is not None
+        )
+        if isinstance(current, BaseExceptionGroup):
+            pending.extend(current.exceptions)
+
+
 def _cleanup_pre_session_temp_paths(*paths: str | None) -> None:
     """Best-effort cleanup for temp files created before a session exists."""
 
@@ -691,18 +714,19 @@ async def prepare_material_catalog(
     material_backing_material_index: Annotated[int | None, Form()] = None,
     project_materials: Annotated[UploadFile | None, File()] = None,
     pool: WorkerPoolManager = Depends(get_worker_pool),
+    material_backing_material_dir_name: Annotated[str | None, Form()] = None,
 ) -> dict[str, bool]:
     """Prepare the same image-independent candidate catalog that preview consumes."""
     names = _parse_selected_materials(selected_materials)
     if not names or material_min_layer_count > material_max_layer_count:
         raise HTTPException(422, "Select materials and an ordered dynamic layer range.")
     _validate_unique_dynamic_material_selection(names)
-    backing = _resolve_material_backing_index(names, material_backing_material_index)
-    resources = await stage_project_resources(None, project_materials, names)
+    backing, independent = _resolve_material_backing(names, material_backing_material_index, material_backing_material_dir_name)
+    resources = await stage_project_resources(None, project_materials, material_output_names(names, independent))
     job = asyncio.create_task(pool.submit(
         worker_prepare_material_catalog, names, backing, material_layer_height_mm,
         material_min_layer_count, material_max_layer_count,
-        resources.materials_dir if resources else None,
+        resources.materials_dir if resources else None, independent,
     ))
     try:
         return {"cached": await asyncio.shield(job)}
@@ -1026,9 +1050,10 @@ async def convert_preview(
             "穷举缓存 Lab 网格分辨率，None 时走后端默认。"
         ),
     ),
+    material_backing_material_dir_name: Annotated[str | None, Form()] = None,
     material_backing_material_index: int | None = Form(
         None,
-        description="耗材档案模式底板耗材索引（基于 selected_materials 的 0-based 索引）",
+        description="底板输出槽从 0 开始。独立底板须传目录名，槽号为 selected_materials 的长度。",
     ),
     large_format_enabled: bool = Form(False, description="是否处于大画幅模式"),
     replacement_regions: str | None = Form(None, description="颜色替换列表 JSON"),
@@ -1083,6 +1108,7 @@ async def convert_preview(
     )
 
     _selected_mats: list[str] | None = None
+    independent = None
     _material_backing_index = 0
     if material_source == "material_archive":
         _selected_mats = (
@@ -1090,9 +1116,8 @@ async def convert_preview(
             if selected_materials is not None
             else []
         )
-        _material_backing_index = _resolve_material_backing_index(
-            _selected_mats,
-            material_backing_material_index,
+        _material_backing_index, independent = _resolve_material_backing(
+            _selected_mats or [], material_backing_material_index, material_backing_material_dir_name,
         )
         if material_dynamic_layer_count_enabled:
             _validate_unique_dynamic_material_selection(_selected_mats)
@@ -1173,7 +1198,7 @@ async def convert_preview(
     try:
         if (project_lut is not None and material_source == "material_archive") or (project_materials is not None and material_source != "material_archive"):
             raise HTTPException(422, "Project resources do not match the selected color source")
-        project_resources = await stage_project_resources(project_lut, project_materials, _selected_mats or [])
+        project_resources = await stage_project_resources(project_lut, project_materials, material_output_names(_selected_mats, independent))
         if project_resources and project_resources.lut_path:
             lut_path = project_resources.lut_path
         # 1. File upload (I/O, main thread)
@@ -1330,7 +1355,7 @@ async def convert_preview(
             svg_hole_compensation_enabled,
             svg_hole_max_area_mm2,
             svg_hole_max_width_mm,
-            project_resources.materials_dir if project_resources else None,
+            project_resources.materials_dir if project_resources else None, independent,
         )
         _t_worker = time.perf_counter() - _worker_t0
         worker_completed = True
@@ -1378,15 +1403,20 @@ async def convert_preview(
             )
 
     source_filename = image.filename
+    # The prewarm thread keeps the mmap-backed cache open, so it starts only
+    # after the response is delivered and can no longer be rolled back.
+    prewarm_cache: dict | None = None
 
     def publish_preview_result() -> PreviewResponse:
         """Adopt worker artifacts and assemble the response off the event loop."""
+        nonlocal prewarm_cache
         session_id: str | None = None
         publication_succeeded = False
         worker_preview_png_path: str | None = None
         worker_raw_preview_png_path: str | None = None
         worker_cache_data_path: str | None = None
         worker_cache_artifact_ref: dict | None = None
+        cache_data: dict | None = None
         worker_vector_parse_clip_cache_path: str | None = None
         worker_response_palette: list[dict] | None = None
         worker_gradient_groups: list[dict] | None = None
@@ -1744,12 +1774,6 @@ async def convert_preview(
                         enable_smooth_vector_preview
                     )
             store.put(session_id, "preview_cache", cache_session_value)
-            schedule_visible_region_cache_prewarm(
-                session_id,
-                store,
-                cache_data,
-                generation=0,
-            )
             if worker_gradient_groups is not None and worker_gradient_region_id_map is not None:
                 store.put(session_id, "gradient_groups", worker_gradient_groups)
                 store.put(
@@ -1820,6 +1844,7 @@ async def convert_preview(
                 material_delta_e00_tolerance,
             )
             if material_source == "material_archive":
+                store.put(session_id, "material_backing_material_dir_name", independent)
                 store.put(session_id, "selected_materials", _selected_mats or [])
                 store.put(session_id, "material_layer_count", material_layer_count)
                 store.put(session_id, "material_layer_height_mm", material_layer_height_mm)
@@ -1997,10 +2022,22 @@ async def convert_preview(
                 performance_timing=performance_timing,
                 **dynamic_result.model_dump(),
             )
+            prewarm_cache = cache_data
             publication_succeeded = True
             return response
+        except BaseException as exc:
+            # Failed callees, including chained and grouped exceptions, stay
+            # reachable from the traceback and can still reference the
+            # mmap-backed cache arrays released below.
+            _clear_exception_frames(exc)
+            raise
         finally:
             if not publication_succeeded:
+                # Release every local that can alias the read-only memory maps
+                # before unlinking their artifacts; Windows refuses to delete a
+                # mapped file.
+                cache_data = cache_with_originals = raw_rgba = contours_data = None
+                _old_matched = _old_mm = _old_mask = _old_identity = _identity = None
                 discard_project_resources(project_resources)
                 extra_temp_paths = (
                     temp_path,
@@ -2023,7 +2060,7 @@ async def convert_preview(
     # cancellation from abandoning an active publisher that still owns files.
     publication = asyncio.create_task(asyncio.to_thread(publish_preview_result))
     try:
-        return await asyncio.shield(publication)
+        response = await asyncio.shield(publication)
     except asyncio.CancelledError:
         # A running thread cannot be cancelled. Drain it through repeated
         # request cancellations before reclaiming any input or output paths.
@@ -2035,6 +2072,7 @@ async def convert_preview(
             except Exception:
                 break  # The publisher's finally has already rolled back.
         if not publication.cancelled() and publication.exception() is None:
+            prewarm_cache = None
             unpublished_response = publication.result()
             rollback = asyncio.create_task(asyncio.to_thread(
                 _rollback_preview_session_after_failure,
@@ -2049,6 +2087,13 @@ async def convert_preview(
                     continue
             rollback.result()
         raise
+    schedule_visible_region_cache_prewarm(
+        response.session_id,
+        store,
+        prewarm_cache,
+        generation=0,
+    )
+    return response
 
 
 
@@ -2458,7 +2503,8 @@ def get_layer_images(
 def get_segmented_glb_status(
     session_id: str,
     store: SessionStore = Depends(get_session_store),
-):
+    registry: FileRegistry = Depends(get_file_registry),
+) -> dict[str, object]:
     """Return the async segmented-GLB build status for *session_id*.
 
     The replace endpoints (``/replace-color``, ``/region-replace``, batch
@@ -2490,13 +2536,14 @@ def get_segmented_glb_status(
     ``color_contours``，保证异步 preview 仍能拿到原同步响应提供的高亮轮廓。
     """
 
-    session_data = _require_session(store, session_id)
-    cache = session_data.get("preview_cache")
-    # No preview cache at all: treat as idle rather than erroring so the
-    # frontend can poll through the brief window between session create
-    # and first /preview completion without getting spurious 409s.
-    # 尚无 preview_cache：视为 idle，避免新会话短暂窗口期 polling 报 409。
-    snapshot = get_glb_status(cache if isinstance(cache, dict) else {})
+    with session_asset_lock(session_id):
+        session_data = _require_session(store, session_id)
+        cache = session_data.get("preview_cache")
+        # No preview cache at all: treat as idle rather than erroring so the
+        # frontend can poll through the brief window between session create
+        # and first /preview completion without getting spurious 409s.
+        # 尚无 preview_cache：视为 idle，避免新会话短暂窗口期 polling 报 409。
+        snapshot = get_glb_status(cache if isinstance(cache, dict) else {}, session_id, registry)
     if snapshot["status"] == "error":
         from .async_glb import glb_status_exception
 
@@ -2532,12 +2579,27 @@ async def resolve_keychain_anchor(
     pixel_scale = metadata.get("pixel_scale")
     if not pixel_scale:
         pixel_scale = float(metadata["target_width_mm"]) / int(metadata["target_w"])
+    glb_renderer = metadata.get("glb_renderer")
+    use_raster_preview_center = is_vector and (
+        glb_renderer == "segmented"
+        or (
+            glb_renderer is None
+            and metadata.get("enable_smooth_vector_preview") is False
+        )
+    )
+    preview_mask_path = (
+        get_preview_cache_field_path(cache, "mask_solid")
+        if use_raster_preview_center
+        else None
+    )
     try:
         x, y = await pool.submit(
             worker_keychain_anchor,
             path, get_preview_cache_field_path(cache, "backing_mask"), float(pixel_scale),
             float(metadata["keychain_vector_mm_per_unit"]) if is_vector else None,
             LoopProfile(request.width, request.length, request.hole, request.angle), request.preset,
+            preview_mask_path,
+            use_raster_preview_center,
         )
     except FileNotFoundError as exc:
         raise preview_session_expired(PREVIEW_CACHE_UNAVAILABLE_DETAIL) from exc
@@ -2596,12 +2658,13 @@ def rebuild_vector_preview_renderer(
             "job_token": job_token,
         },
     )
-    latest = store.get(request.session_id)
-    latest_cache = latest.get("preview_cache") if latest else None
-    if isinstance(latest_cache, dict):
-        snapshot = get_glb_status(latest_cache)
-        if snapshot["job_token"] == job_token:
-            return VectorPreviewRendererResponse(session_id=request.session_id, **snapshot)
+    with session_asset_lock(request.session_id):
+        latest = store.get(request.session_id)
+        latest_cache = latest.get("preview_cache") if latest else None
+        if isinstance(latest_cache, dict):
+            snapshot = get_glb_status(latest_cache, request.session_id, registry)
+            if snapshot["job_token"] == job_token:
+                return VectorPreviewRendererResponse(session_id=request.session_id, **snapshot)
     # A subsequent edit may have superseded this job before the acknowledgement.
     return VectorPreviewRendererResponse(
         session_id=request.session_id,

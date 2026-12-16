@@ -646,6 +646,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "是否提交问题工单？工单会附带这条错误信息和最近的操作记录，便于定位原因。",
     en: "Submit a bug ticket? It includes this error and your recent actions to help the developer find the cause.",
   },
+  error_ticket_prompt_local: {
+    zh: "可以在 GitHub 提交问题，也可以先下载脱敏诊断包。应用不会自动上传。",
+    en: "Report this on GitHub or download a redacted diagnostics ZIP first. Nothing is uploaded automatically.",
+  },
   error_ticket_prompt_submit: { zh: "提交工单", en: "Submit ticket" },
   error_ticket_prompt_dismiss: { zh: "暂不", en: "Not now" },
   error_ticket_prompt_suppress: { zh: "本次不再提示", en: "Don't ask again this session" },
@@ -1987,8 +1991,23 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     en: "Uploading to the official bug collection service failed. The report is still saved on this device; retry later or send it manually below.",
   },
   bug_report_upload_disabled: {
-    zh: "本机已关闭反馈上传，报告只保存在本机。请用下面的方式手动发送。",
-    en: "Report uploads are turned off on this installation, so the report stays on this device. Send it manually below.",
+    zh: "反馈上传已关闭，完整报告仅保存在本地。请勿公开完整报告。",
+    en: "Uploads are disabled. The full report is stored locally. Keep it private.",
+  },
+  bug_report_issue_guide: {
+    zh: "先搜索相似问题。新建 Issue 时，请写明复现步骤、预期结果和实际情况。",
+    en: "Search GitHub Issues for similar reports. When opening an issue, describe the steps to reproduce it, what you expected and what happened.",
+  },
+  bug_report_issue_privacy: {
+    zh: "反馈上传已关闭。可在本地生成脱敏诊断包，只包含版本、当前页面、近期操作类型和 HTTP 状态码。Issue 公开可见，请检查后再自行附上 ZIP。",
+    en: "Uploads are disabled. The optional local ZIP contains only the version, current tab, recent action types and HTTP status codes. Issues are public. Review the ZIP before attaching it yourself.",
+  },
+  bug_report_issue_preview: { zh: "预览诊断包内容", en: "Preview diagnostics" },
+  bug_report_issue_download: { zh: "下载脱敏诊断包", en: "Download redacted ZIP" },
+  bug_report_issue_open: { zh: "前往 GitHub Issues", en: "Open GitHub Issues" },
+  bug_report_issue_download_failed: {
+    zh: "下载失败，请重试或从预览中复制诊断信息。",
+    en: "Download failed. Try again or copy the diagnostics from the preview.",
   },
   bug_report_upload_held_back: {
     zh: "以下文件太大或格式不支持，未上传，只保存在本机：{files}",
@@ -2163,10 +2182,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   crop_height: {
     zh: "高度",
     en: "Height",
-  },
-  crop_use_original: {
-    zh: "使用原图",
-    en: "Use original",
   },
   crop_confirm: {
     zh: "确认裁剪",
@@ -5937,6 +5952,74 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "已选",
     en: "Selected",
   },
+  material_selection_presets_title: {
+    zh: "耗材组合预设",
+    en: "Material selection presets",
+  },
+  material_selection_presets_hint: {
+    zh: "将已选耗材档案按顺序保存在本机。预设不包含打印机或切片软件参数。",
+    en: "Save ordered selections of material profiles on this device. Printer and slicer settings are not included.",
+  },
+  material_selection_presets_name: {
+    zh: "预设名称",
+    en: "Preset name",
+  },
+  material_selection_presets_save: {
+    zh: "保存当前组合",
+    en: "Save current selection",
+  },
+  material_selection_presets_pick_first: {
+    zh: "请先选好可用的耗材档案，再保存组合。",
+    en: "Select available material profiles before saving a preset.",
+  },
+  material_selection_presets_duplicate: {
+    zh: "已有同名预设，请换个名称。",
+    en: "A preset with that name already exists. Use a different name.",
+  },
+  material_selection_presets_storage_error: {
+    zh: "无法写入本机存储；预设没有更改。",
+    en: "Could not write to local storage. Presets were not changed.",
+  },
+  material_selection_presets_saved: {
+    zh: "耗材组合已保存。",
+    en: "Material selection saved.",
+  },
+  material_selection_presets_empty: {
+    zh: "暂无保存的耗材组合。",
+    en: "No saved material selections yet.",
+  },
+  material_selection_presets_count: {
+    zh: "{count} 个耗材档案",
+    en: "{count} material profiles",
+  },
+  material_selection_presets_missing: {
+    zh: "有 {count} 个档案不可用。请恢复原档案后再应用。",
+    en: "{count} profiles are unavailable. Restore the original profiles before applying.",
+  },
+  material_selection_presets_delete_hint: {
+    zh: "删除此预设不会删除耗材档案。",
+    en: "Deleting this preset does not remove its material profiles.",
+  },
+  material_selection_presets_keep: {
+    zh: "保留预设",
+    en: "Keep preset",
+  },
+  material_selection_presets_confirm_delete: {
+    zh: "确认删除预设",
+    en: "Confirm delete preset",
+  },
+  material_selection_presets_apply: {
+    zh: "应用预设",
+    en: "Apply preset",
+  },
+  material_selection_presets_delete: {
+    zh: "删除预设",
+    en: "Delete preset",
+  },
+  material_selection_presets_back: {
+    zh: "返回耗材列表",
+    en: "Back to material list",
+  },
   basic_material_picker_summary_more: {
     zh: "另有 {count} 种",
     en: "{count} more",
@@ -8247,8 +8330,8 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     en: "Free",
   },
   crop_modal_use_original: {
-    zh: "取消",
-    en: "Cancel",
+    zh: "使用原图",
+    en: "Use Original",
   },
   crop_modal_confirm: {
     zh: "应用更改",
@@ -8576,6 +8659,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   "vec.upload_hint": {
     zh: "拖放或点击上传图片进行矢量化",
     en: "Drag & drop or click to upload an image for vectorization",
+  },
+  "vec.image_decode_failed": {
+    zh: "无法读取图片。请从原图重新导出 PNG 后再试。",
+    en: "The image could not be read. Please re-export the original as PNG and try again.",
   },
   "vec.svg_input_hint": {
     zh: "SVG 已经是矢量图，请在「图像转换」中直接上传。",
@@ -12449,9 +12536,17 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "下一步",
     en: "Next",
   },
+  tutorial_next_countdown: {
+    zh: "下一步 ({seconds}s)",
+    en: "Next ({seconds}s)",
+  },
   tutorial_done: {
     zh: "完成",
     en: "Done",
+  },
+  tutorial_done_countdown: {
+    zh: "完成 ({seconds}s)",
+    en: "Done ({seconds}s)",
   },
   tutorial_flow_label: {
     zh: "操作步骤",

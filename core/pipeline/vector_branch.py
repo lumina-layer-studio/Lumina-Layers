@@ -1994,6 +1994,10 @@ def _run_vector_branch(ctx: dict) -> dict:
                         analysis,
                         recipe_overrides=recipe_overrides,
                         region_masks=vector_region_masks,
+                        recipe_channels=(
+                            len(ctx["selected_materials"]) if ctx.get("material_source") == "material_archive"
+                            and ctx.get("selected_materials") else None
+                        ),
                         target_layers=requested_color_layers,
                         base_channel_idx=base_channel_idx,
                         img_processor=vec_processor.img_processor,

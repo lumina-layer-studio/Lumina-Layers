@@ -19,6 +19,8 @@ export interface CropData {
   y: number;
   width: number;
   height: number;
+  unchanged: boolean;
+  sourceSize: { width: number; height: number };
   rotation: 0 | ImageRotationDegrees;
 }
 
@@ -29,6 +31,7 @@ export interface CropModalProps {
   onUseOriginal: () => void;
   onClose: () => void;
   isLoading?: boolean;
+  origin?: "upload" | "manual";
   allowCrop?: boolean;
 }
 
@@ -61,6 +64,7 @@ function CropModalContent({
   onUseOriginal,
   onClose,
   isLoading = false,
+  origin = "manual",
   allowCrop = true,
 }: Omit<CropModalProps, "open">) {
   const { t } = useI18n();
@@ -80,7 +84,8 @@ function CropModalContent({
   const [isReady, setIsReady] = useState(false);
   const controlsDisabled = isLoading || !isReady;
 
-  // Track whether manual input is in progress to avoid feedback loops
+  // Only user actions count. Cropper also fires crop events during layout.
+  const edited = useRef(false);
   const isManualInputRef = useRef(false);
 
   // ---------- Focus trap & Escape ----------
@@ -149,6 +154,7 @@ function CropModalContent({
       const canvas = cropper.getCanvasData();
       if (!(canvas.naturalWidth > 0) || !(canvas.width > 0)) return;
       const rect = (area.querySelector(".cropper-container") ?? area).getBoundingClientRect();
+      edited.current = true;
       cropper.zoomTo(canvas.width / canvas.naturalWidth * wheelZoomFactor(delta), {
         x: event.clientX - rect.left,
         y: event.clientY - rect.top,
@@ -176,6 +182,7 @@ function CropModalContent({
 
     const imgData = cropper.getImageData();
     if (!(imgData.naturalWidth > 0) || !(imgData.naturalHeight > 0)) return;
+    edited.current = false;
     setNaturalWidth(imgData.naturalWidth);
     setNaturalHeight(imgData.naturalHeight);
 
@@ -194,6 +201,7 @@ function CropModalContent({
     setActiveRatio(value);
     const cropper = cropperRef.current?.cropper;
     if (!cropper) return;
+    edited.current = true;
     cropper.setAspectRatio(value);
   }, [controlsDisabled]);
 
@@ -204,6 +212,7 @@ function CropModalContent({
     if (!cropper || controlsDisabled) return;
     const next = ((rotation + delta + 360) % 360) as 0 | ImageRotationDegrees;
     // Refit the selection to the rotated image instead of clipping its edges.
+    edited.current = true;
     cropper.clear();
     cropper.rotateTo(next);
     const canvas = cropper.getCanvasData();
@@ -231,6 +240,7 @@ function CropModalContent({
       const cropper = cropperRef.current?.cropper;
       if (!cropper) return;
 
+      edited.current = true;
       isManualInputRef.current = true;
 
       const current = cropper.getData(true);
@@ -257,14 +267,19 @@ function CropModalContent({
     if (!cropper) return;
 
     const data = cropper.getData(true);
+    const fullImage = data.x === 0 && data.y === 0
+      && data.width === naturalWidth && data.height === naturalHeight;
+    // Responsive layout can round a full selection down by a pixel.
     onConfirm({
+      unchanged: rotation === 0 && (!edited.current || fullImage),
+      sourceSize: { width: naturalWidth, height: naturalHeight },
       x: data.x,
       y: data.y,
       width: data.width,
       height: data.height,
       rotation,
     });
-  }, [controlsDisabled, onConfirm, rotation]);
+  }, [controlsDisabled, naturalHeight, naturalWidth, onConfirm, rotation]);
 
   // ---------- Render ----------
 
@@ -305,6 +320,8 @@ function CropModalContent({
             responsive={true}
             zoomOnWheel={false}
             guides={true}
+            checkOrientation={false}
+            cropmove={() => { edited.current = true; }}
             crop={handleCropEvent}
             ready={handleReady}
           />
@@ -378,7 +395,7 @@ function CropModalContent({
         {/* Bottom buttons */}
         <div className="flex items-center justify-end gap-3 border-t border-slate-200 px-4 py-3 dark:border-slate-700">
           <Button
-            label={t("crop_modal_use_original")}
+            label={t(origin === "upload" ? "crop_modal_use_original" : "common_cancel")}
             variant="secondary"
             onClick={onUseOriginal}
             disabled={isLoading}

@@ -617,7 +617,7 @@ class TestLowLevelLutConstrained:
         def _blocked_cdist(*_args: object, **_kwargs: object) -> np.ndarray:
             raise AssertionError("dense cdist must not be used")
 
-        monkeypatch.setattr(kmeans_quantizer, "cdist", _blocked_cdist, raising=False)
+        monkeypatch.setattr("scipy.spatial.distance.cdist", _blocked_cdist)
 
         pal_rgb, pal_lab, _ = _build_mini_lut(32)
         img = _synthetic_image(pal_rgb, h=48, w=48, seed=14)

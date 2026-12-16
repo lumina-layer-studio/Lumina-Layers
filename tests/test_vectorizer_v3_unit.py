@@ -5,6 +5,7 @@ import io
 import json
 import re
 import sys
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 from zipfile import ZipFile
@@ -14,7 +15,7 @@ import pytest
 import shapely
 from fastapi import FastAPI, UploadFile
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 
 import config
 from api.dependencies import get_file_registry, get_worker_pool
@@ -77,6 +78,40 @@ def _post(client, params):
             "/api/vectorize", data={"params": json.dumps(params)},
             files={"image": ("input.png", stream.getvalue(), "image/png")},
         )
+
+
+def test_corrupt_png_returns_reexport_guidance(client, tmp_path):
+    stream = io.BytesIO()
+    Image.new("RGB", (64, 64), "red").save(stream, format="PNG")
+    data = bytearray(stream.getvalue())
+    data[data.index(b"IDAT") + 5] ^= 0xFF  # Break the zlib header and chunk CRC.
+    response = client.post("/api/vectorize", files={"image": ("broken.png", bytes(data), "image/png")})
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["code"] == "vectorizer_image_decode_failed"
+    assert detail["recoverable"] is True
+    assert "重新导出" in detail["message"] and "re-export" in detail["message"]
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(("failure", "status"), [
+    (UnidentifiedImageError("private.png"), 422),
+    (OSError("unrecognized data stream contents when reading image file"), 422),
+    (ValueError("failed to decode image buffer"), 422),
+    (SyntaxError("broken PNG file (bad header checksum in b'IDAT')"), 422),
+    (zlib.error("Error -3 while decompressing data: incorrect data check"), 422),
+    (RuntimeError("vectorization failed"), 500),
+    (OSError("could not write output"), 500),
+    (ValueError("invalid worker output"), 500),
+])
+def test_only_input_decode_errors_return_422(client, monkeypatch, failure, status):
+    def fail(*args):
+        raise failure
+
+    monkeypatch.setattr("neroued_vectorizer.vectorize", fail)
+    response = _post(client, {})
+    assert response.status_code == status
+    assert str(failure) not in response.text
 
 
 @pytest.fixture
@@ -240,10 +275,7 @@ def test_invalid_v3_option_returns_named_422(client, v3_binding, params, field):
 
 
 def test_real_v3_wheel_traces_flat_shapes_into_native_svg_geometry(tmp_path, monkeypatch):
-    nv = pytest.importorskip("neroued_vectorizer")
-    if not hasattr(nv, "TraceMethod"):
-        pytest.skip("Requires the V3 wheel")
-    pytest.importorskip("lumina_svg_core")
+    import neroued_vectorizer as nv
     from core.native_svg_adapter import NativeSvgGeometry, analyze_native_svg
 
     monkeypatch.setattr(config, "TEMP_DIR", str(tmp_path))

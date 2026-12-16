@@ -23,7 +23,7 @@ from api.dependencies import get_file_registry, get_worker_pool
 from api.file_registry import FileRegistry
 from api.workers.vectorizer_workers import worker_vectorize
 
-nv = pytest.importorskip("neroued_vectorizer")
+import neroued_vectorizer as nv
 
 _CJK_DIR_NAME = "测试 用户"
 _PARAMS = {"num_colors": 4}

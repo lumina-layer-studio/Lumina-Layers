@@ -79,7 +79,7 @@ function loadImage(sourceUrl: string): Promise<HTMLImageElement> {
 function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => {
-      if (blob) {
+      if (blob?.size) {
         resolve(blob);
         return;
       }
@@ -263,28 +263,49 @@ export async function restoreSvgImageRotation(
   svgRotations.set(source, Object.freeze({ source, degrees: 0, ...size }));
 }
 
+/** The server crops the unrotated source. Map the selection back before upload. */
+export function sourceCropRect(
+  { width: w, height: h }: { width: number; height: number },
+  { x, y, width, height }: { x: number; y: number; width: number; height: number },
+  degrees: ImageRotationDegrees,
+) {
+  switch (degrees) {
+    case 90: return { x: y, y: h - x - width, width: height, height: width };
+    case 180: return { x: w - x - width, y: h - y - height, width, height };
+    case 270: return { x: w - y - height, y: x, width: height, height: width };
+  }
+}
+
+export async function renderRasterPng(
+  sourceUrl: string,
+  degrees: 0 | ImageRotationDegrees,
+  crop?: { x: number; y: number; width: number; height: number },
+): Promise<Blob> {
+  const image = await loadImage(sourceUrl);
+  const width = image.naturalWidth || image.width;
+  const height = image.naturalHeight || image.height;
+  if (!width || !height) throw new Error("Invalid image size");
+
+  const size = crop ?? (degrees ? resolveRotatedImageSize(width, height, degrees) : { width, height });
+  const canvas = document.createElement("canvas");
+  canvas.width = size.width;
+  canvas.height = size.height;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("Canvas 2D context is unavailable");
+
+  // Cropper reports pixels relative to the rotated canvas. Clip at output size.
+  if (crop) context.translate(-crop.x, -crop.y);
+  if (degrees) drawRotatedImageToCanvas(context, image, width, height, degrees);
+  else context.drawImage(image, 0, 0, width, height);
+  return canvasToBlob(canvas);
+}
+
 async function rotateRasterImageFile(
   file: File,
   sourceUrl: string,
   degrees: ImageRotationDegrees,
 ): Promise<File> {
-  const image = await loadImage(sourceUrl);
-  const width = image.naturalWidth || image.width;
-  const height = image.naturalHeight || image.height;
-  if (!width || !height) {
-    throw new Error("Invalid image size for rotation");
-  }
-
-  const rotatedSize = resolveRotatedImageSize(width, height, degrees);
-  const canvas = document.createElement("canvas");
-  canvas.width = rotatedSize.width;
-  canvas.height = rotatedSize.height;
-  const context = canvas.getContext("2d");
-  if (!context) {
-    throw new Error("Canvas 2D context is unavailable");
-  }
-  drawRotatedImageToCanvas(context, image, width, height, degrees);
-  const blob = await canvasToBlob(canvas);
+  const blob = await renderRasterPng(sourceUrl, degrees);
   const baseName = file.name.replace(/\.[^.]+$/, "") || "image";
   return new File([blob], `${baseName}_rotated_${degrees}.png`, {
     type: "image/png",

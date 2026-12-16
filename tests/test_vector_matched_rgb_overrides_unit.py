@@ -64,9 +64,7 @@ else:
     _spec.loader.exec_module(_ve)
 
 VectorAnalysis = _ve.VectorAnalysis
-apply_matched_rgb_overrides_to_analysis = getattr(
-    _ve, "apply_matched_rgb_overrides_to_analysis", None
-)
+apply_matched_rgb_overrides_to_analysis = _ve.apply_matched_rgb_overrides_to_analysis
 
 
 def test_runtime_candidate_does_not_share_a_full_canvas_oracle() -> None:
@@ -1059,14 +1057,8 @@ def test_packed_material_stack_vote_uses_one_numpy_code_buffer(
 
     # A former implementation split the rows into tiny chunks and accumulated
     # Python ``dict[int, int]`` entries. Across thousands of components those
-    # short-lived objects made the interpreter retain hundreds of MiB. Keep
-    # this stale knob present during the regression test to prove it is ignored.
-    monkeypatch.setattr(
-        _ve,
-        "_MATERIAL_STACK_PACK_CHUNK_ROWS",
-        2,
-        raising=False,
-    )
+    # short-lived objects made the interpreter retain hundreds of MiB; the
+    # recorded pack calls prove all rows are packed in one buffer.
     monkeypatch.setattr(
         _ve,
         "_pack_material_stacks_uint64",
@@ -1088,9 +1080,7 @@ def test_packed_material_stack_vote_uses_one_numpy_code_buffer(
     np.testing.assert_array_equal(actual_counts, expected_counts)
 
 
-def test_packed_material_stack_vote_stays_numpy_on_high_cardinality(
-    monkeypatch,
-) -> None:
+def test_packed_material_stack_vote_stays_numpy_on_high_cardinality() -> None:
     stacks = np.asarray(
         [
             [0, 0],
@@ -1099,12 +1089,6 @@ def test_packed_material_stack_vote_stays_numpy_on_high_cardinality(
             [1, 1],
         ],
         dtype=np.int8,
-    )
-    monkeypatch.setattr(
-        _ve,
-        "_MATERIAL_STACK_PACK_MAX_UNIQUE",
-        2,
-        raising=False,
     )
 
     expected_rows, expected_counts = np.unique(
@@ -1162,10 +1146,6 @@ def test_material_stack_vote_falls_back_exactly_when_uint64_would_overflow() -> 
     np.testing.assert_array_equal(actual_counts, expected_counts)
 
 
-@pytest.mark.skipif(
-    apply_matched_rgb_overrides_to_analysis is None,
-    reason="apply_matched_rgb_overrides_to_analysis not yet implemented",
-)
 class TestApplyMatchedRgbOverrides:
     """Verify ``apply_matched_rgb_overrides_to_analysis`` propagates a
     ``cache.matched_rgb`` mutation back into ``analysis.matched_shapes``.

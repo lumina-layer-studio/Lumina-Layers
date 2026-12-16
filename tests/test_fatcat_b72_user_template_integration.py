@@ -153,10 +153,20 @@ def test_cross_slicer_merge_keeps_native_eligibility_and_source_identity_check(t
 @pytest.fixture(autouse=True)
 def public_four_colour_lut(tmp_path, monkeypatch):
     """These routing tests use a real local LUT, not a user's catalog install."""
+    from config import ColorSystem, LUTMetadata, PaletteEntry
     from utils.lut_manager import LUTManager
 
-    path = tmp_path / "four-colour.npy"
-    np.save(path, np.zeros((1296, 3), dtype=np.uint8))
+    # A bare 1296-row NPY is a 6-colour table; state the RYBW palette instead.
+    metadata = LUTMetadata(
+        palette=[
+            PaletteEntry(color=name, material="PLA Basic")
+            for name in ColorSystem.get("4-Color (RYBW)")["slots"]
+        ],
+        color_mode="4-Color (RYBW)",
+    )
+    path = tmp_path / "four-colour.npz"
+    np.savez(path, rgb=np.zeros((1024, 3), dtype=np.uint8),
+             metadata_json=np.array(json.dumps(metadata.to_dict())))
     original = LUTManager.get_lut_path
     monkeypatch.setattr(LUTManager, "get_lut_path", classmethod(
         lambda cls, name: str(path) if name == "bambulab - bambulab_pla_basic_rybw" else original(name)

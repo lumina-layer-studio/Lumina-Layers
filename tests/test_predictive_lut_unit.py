@@ -577,7 +577,8 @@ def test_load_lut_rejects_unavailable_dynamic_mode_for_direct_model_package() ->
 def test_native_model_package_discovers_compatible_vendor_bundle_db_paths() -> None:
     """Native model packages should carry only compatible vendor/material ColorDB bundle paths."""
     path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "model_packs",
@@ -593,7 +594,8 @@ def test_native_model_package_discovers_compatible_vendor_bundle_db_paths() -> N
     assert set(native_db_paths or []) >= {
         os.path.abspath(
             os.path.join(
-                "reference",
+                "assets",
+                "native_sources",
                 "ChromaPrint3D",
                 "data",
                 "dbs",
@@ -604,7 +606,8 @@ def test_native_model_package_discovers_compatible_vendor_bundle_db_paths() -> N
         ),
         os.path.abspath(
             os.path.join(
-                "reference",
+                "assets",
+                "native_sources",
                 "ChromaPrint3D",
                 "data",
                 "dbs",
@@ -615,7 +618,8 @@ def test_native_model_package_discovers_compatible_vendor_bundle_db_paths() -> N
         ),
         os.path.abspath(
             os.path.join(
-                "reference",
+                "assets",
+                "native_sources",
                 "ChromaPrint3D",
                 "data",
                 "dbs",
@@ -626,7 +630,8 @@ def test_native_model_package_discovers_compatible_vendor_bundle_db_paths() -> N
         ),
         os.path.abspath(
             os.path.join(
-                "reference",
+                "assets",
+                "native_sources",
                 "ChromaPrint3D",
                 "data",
                 "dbs",
@@ -641,7 +646,8 @@ def test_native_model_package_discovers_compatible_vendor_bundle_db_paths() -> N
 def test_load_lut_native_model_package_uses_requested_bundle_mode_for_exact_lookup() -> None:
     """Native model packages should use the matching ColorDB bundle for exact lookup at load time."""
     path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "model_packs",
@@ -660,7 +666,8 @@ def test_load_lut_native_model_package_uses_requested_bundle_mode_for_exact_look
 def test_load_lut_native_model_package_10l_mode_does_not_leak_first_mode_synthetic_stacks() -> None:
     """Native package exact lookup at 10L should not inherit arbitrary 2-layer stacks from the package payload."""
     path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "model_packs",
@@ -680,7 +687,8 @@ def test_load_lut_native_model_package_10l_mode_does_not_leak_first_mode_synthet
 def test_load_lut_native_model_package_10l_mode_uses_db_first_baseline_from_selected_dbs() -> None:
     """Native packages at 10L should keep a DB-first candidate space when selected DBs exist, even without same-mode DBs."""
     path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "model_packs",
@@ -698,7 +706,8 @@ def test_load_lut_native_model_package_10l_mode_uses_db_first_baseline_from_sele
 def test_bambulab_native_model_package_resolves_white_base_channel_not_green() -> None:
     """bambulab_pla.msgpack should resolve the package base channel to white, not palette index 0."""
     path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "model_packs",
@@ -724,9 +733,6 @@ def test_native_colordb_preserves_native_ten_layer_recipes_from_bundled_assets()
         "BambuLab",
         "RYBWCMKG_004_10L_001.json",
     )
-    if not os.path.exists(path):
-        pytest.skip(f"requires bundled native ColorDB: {path}")
-
     expected_recipe = [1, 1, 6, 0, 1, 4, 7, 5, 1, 4]
     with open(path, "r", encoding="utf-8") as fh:
         data = json.load(fh)
@@ -759,9 +765,6 @@ def test_native_package_db_first_black_match_keeps_black_recipe_from_bundled_ass
         "model_packs",
         "bambulab_pla.msgpack",
     )
-    if not os.path.exists(path):
-        pytest.skip(f"requires bundled native model package: {path}")
-
     loaded = load_lut(
         path,
         "8-Color Max",
@@ -870,7 +873,8 @@ def test_load_native_bundle_exact_lookup_keeps_non_exact_selected_dbs_when_exact
 def test_load_lut_native_stage_model_uses_requested_bundle_mode_for_exact_lookup() -> None:
     """Native stage-model sources should select the matching bundle ColorDB for the requested mode."""
     path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "models",
@@ -965,7 +969,8 @@ def test_native_predictive_runtime_without_db_baseline_falls_back_to_runtime_onl
 def test_load_lut_native_model_package_uses_runtime_defaults_when_model_threshold_margin_unset() -> None:
     """Unset or negative overrides should keep the runtime package default threshold and margin."""
     path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "model_packs",
@@ -990,7 +995,8 @@ def test_load_lut_native_model_package_uses_runtime_defaults_when_model_threshol
 def test_reference_colordb_does_not_bind_incompatible_global_predictive_assets() -> None:
     """A 4-color ReferenceDB source should not auto-bind an incompatible 8-color package/stage model."""
     path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "dbs",
@@ -1016,7 +1022,8 @@ def test_reference_colordb_does_not_bind_incompatible_global_predictive_assets()
 def test_reference_colordb_preview_uses_palette_colors_and_in_range_layer_indices() -> None:
     """ReferenceDB preview cache should keep layer indices within palette range and expose non-white preview colors."""
     lut_path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "dbs",
@@ -1066,7 +1073,8 @@ def test_reference_colordb_preview_uses_palette_colors_and_in_range_layer_indice
 def test_native_model_package_preview_preserves_palette_order_colors() -> None:
     """Direct native msgpack sources should preserve package palette order when deriving preview colors."""
     lut_path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "model_packs",
@@ -1113,7 +1121,8 @@ def test_native_model_package_preview_preserves_palette_order_colors() -> None:
 def test_native_model_package_preview_uses_bundle_exact_lookup_instead_of_monochrome_blue() -> None:
     """ReferencePack previews should use vendor-bundle ColorDB lookup, not the tiny synthetic package LUT."""
     lut_path = os.path.join(
-        "reference",
+        "assets",
+        "native_sources",
         "ChromaPrint3D",
         "data",
         "model_packs",

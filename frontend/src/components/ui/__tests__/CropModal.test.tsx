@@ -22,13 +22,13 @@ const lifecycle = vi.hoisted(() => ({
 
 vi.mock("react-cropper", async () => {
   const { forwardRef, useEffect, useImperativeHandle } = await import("react");
-  return { default: forwardRef(function MockCropper({ ready }: { ready: () => void }, ref) {
+  return { default: forwardRef(function MockCropper({ ready, cropmove }: { ready: () => void; cropmove: () => void }, ref) {
     useImperativeHandle(ref, () => ({ cropper }));
     useEffect(() => {
       lifecycle.ready = ready;
       if (lifecycle.autoReady) ready();
     }, [ready]);
-    return <div data-testid="cropper-surface" />;
+    return <div data-testid="cropper-surface" onPointerMove={cropmove} />;
   }) };
 });
 
@@ -37,6 +37,34 @@ describe("CropModal rotation drafts", () => {
     vi.clearAllMocks();
     lifecycle.autoReady = true;
     lifecycle.ready = undefined;
+  });
+
+  it("ignores initial rounding but honors one-pixel edits and an exact reset", () => {
+    const onConfirm = vi.fn();
+    const almost = { x: 0, y: 0, width: 119, height: 80 };
+    cropper.getData.mockReturnValue(almost);
+    render(<CropModal open imageSrc="blob:test" onConfirm={onConfirm} onClose={vi.fn()} onUseOriginal={vi.fn()} />);
+    const apply = screen.getByRole("button", { name: "应用更改" });
+    fireEvent.click(apply);
+    expect(onConfirm).toHaveBeenLastCalledWith(expect.objectContaining({ unchanged: true }));
+    fireEvent.pointerMove(screen.getByTestId("cropper-surface"));
+    fireEvent.click(apply);
+    expect(onConfirm).toHaveBeenLastCalledWith(expect.objectContaining({ ...almost, rotation: 0, unchanged: false }));
+    cropper.getData.mockReturnValueOnce({ ...almost, width: 120 });
+    fireEvent.click(apply);
+    expect(onConfirm).toHaveBeenLastCalledWith(expect.objectContaining({ unchanged: true }));
+    cropper.getData.mockReturnValue({ x: 10, y: 20, width: 120, height: 80 });
+  });
+
+  it.each(["preset", "input", "wheel"])("tracks %s edits separately from startup", (edit) => {
+    const onConfirm = vi.fn();
+    render(<CropModal open imageSrc="blob:test" onConfirm={onConfirm} onClose={vi.fn()} onUseOriginal={vi.fn()} />);
+    if (edit === "preset") fireEvent.click(screen.getByRole("button", { name: "1:1" }));
+    if (edit === "input") fireEvent.change(screen.getAllByRole("spinbutton")[2], { target: { value: "119" } });
+    if (edit === "wheel") fireEvent.wheel(screen.getByTestId("cropper-surface"), { deltaY: -1 });
+    cropper.getData.mockReturnValueOnce({ x: 0, y: 0, width: 119, height: 80 });
+    fireEvent.click(screen.getByRole("button", { name: "应用更改" }));
+    expect(onConfirm).toHaveBeenCalledWith(expect.objectContaining({ unchanged: false }));
   });
 
   it("waits for image readiness before allowing rotation, crop edits and confirmation", () => {
@@ -98,7 +126,7 @@ describe("CropModal rotation drafts", () => {
     expect(cropper.rotateTo).toHaveBeenLastCalledWith(270);
     expect(onConfirm).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "应用更改" }));
-    expect(onConfirm).toHaveBeenCalledWith({ x: 10, y: 20, width: 120, height: 80, rotation: 270 });
+    expect(onConfirm).toHaveBeenCalledWith({ x: 10, y: 20, width: 120, height: 80, rotation: 270, unchanged: false, sourceSize: { width: 120, height: 80 } });
   });
 
   it("discards rotation on cancel and starts the next edit unrotated", () => {

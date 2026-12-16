@@ -49,15 +49,14 @@ from api.preview_cache_artifacts import (
     is_preview_cache_artifact_ref,
     merge_preview_cache_metadata,
 )
-from api.session_store import SessionStore
+from api.session_store import SessionStore, session_asset_lock
 from api.schemas.converter import PreviewGlbRenderer
 from api.structured_logging import get_logger
 from config import OUTPUT_DIR, PrinterConfig
-from core.converter import generate_segmented_glb
 from core.errors import CoreError
 from core.task_cancellation import TaskCancelled, check_task_cancelled, task_cancellation_scope
 from core.naming import generate_segmented_glb_filename
-from core.pipeline.s11_glb_preview import extract_color_contours, _resolve_kernel_choice
+from core.pipeline.s11_glb_preview import extract_color_contours, _resolve_kernel_choice, generate_segmented_glb
 from core.pipeline.vector_glb_preview import (
     build_vector_quick_preview_parts,
     coerce_preview_rgba,
@@ -169,9 +168,10 @@ def glb_status_exception(cache: dict, job_token: str | None) -> HTTPException:
     failure = state.get("glb_failure")
     if isinstance(failure, dict):
         return HTTPException(failure["status"], detail={**failure["detail"], "job_token": job_token})
-    # Sessions created before structured GLB errors stored only a public message.
-    mapped = (preview_session_expired() if state.get("glb_error") == _GLB_CACHE_UNAVAILABLE_MESSAGE
-              else internal_processing_error("preview_3d"))
+    # A URL in an error snapshot failed registry validation. Older sessions
+    # can also carry the cache-unavailable message without a structured error.
+    unavailable = state.get("glb_url") or state.get("glb_error") == _GLB_CACHE_UNAVAILABLE_MESSAGE
+    mapped = preview_session_expired() if unavailable else internal_processing_error("preview_3d")
     return HTTPException(mapped.status_code, detail={**mapped.detail, "job_token": job_token})
 
 
@@ -481,6 +481,12 @@ def schedule_glb_build(
             {
                 **claimed_metadata,
                 "glb_job_token": candidate_token,
+                # The viewer keeps displaying the last publication during a rebuild.
+                # Only cleanup may use it, never status or generation.
+                "previous_glb_url": (
+                    _cache_value(candidate_cache, "glb_url")
+                    or _cache_value(candidate_cache, "previous_glb_url")
+                ),
                 # Clear any previous outcome so the status endpoint reports
                 # "pending" until this new job completes.
                 # 清空旧结果让状态查询立即返回 pending。
@@ -694,91 +700,94 @@ def _run_glb_build_job(
             )
             return
 
-        cache_updates: dict[str, object] = {}
-        if glb_path and os.path.exists(glb_path):
-            registered_glb_id = registry.register_path(session_id, glb_path)
-            registered_session = store.get(session_id)
-            registered_cache = (
-                registered_session.get("preview_cache")
-                if registered_session is not None
-                else None
-            )
-            current_token = (
-                _cache_value(registered_cache, "glb_job_token")
-                if isinstance(registered_cache, dict)
-                else None
-            )
-            if (
-                registered_cache is None
-                or current_token != job_token
-                or _cache_publication_guard(registered_cache)
-                != (publication_revision_path, expected_publication_revision)
-            ):
-                log.debug(
-                    "GLB registration discarded after ownership changed",
+        # Cleanup must see either no registration or the published cache URL.
+        with session_asset_lock(session_id):
+            cache_updates: dict[str, object] = {}
+            if glb_path and os.path.exists(glb_path):
+                registered_glb_id = registry.register_path(session_id, glb_path)
+                registered_session = store.get(session_id)
+                registered_cache = (
+                    registered_session.get("preview_cache")
+                    if registered_session is not None
+                    else None
+                )
+                current_token = (
+                    _cache_value(registered_cache, "glb_job_token")
+                    if isinstance(registered_cache, dict)
+                    else None
+                )
+                if (
+                    registered_cache is None
+                    or current_token != job_token
+                    or _cache_publication_guard(registered_cache)
+                    != (publication_revision_path, expected_publication_revision)
+                ):
+                    log.debug(
+                        "GLB registration discarded after ownership changed",
+                        extra={
+                            "event": "converter_glb_discarded_after_registration",
+                            "session_id": session_id,
+                            "job_token": job_token,
+                            "current_job_token": current_token,
+                            "reason": (
+                                "session_missing"
+                                if registered_cache is None
+                                else "superseded"
+                            ),
+                        },
+                    )
+                    return
+                latest_cache = registered_cache
+                cache_updates["glb_url"] = f"/api/files/{registered_glb_id}"
+                cache_updates["previous_glb_url"] = None
+                cache_updates["glb_error"] = None
+                cache_updates["glb_failure"] = None
+                cache_updates["glb_renderer"] = result.renderer
+                cache_updates["glb_fallback_reason"] = result.fallback_reason
+                # color_contours is populated as a side effect of
+                # generate_segmented_glb; re-expose it here so follow-up calls
+                # can pick up contour highlights without another round-trip.
+                # generate_segmented_glb 会在 cache["color_contours"] 写入轮廓；
+                # 这里无需额外动作即可被后续流程读取。
+                if "color_contours" in build_cache:
+                    cache_updates["color_contours"] = build_cache["color_contours"]
+            else:
+                cache_updates["glb_url"] = None
+                cache_updates.update(_glb_failure(RuntimeError(_GLB_BUILD_FAILED_MESSAGE)))
+                log.warning(
+                    "GLB build produced no output path",
                     extra={
-                        "event": "converter_glb_discarded_after_registration",
+                        "event": "converter_glb_no_output",
                         "session_id": session_id,
                         "job_token": job_token,
-                        "current_job_token": current_token,
-                        "reason": (
-                            "session_missing"
-                            if registered_cache is None
-                            else "superseded"
-                        ),
+                        "error_type": "missing_output",
+                        "error_message": "generate_segmented_glb returned no path",
+                    },
+                )
+
+            cache_updates["glb_completed_at"] = time.time()
+            completed_cache = _with_cache_metadata(latest_cache, cache_updates)
+            if publication_revision_path is None:
+                return
+            published = store.compare_and_set(
+                session_id,
+                "preview_cache",
+                completed_cache,
+                revision_path=publication_revision_path,
+                expected_revision=expected_publication_revision,
+            )
+            if not published:
+                log.debug(
+                    "GLB result discarded during atomic publication",
+                    extra={
+                        "event": "converter_glb_discarded_during_publish",
+                        "session_id": session_id,
+                        "job_token": job_token,
+                        "reason": "session_or_revision_changed",
                     },
                 )
                 return
-            latest_cache = registered_cache
-            cache_updates["glb_url"] = f"/api/files/{registered_glb_id}"
-            cache_updates["glb_error"] = None
-            cache_updates["glb_failure"] = None
-            cache_updates["glb_renderer"] = result.renderer
-            cache_updates["glb_fallback_reason"] = result.fallback_reason
-            # color_contours is populated as a side effect of
-            # generate_segmented_glb; re-expose it here so follow-up calls
-            # can pick up contour highlights without another round-trip.
-            # generate_segmented_glb 会在 cache["color_contours"] 写入轮廓；
-            # 这里无需额外动作即可被后续流程读取。
-            if "color_contours" in build_cache:
-                cache_updates["color_contours"] = build_cache["color_contours"]
-        else:
-            cache_updates["glb_url"] = None
-            cache_updates.update(_glb_failure(RuntimeError(_GLB_BUILD_FAILED_MESSAGE)))
-            log.warning(
-                "GLB build produced no output path",
-                extra={
-                    "event": "converter_glb_no_output",
-                    "session_id": session_id,
-                    "job_token": job_token,
-                    "error_type": "missing_output",
-                    "error_message": "generate_segmented_glb returned no path",
-                },
-            )
-
-        cache_updates["glb_completed_at"] = time.time()
-        completed_cache = _with_cache_metadata(latest_cache, cache_updates)
-        if publication_revision_path is None:
-            return
-        published = store.compare_and_set(
-            session_id,
-            "preview_cache",
-            completed_cache,
-            revision_path=publication_revision_path,
-            expected_revision=expected_publication_revision,
-        )
-        if not published:
-            log.debug(
-                "GLB result discarded during atomic publication",
-                extra={
-                    "event": "converter_glb_discarded_during_publish",
-                    "session_id": session_id,
-                    "job_token": job_token,
-                    "reason": "session_or_revision_changed",
-                },
-            )
-            return
-        registered_glb_adopted = True
+            registered_glb_adopted = True
         completed_at = time.perf_counter()
         execution_ms = max(0.0, (completed_at - t_start) * 1000.0)
         segmented_glb_timings = {}
@@ -877,12 +886,50 @@ def _run_glb_build_job(
             )
 
 
-def get_glb_status(cache: dict) -> GlbStatus:
+class _RegisteredGlb(NamedTuple):
+    file_id: str
+    url: str
+    path: str
+
+
+def resolve_registered_preview_glb(
+    *,
+    cache: dict,
+    sid: str,
+    registry: FileRegistry,
+    include_previous: bool = False,
+) -> _RegisteredGlb | None:
+    """Return the current session-owned preview GLB URL and disk path."""
+
+    glb_url = _cache_value(cache, "glb_url")
+    if include_previous and not glb_url:
+        glb_url = _cache_value(cache, "previous_glb_url")
+    if not isinstance(glb_url, str) or not glb_url.strip():
+        return None
+    url_path = glb_url.split("?", 1)[0].rstrip("/")
+    file_id = url_path.rsplit("/", 1)[-1] if "/api/files/" in url_path else ""
+    if not file_id:
+        return None
+
+    entry = registry.get_entry(file_id)
+    if entry is None or entry.get("session_id") != sid or entry.get("is_public") is False:
+        return None
+
+    resolved = registry.resolve(file_id)
+    if resolved is None:
+        return None
+    preview_glb_path, _filename = resolved
+    if not os.path.isfile(preview_glb_path):
+        return None
+    return _RegisteredGlb(file_id, glb_url, preview_glb_path)
+
+
+def get_glb_status(cache: dict, sid: str, registry: FileRegistry) -> GlbStatus:
     """Translate a session's cache into the public GLB build status.
 
     Precedence / 状态优先级:
-        - ``ready``   : ``cache['glb_url']`` is a non-empty string.
-        - ``error``   : ``cache['glb_error']`` is set (and URL is not set).
+        - ``ready``   : ``cache['glb_url']`` resolves to a session-owned file.
+        - ``error``   : ``cache['glb_error']`` is set or the publication is unavailable.
         - ``pending`` : a ``glb_job_token`` exists but no URL/error yet.
         - ``idle``    : no job has ever been scheduled for this cache.
     """
@@ -892,7 +939,11 @@ def get_glb_status(cache: dict) -> GlbStatus:
     url = state.get("glb_url")
     err = state.get("glb_error")
     if isinstance(url, str) and url:
-        status = "ready"
+        if resolve_registered_preview_glb(cache=cache, sid=sid, registry=registry):
+            status = "ready"
+        else:
+            status = "error"
+            err = _GLB_CACHE_UNAVAILABLE_MESSAGE
     elif isinstance(err, str) and err:
         status = "error"
     elif isinstance(token, str) and token:

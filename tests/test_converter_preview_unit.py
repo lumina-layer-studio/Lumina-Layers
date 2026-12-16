@@ -81,26 +81,19 @@ class _InlineRealWorkerPool:
         return fn(*args), {}
 
 
-def setup_module(module):
-    """Re-apply dependency overrides before this module's tests run.
-    在本模块测试运行前重新设置依赖覆盖，确保跨文件测试隔离。
-    """
+@pytest.fixture(autouse=True, scope="module")
+def _app_dependency_overrides():
+    """Install this module's dependencies and restore the shared app afterwards."""
+    original = dict(app.dependency_overrides)
     app.dependency_overrides[get_session_store] = lambda: _test_store
     app.dependency_overrides[get_file_registry] = lambda: _test_registry
     app.dependency_overrides[get_worker_pool] = lambda: _mock_pool
+    try:
+        yield
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(original)
 
-
-def teardown_module(module):
-    """Remove this module's dependency overrides after all tests complete.
-    本模块所有测试完成后移除依赖覆盖。
-    """
-    app.dependency_overrides.pop(get_session_store, None)
-    app.dependency_overrides.pop(get_file_registry, None)
-    app.dependency_overrides.pop(get_worker_pool, None)
-
-
-# Apply overrides immediately for module-level client creation
-setup_module(None)
 
 client: TestClient = TestClient(app)
 
@@ -1107,7 +1100,8 @@ class TestSessionContainsPreviewCache:
             for value in cache_ref["metadata"].values()
         )
 
-    def test_preview_compacts_material_matrix_before_externalizing(self) -> None:
+    @pytest.mark.parametrize("independent", [False, True])
+    def test_preview_compacts_material_matrix_before_externalizing(self, independent: bool) -> None:
         """Material matrices should not keep int32 when a smaller signed dtype fits."""
         buf = _make_test_image_buf()
         material_matrix = np.full((80, 120, 9), 17, dtype=np.int32)
@@ -1144,7 +1138,8 @@ class TestSessionContainsPreviewCache:
                     "material_min_layer_count": "6",
                     "material_max_layer_count": "9",
                     "material_delta_e00_tolerance": "0.4",
-                    "material_backing_material_index": "1",
+                    "material_backing_material_index": "18" if independent else "1",
+                    **({"material_backing_material_dir_name": "Backing/White"} if independent else {}),
                 },
             )
 
@@ -1153,7 +1148,9 @@ class TestSessionContainsPreviewCache:
         submitted = dict(
             zip(inspect.signature(worker_generate_preview).parameters, call_args[1:])
         )
-        assert submitted["material_backing_material_index"] == 1
+        assert submitted["material_backing_material_index"] == (18 if independent else 1)
+        assert submitted["material_backing_material_dir_name"] == ("Backing/White" if independent else None)
+        assert len(submitted["selected_materials"]) == 18
         assert submitted["material_dynamic_layer_count_enabled"] is True
         assert submitted["material_min_layer_count"] == 6
         assert submitted["material_max_layer_count"] == 9

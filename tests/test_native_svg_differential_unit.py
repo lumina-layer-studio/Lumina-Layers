@@ -127,7 +127,6 @@ def test_native_matches_legacy_reference_within_physical_budget(
     case: dict[str, object],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = FIXTURES / str(case["file"])
     processor = _processor()
 
@@ -183,7 +182,6 @@ def test_native_matches_legacy_reference_within_physical_budget(
 def test_native_differential_output_is_stable_across_uncached_runs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     case = next(
         item
         for item in MANIFEST["cases"]
@@ -231,7 +229,6 @@ def test_native_preserves_components_below_the_legacy_area_cutoff(
     body: str,
     expected_colors: list[tuple[int, int, int]],
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "minimum-component-area.svg"
     path.write_text(
         f"<svg viewBox='0 0 100 100'>{body}</svg>",
@@ -263,7 +260,6 @@ def test_native_does_not_apply_the_legacy_component_area_threshold(
     monkeypatch: pytest.MonkeyPatch,
     width: str,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "ambiguous-component-area.svg"
     path.write_text(
         "<svg viewBox='0 0 100 100'>"
@@ -304,7 +300,6 @@ def test_symbol_and_use_stay_native(
     with_use: bool,
     expected_colors: list[tuple[int, int, int]],
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     use = "<use href='#shape'/>" if with_use else ""
     path = tmp_path / "symbol.svg"
     path.write_text(
@@ -350,7 +345,6 @@ def test_explicit_preserve_aspect_ratio_stays_native(
     monkeypatch: pytest.MonkeyPatch,
     preserve_aspect_ratio: str,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "preserve-aspect-ratio.svg"
     path.write_text(
         "<svg width='20' height='10' viewBox='0 0 10 10' "
@@ -388,7 +382,6 @@ def test_standard_color_syntax_preserves_exact_rgba_natively(
     paint_attributes: str,
     expected_rgba: list[tuple[int, int, int, int]],
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "standard-color.svg"
     path.write_text(
         "<svg viewBox='0 0 20 10'>"
@@ -433,7 +426,6 @@ def test_explicit_inherit_stays_native(
     paint_markup: str,
     expected_colors: list[tuple[int, int, int]],
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "explicit-inherit.svg"
     path.write_text(
         "<svg viewBox='0 0 20 10'>"
@@ -466,7 +458,6 @@ def test_valid_inline_css_comments_stay_native(
     monkeypatch: pytest.MonkeyPatch,
     style: str,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "inline-css-comment.svg"
     path.write_text(
         "<svg viewBox='0 0 20 10'>"
@@ -491,7 +482,6 @@ def test_unterminated_inline_css_comment_falls_back_once(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "unterminated-inline-css-comment.svg"
     path.write_text(
         "<svg viewBox='0 0 20 10'>"
@@ -530,7 +520,6 @@ def test_self_intersecting_paint_uses_the_declared_svg_fill_rule(
     path_data: str,
     expected_area: float,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "legacy-self-intersection.svg"
     path.write_text(
         "<svg viewBox='0 0 100 100'>"
@@ -557,7 +546,6 @@ def test_cubic_flattening_uses_physical_tolerance_across_user_unit_scales(
     monkeypatch: pytest.MonkeyPatch,
     viewbox_size: float,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "legacy-small-user-unit-cubic.svg"
     path.write_text(
         f"<svg viewBox='0 0 {viewbox_size:g} {viewbox_size:g}'>"
@@ -598,7 +586,6 @@ def test_font_relative_geometry_units_stay_native(
     monkeypatch: pytest.MonkeyPatch,
     red_geometry: str,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "font-relative-length.svg"
     path.write_text(
         "<svg viewBox='0 0 100 100'>"
@@ -623,7 +610,6 @@ def test_nested_font_relative_viewport_stays_native(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "nested-font-relative-length.svg"
     path.write_text(
         "<svg viewBox='0 0 100 100'>"
@@ -671,7 +657,6 @@ def test_nested_svg_coordinates_stay_native(
     monkeypatch: pytest.MonkeyPatch,
     document: str,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "nested-coordinate.svg"
     path.write_text(document, encoding="utf-8")
 
@@ -691,7 +676,6 @@ def test_nonzero_root_origin_with_nested_svg_stays_native(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "nonzero-root-nested.svg"
     path.write_text(
         "<svg viewBox='10 20 10 10'>"
@@ -736,7 +720,6 @@ def test_nonzero_root_viewbox_origin_stays_native(
     fill_rule: str,
     expected_holes: int,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / f"root-origin-{fill_rule}.svg"
     path.write_text(
         f"<svg viewBox='{viewbox}'>"
@@ -814,7 +797,6 @@ def test_root_layout_features_stay_native(
     monkeypatch: pytest.MonkeyPatch,
     document: str,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "root-layout.svg"
     path.write_text(document, encoding="utf-8")
 
@@ -832,7 +814,6 @@ def test_quadratic_and_smooth_quadratic_stay_native(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "quadratic-chain.svg"
     path.write_text(
         "<svg viewBox='0 0 100 100'>"
@@ -856,7 +837,6 @@ def test_inherited_clip_rule_stays_native(
     monkeypatch: pytest.MonkeyPatch,
     ancestor: str,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     clip = (
         "<clipPath id='c'><path d='M10 10H90V90H10Z "
         "M30 30H70V70H30Z'/></clipPath>"
@@ -899,7 +879,6 @@ def test_direct_clip_rule_remains_native_with_legacy_parity(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "direct-clip-rule.svg"
     path.write_text(
         "<svg viewBox='0 0 100 100'><defs>"
@@ -934,7 +913,6 @@ def test_native_empty_normalization_reports_no_printable_geometry(
     fill_rule: str,
     second_path: str,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / f"native-empty-{fill_rule}.svg"
     path.write_text(
         "<svg viewBox='0 0 100 100'>"
@@ -953,7 +931,6 @@ def test_native_preserves_disconnected_components_without_python_repair(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "multi-component-postprocess.svg"
     path.write_text(
         "<svg viewBox='0 0 100 100'><path fill='red' d='"
@@ -994,7 +971,6 @@ def test_native_vector_analysis_does_not_refilter_valid_holes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "native-hole-contract.svg"
     path.write_text(
         "<svg viewBox='0 0 10 10'>"
@@ -1048,7 +1024,6 @@ def test_native_parser_preserves_narrow_valid_geometry(
     expected_holes: int,
     expected_area: float,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "narrow-valid-geometry.svg"
     path.write_text(
         "<svg viewBox='0 0 100 100'>"
@@ -1073,7 +1048,6 @@ def test_subthreshold_independent_paint_is_preserved_with_exact_identity(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "subthreshold-independent-paint.svg"
     path.write_text(
         "<svg viewBox='0 0 100 100'>"
@@ -1104,7 +1078,6 @@ def test_macro_viewbox_uses_legacy_scale_clamp_without_losing_material(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "macro-viewbox-area-clamp.svg"
     path.write_text(
         "<svg viewBox='0 0 1000000000 1000000000'>"
@@ -1136,7 +1109,6 @@ def test_macro_viewbox_preserves_components_near_the_legacy_area_cutoff(
     monkeypatch: pytest.MonkeyPatch,
     width: str,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     path = tmp_path / "macro-viewbox-ambiguous-area.svg"
     path.write_text(
         "<svg viewBox='0 0 1000000000 1000000000'>"

@@ -256,7 +256,9 @@ The desktop window starts its own Python backend and frontend, so do not also ru
 
 The [project Wiki](https://wiki.luminastudio.com.cn/) contains guides and updates; the [multi-brand slicer guide](https://wiki.luminastudio.com.cn/zh/docs/tutorials/slicer-guide) covers print setup.
 
-Share a print or ask for help through the QQ and Discord links above. For a software problem, use the built-in feedback tool and include what you did, the version, and relevant files so I can reproduce it. Reports are saved under local `feedback/` before submission to the official service. To keep them on your device, set `LUMINA_FEEDBACK_SERVER_URL=off` in `.env.local`. See [.env.example](.env.example) and [bug report details](docs/bug-report-reproducibility.md).
+Share a print or ask for help through the QQ and Discord links above. For bugs, open [GitHub Issues](https://github.com/lumina-layer-studio/Lumina-Layers/issues) and include the steps to reproduce the problem, the expected result and what happened. Source builds keep uploads off by default. Use **Report a bug** to preview and download a redacted ZIP, then review it before attaching it to a public issue.
+
+Setting `LUMINA_FEEDBACK_SERVER_URL` to a trusted service enables full ticket submissions, including source files. Leave it empty or set it to `off` to disable uploads. See [.env.example](.env.example) and [bug report details](docs/bug-report-reproducibility.md).
 
 Lumina Studio is a non-profit open-source community project. If it has helped you and you would like to keep the work going, you can support it on Afdian or Patreon. Support goes towards development, testing, documentation, packaging, and community maintenance. The [sponsors page](https://www.luminastudio.com.cn/sponsors) lists supporters and material-brand adaptation information.
 

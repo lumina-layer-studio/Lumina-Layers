@@ -132,6 +132,7 @@ const STRUCTURED_DETAIL_TRANSLATION_KEYS: ReadonlyMap<string, string> = new Map(
   ["Surface model is unavailable. Re-upload the model, run preview, and try again.", "api_error_surface_source"],
   ["Surface overlay configuration is unavailable. Select a model surface, run preview, and try again.", "api_error_surface_selection"],
   ["Uploaded model file is unavailable.", "api_error_surface_source"],
+  ["vectorizer_image_decode_failed", "vec.image_decode_failed"],
   ["vectorizer_svg_input", "vec.svg_input_hint"],
   ["preview_cache_insufficient_storage", "api_error_preview_cache_insufficient_storage"],
   ["preview_cache_short_write", "api_error_preview_cache_short_write"],
@@ -225,6 +226,10 @@ function extractReadableDetail(data: unknown): string | null {
   if (isRecord(detail)) {
     const detailCode =
       typeof detail.error === "string" ? detail.error : detail.code;
+    if (detail.stage === "project_material" && typeof detailCode === "string" &&
+        ["corrupt_archive", "missing_material_file", "integrity_mismatch", "material_not_in_project", "filesystem_error"].includes(detailCode)) {
+      return tRuntime(`project_material_${detailCode}`);
+    }
     if (detailCode === "internal_processing_error") {
       const stage = typeof detail.stage === "string" && ERROR_STAGES.has(detail.stage) ? detail.stage : "api";
       return tRuntime("api_error_internal_stage", { stage: tRuntime(`api_stage_${stage}`) });

@@ -913,6 +913,40 @@ describe("BasicSettings", () => {
     expect(screen.queryByText("批量模式")).not.toBeInTheDocument();
   });
 
+  it("closes an untouched upload synchronously without submitting a crop or resetting the image", () => {
+    const file = new File(["img"], "photo.png", { type: "image/png" });
+    useConverterStore.setState({ enableCrop: true });
+    useConverterStore.getState().setImageFile(file);
+    const before = useConverterStore.getState();
+    const submit = vi.spyOn(before, "submitCrop");
+    render(<BasicSettings />);
+    const clone = screen.getByRole("dialog").querySelector("img.cropper-hide")!;
+    Object.defineProperties(clone, { naturalWidth: { value: 243 }, naturalHeight: { value: 157 } });
+    fireEvent.load(clone);
+    fireEvent.click(screen.getByRole("button", { name: "应用更改" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(submit).not.toHaveBeenCalled();
+    const after = useConverterStore.getState();
+    expect(after.imageFile).toBe(file);
+    expect(after.imagePreviewUrl).toBe(before.imagePreviewUrl);
+    expect(after.previewRequestRevision).toBe(before.previewRequestRevision);
+  });
+
+  it("offers the original on upload and cancel on manual reopen with auto crop enabled", () => {
+    const file = new File(["img"], "photo.png", { type: "image/png" });
+    useConverterStore.setState({ enableCrop: true });
+    useConverterStore.getState().setImageFile(file);
+    const url = useConverterStore.getState().imagePreviewUrl;
+    render(<BasicSettings />);
+    fireEvent.click(screen.getByRole("button", { name: "使用原图" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "裁切与旋转" }));
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(useConverterStore.getState().imageFile).toBe(file);
+    expect(useConverterStore.getState().imagePreviewUrl).toBe(url);
+  });
+
   it("opens cropping repeatedly without enabling crop after upload", () => {
     const file = new File(["img"], "edited.png", { type: "image/png" });
     useConverterStore.setState({
@@ -925,7 +959,7 @@ describe("BasicSettings", () => {
     expect(screen.getByText("导入", { exact: true })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "裁切与旋转" }));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
-    expect(within(screen.getByRole("dialog")).getByRole("img")).toHaveAttribute(
+    expect(within(screen.getByRole("dialog")).getAllByRole("img")[0]).toHaveAttribute(
       "src", "blob:edited-image",
     );
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
@@ -973,7 +1007,7 @@ describe("BasicSettings", () => {
       );
 
       fireEvent.click(screen.getByRole("button", { name: "裁切与旋转" }));
-      expect(within(screen.getByRole("dialog")).getByRole("img")).toHaveAttribute(
+      expect(within(screen.getByRole("dialog")).getAllByRole("img")[0]).toHaveAttribute(
         "src", "blob:large-source",
       );
     } finally {
@@ -1356,15 +1390,15 @@ describe("BasicSettings", () => {
       name: /动态调整有效叠层数/,
     });
     expect(dynamicToggle).not.toBeChecked();
-    expect(screen.getByRole("slider", { name: "叠色层数" })).toHaveValue("7");
+    expect(screen.getByRole("slider", { name: "叠色层数" })).toHaveAttribute("aria-valuenow", "7");
     // Locked to 10 layers until the advanced switch is turned on.
     expect(screen.getByRole("slider", { name: "叠色层数" })).toHaveAttribute(
-      "max",
+      "aria-valuemax",
       "10",
     );
     act(() => useConverterStore.getState().setMaterialLayersUnlocked(true));
     expect(screen.getByRole("slider", { name: "叠色层数" })).toHaveAttribute(
-      "max",
+      "aria-valuemax",
       "30",
     );
     act(() => useConverterStore.getState().setMaterialLayersUnlocked(false));
@@ -1388,9 +1422,9 @@ describe("BasicSettings", () => {
     ).toHaveAttribute("step", "1");
     expect(
       screen.getByRole("slider", { name: "最大有效叠层数" }),
-    ).toHaveAttribute("max", "30");
+    ).toHaveAttribute("aria-valuemax", "30");
     fireEvent.change(screen.getByRole("slider", { name: "最大有效叠层数" }), {
-      target: { value: "30" },
+      target: { value: "1000" },
     });
     expect(useConverterStore.getState()).toMatchObject({
       materialLayersUnlocked: false, materialMaxLayerCount: 30,
@@ -1415,7 +1449,7 @@ describe("BasicSettings", () => {
 
     fireEvent.change(
       screen.getByRole("slider", { name: "最小有效叠层数" }),
-      { target: { value: "9" } },
+      { target: { value: String(Math.round(1000 * Math.log(9 / 5) / Math.log(30 / 5))) } },
     );
     expect(useConverterStore.getState()).toMatchObject({
       materialMinLayerCount: 9,
@@ -1424,7 +1458,7 @@ describe("BasicSettings", () => {
 
     fireEvent.change(
       screen.getByRole("slider", { name: "最大有效叠层数" }),
-      { target: { value: "6" } },
+      { target: { value: String(Math.round(1000 * Math.log(6 / 5) / Math.log(30 / 5))) } },
     );
     expect(useConverterStore.getState()).toMatchObject({
       materialMinLayerCount: 6,

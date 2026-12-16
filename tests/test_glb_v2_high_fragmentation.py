@@ -121,18 +121,10 @@ def test_high_fragmentation_relative_invariants(
     total_face_count = 0
     color_meshes: list[trimesh.Trimesh] = []
     backing_mesh = None
-    for node in scene.graph.nodes:
-        if node == "world":
-            continue
-        try:
-            _t, geom_name = scene.graph[node]
-        except Exception:  # noqa: BLE001
-            continue
-        if geom_name is None:
-            continue
-        geom = scene.geometry.get(geom_name)
-        if geom is None:
-            continue
+    # ``nodes_geometry`` excludes the root and transform-only nodes.
+    for node in scene.graph.nodes_geometry:
+        _t, geom_name = scene.graph[node]
+        geom = scene.geometry[geom_name]
         total_vertex_count += int(len(geom.vertices))
         total_face_count += int(len(geom.faces))
         if node.startswith("color_"):

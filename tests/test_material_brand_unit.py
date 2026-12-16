@@ -274,6 +274,9 @@ def test_karvax_catalog_replaces_the_former_wujing_brand() -> None:
     karvax_root = materials_root / "Karvax"
 
     assert not legacy_root.exists()
+    if not karvax_root.is_dir():
+        # The writable library has been machine-local since 8ac472611.
+        pytest.skip("the Karvax catalog is not installed in the local materials library")
 
     archives = sorted(karvax_root.rglob("material.json"))
     assert archives

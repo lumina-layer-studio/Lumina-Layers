@@ -145,7 +145,6 @@ def test_legacy_visible_root_does_not_clip_nested_overflow(tmp_path: Path) -> No
 def test_public_svg_geometry_preserves_size_across_native_and_mask_fallback(
     tmp_path: Path, masked: bool,
 ) -> None:
-    pytest.importorskip("lumina_svg_core")
     mask = (
         '<defs><mask id="opaque"><rect width="29994" height="29994" fill="#fff"/></mask></defs>'
         if masked else ""

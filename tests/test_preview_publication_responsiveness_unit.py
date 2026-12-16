@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 import io
+import os
 from pathlib import Path
 import pickle
 import threading
 from typing import Any
+import weakref
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -23,6 +25,7 @@ from api.preview_cache_artifacts import externalize_preview_cache_to_artifacts
 from api.routers import health
 from api.routers.converter import async_glb, preview
 from api.session_store import SessionStore
+from api import visible_region_cache
 
 
 class _CompletedPreviewPool:
@@ -430,3 +433,116 @@ def test_rollback_invalidates_session_before_cleaning_glb_registry(
         for session_id in created:
             store.close(session_id)
             cleanup_registry(session_id)
+
+
+def _read_palette(cache: dict) -> list:
+    held = cache["matched_rgb"]
+    raise ValueError(f"Palette read failed for {held.shape}")
+
+
+def _chained_palette_failure(cache: dict) -> list:
+    try:
+        return _read_palette(cache)
+    except ValueError as inner:
+        raise RuntimeError("Palette assembly failed") from inner
+
+
+@pytest.mark.parametrize(
+    "holder", ["prewarm", "raw_fallback", "chained_error", "color_card"],
+)
+def test_publication_rollback_releases_mapped_cache_before_unlink(
+    holder: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rollback may only unlink cache artifacts once no memory map is alive.
+
+    Windows refuses to delete a mapped file. Unlinking a tracked artifact while
+    its memmap is still reachable fails here on every platform.
+    """
+    result = _write_worker_result(tmp_path)
+    if holder == "raw_fallback":
+        # Without the worker raw PNG, publication encodes preview_rgba itself.
+        Path(result["raw_preview_png_path"]).unlink()
+        result["raw_preview_png_path"] = None
+    store, registry = SessionStore(), FileRegistry()
+    test_app = _make_app(store, registry, result, monkeypatch)
+    created: list[str] = []
+    create = store.create
+
+    def record_session(*args: Any, **kwargs: Any) -> str:
+        session_id = create(*args, **kwargs)
+        created.append(session_id)
+        return session_id
+
+    monkeypatch.setattr(store, "create", record_session)
+    mapped: list[weakref.ref] = []
+    hydrate = preview.hydrate_preview_cache
+
+    def tracked_hydrate(*args: Any, **kwargs: Any) -> dict:
+        cache = hydrate(*args, **kwargs)
+        mapped.extend(
+            weakref.ref(value) for value in cache.values()
+            if isinstance(value, np.memmap)
+        )
+        return cache
+
+    monkeypatch.setattr(preview, "hydrate_preview_cache", tracked_hydrate)
+    blocked_unlinks: list[str] = []
+    unlink = os.unlink
+
+    def guarded_unlink(path: Any, *args: Any, **kwargs: Any) -> None:
+        # Match by name: rmtree may pass a dir_fd-relative entry name.
+        name = os.path.basename(os.fspath(path))
+        live = {os.path.basename(m.filename) for ref in mapped if (m := ref()) is not None}
+        if name in live:
+            blocked_unlinks.append(name)
+            raise PermissionError(13, "The file is mapped by a live memmap", os.fspath(path))
+        unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", guarded_unlink)
+    monkeypatch.setattr(os, "remove", guarded_unlink)
+    prewarm_started, release_prewarm = threading.Event(), threading.Event()
+
+    def blocked_prewarm(preview_cache: dict, *, generation: int) -> dict:
+        prewarm_started.set()
+        release_prewarm.wait(timeout=10)
+        raise RuntimeError("Prewarm released by the test")
+
+    monkeypatch.setattr(
+        visible_region_cache, "build_visible_region_component_cache", blocked_prewarm,
+    )
+
+    def plain_palette_failure(cache: dict) -> list:
+        raise ValueError("Publication palette assembly failed")
+
+    monkeypatch.setattr(
+        preview,
+        "build_preview_response_palette",
+        _chained_palette_failure if holder == "chained_error" else plain_palette_failure,
+    )
+    upload_bytes = Path(result["preview_png_path"]).read_bytes()
+    form = {"lut_name": "fixture", "target_width_mm": "1.2"}
+    if holder == "color_card":
+        # The colour-card branch reads source identities from the mapped cache.
+        form["modeling_mode"] = "color-card"
+    try:
+        with TestClient(test_app, raise_server_exceptions=False) as client:
+            response = client.post(
+                "/api/convert/preview",
+                files={"image": ("source.png", upload_bytes, "image/png")},
+                data=form,
+            )
+        assert response.status_code == 500
+        assert mapped, "Publication did not hydrate any memory-mapped field"
+        assert not prewarm_started.is_set(), "Prewarm started before publication succeeded"
+        assert blocked_unlinks == []
+        assert all(ref() is None for ref in mapped)
+        assert created
+        assert all(store.get(session_id) is None for session_id in created)
+        assert list(tmp_path.iterdir()) == []
+    finally:
+        release_prewarm.set()
+        for session_id in created:
+            registry.cleanup_session(session_id)
+            store.close(session_id)

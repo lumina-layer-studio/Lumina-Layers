@@ -105,8 +105,6 @@ def _run_branch(svg_path: str, quantize_colors: int) -> dict:
     """Run the material-archive branch with collaborators stubbed.
     带桩运行耗材档案分支。
     """
-    pytest.importorskip("resvg_py")
-
     from core.pipeline import p03_core_processing as p03_mod
 
     with patch(

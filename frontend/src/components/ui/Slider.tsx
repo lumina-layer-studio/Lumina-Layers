@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { beginDocumentGesture } from "../../stores/converter/documentGestures";
 import { cx } from "./panelPrimitives";
 import HelpDot from "./HelpDot";
@@ -17,6 +17,8 @@ interface SliderProps {
   /** 可选的精确文本输入上限；未提供时沿用滑轨上限。 */
   inputMax?: number;
   step: number;
+  /** Positive bounds only; pointer mapping is logarithmic, keyboard and text remain linear. */
+  scale?: "linear" | "logarithmic";
   onChange: (value: number) => void;
   /** Optional normalizer for committed text input before display and onChange. */
   /** 可选的文本输入标准化函数，在显示和触发 onChange 前应用。 */
@@ -41,6 +43,7 @@ export default function Slider(props: SliderProps) {
   max,
   inputMax,
   step,
+  scale = "linear",
   onChange,
   normalizeTextValue,
   disabled = false,
@@ -52,16 +55,10 @@ export default function Slider(props: SliderProps) {
   } = props;
   const testId = props["data-testid"];
   const preciseInputMax = inputMax ?? max;
-  // 输入框的本地文本状态，编辑时不立即同步外部 value
-  const [inputText, setInputText] = useState(() => formatValue(value, step, displayDecimals));
-  const [isFocused, setIsFocused] = useState(false);
-
-  // 外部 value 变化时，如果输入框没有焦点，同步显示
-  useEffect(() => {
-    if (!isFocused) {
-      setInputText(formatValue(value, step, displayDecimals));
-    }
-  }, [value, step, displayDecimals, isFocused]);
+  const [draft, setDraft] = useState<string | null>(null);
+  const formattedCurrentValue = formatValue(value, step, displayDecimals);
+  const inputText = draft ?? formattedCurrentValue;
+  const cancelEdit = useRef(false);
 
   const clampAndRound = useCallback(
     (num: number) => {
@@ -90,11 +87,7 @@ export default function Slider(props: SliderProps) {
       // value when the field shows fewer decimal places than the source.
       if (text === formatValue(value, step, displayDecimals)) return;
       const num = parseFloat(text);
-      if (!Number.isFinite(num)) {
-        // 无效输入，恢复为当前值
-        setInputText(formatValue(value, step, displayDecimals));
-        return;
-      }
+      if (!Number.isFinite(num)) return;
       // Text input is the precise-entry path: clamp to [min, inputMax] and round
       // to the display precision. Same treatment as range drag — see
       // `clampAndRound` above.
@@ -104,31 +97,22 @@ export default function Slider(props: SliderProps) {
       const final = parseFloat(clamped.toFixed(decimals));
       const normalized = normalizeTextValue?.(final) ?? final;
       onChange(normalized);
-      setInputText(formatValue(normalized, step, displayDecimals));
     },
     [value, step, min, preciseInputMax, onChange, normalizeTextValue, displayDecimals],
   );
 
   const handleBlur = () => {
-    setIsFocused(false);
-    commitValue(inputText);
+    if (!cancelEdit.current) commitValue(inputText);
+    cancelEdit.current = false;
+    setDraft(null);
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") {
-      commitValue(inputText);
-      (e.target as HTMLInputElement).blur();
-    } else if (e.key === "Escape") {
-      setInputText(formatValue(value, step, displayDecimals));
-      (e.target as HTMLInputElement).blur();
-    }
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== "Enter" && event.key !== "Escape") return;
+    cancelEdit.current = event.key === "Escape";
+    if (event.currentTarget === document.activeElement) event.currentTarget.blur();
+    else handleBlur();
   };
-
-  // 计算输入框宽度：根据 max 值的字符数 + unit
-  const formattedCurrentValue = useMemo(
-    () => formatValue(value, step, displayDecimals),
-    [value, step, displayDecimals],
-  );
 
   const inputChars = Math.max(
     formatValue(max, step, displayDecimals).length,
@@ -143,6 +127,40 @@ export default function Slider(props: SliderProps) {
   // thumb at the range edge while preserving the exact value in the text box.
   // 手动输入值超过日常拖动范围时，滑块停在边缘，文本框仍保留精确值。
   const rangeValue = Math.min(max, Math.max(min, value));
+  const logarithmic = scale === "logarithmic" && Number.isFinite(min) && Number.isFinite(max) && min > 0 && max > min && step > 0;
+  const pointerResolution = 1000;
+  const logRatio = logarithmic ? Math.log(max) - Math.log(min) : 0;
+  const pointerValue = logarithmic
+    ? Math.round((Math.log(rangeValue) - Math.log(min)) / logRatio * pointerResolution)
+    : rangeValue;
+  const handleRangeChange = (pointer: number) => {
+    if (!logarithmic) {
+      onChange(clampAndRound(pointer));
+      return;
+    }
+    const actual = Math.exp(Math.log(min) + pointer / pointerResolution * logRatio);
+    const snapped = clampAndRound(min + Math.round((actual - min) / step) * step);
+    const next = pointer <= 0 ? min : pointer >= pointerResolution ? max : snapped;
+    if (next !== value) onChange(next);
+  };
+  const handleLogKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!logarithmic || event.altKey || event.ctrlKey || event.metaKey || disabled) return;
+    let next: number;
+    switch (event.key) {
+      case "ArrowLeft":
+      case "ArrowDown": next = rangeValue - step; break;
+      case "ArrowRight":
+      case "ArrowUp": next = rangeValue + step; break;
+      case "PageDown": next = rangeValue - 10 * step; break;
+      case "PageUp": next = rangeValue + 10 * step; break;
+      case "Home": next = min; break;
+      case "End": next = max; break;
+      default: return;
+    }
+    event.preventDefault();
+    const exact = clampAndRound(next);
+    if (exact !== value) onChange(exact);
+  };
 
   return (
     <div className={cx("flex flex-col gap-1.5", className)}>
@@ -164,8 +182,8 @@ export default function Slider(props: SliderProps) {
             inputMode="decimal"
             value={inputText}
             disabled={disabled}
-            onChange={(e) => setInputText(e.target.value)}
-            onFocus={() => setIsFocused(true)}
+            onChange={(e) => setDraft(e.target.value)}
+            onFocus={() => setDraft(formattedCurrentValue)}
             onBlur={handleBlur}
             onKeyDown={handleKeyDown}
             style={{ width: inputWidth }}
@@ -180,12 +198,16 @@ export default function Slider(props: SliderProps) {
       <div className="flex items-center py-1.5">
         <input
           type="range"
-          min={min}
-          max={max}
-          step={step}
-          value={rangeValue}
+          min={logarithmic ? 0 : min}
+          max={logarithmic ? pointerResolution : max}
+          step={logarithmic ? 1 : step}
+          value={pointerValue}
           disabled={disabled}
           aria-label={label}
+          aria-valuemin={logarithmic ? min : undefined}
+          aria-valuemax={logarithmic ? max : undefined}
+          aria-valuenow={logarithmic ? rangeValue : undefined}
+          aria-valuetext={logarithmic ? formatValue(rangeValue, step, displayDecimals) + (unit ? ` ${unit}` : "") : undefined}
           data-testid={testId}
           onPointerDown={(event) => { endGesture(); finishGesture.current = beginDocumentGesture(); event.currentTarget.setPointerCapture?.(event.pointerId); }}
           onPointerUp={endGesture}
@@ -193,10 +215,11 @@ export default function Slider(props: SliderProps) {
           onLostPointerCapture={endGesture}
           onKeyDown={(event) => {
             if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(event.key) && !finishGesture.current) finishGesture.current = beginDocumentGesture();
+            handleLogKeyDown(event);
           }}
           onKeyUp={endGesture}
           onBlur={endGesture}
-          onChange={(e) => onChange(clampAndRound(Number(e.target.value)))}
+          onChange={(e) => handleRangeChange(Number(e.target.value))}
           className={cx(
             "slider-track w-full min-w-0 appearance-none cursor-pointer rounded-full accent-blue-500 transition-all duration-200",
             "h-1.5 bg-[var(--surface-well)] dark:bg-slate-700",

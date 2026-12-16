@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from core.pipeline.processing_ops.svg_rasterizer import HAS_SVG, rasterize_svg
+from core.pipeline.processing_ops.svg_rasterizer import rasterize_svg
 
 _DIAGONAL_TWO_COLOR_SVG = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
@@ -15,7 +15,6 @@ _DIAGONAL_TWO_COLOR_SVG = (
 )
 
 
-@pytest.mark.skipif(not HAS_SVG, reason="resvg-py not installed")
 @pytest.mark.parametrize("crop_to_content", [True, False])
 def test_rasterize_svg_crisp_edges_produces_no_antialiased_boundary_colors(
     tmp_path, crop_to_content: bool
@@ -66,7 +65,6 @@ def _write_svg(tmp_path, markup: str) -> str:
     return str(svg)
 
 
-@pytest.mark.skipif(not HAS_SVG, reason="resvg-py not installed")
 def test_crisp_edges_keep_thin_line_and_curve_continuous(tmp_path):
     svg = _write_svg(
         tmp_path,
@@ -83,7 +81,6 @@ def test_crisp_edges_keep_thin_line_and_curve_continuous(tmp_path):
         assert mask[:, 21:179].any(axis=0).all()
 
 
-@pytest.mark.skipif(not HAS_SVG, reason="resvg-py not installed")
 def test_crisp_edges_do_not_drop_or_shift_svg_text(tmp_path):
     svg = _write_svg(
         tmp_path,
@@ -99,7 +96,6 @@ def test_crisp_edges_do_not_drop_or_shift_svg_text(tmp_path):
     assert np.count_nonzero(aa_ink & crisp_ink) / np.count_nonzero(aa_ink | crisp_ink) > 0.9
 
 
-@pytest.mark.skipif(not HAS_SVG, reason="resvg-py not installed")
 def test_crisp_edges_keep_transparent_padding_and_crop_alignment(tmp_path):
     svg = _write_svg(
         tmp_path,
@@ -117,7 +113,6 @@ def test_crisp_edges_keep_transparent_padding_and_crop_alignment(tmp_path):
     assert crop.shape == default_crop.shape
 
 
-@pytest.mark.skipif(not HAS_SVG, reason="resvg-py not installed")
 @pytest.mark.parametrize("first_mode", [True, False])
 def test_raster_cache_isolates_antialias_modes(tmp_path, first_mode):
     svg = _write_svg(

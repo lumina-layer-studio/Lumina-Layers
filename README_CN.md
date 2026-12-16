@@ -256,7 +256,9 @@ pnpm --dir electron start
 
 使用教程和更新记录见 [项目 Wiki](https://wiki.luminastudio.com.cn/)；打印参数可参考 [多品牌切片设置教程](https://wiki.luminastudio.com.cn/zh/docs/tutorials/slicer-guide)。
 
-有作品想晒、有问题想聊，欢迎来上面的 QQ 或 Discord。遇到软件问题，尽量用内置反馈功能，把怎么操作的、用的版本和相关素材一起带上，这样我更容易复现。报告会先存到本地 `feedback/`，再提交官方反馈服务；如果只想留在本机，在 `.env.local` 中设置 `LUMINA_FEEDBACK_SERVER_URL=off` 即可。配置模板见 [.env.example](.env.example)，报告内容见 [问题反馈说明](docs/bug-report-reproducibility.md)。
+有作品想晒、有问题想聊，欢迎来上面的 QQ 或 Discord。遇到软件问题，请到 [GitHub Issues](https://github.com/lumina-layer-studio/Lumina-Layers/issues) 写明复现步骤、预期结果和实际情况。源码版默认关闭上传。可以在「反馈问题」中预览和下载脱敏诊断包，检查后再自行附到公开 Issue。
+
+将 `LUMINA_FEEDBACK_SERVER_URL` 设为可信服务地址后，可提交包含源文件的完整工单。留空或设为 `off` 可关闭上传。配置模板见 [.env.example](.env.example)，报告内容见 [问题反馈说明](docs/bug-report-reproducibility.md)。
 
 Lumina Studio 是非营利性开源社区项目。如果这个工具帮到了你，也愿意支持我继续做下去，可以通过爱发电或 Patreon 赞助。支持会用在开发、测试、文档、打包和社区维护上。支持名单和品牌适配情况见 [赞助与支持页面](https://www.luminastudio.com.cn/sponsors)。
 

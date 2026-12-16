@@ -130,28 +130,14 @@ def _native_palette_length_for_virtual_recovery(
     session_data: dict,
     cache: dict,
 ) -> int:
-    """Return the native channel count before preview-cache virtuals.
-
-    LUT sessions normally get this from ``lut_metadata.palette``. Material
-    archives do not carry LUT metadata into generation, so their selected
-    material count is the native channel count and virtual recipe channels
-    start after it.
-
-    LUT 会话通常从 ``lut_metadata.palette`` 取原生通道数。耗材档案生成时
-    没有 LUT metadata，因此已选耗材数量就是原生通道数，虚拟配方通道从
-    其后开始。
-    """
-    lut_metadata = cache.get("lut_metadata")
-    native_palette = getattr(lut_metadata, "palette", None)
-    if native_palette:
-        return len(native_palette)
-
+    """Use the editor's recipe width even if a cache contains extra physical slots."""
     if str(session_data.get("material_source") or "lut") == "material_archive":
         selected_materials = session_data.get("selected_materials") or []
         if isinstance(selected_materials, (list, tuple)) and selected_materials:
             return len(selected_materials)
 
-    return 0
+    native_palette = getattr(cache.get("lut_metadata"), "palette", None)
+    return len(native_palette) if native_palette else 0
 
 
 def _recover_virtual_materials_from_preview_cache(
@@ -197,9 +183,12 @@ def _recover_virtual_materials_from_preview_cache(
     if not isinstance(preview_colors, dict):
         preview_colors = (cache.get("color_conf") or {}).get("preview") or {}
 
+    from core.recipe_virtual_materials import physical_palette_length
+
+    physical_count = physical_palette_length(session_data, native_count)
     recovered: list[dict[str, str]] = []
     for offset in range(max_offset + 1):
-        global_index = native_count + offset
+        global_index = physical_count + offset
         name = (
             str(slot_names[global_index])
             if global_index < len(slot_names) and slot_names[global_index]

@@ -15,7 +15,7 @@ from core.print_layers import ExportPlan, resolve_export_plan
 from core.export_materials import resolve_coating_material
 from core.machine_registry import load_machine_registry, resolve_machine_registry_root
 from core.material_lut_provider import load_materials
-from core.material_lut_synthesis import build_material_preview_colors, build_material_slot_names
+from core.material_lut_synthesis import build_material_preview_colors, build_material_slot_names, material_output_names
 from core.recipe_virtual_materials import build_virtual_material_registry
 from core.pipeline.preview_color_utils import build_lut_material_types, build_palette_preview_colors
 from utils.fatcat_metadata import (
@@ -77,7 +77,8 @@ def _source_materials(
     is_material_archive = source.get("material_source") == "material_archive"
     if is_material_archive:
         root = source.get("materials_dir") or source.get("project_materials_dir")
-        materials = load_materials(list(source.get("selected_materials") or []), **({"materials_dir": root} if root else {}))
+        outputs = material_output_names(source.get("selected_materials"), source.get("material_backing_material_dir_name"))
+        materials = load_materials(outputs, **({"materials_dir": root} if root else {}))
         names = build_material_slot_names(materials)
         colours = build_material_preview_colors(materials)
         types = {name: material.material_type for name, material in zip(names, materials)}
@@ -213,7 +214,8 @@ def resolve_export_material_selection(
                 from core.converter import _resolve_material_archive_backing_color_id
 
                 backing_index = _resolve_material_archive_backing_color_id(
-                    source.get("selected_materials"), params.get("material_backing_material_index"),
+                    material_output_names(source.get("selected_materials"), source.get("material_backing_material_dir_name")),
+                    source.get("material_backing_material_index", params.get("material_backing_material_index")),
                 )
             else:
                 color_config = ColorSystem.get(str(params.get("color_mode") or "4-Color (RYBW)"))

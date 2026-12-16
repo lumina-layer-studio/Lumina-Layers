@@ -134,3 +134,23 @@ it("keeps an in-flight warmup alive until its final subscriber leaves", async ()
   await advance(1000);
   expect(prepare).toHaveBeenCalledTimes(1);
 });
+
+it("keeps the embedded catalog while switching between separate and selected backing", async () => {
+  const prepare = vi.spyOn(api, "prepareDynamicMaterialCatalog").mockResolvedValue();
+  const archive = new File(["bundle"], "materials.zip");
+  const selection = { selectedMaterialDirNames: ["Brand/Red", "Blue"], materialBackingMaterialDirName: "Backing/White" };
+  useConverterStore.setState({ ...selection, projectMaterialArchiveFile: archive,
+    projectSourceKey: converterSourceKey({ ...useConverterStore.getState(), ...selection }) });
+  renderHook(() => useDynamicMaterialCatalog(true));
+  await settle();
+  expect(prepare).toHaveBeenLastCalledWith(expect.objectContaining({
+    projectMaterials: archive, materialDirectoryNames: selection.selectedMaterialDirNames,
+    backingMaterialIndex: 2, backingMaterialName: "Backing/White",
+  }), expect.any(AbortSignal));
+  act(() => { useConverterStore.setState({ materialBackingMaterialDirName: "Blue" }); });
+  await settle();
+  expect(prepare).toHaveBeenLastCalledWith(expect.objectContaining({
+    projectMaterials: archive, materialDirectoryNames: selection.selectedMaterialDirNames, backingMaterialIndex: 1,
+  }), expect.any(AbortSignal));
+  expect(prepare.mock.calls.at(-1)?.[0].backingMaterialName).toBeUndefined();
+});

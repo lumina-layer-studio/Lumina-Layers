@@ -61,17 +61,19 @@ _test_registry: FileRegistry = FileRegistry()
 _GLB_STATUS_SAFE_ERROR = "3D preview could not be updated. Re-run preview and try again."
 
 
-def setup_module(module) -> None:
+@pytest.fixture(autouse=True, scope="module")
+def _app_dependency_overrides():
+    """Install this module's dependencies and restore the shared app afterwards."""
+    original = dict(app.dependency_overrides)
     app.dependency_overrides[get_session_store] = lambda: _test_store
     app.dependency_overrides[get_file_registry] = lambda: _test_registry
+    try:
+        yield
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(original)
 
 
-def teardown_module(module) -> None:
-    app.dependency_overrides.pop(get_session_store, None)
-    app.dependency_overrides.pop(get_file_registry, None)
-
-
-setup_module(None)
 client: TestClient = TestClient(app)
 
 
@@ -796,6 +798,91 @@ class TestGlbStatusLifecycle:
         assert resp.status_code == 409
         assert resp.json()["detail"]["code"] == "preview_session_expired"
 
+    @pytest.mark.parametrize("artifact", [False, True])
+    def test_cleanup_before_first_poll_keeps_only_published_glb(
+        self, tmp_path: Path, artifact: bool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sid = _seed_session(tmp_path)
+        cache = _test_store.get(sid)["preview_cache"]
+        cache["glb_job_token"] = "building"
+        _test_store.put(sid, "preview_cache", cache)
+        if artifact:
+            _convert_seeded_session_to_artifact(sid, tmp_path)
+        old = tmp_path / "old.glb"
+        old.write_bytes(b"old")
+        old_id = _test_registry.register_path(sid, str(old))
+        active = tmp_path / "active.glb"
+        active.write_bytes(b"new")
+        _test_store.register_temp_file(sid, str(active))
+        monkeypatch.setattr(
+            async_glb_module, "_build_preview_glb",
+            lambda **kwargs: async_glb_module._GlbBuildResult(str(active), "segmented"),
+        )
+        async_glb_module._run_glb_build_job(sid, "building", _test_store, _test_registry)
+        model = tmp_path / "download.3mf"
+        model.write_bytes(b"model")
+        model_id = _test_registry.register_path(sid, str(model))
+        result = client.post("/api/convert/cleanup-session-files", json={
+            "session_id": sid, "keep_file_ids": [model_id],
+        })
+        assert result.status_code == 200
+        assert client.get(f"/api/files/{model_id}").content == b"model"
+        assert _test_registry.resolve(old_id) is None
+        assert not old.exists()
+        assert str(active) in _test_store.get_temp_file_paths(sid)
+        status = client.get(f"/api/convert/glb-status/{sid}").json()
+        assert status["status"] == "ready"
+        assert client.get(status["glb_url"]).content == b"new"
+
+    def test_cleanup_during_rebuild_keeps_last_publication_until_replaced(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sid = _seed_session(tmp_path)
+        old = tmp_path / "previous.glb"
+        old.write_bytes(b"previous")
+        old_id = _test_registry.register_path(sid, str(old))
+        cache = _test_store.get(sid)["preview_cache"]
+        cache.update(glb_job_token="previous", glb_url=f"/api/files/{old_id}")
+        _test_store.put(sid, "preview_cache", cache)
+        monkeypatch.setattr(async_glb_module, "_submit_glb_job", lambda *args: None)
+        token = async_glb_module.schedule_glb_build(sid, _test_store, _test_registry, cache)
+        cleanup = {"session_id": sid, "keep_file_ids": []}
+        assert client.post("/api/convert/cleanup-session-files", json=cleanup).status_code == 200
+        assert client.get(f"/api/convert/glb-status/{sid}").json()["status"] == "pending"
+        assert _test_registry.resolve(old_id) is not None
+
+        new = tmp_path / "new.glb"
+        new.write_bytes(b"replacement")
+        monkeypatch.setattr(
+            async_glb_module, "_build_preview_glb",
+            lambda **kwargs: async_glb_module._GlbBuildResult(str(new), "segmented"),
+        )
+        async_glb_module._run_glb_build_job(sid, token, _test_store, _test_registry)
+        assert client.post("/api/convert/cleanup-session-files", json=cleanup).status_code == 200
+        assert not old.exists()
+        assert new.exists()
+
+    @pytest.mark.parametrize("missing", ["entry", "file", "owner", "private", "expired"])
+    def test_status_rejects_unavailable_glb(self, tmp_path: Path, missing: str) -> None:
+        sid = _seed_session(tmp_path)
+        path = tmp_path / "preview.glb"
+        path.write_bytes(b"glb")
+        file_id = _test_registry.register_path(
+            "other" if missing == "owner" else sid, str(path),
+            is_public=missing != "private", ttl_seconds=0 if missing == "expired" else None,
+        )
+        if missing == "file":
+            path.unlink()
+        if missing == "entry":
+            file_id = "missing"
+        _test_store.put(sid, "preview_cache", {
+            "glb_url": f"/api/files/{file_id}", "glb_job_token": "published",
+        })
+        response = client.get(f"/api/convert/glb-status/{sid}")
+        assert response.status_code == 409
+        assert response.json()["detail"]["action"] == "rerun_preview"
+        assert response.json()["detail"]["job_token"] == "published"
+
     def test_pending_then_ready_after_replace(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -916,7 +1003,7 @@ class TestGlbStatusLifecycle:
         )
 
         status = async_glb_module.get_glb_status(
-            _test_store.get(sid)["preview_cache"]
+            _test_store.get(sid)["preview_cache"], sid, _test_registry
         )
         assert status["status"] == "error"
         assert status["glb_url"] is None
@@ -1023,7 +1110,7 @@ class TestGlbStatusLifecycle:
         )
 
         status = async_glb_module.get_glb_status(
-            _test_store.get(sid)["preview_cache"]
+            _test_store.get(sid)["preview_cache"], sid, _test_registry
         )
         assert status["status"] == "pending"
         assert status["job_token"] == new_token
@@ -1204,7 +1291,7 @@ class TestGlbStatusLifecycle:
 
         assert store.compare_and_set_calls == 2
         status = async_glb_module.get_glb_status(
-            store.get(sid)["preview_cache"]
+            store.get(sid)["preview_cache"], sid, _test_registry
         )
         assert status["status"] == "error"
         assert status["glb_url"] is None
@@ -1240,7 +1327,7 @@ class TestGlbStatusLifecycle:
         )
 
         status = async_glb_module.get_glb_status(
-            _test_store.get(sid)["preview_cache"]
+            _test_store.get(sid)["preview_cache"], sid, _test_registry
         )
         assert status["status"] == "error"
         assert status["glb_url"] is None
@@ -1351,7 +1438,7 @@ class TestGlbStatusLifecycle:
         )
 
         status = async_glb_module.get_glb_status(
-            _test_store.get(sid)["preview_cache"]
+            _test_store.get(sid)["preview_cache"], sid, _test_registry
         )
         assert status["status"] == "pending"
         assert status["job_token"] == new_token
@@ -1384,7 +1471,7 @@ class TestGlbStatusLifecycle:
         assert is_preview_cache_artifact_ref(scheduled_ref)
         assert scheduled_ref["fields"]["matched_rgb"]["path"] == matched_path
         assert scheduled_ref["metadata"]["glb_job_token"] == job_token
-        assert async_glb_module.get_glb_status(scheduled_ref)["status"] == "pending"
+        assert async_glb_module.get_glb_status(scheduled_ref, sid, _test_registry)["status"] == "pending"
         assert submitted
 
         stub_glb_path = tmp_path / "artifact.glb"
@@ -1407,7 +1494,7 @@ class TestGlbStatusLifecycle:
         completed_ref = _test_store.get(sid)["preview_cache"]
         assert is_preview_cache_artifact_ref(completed_ref)
         assert completed_ref["fields"]["matched_rgb"]["path"] == matched_path
-        status = async_glb_module.get_glb_status(completed_ref)
+        status = async_glb_module.get_glb_status(completed_ref, sid, _test_registry)
         assert status["status"] == "ready"
         assert status["glb_url"].startswith("/api/files/")
         assert completed_ref["metadata"]["color_contours"] == {
@@ -1439,7 +1526,7 @@ class TestGlbStatusLifecycle:
         )
 
         cache = _test_store.get(sid)["preview_cache"]
-        status = async_glb_module.get_glb_status(cache)
+        status = async_glb_module.get_glb_status(cache, sid, _test_registry)
         assert status["status"] == "error"
         assert status["job_token"] == job_token
         assert status["error"] == _GLB_STATUS_SAFE_ERROR

@@ -273,6 +273,18 @@ class TestApplyRecipeOverridesToAnalysis:
         # Recipe should reference the virtual material's global channel idx.
         assert analysis.matched_shapes[0]["recipe"][0] == lut_palette_length
 
+    def test_backing_slot_is_not_a_local_virtual_channel(self):
+        analysis = _make_analysis([{"geometry": box(1, 1, 4, 4), "recipe": [0, 0, 0]}])
+        slots = list(analysis.slot_names)
+        mask = np.ones(_preview_grid_shape(analysis.bbox, analysis.scale_factor), dtype=bool)
+        apply_recipe_overrides_to_analysis(
+            analysis, recipe_channels=3, base_channel_idx=3, region_masks={"r": mask},
+            recipe_overrides=[{"region_id": "r", "recipe": [3, 0], "layer_order": "Top2Bottom",
+                               "virtual_materials": [{"name": "Black", "hex": "#111111"}]}],
+        )
+        assert analysis.slot_names == [*slots, "Black"]
+        assert analysis.matched_shapes[0]["recipe"] == [4, 0, 3]
+
     def test_layer_order_conversion_bottom_to_top(self):
         """Bottom2Top recipes must be reversed into vector-internal Top2Bottom."""
         shape_inside = {"geometry": box(1, 1, 4, 4), "recipe": [2, 2, 2]}

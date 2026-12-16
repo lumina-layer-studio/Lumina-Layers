@@ -263,7 +263,7 @@ export interface ConverterDocumentState {
 export interface ConverterSourceRuntimeState {
   modelSurfacePreviewUrl: string | null;
   imagePreviewUrl: string | null;
-  projectSourceKey: string | null;
+  projectSourceKey: string | string[] | null;
   projectResourceSessionIds: string[];
   aspectRatio: number | null;
   conversionParameterContext: "defaults" | "restoring" | "project";
@@ -284,6 +284,7 @@ export interface ConverterViewState {
   largeFormatTileOverlayVisible: boolean;
   enableCrop: boolean;
   cropModalOpen: boolean;
+  cropModalOrigin: "upload" | "manual";
   layerImagesOpen: boolean;
   selectionMode: SelectionMode;
   selectionTool: SelectionTool;
@@ -960,6 +961,7 @@ export interface ConverterActions {
     width: number,
     height: number,
     rotation?: 0 | ImageRotationDegrees,
+    sourceSize?: { width: number; height: number },
   ) => Promise<void>;
 
   // 自动检测颜色

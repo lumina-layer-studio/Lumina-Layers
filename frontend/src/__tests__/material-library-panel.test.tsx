@@ -634,7 +634,7 @@ describe("MaterialLibraryPanel", () => {
       directory_name: "pla-basic",
       material_name: "PLA Basic",
     });
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
 
     render(<MaterialLibraryPanel />);
 
@@ -649,12 +649,31 @@ describe("MaterialLibraryPanel", () => {
     });
 
     fireEvent.click(screen.getAllByTestId("material-library-item")[0]);
-    fireEvent.click(screen.getByRole("button", { name: /删除耗材|delete material/i }));
+    const search = screen.getByRole("searchbox");
+    const open = () => {
+      fireEvent.click(screen.getByRole("button", { name: /删除耗材|delete material/i }));
+      return within(screen.getByRole("dialog", { name: /删除耗材|delete material/i }));
+    };
+    const dialog = open();
+    fireEvent.click(dialog.getByRole("button", { name: /取消|cancel/i }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(search).toHaveFocus();
+    open();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(search).toHaveFocus();
+    expect(deleteGradientCardMaterial).not.toHaveBeenCalled();
 
+    fireEvent.click(open().getByRole("button", { name: /删除耗材|delete material/i }));
+    expect(confirmSpy).not.toHaveBeenCalled();
     await waitFor(() => {
       expect(deleteGradientCardMaterial).toHaveBeenCalledWith("pla-basic");
     });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.queryByText("PLA Basic")).not.toBeInTheDocument();
+    expect(search).toHaveFocus();
+    fireEvent.change(search, { target: { value: "蓝" } });
+    expect(search).toHaveValue("蓝");
   });
 
   it("shows duplicate dates and fit error while keeping directories in details and delete confirmation", async () => {
@@ -724,7 +743,7 @@ describe("MaterialLibraryPanel", () => {
       directory_name: "Brand/PLA Basic_20260521_161941",
       material_name: "PLA Basic",
     });
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
 
     render(<MaterialLibraryPanel />);
 
@@ -756,10 +775,14 @@ describe("MaterialLibraryPanel", () => {
     fireEvent.click(cards[1]);
     fireEvent.click(screen.getByRole("button", { name: /删除耗材|delete material/i }));
 
+    const dialog = screen.getByRole("dialog", { name: /删除耗材|delete material/i });
+    const confirmMessage = dialog.textContent;
+    expect(confirmSpy).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: /删除耗材|delete material/i }));
     await waitFor(() => {
       expect(deleteGradientCardMaterial).toHaveBeenCalledWith("Brand/PLA Basic_20260521_161941");
     });
-    const confirmMessage = String(confirmSpy.mock.calls[0]?.[0] ?? "");
+
     expect(confirmMessage).toContain("PLA Basic");
     expect(confirmMessage).toContain("Brand/PLA Basic_20260521_161941");
     expect(confirmMessage).toMatch(/最近更新|Last updated/);

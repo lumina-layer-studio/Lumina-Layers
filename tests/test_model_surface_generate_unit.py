@@ -873,8 +873,10 @@ def test_worker_preserves_surface_under_transparent_png(tmp_path):
                 "enable_outline": False,
                 "center_on_bed": False,
             },
-            "printer_id": "snapmaker-u1",
-            "slicer": "OrcaSlicer",
+            # surface_base takes a fifth slot next to the four LUT colours,
+            # so a four-tool printer rejects this export.
+            "printer_id": "prusa-xl-5t",
+            "slicer": "PrusaSlicer",
             "nozzle_size": "0.4",
         },
     )
@@ -884,8 +886,12 @@ def test_worker_preserves_surface_under_transparent_png(tmp_path):
     try:
         core_ns = {"m": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
         with zipfile.ZipFile(output_path, "r") as archive:
-            object_model = ET.fromstring(archive.read("3D/Objects/object_1.model"))
-        objects = object_model.findall("m:resources/m:object", core_ns)
+            object_model = ET.fromstring(archive.read("3D/3dmodel.model"))
+        objects = [
+            node
+            for node in object_model.findall("m:resources/m:object", core_ns)
+            if node.find("m:mesh", core_ns) is not None
+        ]
         base_object = next(
             node
             for node in objects

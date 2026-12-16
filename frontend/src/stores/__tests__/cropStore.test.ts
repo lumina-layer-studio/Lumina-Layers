@@ -3,7 +3,7 @@ import { useConverterStore } from '../converter';
 import { useWidgetStore } from '../widgetStore';
 import { ModelingMode } from '../../api/types';
 import { tRuntime } from '../../i18n/runtime';
-import { rotateImageFile } from '../../utils/imageRotation';
+import { renderRasterPng, rotateImageFile } from '../../utils/imageRotation';
 import {
   collectBugReportContext,
   collectBugReportOriginalImage,
@@ -18,6 +18,7 @@ import {
 vi.mock('../../utils/imageRotation', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../utils/imageRotation')>(),
   rotateImageFile: vi.fn(),
+  renderRasterPng: vi.fn().mockRejectedValue(new DOMException("Blocked", "SecurityError")),
 }));
 
 vi.mock('../../api/converter', async (importOriginal) => {
@@ -62,7 +63,59 @@ describe('submitCrop', () => {
     vi.clearAllMocks();
   });
 
-  it('成功后更新 imagePreviewUrl 并关闭弹窗', async () => {
+  it.each(['jpeg', 'png', 'webp', 'gif', 'bmp', 'avif'])('crops a decoded %s locally and retains its source', async (format) => {
+    const original = new File(['original'], 'test.' + format, { type: 'image/' + format });
+    useConverterStore.setState({ imageFile: original });
+    vi.mocked(renderRasterPng).mockResolvedValueOnce(new Blob(['result'], { type: 'image/png' }));
+    await useConverterStore.getState().submitCrop(5, 10, 100, 200, 90);
+    expect(renderRasterPng).toHaveBeenCalledWith('blob:old-preview', 90, { x: 5, y: 10, width: 100, height: 200 });
+    expect(rotateImageFile).not.toHaveBeenCalled();
+    expect(mockCropImage).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+    const state = useConverterStore.getState();
+    expect(state.imageFile?.name).toBe('test_cropped.png');
+    expect(state.imageFile?.type).toBe('image/png');
+    expect(collectBugReportOriginalImage()).toBe(original);
+    expect(state.aspectRatio).toBe(0.5);
+    expect(state.cropModalOpen).toBe(false);
+  });
+
+  it.each([
+    [90, 29, 29, 93, 111],
+    [180, 115, 35, 111, 93],
+    [270, 121, 17, 93, 111],
+  ] as const)('crops source pixels before retrying a failed %i° rotation', async (angle, x, y, width, height) => {
+    const file = useConverterStore.getState().imageFile;
+    vi.mocked(renderRasterPng)
+      .mockRejectedValueOnce(new Error('Cannot decode source'))
+      .mockResolvedValueOnce(new Blob(['rotated']));
+    mockCropImage.mockResolvedValue({ status: 'ok', message: '', cropped_url: '/api/files/test', width, height });
+    mockFetch.mockResolvedValue({ blob: async () => new Blob(['crop']) });
+    await useConverterStore.getState().submitCrop(17, 29, 111, 93, angle, { width: 243, height: 157 });
+    expect(mockCropImage).toHaveBeenCalledWith(file, x, y, width, height);
+    expect(renderRasterPng).toHaveBeenLastCalledWith('blob:cropped-preview', angle);
+    expect(mockRevokeObjectURL).toHaveBeenCalledWith('blob:cropped-preview');
+    expect(useConverterStore.getState().aspectRatio).toBeCloseTo(111 / 93);
+  });
+
+  it.each(['camera.dng', 'photo.HEIC', 'photo.heif'])('skips local rendering for %s', async (name) => {
+    const file = new File(['source'], name);
+    useConverterStore.setState({ imageFile: file });
+    mockCropImage.mockResolvedValue({ status: 'ok', message: '', cropped_url: '/api/files/test', width: 3, height: 4 });
+    mockFetch.mockResolvedValue({ blob: async () => new Blob(['result']) });
+    await useConverterStore.getState().submitCrop(1, 2, 3, 4);
+    expect(renderRasterPng).not.toHaveBeenCalled();
+    expect(mockCropImage).toHaveBeenCalledWith(file, 1, 2, 3, 4);
+  });
+
+  it('marks a batch reduced to one bitmap as an upload', () => {
+    const file = new File(['photo'], 'photo.png');
+    useConverterStore.setState({ batchMode: true, batchFiles: [file, file], cropModalOpen: false });
+    useConverterStore.getState().removeBatchFile(0);
+    expect(useConverterStore.getState()).toMatchObject({ cropModalOpen: true, cropModalOrigin: 'upload' });
+  });
+
+  it('falls back after a Canvas SecurityError and closes on success', async () => {
     mockCropImage.mockResolvedValue({
       status: 'ok',
       message: 'Cropped',
@@ -77,6 +130,8 @@ describe('submitCrop', () => {
     await useConverterStore.getState().submitCrop(10, 20, 200, 100);
 
     const state = useConverterStore.getState();
+    expect(renderRasterPng).toHaveBeenCalledOnce();
+    expect(mockCropImage).toHaveBeenCalledOnce();
     expect(state.imagePreviewUrl).toBe('blob:cropped-preview');
     expect(state.cropModalOpen).toBe(false);
     expect(state.isCropping).toBe(false);

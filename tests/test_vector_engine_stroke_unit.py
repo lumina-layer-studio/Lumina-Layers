@@ -152,8 +152,6 @@ def test_real_svg_default_uses_native_fill_only_geometry(
 
 
 def test_local_svg_without_stroke_keeps_shape_count(processor: VectorProcessor) -> None:
-    expected = _artifact_json("artifacts", "svg_diagnosis", "local", "source_stats.json")
-
     analysis = processor.analyze_svg(str(REPO_ROOT / "test_images" / "1.svg"), target_width_mm=TARGET_WIDTH_MM)
 
-    assert len(analysis.shape_data) == int(expected["shape_data_count"]) == 88
+    assert len(analysis.shape_data) == 88

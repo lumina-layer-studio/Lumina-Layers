@@ -133,8 +133,13 @@ def load_materials(
     Returns:
         list[MaterialParams]: Loaded material parameters in order. (按序的耗材参数)
     """
-    key = _materials_key(directory_names, materials_dir)
-    if use_cache:
+    # Session slots are immutable and short-lived. Never probe logical names
+    # on disk or retain a global memo entry per opened project.
+    from core.single_stage.material_files import PROJECT_MATERIALS_INDEX
+
+    isolated = materials_dir and (Path(materials_dir) / PROJECT_MATERIALS_INDEX).is_file()
+    key = None if isolated else _materials_key(directory_names, materials_dir)
+    if use_cache and key is not None:
         with _materials_lock:
             cached = _materials_memo.get(key)
         if cached is not None:
@@ -151,6 +156,8 @@ def load_materials(
     except ValueError as exc:
         raise MaterialArchiveUnavailableError(str(exc)) from exc
 
+    if key is None:
+        return loaded
     with _materials_lock:
         _materials_memo[key] = loaded
     return loaded

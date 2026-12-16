@@ -117,26 +117,19 @@ class _MockWorkerPool:
 _mock_pool = _MockWorkerPool()
 
 
-def setup_module(module):
-    """Re-apply dependency overrides before this module's tests run.
-    在本模块测试运行前重新设置依赖覆盖，确保跨文件测试隔离。
-    """
+@pytest.fixture(autouse=True, scope="module")
+def _app_dependency_overrides():
+    """Install this module's dependencies and restore the shared app afterwards."""
+    original = dict(app.dependency_overrides)
     app.dependency_overrides[get_session_store] = lambda: _test_store
     app.dependency_overrides[get_file_registry] = lambda: _test_registry
     app.dependency_overrides[get_worker_pool] = lambda: _mock_pool
+    try:
+        yield
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(original)
 
-
-def teardown_module(module):
-    """Remove this module's dependency overrides after all tests complete.
-    本模块所有测试完成后移除依赖覆盖。
-    """
-    app.dependency_overrides.pop(get_session_store, None)
-    app.dependency_overrides.pop(get_file_registry, None)
-    app.dependency_overrides.pop(get_worker_pool, None)
-
-
-# Apply overrides immediately for module-level client creation
-setup_module(None)
 
 client: TestClient = TestClient(app)
 
@@ -1149,7 +1142,8 @@ class TestBatchWorkerPoolSubmit:
             assert params["cloisonne_options"] is None
 
     @pytest.mark.parametrize("portable", [False, True])
-    def test_batch_submits_material_archive_source_to_worker(self, portable: bool, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("independent", [False, True])
+    def test_batch_submits_material_archive_source_to_worker(self, portable: bool, independent: bool, tmp_path: Path) -> None:
         """Batch endpoint forwards material-archive source params to worker."""
         _mock_pool.submit = AsyncMock(
             return_value=_make_worker_result("material.png", 30.0, 20.0),
@@ -1160,6 +1154,7 @@ class TestBatchWorkerPoolSubmit:
             files.append(("project_materials", ("materials.zip", b"staged test archive", "application/zip")))
 
         with (
+            patch("api.routers.converter.generate.record_material_usage") as usage,
             patch("api.routers.converter.generate.stage_project_resources", new_callable=AsyncMock, return_value=resources),
             patch(
                 "api.routers.converter.generate.ensure_png_tempfile",
@@ -1183,7 +1178,8 @@ class TestBatchWorkerPoolSubmit:
                     "material_layer_count": "7",
                     "material_layer_height_mm": "0.06",
                     "material_grid_resolution": "33",
-                    "material_backing_material_index": "1",
+                    "material_backing_material_index": "2" if independent else "1",
+                    **({"material_backing_material_dir_name": "Backing/White"} if independent else {}),
                     "material_dynamic_layer_count_enabled": "true",
                     "material_min_layer_count": "6",
                     "material_max_layer_count": "9",
@@ -1193,6 +1189,7 @@ class TestBatchWorkerPoolSubmit:
             )
 
         assert response.status_code == 200
+        assert usage.call_count == (0 if portable else 1)
         call_args = _mock_pool.submit.call_args
         from api.workers.converter_workers import worker_batch_convert_item
 
@@ -1209,7 +1206,8 @@ class TestBatchWorkerPoolSubmit:
         assert worker_args["material_layer_count"] == 7
         assert worker_args["material_layer_height_mm"] == 0.06
         assert worker_args["material_grid_resolution"] == 33
-        assert worker_args["material_backing_material_index"] == 1
+        assert worker_args["material_backing_material_index"] == (2 if independent else 1)
+        assert worker_args["material_backing_material_dir_name"] == ("Backing/White" if independent else None)
         assert worker_args["separate_backing"] is True
         assert worker_args["material_dynamic_layer_count_enabled"] is True
         assert worker_args["material_min_layer_count"] == 6

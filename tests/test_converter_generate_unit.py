@@ -71,26 +71,19 @@ _test_store: SessionStore = SessionStore(ttl=1800)
 _test_registry: FileRegistry = FileRegistry()
 _mock_pool: MagicMock = MagicMock(spec=WorkerPoolManager)
 
-def setup_module(module):
-    """Re-apply dependency overrides before this module's tests run.
-    在本模块测试运行前重新设置依赖覆盖，确保跨文件测试隔离。
-    """
+
+@pytest.fixture(autouse=True, scope="module")
+def _app_dependency_overrides():
+    """Install this module's dependencies and restore the shared app afterwards."""
+    original = dict(app.dependency_overrides)
     app.dependency_overrides[get_session_store] = lambda: _test_store
     app.dependency_overrides[get_file_registry] = lambda: _test_registry
     app.dependency_overrides[get_worker_pool] = lambda: _mock_pool
-
-
-def teardown_module(module):
-    """Remove this module's dependency overrides after all tests complete.
-    本模块所有测试完成后移除依赖覆盖。
-    """
-    app.dependency_overrides.pop(get_session_store, None)
-    app.dependency_overrides.pop(get_file_registry, None)
-    app.dependency_overrides.pop(get_worker_pool, None)
-
-
-# Apply overrides immediately for module-level client creation
-setup_module(None)
+    try:
+        yield
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(original)
 
 
 client: TestClient = TestClient(app)
@@ -9125,7 +9118,8 @@ def test_direct_converter_uses_requested_material_archive_backing_index() -> Non
     assert captured_ctx["separate_backing"] is False
 
 
-def test_generate_route_infers_material_archive_white_backing_when_unspecified(tmp_path) -> None:
+@pytest.mark.parametrize("independent", [False, True])
+def test_generate_route_resolves_material_archive_white_backing(tmp_path, independent: bool) -> None:
     _test_store.clear_all()
     image_path = tmp_path / "input.png"
     out_path = tmp_path / "out.3mf"
@@ -9139,8 +9133,11 @@ def test_generate_route_infers_material_archive_white_backing_when_unspecified(t
     _test_store.put(
         session_id,
         "selected_materials",
-        ["brand/pla-green", "brand/pla-yellow", "brand/pla-white"],
+        ["brand/pla-green", "brand/pla-yellow"] + ([] if independent else ["brand/pla-white"]),
     )
+    if independent:
+        _test_store.put(session_id, "material_backing_material_dir_name", "brand/pla-white")
+        _test_store.put(session_id, "material_backing_material_index", 2)
     _test_store.put(session_id, "material_layer_count", 7)
     _test_store.put(session_id, "material_layer_height_mm", 0.08)
     _test_store.put(session_id, "replacement_regions", [])
@@ -9174,6 +9171,9 @@ def test_generate_route_infers_material_archive_white_backing_when_unspecified(t
     assert response.status_code == 200, response.text
     submitted_params = _mock_pool.submit.call_args.args[3]
     assert submitted_params["material_backing_material_index"] == 2
+    if independent:
+        assert submitted_params["selected_materials"] == ["brand/pla-green", "brand/pla-yellow"]
+        assert submitted_params["material_backing_material_dir_name"] == "brand/pla-white"
 
 
 def test_generate_route_inherits_dynamic_settings_and_maps_typed_error(

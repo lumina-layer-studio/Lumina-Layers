@@ -1,5 +1,6 @@
 import { useRef, useEffect, useMemo, useState, useCallback, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { boundProjectResources } from "../../stores/converter/project";
 import { ScissorsIcon } from "@heroicons/react/24/outline";
 import { effectiveViewingFace, viewingFaceLock } from "../../stores/converter/sources";
 import { useShallow } from "zustand/react/shallow";
@@ -350,6 +351,7 @@ export default function BasicSettings({ studioSlots }: { studioSlots?: BasicSett
     enable_relief,
     enableCrop,
     cropModalOpen,
+    cropModalOrigin,
     isCropping,
     batchMode,
     batchFiles,
@@ -418,6 +420,7 @@ export default function BasicSettings({ studioSlots }: { studioSlots?: BasicSett
     enable_relief: s.enable_relief,
     enableCrop: s.enableCrop,
     cropModalOpen: s.cropModalOpen,
+    cropModalOrigin: s.cropModalOrigin,
     isCropping: s.isCropping,
     batchMode: s.batchMode,
     batchFiles: s.batchFiles,
@@ -868,7 +871,7 @@ export default function BasicSettings({ studioSlots }: { studioSlots?: BasicSett
   }, [materialLibraryLoadAttempt, source_version, materialLibraryNeeded]);
 
   useEffect(() => {
-    if (source_version !== "material" || !materialLibraryLoaded) return;
+    if (source_version !== "material" || !materialLibraryLoaded || boundProjectResources(useConverterStore.getState()).materials) return;
     const { names: reconciled, changed } = reconcileDirectoryNames(
       selectedMaterialDirNames,
       materialLibrary,
@@ -1038,19 +1041,18 @@ export default function BasicSettings({ studioSlots }: { studioSlots?: BasicSett
     () => new Map(materialLibrary.map((mat) => [mat.directory_name, savedMaterialIdentity(mat, lang, filamentMarket).name])),
     [materialLibrary, lang, filamentMarket],
   );
+  const packedNames = useConverterStore(s => boundProjectResources(s).materials && Array.isArray(s.projectSourceKey)
+    ? s.projectSourceKey : null);
   const materialBackingOptions = useMemo(
     () =>
-      selectedMaterialDirNames.map((dirName, index) => ({
+      [...new Set([...selectedMaterialDirNames, ...(packedNames ?? []), ...(materialBackingMaterialDirName ? [materialBackingMaterialDirName] : [])])].map((dirName, index) => ({
         label: `${index + 1}. ${materialNameLookup.get(dirName) ?? dirName}`,
         value: dirName,
       })),
-    [selectedMaterialDirNames, materialNameLookup],
+    [selectedMaterialDirNames, materialNameLookup, packedNames, materialBackingMaterialDirName],
   );
   const resolvedMaterialBackingDirName =
-    materialBackingMaterialDirName &&
-    selectedMaterialDirNames.includes(materialBackingMaterialDirName)
-      ? materialBackingMaterialDirName
-      : (inferDefaultMaterialBackingDirName(selectedMaterialDirNames) ?? "");
+    materialBackingMaterialDirName || inferDefaultMaterialBackingDirName(selectedMaterialDirNames) || "";
   const workshopColorLibrary =
     workshopSource === null
       ? null
@@ -1154,12 +1156,16 @@ export default function BasicSettings({ studioSlots }: { studioSlots?: BasicSett
   }, [isRefreshingLut]);
 
   const handleCropConfirm = (data: CropData) => {
+    if (data.unchanged) {
+      setCropModalOpen(false);
+      return;
+    }
     if (isSvgImageFile(imageFile)) {
       if (data.rotation) void rotateImageForExport(data.rotation);
       else setCropModalOpen(false);
       return;
     }
-    void submitCrop(data.x, data.y, data.width, data.height, data.rotation);
+    void submitCrop(data.x, data.y, data.width, data.height, data.rotation, data.sourceSize);
   };
 
   const printerModel = useSettingsStore((s) => s.printerModel);
@@ -1310,6 +1316,7 @@ export default function BasicSettings({ studioSlots }: { studioSlots?: BasicSett
 
         <CropModal
           open={cropModalOpen}
+          origin={cropModalOrigin}
           imageSrc={imagePreviewUrl ?? ""}
           allowCrop={!isSvgImageFile(imageFile)}
           onConfirm={handleCropConfirm}
@@ -1456,6 +1463,7 @@ export default function BasicSettings({ studioSlots }: { studioSlots?: BasicSett
                       value={materialMinLayerCount}
                       min={MATERIAL_DYNAMIC_LAYER_COUNT_MIN}
                       max={MATERIAL_DYNAMIC_LAYER_COUNT_MAX}
+                      scale="logarithmic"
                       step={1}
                       onChange={(v) => setMaterialMinLayerCount(Math.round(v))}
                     />
@@ -1466,6 +1474,7 @@ export default function BasicSettings({ studioSlots }: { studioSlots?: BasicSett
                       value={materialMaxLayerCount}
                       min={MATERIAL_DYNAMIC_LAYER_COUNT_MIN}
                       max={MATERIAL_DYNAMIC_LAYER_COUNT_MAX}
+                      scale="logarithmic"
                       step={1}
                       onChange={(v) => setMaterialMaxLayerCount(Math.round(v))}
                     />
@@ -1478,6 +1487,7 @@ export default function BasicSettings({ studioSlots }: { studioSlots?: BasicSett
                     value={materialLayerCount}
                     min={5}
                     max={materialLayerMax}
+                    scale="logarithmic"
                     step={1}
                     onChange={(v) => setMaterialLayerCount(Math.round(v))}
                   />

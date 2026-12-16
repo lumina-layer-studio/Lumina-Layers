@@ -20,7 +20,8 @@ from core.export_material_selection import (
     require_export_material_selection,
     resolve_export_material_selection,
 )
-from .common import _require_session
+from core.material_lut_synthesis import material_output_names
+from .common import _require_session, _resolve_material_backing, _resolve_session_material_backing_index
 
 router = APIRouter()
 
@@ -47,7 +48,14 @@ async def resolve_project_export_materials(
     try:
         request = ExportMaterialsRequest.model_validate_json(request_json)
         params = request.params.model_dump(mode="json")
-        resources = await stage_project_resources(project_lut, project_materials, request.params.selected_materials)
+        names = request.params.selected_materials
+        if request.params.material_source == "material_archive":
+            index, independent = _resolve_material_backing(
+                names, request.params.material_backing_material_index, request.params.material_backing_material_dir_name,
+            )
+            params.update(material_backing_material_index=index, material_backing_material_dir_name=independent)
+            names = material_output_names(names, independent)
+        resources = await stage_project_resources(project_lut, project_materials, names)
         if resources:
             params["lut_path"] = resources.lut_path
             params["materials_dir"] = resources.materials_dir
@@ -72,6 +80,11 @@ def _material_source_context(
         "surface_overlay_enabled": bool(session.get("surface_overlay_enabled")),
         "material_layer_height_mm": session.get("material_layer_height_mm") or session.get("layer_height_mm"),
         "selected_materials": session.get("selected_materials") or [],
+        "material_backing_material_dir_name": session.get("material_backing_material_dir_name"),
+        "material_backing_material_index": (
+            _resolve_session_material_backing_index(session, request)
+            if session.get("material_source") == "material_archive" else None
+        ),
         "materials_dir": session.get("project_materials_dir"),
         "lut_path": session.get("lut_path"),
         "lut_metadata": cache.get("lut_metadata"),

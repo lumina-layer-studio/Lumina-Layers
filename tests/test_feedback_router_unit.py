@@ -244,7 +244,7 @@ def client(
     monkeypatch.setenv("LUMINA_FEEDBACK_DUMP_DIR", str(feedback_root))
     monkeypatch.setenv("LUMINA_FEEDBACK_STARTUP_CLEANUP", "false")
     # Never reach the real feedback server from unit tests.
-    monkeypatch.setenv("LUMINA_FEEDBACK_SERVER_URL", "off")
+    monkeypatch.delenv("LUMINA_FEEDBACK_SERVER_URL", raising=False)
     app = create_app()
     return TestClient(app)
 
@@ -763,12 +763,9 @@ def test_stream_original_is_saved_without_a_size_cutoff(
     client: TestClient,
     feedback_root: Path,
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import api.routers.feedback as feedback_router
     from api.dependencies import get_file_registry
 
-    monkeypatch.setattr(feedback_router, "MAX_DIRECT_ORIGINAL_IMAGE_BYTES", 8, raising=False)
     session_id = "stream-oversized-fallback-session"
     session_source = tmp_path / "session-source.png"
     session_source.write_bytes(b"SESSION_FALLBACK")
@@ -1070,11 +1067,8 @@ def test_large_attachment_is_uploaded_and_reported(
     feedback_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import api.feedback_hosted as feedback_hosted
-
     receipts: list[Any] = []
     _enable_fake_feedback_server(monkeypatch, receipts)
-    monkeypatch.setattr(feedback_hosted, "MAX_UPLOAD_ATTACHMENT_BYTES", 16, raising=False)
     payload = _payload(screenshot_data_url="data:image/png;base64," + ("a" * 1024))
 
     data = client.post("/api/feedback/bug-report", json=payload).json()

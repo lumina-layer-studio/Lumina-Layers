@@ -174,6 +174,13 @@ def _normalize_relative_directory_name(directory_name: str) -> str:
     return "/".join(parts)
 
 
+PROJECT_MATERIALS_INDEX = "project_materials_index.json"
+
+
+class MaterialNotInProject(ValueError):
+    """A logical material name is absent from the isolated palette."""
+
+
 def resolve_saved_material_dir(base_dir: Path, directory_name: str) -> Path:
     """Safely resolve a saved-material directory under ``base_dir``.
     在 ``base_dir`` 之下安全解析已保存的耗材目录。
@@ -183,7 +190,21 @@ def resolve_saved_material_dir(base_dir: Path, directory_name: str) -> Path:
     ``base_dir``. Returns the existing directory as a ``Path``.
     """
     normalized = _normalize_relative_directory_name(directory_name)
-    candidate = (base_dir / normalized)
+    index_path = base_dir / PROJECT_MATERIALS_INDEX
+    try:
+        raw_index = index_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        candidate = base_dir / normalized
+    else:
+        index = json.loads(raw_index)
+        if not isinstance(index, dict):
+            raise ValueError("Invalid project material index")
+        if normalized not in index:
+            raise MaterialNotInProject("Material not in project")
+        slot = index[normalized]
+        if not isinstance(slot, str) or not re.fullmatch(r"0|[1-9][0-9]{0,5}", slot):
+            raise ValueError("Invalid project material slot")
+        candidate = base_dir / slot
     try:
         resolved = candidate.resolve()
         root_resolved = base_dir.resolve()

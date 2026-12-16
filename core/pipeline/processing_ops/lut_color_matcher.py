@@ -128,11 +128,17 @@ def _prefer_achromatic_matches_for_neutral_inputs(
     if neutral_rows.size == 0:
         return indices
 
+    # Consider every LUT row within the k-th neighbour distance. KDTree orders
+    # equal distances by its build, so a tie at that boundary is widened until
+    # it is complete instead of keeping a build-dependent subset.
+    queries = unique_lab[neutral_rows]
     k = min(_NEUTRAL_QUERY_K, len(lut_lab))
-    neighbour_distances, neighbour_indices = kdtree.query(unique_lab[neutral_rows], k=k)
-    if k == 1:
-        neighbour_distances = neighbour_distances.reshape(-1, 1)
-        neighbour_indices = neighbour_indices.reshape(-1, 1)
+    query_k = min(k + 1, len(lut_lab))
+    neighbour_distances, neighbour_indices = kdtree.query(queries, k=query_k)
+    cutoff = neighbour_distances[:, k - 1] + _TIE_DISTANCE_ATOL
+    while query_k < len(lut_lab) and np.any(neighbour_distances[:, -1] <= cutoff):
+        query_k = min(2 * query_k, len(lut_lab))
+        neighbour_distances, neighbour_indices = kdtree.query(queries, k=query_k)
 
     candidate_lch = _lab_to_lch(lut_lab[neighbour_indices])
     input_lightness = input_lch[neutral_rows, 0][:, np.newaxis]
@@ -149,7 +155,8 @@ def _prefer_achromatic_matches_for_neutral_inputs(
     )
 
     acceptable = (
-        (candidate_lch[:, :, 1] <= _NEUTRAL_CANDIDATE_CHROMA_MAX)
+        (neighbour_distances <= cutoff[:, np.newaxis])
+        & (candidate_lch[:, :, 1] <= _NEUTRAL_CANDIDATE_CHROMA_MAX)
         & (lightness_delta <= allowed_lightness_delta)
         & (neighbour_distances <= allowed_distance)
     )
@@ -161,12 +168,14 @@ def _prefer_achromatic_matches_for_neutral_inputs(
         candidate_lch[:, :, 1] * _NEUTRAL_CHROMA_SCORE_WEIGHT
     )
     masked_scores = np.where(acceptable, neutral_scores, np.inf)
-    best_local = np.argmin(masked_scores, axis=1)
-    has_candidate = np.isfinite(masked_scores[np.arange(len(neutral_rows)), best_local])
+    best_scores = np.min(masked_scores, axis=1)
+    has_candidate = np.isfinite(best_scores)
     if np.any(has_candidate):
-        selected_rows = neutral_rows[has_candidate]
-        selected_local = best_local[has_candidate]
-        resolved[selected_rows] = neighbour_indices[has_candidate, selected_local].astype(np.int32)
+        # KDTree lists equal-distance neighbours in a build-dependent order, so
+        # duplicate LUT colours take the lowest index, as nearest-match ties do.
+        tied = masked_scores <= (best_scores[:, np.newaxis] + _TIE_DISTANCE_ATOL)
+        lowest_tied = np.min(np.where(tied, neighbour_indices, len(lut_lab)), axis=1)
+        resolved[neutral_rows[has_candidate]] = lowest_tied[has_candidate].astype(np.int32)
 
     return resolved
 

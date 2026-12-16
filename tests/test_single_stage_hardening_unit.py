@@ -242,7 +242,9 @@ def test_interrupted_fit_discards_its_result(calibration_app, monkeypatch, tmp_p
     asyncio.run(exercise())
     if close_session:
         assert store.get(session_id) is None
-        assert not list(tmp_path.iterdir())
+        # Closing creates the shared cross-process lock directory; no fit
+        # input or output may remain beside it.
+        assert [path for path in tmp_path.iterdir() if path.name != ".session-asset-locks"] == []
         assert not registry._registry
     else:
         assert store.get(session_id)["stage_a_fit_summary"] == previous_summary

@@ -37,9 +37,10 @@ TEST_FILE_LINE_BASELINE = {
     "tests/test_vector_matched_rgb_overrides_unit.py": 2559,
 }
 # raising=False hides a renamed or misspelled target, so it is kept only where the
-# attribute is genuinely absent: a platform-only constant, sys.frozen or a builtin shadow.
+# attribute is genuinely absent: a platform-only constant, a PyInstaller flag or a builtin shadow.
 RAISING_FALSE_ALLOWLIST = {
     ("tests/test_material_library_validation_unit.py", "CREATE_NO_WINDOW"),
+    ("tests/test_resource_paths_unit.py", "_MEIPASS"),
     ("tests/test_source_dependencies_unit.py", "frozen"),
     ("tests/test_task_parallelism_runtime_unit.py", "open"),
 }

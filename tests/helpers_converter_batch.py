@@ -1,10 +1,83 @@
-"""Batch worker artifacts used by route, failure and merge tests."""
+"""App fixtures, uploads and worker artifacts shared by the batch endpoint and merge tests."""
 
+from __future__ import annotations
+
+import io
 import json
 import os
 from pathlib import Path
 import tempfile
+from unittest.mock import AsyncMock
 from zipfile import ZipFile
+
+from fastapi.testclient import TestClient
+import numpy as np
+from PIL import Image
+import pytest
+
+from api.app import app
+from api.dependencies import get_file_registry, get_session_store, get_worker_pool
+from api.file_registry import FileRegistry
+from api.session_store import SessionStore
+
+
+_test_store: SessionStore = SessionStore(ttl=1800)
+_test_registry: FileRegistry = FileRegistry()
+
+
+@pytest.fixture(autouse=True)
+def native_selection_for_worker_orchestration(monkeypatch):
+    """These worker tests use fake LUT/archive paths, not native profile fixtures."""
+    monkeypatch.setattr(
+        "api.routers.converter.generate.require_material_selection",
+        lambda *args, **kwargs: {"ready": True, "materials": []},
+    )
+
+
+class _MockWorkerPool:
+    """Mock WorkerPoolManager that delegates submit to a configurable side_effect.
+    模拟 WorkerPoolManager，将 submit 委托给可配置的 side_effect。
+    """
+
+    def __init__(self) -> None:
+        self.submit = AsyncMock()
+
+    @property
+    def is_alive(self) -> bool:
+        return True
+
+    @property
+    def max_workers(self) -> int:
+        return 2
+
+
+_mock_pool = _MockWorkerPool()
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _app_dependency_overrides():
+    """Install this module's dependencies and restore the shared app afterwards."""
+    original = dict(app.dependency_overrides)
+    app.dependency_overrides[get_session_store] = lambda: _test_store
+    app.dependency_overrides[get_file_registry] = lambda: _test_registry
+    app.dependency_overrides[get_worker_pool] = lambda: _mock_pool
+    try:
+        yield
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(original)
+
+
+client: TestClient = TestClient(app)
+
+
+def _make_test_image_buf(name: str = "test.png") -> tuple[str, io.BytesIO, str]:
+    """Create a minimal PNG image upload tuple (filename, buf, content_type)."""
+    img = Image.fromarray(np.zeros((10, 10, 3), dtype=np.uint8))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+    return (name, buf, "image/png")
 
 
 def _make_fake_3mf(suffix: str = ".3mf") -> str:

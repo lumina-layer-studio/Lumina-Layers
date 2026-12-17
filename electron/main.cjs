@@ -865,8 +865,9 @@ ipcMain.on("set-language", (_event, lang) => {
   }
 });
 
+const { releaseVersion } = require("./splash-controller.cjs");
 ipcMain.handle("get-app-version", () => {
-  return app.getVersion();
+  return releaseVersion(app);
 });
 
 ipcMain.handle("open-gradient-model", async (event, url) => {
@@ -1041,7 +1042,7 @@ app.whenReady().then(async () => {
   if (IS_MAC) {
     app.setAboutPanelOptions({
       applicationName: "Lumina Studio 2",
-      applicationVersion: app.getVersion(),
+      applicationVersion: releaseVersion(app),
       copyright: "© Lumina Studio",
       iconPath: ICON_PATH,
     });

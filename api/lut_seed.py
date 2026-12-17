@@ -16,6 +16,7 @@ import numpy as np
 from api.services import lut_registry_sync as sync
 from core.filament_display import filament_display, filament_preview
 from core.lut_board_preview import lut_board_preview
+from core.resource_paths import seed_path as packaged_seed_path
 from core.resource_seed import (
     initialize_seed,
     read_seed_state,
@@ -32,10 +33,7 @@ _SEED_SOURCE = "https://github.com/lumina-layer-studio/Lumina-materials"
 
 
 def _seed_path() -> Path:
-    configured = os.environ.get("LUMINA_LUTS_SEED_PATH", "").strip()
-    if configured:
-        return Path(configured).expanduser()
-    return Path(__file__).resolve().parent.parent / "resources/luts/lumina-luts-seed.zip"
+    return packaged_seed_path("luts")
 
 
 def lut_seed_status() -> dict[str, Any]:

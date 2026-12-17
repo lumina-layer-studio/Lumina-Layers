@@ -117,3 +117,13 @@ def test_known_asset_range_preserves_correct_type(static_client: TestClient) -> 
     assert response.status_code == 206
     assert response.content == b"export"
     assert response.headers["content-type"].startswith("text/javascript")
+
+
+@pytest.mark.parametrize("weight", ["Bold", "Semibold", "Regular", "Medium"])
+def test_offline_fonts_do_not_fall_through_to_html(static_client, weight):
+    result = static_client.get(f"/fonts/misans/MiSans-{weight}.woff2")
+    assert result.status_code == 200
+    assert result.headers["content-type"] == "font/woff2"
+    assert result.content.startswith(b"wOF2")
+    assert static_client.get("/fonts/missing.woff2").status_code == 404
+    assert static_client.get("/fonts").status_code == 404

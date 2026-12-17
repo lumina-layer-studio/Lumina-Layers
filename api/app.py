@@ -34,6 +34,7 @@ from starlette.staticfiles import NotModifiedResponse, StaticFiles
 from starlette.types import Scope
 
 from api.env_loader import load_env_local
+from core.resource_paths import offline_root, resource_root
 from api.runtime_limits import configure_blas_thread_limits
 
 # Populate process env from <repo>/.env.local before any module reads
@@ -116,7 +117,7 @@ from api.routers.projects import router as projects_router
 
 log = get_logger(__name__)
 
-_REPO_ROOT = Path(__file__).resolve().parent.parent
+_REPO_ROOT = resource_root()
 _VALIDATION_LOG_MESSAGE_LIMIT = 1200
 _CLIENT_LOG_FIELD_LIMIT = 256
 _CLIENT_LOG_DETAILS_DEPTH = 4
@@ -282,6 +283,7 @@ def _material_registry_service_enabled() -> bool:
 
 
 _FRONTEND_MEDIA_TYPES = {
+    ".woff2": "font/woff2",
     ".js": "text/javascript",
     ".mjs": "text/javascript",
     ".css": "text/css",
@@ -343,6 +345,14 @@ def _configure_frontend_dist(app: FastAPI) -> None:
         )
         return
 
+    fonts = offline_root() / "fonts"
+    if not os.environ.get("LUMINA_OFFLINE_RESOURCES_DIR") and not fonts.is_dir():
+        fonts = dist_dir / "fonts"
+        if not fonts.is_dir():
+            fonts = _REPO_ROOT / "frontend/public/fonts"
+    if fonts.is_dir():
+        app.mount("/fonts", _FrontendStaticFiles(directory=str(fonts)), name="fonts")
+
     if assets_dir.is_dir():
         app.mount(
             "/assets", _FrontendStaticFiles(directory=str(assets_dir)),
@@ -358,7 +368,7 @@ def _configure_frontend_dist(app: FastAPI) -> None:
 
     @app.get("/{full_path:path}", include_in_schema=False)
     async def frontend_spa_fallback(request: Request, full_path: str) -> FileResponse:
-        if request.url.path.startswith("/api"):
+        if request.url.path.startswith(("/api", "/fonts/")) or full_path == "fonts":
             raise HTTPException(status_code=404, detail="Not Found")
         requested_path = (dist_dir / full_path).resolve()
         if (

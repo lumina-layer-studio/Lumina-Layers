@@ -1,6 +1,6 @@
 import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
-import { readFileSync } from 'fs'
+import { cpSync, readFileSync } from 'fs'
 import type { IncomingMessage } from 'node:http'
 import { FILE_PROXY_TRANSPORT_ERROR_HEADER, resolveApiProxyTarget, resolveDevServerConfig } from './devServerConfig'
 
@@ -15,7 +15,47 @@ export default defineConfig({
   define: {
     __LUMINA_VERSION__: JSON.stringify(pkg.version),
   },
+  build: {
+    copyPublicDir: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("/node_modules/")) {
+            if (/\/node_modules\/(react|react-dom|scheduler|zustand)\//.test(id)) return "vendor-react"
+            if (/\/node_modules\/(three[^/]*|@react-three|@pmndrs)\//.test(id)) return "vendor-three"
+            if (/\/node_modules\/(@radix-ui|@floating-ui|@dnd-kit|@heroicons|framer-motion|motion-[^/]+|react-cropper|cropperjs)\//.test(id)) return "vendor-ui"
+            if (/\/node_modules\/(fflate|read-excel-file|qrcode|recharts|d3-[^/]+)\//.test(id)) return "vendor-compute"
+          }
+          // Keep the shared static dependencies of lazy dialogs out of the entry.
+          if (/\/src\/(i18n\/context|integrations\/electron|hooks\/useDialogFocusTrap|components\/ui\/(Button|CloseButton|Switch))\.tsx?$/.test(id))
+            return "dialog-shared"
+        },
+      },
+    },
+  },
+  experimental: {
+    renderBuiltUrl(filename, { type }) {
+      if (type === "public" && filename.startsWith("fonts/")) return "/" + filename
+    },
+  },
   plugins: [{
+    name: "offline-public-resources",
+    apply: "build",
+    generateBundle(_, bundle) {
+      const dialog = Object.values(bundle).find(chunk => chunk.type === "chunk" && chunk.name === "AboutDialog")
+      if (dialog?.type === "chunk" && dialog.imports.some(file => {
+        const item = bundle[file]
+        return item?.type === "chunk" && item.isEntry
+      })) this.error("AboutDialog must not depend on the hashed application entry")
+    },
+    writeBundle({ dir }) {
+      // The desktop packager stages public/fonts separately, including licenses.
+      if (dir) {
+        for (const asset of ["favicon.ico", "data-license.html", "hdr/studio_small_09_1k.hdr"])
+          cpSync("public/" + asset, dir + "/" + asset)
+      }
+    },
+  }, {
     name: "lumina-state-reload",
     handleHotUpdate({ file, server }) {
       // Stores and service queues must share one module generation. Fast

@@ -8,6 +8,8 @@ from pathlib import Path, PureWindowsPath
 import re
 from typing import Any
 
+from core.resource_paths import resource_path
+
 
 @dataclass(frozen=True)
 class BuildPlateProfile:
@@ -103,7 +105,7 @@ def resolve_machine_registry_root() -> Path:
     configured_root = os.environ.get("LUMINA_MACHINE_REGISTRY_DIR", "").strip()
     if configured_root:
         return Path(configured_root).expanduser().resolve()
-    return (Path(__file__).resolve().parents[1] / "machine_registry").resolve()
+    return (resource_path("machine_registry")).resolve()
 
 
 _REGISTRY_TO_DETECTED_SLICER_ID = {

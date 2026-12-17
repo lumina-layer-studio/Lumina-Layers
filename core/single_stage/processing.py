@@ -15,6 +15,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 
+from core.resource_paths import resource_path
+
 from config import TEMP_DIR
 from core.errors import CoreValidationError
 from core.zip_budget import ZipBudget, check_zip_archive_size, preflight_zip_directory
@@ -52,7 +54,7 @@ class StageAFitResult:
 
 
 def _reference_root() -> Path:
-    root = Path("reference/ChromaPrint3D").resolve()
+    root = resource_path("reference/ChromaPrint3D")
     if not root.exists():
         raise FileNotFoundError(
             "reference/ChromaPrint3D not found. Clone the reference project first."
@@ -64,7 +66,7 @@ def resolve_single_stage_colorchecker_assets() -> tuple[str, str | None]:
     """Resolve ColorChecker reference files used by the reference extractor."""
     candidates = [
         _reference_root() / "modeling" / "data" / "ColorChecker",
-        Path("assets/ColorChecker").resolve(),
+        resource_path("assets/ColorChecker").resolve(),
     ]
     for root in candidates:
         ref_json = root / "ColorCheckerjson.json"

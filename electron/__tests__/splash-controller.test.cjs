@@ -45,3 +45,17 @@ test('a stalled or crashed splash cannot strand the ready workspace', async t =>
   g.controller.window.webContents.emit('render-process-gone');
   await g.controller.complete();
 });
+
+test('packaged version comes from the release record with a legacy shell fallback', t => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { releaseVersion } = require('../splash-controller.cjs');
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'release-'));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  const app = { isPackaged: true, getVersion: () => "2.0.0" };
+  assert.equal(releaseVersion(app, dir), "2.0.0");
+  fs.writeFileSync(path.join(dir, 'release.json'), JSON.stringify({version:"2.0.1-beta.42"}));
+  assert.equal(releaseVersion(app, dir), "2.0.1-beta.42");
+  require('../splash-controller.cjs').setReleaseVersion(app, "2.0.1-beta.43");
+  assert.equal(releaseVersion(app, dir), "2.0.1-beta.43");
+});

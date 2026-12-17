@@ -16,6 +16,8 @@ import zipfile
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
+
+from core.resource_paths import resource_path
 from typing import Iterable
 
 import numpy as np
@@ -405,8 +407,8 @@ def _compose_preview_grid(
 
 def _resolve_colorchecker_bundle() -> tuple[Path | None, Path | None]:
     candidates = [
-        Path("reference/ChromaPrint3D/modeling/data/ColorChecker"),
-        Path("assets/ColorChecker"),
+        resource_path("reference/ChromaPrint3D/modeling/data/ColorChecker"),
+        resource_path("assets/ColorChecker"),
     ]
     for root in candidates:
         ref_json = root / "ColorCheckerjson.json"

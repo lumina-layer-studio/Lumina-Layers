@@ -21,8 +21,9 @@ import numpy as np
 import cv2
 
 from config import get_asset_path
+from core.resource_paths import resource_path
 
-REFERENCE_REPO_ROOT = Path("reference/ChromaPrint3D").resolve()
+REFERENCE_REPO_ROOT = resource_path("reference/ChromaPrint3D")
 REFERENCE_DATA_ROOT = REFERENCE_REPO_ROOT / "data"
 _INT32_MIN = -(2**31)
 _INT32_MAX = 2**31 - 1
@@ -57,10 +58,7 @@ def _resolve_bundled_reference_repo_root() -> Path | None:
     try:
         return Path(get_asset_path(os.path.join(_BUNDLED_REFERENCE_REPO_RELATIVE, "data"))).resolve().parent
     except FileNotFoundError:
-        candidate = Path("assets", _BUNDLED_REFERENCE_REPO_RELATIVE).resolve()
-        if candidate.joinpath("data").exists():
-            return candidate
-    return None
+        return None
 
 
 def iter_reference_repo_candidates() -> tuple[Path, ...]:

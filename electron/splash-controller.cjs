@@ -1,5 +1,27 @@
 const path = require('node:path');
 const fs = require('node:fs');
+const selectedVersions = new WeakMap();
+const validVersion = version => typeof version === 'string' && /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?$/.test(version);
+
+function setReleaseVersion(app, version) {
+  if (!validVersion(version)) throw new Error("Invalid desktop release version");
+  selectedVersions.set(app, version);
+}
+
+function releaseVersion(app, resources = process.resourcesPath) {
+  if (selectedVersions.has(app)) return selectedVersions.get(app);
+  if (app.isPackaged && resources) {
+    try {
+      const { version } = JSON.parse(fs.readFileSync(path.join(resources, 'release.json'), 'utf8'));
+      if (validVersion(version)) return version;
+      throw new Error("Invalid desktop release version");
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  return app.getVersion();
+}
+
 const texts = require('./splash-text.json');
 
 // The Studio process owns the complete splash lifecycle, including the final hold.
@@ -16,7 +38,7 @@ function createSplashController({ BrowserWindow, ipcMain, app, language = 'zh', 
     webPreferences: { preload: path.join(__dirname, 'splash-preload.cjs'), contextIsolation: true,
       nodeIntegration: false, sandbox: true, backgroundThrottling: false } });
   const snapshot = () => ({ checkpoint, ready, elapsedMs: Date.now() - started, history,
-    version: app.getVersion(), text: Object.fromEntries(Object.entries(texts).map(([key, value]) => [key, value[language] || value.en])) });
+    version: releaseVersion(app), text: Object.fromEntries(Object.entries(texts).map(([key, value]) => [key, value[language] || value.en])) });
   const trusted = event => event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame;
   const finish = () => {
     if (finished) return;
@@ -57,4 +79,4 @@ function createSplashController({ BrowserWindow, ipcMain, app, language = 'zh', 
     close() { finish(); if (!window.isDestroyed()) window.close(); },
   };
 }
-module.exports = { createSplashController };
+module.exports = { createSplashController, releaseVersion, setReleaseVersion };

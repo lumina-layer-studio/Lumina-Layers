@@ -15,6 +15,7 @@ from typing import Any
 
 from config import MATERIALS_DIR, TEMP_DIR
 from core.filament_display import filament_display
+from core.resource_paths import seed_path as packaged_seed_path
 from core.resource_seed import (
     initialize_seed,
     read_seed_state,
@@ -63,10 +64,7 @@ def _materials_root_has_user_content(root: Path) -> bool:
 
 
 def _local_seed_path() -> Path:
-    configured = os.environ.get("LUMINA_MATERIALS_SEED_PATH", "").strip()
-    if configured:
-        return Path(configured).expanduser()
-    return Path(__file__).resolve().parent.parent / "resources/materials" / _DEFAULT_SEED_FILENAME
+    return packaged_seed_path("materials")
 
 
 def _download_seed(seed_url: str) -> Path:

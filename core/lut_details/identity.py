@@ -7,6 +7,8 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+from core.resource_paths import resource_path
+
 from core.lut_details.aliases import AliasResolver
 
 
@@ -16,7 +18,7 @@ def _default_alias_resolver() -> AliasResolver:
     每个进程只加载一次默认 LUT 别名解析器。
     """
 
-    alias_path = Path(__file__).resolve().parents[2] / "assets" / "lut_details_aliases.json"
+    alias_path = resource_path("assets/lut_details_aliases.json")
     return AliasResolver.from_file(alias_path)
 
 

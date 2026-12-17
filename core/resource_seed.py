@@ -11,6 +11,20 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from core.resource_paths import offline_root
+
+
+def _descriptor(path: Path, family: str) -> Path:
+    if os.environ.get("LUMINA_OFFLINE_RESOURCES_DIR"):
+        root = offline_root()
+        if path.resolve() != root / family / f"lumina-{family}-seed.zip":
+            raise ValueError("Seed is outside its packaged resource directory")
+        descriptor = root / "resource-release.json"
+        if not descriptor.is_file() or descriptor.is_symlink():
+            raise ValueError("Missing packaged resource descriptor")
+        return descriptor
+    return path.parent.parent / "resource-release.json"
+
 
 class SeedBusyError(RuntimeError):
     """Another application instance is initializing this library."""
@@ -23,7 +37,7 @@ def seed_catalog_signature(path: Path, family: str) -> tuple[Any, ...]:
         stat = file.stat()
         return stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
-    descriptor = path.parent.parent / "resource-release.json"
+    descriptor = _descriptor(path, family)
     return (
         marker(path),
         marker(descriptor) if descriptor.exists() else None,
@@ -36,7 +50,7 @@ def verify_seed_release(path: Path, family: str) -> str | None:
 
     Standalone user-supplied legacy seeds remain supported without a descriptor.
     """
-    descriptor = path.parent.parent / "resource-release.json"
+    descriptor = _descriptor(path, family)
     version = None
     artifact = None
     if descriptor.exists():

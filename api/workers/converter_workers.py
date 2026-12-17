@@ -1332,6 +1332,9 @@ def worker_generate_model(
             "fridge_magnet_count": len(normalized_params.get("fridge_magnets") or []),
             "enable_relief": normalized_params.get("enable_relief"),
             "enable_outline": normalized_params.get("enable_outline"),
+            "outline_width": normalized_params.get("outline_width"),
+            "enable_inner_outline": normalized_params.get("enable_inner_outline"),
+            "inner_outline_width": normalized_params.get("inner_outline_width"),
             "enable_cloisonne": normalized_params.get("enable_cloisonne"),
         },
     )
@@ -1351,20 +1354,28 @@ def worker_generate_model(
     )
     if (
         _modeling_mode_value == "vector"
-        and bool(normalized_params.get("enable_outline"))
+        and (
+            normalized_params.get("enable_outline")
+            or normalized_params.get("enable_inner_outline")
+        )
     ):
-        _outline_width_raw = normalized_params.get("outline_width")
+        from core.outline_geometry import outline_widths
+
         try:
-            _outline_width_value: float | None = float(_outline_width_raw)
+            outer_width, inner_width = outline_widths(normalized_params)
         except (TypeError, ValueError):
-            _outline_width_value = None
+            # Diagnostics must not fail a request before the converter can
+            # validate its parameters.
+            outer_width = inner_width = 0.0
         log.debug(
             "Vector outline normalized",
             extra={
                 "event": "vector_outline_normalized",
                 "modeling_mode": "vector",
-                "enable_outline": True,
-                "outline_width": _outline_width_value,
+                "enable_outline": bool(outer_width),
+                "outline_width": outer_width or None,
+                "enable_inner_outline": bool(inner_width),
+                "inner_outline_width": inner_width or None,
             },
         )
     export_transform_metadata: dict[str, object] = {}

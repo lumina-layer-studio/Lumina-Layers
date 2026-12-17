@@ -426,6 +426,8 @@ def test_model_surface_vector_request_is_never_silently_downgraded(tmp_path):
             "enable_relief": True,
             "enable_cloisonne": True,
             "enable_coating": True,
+            "enable_outline": True,
+            "enable_inner_outline": True,
             "add_loop": True,
             "loop_pos": "top",
         },
@@ -436,6 +438,8 @@ def test_model_surface_vector_request_is_never_silently_downgraded(tmp_path):
     assert worker_params["converter_params"]["enable_relief"] is False
     assert worker_params["converter_params"]["enable_cloisonne"] is False
     assert worker_params["converter_params"]["enable_coating"] is False
+    assert worker_params["converter_params"]["enable_outline"] is False
+    assert worker_params["converter_params"]["enable_inner_outline"] is False
     assert worker_params["converter_params"]["backing_infill_density_percent"] == 100
 
     optical_layers = 4

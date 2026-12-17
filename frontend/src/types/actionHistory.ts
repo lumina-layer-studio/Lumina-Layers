@@ -169,12 +169,13 @@ export interface AdvancedParamsRelief {
  * Outline / border settings.
  * 描边设置。
  *
- * When `enable_outline` is `false`, `outline_width` is `null`.
- * enable_outline 为 false 时，outline_width 为 null。
+ * Disabled outlines record a null width. Older snapshots omit inner settings.
  */
 export interface AdvancedParamsOutline {
   enable_outline: boolean;
   outline_width: number | null;
+  enable_inner_outline?: boolean;
+  inner_outline_width?: number | null;
 }
 
 /**

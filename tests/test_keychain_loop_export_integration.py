@@ -382,3 +382,51 @@ def test_large_format_archives_contain_no_keychain_part(ring_export_source, keyc
                 parts = settings.findall(".//part/metadata[@key='name']")
                 assert parts
                 assert all(part.get("value") != "Keychain_Loop" for part in parts), name
+
+
+@pytest.mark.parametrize(("outer", "inner", "area_per_tile"), [
+    (False, True, 72.0),
+    (True, False, 168.0),
+])
+def test_large_format_raster_outline_keeps_global_hole_at_seam(
+    ring_export_source, keychain_api, outer, inner, area_per_tile,
+) -> None:
+    _, lut = ring_export_source
+    image = Image.new("RGBA", (80, 80), "red")
+    image.paste((0, 0, 0, 0), (20, 20, 60, 60))
+    source = lut.with_name("frame.png")
+    image.save(source)
+    mode = config.ModelingMode.HIGH_FIDELITY
+    client, create_session, registry = keychain_api
+    session = create_session(source, lut, mode, 40)
+    params = {
+        **_review_parameters(mode, "Single-sided", 0, 0),
+        "target_width_mm": 40, "add_loop": False,
+        "enable_outline": outer, "outline_width": 2.0,
+        "enable_inner_outline": inner, "inner_outline_width": 2.0,
+    }
+    response = client.post("/api/convert/generate-large-format", json={
+        "session_id": session,
+        "params": {"tile_width_mm": 20, "tile_height_mm": 50, "params": params},
+    })
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["tile_count"] == 2
+    assert result["failed_tiles"] == []
+    output = registry.resolve(result["download_url"].rsplit("/", 1)[-1])
+    assert output is not None
+    with ZipFile(output[0]) as bundle:
+        tiles = [name for name in bundle.namelist() if name.endswith(".3mf")]
+        assert len(tiles) == 2
+        for name in tiles:
+            scene = trimesh.load_scene(BytesIO(bundle.read(name)), file_type="3mf", process=False)
+            outlines = [mesh for key, mesh in scene.geometry.items() if "Outline" in key]
+            assert len(outlines) == 1, (name, list(scene.geometry))
+            outline, = outlines
+            assert outline.is_volume
+            # Half of a 20 x 20 hole's 2 mm inner ring, or half of the
+            # original 40 x 40 exterior ring. No ring belongs on the seam.
+            assert outline.volume / outline.extents[2] == pytest.approx(area_per_tile, abs=0.05)
+            assert sorted(outline.extents[:2]) == pytest.approx(
+                [10, 20] if inner else [22, 44], abs=0.05,
+            )

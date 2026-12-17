@@ -2,6 +2,7 @@ import { useConverterStore } from "../../stores/converter";
 import { useI18n } from "../../i18n/context";
 import Checkbox from "../ui/Checkbox";
 import Slider from "../ui/Slider";
+import { dependentGroupClass } from "../ui/panelPrimitives";
 import { WIKI_DOCS } from "../../utils/wikiDocs";
 
 /**
@@ -64,17 +65,19 @@ export default function OutlineSettings() {
             wikiPath={WIKI_DOCS.outline}
           />
           {enabled && (
-            <Slider
-              label={t(widthLabel)}
-              tooltip={t("outline_width_hint")}
-              wikiPath={WIKI_DOCS.outline}
-              value={width}
-              min={0.5}
-              max={10.0}
-              step={0.1}
-              unit="mm"
-              onChange={resize}
-            />
+            <div className={dependentGroupClass}>
+              <Slider
+                label={t(widthLabel)}
+                tooltip={t("outline_width_hint")}
+                wikiPath={WIKI_DOCS.outline}
+                value={width}
+                min={0.5}
+                max={10.0}
+                step={0.1}
+                unit="mm"
+                onChange={resize}
+              />
+            </div>
           )}
         </div>
       ))}

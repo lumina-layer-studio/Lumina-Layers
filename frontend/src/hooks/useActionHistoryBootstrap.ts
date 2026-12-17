@@ -171,6 +171,7 @@ function installActionHistoryBridge(): () => void {
   const TRACKED_ADVANCED_PARAMS = [
     "enable_relief",
     "enable_outline",
+    "enable_inner_outline",
     "enable_cloisonne",
     "enable_fridge_magnet",
     "high_precision_3d_preview",
@@ -200,6 +201,34 @@ function installActionHistoryBridge(): () => void {
   // one entry carrying the final value.
   // 滑条每帧都会 onChange；此处通过静默窗口模拟 onChangeCommitted，
   // 快速拖动会合并为一条记录、记录最终值。
+  const unsubOutlineWidths = (["outline_width", "inner_outline_width"] as const).map((field) => {
+    let timer: number | null = null;
+    let initial: number;
+    const unsubscribe = useConverterStore.subscribe(
+      (s) => s[field],
+      (next, prev) => {
+        if (next === prev) return;
+        if (timer === null) {
+          initial = prev;
+        } else {
+          window.clearTimeout(timer);
+        }
+        timer = window.setTimeout(() => {
+          timer = null;
+          if (next === initial) return;
+          pushAction({
+            action_type: "advanced_param_change",
+            changed_fields: { [field]: { from: initial, to: next } },
+          });
+        }, SLIDER_COMMIT_DEBOUNCE_MS);
+      },
+    );
+    return () => {
+      unsubscribe();
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  });
+
   let layerCountTimer: number | null = null;
   let layerCountInitial: number | null = null;
   const unsubLayerCount = useConverterStore.subscribe(
@@ -326,6 +355,7 @@ function installActionHistoryBridge(): () => void {
     unsubSource();
     unsubMaterials();
     unsubToggles.forEach((unsub) => unsub());
+    unsubOutlineWidths.forEach((unsub) => unsub());
     unsubLayerCount();
     unsubLayerHeight();
     unsubTab();

@@ -7319,6 +7319,8 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           quantize_colors: previewParams.quantize_colors,
           enable_outline: previewParams.enable_outline,
           outline_width: previewParams.outline_width,
+          enable_inner_outline: previewParams.enable_inner_outline,
+          inner_outline_width: previewParams.inner_outline_width,
         });
         const response = await apiConvertPreview(
           imageFile,

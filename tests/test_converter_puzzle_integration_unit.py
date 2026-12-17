@@ -446,6 +446,109 @@ def _seed_backed_puzzle(
     return session_id, layers, color_mode
 
 
+@pytest.mark.parametrize("inner_only", [True, False])
+def test_puzzle_3mf_keeps_global_outline_sides_at_a_cut_through_a_hole(
+    puzzle_harness, tmp_path, monkeypatch, inner_only: bool,
+) -> None:
+    """Inspect real piece 3MFs and their assembled printable footprints."""
+    from api.workers.converter_workers import _batch_extract_slots_from_3mf
+    from config import LUTMetadata, PaletteEntry
+    from utils.lut_manager import LUTManager
+
+    for field in (
+        "config.TEMP_DIR", "core.pipeline.s04_debug_preview.OUTPUT_DIR",
+        "core.pipeline.s09_export_3mf.MODELS_DIR", "core.pipeline.s10_color_recipe.OUTPUT_DIR",
+        "core.pipeline.s11_glb_preview.OUTPUT_DIR",
+    ):
+        monkeypatch.setattr(field, str(tmp_path))
+    monkeypatch.setattr("utils.stats.Stats._file", str(tmp_path / "stats.txt"))
+    monkeypatch.setattr(puzzle_router, "_batch_extract_slots_from_3mf", _batch_extract_slots_from_3mf)
+
+    store = puzzle_harness["store"]
+    session_id = _seed_puzzle_generate_session(store, tmp_path)
+    session = store.get(session_id)
+    cache = session["preview_cache"]
+    solid = cache["mask_solid"]
+    solid[20:48, 42:78] = False  # 14.4 x 11.2 mm enclosed hole, intersected by the shared cut.
+    rgba = cache["preview_rgba"]
+    rgba[..., :3] = cache["matched_rgb"][:] = [255, 0, 0]
+    rgba[..., 3] = solid.astype(np.uint8) * 255
+    Image.fromarray(rgba).save(session["image_path"])
+    lut_path = tmp_path / "outline-colors.npz"
+    color_mode = "4-Color (RYBW)"
+    colors = np.array([[255, 255, 255], [255, 0, 0]], dtype=np.uint8)
+    LUTManager.save_npz_with_metadata(
+        str(lut_path), colors, np.array([[0] * 5, [1] * 5], dtype=np.int32),
+        LUTMetadata(color_mode=color_mode, max_color_layers=5, palette=[
+            PaletteEntry(color="White", material="PLA"), PaletteEntry(color="Red", material="PLA"),
+        ]),
+    )
+    store.put(session_id, "lut_path", str(lut_path))
+
+    outline_footprints = []
+
+    def run_and_inspect(worker, image_path, lut_path, params):
+        outcome = worker(image_path, lut_path, params)
+        path = params["export_only_3mf_path"]
+        with ZipFile(path) as piece:
+            settings = ElementTree.fromstring(piece.read("Metadata/model_settings.config"))
+            assert len(settings.findall(".//part/metadata[@key='name'][@value='Outline']")) == 1
+        scene = trimesh.load_scene(path, process=False)
+        outline = [mesh for name, mesh in scene.geometry.items() if "Outline" in name]
+        assert len(outline) == 1
+        triangles = outline[0].triangles
+        flat = triangles[np.ptp(triangles[:, :, 2], axis=1) < 1e-6]
+        x0, _, _, y1 = json.loads(Path(params["piece_boundary_geometry_path"]).read_text())["bbox_px"]
+        offset = np.array([x0 * 0.4, 32.0 - y1 * 0.4])
+        footprint = shapely.union_all(shapely.polygons(flat[:, :, :2] + offset))
+        assert not footprint.is_empty
+        outline_footprints.append(footprint)
+        return outcome
+
+    puzzle_harness["pool"].submit = AsyncMock(side_effect=run_and_inspect)
+    body = _generate_puzzle_body(session_id)
+    body["params"].update(rows=1, cols=2, target_height_mm=32.0)
+    body["params"]["params"].update(
+        target_width_mm=48.0, color_mode=color_mode, printer_id="bambu-p1s",
+        enable_outline=not inner_only, outline_width=2.0,
+        enable_inner_outline=inner_only, inner_outline_width=2.0,
+        enable_wipe_tower_auto_placement=False,
+    )
+    response = puzzle_harness["client"].post("/api/convert/generate-puzzle", json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["piece_count"] == 2
+    path, _ = puzzle_harness["registry"].resolve(response.json()["download_url"].rsplit("/", 1)[-1])
+    with ZipFile(path) as assembly:
+        assert assembly.testzip() is None
+
+    assembled_faces = trimesh.load_scene(path, process=False).to_geometry().triangles
+    horizontal = assembled_faces[np.ptp(assembled_faces[:, :, 2], axis=1) < 1e-6]
+    assembled_coverage = shapely.polygons(horizontal[:, :, :2])
+
+    def assembled_covers(x: float, y: float) -> bool:
+        return bool(shapely.intersects_xy(assembled_coverage, x, y).any())
+
+    assert assembled_covers(18.2, 23.0) is inner_only
+    assert assembled_covers(29.8, 23.0) is inner_only
+    assert not assembled_covers(24.0, 18.4)
+    assert len(outline_footprints) == 2
+    left, right = sorted(outline_footprints, key=lambda geometry: geometry.centroid.x)
+    hole = shapely.box(16.8, 12.8, 31.2, 24.0)
+    # A half-grid numerical tolerance avoids false overlap from floating-point
+    # serialization while detecting a missing connector clearance by area.
+    assert left.intersection(right).area < 0.01
+    assert left.distance(right) > 0.02
+    if inner_only:
+        assert left.covers(shapely.Point(18.2, 23.0))
+        assert right.covers(shapely.Point(29.8, 23.0))
+        assert not left.union(right).covers(shapely.Point(24.0, 18.4))
+        assert left.union(right).difference(hole.buffer(0.05)).area < 0.01
+    else:
+        assert left.union(right).intersection(hole.buffer(-0.05)).area < 0.01
+        assert left.covers(shapely.Point(-1.0, 16.0))
+        assert right.covers(shapely.Point(49.0, 16.0))
+
+
 @pytest.mark.parametrize("case", [
     "lut", "five_color", "cloisonne", "fixed_material", "dynamic_material", "color_relief", "heightmap_relief",
     "lut_fine_layers", "lut_inherited_fine_layers",

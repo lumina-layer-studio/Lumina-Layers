@@ -160,6 +160,7 @@ class TestParameterAnnotations:
             "color_mode", "modeling_mode", "quantize_colors",
             "color_layers", "layer_height_mm", "enable_cleanup",
             "enable_outline", "outline_width",
+            "enable_inner_outline", "inner_outline_width",
             "svg_pixels_per_mm", "is_dark",
             "model_enable", "model_only", "model_threshold", "model_margin",
             "hue_weight", "chroma_gate", "use_lut_constrained",

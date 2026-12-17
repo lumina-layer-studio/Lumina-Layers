@@ -58,6 +58,7 @@ from config import ModelingMode as CoreModelingMode
 from config import LUTMetadata, MIN_PRINTABLE_ALPHA, TEMP_DIR, get_printer_profile, get_source_kind
 from core.errors import CloisonneSolidError
 from core.mesh_generators import rasterize_boundary_geometry
+from core.outline_geometry import outline_widths
 from core.preview_analysis_cache import REQUIRED_PREVIEW_ANALYSIS_REUSE
 from core.projects.export import embed_project_in_generated_file
 from .export_materials import require_material_selection
@@ -67,6 +68,8 @@ from core.puzzle import (
     PuzzlePiece,
     build_puzzle_layout,
     export_piece_boundary_geometry,
+    plan_puzzle_outlines,
+    puzzle_outline_worker_geometry,
     rasterize_piece_mask,
     render_assembly_overview,
     render_puzzle_overlay,
@@ -1030,6 +1033,13 @@ async def _generate_puzzle_in_workspace(
     free_color_set = _resolve_free_color_set(session_data, generate_params)
     relief_global_max_height = _resolve_relief_global_max_height(session_data, generate_params)
     common_worker_params = build_common_generation_params(generate_params)
+    outline_regions = plan_puzzle_outlines(
+        layout,
+        *outline_widths(common_worker_params),
+        # A boundary cell is emitted around its centre sample. Reserve its
+        # half diagonal in addition to the nominal mating clearance.
+        clearance_mm=_PUZZLE_BOUNDARY_INSET_MM + np.sqrt(2) / (2 * _PUZZLE_WORKER_PIXELS_PER_MM),
+    )
     if material_puzzle_analysis is None:
         color_layers, layer_height_mm = _resolve_effective_cached_layer_settings(
             cache=cache,
@@ -1167,6 +1177,12 @@ async def _generate_puzzle_in_workspace(
             "material_max_layer_count": dynamic_material_settings[2],
             "material_delta_e00_tolerance": dynamic_material_settings[3],
         }
+        if piece.label in outline_regions:
+            outline_path = work_dir / f"{piece_prefix}outline.wkb"
+            outline_path.write_bytes(puzzle_outline_worker_geometry(
+                outline_regions[piece.label], piece, (assets.rgba.shape[1], assets.rgba.shape[0]),
+            ).wkb)
+            worker_params["piece_outline_geometry_path"] = str(outline_path)
         if assets.backing_mask is not None:
             worker_params["backing_mask_path"] = _save_npy_array(
                 work_dir / f"{piece_prefix}backing.npy", assets.backing_mask,

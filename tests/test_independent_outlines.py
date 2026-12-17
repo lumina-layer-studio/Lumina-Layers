@@ -7,7 +7,7 @@ import pytest
 from shapely.geometry import box
 from shapely.ops import unary_union
 
-from core.outline_geometry import expand_outline, outline_widths
+from core.outline_geometry import expand_outline, outline_pixels, outline_widths
 from core.pipeline.s08_auxiliary_meshes import (
     _dilate_mask_with_outline_padding,
     _generate_outline_mesh,
@@ -72,3 +72,9 @@ def test_vector_island_and_cached_widths() -> None:
     assert resolve_structure_plan(analysis, 0.8, 1.2) is both
     with pytest.raises(ValueError, match="Rebuild"):
         resolve_structure_plan(analysis, 0.8, 0)
+
+
+def test_raster_half_cell_rounds_up_like_the_frontend() -> None:
+    assert outline_pixels(1.0, 0.4) == 3
+    assert outline_pixels(0.5, 0.2) == 3
+    assert outline_pixels(0, 0.2) == 0

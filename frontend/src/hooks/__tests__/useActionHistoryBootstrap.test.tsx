@@ -192,6 +192,7 @@ describe("useActionHistoryBootstrap — advanced_params", () => {
   const TRACKED_TOGGLE_FIELDS = [
     "enable_relief",
     "enable_outline",
+    "enable_inner_outline",
     "enable_cloisonne",
     "enable_fridge_magnet",
     "puzzleEnabled",
@@ -293,6 +294,26 @@ describe("useActionHistoryBootstrap — advanced_params", () => {
       }
     },
   );
+
+  it("records one width change per outline slider drag", () => {
+    useConverterStore.setState({ outline_width: 2, inner_outline_width: 2 });
+    const { unmount } = renderHook(() => useActionHistoryBootstrap());
+    try {
+      act(() => {
+        useConverterStore.setState({ outline_width: 2.1, inner_outline_width: 2.4 });
+        useConverterStore.setState({ outline_width: 2.2, inner_outline_width: 2.8 });
+        vi.runOnlyPendingTimers();
+      });
+      const entries = useActionHistoryStore.getState().history
+        .filter((entry) => entry.action_type === "advanced_param_change");
+      expect(entries.map((entry) => entry.changed_fields)).toEqual([
+        { outline_width: { from: 2, to: 2.2 } },
+        { inner_outline_width: { from: 2, to: 2.8 } },
+      ]);
+    } finally {
+      unmount();
+    }
+  });
 
   it("setting a toggle to its existing value produces zero entries", () => {
     const { unmount } = renderHook(() => useActionHistoryBootstrap());

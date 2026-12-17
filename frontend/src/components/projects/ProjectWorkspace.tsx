@@ -198,7 +198,7 @@ export default function ProjectWorkspace({ children, className = "px-4", style }
     <ProjectResourceLeases />
     {deviceKind && <ProjectDeviceDialog kind={deviceKind} onClose={() => setDeviceKind(null)} />}
     <div ref={toolbarRow} data-testid="workspace-toolbar" style={style} className={`relative z-40 flex min-h-11 shrink-0 items-center gap-4 border-b panel-divider bg-slate-200 py-1 dark:bg-slate-950 ${className}`}>
-      <div data-testid="sub-tab-row" className={`flex min-w-0 flex-1 items-center ${subTabRowJustifyClass(alignment)}`}>{children}</div>
+      <div data-testid="sub-tab-row" className={`flex min-w-0 flex-1 items-center ${activeTab === "converter" ? "justify-start" : subTabRowJustifyClass(alignment)}`}>{children}</div>
       {(catalogKind || showProjectToolbar) && (
         <div ref={toolbarActions} className="flex shrink-0 items-center gap-2">
           {catalogKind ? (

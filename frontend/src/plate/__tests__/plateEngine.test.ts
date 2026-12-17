@@ -1,0 +1,173 @@
+import { describe, expect, it } from "vitest";
+import { applyProjectCommand, createProject, fitsPlate, objectBounds } from "../document";
+import { createProjectStore } from "../store";
+import { arrangeCommand, transformCommand } from "../layout";
+import {
+  buildClearObjectParameterOverrideCommand,
+  buildSetGlobalObjectDefaultsCommand,
+  buildSetObjectParameterOverrideCommand,
+  resolveEffectiveObjectParamsForObject,
+} from "../effectiveObjectParams";
+import { computeObjectPreviewSignature } from "../platePreview";
+import type { ObjectDocument, PlatePlan, SourceAsset } from "../types";
+
+function makePlate(): PlatePlan {
+  return {
+    widthMm: 256,
+    heightMm: 256,
+    materialSlots: [],
+    recipeLibraryVersion: null,
+    zBoundariesUm: [0, 80, 160, 360, 560, 760],
+    stackingDirection: "bottom-to-top",
+    presets: { device: null, material: null, process: null },
+  };
+}
+
+function makeSource(id: string, filename: string, kind: "raster" | "svg" = "raster"): SourceAsset {
+  return {
+    id,
+    sha256: "a".repeat(63) + (kind === "svg" ? "b" : "a"),
+    filename,
+    mimeType: kind === "svg" ? "image/svg+xml" : "image/png",
+    byteLength: 1024,
+    kind,
+    width: 100,
+    height: 80,
+  };
+}
+
+function makeObject(id: string, sourceId: string, name: string): ObjectDocument {
+  return {
+    id,
+    sourceId,
+    name,
+    placement: "plate",
+    transform: {
+      xMm: 60,
+      yMm: 60,
+      widthMm: 40,
+      heightMm: 32,
+      rotationDeg: 0,
+      lockAspectRatio: true,
+    },
+    outline: { enabled: false, widthMm: 0.4 },
+    workingImage: { assetId: "a".repeat(64), revision: 0 },
+    colorEdits: [],
+    toolDrafts: {},
+    editorCheckpointAssetId: null,
+  };
+}
+
+describe("frontend/src/plate engine", () => {
+  it("resolves global defaults, object overrides, and restores inheritance", () => {
+    const base = createProject("p1", "Test Plate", makePlate());
+    const src = makeSource("s1", "photo.png");
+    const obj1 = makeObject("o1", "s1", "photo.png");
+    const obj2 = makeObject("o2", "s1", "photo-2.png");
+
+    let doc = applyProjectCommand(base, {
+      type: "import",
+      sources: [src],
+      objects: [obj1, obj2],
+    });
+
+    // Global default update propagates to both objects
+    doc = applyProjectCommand(
+      doc,
+      buildSetGlobalObjectDefaultsCommand(doc, { quantize_colors: 24, enable_outline: true }),
+    );
+    const eff1 = resolveEffectiveObjectParamsForObject(doc.objects[0], doc.plate);
+    const eff2 = resolveEffectiveObjectParamsForObject(doc.objects[1], doc.plate);
+    expect(eff1.values.quantize_colors).toBe(24);
+    expect(eff1.sources.quantize_colors).toBe("global");
+    expect(eff2.values.enable_outline).toBe(true);
+
+    // Per-object override affects only o1
+    doc = applyProjectCommand(
+      doc,
+      buildSetObjectParameterOverrideCommand(doc, "o1", { quantize_colors: 12 }),
+    );
+    const eff1Over = resolveEffectiveObjectParamsForObject(doc.objects[0], doc.plate);
+    const eff2After = resolveEffectiveObjectParamsForObject(doc.objects[1], doc.plate);
+    expect(eff1Over.values.quantize_colors).toBe(12);
+    expect(eff1Over.sources.quantize_colors).toBe("override");
+    expect(eff2After.values.quantize_colors).toBe(24);
+    expect(eff2After.sources.quantize_colors).toBe("global");
+
+    // Preview signatures differ when parameters differ
+    expect(computeObjectPreviewSignature(doc.objects[0], doc.plate)).not.toBe(
+      computeObjectPreviewSignature(doc.objects[1], doc.plate),
+    );
+
+    // Clear override restores global inheritance
+    doc = applyProjectCommand(
+      doc,
+      buildClearObjectParameterOverrideCommand(doc, "o1", ["quantize_colors"]),
+    );
+    const eff1Cleared = resolveEffectiveObjectParamsForObject(doc.objects[0], doc.plate);
+    expect(eff1Cleared.values.quantize_colors).toBe(24);
+    expect(eff1Cleared.sources.quantize_colors).toBe("global");
+  });
+
+  it("supports layout transforms, auto-arrange, bounds checking, and Undo/Redo", () => {
+    const store = createProjectStore(createProject("p2", "Layout Plate", makePlate()));
+    const srcA = makeSource("sA", "a.png", "raster");
+    const srcB = makeSource("sB", "b.svg", "svg");
+    store.getState().execute({
+      type: "import",
+      sources: [srcA, srcB],
+      objects: [makeObject("oA", "sA", "a.png"), makeObject("oB", "sB", "b.svg")],
+    });
+
+    // Arrange separates overlapping objects on the plate
+    store.getState().execute(arrangeCommand(store.getState().document, 6));
+    const [a, b] = store.getState().document.objects;
+    expect(fitsPlate(a, store.getState().document.plate)).toBe(true);
+    expect(fitsPlate(b, store.getState().document.plate)).toBe(true);
+    const boundsA = objectBounds(a);
+    const boundsB = objectBounds(b);
+    expect(boundsB.minX >= boundsA.maxX - 1e-6 || boundsB.minY >= boundsA.maxY - 1e-6).toBe(true);
+
+    // Rotate 90 degrees swaps bounding box dimensions
+    store.getState().execute(transformCommand(a, { rotationDeg: 90 }));
+    const rotated = store.getState().document.objects[0];
+    const rBounds = objectBounds(rotated);
+    expect(rBounds.widthMm).toBeCloseTo(32, 3);
+    expect(rBounds.heightMm).toBeCloseTo(40, 3);
+
+    // Undo restores rotation
+    store.getState().undo();
+    expect(store.getState().document.objects[0].transform.rotationDeg).toBe(0);
+    store.getState().redo();
+    expect(store.getState().document.objects[0].transform.rotationDeg).toBe(90);
+  });
+
+  it("supports in-place replace-object-source with Undo/Redo", () => {
+    const store = createProjectStore(createProject("p3", "Replace Plate", makePlate()));
+    const srcOld = makeSource("sOld", "old.png", "raster");
+    const obj = makeObject("o1", "sOld", "old.png");
+    store.getState().execute({
+      type: "import",
+      sources: [srcOld],
+      objects: [obj],
+    });
+
+    const srcNew = makeSource("sNew", "new.svg", "svg");
+    store.getState().execute({
+      type: "replace-object-source",
+      objectId: "o1",
+      source: srcNew,
+      changes: {
+        name: "new.svg",
+        workingImage: { assetId: srcNew.sha256, revision: 1 },
+      },
+    });
+    expect(store.getState().document.objects[0].name).toBe("new.svg");
+    expect(store.getState().document.objects[0].sourceId).toBe("sNew");
+    expect(store.getState().document.objects[0].transform.xMm).toBe(60);
+
+    store.getState().undo();
+    expect(store.getState().document.objects[0].name).toBe("old.png");
+    expect(store.getState().document.objects[0].sourceId).toBe("sOld");
+  });
+});

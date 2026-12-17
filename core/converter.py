@@ -379,6 +379,7 @@ def convert_image_to_3d(
     materials_dir: Optional[str] = None,
     cached_raster_pixel_scale: float | None = None,
     managed_download: dict[str, str] | None = None,
+    plate_z_boundaries_um: Optional[List[int]] = None,
     material_backing_material_dir_name: str | None = None,
 ) -> tuple[str | None, str | None, Image.Image | None, str, str | None]:
     """Main conversion function: Convert image to 3D model.
@@ -587,6 +588,9 @@ def convert_image_to_3d(
         "svg_hole_max_area_mm2": svg_hole_max_area_mm2,
         "svg_hole_max_width_mm": svg_hole_max_width_mm,
         "batch_preview": batch_preview,
+        "plate_z_boundaries_um": (
+            list(plate_z_boundaries_um) if plate_z_boundaries_um is not None else None
+        ),
     }
     ctx = build_image_model_context(progress=progress, **ctx)
     _raise_dynamic_material_pipeline_error(ctx)
@@ -863,6 +867,7 @@ def generate_final_model(
     materials_dir: Optional[str] = None,
     cached_raster_pixel_scale: float | None = None,
     managed_download: dict[str, str] | None = None,
+    plate_z_boundaries_um: Optional[List[int]] = None,
     material_backing_material_dir_name: str | None = None,
 ) -> tuple[str | None, str | None, Image.Image | None, str, str | None]:
     """Wrapper function for generating final model.
@@ -1103,6 +1108,7 @@ def generate_final_model(
         export_transform_metadata=export_transform_metadata,
         export_only_3mf_path=export_only_3mf_path,
         managed_download=managed_download,
+        plate_z_boundaries_um=plate_z_boundaries_um,
     )
 
 

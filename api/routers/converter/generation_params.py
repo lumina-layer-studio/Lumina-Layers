@@ -117,4 +117,9 @@ def build_generation_worker_params(request: ConvertGenerateRequest) -> dict:
         "auto_dynamic_range": request.auto_dynamic_range,
         "high_precision_3d_preview": request.high_precision_3d_preview,
         "custom_3mf_template_id": request.custom_3mf_template_id,
+        "plate_z_boundaries_um": (
+            list(request.plate_z_boundaries_um)
+            if request.plate_z_boundaries_um is not None
+            else None
+        ),
     }

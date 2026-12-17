@@ -150,6 +150,7 @@ jobs:
           python -m pytest
           tests/test_fridge_cavity_intervals_unit.py
           tests/test_vector_glb_v2_kernel_unit.py
+          tests/test_vector_glb_v2_buffers_unit.py
           tests/test_layered_surface_mesh_unit.py
           tests/test_layered_surface_mesh_properties.py
           tests/test_unified_layered_meshing_integration.py
@@ -236,6 +237,7 @@ jobs:
           python -m pytest
           tests/test_fridge_cavity_intervals_unit.py
           tests/test_vector_glb_v2_kernel_unit.py
+          tests/test_vector_glb_v2_buffers_unit.py
           tests/test_geos_buffer_fast_unit.py
           tests/test_vector_engine_fixes_unit.py
           tests/test_layered_surface_mesh_unit.py

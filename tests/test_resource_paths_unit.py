@@ -1,10 +1,9 @@
+import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from config import get_asset_path
-from core import resource_paths
 from core.resource_paths import resource_path, seed_path
 from core.resource_seed import verify_seed_release
 
@@ -12,7 +11,7 @@ from core.resource_seed import verify_seed_release
 def test_business_root_and_cwd_are_not_assets(monkeypatch, tmp_path):
     internal = tmp_path / "backend/_internal"
     internal.mkdir(parents=True)
-    monkeypatch.setattr(resource_paths, "sys", SimpleNamespace(_MEIPASS=str(internal)))
+    monkeypatch.setattr(sys, "_MEIPASS", str(internal), raising=False)
     monkeypatch.chdir(tmp_path)
     (tmp_path / "assets").mkdir()
     (tmp_path / "assets/a").touch()

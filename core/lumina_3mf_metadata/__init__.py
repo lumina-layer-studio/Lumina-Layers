@@ -15,9 +15,11 @@ from .optics import (
 )
 from .schema import (
     LUMINA_MATERIALS_V2_JSON_SCHEMA,
+    is_safe_label,
     normalize_hex_colour,
     normalize_nfc,
     parse_strict_json_bytes,
+    sanitize_safe_label,
     serialize_v2_document_dict,
     validate_v2_document_dict,
 )
@@ -30,6 +32,7 @@ from .types import (
     LUMINA_MATERIALS_SCHEMA,
     LUMINA_MATERIALS_SCHEMA_VERSION,
     MAX_ID_LENGTH,
+    MAX_JSON_NESTING_DEPTH,
     MAX_LABEL_LENGTH,
     MAX_SLOTS,
     STAGE_A_MODEL_ID,
@@ -43,6 +46,7 @@ from .types import (
     SlotMetadata,
     StageAOpticalProfile,
     ValidationError,
+    freeze_json_value,
 )
 
 __all__ = [
@@ -57,6 +61,7 @@ __all__ = [
     "LUMINA_MATERIALS_V2_JSON_SCHEMA",
     "LuminaMaterialsDocument",
     "MAX_ID_LENGTH",
+    "MAX_JSON_NESTING_DEPTH",
     "MAX_LABEL_LENGTH",
     "MAX_SLOTS",
     "MaterialExportIdentity",
@@ -72,12 +77,15 @@ __all__ = [
     "ValidationError",
     "build_lumina_materials_v2_bytes",
     "evaluate_stage_a_stack",
+    "freeze_json_value",
+    "is_safe_label",
     "linear_to_display_rgb",
     "normalize_hex_colour",
     "normalize_nfc",
     "parse_lumina_materials_bytes",
     "parse_strict_json_bytes",
     "read_lumina_materials_from_3mf_bytes",
+    "sanitize_safe_label",
     "serialize_v2_document_dict",
     "validate_v2_document_dict",
 ]

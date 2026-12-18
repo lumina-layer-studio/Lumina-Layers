@@ -5,7 +5,9 @@ Pure Python Layer 1 definitions with zero host, filesystem, or framework depende
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 LUMINA_MATERIALS_SCHEMA: str = "lumina.3mf.materials"
@@ -20,6 +22,20 @@ LINEAR_SRGB_SPACE: str = "linear_srgb"
 MAX_SLOTS: int = 4096
 MAX_ID_LENGTH: int = 128
 MAX_LABEL_LENGTH: int = 160
+MAX_JSON_NESTING_DEPTH: int = 32
+
+
+def freeze_json_value(value: Any) -> Any:
+    """Recursively convert mutable dicts/lists into read-only MappingProxyType/tuple."""
+    if isinstance(value, MappingProxyType):
+        return value
+    if isinstance(value, Mapping):
+        return MappingProxyType({k: freeze_json_value(v) for k, v in value.items()})
+    if isinstance(value, list):
+        return tuple(freeze_json_value(v) for v in value)
+    if isinstance(value, tuple):
+        return tuple(freeze_json_value(v) for v in value)
+    return value
 
 
 class ValidationError(ValueError):
@@ -104,8 +120,12 @@ class SlotMetadata:
     role: str
     native: NativeSlotFields
     ref: MaterialRef | None = None
-    profile: StageAOpticalProfile | dict[str, Any] | None = None
+    profile: StageAOpticalProfile | Mapping[str, Any] | None = None
     label: str | None = None
+
+    def __post_init__(self) -> None:
+        if isinstance(self.profile, Mapping):
+            object.__setattr__(self, "profile", freeze_json_value(self.profile))
 
 
 @dataclass(frozen=True)
@@ -136,9 +156,15 @@ class ParsedMaterialsResult:
     format_version: str  # "v2", "v1", or "unknown"
     schema_version: int | None
     document: LuminaMaterialsDocument | None = None
-    v1_payload: dict[str, Any] | None = None
-    raw_payload: dict[str, Any] | None = None
+    v1_payload: Mapping[str, Any] | None = None
+    raw_payload: Mapping[str, Any] | None = None
     warning: str | None = None
+
+    def __post_init__(self) -> None:
+        if isinstance(self.v1_payload, Mapping):
+            object.__setattr__(self, "v1_payload", freeze_json_value(self.v1_payload))
+        if isinstance(self.raw_payload, Mapping):
+            object.__setattr__(self, "raw_payload", freeze_json_value(self.raw_payload))
 
 
 @dataclass(frozen=True)
@@ -153,6 +179,7 @@ class MaterialExportIdentity:
     display_label: str | None = None
     allow_profile_export: bool = False
     source_slot_key: str | None = None
+    profile_disabled_reason: str | None = None
 
     def to_material_ref(self) -> MaterialRef | None:
         """Return a valid MaterialRef when revision identity and at least one digest exist."""

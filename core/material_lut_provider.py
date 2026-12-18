@@ -16,6 +16,7 @@ the memo automatically.
 
 from __future__ import annotations
 
+import hashlib
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -78,11 +79,11 @@ def _material_archive_state(
     directory_names: list[str],
     materials_dir: str | None,
 ) -> tuple:
-    """Read the small archive inputs so same-path replacements invalidate reuse.
-    读取小型档案输入，确保同路径覆盖也会使复用失效。
+    """Read archive inputs and sync index fingerprint so replacements and revocations invalidate reuse.
+    读取小型档案输入与同步索引指纹，确保同路径覆盖或同步权限变更都会使复用失效。
     """
     root = Path(materials_dir or MATERIALS_DIR)
-    states = []
+    states: list[object] = []
     for directory_name in directory_names:
         material_dir = root / directory_name
         for filename in ("material.json", "stage_A_parameters.json"):
@@ -91,6 +92,13 @@ def _material_archive_state(
                 states.append((path.stat().st_mtime_ns, path.read_bytes()))
             except OSError:
                 states.append(None)
+    sync_index_path = root / "_sync" / "index.json"
+    try:
+        st = sync_index_path.stat()
+        raw_index = sync_index_path.read_bytes()
+        states.append(("_sync/index.json", st.st_mtime_ns, st.st_size, hashlib.sha256(raw_index).digest()))
+    except OSError:
+        states.append(("_sync/index.json", None))
     return tuple(states)
 
 

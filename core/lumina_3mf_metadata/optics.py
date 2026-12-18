@@ -137,6 +137,8 @@ def evaluate_stage_a_stack(
 
         e_vec = _validate_finite_non_negative_triple(profile.E, name=f"layers[{idx}].profile.E")
         k_vec = _validate_finite_positive_triple(profile.k_per_mm, name=f"layers[{idx}].profile.k_per_mm")
+        _validate_finite_non_negative_triple(profile.white_c0, name=f"layers[{idx}].profile.white_c0")
+        _validate_finite_non_negative_triple(profile.black_c0, name=f"layers[{idx}].profile.black_c0")
 
         for ch in range(3):
             product = k_vec[ch] * t_val
@@ -146,8 +148,12 @@ def evaluate_stage_a_stack(
                     code="numeric_overflow",
                     path=f"layers[{idx}]",
                 )
-            decay = math.exp(-product)
-            updated = e_vec[ch] + (current[ch] - e_vec[ch]) * decay
+            if product < 0.5:
+                # Use expm1(-k*t) for small optical depth to avoid catastrophic cancellation.
+                updated = current[ch] + (current[ch] - e_vec[ch]) * math.expm1(-product)
+            else:
+                decay = math.exp(-product)
+                updated = e_vec[ch] + (current[ch] - e_vec[ch]) * decay
             if not math.isfinite(updated):
                 raise ValidationError(
                     f"layers[{idx}] recursion produced non-finite value on channel {ch}",

@@ -209,6 +209,22 @@ def run(ctx: dict) -> dict:
             },
         )
 
+        _lumina_metadata_eligible = (
+            bool(ctx.get("embed_lumina_materials_metadata", True))
+            and not bool(piece_path)
+            and not bool(plan.split_backing)
+            and not bool(plan.relief)
+            and not bool(ctx.get("batch_preview", False))
+            and str(ctx.get("material_source") or "lut") == "material_archive"
+        )
+        _lumina_metadata_kwargs = {}
+        if ctx.get("material_export_identities"):
+            if _lumina_metadata_eligible:
+                _lumina_metadata_kwargs["material_export_identities"] = ctx["material_export_identities"]
+                _lumina_metadata_kwargs["embed_lumina_materials_metadata"] = True
+            else:
+                _lumina_metadata_kwargs["embed_lumina_materials_metadata"] = False
+
         exported_path = export_scene_with_bambu_metadata(
             scene=scene,
             output_path=out_path,
@@ -219,11 +235,7 @@ def run(ctx: dict) -> dict:
             backing_output="separate_project" if plan.split_backing else "same_project",
             external_spool_material=ctx.get("external_spool_material"),
             native_filament_profiles=ctx.get("native_filament_profiles"),
-            **(
-                {"material_export_identities": ctx["material_export_identities"]}
-                if ctx.get("material_export_identities")
-                else {}
-            ),
+            **_lumina_metadata_kwargs,
             settings=print_settings,
             color_mode=color_mode,
             printer_id=ctx.get("printer_id", "bambu-h2d"),

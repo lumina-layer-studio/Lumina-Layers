@@ -191,7 +191,11 @@ def _apply_material_archive_branch(
         return "error"
 
     try:
-        from core.material_lut_synthesis import material_output_names, with_independent_backing
+        from core.material_lut_synthesis import (
+            material_output_names,
+            verify_locked_material_revisions,
+            with_independent_backing,
+        )
 
         backing = ctx.get("material_backing_material_dir_name")
         output_names = material_output_names(selected_materials, backing)
@@ -199,6 +203,13 @@ def _apply_material_archive_branch(
     except (FileNotFoundError, ValueError) as exc:
         ctx["error"] = f"[ERROR] Failed to load materials: {exc}"
         return "error"
+
+    locked_revisions = ctx.get("selected_material_revisions")
+    if isinstance(locked_revisions, (list, tuple)) and locked_revisions:
+        mismatch_error = verify_locked_material_revisions(locked_revisions, materials)
+        if mismatch_error is not None:
+            ctx["error"] = f"[ERROR] {mismatch_error}"
+            return "error"
 
     slot_names = build_material_slot_names(materials)
     preview_colors = build_material_preview_colors(materials)

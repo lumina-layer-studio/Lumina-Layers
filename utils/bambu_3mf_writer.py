@@ -43,9 +43,11 @@ from core.lumina_3mf_metadata import (
     MaterialIdentityConflictError,
     NativeSlotFields,
     SlotMetadata,
+    ValidationError,
     build_lumina_materials_v2_bytes,
     normalize_hex_colour,
     normalize_nfc,
+    sanitize_safe_label,
 )
 from core.mesh_export_parts import (
     MeshExportPartRange,
@@ -1141,11 +1143,15 @@ class Slicer3MFWriter:
         self._material_types = dict(material_types or {})
         self.external_spool_material = external_spool_material
         self._native_filament_profiles = dict(native_filament_profiles or {})
+        self.enable_relief = bool(enable_relief)
         self._material_export_identities: dict[str, MaterialExportIdentity] = {}
-        self.embed_lumina_materials_metadata = bool(embed_lumina_materials_metadata)
+        self.embed_lumina_materials_metadata = bool(
+            embed_lumina_materials_metadata and not self.enable_relief
+        )
         self.include_private_material_profiles = bool(include_private_material_profiles)
         self.lumina_materials_mode = str(lumina_materials_mode or "planar_single_plate")
-        if material_export_identities is not None:
+        self.last_lumina_materials_status: dict[str, Any] | None = None
+        if self.embed_lumina_materials_metadata and material_export_identities is not None:
             pairs = (
                 material_export_identities.items()
                 if isinstance(material_export_identities, Mapping)
@@ -1172,7 +1178,6 @@ class Slicer3MFWriter:
             build_plate_id=self.build_plate_id,
         )
         self.watermark = watermark
-        self.enable_relief = bool(enable_relief)
         self.coating_regions = coating_regions
         self.backing_planes_mm = backing_planes_mm
         self.enable_wipe_tower_auto_placement = bool(
@@ -1243,13 +1248,14 @@ class Slicer3MFWriter:
 
         metadata = getattr(mesh, "metadata", {}) or {}
         material_name = str(metadata.get("bambu_material_name") or name)
-        mesh_identity = metadata.get("lumina_material_identity")
-        if isinstance(mesh_identity, MaterialExportIdentity):
-            _register_material_identity(
-                self._material_export_identities,
-                material_name,
-                mesh_identity,
-            )
+        if self.embed_lumina_materials_metadata:
+            mesh_identity = metadata.get("lumina_material_identity")
+            if isinstance(mesh_identity, MaterialExportIdentity):
+                _register_material_identity(
+                    self._material_export_identities,
+                    material_name,
+                    mesh_identity,
+                )
         self.objects.extend(
             _expand_mesh_export_entries(
                 mesh=mesh,
@@ -1596,28 +1602,86 @@ class Slicer3MFWriter:
                     native=native,
                     ref=ref,
                     profile=profile,
-                    label=identity.display_label,
+                    label=sanitize_safe_label(identity.display_label),
                 )
             )
 
         if not slot_entries:
+            self.last_lumina_materials_status = {
+                "status": "omitted",
+                "reason": "no_writable_slots",
+            }
+            log.debug(
+                "Omitted Metadata/lumina_materials.json: no writable slots",
+                extra={
+                    "event": "bambu_3mf_lumina_materials_omitted",
+                    "path": self.output_path,
+                    "reason": "no_writable_slots",
+                },
+            )
             return
 
-        build_result = build_lumina_materials_v2_bytes(
-            mode=self.lumina_materials_mode,
-            slot_count=slot_count,
-            slots=slot_entries,
-        )
+        try:
+            build_result = build_lumina_materials_v2_bytes(
+                mode=self.lumina_materials_mode,
+                slot_count=slot_count,
+                slots=slot_entries,
+            )
+        except ValidationError as exc:
+            # Non-conflict unwriteable extension metadata degrades cleanly so native 3MF export succeeds.
+            reason = f"validation_error:{exc.code}"
+            self.last_lumina_materials_status = {
+                "status": "omitted",
+                "reason": reason,
+                "detail": str(exc),
+            }
+            log.warning(
+                "Omitted Metadata/lumina_materials.json due to validation error; preserving native 3MF export",
+                extra={
+                    "event": "bambu_3mf_lumina_materials_omitted",
+                    "path": self.output_path,
+                    "reason": reason,
+                    "detail": str(exc),
+                },
+            )
+            return
+
         if build_result.payload_bytes is None:
-            log.debug(
+            reason = str(build_result.omitted_reason or "unknown")
+            self.last_lumina_materials_status = {
+                "status": "omitted",
+                "reason": reason,
+                "degraded_steps": list(build_result.degraded_steps),
+            }
+            log.warning(
                 "Omitted Metadata/lumina_materials.json",
                 extra={
                     "event": "bambu_3mf_lumina_materials_omitted",
                     "path": self.output_path,
-                    "reason": str(build_result.omitted_reason or "unknown"),
+                    "reason": reason,
+                    "degraded_steps": list(build_result.degraded_steps),
                 },
             )
             return
+
+        if build_result.degraded_steps:
+            self.last_lumina_materials_status = {
+                "status": "attached_degraded",
+                "degraded_steps": list(build_result.degraded_steps),
+            }
+            log.info(
+                "Attached degraded Metadata/lumina_materials.json",
+                extra={
+                    "event": "bambu_3mf_lumina_materials_degraded",
+                    "path": self.output_path,
+                    "degraded_steps": list(build_result.degraded_steps),
+                },
+            )
+        else:
+            self.last_lumina_materials_status = {
+                "status": "attached",
+                "degraded_steps": [],
+            }
 
         _attach_lumina_materials_metadata_part(
             model_metadata,
@@ -2368,19 +2432,48 @@ def _register_material_identity(
     material_name: str,
     identity: MaterialExportIdentity,
 ) -> None:
-    """Register one material identity per exported name and reject conflicting revisions."""
+    """Register one material identity per exported name and reject revision or content conflicts.
+
+    - Same exported name with different ``(material_id, revision_id, content_hash)``
+      (or different profile from different sources) raises ``MaterialIdentityConflictError``.
+    - Any two slots (even with different names) declaring the same ``(material_id, revision_id)``
+      but different ``content_hash`` raise ``MaterialIdentityConflictError``.
+    - Repackaging identical content (same ``content_hash``, different ``package_sha256``)
+      across distinct slot names is allowed without false conflict.
+    """
+    if identity.material_id and identity.revision_id:
+        for other_name, other_identity in registry.items():
+            if (
+                other_identity.material_id == identity.material_id
+                and other_identity.revision_id == identity.revision_id
+                and other_identity.content_hash is not None
+                and identity.content_hash is not None
+                and other_identity.content_hash != identity.content_hash
+            ):
+                raise MaterialIdentityConflictError(
+                    f"Conflicting content_hash for material revision "
+                    f"({identity.material_id!r}, {identity.revision_id!r}) "
+                    f"between slots {other_name!r} and {material_name!r}: "
+                    f"{other_identity.content_hash} vs {identity.content_hash}"
+                )
+
     existing = registry.get(material_name)
     if existing is None:
         registry[material_name] = identity
         return
-    same_identity = existing.identity_fingerprint() == identity.identity_fingerprint()
+
+    same_revision_and_content = (
+        existing.material_id == identity.material_id
+        and existing.revision_id == identity.revision_id
+        and existing.content_hash == identity.content_hash
+    )
     same_profile = existing.profile == identity.profile
     same_source = (
         existing.source_slot_key is None
         or identity.source_slot_key is None
         or existing.source_slot_key == identity.source_slot_key
     )
-    if not same_identity or (not same_source and not same_profile):
+    if not same_revision_and_content or (not same_source and not same_profile):
         raise MaterialIdentityConflictError(
             f"Conflicting material revisions share exported slot name {material_name!r}: "
             f"{existing.identity_fingerprint()} vs {identity.identity_fingerprint()}"
@@ -2442,16 +2535,18 @@ def _attach_lumina_materials_metadata_part(
     })
 
     content_types = model_metadata.setdefault("content_types", [])
+    found_valid_json = False
     for item in content_types:
-        if isinstance(item, Mapping) and str(item.get("extension") or "").lower() == "json":
+        if isinstance(item, Mapping) and str(item.get("extension") or "").strip().lower() == "json":
             existing_media_type = str(item.get("media_type") or "").strip().lower()
             if existing_media_type != LUMINA_MATERIALS_MEDIA_TYPE:
                 raise ValueError(
                     "Conflicting [Content_Types].xml registration for .json: "
                     f"expected {LUMINA_MATERIALS_MEDIA_TYPE!r}, got {item.get('media_type')!r}"
                 )
-            return
-    content_types.append({"extension": "json", "media_type": LUMINA_MATERIALS_MEDIA_TYPE})
+            found_valid_json = True
+    if not found_valid_json:
+        content_types.append({"extension": "json", "media_type": LUMINA_MATERIALS_MEDIA_TYPE})
 
 
 def _extract_coating_alignment_entries(raw: object) -> list[dict[str, Any]]:
@@ -2852,8 +2947,14 @@ def export_scene_with_slicer_metadata(
         color_height_mm=float(color_height_mm),
         face_orientation=face_orientation,
         backing_infill_density_percent=backing_infill_density_percent,
-        material_export_identities=material_export_identities,
-        embed_lumina_materials_metadata=bool(embed_lumina_materials_metadata and not enable_relief),
+        material_export_identities=(
+            material_export_identities
+            if bool(embed_lumina_materials_metadata and not enable_relief and backing_output != "separate_project")
+            else None
+        ),
+        embed_lumina_materials_metadata=bool(
+            embed_lumina_materials_metadata and not enable_relief and backing_output != "separate_project"
+        ),
         include_private_material_profiles=include_private_material_profiles,
         lumina_materials_mode=lumina_materials_mode,
     )

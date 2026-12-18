@@ -13,7 +13,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 
 from core.filament_display import filament_display
 from core.errors import MaterialSyncBusyError
@@ -130,6 +130,37 @@ def _material_sync_signature(entry: dict[str, Any]) -> tuple[str, str] | None:
     except ValueError:
         return None
     return local_directory, content_hash
+
+
+_PUBLIC_CATALOG_CHANNELS: frozenset[str] = frozenset({"official", "community", "public"})
+_PUBLIC_CATALOG_VISIBILITIES: frozenset[str] = frozenset({"", "public", "official", "community"})
+_VERIFIED_PACKAGE_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def has_explicit_profile_export_denial(entry: Mapping[str, Any]) -> bool:
+    """Return True when a sync entry explicitly forbids 3MF optical profile sharing."""
+    visibility = str(entry.get("visibility") or "").strip().lower()
+    if visibility == "private":
+        return True
+    if entry.get("public") is False or entry.get("allow_3mf_profile_export") is False:
+        return True
+    return False
+
+
+def is_verified_public_catalog_revision(entry: Mapping[str, Any]) -> bool:
+    """Return True only for verified public catalog revisions without private/deny flags."""
+    if has_explicit_profile_export_denial(entry):
+        return False
+    source = str(entry.get("source") or "").strip().lower()
+    if source not in {"catalog", "registry_adopted"}:
+        return False
+    channel = str(entry.get("channel") or "").strip().lower()
+    if channel not in _PUBLIC_CATALOG_CHANNELS:
+        return False
+    visibility = str(entry.get("visibility") or "").strip().lower()
+    if visibility not in _PUBLIC_CATALOG_VISIBILITIES:
+        return False
+    return True
 
 
 def catalog_material_source(entry: dict[str, Any]) -> str | None:
@@ -676,6 +707,12 @@ def _record_material_sync_entries(
             "installed_at": now,
             "updated_at": now,
         }
+        raw_visibility = str(package.get("visibility") or "").strip().lower()
+        if raw_visibility:
+            next_entry["visibility"] = raw_visibility
+        raw_pkg_sha = str(package.get("package_sha256") or "").strip().lower().removeprefix("sha256:")
+        if _VERIFIED_PACKAGE_SHA256_RE.fullmatch(raw_pkg_sha):
+            next_entry["package_sha256"] = raw_pkg_sha
         material_revisions[str(next_entry["revision_id"])] = dict(next_entry)
         installed[material_id] = next_entry
     index["last_sync_at"] = now

@@ -1133,6 +1133,7 @@ def worker_batch_convert_item(
         outline_width=outline_width,
         **(cloisonne_options or {}),
         batch_preview=True,
+        embed_lumina_materials_metadata=False,
         managed_download={},
     )
 

@@ -380,6 +380,8 @@ def convert_image_to_3d(
     cached_raster_pixel_scale: float | None = None,
     managed_download: dict[str, str] | None = None,
     material_backing_material_dir_name: str | None = None,
+    selected_material_revisions: Optional[List[Dict[str, object]]] = None,
+    embed_lumina_materials_metadata: bool = True,
 ) -> tuple[str | None, str | None, Image.Image | None, str, str | None]:
     """Main conversion function: Convert image to 3D model.
     主要转换函数：将图像转换为 3D 模型。
@@ -557,6 +559,8 @@ def convert_image_to_3d(
         "fridge_magnets": fridge_magnets,
         "material_source": material_source,
         "selected_materials": selected_materials,
+        "selected_material_revisions": selected_material_revisions,
+        "embed_lumina_materials_metadata": bool(embed_lumina_materials_metadata),
         "materials_dir": materials_dir,
         "material_backing_material_dir_name": material_backing_material_dir_name,
         "material_layer_count": material_layer_count,
@@ -864,6 +868,8 @@ def generate_final_model(
     cached_raster_pixel_scale: float | None = None,
     managed_download: dict[str, str] | None = None,
     material_backing_material_dir_name: str | None = None,
+    selected_material_revisions: Optional[List[Dict[str, object]]] = None,
+    embed_lumina_materials_metadata: bool = True,
 ) -> tuple[str | None, str | None, Image.Image | None, str, str | None]:
     """Wrapper function for generating final model.
     包装函数，用于生成最终模型。
@@ -1088,6 +1094,8 @@ def generate_final_model(
         material_backing_material_dir_name=material_backing_material_dir_name,
         cached_raster_pixel_scale=cached_raster_pixel_scale,
         selected_materials=selected_materials,
+        selected_material_revisions=selected_material_revisions,
+        embed_lumina_materials_metadata=embed_lumina_materials_metadata,
         material_layer_count=material_layer_count,
         material_layer_height_mm=material_layer_height_mm,
         material_grid_resolution=material_grid_resolution,

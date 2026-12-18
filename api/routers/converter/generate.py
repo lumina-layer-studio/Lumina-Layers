@@ -2541,9 +2541,38 @@ async def convert_generate(
     ):
         params["cached_raster_pixel_scale"] = float(cached_scale)
     if session_material_source == "material_archive":
+        from core.material_lut_provider import load_materials
+        from core.material_lut_synthesis import (
+            material_output_names,
+            verify_locked_material_revisions,
+        )
+
         selected_materials = session_data.get("selected_materials") or []
-        params["material_backing_material_dir_name"] = session_data.get("material_backing_material_dir_name")
+        backing_dir_name = session_data.get("material_backing_material_dir_name")
+        locked_revisions = session_data.get("selected_material_revisions")
+        if isinstance(locked_revisions, (list, tuple)) and locked_revisions:
+            output_names = material_output_names(selected_materials, backing_dir_name)
+            try:
+                current_materials = load_materials(
+                    output_names,
+                    **(
+                        {"materials_dir": session_data["project_materials_dir"]}
+                        if session_data.get("project_materials_dir")
+                        else {}
+                    ),
+                )
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Selected materials are no longer available or valid since preview: {exc}",
+                ) from exc
+            mismatch_error = verify_locked_material_revisions(locked_revisions, current_materials)
+            if mismatch_error is not None:
+                raise HTTPException(status_code=409, detail=mismatch_error)
+        params["material_backing_material_dir_name"] = backing_dir_name
         params["selected_materials"] = selected_materials
+        if locked_revisions is not None:
+            params["selected_material_revisions"] = locked_revisions
         params["material_layer_count"] = session_data.get("material_layer_count")
         params["material_layer_height_mm"] = session_data.get("material_layer_height_mm")
         # Plumb the opt-in exhaustive-cache grid_resolution from preview time

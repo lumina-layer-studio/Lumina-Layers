@@ -6,6 +6,7 @@ import json
 import math
 import re
 import unicodedata
+from collections.abc import Mapping
 from typing import Any
 
 from .types import (
@@ -14,6 +15,7 @@ from .types import (
     LUMINA_MATERIALS_SCHEMA,
     LUMINA_MATERIALS_SCHEMA_VERSION,
     MAX_ID_LENGTH,
+    MAX_JSON_NESTING_DEPTH,
     MAX_LABEL_LENGTH,
     MAX_SLOTS,
     LuminaMaterialsDocument,
@@ -23,12 +25,16 @@ from .types import (
     STAGE_A_MODEL_ID,
     StageAOpticalProfile,
     ValidationError,
+    freeze_json_value,
 )
 
 _DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 _CONTENT_HASH_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _HEX_COLOUR_UPPER_RE = re.compile(r"^#[0-9A-F]{6}([0-9A-F]{2})?$")
 _HEX_COLOUR_ANY_CASE_RE = re.compile(r"^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$")
+_UNSAFE_LABEL_URL_SCHEME_RE = re.compile(r"(?i)(?:[a-z][a-z0-9+.-]*://|\bfile:|\bmailto:|\bdata:)")
+_UNSAFE_LABEL_QUERY_RE = re.compile(r"\?[^\s]*=")
+_UNSAFE_LABEL_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 _NATIVE_ALLOWED_KEYS: frozenset[str] = frozenset(
     {"filament_type", "filament_settings_id", "filament_ids", "filament_colour"}
@@ -147,6 +153,31 @@ def normalize_hex_colour(value: str) -> str | None:
     return cleaned.upper()
 
 
+def is_safe_label(value: str) -> bool:
+    """Return True when ``value`` is safe human-readable display text (no paths, URLs, or query strings)."""
+    if not isinstance(value, str):
+        return False
+    if "/" in value or "\\" in value or ".." in value:
+        return False
+    if _UNSAFE_LABEL_URL_SCHEME_RE.search(value):
+        return False
+    if _UNSAFE_LABEL_QUERY_RE.search(value):
+        return False
+    if _UNSAFE_LABEL_CTRL_RE.search(value):
+        return False
+    return True
+
+
+def sanitize_safe_label(value: Any) -> str | None:
+    """Return NFC-normalized safe display text within MAX_LABEL_LENGTH, or None if unsafe/empty."""
+    if not isinstance(value, str):
+        return None
+    normalized = normalize_nfc(value).strip()
+    if not normalized or not is_safe_label(normalized):
+        return None
+    return normalized[:MAX_LABEL_LENGTH]
+
+
 def _is_strict_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -154,7 +185,70 @@ def _is_strict_int(value: Any) -> bool:
 def _is_strict_finite_number(value: Any) -> bool:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
-    return math.isfinite(float(value))
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
+def _parse_strict_float(token: str) -> float:
+    try:
+        val = float(token)
+    except (ValueError, OverflowError) as exc:
+        raise ValidationError(
+            f"JSON float out of range: {token[:32]!r}",
+            code="nonfinite_json_number",
+        ) from exc
+    if not math.isfinite(val):
+        raise ValidationError(
+            f"Non-finite JSON number is forbidden: {token[:32]!r}",
+            code="nonfinite_json_number",
+        )
+    return val
+
+
+def _parse_strict_int(token: str) -> int:
+    try:
+        val = int(token)
+        as_float = float(val)
+    except (ValueError, OverflowError) as exc:
+        raise ValidationError(
+            f"JSON integer out of IEEE 754 float64 range: {token[:32]!r}",
+            code="integer_overflow",
+        ) from exc
+    if not math.isfinite(as_float):
+        raise ValidationError(
+            f"JSON integer out of IEEE 754 float64 range: {token[:32]!r}",
+            code="integer_overflow",
+        )
+    return val
+
+
+def _check_json_nesting_depth(text: str, *, max_depth: int = MAX_JSON_NESTING_DEPTH) -> None:
+    """Reject JSON text whose container nesting depth exceeds ``max_depth`` in O(N) time."""
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in ("{", "["):
+            depth += 1
+            if depth > max_depth:
+                raise ValidationError(
+                    f"JSON nesting depth exceeds maximum allowed ({max_depth})",
+                    code="json_nesting_too_deep",
+                )
+        elif ch in ("}", "]"):
+            depth -= 1
 
 
 def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -181,8 +275,14 @@ def parse_strict_json_bytes(
     raw: bytes,
     *,
     max_bytes: int = LUMINA_MATERIALS_MAX_BYTES,
+    max_depth: int = MAX_JSON_NESTING_DEPTH,
 ) -> Any:
-    """Decode UTF-8 JSON bytes while rejecting oversized input, duplicate keys, and NaN/Infinity."""
+    """Decode UTF-8 JSON bytes while rejecting oversized input, deep nesting, duplicate keys, and non-finite/huge numbers."""
+    if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or not (1 <= max_bytes <= LUMINA_MATERIALS_MAX_BYTES):
+        raise ValidationError(
+            f"max_bytes must be an integer in [1, {LUMINA_MATERIALS_MAX_BYTES}]",
+            code="invalid_max_bytes",
+        )
     if not isinstance(raw, (bytes, bytearray)):
         raise ValidationError("Metadata payload must be bytes", code="invalid_bytes")
     if len(raw) > max_bytes:
@@ -194,15 +294,23 @@ def parse_strict_json_bytes(
         text = bytes(raw).decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ValidationError(f"Metadata payload is not valid UTF-8: {exc}", code="invalid_utf8") from exc
+    _check_json_nesting_depth(text, max_depth=max_depth)
     try:
         return json.loads(
             text,
             object_pairs_hook=_reject_duplicate_json_keys,
             parse_constant=_reject_nonfinite_constant,
+            parse_float=_parse_strict_float,
+            parse_int=_parse_strict_int,
         )
     except ValidationError:
         raise
-    except json.JSONDecodeError as exc:
+    except RecursionError as exc:
+        raise ValidationError(
+            f"JSON nesting depth exceeds maximum allowed ({max_depth})",
+            code="json_nesting_too_deep",
+        ) from exc
+    except (json.JSONDecodeError, OverflowError, ValueError) as exc:
         raise ValidationError(f"Invalid JSON syntax: {exc}", code="invalid_json") from exc
 
 
@@ -365,15 +473,15 @@ def _validate_ref(raw: Any, *, field_path: str) -> MaterialRef:
     )
 
 
-def _validate_profile(raw: Any, *, field_path: str) -> StageAOpticalProfile | dict[str, Any]:
-    if not isinstance(raw, dict):
+def _validate_profile(raw: Any, *, field_path: str) -> StageAOpticalProfile | Mapping[str, Any]:
+    if not isinstance(raw, Mapping):
         raise ValidationError(f"{field_path} must be an object", code="invalid_profile", path=field_path)
     if "model" not in raw:
         raise ValidationError(f"{field_path}.model is required", code="missing_profile_model", path=f"{field_path}.model")
     model = _validate_id(raw["model"], field_path=f"{field_path}.model")
     if model != STAGE_A_MODEL_ID:
-        # Unknown model profiles are preserved as opaque metadata without solving.
-        return dict(raw)
+        # Unknown model profiles are preserved as deeply immutable opaque metadata without solving.
+        return freeze_json_value(raw)
 
     for required_key in ("space", "E", "k_per_mm", "white_c0", "black_c0"):
         if required_key not in raw:
@@ -532,9 +640,14 @@ def validate_v2_document_dict(data: Any) -> LuminaMaterialsDocument:
 
 
 def serialize_v2_document_dict(doc: LuminaMaterialsDocument) -> dict[str, Any]:
-    """Serialize a v2 document using a strict privacy-preserving field whitelist."""
+    """Serialize a v2 document using a strict privacy-preserving field whitelist.
+
+    Validates raw numeric types (rejecting booleans and strings before float
+    coercion) and enforces safe display-text rules on ``label``.
+    """
     serialized_slots: list[dict[str, Any]] = []
-    for slot in doc.slots:
+    for idx, slot in enumerate(doc.slots):
+        slot_path = f"slots[{idx}]"
         slot_obj: dict[str, Any] = {
             "slot_1based": slot.slot_1based,
             "role": slot.role,
@@ -552,23 +665,62 @@ def serialize_v2_document_dict(doc: LuminaMaterialsDocument) -> dict[str, Any]:
             slot_obj["ref"] = {k: v for k, v in ref_obj.items() if k in _REF_ALLOWED_KEYS}
         if slot.profile is not None:
             if isinstance(slot.profile, StageAOpticalProfile):
+                e_vec = _validate_rgb_triple(
+                    slot.profile.E,
+                    field_path=f"{slot_path}.profile.E",
+                    strictly_positive=False,
+                )
+                k_vec = _validate_rgb_triple(
+                    slot.profile.k_per_mm,
+                    field_path=f"{slot_path}.profile.k_per_mm",
+                    strictly_positive=True,
+                )
+                white_c0 = _validate_rgb_triple(
+                    slot.profile.white_c0,
+                    field_path=f"{slot_path}.profile.white_c0",
+                    strictly_positive=False,
+                )
+                black_c0 = _validate_rgb_triple(
+                    slot.profile.black_c0,
+                    field_path=f"{slot_path}.profile.black_c0",
+                    strictly_positive=False,
+                )
                 prof_obj: dict[str, Any] = {
                     "model": slot.profile.model,
                     "space": slot.profile.space,
-                    "E": [float(v) for v in slot.profile.E],
-                    "k_per_mm": [float(v) for v in slot.profile.k_per_mm],
-                    "white_c0": [float(v) for v in slot.profile.white_c0],
-                    "black_c0": [float(v) for v in slot.profile.black_c0],
+                    "E": list(e_vec),
+                    "k_per_mm": list(k_vec),
+                    "white_c0": list(white_c0),
+                    "black_c0": list(black_c0),
                 }
                 slot_obj["profile"] = {k: v for k, v in prof_obj.items() if k in _STAGE_A_ALLOWED_KEYS}
-            elif isinstance(slot.profile, dict):
+            elif isinstance(slot.profile, Mapping):
                 # Only allow explicit model key for non-stage_a opaque profiles when writing.
                 model_val = slot.profile.get("model")
                 slot_obj["profile"] = {"model": model_val}
             else:
                 raise ValidationError("Unsupported profile object type", code="invalid_profile")
         if slot.label is not None:
-            slot_obj["label"] = normalize_nfc(slot.label)
+            if not isinstance(slot.label, str):
+                raise ValidationError(
+                    f"{slot_path}.label must be a string",
+                    code="invalid_label",
+                    path=f"{slot_path}.label",
+                )
+            normalized_label = normalize_nfc(slot.label)
+            if len(normalized_label) > MAX_LABEL_LENGTH:
+                raise ValidationError(
+                    f"{slot_path}.label length exceeds {MAX_LABEL_LENGTH}",
+                    code="invalid_label",
+                    path=f"{slot_path}.label",
+                )
+            if not is_safe_label(normalized_label):
+                raise ValidationError(
+                    f"{slot_path}.label contains forbidden path, URL, or query content",
+                    code="unsafe_label",
+                    path=f"{slot_path}.label",
+                )
+            slot_obj["label"] = normalized_label
         serialized_slots.append(slot_obj)
 
     return {

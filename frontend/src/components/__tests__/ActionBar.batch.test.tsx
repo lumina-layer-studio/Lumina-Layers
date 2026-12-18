@@ -161,6 +161,194 @@ describe("ActionBar — auto batch mode", () => {
     expect(screen.getByText(/0\.12 mm \/ 0\.16 mm/)).toBeInTheDocument();
   });
 
+  it.each(["zh", "en"] as const)(
+    "hides single-mode generateWarnings banners while batchMode is active in %s",
+    (language) => {
+      vi.spyOn(i18n, "useI18n").mockReturnValue({
+        lang: language,
+        t: (key) => translations[key]?.[language] ?? key,
+      });
+      useConverterStore.setState({
+        batchMode: true,
+        batchFiles: [makeFile("a.png"), makeFile("b.png")],
+        lut_name: "test_lut",
+        downloadUrl: "/api/files/batch.3mf",
+        generateWarnings: [
+          "coating_stepped_roof_alignment_conflict:target=0.14;deviation=+0.02;recommended=0.12,0.16",
+          "wipe_tower_manual_adjustment_required",
+          "anycubic_save_copy_fine_layer_notice",
+        ],
+        batchResult: {
+          status: "ok",
+          message: "done",
+          download_url: "/api/files/batch.3mf",
+          preview_3d_url: null,
+          preview_items: [],
+          results: [
+            { filename: "a.png", status: "success" },
+            { filename: "b.png", status: "success" },
+          ],
+          warnings: [],
+        },
+      });
+
+      render(<ActionBar />);
+
+      expect(
+        screen.queryByText(translations.coating_stepped_roof_alignment_warning_title[language]),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText(translations.wipe_tower_manual_adjustment_title[language]),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText(translations.anycubic_save_copy_fine_layer_notice[language]),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByText(/\+0\.02 mm/)).not.toBeInTheDocument();
+    },
+  );
+
+  it.each(["zh", "en"] as const)(
+    "clears stale single-mode coating warnings across single 0.14 mm -> batch 0.16 mm -> batch 0.18 mm in %s",
+    async (language) => {
+      vi.spyOn(i18n, "useI18n").mockReturnValue({
+        lang: language,
+        t: (key) => translations[key]?.[language] ?? key,
+      });
+      const initial = useConverterStore.getInitialState();
+      vi.spyOn(converterApi, "fetchExportMaterialSelection").mockResolvedValue({
+        ready: true,
+        machine_profile_id: "bambu_p1s",
+        build_plate_id: "textured_pei",
+        plates: [],
+        materials: [],
+        external_spool_materials: [],
+      } as never);
+      const convertGenerateSpy = vi.spyOn(converterApi, "convertGenerate").mockResolvedValueOnce({
+        status: "ok",
+        message: "generated",
+        download_url: "/api/files/single-014.3mf",
+        warnings: [
+          "coating_stepped_roof_alignment_conflict:target=0.14;deviation=+0.02;recommended=0.12,0.16",
+        ],
+      });
+      const convertBatchSpy = vi
+        .spyOn(converterApi, "convertBatch")
+        .mockResolvedValueOnce({
+          status: "ok",
+          message: "batch 0.16 ok",
+          download_url: "/api/files/batch-016.3mf",
+          preview_3d_url: null,
+          preview_items: [],
+          results: [
+            { filename: "step-1.png", status: "success" },
+            { filename: "step-2.png", status: "success" },
+          ],
+          warnings: [],
+        })
+        .mockResolvedValueOnce({
+          status: "ok",
+          message: "batch 0.18 ok",
+          download_url: "/api/files/batch-018.3mf",
+          preview_3d_url: null,
+          preview_items: [],
+          results: [
+            { filename: "step-1.png", status: "success" },
+            { filename: "step-2.png", status: "success" },
+          ],
+          warnings: [
+            {
+              code: "coating_stepped_roof_alignment_conflict:target=0.18;deviation=-0.02;recommended=0.16,0.20",
+              message: "stepped roof coating alignment conflict",
+            },
+          ],
+        });
+
+      useSettingsStore.setState({
+        enableCompletionNotifications: false,
+      });
+      useConverterStore.setState({
+        batchMode: false,
+        batchFiles: [],
+        batchResult: null,
+        imageFile: makeFile("step-1.png"),
+        imagePreviewUrl: null,
+        sessionId: "session-stepped-014",
+        source_version: "legacy",
+        lut_name: "test_lut",
+        enable_coating: true,
+        coating_height_mm: 0.14,
+        enable_relief: false,
+        enable_cloisonne: false,
+        puzzleEnabled: false,
+        largeFormatEnabled: false,
+        downloadUrl: null,
+        generateWarnings: [],
+        submitGenerate: initial.submitGenerate,
+        submitBatch: initial.submitBatch,
+        handleFilesSelect: initial.handleFilesSelect,
+        setCoatingHeightMm: initial.setCoatingHeightMm,
+      });
+
+      const { container } = render(<ActionBar />);
+
+      // Step 1: Single generation at 0.14 mm produces +0.02 mm warning
+      await act(async () => {
+        await useConverterStore.getState().submitGenerate();
+      });
+
+      expect(convertGenerateSpy).toHaveBeenCalledOnce();
+      expect(
+        screen.getAllByText(translations.coating_stepped_roof_alignment_warning_title[language]),
+      ).toHaveLength(1);
+      expect(container.textContent).toContain("0.14 mm");
+      expect(container.textContent).toContain("+0.02 mm");
+      expect(container.textContent).toContain("0.12 mm / 0.16 mm");
+
+      // Step 2: Add second image -> enters batchMode, change coating to 0.16 mm, run batch generation -> 0 warnings
+      act(() => {
+        useConverterStore.getState().handleFilesSelect([makeFile("step-2.png")]);
+        useConverterStore.getState().setCoatingHeightMm(0.16);
+      });
+      expect(useConverterStore.getState().batchMode).toBe(true);
+      expect(useConverterStore.getState().generateWarnings).toEqual([]);
+
+      await act(async () => {
+        await useConverterStore.getState().submitBatch();
+      });
+
+      expect(convertBatchSpy).toHaveBeenCalledTimes(1);
+      expect(convertBatchSpy.mock.calls[0]?.[1]).toMatchObject({ coating_height_mm: 0.16 });
+      expect(useConverterStore.getState().generateWarnings).toEqual([]);
+      expect(
+        screen.queryByText(translations.coating_stepped_roof_alignment_warning_title[language]),
+      ).not.toBeInTheDocument();
+      expect(container.textContent).not.toContain("+0.02 mm");
+      expect(container.textContent).not.toContain("0.14 mm");
+      expect(container.textContent).not.toContain("0.12 mm / 0.16 mm");
+
+      // Step 3: Change coating to 0.18 mm, run batch generation -> only current -0.02 mm warning, never old +0.02 mm
+      act(() => {
+        useConverterStore.getState().setCoatingHeightMm(0.18);
+      });
+
+      await act(async () => {
+        await useConverterStore.getState().submitBatch();
+      });
+
+      expect(convertBatchSpy).toHaveBeenCalledTimes(2);
+      expect(convertBatchSpy.mock.calls[1]?.[1]).toMatchObject({ coating_height_mm: 0.18 });
+      expect(useConverterStore.getState().generateWarnings).toEqual([]);
+      expect(
+        screen.getAllByText(translations.coating_stepped_roof_alignment_warning_title[language]),
+      ).toHaveLength(1);
+      expect(container.textContent).toContain("0.18 mm");
+      expect(container.textContent).toContain("-0.02 mm");
+      expect(container.textContent).toContain("0.16 mm / 0.20 mm");
+      expect(container.textContent).not.toContain("+0.02 mm");
+      expect(container.textContent).not.toContain("0.14 mm");
+    },
+  );
+
   // --- BatchMode (batchFiles has items → batchMode true) ---
 
   it("shows batch generate button and hides preview/generate when batchFiles has items", () => {

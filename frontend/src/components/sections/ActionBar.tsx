@@ -412,7 +412,8 @@ export default function ActionBar() {
         </div>
       )}
 
-      {downloadUrl &&
+      {!batchMode &&
+        downloadUrl &&
         generateWarnings.includes("wipe_tower_manual_adjustment_required") && (
           <StatusBanner
             tone="warning"
@@ -422,11 +423,14 @@ export default function ActionBar() {
           </StatusBanner>
         )}
 
-      {downloadUrl && generateWarnings.includes("anycubic_save_copy_fine_layer_notice") && (
-        <StatusBanner tone="info">{t("anycubic_save_copy_fine_layer_notice")}</StatusBanner>
-      )}
+      {!batchMode &&
+        downloadUrl &&
+        generateWarnings.includes("anycubic_save_copy_fine_layer_notice") && (
+          <StatusBanner tone="info">{t("anycubic_save_copy_fine_layer_notice")}</StatusBanner>
+        )}
 
-      {downloadUrl &&
+      {!batchMode &&
+        downloadUrl &&
         generateWarnings
           .map((warning) => ({
             warning,

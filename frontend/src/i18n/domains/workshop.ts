@@ -53,34 +53,6 @@ export const workshopTranslations: Record<string, TranslationEntry> = {
     zh: "项目数据仍然保留。请返回工坊后重试。",
     en: "Your project data is still preserved. Return to the workshop and try again.",
   },
-  workshop_source_banner_title: {
-    zh: "创意工坊图像",
-    en: "Creative Workshop image",
-  },
-  workshop_source_banner_module: {
-    zh: "来源模块",
-    en: "Source module",
-  },
-  workshop_source_banner_module_value: {
-    zh: "{id} · v{version}",
-    en: "{id} · v{version}",
-  },
-  workshop_source_banner_print_library: {
-    zh: "当前打印色库",
-    en: "Current print library",
-  },
-  workshop_source_banner_library_unavailable: {
-    zh: "尚未选择可用色库",
-    en: "No usable library selected",
-  },
-  workshop_source_banner_library_changed: {
-    zh: "打印色库已变化；图纸原色不受影响，将按当前色库重新叠色。",
-    en: "The print library changed. Source colors are unchanged and will be remapped with the current library.",
-  },
-  workshop_source_banner_guidance: {
-    zh: "源色色块由创意工坊保留；下方 LUT 或耗材档案只负责叠色打印，不会覆盖源色。",
-    en: "Source color blocks stay with the Workshop project. The LUT or material archive below controls layered printing without replacing those source colors.",
-  },
   workshop_runtime_preparing: {
     zh: "正在准备模块",
     en: "Preparing module",

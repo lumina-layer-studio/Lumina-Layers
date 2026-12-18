@@ -6771,7 +6771,366 @@ export const translations: Record<string, TranslationEntry> = {
     zh: "跳过引导",
     en: "Skip tour",
   },
+  basic_material_cache_status_line_checking: {
+    zh: "正在检查缓存…",
+    en: "Checking caches…",
+  },
+  basic_material_cache_status_line_dynamic_ready: {
+    zh: "动态层数缓存已就绪",
+    en: "Dynamic layer cache ready",
+  },
+  basic_material_cache_status_line_dynamic_partial: {
+    zh: "部分已缓存：首次转换需重新合并（约数秒）",
+    en: "Partly cached: the first conversion re-merges candidates (a few seconds)",
+  },
+  basic_material_cache_status_line_dynamic_missing: {
+    zh: "未预构建：首次转换会多花约 10–30 秒",
+    en: "Not prepared: the first conversion takes about 10–30 s longer",
+  },
+  basic_material_cache_status_line_fixed_exhaustive: {
+    zh: "使用已保存的穷举缓存",
+    en: "Using the saved exhaustive cache",
+  },
+  basic_material_cache_status_line_fixed_smart: {
+    zh: "使用已保存的智能缓存（{budget} 个候选）",
+    en: "Using a saved smart cache ({budget} candidates)",
+  },
+  basic_material_cache_status_line_fixed_missing: {
+    zh: "无已保存缓存：转换时临时采样 1M 个候选",
+    en: "No saved cache: conversion samples 1M candidates on the fly",
+  },
+  basic_material_cache_status_line_error: {
+    zh: "无法读取缓存状态",
+    en: "Cache status unavailable",
+  },
+  basic_material_cache_manage_button: {
+    zh: "管理缓存",
+    en: "Manage caches",
+  },
+  basic_material_gamut_button: {
+    zh: "查看色域",
+    en: "View gamut",
+  },
+  workshop_source_banner_title: {
+    zh: "创意工坊图像",
+    en: "Creative Workshop image",
+  },
+  workshop_source_banner_module: {
+    zh: "来源模块",
+    en: "Source module",
+  },
+  workshop_source_banner_module_value: {
+    zh: "{id} · v{version}",
+    en: "{id} · v{version}",
+  },
+  workshop_source_banner_print_library: {
+    zh: "当前打印色库",
+    en: "Current print library",
+  },
+  workshop_source_banner_library_unavailable: {
+    zh: "尚未选择可用色库",
+    en: "No usable library selected",
+  },
+  workshop_source_banner_library_changed: {
+    zh: "打印色库已变化；图纸原色不受影响，将按当前色库重新叠色。",
+    en: "The print library changed. Source colors are unchanged and will be remapped with the current library.",
+  },
+  workshop_source_banner_guidance: {
+    zh: "源色色块由创意工坊保留；下方 LUT 或耗材档案只负责叠色打印，不会覆盖源色。",
+    en: "Source color blocks stay with the Workshop project. The LUT or material archive below controls layered printing without replacing those source colors.",
+  },
+  extractor_raw_preview_failed: {
+    zh: "RAW 图片预览失败：{error}。请先转换为 PNG/JPG 后再试。",
+    en: "RAW image preview failed: {error}. Please convert it to PNG or JPG and try again.",
+  },
+  lut_details_error_load_catalog: {
+    zh: "LUT 详情目录加载失败",
+    en: "Failed to load LUT details catalog",
+  },
+  lut_details_error_load_detail: {
+    zh: "LUT 详情加载失败",
+    en: "Failed to load LUT details",
+  },
+  five_color_error_select_lut_first: {
+    zh: "请先选择 LUT",
+    en: "Select a LUT first",
+  },
+  five_color_error_load_base_colors_failed: {
+    zh: "基础色板加载失败",
+    en: "Base palette loading failed",
+  },
+  five_color_error_match_failed: {
+    zh: "按色值查询失败",
+    en: "Color value lookup failed",
+  },
+  five_color_error_invalid_hex: {
+    zh: "请输入 #RRGGBB 格式的色值",
+    en: "Enter a color value in #RRGGBB format",
+  },
+  five_color_error_query_failed: {
+    zh: "五色配方查询失败",
+    en: "Five-color recipe lookup failed",
+  },
+  five_color_error_generate_swatch_failed: {
+    zh: "色卡生成失败",
+    en: "Swatch generation failed",
+  },
+  tutorial_step_upload_title: {
+    zh: "导入图片或 SVG",
+    en: "Import a picture or SVG",
+  },
+  tutorial_step_upload_body: {
+    zh: "点击这里选择图片，或者直接把文件拖进来。支持 JPG、PNG 等常见图片，也可以导入 SVG 矢量图。\n上传后还可以裁剪、旋转图片。",
+    en: "Click here to choose a picture, or drag a file in. Common formats such as JPG and PNG work, and you can also import SVG vector images.\nAfter uploading you can crop and rotate the picture.",
+  },
+  tutorial_step_source_title: {
+    zh: "颜色设置：选「耗材档案」",
+    en: "Color settings: choose Material Archive",
+  },
+  tutorial_step_source_body: {
+    zh: "推荐选「耗材档案」：每种耗材单独建档，之后自由搭配，可以使用不同品牌的兼容耗材。先找现成档案，没有同款再打印梯度卡。已有经典 LUT 也可以继续使用。",
+    en: "Material profiles are recommended: profile each filament separately, then freely combine compatible filaments from different brands. Look for existing profiles first; print gradient cards when there is no match. You can also continue using your Classic LUTs.",
+  },
+  tutorial_step_device_title: {
+    zh: "先选好打印机和打印板",
+    en: "First, choose your printer and build plate",
+  },
+  tutorial_step_device_body: {
+    zh: "点「更改设备」选择切片软件（如 Orca Slicer、Bambu Studio）、打印机型号和喷嘴，再在下面选好打印板。\n只需设置一次，之后会自动记住；以后在「图像转换」页点「打印机热床」旁的「更改」也能回到这里。",
+    en: "Click Change Device to choose your slicer (such as Orca Slicer or Bambu Studio), printer model and nozzle, then pick the build plate below.\nYou only need to do this once; it is remembered. Later, Change next to Printer Bed on the Converter page brings you back here.",
+  },
+  tutorial_step_materials_title: {
+    zh: "选耗材：点开选择框",
+    en: "Choose materials: open the picker",
+  },
+  tutorial_step_materials_body: {
+    zh: "点「选择耗材…」打开耗材选择框。",
+    en: "Click Choose materials… to open the material picker.",
+  },
+  tutorial_step_picker_palette_title: {
+    zh: "推荐配色，找到你手上的耗材",
+    en: "Recommended colors: find your filaments",
+  },
+  tutorial_step_picker_palette_body: {
+    zh: "按下面的推荐准备耗材，再在搜索框输入品牌或颜色（比如「拓竹 白」）找到你手上的那卷，也可以在左侧按品牌筛选。透明耗材不在这里选，后面在「透明镀层」里打开。",
+    en: "Use the recommendations below, then type a brand or color in the search box (such as \"Bambu white\") to find the filament you have, or filter by brand on the left. Clear filament is not picked here; you turn it on later under Transparent Coating.",
+  },
+  tutorial_palette_eight_title: {
+    zh: "8 色：效果最好",
+    en: "8 colors: best results",
+  },
+  tutorial_palette_clear_title: {
+    zh: "7+1：7 色 + 透明首层",
+    en: "7+1: 7 colors + a clear first layer",
+  },
+  tutorial_palette_clear_note: {
+    zh: "0.08 mm 的首层很薄，热床稍有不平就容易打不好。很多用户（尤其是拓竹打印机）会用一卷透明耗材打首层，把误差填平。",
+    en: "A 0.08 mm first layer is very thin, so a slightly uneven bed easily ruins it. Many people (especially with Bambu Lab printers) print the first layer in clear filament to even out the bed.",
+  },
+  tutorial_palette_four_title: {
+    zh: "4 色",
+    en: "4 colors",
+  },
+  tutorial_palette_four_note: {
+    zh: "需要把 0.08 mm 首层调好；调不好的话，可以加一台 AMS 扩到 8 个槽位，改用 7+1。",
+    en: "Needs a well-tuned 0.08 mm first layer. If you cannot get it reliable, add another AMS for 8 slots and use 7+1.",
+  },
+  tutorial_color_white: {
+    zh: "白",
+    en: "White",
+  },
+  tutorial_color_yellow: {
+    zh: "黄",
+    en: "Yellow",
+  },
+  tutorial_color_red: {
+    zh: "红",
+    en: "Red",
+  },
+  tutorial_color_blue: {
+    zh: "蓝",
+    en: "Blue",
+  },
+  tutorial_color_black: {
+    zh: "黑",
+    en: "Black",
+  },
+  tutorial_color_magenta: {
+    zh: "品红",
+    en: "Magenta",
+  },
+  tutorial_color_cyan: {
+    zh: "青",
+    en: "Cyan",
+  },
+  tutorial_color_green: {
+    zh: "绿",
+    en: "Green",
+  },
+  tutorial_color_clear: {
+    zh: "透明",
+    en: "Clear",
+  },
+  tutorial_step_coating_title: {
+    zh: "透明首层：打开「透明镀层」",
+    en: "Clear first layer: turn on Transparent Coating",
+  },
+  tutorial_step_coating_body: {
+    zh: "用 7+1 方案时，在这里勾选「启用透明镀层」。画面朝下打印时，这层透明耗材就是贴着热床的首层，可以填平热床的误差。在切片软件里确认它用的是透明耗材。\n不用透明首层的话，保持关闭即可。",
+    en: "If you use 7+1, tick Enable Transparent Coating here. When the picture is printed face down, this clear layer is the first layer on the bed and evens out bed unevenness. In your slicer, check that it uses the clear filament.\nIf you do not use a clear first layer, leave it off.",
+  },
+  tutorial_size_small: {
+    zh: "小尺寸",
+    en: "Small",
+  },
+  tutorial_size_large: {
+    zh: "大尺寸",
+    en: "Large",
+  },
+  tutorial_size_caption: {
+    zh: "同一张图，打得越大，细节越清楚",
+    en: "The same picture: printed larger, the details are clearer",
+  },
+  tutorial_step_picker_cards_title: {
+    zh: "勾选耗材并收藏",
+    en: "Select materials and favorite them",
+  },
+  tutorial_step_picker_cards_body: {
+    zh: "点卡片选中耗材，可以多选。选中的耗材会按顺序显示在列表上方，点 × 可以移除。同一款耗材有多份档案时，优先选 ΔE 低、验证次数多的那份。\n点卡片上的星标，把常用耗材收藏起来。",
+    en: "Click a card to select a material; you can select several. Selected materials are listed in order above the list, and × removes one. When one material has several profiles, prefer the one with a lower ΔE and more verifications.\nClick the star on a card to favorite the materials you use often.",
+  },
+  tutorial_step_picker_favorites_title: {
+    zh: "下次在「收藏」里找",
+    en: "Find them under Favorites next time",
+  },
+  tutorial_step_picker_favorites_body: {
+    zh: "收藏过的耗材都在「收藏」页，下次打开不用再搜索。PLA、PETG 等标签页可以按材料类型筛选。",
+    en: "Everything you favorite appears on the Favorites tab, so next time you do not need to search. The PLA, PETG and other tabs filter by material type.",
+  },
+  tutorial_step_picker_done_title: {
+    zh: "确认数量，点「完成」",
+    en: "Check the count and click Done",
+  },
+  tutorial_step_picker_done_body: {
+    zh: "底部会显示已选耗材的数量，确认无误后点「完成」。",
+    en: "The bottom bar shows how many materials are selected. When it looks right, click Done.",
+  },
+  tutorial_step_materials_summary_title: {
+    zh: "已选耗材显示在这里",
+    en: "Your selected materials appear here",
+  },
+  tutorial_step_materials_summary_body: {
+    zh: "选好的耗材会带色块显示在这里，一眼就能核对颜色。需要调整时再点一下，重新打开选择框。",
+    en: "Your selected materials are listed here with color swatches, so you can check them at a glance. Click again to reopen the picker and make changes.",
+  },
+  tutorial_step_backing_title: {
+    zh: "底板耗材选白色",
+    en: "Use white as the base plate material",
+  },
+  tutorial_step_backing_body: {
+    zh: "「底板耗材」垫在画面最底下，相当于整幅图的背景色。通常选白色，颜色还原最好。",
+    en: "The Base Plate Material sits underneath the whole picture and acts as its background color. White usually gives the most accurate colors.",
+  },
+  tutorial_step_materials_missing_title: {
+    zh: "找不到同款耗材？",
+    en: "Can't find your filament?",
+  },
+  tutorial_step_materials_missing_body: {
+    zh: "在选择器里打开云端目录，核对品牌、系列、色号和层高，再下载需要的档案。打包版还可以从离线包挑选。没有同款时，生成并打印黑白梯度卡，上传照片提取，再加入当前配色。",
+    en: "Open the cloud catalog in the picker. Check the brand, series, color code and layer height, then download the profiles you need. Packaged editions also offer an offline pack. If there is no match, print black and white gradient cards, extract their photos and add the profile to your palette.",
+  },
+  tutorial_step_layer_height_title: {
+    zh: "层高与耗材档案保持一致",
+    en: "Match the profile's layer height",
+  },
+  tutorial_step_layer_height_body: {
+    zh: "查看所选档案的校准层高，并在这里和切片软件里使用相同层高。改用其他层高时，先找对应档案；没有时，再按目标层高打印梯度卡校准。",
+    en: "Check the selected profiles' calibration layer height and use it here and in your slicer. For a different layer height, look for matching profiles first; if none exist, print and calibrate gradient cards at that height.",
+  },
+  tutorial_step_layer_count_title: {
+    zh: "叠色层数：7–8 层就够",
+    en: "Color layers: 7–8 is plenty",
+  },
+  tutorial_step_layer_count_body: {
+    zh: "每个颜色由几层耗材叠成。理论上层数越多，能叠出的颜色和过渡越丰富，但打印时间也越长。通常 7–8 层就足够了。",
+    en: "Each color is built from a stack of material layers. More layers can produce more colors and smoother transitions, but take longer to print. 7–8 layers is usually enough.",
+  },
+  tutorial_step_size_title: {
+    zh: "设置尺寸",
+    en: "Set the size",
+  },
+  tutorial_step_size_body: {
+    zh: "在这里设置宽度和高度（毫米），需要在打印机的打印范围内。\n叠色画由一格格色块拼成：同一张图打得越大，每处细节分到的色块越多，画面越清晰。空间允许就尽量打大一些。底板厚度第一次保持默认即可。",
+    en: "Set the width and height (mm) here, within your printer's build area.\nA color-stacked picture is made of small printed cells: the larger you print the same picture, the more cells each detail gets and the clearer it looks. Print as large as you can. Leave the base thickness at its default for your first print.",
+  },
+  tutorial_step_preview_title: {
+    zh: "预览效果",
+    en: "Preview",
+  },
+  tutorial_step_preview_body: {
+    zh: "放好图片、选好颜色来源后，点击「预览」。转换结果会显示在屏幕中间的 3D 预览区，用来检查颜色和细节。\n不满意可以回去调整设置，再预览一次。",
+    en: "Once the picture and color source are set, click Preview. The result appears in the 3D preview in the middle of the screen, so you can check colors and details.\nIf something looks off, adjust the settings and preview again.",
+  },
+  tutorial_step_view3d_title: {
+    zh: "3D 预览：用鼠标查看",
+    en: "3D preview: mouse controls",
+  },
+  tutorial_step_view3d_body: {
+    zh: "中间这块区域是 3D 预览，预览后模型会显示在打印热床上。用下面的鼠标操作从各个角度检查效果，现在就可以在高亮区域里试一试。",
+    en: "This middle area is the 3D preview. After you preview, the model appears on the print bed. Use these mouse controls to inspect it from any angle, and feel free to try them in the highlighted area now.",
+  },
+  tutorial_control_left_drag: {
+    zh: "左键拖动",
+    en: "Left-drag",
+  },
+  tutorial_control_rotate: {
+    zh: "旋转视角",
+    en: "Rotate the view",
+  },
+  tutorial_control_right_drag: {
+    zh: "右键（或中键）拖动",
+    en: "Right- or middle-drag",
+  },
+  tutorial_control_pan: {
+    zh: "平移视图",
+    en: "Pan the view",
+  },
+  tutorial_control_wheel: {
+    zh: "滚动鼠标滚轮",
+    en: "Scroll the wheel",
+  },
+  tutorial_control_zoom: {
+    zh: "放大 / 缩小",
+    en: "Zoom in / out",
+  },
+  tutorial_control_space_drag: {
+    zh: "按住空格 + 左键拖动",
+    en: "Hold Space + left-drag",
+  },
+  tutorial_control_space_pan: {
+    zh: "也可以平移，适合触控板",
+    en: "Also pans, handy on a trackpad",
+  },
+  tutorial_step_output_title: {
+    zh: "生成并在切片软件中打开",
+    en: "Generate and open in your slicer",
+  },
+  tutorial_step_output_body: {
+    zh: "预览满意后，点击「生成并在 … 中打开」，模型会直接在切片软件（如 Orca Slicer）里打开；网页版或没有检测到切片软件时，点击「生成并下载 3MF」，再手动用切片软件打开。\n在切片软件里确认每个耗材槽位对应的颜色正确，就可以开始打印了。",
+    en: "When the preview looks right, click Generate & open in … to open the model straight in your slicer (such as Orca Slicer). In the web version, or if no slicer is detected, click Generate & Download 3MF and open the file in your slicer yourself.\nIn the slicer, check that each filament slot has the right color, then print.",
+  },
+  tutorial_step_help_title: {
+    zh: "遇到问题时",
+    en: "When you need help",
+  },
+  tutorial_step_help_body: {
+    zh: "设置项旁边的问号图标可以查看说明和在线文档；右上角这个菜单里的“反馈问题”可以把问题发给开发者。\n想再看一遍这份引导，随时打开这个菜单选择“新手引导”。祝打印顺利！",
+    en: "The question-mark icons next to settings show explanations and link to the online docs, and Report a bug in this menu at the top right sends problems to the developers.\nTo see this tour again, open this menu and choose Beginner tour any time. Happy printing!",
+  },
+
 };
+
+const CORE_TRANSLATION_KEYS = new Set(Object.keys(translations));
 
 let translationVersion = 0;
 const translationListeners = new Set<() => void>();
@@ -6783,6 +7142,26 @@ export function registerDomainTranslations(
   for (const [key, entry] of Object.entries(dict)) {
     if (translations[key] !== entry) {
       translations[key] = entry;
+      changed = true;
+    }
+  }
+  if (changed) {
+    translationVersion += 1;
+    for (const listener of translationListeners) {
+      listener();
+    }
+  }
+}
+
+/**
+ * Test-only helper: removes all dynamically registered domain dictionaries,
+ * restoring `translations` to the exact Core-only cold-start dictionary.
+ */
+export function resetToCoreTranslationsForTesting(): void {
+  let changed = false;
+  for (const key of Object.keys(translations)) {
+    if (!CORE_TRANSLATION_KEYS.has(key)) {
+      delete translations[key];
       changed = true;
     }
   }

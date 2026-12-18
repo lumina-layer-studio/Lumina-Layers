@@ -145,14 +145,6 @@ export const lutTranslations: Record<string, TranslationEntry> = {
     zh: "加载详情中...",
     en: "Loading details...",
   },
-  lut_details_error_load_catalog: {
-    zh: "LUT 详情目录加载失败",
-    en: "Failed to load LUT details catalog",
-  },
-  lut_details_error_load_detail: {
-    zh: "LUT 详情加载失败",
-    en: "Failed to load LUT details",
-  },
   lut_details_summary_name: {
     zh: "名称",
     en: "Name",
@@ -632,30 +624,6 @@ export const lutTranslations: Record<string, TranslationEntry> = {
   five_color_match_recipe_unavailable_title: {
     zh: "无法生成配方",
     en: "Recipe unavailable",
-  },
-  five_color_error_select_lut_first: {
-    zh: "请先选择 LUT",
-    en: "Select a LUT first",
-  },
-  five_color_error_load_base_colors_failed: {
-    zh: "基础色板加载失败",
-    en: "Base palette loading failed",
-  },
-  five_color_error_match_failed: {
-    zh: "按色值查询失败",
-    en: "Color value lookup failed",
-  },
-  five_color_error_invalid_hex: {
-    zh: "请输入 #RRGGBB 格式的色值",
-    en: "Enter a color value in #RRGGBB format",
-  },
-  five_color_error_query_failed: {
-    zh: "五色配方查询失败",
-    en: "Five-color recipe lookup failed",
-  },
-  five_color_error_generate_swatch_failed: {
-    zh: "色卡生成失败",
-    en: "Swatch generation failed",
   },
   five_color_error_download_swatch_failed: {
     zh: "色卡下载失败",

@@ -10,6 +10,7 @@ import type * as CloudCatalogDomain from "./cloudCatalog";
 import type * as WorkshopDomain from "./workshop";
 import type * as SettingsToolsDomain from "./settingsTools";
 import type * as AboutDialogModule from "../credits/AboutDialog";
+import type * as AnnouncementDialogModule from "../components/ui/AnnouncementDialog";
 import type * as AnnouncementsDataModule from "../data/announcements";
 
 export interface DomainModuleMap {
@@ -23,6 +24,7 @@ export interface DomainModuleMap {
   workshop: typeof WorkshopDomain;
   settingsTools: typeof SettingsToolsDomain;
   aboutDialog: typeof AboutDialogModule;
+  announcementDialog: typeof AnnouncementDialogModule;
   announcementsData: typeof AnnouncementsDataModule;
 }
 
@@ -65,6 +67,7 @@ const ALL_DOMAIN_IDS: readonly DomainId[] = [
   "workshop",
   "settingsTools",
   "aboutDialog",
+  "announcementDialog",
   "announcementsData",
 ];
 

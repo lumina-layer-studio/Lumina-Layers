@@ -31,6 +31,7 @@ import { useProjectSessionStore } from "./stores/projectSessionStore";
 import { LanguageToggle } from "./components/LanguageToggle";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { TutorialHost } from "./components/tutorial/TutorialHost";
+import { useTutorialStore } from "./stores/tutorialStore";
 import { WidgetWorkspace } from "./components/widget/WidgetWorkspace";
 import { useWidgetStore, WIDGET_REGISTRY, TAB_WIDGET_MAP, CONVERTER_SUB_TAB_WIDGET_MAP } from "./stores/widgetStore";
 import TabNavBar, { hasSubTabs } from "./components/widget/TabNavBar";
@@ -350,9 +351,10 @@ function AppContent({ connected, feedbackUploadEnabled }: {
   const cancelNativeMaterialSelection = useConverterStore(
     (s) => s.cancelNativeMaterialSelection,
   );
+  const tutorialActive = useTutorialStore((s) => s.phase !== "idle");
   const announcementPending = announcement.status === "checking" || announcement.status === "error";
-  const announcementOpen = !infoOpen && !reproMode.enabled && announcement.status === "ready" && announcement.visible;
-  const announcementLoadErrorOpen = !infoOpen && !reproMode.enabled && announcement.status === "error";
+  const announcementOpen = !infoOpen && !reproMode.enabled && !tutorialActive && announcement.status === "ready" && announcement.visible;
+  const announcementLoadErrorOpen = !infoOpen && !reproMode.enabled && !tutorialActive && announcement.status === "error";
   const extractorColorcheckerFullIds = useExtractorStore(
     useShallow((s) => [
       s.colorchecker_phase === "done" ? s.calibratedFullFileId : null,
@@ -636,7 +638,7 @@ function AppContent({ connected, feedbackUploadEnabled }: {
       )}
       {announcementOpen && (
         <LazyDomainBoundary
-          domain="settingsTools"
+          domain="announcementDialog"
           resetKey="announcement"
           variant="overlay"
           onDismiss={announcement.close}

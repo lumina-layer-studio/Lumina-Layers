@@ -121,7 +121,7 @@ export const LazyWorkshopPanel = createDomainLazy("workshop", "WorkshopPanel", (
 
 export const LazyVectorizerPanel = createDomainLazy("settingsTools", "VectorizerPanel", (m) => m.VectorizerPanel);
 export const LazySettingsPanel = createDomainLazy("settingsTools", "SettingsPanel", (m) => m.SettingsPanel);
-export const LazyAnnouncementDialog = createDomainLazy("settingsTools", "AnnouncementDialog", (m) => m.AnnouncementDialog);
+export const LazyAnnouncementDialog = createDomainLazy("announcementDialog", "default", (m) => m.default);
 export const LazyBugReportModal = createDomainLazy("settingsTools", "BugReportModal", (m) => m.BugReportModal);
 export const LazyNativeMaterialSelectionDialog = createDomainLazy(
   "settingsTools",

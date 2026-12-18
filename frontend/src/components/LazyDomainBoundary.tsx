@@ -17,18 +17,21 @@ export type LazyBoundaryVariant = "panel" | "widget" | "overlay" | "canvas3d";
 interface OverlayPendingShellProps {
   delayMs?: number;
   dismissLabel: string;
+  dismissOnEscape?: boolean;
   onDismiss?: () => void;
   fallback?: ReactNode;
 }
 
 /**
  * Persistent waiting shell for overlay lazy domains.
- * Always owns Escape-to-dismiss and a visible cancel action independent of any
- * custom `fallback`, so users are never trapped while an overlay chunk hangs.
+ * Always owns Escape-to-dismiss (unless `dismissOnEscape` is false for mandatory
+ * first-run flows) and a visible cancel action independent of any custom
+ * `fallback`, so users are never trapped while an overlay chunk hangs.
  */
 function OverlayPendingShell({
   delayMs = 150,
   dismissLabel,
+  dismissOnEscape = true,
   onDismiss,
   fallback,
 }: OverlayPendingShellProps) {
@@ -45,16 +48,22 @@ function OverlayPendingShell({
   }, [delayMs, fallback]);
 
   useEffect(() => {
-    if (!onDismiss) return;
+    if (!onDismiss || !dismissOnEscape) return;
+    const mountedAt = typeof performance !== "undefined" ? performance.now() : 0;
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (typeof event.timeStamp === "number" && event.timeStamp > 0 && event.timeStamp < mountedAt) {
+        return;
+      }
       if (event.key === "Escape") {
         event.preventDefault();
+        event.stopPropagation();
         onDismiss();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onDismiss]);
+  }, [onDismiss, dismissOnEscape]);
 
   if (!visible && !fallback) {
     return null;
@@ -171,6 +180,7 @@ export interface OverlayErrorShellProps {
   retryLabel: string;
   reloadLabel: string;
   dismissLabel: string;
+  dismissOnEscape?: boolean;
   showReload: boolean;
   onRetry: () => void;
   onReload: () => void;
@@ -183,6 +193,7 @@ export function OverlayErrorShell({
   retryLabel,
   reloadLabel,
   dismissLabel,
+  dismissOnEscape = true,
   showReload,
   onRetry,
   onReload,
@@ -196,16 +207,22 @@ export function OverlayErrorShell({
   });
 
   useEffect(() => {
-    if (!onDismiss) return;
+    if (!onDismiss || !dismissOnEscape) return;
+    const mountedAt = typeof performance !== "undefined" ? performance.now() : 0;
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (typeof event.timeStamp === "number" && event.timeStamp > 0 && event.timeStamp < mountedAt) {
+        return;
+      }
       if (event.key === "Escape") {
         event.preventDefault();
+        event.stopPropagation();
         onDismiss();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onDismiss]);
+  }, [onDismiss, dismissOnEscape]);
 
   return (
     <div
@@ -277,6 +294,7 @@ interface ErrorBoundaryInnerProps {
   retryLabel: string;
   reloadLabel: string;
   dismissLabel: string;
+  dismissOnEscape?: boolean;
   onDismiss?: () => void;
   onRetry?: () => void;
   onError?: (error: Error) => void;
@@ -482,6 +500,7 @@ class LazyErrorBoundaryInner extends Component<
             retryLabel={this.props.retryLabel}
             reloadLabel={this.props.reloadLabel}
             dismissLabel={this.props.dismissLabel}
+            dismissOnEscape={this.props.dismissOnEscape}
             showReload={showReload}
             onRetry={this.handleRetry}
             onReload={this.handleReload}
@@ -569,6 +588,12 @@ export interface LazyDomainBoundaryProps {
   renderErrorLabel?: string;
   onDismiss?: () => void;
   dismissLabel?: string;
+  /**
+   * Whether pressing Escape once dismisses the overlay waiting/error shell.
+   * Defaults to `true`. Set to `false` for mandatory first-run flows (e.g. the
+   * beginner tutorial welcome dialog) that must never be skipped by a single Escape.
+   */
+  dismissOnEscape?: boolean;
   onRetry?: () => void;
   onError?: (error: Error) => void;
 }
@@ -584,6 +609,7 @@ export function LazyDomainBoundary({
   renderErrorLabel,
   onDismiss,
   dismissLabel,
+  dismissOnEscape = true,
   onRetry,
   onError,
 }: LazyDomainBoundaryProps) {
@@ -594,6 +620,7 @@ export function LazyDomainBoundary({
       <OverlayPendingShell
         onDismiss={onDismiss}
         dismissLabel={resolvedDismissLabel}
+        dismissOnEscape={dismissOnEscape}
         fallback={fallback}
       />
     ) : (
@@ -612,6 +639,7 @@ export function LazyDomainBoundary({
       retryLabel={t("resources_retry")}
       reloadLabel={t("lazy_domain_reload_app")}
       dismissLabel={resolvedDismissLabel}
+      dismissOnEscape={dismissOnEscape}
       onDismiss={onDismiss}
       onRetry={onRetry}
       onError={onError}

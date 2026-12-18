@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +10,9 @@ import {
 } from "../domains/loaderRegistry";
 import { DEFAULT_DOMAIN_LOADERS } from "../domains/defaultLoaders";
 import { LazyDomainBoundary } from "../components/LazyDomainBoundary";
+import AnnouncementDialog from "../components/ui/AnnouncementDialog";
+import { TutorialHost } from "../components/tutorial/TutorialHost";
+import { useTutorialStore } from "../stores/tutorialStore";
 import { WidgetPanel } from "../components/widget/WidgetPanel";
 import { useWidgetStore } from "../stores/widgetStore";
 import { COLLAPSED_HEIGHT } from "../utils/widgetUtils";
@@ -484,5 +488,185 @@ describe("P2-7: WidgetPanel skips placeholder height writeback and measures once
         COLLAPSED_HEIGHT + 325,
       );
     });
+  });
+});
+
+describe("R4 P2-1: Single Escape on first-run announcement never skips mandatory tutorial welcome", () => {
+  afterEach(() => {
+    useTutorialStore.setState({ phase: "idle", stepIndex: 0, trigger: "auto", startedAtMs: null });
+    window.localStorage.clear();
+  });
+
+  it("closes AnnouncementDialog on single Escape while preserving TutorialWelcomeDialog, and keeps AboutDialog Escape cancel working", async () => {
+    window.localStorage.clear();
+    useTutorialStore.setState({ phase: "idle", stepIndex: 0, trigger: "auto", startedAtMs: null });
+
+    const deferredSettingsTools = createDeferred<Record<string, unknown>>();
+    registerDomainLoaders({
+      settingsTools: () => deferredSettingsTools.promise as never,
+    });
+
+    function FirstRunHarness() {
+      const [announcementOpen, setAnnouncementOpen] = useState(true);
+      return (
+        <>
+          <AnnouncementDialog
+            open={announcementOpen}
+            entry={{
+              version: "2026-12-19",
+              title: { zh: "版本更新", en: "Release notes" },
+              sections: [
+                {
+                  category: { zh: "改进", en: "Improvements" },
+                  items: [{ zh: "优化加载速度", en: "Faster startup" }],
+                },
+              ],
+            }}
+            onClose={() => setAnnouncementOpen(false)}
+            onDismissVersion={() => setAnnouncementOpen(false)}
+          />
+          <TutorialHost canAutoOffer={!announcementOpen} />
+        </>
+      );
+    }
+
+    const { unmount: unmountFirstRun } = render(<FirstRunHarness />);
+    expect(screen.getByRole("dialog", { name: translations.announcement_title.zh })).toBeInTheDocument();
+    expect(useTutorialStore.getState().phase).toBe("idle");
+
+    // Press Escape ONCE on document — must close AnnouncementDialog, MUST NOT abort TutorialWelcomeDialog.
+    fireEvent.keyDown(document, { key: "Escape", bubbles: true, cancelable: true });
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: translations.announcement_title.zh })).not.toBeInTheDocument();
+      expect(useTutorialStore.getState().phase).toBe("welcome");
+    });
+
+    // Even pressing Escape again while mandatory welcome is loading must NOT abort it.
+    fireEvent.keyDown(window, { key: "Escape", bubbles: true, cancelable: true });
+    expect(useTutorialStore.getState().phase).toBe("welcome");
+
+    // Resolve settingsTools -> mandatory welcome dialog renders!
+    const actualWelcome = (await import("../components/tutorial/TutorialWelcomeDialog")).default;
+    await act(async () => {
+      deferredSettingsTools.resolve({
+        TutorialWelcomeDialog: actualWelcome,
+      });
+      await Promise.resolve();
+    });
+
+    expect(await screen.findByTestId("tutorial-welcome-dialog")).toBeInTheDocument();
+    unmountFirstRun();
+
+    // Separately verify AboutDialog (default dismissOnEscape=true) still cancels on Escape while pending.
+    const onDismissAbout = vi.fn();
+    const deferredAbout = createDeferred<{ default: () => null }>();
+    registerDomainLoaders({
+      aboutDialog: () => deferredAbout.promise as never,
+    });
+    const LazyPendingAbout = createDomainLazy("aboutDialog", "PendingAbout", (m) => m.default);
+
+    render(
+      <LazyDomainBoundary
+        domain="aboutDialog"
+        resetKey="about"
+        variant="overlay"
+        onDismiss={onDismissAbout}
+      >
+        <LazyPendingAbout page="about" onNavigate={vi.fn()} onClose={onDismissAbout} />
+      </LazyDomainBoundary>,
+    );
+
+    fireEvent.keyDown(window, { key: "Escape", bubbles: true, cancelable: true });
+    expect(onDismissAbout).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("R4 P2-2: Manual tutorial suppresses late-arriving announcement (zero dual modal)", () => {
+  afterEach(() => {
+    useTutorialStore.setState({ phase: "idle", stepIndex: 0, trigger: "auto", startedAtMs: null });
+    window.localStorage.clear();
+  });
+
+  it("never renders AnnouncementDialog while a manual tutorial is active and shows it only after tutorial returns to idle", async () => {
+    useTutorialStore.setState({ phase: "idle", stepIndex: 0, trigger: "auto", startedAtMs: null });
+
+    function SerialModalHarness() {
+      const tutorialActive = useTutorialStore((s) => s.phase !== "idle");
+      const [announcementReady, setAnnouncementReady] = useState(false);
+      const [announcementVisible, setAnnouncementVisible] = useState(true);
+      const announcementOpen = !tutorialActive && announcementReady && announcementVisible;
+
+      return (
+        <div>
+          <button
+            type="button"
+            onClick={() => useTutorialStore.getState().startTour("manual")}
+          >
+            start-manual-tutorial
+          </button>
+          <button
+            type="button"
+            onClick={() => setAnnouncementReady(true)}
+          >
+            resolve-announcement
+          </button>
+          <button
+            type="button"
+            onClick={() => useTutorialStore.getState().skip("skip_button")}
+          >
+            exit-tutorial
+          </button>
+          {tutorialActive && (
+            <div role="dialog" aria-modal="true" data-testid="manual-tutorial-dialog">
+              Manual Tutorial
+            </div>
+          )}
+          <AnnouncementDialog
+            open={announcementOpen}
+            entry={{
+              version: "2026-12-19",
+              title: { zh: "版本更新", en: "Release notes" },
+              sections: [
+                {
+                  category: { zh: "改进", en: "Improvements" },
+                  items: [{ zh: "优化加载速度", en: "Faster startup" }],
+                },
+              ],
+            }}
+            onClose={() => setAnnouncementVisible(false)}
+            onDismissVersion={() => setAnnouncementVisible(false)}
+          />
+        </div>
+      );
+    }
+
+    let maxSimultaneousDialogs = 0;
+    const observer = new MutationObserver(() => {
+      const count = document.querySelectorAll('[role="dialog"]').length;
+      if (count > maxSimultaneousDialogs) maxSimultaneousDialogs = count;
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+
+    try {
+      render(<SerialModalHarness />);
+
+      // User starts manual tutorial while announcement data is still pending.
+      fireEvent.click(screen.getByText("start-manual-tutorial"));
+      expect(screen.getByTestId("manual-tutorial-dialog")).toBeInTheDocument();
+
+      // Announcement arrives while manual tutorial is active -> MUST stay suppressed.
+      fireEvent.click(screen.getByText("resolve-announcement"));
+      expect(screen.queryByRole("dialog", { name: translations.announcement_title.zh })).not.toBeInTheDocument();
+      expect(document.querySelectorAll('[role="dialog"]').length).toBe(1);
+
+      // Once manual tutorial exits -> announcement opens cleanly in serial.
+      fireEvent.click(screen.getByText("exit-tutorial"));
+      expect(await screen.findByRole("dialog", { name: translations.announcement_title.zh })).toBeInTheDocument();
+      expect(document.querySelectorAll('[role="dialog"]').length).toBe(1);
+      expect(maxSimultaneousDialogs).toBe(1);
+    } finally {
+      observer.disconnect();
+    }
   });
 });

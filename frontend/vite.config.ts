@@ -65,6 +65,7 @@ export default defineConfig({
       }
       const isolatedChunkNames = new Set([
         "AboutDialog",
+        "AnnouncementDialog",
         "announcements-data",
         "converter3d",
         "modelSurface3d",

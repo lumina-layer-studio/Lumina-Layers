@@ -1,13 +1,21 @@
 import type { DomainLoaderMap } from "./loaderRegistry";
 import { registerDomainTranslations, type TranslationEntry } from "../i18n/translations";
 
+type TranslationLoader = () => Promise<Readonly<Record<string, TranslationEntry>>>;
+
 function withDomainTranslations<T>(
   loadModule: () => Promise<T>,
-  loadTranslations: () => Promise<Readonly<Record<string, TranslationEntry>>>,
+  loadTranslations: TranslationLoader | readonly TranslationLoader[],
 ): () => Promise<T> {
+  const loaders = Array.isArray(loadTranslations) ? loadTranslations : [loadTranslations];
   return async () => {
-    const [mod, dict] = await Promise.all([loadModule(), loadTranslations()]);
-    registerDomainTranslations(dict);
+    const [mod, ...dicts] = await Promise.all([
+      loadModule(),
+      ...loaders.map((load) => load()),
+    ]);
+    for (const dict of dicts) {
+      registerDomainTranslations(dict);
+    }
     return mod;
   };
 }
@@ -30,7 +38,11 @@ export const DEFAULT_DOMAIN_LOADERS: DomainLoaderMap = {
   ),
   materials: withDomainTranslations(
     () => import("./materials"),
-    () => import("../i18n/domains/materials").then((m) => m.materialsTranslations),
+    [
+      () => import("../i18n/domains/materials").then((m) => m.materialsTranslations),
+      // MaterialGamutPanel & MaterialSolverCacheStatusCard reuse LutColorDistributionCharts.
+      () => import("../i18n/domains/lut").then((m) => m.lutTranslations),
+    ],
   ),
   calibration: withDomainTranslations(
     () => import("./calibration"),
@@ -53,5 +65,6 @@ export const DEFAULT_DOMAIN_LOADERS: DomainLoaderMap = {
     () => import("../i18n/domains/settingsTools").then((m) => m.settingsToolsTranslations),
   ),
   aboutDialog: () => import("../credits/AboutDialog"),
+  announcementDialog: () => import("../components/ui/AnnouncementDialog"),
   announcementsData: () => import("../data/announcements"),
 };

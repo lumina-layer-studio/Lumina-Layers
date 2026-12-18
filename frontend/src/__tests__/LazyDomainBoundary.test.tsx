@@ -239,18 +239,18 @@ describe("LazyDomainBoundary & domain loader registry", () => {
     const onDismiss = vi.fn();
 
     registerDomainLoaders({
-      settingsTools: () => Promise.reject(new Error("overlay chunk failed")),
+      announcementDialog: () => Promise.reject(new Error("overlay chunk failed")),
     });
 
     const LazyOverlay = createDomainLazy(
-      "settingsTools",
+      "announcementDialog",
       "TestOverlay",
-      (m) => m.AnnouncementDialog,
+      (m) => m.default,
     );
 
     renderWithI18n(
       <LazyDomainBoundary
-        domain="settingsTools"
+        domain="announcementDialog"
         resetKey="announcement"
         variant="overlay"
         onDismiss={onDismiss}

@@ -826,10 +826,6 @@ export const calibrationTranslations: Record<string, TranslationEntry> = {
     zh: "请点击第 {n} 个角点: {label}",
     en: "Click corner {n}: {label}",
   },
-  extractor_raw_preview_failed: {
-    zh: "RAW 图片预览失败：{error}。请先转换为 PNG/JPG 后再试。",
-    en: "RAW image preview failed: {error}. Please convert it to PNG or JPG and try again.",
-  },
   cal_substrate_id_label: {
     zh: "基板 ID",
     en: "Substrate ID",

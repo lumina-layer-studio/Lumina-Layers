@@ -712,44 +712,4 @@ export const materialsTranslations: Record<string, TranslationEntry> = {
     zh: "操作失败，请检查耗材与缓存目录后重试。",
     en: "The operation failed. Check the materials and cache storage, then try again.",
   },
-  basic_material_cache_status_line_checking: {
-    zh: "正在检查缓存…",
-    en: "Checking caches…",
-  },
-  basic_material_cache_status_line_dynamic_ready: {
-    zh: "动态层数缓存已就绪",
-    en: "Dynamic layer cache ready",
-  },
-  basic_material_cache_status_line_dynamic_partial: {
-    zh: "部分已缓存：首次转换需重新合并（约数秒）",
-    en: "Partly cached: the first conversion re-merges candidates (a few seconds)",
-  },
-  basic_material_cache_status_line_dynamic_missing: {
-    zh: "未预构建：首次转换会多花约 10–30 秒",
-    en: "Not prepared: the first conversion takes about 10–30 s longer",
-  },
-  basic_material_cache_status_line_fixed_exhaustive: {
-    zh: "使用已保存的穷举缓存",
-    en: "Using the saved exhaustive cache",
-  },
-  basic_material_cache_status_line_fixed_smart: {
-    zh: "使用已保存的智能缓存（{budget} 个候选）",
-    en: "Using a saved smart cache ({budget} candidates)",
-  },
-  basic_material_cache_status_line_fixed_missing: {
-    zh: "无已保存缓存：转换时临时采样 1M 个候选",
-    en: "No saved cache: conversion samples 1M candidates on the fly",
-  },
-  basic_material_cache_status_line_error: {
-    zh: "无法读取缓存状态",
-    en: "Cache status unavailable",
-  },
-  basic_material_cache_manage_button: {
-    zh: "管理缓存",
-    en: "Manage caches",
-  },
-  basic_material_gamut_button: {
-    zh: "查看色域",
-    en: "View gamut",
-  },
 };

@@ -7,11 +7,20 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from core.library.paths import validate_sha256, validate_single_segment_uuid
+
+
+def _validate_optional_uuid(value: str | None, field_name: str) -> str | None:
+    if value is None:
+        return None
+    return validate_single_segment_uuid(value, field_name=field_name)
 
 
 class LibraryStatusResponse(BaseModel):
     enabled: bool = Field(..., description="作品库桥接是否启用")
+    mode: Literal["disabled", "managed", "standalone"] = Field(default="standalone")
     protocol: str | None = Field(default=None)
     schema_version: int | None = Field(default=None)
     library_id: str | None = Field(default=None)
@@ -34,10 +43,10 @@ class LibraryArchiveRequest(BaseModel):
 
     download_url: str | None = Field(default=None, min_length=1)
     file_path: str | None = Field(default=None, min_length=1)
-    op_id: str | None = Field(default=None, max_length=128)
+    op_id: str | None = Field(default=None, max_length=64)
     title: str | None = Field(default=None, max_length=256)
-    mode: str = Field(default="flat", max_length=64)
-    work_id: str | None = Field(default=None, max_length=128)
+    mode: str | None = Field(default=None, max_length=64)
+    work_id: str | None = Field(default=None, max_length=64)
     task_id: str | None = Field(default=None, max_length=128)
     project_id: str | None = Field(default=None, max_length=128)
     revision_id: str | None = Field(default=None, max_length=128)
@@ -46,6 +55,16 @@ class LibraryArchiveRequest(BaseModel):
     format_hint: str | None = Field(default=None, max_length=32)
     kind: Literal["model", "project", "image", "attachment"] | None = None
     summary: dict[str, Any] | None = None
+
+    @field_validator("op_id")
+    @classmethod
+    def check_op_id(cls, value: str | None) -> str | None:
+        return _validate_optional_uuid(value, "op_id")
+
+    @field_validator("work_id")
+    @classmethod
+    def check_work_id(cls, value: str | None) -> str | None:
+        return _validate_optional_uuid(value, "work_id")
 
     @model_validator(mode="after")
     def require_source(self) -> "LibraryArchiveRequest":
@@ -59,10 +78,10 @@ class LibraryIndexExternalRequest(BaseModel):
 
     external_path: str = Field(..., min_length=1, max_length=4096)
     via: Literal["native_save", "electron_download", "project_save", "project_open"]
-    op_id: str | None = Field(default=None, max_length=128)
+    op_id: str | None = Field(default=None, max_length=64)
     title: str | None = Field(default=None, max_length=256)
-    mode: str = Field(default="flat", max_length=64)
-    work_id: str | None = Field(default=None, max_length=128)
+    mode: str | None = Field(default=None, max_length=64)
+    work_id: str | None = Field(default=None, max_length=64)
     task_id: str | None = Field(default=None, max_length=128)
     project_id: str | None = Field(default=None, max_length=128)
     revision_id: str | None = Field(default=None, max_length=128)
@@ -73,20 +92,47 @@ class LibraryIndexExternalRequest(BaseModel):
     kind: Literal["model", "project", "image", "attachment"] | None = None
     summary: dict[str, Any] | None = None
 
+    @field_validator("op_id")
+    @classmethod
+    def check_op_id(cls, value: str | None) -> str | None:
+        return _validate_optional_uuid(value, "op_id")
+
+    @field_validator("work_id")
+    @classmethod
+    def check_work_id(cls, value: str | None) -> str | None:
+        return _validate_optional_uuid(value, "work_id")
+
+    @field_validator("expected_sha256")
+    @classmethod
+    def check_expected_sha256(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return validate_sha256(value, field_name="expected_sha256")
+
 
 class LibraryReopenSlicerRequest(BaseModel):
-    """Dedicated asset-id entry point to reopen a managed library asset in a slicer."""
+    """Dedicated asset-id entry point to reopen a managed library 3MF asset in a slicer."""
 
-    asset_id: str = Field(..., min_length=1, max_length=128)
+    asset_id: str = Field(..., min_length=1, max_length=64)
     slicer_id: str = Field(..., min_length=1, max_length=128)
     slicer_path: str | None = Field(default=None, max_length=4096)
-    op_id: str | None = Field(default=None, max_length=128)
+    op_id: str | None = Field(default=None, max_length=64)
+
+    @field_validator("asset_id")
+    @classmethod
+    def check_asset_id(cls, value: str) -> str:
+        return validate_single_segment_uuid(value, field_name="asset_id")
+
+    @field_validator("op_id")
+    @classmethod
+    def check_op_id(cls, value: str | None) -> str | None:
+        return _validate_optional_uuid(value, "op_id")
 
 
 class LibraryWorksListResponse(BaseModel):
     items: list[dict[str, Any]] = Field(default_factory=list)
     has_more: bool = False
-    next_cursor: dict[str, str] | None = None
+    next_cursor: dict[str, Any] | None = None
 
 
 class LibraryReconcileResponse(BaseModel):

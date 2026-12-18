@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { createHash, randomUUID } = require('crypto');
-const { ProjectOpenBroker, MAX_PROJECT_BYTES, validateProjectPath } = require('./project-protocol.cjs');
+const { ProjectOpenBroker, MAX_PROJECT_BYTES, isManagedRuntimeEnv, validateProjectPath, validateRequestId } = require('./project-protocol.cjs');
 const { isTrustedMainFrameSender } = require('./generated-file-directory.cjs');
 
 function projectOpenFromArgv(argv) {
@@ -58,7 +58,7 @@ async function readProjectDigest(target) {
   return hash.digest('hex');
 }
 
-function createProjectsHost({ app, ipcMain, dialog, shell, getWindow, getTrustedUrl, getInstanceId = null, onExternalSaved = null, env = process.env }) {
+function createProjectsHost({ app, ipcMain, dialog, shell, getWindow, getTrustedUrl, getInstanceId = null, isForbiddenSaveTarget = null, onExternalSaved = null, env = process.env }) {
   const broker = new ProjectOpenBroker();
   let entries = null;
   let catalogLoad = null;
@@ -89,7 +89,7 @@ function createProjectsHost({ app, ipcMain, dialog, shell, getWindow, getTrusted
     contents.on?.('destroyed', unavailable);
     contents.on?.('did-navigate', unavailable);
   }
-  const managed = path.isAbsolute(env.LUMINA_MANAGED_USER_DATA || '') && /^[a-zA-Z0-9_-]{1,128}$/.test(env.LUMINA_MANAGED_RUNTIME_KEY || '');
+  const managed = isManagedRuntimeEnv(env);
   const projectRoot = () => path.join(managed ? env.LUMINA_MANAGED_USER_DATA : app.getPath('userData'), 'projects');
   const catalogPath = () => path.join(projectRoot(), 'catalog.json');
   let receiptQueue = Promise.resolve();
@@ -142,13 +142,24 @@ function createProjectsHost({ app, ipcMain, dialog, shell, getWindow, getTrusted
   function handle(channel, action) { ipcMain.handle(channel, (event, ...args) => { trusted(event); return action(...args); }); }
   broker.on('state', value => {
     if (managed) {
-      const receipt = Buffer.from(JSON.stringify({ protocol: 1, requestId: value.requestId, state: value.state, runtimeKey: env.LUMINA_MANAGED_RUNTIME_KEY }));
-      receiptQueue = receiptQueue.catch(() => {}).then(async () => {
-        const directory = path.join(projectRoot(), 'open-requests');
-        await fs.promises.mkdir(directory, { recursive: true });
-        await atomicWrite(path.join(directory, `${value.requestId}.json`), receipt);
-      });
-      void receiptQueue.catch(() => {});
+      let safeRequestId;
+      try { safeRequestId = validateRequestId(value.requestId); } catch (_) { safeRequestId = null; }
+      if (safeRequestId) {
+        const currentInstanceId = typeof getInstanceId === 'function' ? getInstanceId() : null;
+        const receipt = Buffer.from(JSON.stringify({
+          protocol: 1,
+          requestId: safeRequestId,
+          state: value.state,
+          runtimeKey: env.LUMINA_MANAGED_RUNTIME_KEY,
+          ...(currentInstanceId ? { instanceId: currentInstanceId } : {}),
+        }));
+        receiptQueue = receiptQueue.catch(() => {}).then(async () => {
+          const directory = path.join(projectRoot(), 'open-requests');
+          await fs.promises.mkdir(directory, { recursive: true });
+          await atomicWrite(path.join(directory, `${safeRequestId}.json`), receipt);
+        });
+        void receiptQueue.catch(() => {});
+      }
     }
     if ((value.state === 'opening' && value.result?.bytes) || value.state === 'failed') {
       if (!delivered.has(value.requestId) && !pickerRequests.has(value.requestId)) getWindow()?.webContents.send('project-open', value);
@@ -177,20 +188,24 @@ function createProjectsHost({ app, ipcMain, dialog, shell, getWindow, getTrusted
     );
     if (runtimeMismatch || instanceMismatch) {
       if (managed && open.requestId) {
-        const receipt = Buffer.from(JSON.stringify({
-          protocol: 1,
-          requestId: open.requestId,
-          state: 'failed',
-          code: 'target_instance_mismatch',
-          runtimeKey: currentRuntimeKey,
-          instanceId: currentInstanceId,
-        }));
-        receiptQueue = receiptQueue.catch(() => {}).then(async () => {
-          const directory = path.join(projectRoot(), 'open-requests');
-          await fs.promises.mkdir(directory, { recursive: true });
-          await atomicWrite(path.join(directory, `${open.requestId}.json`), receipt);
-        });
-        void receiptQueue.catch(() => {});
+        let safeRequestId;
+        try { safeRequestId = validateRequestId(open.requestId); } catch (_) { safeRequestId = null; }
+        if (safeRequestId) {
+          const receipt = Buffer.from(JSON.stringify({
+            protocol: 1,
+            requestId: safeRequestId,
+            state: 'failed',
+            code: 'target_instance_mismatch',
+            runtimeKey: currentRuntimeKey,
+            instanceId: currentInstanceId,
+          }));
+          receiptQueue = receiptQueue.catch(() => {}).then(async () => {
+            const directory = path.join(projectRoot(), 'open-requests');
+            await fs.promises.mkdir(directory, { recursive: true });
+            await atomicWrite(path.join(directory, `${safeRequestId}.json`), receipt);
+          });
+          void receiptQueue.catch(() => {});
+        }
       }
       return;
     }
@@ -289,6 +304,9 @@ function createProjectsHost({ app, ipcMain, dialog, shell, getWindow, getTrusted
       target = result.filePath;
     }
     if (!bundle) validateProjectPath(target);
+    if (typeof isForbiddenSaveTarget === 'function' && isForbiddenSaveTarget(target)) {
+      throw new Error('Cannot save project inside the managed library or transient workspace directory.');
+    }
     if (entry && !bundle) {
       const expected = savedProjectDigests.get(entry.fileEntryId);
       let actual;

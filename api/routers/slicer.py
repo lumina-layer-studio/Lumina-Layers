@@ -1,5 +1,5 @@
 """Slicer domain API router.
-Slicer 领域 API 路由模块 — 切片软件检测与启动端点。
+Slicer 领域 API 路由模块 — 切片软件检测、共享产物解析与安全隔离直发端点。
 """
 
 from __future__ import annotations
@@ -26,7 +26,13 @@ from api.schemas.slicer import (
 )
 from api.structured_logging import get_logger
 from config import OUTPUT_DIR, TEMP_DIR
-from core.library.store import DeliveryRecordResult, LibraryStore
+from core.library.metadata import verify_3mf_archive
+from core.library.store import (
+    DeliveryRecordResult,
+    LibraryBoundaryError,
+    LibraryObjectConflictError,
+    LibraryStore,
+)
 from core.slicer import (
     DetectedSlicer,
     detect_installed_slicers,
@@ -41,10 +47,11 @@ router = APIRouter(
 )
 log = get_logger(__name__)
 _SLICER_LAUNCH_COPY_TTL_SECONDS = 60 * 60
-_ALLOWED_SLICER_LAUNCH_SUFFIXES = {".3mf"}
+_ALLOWED_SLICER_LAUNCH_SUFFIXES = frozenset({".3mf"})
 SLICER_LAUNCH_COPY_FAILED_MESSAGE = "准备切片器打开文件失败，请重新生成 3MF 后再试。"
 SLICER_LAUNCH_LIBRARY_SAVE_FAILED_MESSAGE = "作品库原件持久化保存失败（可能磁盘空间不足或目录不可写），已中止直发以防作品丢失。"
 SLICER_LAUNCH_FAILED_MESSAGE = "启动切片器失败，请确认切片软件可用后再试。"
+SLICER_LAUNCH_SAVED_RETRY_SUFFIX = " 原件已安全保存至本地作品库，您可稍后重试打开切片软件。"
 SLICER_LAUNCH_SOURCE_MISSING_MESSAGE = "找不到要打开的 3MF 文件，请重新生成 3MF 后再试。"
 _API_FILES_PREFIX = "/api/files/"
 
@@ -56,62 +63,8 @@ def _remove_launch_copy(path: str) -> None:
         pass
 
 
-def _create_launch_copy(
-    file_path: str,
-    registry: FileRegistry,
-    *,
-    display_name: str | None = None,
-) -> str:
-    """Create an isolated writable launch copy (never a hardlink) so slicers cannot mutate canonical originals."""
-    stem, ext = os.path.splitext(os.path.basename(display_name or file_path))
-    if not ext:
-        ext = os.path.splitext(os.path.basename(file_path))[1] or ".3mf"
-    fd, launch_copy_path = tempfile.mkstemp(
-        prefix=f"{stem}_launch_",
-        suffix=ext,
-        dir=TEMP_DIR,
-    )
-    os.close(fd)
-    try:
-        shutil.copyfile(file_path, launch_copy_path)
-        os.chmod(launch_copy_path, 0o644)
-    except OSError:
-        _remove_launch_copy(launch_copy_path)
-        raise
-
-    try:
-        registry.register_path(
-            session_id=f"slicer-launch:{uuid.uuid4().hex}",
-            path=launch_copy_path,
-            filename=os.path.basename(launch_copy_path),
-            ttl_seconds=_SLICER_LAUNCH_COPY_TTL_SECONDS,
-        )
-    except Exception:
-        _remove_launch_copy(launch_copy_path)
-        raise
-    return launch_copy_path
-
-
-def _resolve_launch_source_path(file_path: str) -> tuple[str | None, str | None]:
-    """Validate that a slicer launch source is a Lumina-generated 3MF.
-    校验切片器启动源只能是 Lumina 输出目录内的 3MF 文件。
-    """
-    real_source_path = os.path.realpath(file_path)
-    real_output_dir = os.path.realpath(OUTPUT_DIR)
-    suffix = os.path.splitext(real_source_path)[1].lower()
-    if suffix not in _ALLOWED_SLICER_LAUNCH_SUFFIXES:
-        return None, "仅支持打开 Lumina 生成的 3MF 文件"
-    try:
-        if os.path.commonpath([real_output_dir, real_source_path]) != real_output_dir:
-            return None, "只能打开 Lumina 输出目录中的 3MF 文件"
-    except ValueError:
-        return None, "只能打开 Lumina 输出目录中的 3MF 文件"
-    if not os.path.isfile(real_source_path):
-        return None, SLICER_LAUNCH_SOURCE_MISSING_MESSAGE
-    return real_source_path, None
-
-
-def _extract_file_id_from_download_url(download_url: str | None) -> str | None:
+def extract_file_id_from_download_url(download_url: str | None) -> str | None:
+    """Extract a validated single-segment file_id from a local `/api/files/<id>` URL."""
     if not isinstance(download_url, str) or not download_url.strip():
         return None
     parsed = urlparse(download_url.strip())
@@ -132,32 +85,128 @@ def _extract_file_id_from_download_url(download_url: str | None) -> str | None:
     return file_id
 
 
-def _resolve_launch_download_url_path(
-    download_url: str,
-    registry: FileRegistry,
+def resolve_output_artifact_path(
+    file_path: str,
+    *,
+    allowed_suffixes: frozenset[str] = _ALLOWED_SLICER_LAUNCH_SUFFIXES,
+    invalid_suffix_message: str = "仅支持打开 Lumina 生成的 3MF 文件",
+    outside_output_message: str = "只能打开 Lumina 输出目录中的 3MF 文件",
+    missing_message: str = SLICER_LAUNCH_SOURCE_MISSING_MESSAGE,
 ) -> tuple[str | None, str | None]:
-    file_id = _extract_file_id_from_download_url(download_url)
-    if file_id is None:
-        return None, SLICER_LAUNCH_SOURCE_MISSING_MESSAGE
-    entry = registry.get_entry(file_id)
-    if entry is None or entry.get("is_public") is False:
-        return None, SLICER_LAUNCH_SOURCE_MISSING_MESSAGE
-    resolved = registry.resolve(file_id)
-    if resolved is None:
-        return None, SLICER_LAUNCH_SOURCE_MISSING_MESSAGE
-    source_path, _filename = resolved
-    return _resolve_launch_source_path(source_path)
+    """Validate that *file_path* resolves to an existing file inside OUTPUT_DIR with allowed suffix."""
+    real_source_path = os.path.realpath(file_path)
+    real_output_dir = os.path.realpath(OUTPUT_DIR)
+    suffix = os.path.splitext(real_source_path)[1].lower()
+    if suffix not in allowed_suffixes:
+        return None, invalid_suffix_message
+    try:
+        if os.path.commonpath([real_output_dir, real_source_path]) != real_output_dir:
+            return None, outside_output_message
+    except ValueError:
+        return None, outside_output_message
+    if not os.path.isfile(real_source_path):
+        return None, missing_message
+    return real_source_path, None
 
 
-def _resolve_launch_request_source_path(
-    request: SlicerLaunchRequest,
+def resolve_output_artifact_source(
+    *,
+    download_url: str | None,
+    file_path: str | None,
     registry: FileRegistry,
+    allowed_suffixes: frozenset[str] = _ALLOWED_SLICER_LAUNCH_SUFFIXES,
+    invalid_suffix_message: str = "仅支持打开 Lumina 生成的 3MF 文件",
+    outside_output_message: str = "只能打开 Lumina 输出目录中的 3MF 文件",
+    missing_message: str = SLICER_LAUNCH_SOURCE_MISSING_MESSAGE,
 ) -> tuple[str | None, str | None]:
-    if request.download_url:
-        return _resolve_launch_download_url_path(request.download_url, registry)
-    if request.file_path:
-        return _resolve_launch_source_path(request.file_path)
-    return None, SLICER_LAUNCH_SOURCE_MISSING_MESSAGE
+    """Shared artifact resolver for both direct slicer launch and explicit library archive."""
+    if download_url:
+        file_id = extract_file_id_from_download_url(download_url)
+        if file_id is None:
+            return None, missing_message
+        entry = registry.get_entry(file_id)
+        if entry is None or entry.get("is_public") is False:
+            return None, missing_message
+        resolved = registry.resolve(file_id)
+        if resolved is None:
+            return None, missing_message
+        source_path, _filename = resolved
+        return resolve_output_artifact_path(
+            source_path,
+            allowed_suffixes=allowed_suffixes,
+            invalid_suffix_message=invalid_suffix_message,
+            outside_output_message=outside_output_message,
+            missing_message=missing_message,
+        )
+    if file_path:
+        return resolve_output_artifact_path(
+            file_path,
+            allowed_suffixes=allowed_suffixes,
+            invalid_suffix_message=invalid_suffix_message,
+            outside_output_message=outside_output_message,
+            missing_message=missing_message,
+        )
+    return None, missing_message
+
+
+def resolve_available_slicers(
+    slicer_id: str,
+    slicer_path: str | None = None,
+) -> tuple[list[DetectedSlicer], bool]:
+    """Return `(known_slicers, target_available)` including validated custom slicer path."""
+    slicers = detect_installed_slicers()
+    if slicer_path:
+        custom_slicer = validate_custom_slicer_path(slicer_path)
+        if custom_slicer is not None and custom_slicer.id == slicer_id:
+            slicers = [custom_slicer] + [s for s in slicers if s.id != custom_slicer.id]
+    return slicers, any(s.id == slicer_id for s in slicers)
+
+
+def register_slicer_working_copy(
+    registry: FileRegistry,
+    copy_path: str,
+    *,
+    session_prefix: str = "slicer-launch",
+) -> None:
+    """Register an isolated slicer working copy with explicit purpose so cache cleanup respects it."""
+    registry.register_path(
+        session_id=f"{session_prefix}:{uuid.uuid4().hex}",
+        path=copy_path,
+        filename=os.path.basename(copy_path),
+        ttl_seconds=_SLICER_LAUNCH_COPY_TTL_SECONDS,
+        purpose="slicer_working_copy",
+    )
+
+
+def _create_launch_copy(
+    file_path: str,
+    registry: FileRegistry,
+    *,
+    display_name: str | None = None,
+) -> str:
+    """Legacy fallback when local library is explicitly disabled: copy from output path."""
+    stem, ext = os.path.splitext(os.path.basename(display_name or file_path))
+    if not ext:
+        ext = os.path.splitext(os.path.basename(file_path))[1] or ".3mf"
+    fd, launch_copy_path = tempfile.mkstemp(
+        prefix=f"{stem}_launch_",
+        suffix=ext,
+        dir=TEMP_DIR,
+    )
+    os.close(fd)
+    try:
+        shutil.copyfile(file_path, launch_copy_path)
+        os.chmod(launch_copy_path, 0o644)
+    except OSError:
+        _remove_launch_copy(launch_copy_path)
+        raise
+
+    try:
+        register_slicer_working_copy(registry, launch_copy_path, session_prefix="slicer-launch")
+    except Exception:
+        _remove_launch_copy(launch_copy_path)
+        raise
+    return launch_copy_path
 
 
 def _slicer_launch_failure_extra(
@@ -251,14 +300,38 @@ def _log_slicer_launch_failed(
 
 
 def _to_slicer_info(slicer: DetectedSlicer) -> SlicerInfo:
-    """Build public slicer metadata without exposing local executable paths.
-    构建公开切片器元数据，不暴露本机可执行文件路径。
-    """
+    """Build public slicer metadata without exposing local executable paths."""
     return SlicerInfo(
         id=slicer.id,
         display_name=slicer.display_name,
         source=slicer.source,
     )
+
+
+def _safe_update_dispatch_state(
+    library_store: LibraryStore | None,
+    delivery: DeliveryRecordResult | None,
+    state: str,
+    slicer_id: str,
+) -> dict[str, object] | None:
+    if delivery is None:
+        return None
+    if library_store is None:
+        return {**delivery.to_dict(), "dispatch_state": state}
+    try:
+        library_store.update_delivery_dispatch_state(delivery.op_id, state, slicer=slicer_id)
+        return {**delivery.to_dict(), "dispatch_state": state}
+    except Exception as exc:
+        log.warning(
+            "Failed to update library delivery dispatch state",
+            extra={
+                "event": "library_dispatch_state_update_failed",
+                "op_id": delivery.op_id,
+                "target_state": state,
+                "error_message": str(exc),
+            },
+        )
+        return {**delivery.to_dict(), "dispatch_state": "dispatch_unknown" if state == "dispatched" else delivery.dispatch_state}
 
 
 @router.get("/detect")
@@ -296,15 +369,15 @@ def launch_slicer_endpoint(
     registry: FileRegistry = Depends(get_file_registry),
     library_store: LibraryStore | None = Depends(get_library_store),
 ) -> SlicerLaunchResponse:
-    """启动切片软件打开指定文件。
+    """启动切片软件打开指定 3MF 文件。
 
-    直发前先将 3MF 原件以原子方式持久化落地至受管作品库，再派生一份独立可写工作副本
-    交予外部切片器（禁用硬链接），确保切片器保存或缓存清理绝不影响作品库原件。
+    直发前先将 3MF 原件以原子方式持久化落地至受管作品库，再从已核验的 ready 原件
+    派生独立可写工作副本交予外部切片器（与重开共用实现），确保发送内容与落库回执字节完全一致。
     """
-    # 1) Validate launch source before touching slicer detection or copy state.
-    source_file_path, validation_error = _resolve_launch_request_source_path(
-        request,
-        registry,
+    source_file_path, validation_error = resolve_output_artifact_source(
+        download_url=request.download_url,
+        file_path=request.file_path,
+        registry=registry,
     )
     if validation_error is not None:
         return JSONResponse(
@@ -316,9 +389,9 @@ def launch_slicer_endpoint(
         )
     assert source_file_path is not None
 
-    # 2) Persist canonical original to the local library FIRST under a source read lease.
     delivery: DeliveryRecordResult | None = None
     delivery_payload: dict[str, object] | None = None
+
     with registry.read_lease(source_file_path):
         if library_store is not None:
             try:
@@ -327,7 +400,7 @@ def launch_slicer_endpoint(
                     via="slicer_direct",
                     op_id=request.op_id,
                     title=request.title,
-                    mode=request.mode or "flat",
+                    mode=request.mode,
                     work_id=request.work_id,
                     task_id=request.task_id,
                     project_id=request.project_id,
@@ -335,10 +408,20 @@ def launch_slicer_endpoint(
                     base_revision_id=request.base_revision_id,
                     dirty_draft=request.dirty_draft,
                     slicer=request.slicer_id,
+                    format_hint="3mf",
+                    kind="model",
                     summary=request.summary,
                     dispatch_state="saved",
                 )
                 delivery_payload = delivery.to_dict()
+            except LibraryObjectConflictError as exc:
+                return JSONResponse(
+                    status_code=409,
+                    content=SlicerLaunchResponse(
+                        status="error",
+                        message=str(exc),
+                    ).model_dump(),
+                )
             except Exception as exc:
                 _log_slicer_launch_copy_failed(
                     request=request,
@@ -355,22 +438,20 @@ def launch_slicer_endpoint(
                     ).model_dump(),
                 )
 
-        # 3) Get fresh slicer list (even if slicer is missing, canonical original is already saved!)
-        slicers = detect_installed_slicers()
-        if request.slicer_path:
-            custom_slicer = validate_custom_slicer_path(request.slicer_path)
-            if custom_slicer is not None and custom_slicer.id == request.slicer_id:
-                slicers = [custom_slicer] + [
-                    slicer
-                    for slicer in slicers
-                    if slicer.id != custom_slicer.id
-                ]
-        if not any(s.id == request.slicer_id for s in slicers):
-            if library_store is not None and delivery is not None:
-                library_store.update_delivery_dispatch_state(
-                    delivery.op_id, "launch_failed", slicer=request.slicer_id
+            # Idempotency guard: if this op_id was already dispatched, do NOT relaunch blindly
+            if request.op_id and delivery.dispatch_state == "dispatched":
+                return SlicerLaunchResponse(
+                    status="success",
+                    message="该交付已发送至切片软件，未重复启动。",
+                    library_delivery=delivery_payload,
                 )
-                delivery_payload = {**delivery.to_dict(), "dispatch_state": "launch_failed"}
+
+        # Get fresh slicer list (even if slicer is missing, canonical original is already saved!)
+        slicers, slicer_available = resolve_available_slicers(request.slicer_id, request.slicer_path)
+        if not slicer_available:
+            delivery_payload = _safe_update_dispatch_state(
+                library_store, delivery, "launch_failed", request.slicer_id
+            )
             return JSONResponse(
                 status_code=404,
                 content=SlicerLaunchResponse(
@@ -380,15 +461,38 @@ def launch_slicer_endpoint(
                 ).model_dump(),
             )
 
-        # 4) Create an isolated writable working copy (never a hardlink; canonical original is already persisted)
+        # Derive isolated working copy FROM THE VERIFIED READY CANONICAL ORIGINAL when library is enabled!
         try:
-            launch_file_path = _create_launch_copy(source_file_path, registry)
-        except Exception as exc:
             if library_store is not None and delivery is not None:
-                library_store.update_delivery_dispatch_state(
-                    delivery.op_id, "launch_failed", slicer=request.slicer_id
+                canonical_path, asset_title = library_store.resolve_managed_asset_path(
+                    delivery.asset_id,
+                    allowed_formats=("3mf",),
+                    allowed_kinds=("model",),
+                    verify_3mf_zip=False,
                 )
-                delivery_payload = {**delivery.to_dict(), "dispatch_state": "launch_failed"}
+                launch_file_path = _create_launch_copy(
+                    str(canonical_path),
+                    registry,
+                    display_name=request.title or asset_title,
+                )
+            else:
+                launch_file_path = _create_launch_copy(source_file_path, registry, display_name=request.title)
+        except LibraryBoundaryError as exc:
+            delivery_payload = _safe_update_dispatch_state(
+                library_store, delivery, "launch_failed", request.slicer_id
+            )
+            return JSONResponse(
+                status_code=400,
+                content=SlicerLaunchResponse(
+                    status="error",
+                    message=str(exc),
+                    library_delivery=delivery_payload,
+                ).model_dump(),
+            )
+        except Exception as exc:
+            delivery_payload = _safe_update_dispatch_state(
+                library_store, delivery, "launch_failed", request.slicer_id
+            )
             _log_slicer_launch_copy_failed(
                 request=request,
                 status_code=500,
@@ -405,15 +509,13 @@ def launch_slicer_endpoint(
                 ).model_dump(),
             )
 
-    # 5) Attempt launch with isolated writable copy
+    # Attempt external slicer launch (decoupled from subsequent DB status update)
     try:
         success, message = launch_slicer(request.slicer_id, launch_file_path, slicers)
     except (OSError, RuntimeError, ValueError) as exc:
-        if library_store is not None and delivery is not None:
-            library_store.update_delivery_dispatch_state(
-                delivery.op_id, "launch_failed", slicer=request.slicer_id
-            )
-            delivery_payload = {**delivery.to_dict(), "dispatch_state": "launch_failed"}
+        delivery_payload = _safe_update_dispatch_state(
+            library_store, delivery, "launch_failed", request.slicer_id
+        )
         _log_slicer_launch_failed(
             request=request,
             status_code=500,
@@ -432,12 +534,9 @@ def launch_slicer_endpoint(
         )
 
     if not success:
-        if library_store is not None and delivery is not None:
-            library_store.update_delivery_dispatch_state(
-                delivery.op_id, "launch_failed", slicer=request.slicer_id
-            )
-            delivery_payload = {**delivery.to_dict(), "dispatch_state": "launch_failed"}
-        # Distinguish 404 (slicer not found) from 500 (launch failure)
+        delivery_payload = _safe_update_dispatch_state(
+            library_store, delivery, "launch_failed", request.slicer_id
+        )
         if "not found" in message.lower():
             return JSONResponse(
                 status_code=404,
@@ -465,11 +564,10 @@ def launch_slicer_endpoint(
             ).model_dump(),
         )
 
-    if library_store is not None and delivery is not None:
-        library_store.update_delivery_dispatch_state(
-            delivery.op_id, "dispatched", slicer=request.slicer_id
-        )
-        delivery_payload = {**delivery.to_dict(), "dispatch_state": "dispatched"}
+    # Slicer launch ALREADY SUCCEEDED: DB state update failure must never report launch failure!
+    delivery_payload = _safe_update_dispatch_state(
+        library_store, delivery, "dispatched", request.slicer_id
+    )
 
     log.info(
         "Slicer launched",

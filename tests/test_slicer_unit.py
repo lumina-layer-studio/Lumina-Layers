@@ -696,8 +696,14 @@ class TestRouterEndpoints:
             client.app.dependency_overrides.pop(get_file_registry, None)
 
         assert resp.status_code == 200, resp.text
-        assert resp.json()["status"] == "success"
-        mock_copy.assert_called_once_with(str(f), registry)
+        body = resp.json()
+        assert body["status"] == "success"
+        mock_copy.assert_called_once()
+        copied_source_path, copied_registry = mock_copy.call_args.args[:2]
+        assert copied_registry is registry
+        assert Path(copied_source_path).read_bytes() == f.read_bytes()
+        assert body["library_delivery"] is not None
+        assert copied_source_path.endswith(body["library_delivery"]["managed_relpath"])
         mock_launch.assert_called_once_with("bambu_studio", str(launch_copy), mock_slicers)
 
     def test_launch_rejects_absolute_download_url(

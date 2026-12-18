@@ -250,9 +250,18 @@ class FileRegistry:
         return self._cleanup_entries([file_id], expire_failed_session_bound=True)
 
     def clear_all(self) -> int:
-        """清除所有注册文件并删除磁盘文件，返回清理数量。"""
+        """清除所有注册文件并删除磁盘文件，返回清理数量（保留活跃切片副本与活跃读租约）。"""
+        now = time.time()
         with self._lock:
-            file_ids = list(self._registry.keys())
+            file_ids = [
+                fid
+                for fid, entry in self._registry.items()
+                if not (
+                    entry.get("purpose") == "slicer_working_copy"
+                    and entry.get("expires_at") is not None
+                    and entry["expires_at"] > now
+                )
+            ]
         return self._cleanup_entries(file_ids)
 
     _path_key = staticmethod(physical_file_key)
@@ -291,6 +300,20 @@ class FileRegistry:
         self._path_references[key] -= 1
         if self._path_references[key] == 0:
             del self._path_references[key]
+
+    def try_delete_unreferenced(self, path: str) -> bool:
+        """Delete *path* only when it is not protected and has no active lease or reference."""
+        if not self._should_delete_path(path):
+            return False
+        key = self._path_key(path)
+        with self._path_lock(key):
+            with self._lock:
+                if key in self._path_references:
+                    self._pending_unlinks.setdefault(key, set()).add(path)
+                    return False
+            if os.path.exists(path) and self._path_key(path) != key:
+                return False
+            return self._delete_path(path)
 
     def referenced_paths(self, candidates: set[str]) -> set[str]:
         with self._lock:

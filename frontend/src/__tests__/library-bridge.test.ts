@@ -169,4 +169,20 @@ describe("attachLauncherImageImportBridge", () => {
     });
     dispose();
   });
+
+  it("wires real openDraftFromImage to converter store with cloisonne mode and workId", async () => {
+    const { openDraftFromImage, useProjectUi } = await import("../project/controller");
+    const { useConverterStore } = await import("../stores/converter");
+    const res = await openDraftFromImage({
+      ...samplePayload,
+      requestId: "req-real-open-1",
+      mode: "cloisonne",
+      workId: "550e8400-e29b-41d4-a716-446655440000",
+    });
+    expect(res.workId).toBe("550e8400-e29b-41d4-a716-446655440000");
+    expect(useProjectUi.getState().activeWorkId).toBe("550e8400-e29b-41d4-a716-446655440000");
+    expect(useProjectUi.getState().name).toBe("cat");
+    expect(useConverterStore.getState().imageFile?.name).toBe("cat.png");
+    expect(useConverterStore.getState().enable_cloisonne).toBe(true);
+  });
 });

@@ -12,6 +12,7 @@ import math
 import os
 import re
 import struct
+import uuid
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
@@ -20,10 +21,14 @@ from typing import Any
 
 from PIL import Image
 
+from core.library.paths import validate_sha256
+from core.zip_budget import ZipBudget, ZipBudgetError, preflight_zip_directory
+
 MAX_ZIP_ENTRIES = 4096
 MAX_PREVIEW_BYTES = 2 * 1024 * 1024  # 2 MiB per preview image
 MAX_CONFIG_BYTES = 1 * 1024 * 1024  # 1 MiB per metadata config entry
-MAX_DECODED_PIXELS = 4_000_000  # 4 MP cap
+MAX_INSPECT_EXPANDED_BYTES = 16 * 1024 * 1024  # 16 MiB total expanded read cap during inspection
+MAX_DECODED_PIXELS = 4_000_000  # 4 MP cap (enforced locally without mutating global Pillow limit)
 MAX_COMPRESSION_RATIO = 200.0
 MAX_THUMBNAIL_EDGE = 512
 MAX_STL_SCAN_BYTES = 64 * 1024 * 1024  # 64 MiB scan budget for STL bounding box
@@ -37,14 +42,22 @@ _THUMBNAIL_PRIORITY = (
     "Metadata/plate_1.png",
 )
 _PLATE_IMAGE_RE = re.compile(r"^Metadata/plate_(\d+)(?:_small)?\.png$", re.IGNORECASE)
+_SVG_ROOT_TAG_RE = re.compile(r"<svg\b([^>]*)>", re.IGNORECASE | re.DOTALL)
 _SVG_VIEWBOX_RE = re.compile(
-    r'viewBox\s*=\s*["\']\s*([+-]?[\d.eE+-]+)[\s,]+([+-]?[\d.eE+-]+)[\s,]+([+-]?[\d.eE+-]+)[\s,]+([+-]?[\d.eE+-]+)\s*["\']',
+    r'\bviewBox\s*=\s*["\']\s*([+-]?[\d.eE+-]+)[\s,]+([+-]?[\d.eE+-]+)[\s,]+([+-]?[\d.eE+-]+)[\s,]+([+-]?[\d.eE+-]+)\s*["\']',
     re.IGNORECASE,
 )
 _SVG_DIM_RE = re.compile(
-    r'\b(width|height)\s*=\s*["\']\s*([+-]?[\d.]+)\s*(mm|cm|px|in|pt)?\s*["\']',
+    r'\b(width|height)\s*=\s*["\']\s*([+-]?[\d.]+)\s*(mm|cm|in|pt|pc|px)?\s*["\']',
     re.IGNORECASE,
 )
+_PHYSICAL_UNIT_TO_MM = {
+    "mm": 1.0,
+    "cm": 10.0,
+    "in": 25.4,
+    "pt": 25.4 / 72.0,
+    "pc": 25.4 / 6.0,
+}
 
 
 @dataclass
@@ -55,6 +68,8 @@ class ExtractedArtifactMetadata:
     title: str | None = None
     craft_mode: str | None = None
     dimensions_mm: dict[str, float] | None = None
+    dimensions_source: str | None = None
+    viewbox_units: dict[str, float] | None = None
     triangle_count: int | None = None
     plate_count: int | None = None
     layer_height_mm: float | list[float] | None = None
@@ -80,6 +95,10 @@ class ExtractedArtifactMetadata:
             data["craftMode"] = self.craft_mode
         if self.dimensions_mm:
             data["dimensionsMm"] = self.dimensions_mm
+            if self.dimensions_source:
+                data["dimensionsSource"] = self.dimensions_source
+        if self.viewbox_units:
+            data["viewBoxUnits"] = self.viewbox_units
         if self.triangle_count is not None:
             data["triangleCount"] = self.triangle_count
         if self.plate_count is not None:
@@ -115,10 +134,8 @@ def _is_safe_zip_member(info: zipfile.ZipInfo) -> bool:
     parts = name.split("/")
     if any(part == ".." for part in parts):
         return False
-    # Reject encrypted entries
     if info.flag_bits & 0x1:
         return False
-    # Reject Unix symlinks (S_IFLNK = 0o120000)
     unix_mode = (info.external_attr >> 16) & 0o170000
     if unix_mode == 0o120000:
         return False
@@ -129,27 +146,27 @@ def _safe_read_zip_member(
     zf: zipfile.ZipFile,
     info: zipfile.ZipInfo,
     *,
+    budget: ZipBudget,
     max_bytes: int,
 ) -> bytes | None:
-    """Stream-read a single ZIP member with strict output byte and ratio caps."""
+    """Stream-read a single ZIP member with ZipBudget decompressed byte and ratio caps."""
     if not _is_safe_zip_member(info):
         return None
     if info.file_size > max_bytes:
         return None
     if info.compress_size > 0 and (info.file_size / info.compress_size) > MAX_COMPRESSION_RATIO:
         return None
+    prev_limit = budget.max_entry_bytes
+    budget.max_entry_bytes = max_bytes
     buf = io.BytesIO()
-    total = 0
-    with zf.open(info, "r") as stream:
-        while True:
-            chunk = stream.read(65536)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > max_bytes:
-                return None
+    try:
+        for chunk in budget.chunks(zf, info):
             buf.write(chunk)
-    return buf.getvalue()
+        return buf.getvalue()
+    except (ZipBudgetError, zipfile.BadZipFile, OSError):
+        return None
+    finally:
+        budget.max_entry_bytes = prev_limit
 
 
 def _is_white_placeholder_image(img: Image.Image) -> bool:
@@ -157,15 +174,12 @@ def _is_white_placeholder_image(img: Image.Image) -> bool:
     rgb = img.convert("RGB")
     sample = rgb.resize((32, 32))
     extrema = sample.getextrema()
-    # Every channel min >= 250 means effectively solid white placeholder
     return all(lo >= 250 for lo, _hi in extrema)
 
 
 def _decode_and_reencode_thumbnail(raw_bytes: bytes, *, skip_white_placeholder: bool = True) -> bytes | None:
-    """Safely decode an image within pixel limits and re-encode as clean PNG."""
-    prev_max = Image.MAX_IMAGE_PIXELS
+    """Safely decode an image within local pixel limits without mutating global Pillow state."""
     try:
-        Image.MAX_IMAGE_PIXELS = MAX_DECODED_PIXELS
         with Image.open(io.BytesIO(raw_bytes)) as img:
             w, h = img.size
             if w <= 0 or h <= 0 or (w * h) > MAX_DECODED_PIXELS:
@@ -180,13 +194,12 @@ def _decode_and_reencode_thumbnail(raw_bytes: bytes, *, skip_white_placeholder: 
             return out.getvalue()
     except Exception:
         return None
-    finally:
-        Image.MAX_IMAGE_PIXELS = prev_max
 
 
 def _parse_safe_xml(raw_bytes: bytes) -> ET.Element | None:
     """Parse XML while rejecting DOCTYPE / ENTITY declarations (XXE defense)."""
-    if b"<!DOCTYPE" in raw_bytes[:4096].upper() or b"<!ENTITY" in raw_bytes[:4096].upper():
+    head = raw_bytes[:4096].upper()
+    if b"<!DOCTYPE" in head or b"<!ENTITY" in head:
         return None
     try:
         return ET.fromstring(raw_bytes)
@@ -194,15 +207,56 @@ def _parse_safe_xml(raw_bytes: bytes) -> ET.Element | None:
         return None
 
 
-def _inspect_3mf(file_path: Path) -> ExtractedArtifactMetadata:
-    meta = ExtractedArtifactMetadata(format="3mf", title=file_path.stem)
+def _open_preflighted_zip(file_path: Path) -> tuple[io.BufferedReader, zipfile.ZipFile, list[zipfile.ZipInfo]]:
+    """Open a ZIP archive only after bounded EOCD/central-directory preflight."""
+    fh = file_path.open("rb")
     try:
-        with zipfile.ZipFile(file_path, "r") as zf:
-            infos = zf.infolist()
-            if len(infos) > MAX_ZIP_ENTRIES:
-                meta.warnings.append("zip_entry_limit_exceeded")
-                return meta
+        preflight_zip_directory(fh, MAX_ZIP_ENTRIES)
+        fh.seek(0)
+        zf = zipfile.ZipFile(fh, "r")
+        infos = zf.infolist()
+        if len(infos) > MAX_ZIP_ENTRIES:
+            zf.close()
+            raise ZipBudgetError("ZIP entry limit exceeded", "zip_too_many_entries")
+        return fh, zf, infos
+    except Exception:
+        fh.close()
+        raise
 
+
+def verify_3mf_archive(file_path: str | Path) -> bool:
+    """Return True iff *file_path* is a structurally valid, safe 3MF ZIP archive."""
+    path = Path(file_path)
+    try:
+        with path.open("rb") as magic_fh:
+            magic = magic_fh.read(4)
+            if len(magic) < 4 or magic[0] != 0x50 or magic[1] != 0x4B:
+                return False
+        fh, zf, infos = _open_preflighted_zip(path)
+        try:
+            seen: set[str] = set()
+            has_model = False
+            for info in infos:
+                norm = info.filename.replace("\\", "/")
+                lower = norm.lower()
+                if lower in seen or not _is_safe_zip_member(info):
+                    return False
+                seen.add(lower)
+                if lower.endswith(".model"):
+                    has_model = True
+            return has_model
+        finally:
+            zf.close()
+            fh.close()
+    except (ZipBudgetError, zipfile.BadZipFile, OSError):
+        return False
+
+
+def _inspect_3mf(file_path: Path, default_title: str | None) -> ExtractedArtifactMetadata:
+    meta = ExtractedArtifactMetadata(format="3mf", title=default_title)
+    try:
+        fh, zf, infos = _open_preflighted_zip(file_path)
+        try:
             seen_names: set[str] = set()
             by_lower_name: dict[str, zipfile.ZipInfo] = {}
             plate_numbers: set[int] = set()
@@ -227,12 +281,18 @@ def _inspect_3mf(file_path: Path) -> ExtractedArtifactMetadata:
             if "metadata/lumina/project.lum" in by_lower_name:
                 meta.has_embedded_project = True
 
+            budget = ZipBudget(
+                max_entries=MAX_ZIP_ENTRIES,
+                max_entry_bytes=MAX_PREVIEW_BYTES,
+                max_expanded_bytes=MAX_INSPECT_EXPANDED_BYTES,
+            )
+
             # 1) Thumbnail extraction in strict priority order
             for candidate in _THUMBNAIL_PRIORITY:
                 info = by_lower_name.get(candidate.lower())
                 if info is None:
                     continue
-                raw = _safe_read_zip_member(zf, info, max_bytes=MAX_PREVIEW_BYTES)
+                raw = _safe_read_zip_member(zf, info, budget=budget, max_bytes=MAX_PREVIEW_BYTES)
                 if not raw:
                     continue
                 encoded = _decode_and_reencode_thumbnail(raw, skip_white_placeholder=True)
@@ -244,7 +304,7 @@ def _inspect_3mf(file_path: Path) -> ExtractedArtifactMetadata:
             # 2) Lumina layer swap metadata (if present)
             ls_info = by_lower_name.get("metadata/lumina_layer_swap.json")
             if ls_info is not None:
-                raw_ls = _safe_read_zip_member(zf, ls_info, max_bytes=MAX_CONFIG_BYTES)
+                raw_ls = _safe_read_zip_member(zf, ls_info, budget=budget, max_bytes=MAX_CONFIG_BYTES)
                 if raw_ls:
                     try:
                         ls_data = json.loads(raw_ls.decode("utf-8"))
@@ -260,7 +320,7 @@ def _inspect_3mf(file_path: Path) -> ExtractedArtifactMetadata:
             # 3) Bambu / Orca project_settings.config (JSON)
             ps_info = by_lower_name.get("metadata/project_settings.config")
             if ps_info is not None:
-                raw_ps = _safe_read_zip_member(zf, ps_info, max_bytes=MAX_CONFIG_BYTES)
+                raw_ps = _safe_read_zip_member(zf, ps_info, budget=budget, max_bytes=MAX_CONFIG_BYTES)
                 if raw_ps:
                     try:
                         ps_data = json.loads(raw_ps.decode("utf-8"))
@@ -287,23 +347,28 @@ def _inspect_3mf(file_path: Path) -> ExtractedArtifactMetadata:
                     except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
                         pass
 
-            # 4) Metadata/model_settings.config (XML) for plate count / bounding hints
+            # 4) Metadata/model_settings.config (XML) for plate count
             ms_info = by_lower_name.get("metadata/model_settings.config")
             if ms_info is not None:
-                raw_ms = _safe_read_zip_member(zf, ms_info, max_bytes=MAX_CONFIG_BYTES)
+                raw_ms = _safe_read_zip_member(zf, ms_info, budget=budget, max_bytes=MAX_CONFIG_BYTES)
                 if raw_ms:
                     root = _parse_safe_xml(raw_ms)
                     if root is not None:
                         plates = root.findall(".//plate")
                         if plates and (meta.plate_count is None or len(plates) > meta.plate_count):
                             meta.plate_count = len(plates)
+        finally:
+            zf.close()
+            fh.close()
+    except ZipBudgetError:
+        meta.warnings.append("zip_budget_exceeded")
     except (zipfile.BadZipFile, OSError):
         meta.warnings.append("unreadable_3mf")
     return meta
 
 
-def _inspect_stl(file_path: Path) -> ExtractedArtifactMetadata:
-    meta = ExtractedArtifactMetadata(format="stl", title=file_path.stem)
+def _inspect_stl(file_path: Path, default_title: str | None) -> ExtractedArtifactMetadata:
+    meta = ExtractedArtifactMetadata(format="stl", title=default_title)
     try:
         file_size = file_path.stat().st_size
         if file_size < 15:
@@ -323,7 +388,6 @@ def _inspect_stl(file_path: Path) -> ExtractedArtifactMetadata:
                 if file_size <= MAX_STL_SCAN_BYTES and tri_count > 0:
                     min_x = min_y = min_z = math.inf
                     max_x = max_y = max_z = -math.inf
-                    # Read in chunks of 4096 triangles (~200 KiB)
                     chunk_tris = 4096
                     remaining = tri_count
                     while remaining > 0:
@@ -332,7 +396,6 @@ def _inspect_stl(file_path: Path) -> ExtractedArtifactMetadata:
                         if len(raw) < batch * 50:
                             break
                         for offset in range(0, len(raw), 50):
-                            # Skip 12-byte normal; read 3 vertices (9 floats)
                             v = struct.unpack_from("<9f", raw, offset + 12)
                             for idx in (0, 3, 6):
                                 x, y, z = v[idx], v[idx + 1], v[idx + 2]
@@ -356,8 +419,8 @@ def _inspect_stl(file_path: Path) -> ExtractedArtifactMetadata:
                             "y": round(max_y - min_y, 3),
                             "z": round(max_z - min_z, 3),
                         }
+                        meta.dimensions_source = "measured_mesh"
             else:
-                # ASCII STL bounded scan
                 fh.seek(0)
                 if file_size <= MAX_STL_SCAN_BYTES:
                     facets = 0
@@ -386,27 +449,37 @@ def _inspect_stl(file_path: Path) -> ExtractedArtifactMetadata:
                             "y": round(max_y - min_y, 3),
                             "z": round(max_z - min_z, 3),
                         }
+                        meta.dimensions_source = "measured_mesh"
     except OSError:
         meta.warnings.append("unreadable_stl")
     return meta
 
 
-def _inspect_lum(file_path: Path) -> ExtractedArtifactMetadata:
-    meta = ExtractedArtifactMetadata(format="lumina", title=file_path.stem)
+def _inspect_lum(file_path: Path, default_title: str | None) -> ExtractedArtifactMetadata:
+    meta = ExtractedArtifactMetadata(format="lumina", title=default_title)
     try:
-        with zipfile.ZipFile(file_path, "r") as zf:
-            infos = zf.infolist()
-            if len(infos) > MAX_ZIP_ENTRIES:
-                meta.warnings.append("zip_entry_limit_exceeded")
-                return meta
-            by_name = {
-                info.filename.replace("\\", "/").lower(): info
-                for info in infos
-                if _is_safe_zip_member(info)
-            }
+        fh, zf, infos = _open_preflighted_zip(file_path)
+        try:
+            seen_names: set[str] = set()
+            by_name: dict[str, zipfile.ZipInfo] = {}
+            for info in infos:
+                lower_name = info.filename.replace("\\", "/").lower()
+                if lower_name in seen_names:
+                    meta.warnings.append("duplicate_zip_entry")
+                    return meta
+                seen_names.add(lower_name)
+                if _is_safe_zip_member(info):
+                    by_name[lower_name] = info
+
+            budget = ZipBudget(
+                max_entries=MAX_ZIP_ENTRIES,
+                max_entry_bytes=MAX_PREVIEW_BYTES,
+                max_expanded_bytes=MAX_INSPECT_EXPANDED_BYTES,
+            )
+
             manifest_info = by_name.get("manifest.json")
             if manifest_info is not None:
-                raw = _safe_read_zip_member(zf, manifest_info, max_bytes=MAX_CONFIG_BYTES)
+                raw = _safe_read_zip_member(zf, manifest_info, budget=budget, max_bytes=MAX_CONFIG_BYTES)
                 if raw:
                     try:
                         data = json.loads(raw.decode("utf-8"))
@@ -430,62 +503,79 @@ def _inspect_lum(file_path: Path) -> ExtractedArtifactMetadata:
 
             thumb_info = by_name.get("preview/thumbnail.png")
             if thumb_info is not None:
-                raw_thumb = _safe_read_zip_member(zf, thumb_info, max_bytes=MAX_PREVIEW_BYTES)
+                raw_thumb = _safe_read_zip_member(zf, thumb_info, budget=budget, max_bytes=MAX_PREVIEW_BYTES)
                 if raw_thumb:
                     encoded = _decode_and_reencode_thumbnail(raw_thumb, skip_white_placeholder=False)
                     if encoded is not None:
                         meta.thumbnail_png_bytes = encoded
                         meta.thumbnail_source = "preview/thumbnail.png"
+        finally:
+            zf.close()
+            fh.close()
+    except ZipBudgetError:
+        meta.warnings.append("zip_budget_exceeded")
     except (zipfile.BadZipFile, OSError):
         meta.warnings.append("unreadable_lum")
     return meta
 
 
-def _inspect_svg(file_path: Path) -> ExtractedArtifactMetadata:
-    meta = ExtractedArtifactMetadata(format="svg", title=file_path.stem, craft_mode="vector")
+def _inspect_svg(file_path: Path, default_title: str | None) -> ExtractedArtifactMetadata:
+    """Inspect only the root `<svg>` tag for explicit physical units vs user viewBox."""
+    meta = ExtractedArtifactMetadata(format="svg", title=default_title, craft_mode="vector")
     try:
         with file_path.open("rb") as fh:
             prefix = fh.read(MAX_SVG_HEADER_BYTES).decode("utf-8", errors="ignore")
-        vb = _SVG_VIEWBOX_RE.search(prefix)
-        dims: dict[str, float] = {}
+        root_match = _SVG_ROOT_TAG_RE.search(prefix)
+        if root_match is None:
+            return meta
+        root_attrs = root_match.group(1)
+
+        vb = _SVG_VIEWBOX_RE.search(root_attrs)
         if vb:
             w = abs(float(vb.group(3)))
             h = abs(float(vb.group(4)))
             if math.isfinite(w) and math.isfinite(h) and w > 0 and h > 0:
-                dims = {"x": round(w, 3), "y": round(h, 3)}
-        for m in _SVG_DIM_RE.finditer(prefix[:4096]):
+                meta.viewbox_units = {"x": round(w, 3), "y": round(h, 3)}
+
+        physical_dims: dict[str, float] = {}
+        for m in _SVG_DIM_RE.finditer(root_attrs):
             axis = "x" if m.group(1).lower() == "width" else "y"
             val = float(m.group(2))
             unit = (m.group(3) or "").lower()
-            if unit == "cm":
-                val *= 10.0
-            elif unit == "in":
-                val *= 25.4
-            if unit in {"mm", "cm", "in"} and math.isfinite(val) and val > 0:
-                dims[axis] = round(val, 3)
-        if dims:
-            meta.dimensions_mm = dims
+            factor = _PHYSICAL_UNIT_TO_MM.get(unit)
+            if factor is not None and math.isfinite(val) and val > 0:
+                physical_dims[axis] = round(val * factor, 3)
+
+        if "x" in physical_dims and "y" in physical_dims:
+            meta.dimensions_mm = physical_dims
+            meta.dimensions_source = "measured_svg_physical"
     except (OSError, ValueError):
         meta.warnings.append("unreadable_svg")
     return meta
 
 
-def extract_artifact_metadata(file_path: str | Path, format_hint: str | None = None) -> ExtractedArtifactMetadata:
+def extract_artifact_metadata(
+    file_path: str | Path,
+    format_hint: str | None = None,
+    *,
+    source_name: str | None = None,
+) -> ExtractedArtifactMetadata:
     """Inspect *file_path* safely and return normalized metadata + optional PNG thumbnail."""
     path = Path(file_path)
+    default_title = source_name.strip() if isinstance(source_name, str) and source_name.strip() else path.stem
     ext = (format_hint or path.suffix.lstrip(".")).lower().strip()
     if ext == "lum":
         ext = "lumina"
 
     if ext == "3mf":
-        return _inspect_3mf(path)
+        return _inspect_3mf(path, default_title)
     if ext == "stl":
-        return _inspect_stl(path)
+        return _inspect_stl(path, default_title)
     if ext == "lumina":
-        return _inspect_lum(path)
+        return _inspect_lum(path, default_title)
     if ext == "svg":
-        return _inspect_svg(path)
-    return ExtractedArtifactMetadata(format=ext or "bin", title=path.stem)
+        return _inspect_svg(path, default_title)
+    return ExtractedArtifactMetadata(format=ext or "bin", title=default_title)
 
 
 def persist_thumbnail_to_cache(
@@ -493,28 +583,39 @@ def persist_thumbnail_to_cache(
     sha256: str,
     png_bytes: bytes,
 ) -> str:
-    """Atomically save a re-encoded PNG thumbnail into the machine-local cache."""
+    """Atomically save a re-encoded PNG thumbnail into the machine-local cache.
+
+    Uses a per-call unique temporary filename and handles short writes safely.
+    """
+    validated_sha = validate_sha256(sha256, field_name="thumbnail sha256")
     thumbs_dir = cache_dir / "thumbnails"
     thumbs_dir.mkdir(parents=True, exist_ok=True)
-    relpath = f"thumbnails/{sha256}_card.png"
+    relpath = f"thumbnails/{validated_sha}_card.png"
     target = cache_dir / relpath
     if target.is_file():
         return relpath
-    tmp_path = thumbs_dir / f".{sha256}.{os.getpid()}.tmp"
+    tmp_path = thumbs_dir / f".{validated_sha}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+    created = False
     try:
         fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        created = True
         try:
-            os.write(fd, png_bytes)
+            view = memoryview(png_bytes)
+            written = 0
+            while written < len(view):
+                n = os.write(fd, view[written:])
+                if n <= 0:
+                    raise OSError("Short write while persisting thumbnail cache")
+                written += n
             os.fsync(fd)
         finally:
             os.close(fd)
         os.replace(tmp_path, target)
-    except FileExistsError:
-        pass
+        created = False
     finally:
-        if tmp_path.exists():
+        if created:
             try:
-                tmp_path.unlink()
+                tmp_path.unlink(missing_ok=True)
             except OSError:
                 pass
     return relpath

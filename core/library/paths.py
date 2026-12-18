@@ -1,52 +1,136 @@
-"""Path resolution and boundary guards for the Lumina local work library.
+"""Path resolution, strict ID contracts, and boundary guards for the Lumina local work library.
 
-Lumina 本地作品库路径解析与越界隔离守卫。
+Lumina 本地作品库路径解析、单段标识契约与越界隔离守卫。
 """
 
 from __future__ import annotations
 
 import os
+import re
+import stat
 import sys
+import uuid
 from pathlib import Path
+from typing import Literal
 
 from config import MODELS_DIR, OUTPUT_DIR, TEMP_DIR, _desktop_user_data_dir
 
 LIBRARY_SCHEMA_VERSION = 1
 LIBRARY_PROTOCOL = "lumina-library"
 
+_UUID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.IGNORECASE,
+)
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$", re.IGNORECASE)
+_RUNTIME_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_SAFE_EXT_RE = re.compile(r"^[a-z0-9]{1,16}$")
+_WIN_FILE_ATTRIBUTE_REPARSE_POINT = 0x0400
 
-def is_library_disabled() -> bool:
+LibraryMode = Literal["disabled", "managed", "standalone"]
+
+
+def validate_single_segment_uuid(value: str, *, field_name: str = "id") -> str:
+    """Validate and normalize a strict single-segment canonical UUID string.
+
+    Rejects path separators, parent components, whitespace, NUL bytes, and non-UUIDs.
+    """
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a string UUID")
+    if "\0" in value or "/" in value or "\\" in value or ".." in value:
+        raise ValueError(f"{field_name} must be a single-segment UUID")
+    if not _UUID_RE.fullmatch(value):
+        raise ValueError(f"{field_name} must be a canonical UUID")
+    parsed = uuid.UUID(value)
+    canonical = str(parsed)
+    if canonical != value.lower():
+        raise ValueError(f"{field_name} must be a canonical UUID")
+    return canonical
+
+
+def validate_sha256(value: str, *, field_name: str = "sha256") -> str:
+    """Validate and lowercase a 64-character hexadecimal SHA-256 digest."""
+    if not isinstance(value, str) or not _SHA256_RE.fullmatch(value):
+        raise ValueError(f"{field_name} must be a 64-character hex SHA-256 digest")
+    return value.lower()
+
+
+def validate_runtime_key(value: str | None) -> str | None:
+    """Validate a Launcher runtimeKey under the unified Studio/Electron contract."""
+    if not isinstance(value, str) or not value:
+        return None
+    if ".." in value or not _RUNTIME_KEY_RE.fullmatch(value):
+        return None
+    return value
+
+
+def validate_safe_extension(ext: str) -> str:
+    """Validate a normalized lowercase extension without leading dot."""
+    cleaned = ext.lower().strip().lstrip(".")
+    if not _SAFE_EXT_RE.fullmatch(cleaned):
+        raise ValueError(f"Invalid managed file extension: {ext!r}")
+    return cleaned
+
+
+def is_library_disabled(env: dict[str, str] | os._Environ[str] | None = None) -> bool:
     """Return True when the local library bridge is explicitly disabled."""
-    raw = os.environ.get("LUMINA_LIBRARY_DISABLED", "").strip().lower()
+    source = env if env is not None else os.environ
+    raw = source.get("LUMINA_LIBRARY_DISABLED", "").strip().lower()
     return raw in {"1", "true", "yes", "on"}
 
 
-def resolve_library_root(explicit_root: str | os.PathLike[str] | None = None) -> Path:
-    """Resolve `<shared-data-root>/library/v1` without ever overlapping OUTPUT_DIR.
+def is_managed_runtime_env(env: dict[str, str] | os._Environ[str] | None = None) -> bool:
+    """Return True iff both LUMINA_MANAGED_USER_DATA and a valid LUMINA_MANAGED_RUNTIME_KEY are set."""
+    source = env if env is not None else os.environ
+    managed_user_data = source.get("LUMINA_MANAGED_USER_DATA", "").strip()
+    if not managed_user_data:
+        return False
+    managed_path = Path(managed_user_data).expanduser()
+    if not managed_path.is_absolute():
+        return False
+    return validate_runtime_key(source.get("LUMINA_MANAGED_RUNTIME_KEY", "").strip()) is not None
+
+
+def resolve_library_mode(env: dict[str, str] | os._Environ[str] | None = None) -> LibraryMode:
+    """Resolve the frozen three-mode contract: disabled, managed, or standalone."""
+    if is_library_disabled(env):
+        return "disabled"
+    if is_managed_runtime_env(env):
+        return "managed"
+    return "standalone"
+
+
+def resolve_library_root(
+    explicit_root: str | os.PathLike[str] | None = None,
+    *,
+    env: dict[str, str] | os._Environ[str] | None = None,
+) -> Path:
+    """Resolve `<data-root>/library/v1` without ever overlapping OUTPUT_DIR.
 
     Priority:
     1. Explicit argument (for tests / callers).
     2. ``LUMINA_LIBRARY_ROOT`` environment variable (passed by Electron or tests).
-    3. ``<LUMINA_MANAGED_USER_DATA>/library/v1`` when managed by Launcher.
+    3. ``<LUMINA_MANAGED_USER_DATA>/library/v1`` ONLY when managed mode is valid
+       (requires both absolute ``LUMINA_MANAGED_USER_DATA`` and valid ``LUMINA_MANAGED_RUNTIME_KEY``).
     4. ``<desktop userData>/library/v1`` for standalone open-source Studio.
     """
+    source = env if env is not None else os.environ
+
     if explicit_root is not None:
         candidate = Path(explicit_root).expanduser()
         if not candidate.is_absolute():
             raise ValueError("Library root must be an absolute path")
         return candidate
 
-    env_root = os.environ.get("LUMINA_LIBRARY_ROOT", "").strip()
+    env_root = source.get("LUMINA_LIBRARY_ROOT", "").strip()
     if env_root:
         candidate = Path(env_root).expanduser()
         if candidate.is_absolute():
             return candidate
 
-    managed_user_data = os.environ.get("LUMINA_MANAGED_USER_DATA", "").strip()
-    if managed_user_data:
-        managed_path = Path(managed_user_data).expanduser()
-        if managed_path.is_absolute():
-            return managed_path / "library" / f"v{LIBRARY_SCHEMA_VERSION}"
+    if is_managed_runtime_env(source):
+        managed_path = Path(source["LUMINA_MANAGED_USER_DATA"].strip()).expanduser()
+        return managed_path / "library" / f"v{LIBRARY_SCHEMA_VERSION}"
 
     return Path(_desktop_user_data_dir()) / "library" / f"v{LIBRARY_SCHEMA_VERSION}"
 
@@ -54,22 +138,27 @@ def resolve_library_root(explicit_root: str | os.PathLike[str] | None = None) ->
 def resolve_library_cache_dir(
     library_id: str,
     explicit_cache_root: str | os.PathLike[str] | None = None,
+    *,
+    env: dict[str, str] | os._Environ[str] | None = None,
 ) -> Path:
     """Resolve the machine-local reconstructible cache directory for thumbnails."""
+    validated_id = validate_single_segment_uuid(library_id, field_name="library_id")
+    source = env if env is not None else os.environ
+
     if explicit_cache_root is not None:
         base = Path(explicit_cache_root).expanduser()
         if not base.is_absolute():
             raise ValueError("Library cache root must be an absolute path")
-        return base / "library" / library_id
+        return base / "library" / validated_id
 
-    env_cache = os.environ.get("LUMINA_LIBRARY_CACHE_DIR", "").strip()
+    env_cache = source.get("LUMINA_LIBRARY_CACHE_DIR", "").strip()
     if env_cache:
         base = Path(env_cache).expanduser()
         if base.is_absolute():
-            return base / "library" / library_id
+            return base / "library" / validated_id
 
     if os.name == "nt":
-        local_app_data = os.environ.get("LOCALAPPDATA") or os.path.join(
+        local_app_data = source.get("LOCALAPPDATA") or os.path.join(
             os.path.expanduser("~"),
             "AppData",
             "Local",
@@ -78,12 +167,12 @@ def resolve_library_cache_dir(
     elif sys.platform == "darwin":
         base = Path.home() / "Library" / "Caches" / "Lumina Studio"
     else:
-        xdg_cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(
+        xdg_cache = source.get("XDG_CACHE_HOME") or os.path.join(
             os.path.expanduser("~"),
             ".cache",
         )
         base = Path(xdg_cache) / "lumina-studio"
-    return base / "library" / library_id
+    return base / "library" / validated_id
 
 
 def _paths_overlap(a: Path, b: Path) -> bool:
@@ -102,7 +191,6 @@ def _paths_overlap(a: Path, b: Path) -> bool:
         return True
     except ValueError:
         pass
-    # Case-insensitive filesystem alias check (APFS/NTFS)
     if ra.exists() and rb.exists():
         try:
             if ra.samefile(rb):
@@ -148,9 +236,11 @@ def is_path_inside_root(candidate: str | Path, root: str | Path) -> bool:
 
 
 def is_protected_library_path(path: str | Path) -> bool:
-    """Return True when *path* resides inside the resolved managed library root."""
-    if is_library_disabled():
-        return False
+    """Return True when *path* resides inside the resolved managed library root.
+
+    Remains active even when ``LUMINA_LIBRARY_DISABLED=1`` so cache cleanup
+    never deletes previously persisted canonical originals.
+    """
     try:
         lib_root = resolve_library_root()
     except ValueError:
@@ -158,18 +248,76 @@ def is_protected_library_path(path: str | Path) -> bool:
     return is_path_inside_root(path, lib_root)
 
 
-def ensure_no_symlink_in_ancestors(target: Path, stop_at: Path) -> None:
-    """Reject symlink/junction components between *stop_at* and *target*."""
-    stop_resolved = stop_at.resolve()
-    current = target
-    while True:
-        if current.is_symlink():
-            raise ValueError(f"Symlink component rejected inside managed library: {current}")
-        try:
-            if current.resolve() == stop_resolved:
-                return
-        except OSError:
-            pass
-        if current.parent == current:
-            raise ValueError(f"Path {target} escapes managed root {stop_at}")
-        current = current.parent
+def _is_reparse_or_symlink(path: Path) -> bool:
+    """Return True if *path* is a POSIX symlink or Windows junction/reparse point."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    file_attrs = getattr(st, "st_file_attributes", 0)
+    if file_attrs and (file_attrs & _WIN_FILE_ATTRIBUTE_REPARSE_POINT):
+        return True
+    return False
+
+
+def ensure_no_reparse_point_in_ancestors(target: Path, stop_at: Path) -> None:
+    """Reject parent traversal, symlinks, and Windows junctions between *stop_at* and *target*."""
+    if any(part == ".." for part in target.parts):
+        raise ValueError(f"Parent directory component rejected inside managed library: {target}")
+    stop_abs = stop_at.absolute()
+    target_abs = target.absolute()
+    try:
+        rel = target_abs.relative_to(stop_abs)
+    except ValueError as exc:
+        raise ValueError(f"Path {target} escapes managed root {stop_at}") from exc
+
+    if _is_reparse_or_symlink(stop_abs):
+        raise ValueError(f"Managed root must not be a symlink/reparse point: {stop_at}")
+
+    current = stop_abs
+    for part in rel.parts:
+        if part in {"", ".", ".."}:
+            raise ValueError(f"Unsafe path component {part!r} inside managed library")
+        current = current / part
+        if _is_reparse_or_symlink(current):
+            raise ValueError(f"Symlink/reparse component rejected inside managed library: {current}")
+
+    stop_resolved = stop_abs.resolve()
+    target_resolved = target_abs.resolve()
+    if not target_resolved.is_relative_to(stop_resolved):
+        raise ValueError(f"Resolved path {target_resolved} escapes managed root {stop_resolved}")
+
+
+ensure_no_symlink_in_ancestors = ensure_no_reparse_point_in_ancestors
+
+
+def open_verified_regular_file(
+    target: Path,
+    *,
+    root: Path | None = None,
+) -> tuple[int, os.stat_result]:
+    """Open *target* read-only without following final symlinks and verify regular file identity.
+
+    Returns ``(fd, fstat_result)``. Caller is responsible for closing ``fd``.
+    """
+    if root is not None:
+        ensure_no_reparse_point_in_ancestors(target, root)
+    elif _is_reparse_or_symlink(target):
+        raise ValueError(f"Symlink/reparse file rejected: {target}")
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(target, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Target is not a regular file: {target}")
+        if root is not None:
+            lstat_res = os.lstat(target)
+            if (st.st_dev, st.st_ino) != (lstat_res.st_dev, lstat_res.st_ino):
+                raise ValueError(f"File identity changed during open: {target}")
+        return fd, st
+    except Exception:
+        os.close(fd)
+        raise

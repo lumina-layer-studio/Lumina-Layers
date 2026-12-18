@@ -448,8 +448,8 @@ def _first_existing_registry_thumbnail(*candidates: object) -> str:
     return ""
 
 
-def _purge_subdir(subdir: str) -> tuple[int, int]:
-    """Delete all files in *subdir*, return ``(count, bytes)``."""
+def _purge_subdir(subdir: str, file_registry: FileRegistry | None = None) -> tuple[int, int]:
+    """Delete unreferenced, unprotected files in *subdir*, return ``(count, bytes)``."""
     count = 0
     freed = 0
     if not os.path.isdir(subdir):
@@ -457,9 +457,15 @@ def _purge_subdir(subdir: str) -> tuple[int, int]:
     for entry in os.scandir(subdir):
         if not entry.is_file():
             continue
+        if is_protected_library_path(entry.path):
+            continue
         try:
             size = entry.stat().st_size
-            os.remove(entry.path)
+            if file_registry is not None:
+                if not file_registry.try_delete_unreferenced(entry.path):
+                    continue
+            else:
+                os.remove(entry.path)
             count += 1
             freed += size
         except OSError:
@@ -496,20 +502,13 @@ def _raise_image_preview_preparation_error(
 from core.library.paths import is_protected_library_path
 
 
-def cleanup_output_dir(output_dir: str) -> tuple[int, int]:
+def cleanup_output_dir(
+    output_dir: str,
+    *,
+    file_registry: FileRegistry | None = None,
+) -> tuple[int, int]:
     """Scan *output_dir* and its ``temp/`` / ``models/`` subdirectories,
-    deleting transient files.
-
-    扫描 *output_dir* 及其 ``temp/``、``models/`` 子目录，删除临时文件。
-
-    - ``temp/`` and ``models/`` sub-directories: **all** files are deleted.
-    - Main *output_dir*: only files whose extension is in
-      :data:`CLEANABLE_EXTENSIONS` are deleted, **except** files listed in
-      :data:`PROTECTED_FILES`.
-
-    Returns:
-        ``(deleted_count, freed_bytes)``。
-        If *output_dir* does not exist, returns ``(0, 0)`` without raising.
+    deleting unreferenced transient files while honoring read leases and library boundaries.
     """
     if not os.path.isdir(output_dir):
         return 0, 0
@@ -518,7 +517,7 @@ def cleanup_output_dir(output_dir: str) -> tuple[int, int]:
     freed_bytes = 0
 
     for sub in ("temp", "models"):
-        c, b = _purge_subdir(os.path.join(output_dir, sub))
+        c, b = _purge_subdir(os.path.join(output_dir, sub), file_registry=file_registry)
         deleted_count += c
         freed_bytes += b
 
@@ -532,7 +531,11 @@ def cleanup_output_dir(output_dir: str) -> tuple[int, int]:
             continue
         try:
             size = entry.stat().st_size
-            os.remove(entry.path)
+            if file_registry is not None:
+                if not file_registry.try_delete_unreferenced(entry.path):
+                    continue
+            else:
+                os.remove(entry.path)
             deleted_count += 1
             freed_bytes += size
         except OSError:
@@ -546,19 +549,13 @@ def perform_cache_cleanup(
     session_store: SessionStore,
     output_dir: str,
 ) -> ClearCacheResult:
-    """Coordinate a full cache cleanup across all subsystems.
-
-    执行缓存清理，依次清理 FileRegistry、SessionStore 和 OUTPUT_DIR，
-    返回汇总统计结果。
-
-    Steps:
-        1. ``FileRegistry.clear_all()`` — clear registry & delete files
-        2. ``SessionStore.clear_all()`` — clear sessions & temp files
-        3. ``cleanup_output_dir()`` — delete matching files in OUTPUT_DIR
-    """
+    """Coordinate a full cache cleanup across all subsystems."""
     registry_cleaned: int = file_registry.clear_all()
     sessions_cleaned: int = session_store.clear_all(registry=file_registry)
-    output_files_cleaned, freed_bytes = cleanup_output_dir(output_dir)
+    output_files_cleaned, freed_bytes = cleanup_output_dir(
+        output_dir,
+        file_registry=file_registry,
+    )
 
     return ClearCacheResult(
         registry_cleaned=registry_cleaned,

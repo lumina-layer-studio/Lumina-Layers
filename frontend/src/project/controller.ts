@@ -15,6 +15,7 @@ import { createProjectRevision, createProjectSnapshot, forkProjectSnapshot, newP
 import { createOpenRequestCoordinator } from "./openRequestCoordinator";
 import { listRecoverySnapshots, removeRecoverySnapshot, saveRecoverySnapshot, type RecoveryRecord } from "./recoveryStore";
 import type { ProjectSnapshot } from "./types";
+import type { NativeImageImportPayload } from "./launcherBridge";
 import { suggestedProjectName } from "./recentProjects";
 import { attachProjectThumbnail } from "./thumbnail";
 import { createRecoveryScheduler, isRecoveryRetryable } from "./recoveryScheduler";
@@ -31,8 +32,8 @@ export function activeWorkflow(): string {
 }
 export const useProjectUi = create<{
   centerOpen: boolean; name: string; entry: ProjectFileEntry | null; entries: ProjectFileEntry[]; recoveries: RecoveryRecord[];
-  notice: string | null; recoveryError: string | null; limited: string[]; draftId: string;
-}>(() => ({ centerOpen: false, name: "Untitled", entry: null, entries: [], recoveries: [], notice: null, recoveryError: null, limited: [], draftId: newProjectIdentity() }));
+  notice: string | null; recoveryError: string | null; limited: string[]; draftId: string; activeWorkId: string | null;
+}>(() => ({ centerOpen: false, name: "Untitled", entry: null, entries: [], recoveries: [], notice: null, recoveryError: null, limited: [], draftId: newProjectIdentity(), activeWorkId: null }));
 const touched = new Set<string>();
 const coordinator = createOpenRequestCoordinator();
 let suppressed = false;
@@ -195,7 +196,7 @@ async function restoreProjectSnapshot(snapshot: ProjectSnapshot, options: {
     });
     establishDocumentBaseline();
     touched.clear();
-    useProjectUi.setState({ name: snapshot.manifest.name, entry, draftId: snapshot.project.projectId, limited, centerOpen: false });
+    useProjectUi.setState({ name: snapshot.manifest.name, entry, draftId: snapshot.project.projectId, activeWorkId: null, limited, centerOpen: false });
     const preferred = snapshot.documents[snapshot.project.entryDocumentId];
     const document = limited.includes(preferred?.kind)
       ? Object.values(snapshot.documents).find(doc => !limited.includes(doc.kind)) : preferred;
@@ -231,9 +232,47 @@ export function newProject(kind: string, name: string) {
     useProjectSessionStore.getState().reset();
     establishDocumentBaseline();
     touched.clear(); touched.add(kind);
-    useProjectUi.setState({ name: name.trim() || "Untitled", draftId: newProjectIdentity(), entry: null, limited: [], centerOpen: false });
+    useProjectUi.setState({ name: name.trim() || "Untitled", draftId: newProjectIdentity(), activeWorkId: null, entry: null, limited: [], centerOpen: false });
     useWidgetStore.getState().setActiveTab(PROJECT_TABS[kind] ?? "converter");
   } finally { suppressed = false; }
+}
+export async function openDraftFromImage(payload: NativeImageImportPayload): Promise<{ workId: string }> {
+  return run("opening", async () => {
+    if (!coordinator.claim(payload.requestId)) {
+      return { workId: payload.workId };
+    }
+    for (const adapter of projectAdapterRegistry.all()) adapter.assertReadyToReplace?.();
+    const baseName = payload.filename.replace(/\.[^.]+$/, "").trim() || "Untitled";
+    suppressed = true;
+    try {
+      for (const adapter of projectAdapterRegistry.all()) adapter.reset?.();
+      useProjectSessionStore.getState().reset();
+      establishDocumentBaseline();
+      touched.clear();
+      touched.add("converter");
+      useProjectUi.setState({
+        name: baseName,
+        draftId: newProjectIdentity(),
+        activeWorkId: payload.workId,
+        entry: null,
+        limited: [],
+        centerOpen: false,
+      });
+      useWidgetStore.getState().setActiveTab("converter");
+      const bytesCopy = new Uint8Array(payload.bytes.byteLength);
+      bytesCopy.set(payload.bytes);
+      const file = new File([bytesCopy], payload.filename, { type: payload.mimeType });
+      const converter = useConverterStore.getState();
+      converter.setImageFile(file);
+      if (typeof converter.setEnableCloisonne === "function") {
+        converter.setEnableCloisonne(payload.mode === "cloisonne");
+      }
+    } finally {
+      suppressed = false;
+    }
+    markProjectChanged("converter");
+    return { workId: payload.workId };
+  });
 }
 export async function recoverProject(record: RecoveryRecord) {
   await run("opening", async () => {

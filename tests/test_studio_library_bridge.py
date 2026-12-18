@@ -22,6 +22,7 @@ import os
 import sqlite3
 import struct
 import threading
+import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -256,7 +257,7 @@ def test_ten_clicks_same_file_deduplicates_object_and_records_ten_deliveries(tmp
         cache_root=tmp_path / "cache",
         forbidden_roots=(tmp_path / "output",),
     )
-    work_id = "work-dedup-1"
+    work_id = str(uuid.uuid4())
     results = [
         store.record_managed_delivery(src, via="slicer_direct", work_id=work_id, slicer="bambu_studio")
         for _ in range(10)
@@ -347,7 +348,7 @@ def test_concurrent_writes_and_crash_recovery_reconcile(tmp_path: Path) -> None:
     (store.staging_dir / "aborted-copy.tmp").write_bytes(b"half-written")
     (store.pending_dir / "corrupted.json").write_text("{truncated json", encoding="utf-8")
     offline_file = _make_binary_stl(tmp_path / "offline_saved.stl")
-    offline_op = "op-offline-ext-01"
+    offline_op = str(uuid.uuid4())
     (store.pending_dir / f"{offline_op}.json").write_text(
         json.dumps({
             "protocol": 1,
@@ -362,9 +363,12 @@ def test_concurrent_writes_and_crash_recovery_reconcile(tmp_path: Path) -> None:
     )
 
     report = store.reconcile_pending()
-    assert report["cleaned_temp_files"] >= 2
+    assert report["cleaned_temp_files"] >= 1
+    assert report["unrecoverable_pending"] >= 1
     assert report["reconciled_deliveries"] == 1
     assert not (store.staging_dir / "aborted-copy.tmp").exists()
+    assert not (store.pending_dir / "corrupted.json").exists()
+    assert any(store.quarantine_dir.iterdir())
     recovered = store.get_delivery(offline_op)
     assert recovered is not None
     assert recovered.ownership == "external"
@@ -427,9 +431,7 @@ def test_standalone_disabled_mode_and_desktop_token_guard(
     lib_root = tmp_path / "lib" / "v1"
     store = LibraryStore(lib_root, cache_root=tmp_path / "cache", forbidden_roots=(out_dir, temp_dir))
     monkeypatch.setenv("LUMINA_LIBRARY_DESKTOP_TOKEN", "secret-desktop-tok")
-    monkeypatch.setattr("api.routers.library.OUTPUT_DIR", str(out_dir))
     monkeypatch.setattr("api.routers.library.TEMP_DIR", str(temp_dir))
-    monkeypatch.setattr("api.routers.library.detect_installed_slicers", lambda: [fake_slicer])
     monkeypatch.setattr("api.routers.library.launch_slicer", lambda sid, path, slicers: (True, "reopened"))
 
     enabled_client = _build_test_app(registry, store)

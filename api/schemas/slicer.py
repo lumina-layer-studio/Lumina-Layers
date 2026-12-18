@@ -12,7 +12,9 @@ from __future__ import annotations
 
 from typing import Any, List
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from core.library.paths import validate_single_segment_uuid
 
 
 class SlicerInfo(BaseModel):
@@ -72,16 +74,30 @@ class SlicerLaunchRequest(BaseModel):
         description="要打开的 3MF 下载 URL",
     )
     slicer_path: str | None = Field(default=None, description="可选手动切片软件路径")
-    op_id: str | None = Field(default=None, max_length=128, description="可选幂等交付操作号")
+    op_id: str | None = Field(default=None, max_length=64, description="可选幂等交付操作号")
     title: str | None = Field(default=None, max_length=256, description="可选作品标题")
     mode: str | None = Field(default=None, max_length=64, description="可选工艺模式")
-    work_id: str | None = Field(default=None, max_length=128, description="可选作品组 ID")
+    work_id: str | None = Field(default=None, max_length=64, description="可选作品组 ID")
     task_id: str | None = Field(default=None, max_length=128, description="可选生成任务 ID")
     project_id: str | None = Field(default=None, max_length=128, description="可选关联工程 ID")
     revision_id: str | None = Field(default=None, max_length=128, description="可选精确修订 ID")
     base_revision_id: str | None = Field(default=None, max_length=128, description="可选脏草稿基线修订 ID")
     dirty_draft: bool = Field(default=False, description="是否存在未保存草稿修改")
     summary: dict[str, Any] | None = Field(default=None, description="可选导出参数摘要")
+
+    @field_validator("op_id")
+    @classmethod
+    def check_op_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return validate_single_segment_uuid(value, field_name="op_id")
+
+    @field_validator("work_id")
+    @classmethod
+    def check_work_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return validate_single_segment_uuid(value, field_name="work_id")
 
     @model_validator(mode="after")
     def require_launch_source(self) -> "SlicerLaunchRequest":
@@ -105,10 +121,6 @@ class SlicerCustomPathResponse(BaseModel):
 
     status: str = Field(..., description="结果状态 (success / error)")
     message: str = Field(..., description="描述信息")
-    library_delivery: dict[str, Any] | None = Field(
-        default=None,
-        description="作品库持久化收录回执（直发前已安全落地原件）",
-    )
     slicer: SlicerInfo | None = Field(default=None, description="已识别切片软件")
 
 

@@ -1,7 +1,7 @@
 const fs = require('node:fs/promises');
 const { existsSync: fileExists } = require('node:fs');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { isTrustedMainFrameSender, resolveDefaultSavePath } = require('./generated-file-directory.cjs');
 const MAX_GENERATED_FILE_BYTES = 128 * 1024 * 1024;
 const pngFormat = { suffix: '.png', name: 'PNG', extension: 'png' };
@@ -51,7 +51,7 @@ function hasSvgEnvelope(bytes) {
   return /<\/svg>\s*$/.test(decoder.decode(bytes.subarray(-1024)));
 }
 
-async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveDialog, defaultDirectory = '', fileSystem = fs, onSaved = null }) {
+async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveDialog, defaultDirectory = '', fileSystem = fs, isForbiddenSaveTarget = null, onSaved = null }) {
   if (!isTrustedMainFrameSender(event, window, trustedUrl)) {
     return { status: 'error', code: 'denied' };
   }
@@ -79,6 +79,10 @@ async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveD
       filters: [{ name: format.name, extensions: [format.extension] }] });
     if (choice.canceled || !choice.filePath) return { status: 'canceled' };
     if (!choice.filePath.toLowerCase().endsWith(`.${format.extension}`)) return { status: 'error', code: 'invalid' };
+    if (typeof isForbiddenSaveTarget === 'function' && isForbiddenSaveTarget(choice.filePath)) {
+      return { status: 'error', code: 'forbidden-target' };
+    }
+    const expectedSha256 = createHash('sha256').update(bytes).digest('hex');
     const candidatePath = path.join(path.dirname(choice.filePath), `.lumina-save-${randomUUID()}.tmp`);
     const handle = await fileSystem.open(candidatePath, 'wx', 0o600);
     temporaryPath = candidatePath;
@@ -96,6 +100,7 @@ async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveD
           filename,
           format: format.extension,
           bytesLength: bytes.byteLength,
+          expectedSha256,
         });
       } catch (_) {
         // Never fail or roll back a completed user save if library indexing fails.

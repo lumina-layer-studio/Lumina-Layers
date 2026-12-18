@@ -11,10 +11,12 @@ local filesystem.
 from __future__ import annotations
 
 import os
+import threading
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional, Tuple
+from typing import Any, Iterator, Optional, Tuple
 
 from sqlalchemy import Boolean, CheckConstraint, Column, DateTime, Index, Integer, JSON, MetaData, Table, Text, delete, func, insert, or_, select, update
 from sqlalchemy.dialects import postgresql
@@ -69,6 +71,10 @@ class PostgresFileRegistryBackend(FileRegistry):
     """
 
     def __init__(self, engine: Any | None = None) -> None:
+        self._lock = threading.Lock()
+        self._path_locks = [threading.Lock() for _ in range(64)]
+        self._local_leases: dict[str, int] = {}
+        self._local_pending_unlinks: dict[str, set[str]] = {}
         if engine is not None:
             self._engine = engine
             return
@@ -263,9 +269,19 @@ class PostgresFileRegistryBackend(FileRegistry):
         return self._cleanup_entries([file_id], expire_failed_session_bound=True)
 
     def clear_all(self) -> int:
-        """清除所有注册文件并删除磁盘文件，返回清理数量。"""
+        """清除所有注册文件并删除磁盘文件，返回清理数量（保留活跃切片副本）。"""
+        now = self._now()
         with self._engine.begin() as conn:
-            rows = conn.execute(select(_FILES.c.id)).all()
+            rows = conn.execute(
+                select(_FILES.c.id).where(
+                    or_(
+                        _FILES.c.purpose.is_(None),
+                        _FILES.c.purpose != "slicer_working_copy",
+                        _FILES.c.expires_at.is_(None),
+                        _FILES.c.expires_at <= now,
+                    )
+                )
+            ).all()
             file_ids = [str(row._mapping["id"]) for row in rows]
         return self._cleanup_entries(file_ids)
 
@@ -310,25 +326,79 @@ class PostgresFileRegistryBackend(FileRegistry):
             if key in keys:
                 yield key, row
 
+    @contextmanager
+    def read_lease(self, path: str) -> Iterator[None]:
+        """Hold a transient local read lease on *path* coordinated with DB cleanup."""
+        key = self._path_key(path)
+        with self._path_lock(key), self._lock:
+            self._local_leases[key] = self._local_leases.get(key, 0) + 1
+        try:
+            yield
+        finally:
+            pending_to_unlink: set[str] | None = None
+            with self._path_lock(key):
+                with self._lock:
+                    count = self._local_leases.get(key, 0)
+                    if count <= 1:
+                        self._local_leases.pop(key, None)
+                        pending_to_unlink = self._local_pending_unlinks.pop(key, None)
+                    else:
+                        self._local_leases[key] = count - 1
+            if pending_to_unlink:
+                for deferred in sorted(pending_to_unlink):
+                    self.unlink_if_unreferenced(deferred)
+
+    def try_delete_unreferenced(self, path: str) -> bool:
+        """Delete *path* only when unprotected and unreferenced by both local leases and DB."""
+        if not self._should_delete_path(path):
+            return False
+        key = self._path_key(path)
+        with self._path_lock(key):
+            with self._lock:
+                if key in self._local_leases:
+                    self._local_pending_unlinks.setdefault(key, set()).add(path)
+                    return False
+            with self._engine.begin() as conn:
+                self._lock_path(conn, key)
+                sibling = next(self._reference_rows(conn, {key}), None)
+                if sibling:
+                    owner = sibling[1]
+                    pending = set(owner.pending_unlinks or ())
+                    if path not in pending:
+                        conn.execute(update(_FILES).where(_FILES.c.id == owner.id).values(
+                            pending_unlinks=sorted(pending | {path}),
+                        ))
+                    return False
+                if os.path.exists(path) and self._path_key(path) != key:
+                    return False
+                return self._delete_path(path)
+
     def unlink_if_unreferenced(self, path: str) -> bool:
         key = self._path_key(path)
-        with self._engine.begin() as conn:
-            self._lock_path(conn, key)
-            sibling = next(self._reference_rows(conn, {key}), None)
-            if sibling:
-                owner = sibling[1]
-                pending = set(owner.pending_unlinks or ())
-                if path not in pending:
-                    conn.execute(update(_FILES).where(_FILES.c.id == owner.id).values(
-                        pending_unlinks=sorted(pending | {path}),
-                    ))
-                return True
-            return self._unlink_registered_names({path}, key)
+        with self._path_lock(key):
+            with self._lock:
+                if key in self._local_leases:
+                    self._local_pending_unlinks.setdefault(key, set()).add(path)
+                    return True
+            with self._engine.begin() as conn:
+                self._lock_path(conn, key)
+                sibling = next(self._reference_rows(conn, {key}), None)
+                if sibling:
+                    owner = sibling[1]
+                    pending = set(owner.pending_unlinks or ())
+                    if path not in pending:
+                        conn.execute(update(_FILES).where(_FILES.c.id == owner.id).values(
+                            pending_unlinks=sorted(pending | {path}),
+                        ))
+                    return True
+                return self._unlink_registered_names({path}, key)
 
     def referenced_paths(self, candidates: set[str]) -> set[str]:
         by_path = {path: self._path_key(path) for path in candidates}
+        with self._lock:
+            local_refs = set(self._local_leases.keys())
         with self._engine.begin() as conn:
-            referenced = {key for key, _ in self._reference_rows(conn, set(by_path.values()))}
+            referenced = local_refs | {key for key, _ in self._reference_rows(conn, set(by_path.values()))}
         return {path for path, key in by_path.items() if key in referenced}
 
     def _cleanup_entries(
@@ -355,13 +425,17 @@ class PostgresFileRegistryBackend(FileRegistry):
                 owned = set(row._mapping["pending_unlinks"] or ())
                 if entry["delete_on_cleanup"]:
                     owned.add(path)
+                with self._lock:
+                    locally_leased = key in self._local_leases
+                    if locally_leased and owned:
+                        self._local_pending_unlinks.setdefault(key, set()).update(owned)
                 sibling = next(self._reference_rows(conn, {key}, exclude=file_uuid), None)
                 if sibling and owned:
                     other = sibling[1]
                     conn.execute(update(_FILES).where(_FILES.c.id == other.id).values(
                         pending_unlinks=sorted(owned.union(other.pending_unlinks or ())),
                     ))
-                if sibling or self._unlink_registered_names(owned, key):
+                if locally_leased or sibling or self._unlink_registered_names(owned, key):
                     conn.execute(delete(_FILES).where(_FILES.c.id == file_uuid))
                     removed += 1
                 elif expire_failed_session_bound and entry["lifecycle"] == "session_bound":

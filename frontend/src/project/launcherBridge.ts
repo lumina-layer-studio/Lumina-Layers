@@ -16,7 +16,7 @@ export interface NativeImageImportPayload {
 }
 
 export interface NativeLibraryBridge {
-  ready(): Promise<{ managed: boolean; libraryRoot: string }>;
+  ready(): Promise<{ managed: boolean; disabled?: boolean; mode?: string; libraryRoot: string }>;
   progress(requestId: string, state: "awaiting-user" | "opening"): Promise<boolean>;
   complete(
     requestId: string,
@@ -39,7 +39,7 @@ function getNativeLibraryBridge(): NativeLibraryBridge | null {
 }
 
 /**
- * Subscribe to validated Launcher image-import requests.
+ * Subscribe to validated Launcher image-import requests and process them serially.
  * Returns a dispose function; in standalone browser mode returns a no-op function.
  */
 export function attachLauncherImageImportBridge(
@@ -52,9 +52,12 @@ export function attachLauncherImageImportBridge(
   }
 
   let active = true;
+  let serialQueue = Promise.resolve();
+
   const unsubscribe = bridge.onImageImport((payload) => {
     if (!active) return;
-    void (async () => {
+    serialQueue = serialQueue.catch(() => {}).then(async () => {
+      if (!active) return;
       try {
         if (handlers.hasUnsavedChanges?.()) {
           await bridge.progress(payload.requestId, "awaiting-user");
@@ -82,7 +85,7 @@ export function attachLauncherImageImportBridge(
           error: message,
         });
       }
-    })();
+    });
   });
 
   void bridge.ready().catch(() => {});

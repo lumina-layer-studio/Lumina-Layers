@@ -3,6 +3,7 @@ import type { LibraryDeliverySummary, SlicerLaunchResponse } from "./types";
 
 export interface LibraryStatusResponse {
   enabled: boolean;
+  mode?: "disabled" | "managed" | "standalone";
   protocol?: string | null;
   schema_version?: number | null;
   library_id?: string | null;
@@ -65,7 +66,7 @@ export interface LibraryWorkItem {
 export interface LibraryWorksListResponse {
   items: LibraryWorkItem[];
   has_more: boolean;
-  next_cursor: { updated_at: string; id: string } | null;
+  next_cursor: { pinned: number; updated_at: string; id: string } | null;
 }
 
 export interface LibraryReopenSlicerRequest {
@@ -95,6 +96,7 @@ export async function archiveToLibrary(
 /** 游标分页查询本地作品库作品列表 */
 export async function listLibraryWorks(params?: {
   limit?: number;
+  cursor_pinned?: number;
   cursor_updated_at?: string;
   cursor_id?: string;
 }): Promise<LibraryWorksListResponse> {

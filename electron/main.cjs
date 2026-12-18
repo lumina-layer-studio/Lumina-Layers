@@ -421,8 +421,8 @@ if (!gotLock) {
   app.on("second-instance", (_event, argv, _cwd, data) => {
     if (data?.projectOpen === undefined) projectsHost.enqueueArgv(argv);
     else projectsHost.enqueueProject(data.projectOpen);
-    if (data?.imageImport === undefined) void launcherBridge.enqueueArgv(argv);
-    else if (data.imageImport) void launcherBridge.processImageImportRequest(data.imageImport);
+    if (data?.imageImport === undefined) void launcherBridge.enqueueArgv(argv, { isColdStart: false });
+    else if (data.imageImport) void launcherBridge.processImageImportRequest(data.imageImport, { isColdStart: false });
     if (win) {
       if (win.isMinimized()) win.restore();
       win.focus();
@@ -452,6 +452,10 @@ const launcherBridge = createLauncherBridgeHost({
   getBackendOrigin: () => backendEndpoint?.origin ?? null,
   getInstanceId: () => backendEndpoint?.instanceId ?? null,
   librarySessionToken,
+  forbiddenSaveDirs: [
+    path.join(ROOT_DIR, "output"),
+    ...(app.isPackaged ? [path.dirname(process.execPath), process.resourcesPath] : []),
+  ].filter(Boolean),
   fetchImpl: (...args) => electronNet.fetch(...args),
 });
 const projectsHost = createProjectsHost({
@@ -462,12 +466,9 @@ const projectsHost = createProjectsHost({
   getWindow: () => win,
   getTrustedUrl: () => trustedMainFrameUrl,
   getInstanceId: () => backendEndpoint?.instanceId ?? null,
+  isForbiddenSaveTarget: (target) => launcherBridge.isForbiddenSaveTarget(target),
   onExternalSaved: (payload) => launcherBridge.indexExternalSave(payload),
 });
-if (gotLock) {
-  projectsHost.enqueueProject(launchProject);
-  if (launchImageImport) void launcherBridge.processImageImportRequest(launchImageImport);
-}
 
 async function confirmQuit() {
   if (isQuitting || quitConfirmationPending) return;
@@ -743,6 +744,16 @@ function createWindow() {
       }) === 1,
     });
     if (savePath) {
+      if (launcherBridge.isForbiddenSaveTarget(savePath)) {
+        event.preventDefault();
+        dialog.showErrorBox(
+          "Lumina Studio",
+          currentLang === "zh"
+            ? "不能将文件保存到作品库受管目录或程序临时清理目录，请选择其他位置。"
+            : "Cannot save files inside the managed library or transient workspace directory. Please choose another location.",
+        );
+        return;
+      }
       item.setSavePath(savePath);
       const downloadUrl = item.getURL();
       const suggestedFilename = item.getFilename();
@@ -973,10 +984,12 @@ ipcMain.handle("save-generated-file", (event, payload) => saveGeneratedFile({
   payload,
   showSaveDialog: (owner, options) => dialog.showSaveDialog(owner, options),
   defaultDirectory: generatedFileDirectory.get(),
-  onSaved: ({ filePath, purpose, format }) => launcherBridge.indexExternalSave({
+  isForbiddenSaveTarget: (target) => launcherBridge.isForbiddenSaveTarget(target),
+  onSaved: ({ filePath, purpose, format, expectedSha256 }) => launcherBridge.indexExternalSave({
     externalPath: filePath,
     via: "native_save",
     formatHint: format,
+    expectedSha256,
     kind: purpose === "svg" ? "image" : "attachment",
   }),
 }));
@@ -1083,7 +1096,8 @@ app.on("before-quit", (event) => {
 
 app.on("will-quit", () => {
   killAllChildren();
-  void launcherBridge.removeInstanceLiveness();
+  launcherBridge.removeInstanceLivenessSync();
+  void launcherBridge.flushPendingWrites();
   void communityVault?.close();
 });
 
@@ -1186,6 +1200,12 @@ app.whenReady().then(async () => {
     await launcherBridge.publishInstanceLiveness().catch((error) => {
       logErr(`Library instance liveness publish failed: ${error.message}`);
     });
+    if (launchProject) {
+      projectsHost.enqueueProject(launchProject);
+    }
+    if (launchImageImport) {
+      void launcherBridge.processImageImportRequest(launchImageImport, { isColdStart: true });
+    }
   } catch (err) {
     const failureCode = ["startup_backend_timeout", "startup_backend_exited"].includes(err.message)
       ? err.message : "startup_failed";

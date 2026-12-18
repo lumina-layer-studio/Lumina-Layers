@@ -160,7 +160,7 @@ test('new-from-image validates target instance, SHA-256, replay, expiry, and rec
     const receiptsDir = path.join(tmp, 'library', 'receipts');
     fs.mkdirSync(requestsDir, { recursive: true });
 
-    // 1) Wrong targetRuntimeKey must be rejected before reading the image
+    // 1) Wrong targetRuntimeKey must be rejected before reading the image AND must NOT clobber receipts
     const mismatchId = randomUUID();
     fs.writeFileSync(path.join(requestsDir, `${mismatchId}.json`), JSON.stringify({
       protocol: 1,
@@ -168,6 +168,7 @@ test('new-from-image validates target instance, SHA-256, replay, expiry, and rec
       requestId: mismatchId,
       targetRuntimeKey: 'studio-v1-other',
       targetInstanceId: 'inst-A',
+      sessionNonce: bridge.sessionNonce,
       nonce: 'nonce-mismatch-1234',
       mode: 'flat',
       source: { path: imgPath },
@@ -178,9 +179,7 @@ test('new-from-image validates target instance, SHA-256, replay, expiry, and rec
     assert.equal(mismatchRes.state, 'failed');
     assert.equal(mismatchRes.code, 'target_instance_mismatch');
     assert.equal(mock.sentMessages.length, 0);
-    const mismatchReceipt = JSON.parse(fs.readFileSync(path.join(receiptsDir, `${mismatchId}.json`), 'utf8'));
-    assert.equal(mismatchReceipt.state, 'failed');
-    assert.equal(mismatchReceipt.code, 'target_instance_mismatch');
+    assert.equal(fs.existsSync(path.join(receiptsDir, `${mismatchId}.json`)), false);
 
     // 2) Expired request rejected
     const expiredId = randomUUID();
@@ -190,6 +189,7 @@ test('new-from-image validates target instance, SHA-256, replay, expiry, and rec
       requestId: expiredId,
       targetRuntimeKey: 'studio-v2',
       targetInstanceId: 'inst-A',
+      sessionNonce: bridge.sessionNonce,
       nonce: 'nonce-expired-1234',
       mode: 'flat',
       source: { path: imgPath },
@@ -202,13 +202,14 @@ test('new-from-image validates target instance, SHA-256, replay, expiry, and rec
 
     // 3) Valid request queued before renderer ready -> awaiting-user -> ready -> opening -> opened
     const okId = randomUUID();
-    const workId = 'work-cat-01';
+    const workId = randomUUID();
     fs.writeFileSync(path.join(requestsDir, `${okId}.json`), JSON.stringify({
       protocol: 1,
       action: 'new-from-image',
       requestId: okId,
       targetRuntimeKey: 'studio-v2',
       targetInstanceId: 'inst-A',
+      sessionNonce: bridge.sessionNonce,
       nonce: 'nonce-valid-123456',
       mode: 'flat',
       workId,
@@ -336,7 +337,7 @@ test('external save falls back to atomic pending journal when backend is offline
     const insidePath = path.join(bridge.libraryRoot, 'objects', 'aa', 'test.3mf');
     const skipped = await bridge.indexExternalSave({ externalPath: insidePath, via: 'native_save' });
     assert.equal(skipped.status, 'skipped');
-    assert.equal(skipped.reason, 'inside_library_root');
+    assert.equal(skipped.reason, 'forbidden_target');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -356,4 +357,164 @@ test('argv parser and format detector helpers handle edge cases cleanly', () => 
     validateTargetInstance({ targetRuntimeKey: 'a', currentRuntimeKey: 'b' }).ok,
     false,
   );
+});
+
+test('Astra P0-1/P1-6: invalid project requestId writes nothing & dotted runtimeKey works uniformly', async () => {
+  const { createLauncherStartup } = require('../launcher-startup.cjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-dotted-rk-'));
+  try {
+    const env = {
+      LUMINA_MANAGED_USER_DATA: tmp,
+      LUMINA_MANAGED_RUNTIME_KEY: 'studio-2.0.1-stable',
+      LUMINA_MANAGED_LAUNCH_ID: 'launch-42',
+    };
+    const startup = createLauncherStartup(env);
+    assert.equal(startup.enabled, true);
+
+    const mock = makeMockElectron(path.join(tmp, 'local'));
+    const victimFile = path.join(tmp, 'victim.json');
+    fs.writeFileSync(victimFile, '{"untouched":true}');
+    const projHost = createProjectsHost({
+      app: mock.app,
+      ipcMain: mock.ipcMain,
+      dialog: {},
+      shell: {},
+      getWindow: () => mock.win,
+      getTrustedUrl: () => TRUSTED_URL,
+      getInstanceId: () => 'inst-dotted',
+      env,
+    });
+    // Traversal requestId in mismatch path must NOT write outside open-requests/
+    projHost.enqueueProject({
+      projectPath: path.join(tmp, 'a.lum'),
+      requestId: '../../victim',
+      targetRuntimeKey: 'other-key',
+    });
+    await projHost.flushReceipts();
+    assert.equal(fs.readFileSync(victimFile, 'utf8'), '{"untouched":true}');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Astra P1-6/P1-7/P1-8: persistent anti-replay, disabled mode no pending, and pre-write destination guard', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-hardening-'));
+  try {
+    const mock = makeMockElectron(path.join(tmp, 'local'));
+    const env = {
+      LUMINA_MANAGED_USER_DATA: tmp,
+      LUMINA_MANAGED_RUNTIME_KEY: 'studio-2.0.1-stable',
+    };
+    const imgPath = path.join(tmp, 'sample.png');
+    fs.writeFileSync(imgPath, PNG_HEADER);
+    const sha256 = createHash('sha256').update(PNG_HEADER).digest('hex');
+    const requestsDir = path.join(tmp, 'library', 'requests');
+    fs.mkdirSync(requestsDir, { recursive: true });
+
+    // Host 1 claims requestId + nonce
+    const host1 = createLauncherBridgeHost({
+      app: mock.app,
+      ipcMain: mock.ipcMain,
+      getWindow: () => mock.win,
+      getTrustedUrl: () => TRUSTED_URL,
+      getBackendOrigin: () => null,
+      getInstanceId: () => 'inst-1',
+      librarySessionToken: 'tok',
+      env,
+    });
+
+    // Running-instance forward omitting sessionNonce or expiresAt is rejected
+    const missingFieldsId = randomUUID();
+    fs.writeFileSync(path.join(requestsDir, `${missingFieldsId}.json`), JSON.stringify({
+      protocol: 1,
+      action: 'new-from-image',
+      requestId: missingFieldsId,
+      targetRuntimeKey: 'studio-2.0.1-stable',
+      targetInstanceId: 'inst-1',
+      nonce: 'nonce-missing-1234',
+      mode: 'flat',
+      source: { path: imgPath },
+      expectedSha256: sha256,
+    }));
+    const missingRes = await host1.processImageImportRequest({ requestId: missingFieldsId });
+    assert.equal(missingRes.code, 'target_instance_mismatch');
+
+    // Cold-start request accepted and persisted
+    const req1 = randomUUID();
+    const sharedNonce = 'persistent-nonce-987654';
+    fs.writeFileSync(path.join(requestsDir, `${req1}.json`), JSON.stringify({
+      protocol: 1,
+      action: 'new-from-image',
+      requestId: req1,
+      targetRuntimeKey: 'studio-2.0.1-stable',
+      nonce: sharedNonce,
+      mode: 'flat',
+      source: { path: imgPath },
+      expectedSha256: sha256,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    }));
+    const r1 = await host1.processImageImportRequest({ requestId: req1 }, { isColdStart: true });
+    assert.equal(r1.state, 'awaiting-user');
+
+    // Simulate process restart (new host2 instance): replaying same nonce under new requestId MUST fail!
+    const host2 = createLauncherBridgeHost({
+      app: mock.app,
+      ipcMain: mock.ipcMain,
+      getWindow: () => mock.win,
+      getTrustedUrl: () => TRUSTED_URL,
+      getBackendOrigin: () => null,
+      getInstanceId: () => 'inst-2',
+      librarySessionToken: 'tok',
+      env,
+    });
+    const req2 = randomUUID();
+    fs.writeFileSync(path.join(requestsDir, `${req2}.json`), JSON.stringify({
+      protocol: 1,
+      action: 'new-from-image',
+      requestId: req2,
+      targetRuntimeKey: 'studio-2.0.1-stable',
+      nonce: sharedNonce,
+      mode: 'flat',
+      source: { path: imgPath },
+      expectedSha256: sha256,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    }));
+    const r2 = await host2.processImageImportRequest({ requestId: req2 }, { isColdStart: true });
+    assert.equal(r2.state, 'failed');
+    assert.equal(r2.code, 'replayed_nonce');
+
+    // Disabled mode NEVER writes pending/*.json even when backend is offline or returns 503
+    const disabledHost = createLauncherBridgeHost({
+      app: mock.app,
+      ipcMain: mock.ipcMain,
+      getWindow: () => mock.win,
+      getTrustedUrl: () => TRUSTED_URL,
+      getBackendOrigin: () => 'http://127.0.0.1:1',
+      getInstanceId: () => 'inst-dis',
+      librarySessionToken: 'tok',
+      fetchImpl: async () => ({ ok: false, status: 503 }),
+      env: { LUMINA_LIBRARY_DISABLED: '1' },
+    });
+    const extTarget = path.join(tmp, 'user_file.svg');
+    fs.writeFileSync(extTarget, '<svg></svg>');
+    const disRes = await disabledHost.indexExternalSave({ externalPath: extTarget, via: 'native_save' });
+    assert.equal(disRes.status, 'disabled');
+    assert.equal(fs.existsSync(path.join(disabledHost.libraryRoot, 'pending')), false);
+
+    // Pre-write forbidden target check rejects writing into libraryRoot BEFORE creating any file!
+    const forbiddenSvg = path.join(host1.libraryRoot, 'objects', 'evil.svg');
+    const svgBytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+    const blockedSave = await saveGeneratedFile({
+      event: mock.trustedEvent,
+      window: mock.win,
+      trustedUrl: TRUSTED_URL,
+      payload: { purpose: 'svg', filename: 'evil.svg', bytes: svgBytes },
+      showSaveDialog: async () => ({ canceled: false, filePath: forbiddenSvg }),
+      isForbiddenSaveTarget: (target) => host1.isForbiddenSaveTarget(target),
+    });
+    assert.deepEqual(blockedSave, { status: 'error', code: 'forbidden-target' });
+    assert.equal(fs.existsSync(forbiddenSvg), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

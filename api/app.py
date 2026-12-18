@@ -501,20 +501,30 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             },
         )
 
-    try:
-        from api.dependencies import get_library_store
-        store = get_library_store()
-        if store is not None:
-            await asyncio.to_thread(store.reconcile_pending)
-    except Exception as exc:
-        log.warning(
-            "Local library startup reconciliation skipped",
-            extra={
-                "event": "library_startup_reconcile_failed",
-                "error_type": type(exc).__name__,
-                "error_message": str(exc),
-            },
-        )
+    async def _reconcile_library_background() -> None:
+        try:
+            from api.dependencies import get_library_store
+
+            store = await asyncio.to_thread(get_library_store)
+            if store is None:
+                return
+            for _ in range(8):
+                stats = await asyncio.to_thread(store.reconcile_pending, max_items=32)
+                if stats.get("reconciled_deliveries", 0) == 0 and stats.get("cleared_already_committed", 0) == 0:
+                    break
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.warning(
+                "Local library startup reconciliation skipped",
+                extra={
+                    "event": "library_startup_reconcile_failed",
+                    "error_type": type(exc).__name__,
+                    "error_message": str(exc),
+                },
+            )
+
+    library_reconcile_task = asyncio.create_task(_reconcile_library_background())
 
     async def _cleanup_loop() -> None:
         """Periodically clean up expired sessions and their registered files.
@@ -558,9 +568,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
 
     # --- Shutdown ---
+    library_reconcile_task.cancel()
     cleanup_task.cancel()
     contribution_task.cancel()
-    await asyncio.gather(contribution_task, return_exceptions=True)
+    await asyncio.gather(library_reconcile_task, contribution_task, return_exceptions=True)
     await cancel_material_sync_auto_refresh_tasks(material_sync_refresh_tasks)
     # Module backends end with their unfinished tasks; Job Objects (Windows)
     # and the control-pipe EOF also cover abrupt termination of this process.

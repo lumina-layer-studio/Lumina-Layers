@@ -658,12 +658,23 @@ export function WorkshopPanel({
     return () => window.clearInterval(timer);
   }, []);
 
+  const desktopSerialOwnerIdsRef = useRef<Map<string, string>>(new Map());
+
   const registerDesktopSerialOwnerIfPresent = useCallback(
-    async (instanceKey: string, moduleId: string, version: string, capabilities: string[]) => {
+    async (
+      instanceKey: string,
+      moduleId: string,
+      version: string,
+      capabilities: string[],
+    ): Promise<string> => {
       const desktopSerial = (
         window as unknown as { electronAPI?: { serial?: DesktopSerialIpcBridge } }
       ).electronAPI?.serial;
       if (desktopSerial && typeof desktopSerial.registerPluginOwner === "function") {
+        const existingBound = desktopSerialOwnerIdsRef.current.get(moduleId);
+        if (existingBound) {
+          return existingBound;
+        }
         const res = await desktopSerial.registerPluginOwner({
           ownerInstanceId: instanceKey,
           moduleId,
@@ -673,7 +684,12 @@ export function WorkshopPanel({
         if (!res.ok) {
           throw new Error(res.error || "serial_owner_unauthorized");
         }
+        const boundOwnerId = res.ownerInstanceId || instanceKey;
+        desktopSerialOwnerIdsRef.current.set(moduleId, boundOwnerId);
+        workshopV3Runtime.bindDesktopSerialOwner(moduleId, boundOwnerId);
+        return boundOwnerId;
       }
+      return instanceKey;
     },
     [],
   );
@@ -682,10 +698,12 @@ export function WorkshopPanel({
     if (!activeV3PluginId) return;
     const targetId = activeV3PluginId;
     const active = workshopV3Runtime.getActiveInstance(targetId);
+    const boundOwnerId = desktopSerialOwnerIdsRef.current.get(targetId) ?? active?.instanceKey ?? null;
+    desktopSerialOwnerIdsRef.current.delete(targetId);
     setActiveV3PluginId(null);
     await workshopV3Runtime.dispose(targetId);
-    if (active) {
-      await workshopSerialCoordinator.releaseOwner(active.instanceKey);
+    if (boundOwnerId) {
+      await workshopSerialCoordinator.releaseOwner(boundOwnerId);
     }
   }, [activeV3PluginId]);
 
@@ -778,13 +796,13 @@ export function WorkshopPanel({
         active = { instanceKey, manifest: workshopV3Runtime.getActiveInstance(candidate.module_id)!.manifest };
       }
 
-      await registerDesktopSerialOwnerIfPresent(
+      const boundOwnerId = await registerDesktopSerialOwnerIfPresent(
         active.instanceKey,
         candidate.module_id,
         candidate.version,
         candidate.required_capabilities,
       );
-      const lease = await probe.handoffTo(active.instanceKey);
+      const lease = await probe.handoffTo(boundOwnerId);
       await workshopV3Runtime.attachSerialLease(candidate.module_id, lease);
       setActiveV3PluginId(candidate.module_id);
       return {
@@ -798,29 +816,74 @@ export function WorkshopPanel({
   );
 
   const handleDirectConnectHardware = useCallback(async () => {
-    if (!activeV3PluginId) return;
+    const isZh = useSettingsStore.getState().language === "zh";
+    if (!activeV3PluginId) {
+      return {
+        error: isZh
+          ? "请先安装并激活支持串口的插件，再点击直接连接。"
+          : "Install and activate a serial-capable plugin before direct connecting.",
+      };
+    }
     const active = workshopV3Runtime.getActiveInstance(activeV3PluginId);
-    if (!active) return;
+    if (!active) {
+      return {
+        error: isZh
+          ? "当前插件实例未就绪，请重新激活插件后再试。"
+          : "Active plugin instance is not ready. Re-activate the plugin and try again.",
+      };
+    }
     const verified = await verifyV3ModuleBeforeHandoff(
       active.manifest.id,
       active.manifest.version,
       active.manifest.version,
     );
     if (!verified.ok) {
+      const boundOwnerId = desktopSerialOwnerIdsRef.current.get(active.manifest.id) ?? active.instanceKey;
+      desktopSerialOwnerIdsRef.current.delete(active.manifest.id);
       await workshopV3Runtime.dispose(active.manifest.id);
+      await workshopSerialCoordinator.releaseOwner(boundOwnerId);
       setActiveV3PluginId(null);
-      return;
+      return {
+        error: isZh
+          ? `插件安全复核失败（${verified.reason || "revoked"}），已停用插件并中止串口直连。`
+          : `Plugin verification failed (${verified.reason || "revoked"}); disposed plugin and aborted direct connect.`,
+      };
     }
-    await registerDesktopSerialOwnerIfPresent(
-      active.instanceKey,
-      active.manifest.id,
-      active.manifest.version,
-      [...(active.manifest.requiredCapabilities ?? [])],
-    );
-    const conn = await workshopSerialCoordinator.connectDirect(active.instanceKey);
+    let boundOwnerId: string;
+    try {
+      boundOwnerId = await registerDesktopSerialOwnerIfPresent(
+        active.instanceKey,
+        active.manifest.id,
+        active.manifest.version,
+        [...(active.manifest.requiredCapabilities ?? [])],
+      );
+    } catch (err) {
+      const code = err instanceof Error ? err.message : "serial_owner_unauthorized";
+      return {
+        error: isZh
+          ? `串口直连授权失败（${code}），请确认该插件已在签名清单中声明串口能力。`
+          : `Serial direct connect authorization failed (${code}). Verify the plugin declares serial capability.`,
+      };
+    }
+    const conn = await workshopSerialCoordinator.connectDirect(boundOwnerId);
     if (conn.status === "connected") {
       await workshopV3Runtime.attachSerialLease(active.manifest.id, conn.lease);
+      return {
+        message: isZh
+          ? `已将串口直连至 ${active.manifest.id} v${active.manifest.version}。`
+          : `Connected serial port directly to ${active.manifest.id} v${active.manifest.version}.`,
+      };
     }
+    if (conn.status === "cancelled") {
+      return {
+        message: isZh ? "已取消串口选择。" : "Serial port selection cancelled.",
+      };
+    }
+    return {
+      error: isZh
+        ? `串口直连失败（${conn.error}），请确认插件已获串口授权并重新选择空闲串口。`
+        : `Direct serial connection failed (${conn.error}). Verify plugin serial permission and pick an idle port.`,
+    };
   }, [activeV3PluginId, registerDesktopSerialOwnerIfPresent]);
   const language = useSettingsStore((state) => state.language);
   const lang = language;

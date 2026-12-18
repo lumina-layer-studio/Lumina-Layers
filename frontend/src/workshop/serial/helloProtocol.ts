@@ -259,6 +259,22 @@ export class HelloStreamDecoder {
     this.maxTotalBytes = options.maxTotalBytes ?? MAX_HELLO_TOTAL_BYTES;
   }
 
+  /**
+   * Returns true when `lineBuffer` currently holds an unterminated potential
+   * JSON/protocol frame (starts with `{` after optional ASCII whitespace).
+   * Used by `identifyHardwareOnDemand` to avoid cutting off a cross-chunk
+   * conflicting `hello_ack` frame right at the short conflict-window boundary.
+   */
+  hasPendingPartialProtocolFrame(): boolean {
+    if (this.lineBuffer.length === 0) return false;
+    for (let i = 0; i < this.lineBuffer.length; i += 1) {
+      const b = this.lineBuffer[i];
+      if (b === 0x20 || b === 0x09 || b === 0x0d) continue;
+      return b === 0x7b; // '{'
+    }
+    return false;
+  }
+
   feed(chunk: Uint8Array): HelloStreamStep {
     if (chunk.byteLength === 0) return { status: "pending" };
     this.totalBytes += chunk.byteLength;

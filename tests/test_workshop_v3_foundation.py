@@ -720,6 +720,7 @@ def test_r3_p0_01_missing_ledger_floor_recovery_and_catalog_merged_revocations(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import hashlib
     import api.routers.workshop as workshop_router
 
     priv = Ed25519PrivateKey.generate()
@@ -809,6 +810,7 @@ def test_r3_p1_06_cold_start_snapshot_ingest_and_install_registry_v3(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import shutil
+    import hashlib
     import api.routers.workshop as workshop_router
     from core.workshop.package_validator import inspect_workshop_package
 
@@ -939,6 +941,7 @@ def test_r3_p1_08_legacy_v1_v2_upgrade_reconcile_200_and_tampered_409(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import hashlib
     import api.routers.workshop as workshop_router
     from core.workshop.models import RegistryIndex, RegistryRefreshResult
     from core.workshop.package_validator import inspect_workshop_package
@@ -1188,3 +1191,189 @@ def test_r3_p1_11_real_http_preview_and_generate_png_and_svg_frame_56x40x2_8(
                 red_extruder = metas.get("extruder")
                 break
         assert red_extruder == "2", f"{label} 3MF Red extruder={red_extruder}, expected 2"
+
+
+# ---------------------------------------------------------------------------
+# R4 Regression Tests: P0-01 (old ledger restore & missing gen-11 sig) & P1-07 (truncated manifest floor)
+# ---------------------------------------------------------------------------
+
+
+def test_r4_p0_01_old_ledger_restore_and_missing_historical_sig_stay_fail_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hashlib
+    import api.routers.workshop as workshop_router
+    from core.workshop.package_validator import inspect_workshop_package
+
+    priv = Ed25519PrivateKey.generate()
+    pub = priv.public_key()
+    data_dir = tmp_path / "ws-r4-p0-01"
+    monkeypatch.setenv("LUMINA_WORKSHOP_DATA_DIR", str(data_dir))
+    monkeypatch.delenv("LUMINA_WORKSHOP_LOCAL_DEV", raising=False)
+
+    pkg_path = _build_v3_package(
+        tmp_path,
+        module_id="lab.meter",
+        version="1.0.0",
+        entry_code="export function activate() { return 'meter'; }",
+    )
+    inspected = inspect_workshop_package(pkg_path)
+    pkg_sha = hashlib.sha256(pkg_path.read_bytes()).hexdigest()
+    manifest_sha = inspected.manifest_sha256
+
+    installer = WorkshopInstaller(data_dir=data_dir)
+    installer.install_candidate(
+        pkg_path,
+        source="registry",
+        source_repository="https://registry.example",
+        official=True,
+    )
+    installer.activate("lab.meter", "1.0.0")
+
+    class _FakeRegClient:
+        _keys = {"k1": pub}
+
+    monkeypatch.setattr(workshop_router, "get_workshop_registry_client", lambda: _FakeRegClient())
+
+    def _mod(state: str = "active", revocation: dict[str, Any] | None = None) -> dict[str, Any]:
+        m = _sample_v3_module(
+            "lab.meter",
+            "1.0.0",
+            device_models=["lab.box-v1"],
+            state=state,
+            revocation=revocation,
+        )
+        m["versions"][0]["sha256"] = pkg_sha
+        m["versions"][0]["manifestSha256"] = manifest_sha
+        return m
+
+    store = workshop_router._get_v3_registry_store()
+    ledger_path = data_dir / "v3-registry" / "v3-revocations.json"
+
+    # Gen 10: active -> save backup of gen-10 ledger
+    idx10, sig10 = _sign_index(priv, "k1", _sample_v3_index(10, modules=[_mod("active")]))
+    store.ingest_signed_snapshot(index_bytes=idx10, signature_bytes=sig10)
+    gen10_ledger_backup = ledger_path.read_bytes()
+
+    # Gen 11: critical malware revocation
+    idx11, sig11 = _sign_index(
+        priv,
+        "k1",
+        _sample_v3_index(
+            11,
+            modules=[
+                _mod(
+                    "blocked",
+                    {
+                        "reasonCode": "malware",
+                        "severity": "critical",
+                        "message": {"zh-CN": "严重撤销", "en-US": "Critical"},
+                    },
+                )
+            ],
+        ),
+    )
+    store.ingest_signed_snapshot(index_bytes=idx11, signature_bytes=sig11)
+
+    # Gen 12: active without restoration entry
+    idx12, sig12 = _sign_index(priv, "k1", _sample_v3_index(12, modules=[_mod("active")]))
+    store.ingest_signed_snapshot(index_bytes=idx12, signature_bytes=sig12)
+
+    client = TestClient(create_app())
+    assert client.get("/api/workshop/v1/v3/modules/lab.meter/1.0.0/assets/index.js").status_code == 409
+
+    # (a) Restore old gen-10 ledger into gen-12 environment -> MUST fail closed (503) everywhere!
+    ledger_path.write_bytes(gen10_ledger_backup)
+    assert client.get("/api/workshop/v1/v3/catalog").status_code == 503
+    assert (
+        client.post(
+            "/api/workshop/v1/v3/hardware-match",
+            json={"device_model": "lab.box-v1", "platform": "web"},
+        ).status_code
+        == 503
+    )
+    assert client.get("/api/workshop/v1/v3/modules/lab.meter/1.0.0/assets/index.js").status_code == 503
+
+    # (b) Truncate ledger AND remove gen-11 signature file -> explicit recovery 13 MUST be rejected!
+    ledger_path.write_text("{", encoding="utf-8")
+    gen11_sig = data_dir / "v3-registry" / "gen-11" / "registry-v3.sig"
+    assert gen11_sig.is_file()
+    gen11_sig.unlink()
+
+    idx13, sig13 = _sign_index(priv, "k1", _sample_v3_index(13, modules=[_mod("active")]))
+    with pytest.raises(WorkshopRegistryError):
+        workshop_router._get_v3_registry_store().ingest_signed_snapshot(
+            index_bytes=idx13,
+            signature_bytes=sig13,
+            allow_corrupted_recovery=True,
+        )
+    # Must remain fail-closed (503) and keep blocking JS
+    assert client.get("/api/workshop/v1/v3/catalog").status_code == 503
+    assert client.get("/api/workshop/v1/v3/modules/lab.meter/1.0.0/assets/index.js").status_code == 503
+
+
+def test_r4_p1_07_truncated_manifest_preserves_installed_version_floor_blocks_downgrade(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hashlib
+    import api.routers.workshop as workshop_router
+
+    priv = Ed25519PrivateKey.generate()
+    pub = priv.public_key()
+    data_dir = tmp_path / "ws-r4-p1-07"
+    monkeypatch.setenv("LUMINA_WORKSHOP_DATA_DIR", str(data_dir))
+    monkeypatch.delenv("LUMINA_WORKSHOP_LOCAL_DEV", raising=False)
+
+    pkg_v2 = _build_v3_package(
+        tmp_path,
+        module_id="lab.meter",
+        version="2.0.0",
+        entry_code="export function activate() { return 'v2'; }",
+    )
+    installer = WorkshopInstaller(data_dir=data_dir)
+    installer.install_candidate(
+        pkg_v2,
+        source="registry",
+        source_repository="https://registry.example",
+        official=True,
+    )
+    installer.activate("lab.meter", "2.0.0")
+
+    # Truncate manifest.json of installed 2.0.0
+    manifest_path = installer.version_path("lab.meter", "2.0.0") / "manifest.json"
+    assert manifest_path.is_file()
+    manifest_path.write_text("{", encoding="utf-8")
+
+    class _FakeRegClient:
+        _keys = {"k1": pub}
+
+    monkeypatch.setattr(workshop_router, "get_workshop_registry_client", lambda: _FakeRegClient())
+
+    # Catalog only has older 1.0.0
+    store = workshop_router._get_v3_registry_store()
+    idx, sig = _sign_index(
+        priv,
+        "k1",
+        _sample_v3_index(
+            1,
+            modules=[_sample_v3_module("lab.meter", "1.0.0", device_models=["lab.box-v1"])],
+        ),
+    )
+    store.ingest_signed_snapshot(index_bytes=idx, signature_bytes=sig)
+
+    client = TestClient(create_app())
+    cat_resp = client.get("/api/workshop/v1/v3/catalog")
+    assert cat_resp.status_code == 200
+    installed = cat_resp.json()["installed"]
+    assert "lab.meter" in installed
+    assert installed["lab.meter"]["version"] == "2.0.0"
+    assert installed["lab.meter"]["intact"] is False
+
+    match_resp = client.post(
+        "/api/workshop/v1/v3/hardware-match",
+        json={"device_model": "lab.box-v1", "platform": "web"},
+    )
+    assert match_resp.status_code == 200
+    assert match_resp.json()["candidates"] == []

@@ -3,6 +3,7 @@ import Button from "../../components/ui/Button";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useConverterStore } from "../../stores/converter";
 import { useProjectSessionStore } from "../../stores/projectSessionStore";
+import type { JsonValue, ProjectSnapshot, WorkflowDocument } from "../../project/types";
 import type { WorkshopFormSelection } from "./workflowTypes";
 import {
   BUILTIN_FRAME_FORM_ID,
@@ -32,6 +33,8 @@ const ConverterWorkshopFormInner: React.FC = () => {
   const [duplicatedCopyNotice, setDuplicatedCopyNotice] = useState<{
     copyId: string;
     preservedForm: WorkshopFormSelection;
+    originalProjectId: string | null;
+    forkedSnapshot: ProjectSnapshot;
   } | null>(null);
 
   useEffect(() => {
@@ -60,7 +63,7 @@ const ConverterWorkshopFormInner: React.FC = () => {
   const selectFlat = () => setWorkshopForm(null);
 
   // P1-10: Never overwrite/clear the original missing-plugin project's workshopForm in-place.
-  // Create a detached flat project copy record while preserving the original project's form state.
+  // Fork an independent flat project snapshot while preserving the original project's snapshot & form state.
   const duplicateAsFlatProject = () => {
     if (!workshopForm) return;
     const preservedForm: WorkshopFormSelection = {
@@ -69,10 +72,56 @@ const ConverterWorkshopFormInner: React.FC = () => {
       managedAssetRefs: [...workshopForm.managedAssetRefs],
     };
     const copyId = `flat-copy-${Date.now()}`;
+    const serializedForm = JSON.parse(JSON.stringify(preservedForm)) as JsonValue;
+
+    const patchConverterDocs = (
+      docs: Record<string, WorkflowDocument>,
+      formValue: JsonValue,
+    ): Record<string, WorkflowDocument> => {
+      const next: Record<string, WorkflowDocument> = {};
+      let touchedConverter = false;
+      for (const [docId, doc] of Object.entries(docs)) {
+        if (doc.kind === "converter" || docId === "converter") {
+          touchedConverter = true;
+          next[docId] = {
+            ...doc,
+            payload: {
+              ...doc.payload,
+              workshopForm: formValue,
+            },
+          };
+        } else {
+          next[docId] = doc;
+        }
+      }
+      if (!touchedConverter) {
+        next.converter = {
+          documentId: "converter",
+          kind: "converter",
+          schemaVersion: 1,
+          payload: { workshopForm: formValue },
+          inputRevisionIds: [],
+          resourceRefs: [],
+          requiredCapabilities: [],
+        };
+      }
+      return next;
+    };
+
+    const { originalProjectId, forkedSnapshot } = useProjectSessionStore
+      .getState()
+      .forkAsNewProject({
+        copyId,
+        copyNameSuffix: isZh ? "（基础平面副本）" : " (Flat Copy)",
+        ensureOriginalDocuments: (docs) => patchConverterDocs(docs, serializedForm),
+        transformForkDocuments: (docs) => patchConverterDocs(docs, null),
+      });
+
     try {
       const state = useConverterStore.getState();
       const flatSnapshot = {
         copyId,
+        sourceProjectId: originalProjectId,
         createdAt: new Date().toISOString(),
         sourceFormId: preservedForm.formId,
         workshopForm: null,
@@ -88,18 +137,17 @@ const ConverterWorkshopFormInner: React.FC = () => {
     } catch {
       // Best-effort snapshot persistence in environments without sessionStorage.
     }
-    setDuplicatedCopyNotice({ copyId, preservedForm });
+    setDuplicatedCopyNotice({ copyId, preservedForm, originalProjectId, forkedSnapshot });
   };
 
   const openDuplicatedFlatCopy = () => {
     if (!duplicatedCopyNotice) return;
-    // Detach current project session file handle so subsequent saves NEVER overwrite the original project.
-    const projectStore = useProjectSessionStore.getState() as unknown as {
-      detachProject?: () => void;
-      clearActiveProject?: () => void;
-    };
-    projectStore.detachProject?.();
-    projectStore.clearActiveProject?.();
+    // Switch ProjectSessionStore to the independent forked flat project snapshot
+    // (new activeProjectId, new snapshot, incremented runtimeEpoch); original remains intact.
+    useProjectSessionStore.getState().activate(duplicatedCopyNotice.forkedSnapshot, {
+      savedRevisionId: null,
+      dirty: true,
+    });
     useConverterStore.setState({
       workshopForm: null,
       sessionId: null,
@@ -108,6 +156,7 @@ const ConverterWorkshopFormInner: React.FC = () => {
       downloadUrl: null,
       threemfDiskPath: null,
     });
+    setDuplicatedCopyNotice(null);
   };
 
   const selectForm = (formId: string) => {

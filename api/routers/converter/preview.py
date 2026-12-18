@@ -1108,7 +1108,7 @@ async def convert_preview(
         replacement_regions,
     )
     parsed_workshop_form_plan: dict[str, object] | None = None
-    if workshop_form_plan is not None and workshop_form_plan.strip():
+    if isinstance(workshop_form_plan, str) and workshop_form_plan.strip():
         try:
             loaded_plan = json.loads(workshop_form_plan)
         except (TypeError, ValueError) as exc:

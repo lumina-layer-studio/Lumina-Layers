@@ -77,6 +77,7 @@ export interface CreateV3HostApiOptions {
 export interface ManagedV3HostApi {
   api: V3PluginHostApi;
   hasCapability(capability: string): boolean;
+  bindDesktopSerialOwner(ownerInstanceId: string): void;
   adoptSerialLease(lease: SerialLeaseHandle): void;
   revokePermissionsAndRegistrations(): void;
   closeResources(): Promise<void>;
@@ -384,18 +385,27 @@ export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostA
     objectUrls.clear();
   };
 
+  let boundDesktopSerialOwnerId: string | null = null;
+
   return {
     api,
     hasCapability(capability: string): boolean {
       return !revoked && grantedCapabilities.has(capability);
     },
+    bindDesktopSerialOwner(ownerInstanceId: string): void {
+      if (revoked) return;
+      boundDesktopSerialOwnerId = ownerInstanceId;
+    },
     adoptSerialLease(lease: SerialLeaseHandle) {
-      if (revoked || !grantedCapabilities.has("serial") || lease.ownerInstanceId !== instanceKey) {
+      const ownerMatches =
+        lease.ownerInstanceId === instanceKey
+        || (boundDesktopSerialOwnerId !== null && lease.ownerInstanceId === boundDesktopSerialOwnerId);
+      if (revoked || !grantedCapabilities.has("serial") || !ownerMatches) {
         void lease.close();
         throw new Error(
           !grantedCapabilities.has("serial")
             ? `Capability "serial" not granted to ${moduleId}`
-            : lease.ownerInstanceId !== instanceKey
+            : !ownerMatches
               ? `Serial lease owner mismatch for ${instanceKey}`
               : `Cannot adopt lease into revoked instance ${instanceKey}`,
         );

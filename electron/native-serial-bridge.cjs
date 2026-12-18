@@ -798,45 +798,103 @@ function createNativeSerialBridge({
 /**
  * Host-side serial owner authorization table for Electron main process.
  * Only allows the host probe owner (for request/release) or actively registered,
- * verified Workshop v3 plugin instances with granted `serial` capability.
+ * host-verified Workshop v3 plugin instances whose signed catalog / installed
+ * manifest explicitly declares `serial` capability.
+ *
+ * Renderer-supplied `capabilities` are NEVER trusted; granted capabilities MUST
+ * come from `verifyPluginOwner`. When `issueHostOwnerId` is true (production
+ * main process), the host mints a random webContents-bound `ownerInstanceId`
+ * rather than trusting a renderer-supplied ID.
  */
 function createHostSerialOwnerAuthorizer({
   probeOwnerId = "host.hardware-probe",
   verifyPluginOwner = null,
+  issueHostOwnerId = false,
 } = {}) {
   const registeredOwners = new Map();
 
-  async function registerOwner({ ownerInstanceId, moduleId, version, capabilities = [] }) {
-    if (!isValidOwnerInstanceId(ownerInstanceId) || ownerInstanceId === probeOwnerId) {
-      return { ok: false, error: "invalid_owner" };
-    }
+  function normalizeGrantedCapabilities(verified) {
+    if (!verified || typeof verified !== "object") return null;
+    if (!Array.isArray(verified.grantedCapabilities)) return null;
+    return new Set(verified.grantedCapabilities.filter((c) => typeof c === "string"));
+  }
+
+  async function registerOwner({ ownerInstanceId = null, moduleId, version, webContentsId = null } = {}) {
     if (typeof moduleId !== "string" || !moduleId || typeof version !== "string" || !version) {
       return { ok: false, error: "invalid_owner_metadata" };
     }
-    const capSet = new Set(Array.isArray(capabilities) ? capabilities : []);
-    if (!capSet.has("serial")) {
-      return { ok: false, error: "serial_capability_required" };
+    if (typeof verifyPluginOwner !== "function") {
+      return { ok: false, error: "serial_owner_verifier_missing" };
     }
-    if (typeof verifyPluginOwner === "function") {
-      const verified = await verifyPluginOwner({ ownerInstanceId, moduleId, version, capabilities: Array.from(capSet) });
-      if (!(verified === true || verified?.ok === true)) {
-        return { ok: false, error: verified?.error || "serial_owner_verification_failed" };
+
+    const verified = await verifyPluginOwner({ moduleId, version, webContentsId });
+    if (!(verified && verified.ok === true)) {
+      return { ok: false, error: verified?.error || "serial_owner_verification_failed" };
+    }
+
+    const grantedCaps = normalizeGrantedCapabilities(verified);
+    if (!grantedCaps || !grantedCaps.has("serial")) {
+      return { ok: false, error: "serial_capability_not_declared" };
+    }
+
+    let boundOwnerId;
+    if (issueHostOwnerId) {
+      boundOwnerId = `host-serial:${moduleId}@${version}:${randomBytes(12).toString("hex")}`;
+    } else {
+      if (!isValidOwnerInstanceId(ownerInstanceId) || ownerInstanceId === probeOwnerId) {
+        return { ok: false, error: "invalid_owner" };
       }
+      boundOwnerId = ownerInstanceId;
     }
-    registeredOwners.set(ownerInstanceId, {
+
+    registeredOwners.set(boundOwnerId, {
       moduleId,
       version,
-      capabilities: capSet,
+      grantedCapabilities: grantedCaps,
+      webContentsId: typeof webContentsId === "number" ? webContentsId : null,
       active: true,
     });
+    return {
+      ok: true,
+      error: null,
+      ownerInstanceId: boundOwnerId,
+      grantedCapabilities: Array.from(grantedCaps),
+    };
+  }
+
+  function revokeOwner(ownerInstanceId, { webContentsId = null } = {}) {
+    if (typeof ownerInstanceId !== "string" || !ownerInstanceId || ownerInstanceId === probeOwnerId) {
+      return { ok: false, error: "invalid_owner" };
+    }
+    const entry = registeredOwners.get(ownerInstanceId);
+    if (!entry) {
+      return { ok: false, error: "serial_owner_not_found" };
+    }
+    if (
+      entry.webContentsId !== null
+      && typeof webContentsId === "number"
+      && entry.webContentsId !== webContentsId
+    ) {
+      return { ok: false, error: "serial_owner_webcontents_mismatch" };
+    }
+    registeredOwners.delete(ownerInstanceId);
     return { ok: true, error: null };
   }
 
-  function revokeOwner(ownerInstanceId) {
-    return registeredOwners.delete(ownerInstanceId);
+  function revokeByWebContentsId(webContentsId) {
+    if (typeof webContentsId !== "number") return [];
+    const revoked = [];
+    for (const [id, entry] of registeredOwners.entries()) {
+      if (entry.webContentsId === webContentsId) {
+        registeredOwners.delete(id);
+        revoked.push(id);
+      }
+    }
+    return revoked;
   }
 
-  async function authorizeOwner({ ownerInstanceId, operation }) {
+  async function authorizeOwner({ event = null, ownerInstanceId, operation }) {
+    const callerWebContentsId = typeof event?.sender?.id === "number" ? event.sender.id : null;
     if (ownerInstanceId === probeOwnerId) {
       if (operation === "request_lease" || operation === "release_owner") {
         return { ok: true };
@@ -844,17 +902,24 @@ function createHostSerialOwnerAuthorizer({
       return { ok: false, error: "probe_owner_cannot_receive_handoff" };
     }
     const entry = registeredOwners.get(ownerInstanceId);
-    if (!entry || !entry.active || !entry.capabilities.has("serial")) {
+    if (!entry || !entry.active || !entry.grantedCapabilities.has("serial")) {
+      return { ok: false, error: "serial_owner_unauthorized" };
+    }
+    if (
+      entry.webContentsId !== null
+      && callerWebContentsId !== null
+      && entry.webContentsId !== callerWebContentsId
+    ) {
       return { ok: false, error: "serial_owner_unauthorized" };
     }
     if (typeof verifyPluginOwner === "function" && (operation === "request_lease" || operation === "handoff")) {
       const stillValid = await verifyPluginOwner({
-        ownerInstanceId,
         moduleId: entry.moduleId,
         version: entry.version,
-        capabilities: Array.from(entry.capabilities),
+        webContentsId: entry.webContentsId,
       });
-      if (!(stillValid === true || stillValid?.ok === true)) {
+      const stillCaps = normalizeGrantedCapabilities(stillValid);
+      if (!(stillValid && stillValid.ok === true && stillCaps && stillCaps.has("serial"))) {
         registeredOwners.delete(ownerInstanceId);
         return { ok: false, error: stillValid?.error || "serial_owner_revoked" };
       }
@@ -865,8 +930,16 @@ function createHostSerialOwnerAuthorizer({
   return {
     registerOwner,
     revokeOwner,
+    revokeByWebContentsId,
     authorizeOwner,
-    hasOwner: (id) => registeredOwners.has(id),
+    hasOwner: (id, webContentsId = null) => {
+      const entry = registeredOwners.get(id);
+      if (!entry || !entry.active) return false;
+      if (entry.webContentsId !== null && typeof webContentsId === "number") {
+        return entry.webContentsId === webContentsId;
+      }
+      return true;
+    },
     clear: () => registeredOwners.clear(),
   };
 }

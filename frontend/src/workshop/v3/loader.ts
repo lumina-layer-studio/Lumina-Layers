@@ -43,6 +43,7 @@ interface ActivePluginInstance {
   readonly managedHost: ManagedV3HostApi;
   readonly abortController: AbortController;
   readonly activeMounts: Map<string, () => void>;
+  desktopSerialOwnerId?: string | null;
   disposed: boolean;
 }
 
@@ -286,6 +287,13 @@ export class WorkshopV3Runtime {
     return unmount;
   }
 
+  bindDesktopSerialOwner(moduleId: string, hostOwnerInstanceId: string): void {
+    const inst = this.instances.get(moduleId);
+    if (!inst || inst.disposed) return;
+    inst.desktopSerialOwnerId = hostOwnerInstanceId;
+    inst.managedHost.bindDesktopSerialOwner(hostOwnerInstanceId);
+  }
+
   async attachSerialLease(moduleId: string, lease: SerialLeaseHandle): Promise<void> {
     const inst = this.instances.get(moduleId);
     if (!inst || inst.disposed) {
@@ -296,7 +304,10 @@ export class WorkshopV3Runtime {
       await lease.close().catch(() => {});
       throw new Error(`Capability "serial" not granted to ${moduleId}`);
     }
-    if (lease.ownerInstanceId !== inst.instanceKey) {
+    if (
+      lease.ownerInstanceId !== inst.instanceKey
+      && lease.ownerInstanceId !== inst.desktopSerialOwnerId
+    ) {
       await lease.close().catch(() => {});
       throw new Error(`Serial lease owner mismatch for ${moduleId}`);
     }

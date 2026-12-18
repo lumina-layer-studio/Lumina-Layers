@@ -556,7 +556,11 @@ test("R3 P1-02: fails closed without authorizeOwner and enforces host serial own
   let backendValid = true;
   const authorizer = createHostSerialOwnerAuthorizer({
     probeOwnerId: "host.hardware-probe",
-    verifyPluginOwner: async () => (backendValid ? { ok: true } : { ok: false, error: "revoked" }),
+    verifyPluginOwner: async () => (
+      backendValid
+        ? { ok: true, grantedCapabilities: ["ui", "serial"] }
+        : { ok: false, error: "revoked" }
+    ),
   });
   const bridge = createNativeSerialBridge({
     isTrustedIpcSender: (ev) => isTrustedMainFrameSender(ev, win, TRUSTED_URL),
@@ -603,6 +607,98 @@ test("R3 P1-02: fails closed without authorizeOwner and enforces host serial own
   });
   assert.equal(deniedAfterRevoke.status, "error");
   assert.equal(deniedAfterRevoke.error, "serial_owner_unauthorized");
+  await bridge.dispose();
+});
+
+test("R4 P1-02 & P1-05: host ignores renderer-claimed serial capability & mints webContents-bound owner IDs", async () => {
+  const { win, event } = makeTrustedWindowAndEvent(77);
+  const { event: otherEvent } = makeTrustedWindowAndEvent(88);
+  const spawnWorker = () => {
+    const child = new FakeChildProcess((msg, c) => {
+      if (msg.command === "list") {
+        queueMicrotask(() => c.emit("message", {
+          requestId: msg.requestId,
+          command: "list",
+          ok: true,
+          value: [{ path: "COM9", manufacturer: "Lab" }],
+        }));
+      } else if (msg.command === "open") {
+        queueMicrotask(() => c.emit("message", { requestId: msg.requestId, command: "open", ok: true }));
+      } else if (msg.command === "close") {
+        queueMicrotask(() => c.emit("message", { requestId: msg.requestId, command: "close", ok: true }));
+      }
+    });
+    queueMicrotask(() => child.emit("message", { type: "ready" }));
+    return child;
+  };
+
+  // Catalog/manifest truth: lab.ui-only declares ONLY ["ui"]; lab.meter declares ["ui", "serial"]
+  const catalogTruth = {
+    "lab.ui-only@1.0.0": ["ui"],
+    "lab.meter@1.0.0": ["ui", "serial"],
+  };
+
+  const authorizer = createHostSerialOwnerAuthorizer({
+    probeOwnerId: "host.hardware-probe",
+    issueHostOwnerId: true,
+    verifyPluginOwner: async ({ moduleId, version }) => {
+      const caps = catalogTruth[`${moduleId}@${version}`];
+      if (!caps) return { ok: false, error: "serial_owner_not_active" };
+      return { ok: true, grantedCapabilities: caps };
+    },
+  });
+
+  const bridge = createNativeSerialBridge({
+    isTrustedIpcSender: (ev) => isTrustedMainFrameSender(ev, win, TRUSTED_URL),
+    authorizeOwner: authorizer.authorizeOwner,
+    pickPort: async (_ev, ports) => ports[0].path,
+    spawnWorker,
+  });
+
+  // 1. UI-only plugin forging capabilities: ["serial"] & arbitrary ownerInstanceId MUST be rejected!
+  const uiOnlyReg = await authorizer.registerOwner({
+    ownerInstanceId: "forged:lab.ui-only@1.0.0",
+    moduleId: "lab.ui-only",
+    version: "1.0.0",
+    capabilities: ["serial"],
+    webContentsId: event.sender.id,
+  });
+  assert.equal(uiOnlyReg.ok, false);
+  assert.equal(uiOnlyReg.error, "serial_capability_not_declared");
+
+  const uiOnlyLease = await bridge.requestLease(event, { ownerInstanceId: "forged:lab.ui-only@1.0.0" });
+  assert.equal(uiOnlyLease.status, "error");
+  assert.equal(uiOnlyLease.error, "serial_owner_unauthorized");
+
+  // 2. Serial-capable plugin gets a host-minted ownerInstanceId (ignoring renderer-proposed ID)
+  const meterReg = await authorizer.registerOwner({
+    ownerInstanceId: "renderer-invented-id",
+    moduleId: "lab.meter",
+    version: "1.0.0",
+    capabilities: ["serial"],
+    webContentsId: event.sender.id,
+  });
+  assert.equal(meterReg.ok, true);
+  assert.notEqual(meterReg.ownerInstanceId, "renderer-invented-id");
+  assert.ok(meterReg.ownerInstanceId.startsWith("host-serial:lab.meter@1.0.0:"));
+
+  // Renderer-invented ID is rejected; host-minted ID succeeds for direct plugin lease
+  const forgedLease = await bridge.requestLease(event, { ownerInstanceId: "renderer-invented-id" });
+  assert.equal(forgedLease.status, "error");
+  assert.equal(forgedLease.error, "serial_owner_unauthorized");
+
+  const directLease = await bridge.requestLease(event, { ownerInstanceId: meterReg.ownerInstanceId });
+  assert.equal(directLease.status, "leased");
+  assert.equal((await bridge.openLease(event, directLease.leaseHandle)).status, "ok");
+
+  // 3. Another webContents cannot revoke this owner; owning webContents can
+  const wrongRevoke = authorizer.revokeOwner(meterReg.ownerInstanceId, { webContentsId: otherEvent.sender.id });
+  assert.equal(wrongRevoke.ok, false);
+  assert.equal(wrongRevoke.error, "serial_owner_webcontents_mismatch");
+
+  const okRevoke = authorizer.revokeOwner(meterReg.ownerInstanceId, { webContentsId: event.sender.id });
+  assert.equal(okRevoke.ok, true);
+  await bridge.releaseOwnerByHost(meterReg.ownerInstanceId, "owner_revoked");
   await bridge.dispose();
 });
 

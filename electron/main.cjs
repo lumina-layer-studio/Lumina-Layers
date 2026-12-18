@@ -1105,6 +1105,9 @@ async function verifyBackendSerialPluginOwner({ moduleId, version }) {
   if (catalog.effective_revocations && catalog.effective_revocations[revKey]) {
     return { ok: false, error: "serial_owner_revoked" };
   }
+  const installedCaps = Array.isArray(inst.required_capabilities)
+    ? inst.required_capabilities.filter((c) => typeof c === "string")
+    : null;
   if (inst.source === "registry") {
     if (!catalog.verified || !catalog.index || !Array.isArray(catalog.index.modules)) {
       return { ok: false, error: "catalog_unverified" };
@@ -1117,15 +1120,29 @@ async function verifyBackendSerialPluginOwner({ moduleId, version }) {
     if (ver.sha256 !== inst.package_sha256 || ver.manifestSha256 !== inst.manifest_sha256) {
       return { ok: false, error: "serial_owner_digest_mismatch" };
     }
+    const catalogCaps = Array.isArray(ver.requiredCapabilities)
+      ? ver.requiredCapabilities.filter((c) => typeof c === "string")
+      : [];
+    if (!catalogCaps.includes("serial")) {
+      return { ok: false, error: "serial_capability_not_declared" };
+    }
+    if (installedCaps !== null && !installedCaps.includes("serial")) {
+      return { ok: false, error: "serial_capability_not_declared" };
+    }
+    return { ok: true, grantedCapabilities: catalogCaps };
   } else if (process.env.LUMINA_WORKSHOP_LOCAL_DEV !== "1") {
     return { ok: false, error: "serial_owner_unsigned_blocked" };
   }
-  return { ok: true };
+  if (!installedCaps || !installedCaps.includes("serial")) {
+    return { ok: false, error: "serial_capability_not_declared" };
+  }
+  return { ok: true, grantedCapabilities: installedCaps };
 }
 
 const serialOwnerAuthorizer = createHostSerialOwnerAuthorizer({
   probeOwnerId: "host.hardware-probe",
   verifyPluginOwner: verifyBackendSerialPluginOwner,
+  issueHostOwnerId: true,
 });
 
 nativeSerialBridge = createNativeSerialBridge({
@@ -1140,14 +1157,42 @@ ipcMain.handle("workshop-serial-register-owner", async (event, payload) => {
   if (!isTrustedMainFrameSender(event, win, trustedMainFrameUrl)) {
     return { ok: false, error: "untrusted_sender" };
   }
-  return serialOwnerAuthorizer.registerOwner(payload || {});
+  // Host derives capabilities strictly from verified catalog/manifest and mints
+  // a host-bound ownerInstanceId; never trust renderer-claimed capabilities or IDs.
+  return serialOwnerAuthorizer.registerOwner({
+    moduleId: payload?.moduleId,
+    version: payload?.version,
+    webContentsId: event.sender?.id ?? null,
+  });
+});
+
+ipcMain.handle("workshop-serial-request-plugin-lease", async (event, payload) => {
+  if (!isTrustedMainFrameSender(event, win, trustedMainFrameUrl)) {
+    return { status: "error", error: "untrusted_sender" };
+  }
+  const ownerInstanceId = payload?.ownerInstanceId;
+  const senderId = event.sender?.id ?? null;
+  if (
+    typeof ownerInstanceId !== "string"
+    || !ownerInstanceId
+    || ownerInstanceId === "host.hardware-probe"
+    || !serialOwnerAuthorizer.hasOwner(ownerInstanceId, senderId)
+  ) {
+    return { status: "error", error: "serial_owner_unauthorized" };
+  }
+  return nativeSerialBridge.requestLease(event, { ownerInstanceId });
 });
 
 ipcMain.handle("workshop-serial-revoke-owner", async (event, ownerInstanceId) => {
   if (!isTrustedMainFrameSender(event, win, trustedMainFrameUrl)) {
     return { ok: false, error: "untrusted_sender" };
   }
-  serialOwnerAuthorizer.revokeOwner(ownerInstanceId);
+  const revoked = serialOwnerAuthorizer.revokeOwner(ownerInstanceId, {
+    webContentsId: event.sender?.id ?? null,
+  });
+  if (!revoked.ok) {
+    return revoked;
+  }
   await nativeSerialBridge.releaseOwnerByHost(ownerInstanceId, "owner_revoked");
   return { ok: true };
 });

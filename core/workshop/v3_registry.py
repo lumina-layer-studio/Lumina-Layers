@@ -140,6 +140,7 @@ class InstalledV3Snapshot:
     package_sha256: str
     manifest_sha256: str
     hardware_models: tuple[str, ...] = ()
+    required_capabilities: tuple[str, ...] = ()
     last_verified_at: str | None = None
 
 
@@ -204,14 +205,60 @@ class V3RevocationLedger:
             return True
         return False
 
+    def _inspect_disk_state_unlocked(self) -> tuple[int, dict[str, Any] | None, str | None]:
+        """Inspect sibling v3-current.json and gen-* directories for ledger consistency."""
+
+        parent = self._path.parent
+        if not parent.exists():
+            return 0, None, None
+
+        known_floor = 0
+        current_meta: dict[str, Any] | None = None
+        meta_path = parent / "v3-current.json"
+        if meta_path.exists():
+            try:
+                parsed_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                if not isinstance(parsed_meta, dict):
+                    return 0, None, "v3-current.json root must be a JSON object"
+                cur_seq = parsed_meta.get("sequence")
+                if isinstance(cur_seq, bool) or not isinstance(cur_seq, int) or cur_seq < 0:
+                    return 0, None, "v3-current.json sequence is missing or invalid"
+                current_meta = parsed_meta
+                known_floor = max(known_floor, cur_seq)
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                return 0, None, f"v3-current.json unreadable or malformed: {exc}"
+
+        try:
+            for entry in parent.iterdir():
+                if not entry.name.startswith("gen-"):
+                    continue
+                suffix = entry.name[4:]
+                if suffix.isdigit():
+                    known_floor = max(known_floor, int(suffix))
+                idx_file = entry / "registry-v3.json"
+                if idx_file.is_file():
+                    try:
+                        raw = json.loads(idx_file.read_text(encoding="utf-8"))
+                        seq = raw.get("sequence", 0) if isinstance(raw, dict) else 0
+                        if isinstance(seq, int) and not isinstance(seq, bool) and seq >= 0:
+                            known_floor = max(known_floor, seq)
+                    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                        pass
+        except OSError as exc:
+            return known_floor, current_meta, f"failed to inspect v3 cache directory: {exc}"
+
+        return known_floor, current_meta, None
+
     def _load_unlocked(self) -> None:
         self._corrupted = False
         self._corruption_reason = None
+        known_floor, current_meta, disk_error = self._inspect_disk_state_unlocked()
         if not self._path.exists():
-            if self._has_prior_registry_state_unlocked():
+            if self._has_prior_registry_state_unlocked() or disk_error is not None:
                 self._corrupted = True
                 self._corruption_reason = (
-                    "v3 revocation ledger is missing while prior registry state exists"
+                    disk_error
+                    or "v3 revocation ledger is missing while prior registry state exists"
                 )
                 return
             self._highest_sequence = 0
@@ -244,6 +291,32 @@ class V3RevocationLedger:
             self._corrupted = True
             self._corruption_reason = "ledger highestSequenceIndexSha256 is invalid"
             return
+        if disk_error is not None:
+            self._corrupted = True
+            self._corruption_reason = disk_error
+            return
+        if known_floor > seq:
+            self._corrupted = True
+            self._corruption_reason = (
+                f"v3 revocation ledger sequence ({seq}) lags behind cached state ({known_floor})"
+            )
+            return
+        if current_meta is not None:
+            cur_seq = current_meta.get("sequence")
+            if cur_seq != seq:
+                self._corrupted = True
+                self._corruption_reason = (
+                    f"v3 revocation ledger sequence ({seq}) does not match current snapshot ({cur_seq})"
+                )
+                return
+            cur_sha = current_meta.get("indexSha256")
+            if isinstance(cur_sha, str) and cur_sha:
+                if idx_sha != cur_sha:
+                    self._corrupted = True
+                    self._corruption_reason = (
+                        "v3 revocation ledger digest does not match current snapshot digest"
+                    )
+                    return
         self._highest_sequence = seq
         self._highest_index_sha256 = idx_sha
         self._revoked = dict(entries)
@@ -474,30 +547,95 @@ class WorkshopV3RegistryStore:
                 pass
         return floor
 
-    def _reconstruct_historical_revocations_unlocked(self) -> dict[str, dict[str, Any]]:
-        """Replay all verified signed gen-* snapshots in ascending sequence order."""
+    def _reconstruct_historical_revocations_unlocked(
+        self,
+        *,
+        known_floor: int = 0,
+    ) -> dict[str, dict[str, Any]]:
+        """Replay all verified signed gen-* snapshots in ascending sequence order.
+
+        Fail-closed: never skip any generation directory with missing or unverifiable
+        index/signature files, nor any gap in the historical generation chain.
+        """
 
         if not self._cache_dir.exists():
+            if known_floor > 0:
+                raise WorkshopRegistryError(
+                    "historical v3 cache directory missing during recovery; cannot verify prior revocations"
+                )
             return {}
-        verified_indexes: list[RegistryV3Index] = []
+
+        verified_by_seq: dict[int, RegistryV3Index] = {}
         for entry in sorted(self._cache_dir.iterdir(), key=lambda p: p.name):
-            if not entry.is_dir() or not entry.name.startswith("gen-"):
+            if not entry.name.startswith("gen-"):
                 continue
+            if not entry.is_dir():
+                raise WorkshopRegistryError(
+                    f"historical v3 generation entry {entry.name} is not a directory"
+                )
+            suffix = entry.name[4:]
+            if not suffix.isdigit():
+                raise WorkshopRegistryError(
+                    f"historical v3 generation directory {entry.name} has invalid sequence suffix"
+                )
+            dir_seq = int(suffix)
             idx_path = entry / "registry-v3.json"
             sig_path = entry / "registry-v3.sig"
             if not idx_path.is_file() or not sig_path.is_file():
-                continue
+                raise WorkshopRegistryError(
+                    f"historical v3 generation {entry.name} is missing index or signature file during recovery"
+                )
             try:
                 idx_bytes = idx_path.read_bytes()
                 sig_bytes = sig_path.read_bytes()
                 verify_registry_signature(idx_bytes, sig_bytes, self._keys)
-                verified_indexes.append(parse_v3_index(idx_bytes))
+                parsed = parse_v3_index(idx_bytes)
             except (OSError, WorkshopRegistryError) as exc:
                 raise WorkshopRegistryError(
                     f"historical v3 generation {entry.name} failed verification during recovery: {exc}"
                 ) from exc
+            if parsed.sequence != dir_seq:
+                raise WorkshopRegistryError(
+                    f"historical v3 generation {entry.name} sequence mismatch ({parsed.sequence} != {dir_seq})"
+                )
+            verified_by_seq[dir_seq] = parsed
 
-        verified_indexes.sort(key=lambda idx: idx.sequence)
+        meta_path = self._current_meta_path()
+        if meta_path.exists():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                if not isinstance(meta, dict):
+                    raise ValueError("v3-current.json root must be an object")
+                idx_bytes = Path(meta["indexFile"]).read_bytes()
+                sig_bytes = Path(meta["sigFile"]).read_bytes()
+                verify_registry_signature(idx_bytes, sig_bytes, self._keys)
+                cur_parsed = parse_v3_index(idx_bytes)
+                if cur_parsed.sequence != meta.get("sequence"):
+                    raise ValueError("v3-current.json sequence mismatch")
+                verified_by_seq.setdefault(cur_parsed.sequence, cur_parsed)
+            except (OSError, KeyError, TypeError, ValueError, UnicodeDecodeError, json.JSONDecodeError, WorkshopRegistryError) as exc:
+                raise WorkshopRegistryError(
+                    f"current v3 snapshot failed verification during recovery: {exc}"
+                ) from exc
+
+        if known_floor > 0 and not verified_by_seq:
+            raise WorkshopRegistryError(
+                f"no verified historical v3 generations found up to floor {known_floor}"
+            )
+        if known_floor > 0 and known_floor not in verified_by_seq:
+            raise WorkshopRegistryError(
+                f"missing verified signed generation for floor gen-{known_floor} during recovery"
+            )
+        if verified_by_seq:
+            min_seq = min(verified_by_seq)
+            max_seq = max(verified_by_seq)
+            for seq in range(min_seq, max_seq + 1):
+                if seq not in verified_by_seq:
+                    raise WorkshopRegistryError(
+                        f"incomplete historical v3 generation chain during recovery: missing verified gen-{seq} between {min_seq} and {max_seq}"
+                    )
+
+        verified_indexes = [verified_by_seq[seq] for seq in sorted(verified_by_seq)]
         reconstructed: dict[str, dict[str, Any]] = {}
         for idx in verified_indexes:
             for mod in idx.modules:
@@ -558,7 +696,7 @@ class WorkshopV3RegistryStore:
             known_floor = self._read_current_sequence_floor_unlocked()
             effective_floor = max(known_floor, recovery_min_sequence or 0)
             historical_revocations = (
-                self._reconstruct_historical_revocations_unlocked()
+                self._reconstruct_historical_revocations_unlocked(known_floor=known_floor)
                 if allow_corrupted_recovery
                 else None
             )
@@ -622,16 +760,22 @@ class WorkshopV3RegistryStore:
 
             verify_registry_signature(index_bytes, sig_bytes, self._keys)
             index = parse_v3_index(index_bytes)
-            if index.sequence < self._ledger._highest_sequence:
-                raise WorkshopRegistryError("cached v3 snapshot older than monotonic watermark")
+            known_floor = self._read_current_sequence_floor_unlocked()
+            if index.sequence != self._ledger._highest_sequence:
+                raise WorkshopRegistryError(
+                    f"cached v3 snapshot sequence ({index.sequence}) does not match ledger watermark ({self._ledger._highest_sequence})"
+                )
+            if index.sequence < known_floor:
+                raise WorkshopRegistryError(
+                    f"cached v3 snapshot sequence ({index.sequence}) lags behind known floor ({known_floor})"
+                )
             expected_sha = meta.get("indexSha256")
             actual_sha = hashlib.sha256(index_bytes).hexdigest()
-            if isinstance(expected_sha, str) and expected_sha != actual_sha:
+            if not isinstance(expected_sha, str) or not expected_sha or expected_sha != actual_sha:
                 raise WorkshopRegistryError("cached v3 snapshot digest mismatch")
             if (
-                index.sequence == self._ledger._highest_sequence
-                and self._ledger._highest_index_sha256 is not None
-                and actual_sha != self._ledger._highest_index_sha256
+                self._ledger._highest_index_sha256 is None
+                or actual_sha != self._ledger._highest_index_sha256
             ):
                 raise WorkshopRegistryError("cached v3 snapshot conflicts with ledger digest")
 

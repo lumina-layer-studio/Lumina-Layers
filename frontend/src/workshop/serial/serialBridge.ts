@@ -23,6 +23,7 @@ import {
 
 const DEFAULT_HANDOFF_HOLD_MS = 15000;
 const DEFAULT_CONFLICT_WINDOW_MS = 25;
+const DEFAULT_PARTIAL_FRAME_MAX_WAIT_MS = 200;
 const HOST_PROBE_OWNER_ID = "host.hardware-probe";
 
 function getDesktopSerialBridge(): DesktopSerialIpcBridge | null {
@@ -319,9 +320,11 @@ export class WorkshopSerialCoordinator {
     if (desktop) {
       const req = ownerInstanceId === HOST_PROBE_OWNER_ID && typeof desktop.requestProbeLease === "function"
         ? await desktop.requestProbeLease()
-        : typeof desktop.requestLease === "function"
-          ? await desktop.requestLease(ownerInstanceId)
-          : { status: "error", error: "serial_owner_unauthorized" };
+        : ownerInstanceId !== HOST_PROBE_OWNER_ID && typeof desktop.requestPluginLease === "function"
+          ? await desktop.requestPluginLease(ownerInstanceId)
+          : typeof desktop.requestLease === "function"
+            ? await desktop.requestLease(ownerInstanceId)
+            : { status: "error", error: "serial_owner_unauthorized" };
       if (req.status === "cancelled") return { status: "cancelled" };
       if (req.status === "busy") return { status: "error", error: "serial_port_busy" };
       if (req.status !== "leased" || !req.leaseHandle) {
@@ -376,11 +379,16 @@ export class WorkshopSerialCoordinator {
     timeoutMs?: number;
     handoffHoldMs?: number;
     conflictWindowMs?: number;
+    partialFrameMaxWaitMs?: number;
   } = {}): Promise<HelloProbeOutcome> {
     const probeOwnerId = options.probeOwnerId ?? HOST_PROBE_OWNER_ID;
     const timeoutMs = options.timeoutMs ?? HELLO_TIMEOUT_MS;
     const handoffHoldMs = options.handoffHoldMs ?? DEFAULT_HANDOFF_HOLD_MS;
     const conflictWindowMs = options.conflictWindowMs ?? DEFAULT_CONFLICT_WINDOW_MS;
+    const partialFrameMaxWaitMs = Math.max(
+      conflictWindowMs,
+      options.partialFrameMaxWaitMs ?? DEFAULT_PARTIAL_FRAME_MAX_WAIT_MS,
+    );
 
     const conn = await this.connectDirect(probeOwnerId, { baudRate: HELLO_BAUD_RATE });
     if (conn.status === "cancelled") return { status: "cancelled" };
@@ -398,7 +406,22 @@ export class WorkshopSerialCoordinator {
       let conflictTimer: ReturnType<typeof setTimeout> | null = null;
       let unsub: (() => void) | null = null;
       let matchedIdentity: { deviceModel: string; pluginIdHint: string | null } | null = null;
+      let partialFrameDeadlineAt = 0;
       const trailingChunks: Uint8Array[] = [];
+
+      const scheduleConflictCheck = (delayMs: number) => {
+        if (conflictTimer) clearTimeout(conflictTimer);
+        conflictTimer = setTimeout(() => {
+          conflictTimer = null;
+          if (settled || !matchedIdentity) return;
+          const remainingMs = partialFrameDeadlineAt - Date.now();
+          if (decoder.hasPendingPartialProtocolFrame() && remainingMs > 0) {
+            scheduleConflictCheck(Math.min(conflictWindowMs, remainingMs));
+            return;
+          }
+          commitIdentified();
+        }, delayMs);
+      };
 
       const finishAndClose = (outcome: HelloProbeOutcome) => {
         if (settled) return;
@@ -503,8 +526,10 @@ export class WorkshopSerialCoordinator {
                 timer = null;
               }
               // Keep listening briefly to catch cross-chunk conflicting hello_ack frames
-              // before committing and unsubscribing!
-              conflictTimer = setTimeout(commitIdentified, conflictWindowMs);
+              // before committing and unsubscribing; if a partial `{...` frame has started,
+              // extend up to bounded `partialFrameMaxWaitMs` so it finishes before commit.
+              partialFrameDeadlineAt = Date.now() + partialFrameMaxWaitMs;
+              scheduleConflictCheck(conflictWindowMs);
             } else if (ev.data.byteLength > 0) {
               // Non-conflicting trailing business data arriving during conflict window: preserve in order.
               trailingChunks.push(new Uint8Array(ev.data));

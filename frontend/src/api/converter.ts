@@ -76,7 +76,11 @@ export async function convertPreview(
     if (value === null || value === undefined) {
       continue;
     }
-    if (Array.isArray(value)) {
+    if (value instanceof Blob) {
+      fd.append(key, value);
+      continue;
+    }
+    if (typeof value === "object") {
       fd.append(key, JSON.stringify(value));
       continue;
     }

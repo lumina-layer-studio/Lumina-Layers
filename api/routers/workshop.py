@@ -1979,20 +1979,35 @@ def _load_or_bootstrap_v3_catalog(
     return None
 
 
-def _load_installed_v3_manifest(module_root: Path) -> WorkshopManifestV3 | None:
+def _inspect_installed_v3_manifest(module_root: Path) -> tuple[WorkshopManifestV3 | None, bool]:
+    """Load an installed v3 manifest.
+
+    Returns ``(manifest, is_non_v3_valid)`` so callers can distinguish a valid
+    legacy v1/v2 module (skip) from a corrupted/truncated v3 manifest (MUST keep
+    the installer's recorded version floor with ``intact=False``).
+    """
+
     manifest_path = module_root / "manifest.json"
     if not manifest_path.is_file() or manifest_path.is_symlink():
-        return None
+        return None, False
     try:
         raw = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    if not isinstance(raw, dict) or raw.get("manifestVersion") != WORKSHOP_V3_MANIFEST_VERSION:
-        return None
+        return None, False
+    if not isinstance(raw, dict):
+        return None, False
+    if raw.get("manifestVersion") != WORKSHOP_V3_MANIFEST_VERSION:
+        # Valid non-v3 (v1/v2) manifest JSON object -> not a v3 module.
+        return None, True
     try:
-        return WorkshopManifestV3.model_validate(raw)
+        return WorkshopManifestV3.model_validate(raw), False
     except ValidationError:
-        return None
+        return None, False
+
+
+def _load_installed_v3_manifest(module_root: Path) -> WorkshopManifestV3 | None:
+    manifest, _ = _inspect_installed_v3_manifest(module_root)
+    return manifest
 
 
 def _collect_installed_v3_snapshots(
@@ -2004,10 +2019,25 @@ def _collect_installed_v3_snapshots(
         if not version:
             continue
         module_root = installer.version_path(state.module_id, version)
-        manifest = _load_installed_v3_manifest(module_root)
-        if manifest is None:
+        manifest, is_non_v3_valid = _inspect_installed_v3_manifest(module_root)
+        if is_non_v3_valid:
             continue
         record = installer.get_version_integrity_record(state.module_id, version)
+        if manifest is None:
+            # Corrupted/truncated/missing manifest.json: preserve installer's
+            # recorded version floor with intact=False to block downgrade offers.
+            snapshots[state.module_id] = InstalledV3Snapshot(
+                module_id=state.module_id,
+                version=version,
+                source=state.source,
+                enabled=state.enabled,
+                intact=False,
+                package_sha256=str(record.get("packageSha256", "")) if record else "",
+                manifest_sha256=str(record.get("manifestSha256", "")) if record else "",
+                hardware_models=(),
+                last_verified_at=None,
+            )
+            continue
         intact = installer.verify_version_integrity(state.module_id, version)
         hw_models = (
             manifest.hardware_match.device_models
@@ -2023,6 +2053,7 @@ def _collect_installed_v3_snapshots(
             package_sha256=str(record.get("packageSha256", "")) if record else "",
             manifest_sha256=str(record.get("manifestSha256", "")) if record else "",
             hardware_models=hw_models,
+            required_capabilities=manifest.required_capabilities,
             last_verified_at=None,
         )
     return snapshots
@@ -2314,6 +2345,7 @@ def workshop_v3_catalog() -> dict[str, object]:
                 "package_sha256": snap.package_sha256,
                 "manifest_sha256": snap.manifest_sha256,
                 "hardware_models": list(snap.hardware_models),
+                "required_capabilities": list(snap.required_capabilities),
                 "last_verified_at": snap.last_verified_at,
             }
             for mod_id, snap in installed_map.items()

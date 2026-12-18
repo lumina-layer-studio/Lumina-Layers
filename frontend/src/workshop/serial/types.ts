@@ -87,6 +87,14 @@ export interface DesktopSerialIpcBridge {
     displayLabel?: string;
     error?: string;
   }>;
+  requestPluginLease?: (ownerInstanceId: string) => Promise<{
+    status: string;
+    leaseHandle?: string;
+    ownerInstanceId?: string;
+    generation?: number;
+    displayLabel?: string;
+    error?: string;
+  }>;
   requestLease?: (ownerInstanceId: string) => Promise<{
     status: string;
     leaseHandle?: string;
@@ -96,11 +104,16 @@ export interface DesktopSerialIpcBridge {
     error?: string;
   }>;
   registerPluginOwner?: (payload: {
-    ownerInstanceId: string;
+    ownerInstanceId?: string;
     moduleId: string;
     version: string;
-    capabilities: string[];
-  }) => Promise<{ ok: boolean; error?: string | null }>;
+    capabilities?: string[];
+  }) => Promise<{
+    ok: boolean;
+    ownerInstanceId?: string;
+    grantedCapabilities?: string[];
+    error?: string | null;
+  }>;
   revokePluginOwner?: (ownerInstanceId: string) => Promise<{ ok: boolean; error?: string | null }>;
   open: (leaseHandle: string, options?: { baudRate?: number }) => Promise<{ status: string; error?: string }>;
   write: (leaseHandle: string, bytes: Uint8Array) => Promise<{ status: string; error?: string }>;

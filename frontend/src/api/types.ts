@@ -122,6 +122,7 @@ export type ConvertPreviewRequest = ConvertSourceSelection & {
   surface_footprint_json?: string;
   surface_placement_json?: string;
   surface_model_transform_json?: string;
+  workshop_form_plan?: Record<string, unknown> | null;
 };
 
 export interface KeychainAnchorRequest {

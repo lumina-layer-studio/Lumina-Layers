@@ -384,9 +384,14 @@ export interface CandidateSelectionResult {
   message?: string;
 }
 
+export interface DirectConnectResult {
+  message?: string;
+  error?: string;
+}
+
 interface HardwareConnectBarProps {
   language: "zh" | "en";
-  onDirectConnect?: () => Promise<void> | void;
+  onDirectConnect?: () => Promise<DirectConnectResult | void> | DirectConnectResult | void;
   onSelectCandidate?: (
     candidate: HardwareMatchCandidateDto,
     probe: Extract<HelloProbeOutcome, { status: "identified" }>,
@@ -552,7 +557,27 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
               variant="secondary"
               size="sm"
               disabled={transport === "unavailable"}
-              onClick={onDirectConnect}
+              onClick={() => {
+                void Promise.resolve(onDirectConnect())
+                  .then((res) => {
+                    if (res && typeof res === "object") {
+                      if (res.error) {
+                        setStatusMessage(res.error);
+                      } else if (res.message) {
+                        setStatusMessage(res.message);
+                      }
+                    }
+                  })
+                  .catch((err) => {
+                    setStatusMessage(
+                      err instanceof Error
+                        ? err.message
+                        : isZh
+                          ? "串口直连失败，请重试。"
+                          : "Direct serial connection failed.",
+                    );
+                  });
+              }}
               label={isZh ? "已知插件，直接连接" : "Known plugin, connect directly"}
             />
           ) : null}

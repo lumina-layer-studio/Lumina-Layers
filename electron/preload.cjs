@@ -61,8 +61,13 @@ contextBridge.exposeInMainWorld("electronAPI", {
     status: () => ipcRenderer.invoke("workshop-serial-status"),
     requestProbeLease: () =>
       ipcRenderer.invoke("workshop-serial-request-lease", { ownerInstanceId: "host.hardware-probe" }),
+    requestPluginLease: (ownerInstanceId) =>
+      ipcRenderer.invoke("workshop-serial-request-plugin-lease", { ownerInstanceId }),
     registerPluginOwner: (payload) =>
-      ipcRenderer.invoke("workshop-serial-register-owner", payload),
+      ipcRenderer.invoke("workshop-serial-register-owner", {
+        moduleId: payload?.moduleId,
+        version: payload?.version,
+      }),
     revokePluginOwner: (ownerInstanceId) =>
       ipcRenderer.invoke("workshop-serial-revoke-owner", ownerInstanceId),
     open: (leaseHandle, options) =>

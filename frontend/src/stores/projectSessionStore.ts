@@ -1,5 +1,11 @@
 import { create } from "zustand";
-import type { ProjectSnapshot } from "../project/types";
+import {
+  PROJECT_CONTAINER_VERSION,
+  PROJECT_FORMAT,
+  PROJECT_SCHEMA_VERSION,
+  type ProjectSnapshot,
+  type WorkflowDocument,
+} from "../project/types";
 
 export type ProjectSessionStatus =
   | "idle"
@@ -45,10 +51,26 @@ export interface ProjectSessionState {
   status: ProjectSessionStatus;
   lastError: string | null;
   snapshot: ProjectSnapshot | null;
+  preservedSnapshots: Record<string, ProjectSnapshot>;
   activate: (
     snapshot: ProjectSnapshot,
     options?: { savedRevisionId?: string | null; dirty?: boolean },
   ) => void;
+  forkAsNewProject: (options: {
+    copyId: string;
+    copyNameSuffix?: string;
+    ensureOriginalDocuments?: (
+      documents: Record<string, WorkflowDocument>,
+    ) => Record<string, WorkflowDocument>;
+    transformForkDocuments?: (
+      documents: Record<string, WorkflowDocument>,
+    ) => Record<string, WorkflowDocument>;
+  }) => {
+    originalProjectId: string | null;
+    originalSnapshot: ProjectSnapshot | null;
+    forkedSnapshot: ProjectSnapshot;
+  };
+  reopenPreservedProject: (projectId: string) => ProjectSnapshot | null;
   markSaved: (revisionId: string) => void;
   markDirty: (revisionId: string) => void;
   markDocumentChanged: (kind: string, version: string, revisionId: string) => void;
@@ -74,6 +96,8 @@ export interface ProjectSessionState {
 const INITIAL_STATE: Omit<
   ProjectSessionState,
   | "activate"
+  | "forkAsNewProject"
+  | "reopenPreservedProject"
   | "markSaved"
   | "markDirty"
   | "markDocumentChanged"
@@ -97,7 +121,54 @@ const INITIAL_STATE: Omit<
   status: "idle",
   lastError: null,
   snapshot: null,
+  preservedSnapshots: {},
 };
+
+function cloneWorkflowDocuments(
+  docs: Record<string, WorkflowDocument>,
+): Record<string, WorkflowDocument> {
+  const cloned: Record<string, WorkflowDocument> = {};
+  for (const [key, doc] of Object.entries(docs)) {
+    cloned[key] = {
+      ...doc,
+      payload: JSON.parse(JSON.stringify(doc.payload)),
+      inputRevisionIds: [...doc.inputRevisionIds],
+      resourceRefs: [...doc.resourceRefs],
+      requiredCapabilities: [...doc.requiredCapabilities],
+    };
+  }
+  return cloned;
+}
+
+function cloneProjectSnapshot(snapshot: ProjectSnapshot): ProjectSnapshot {
+  const assets: ProjectSnapshot["assets"] = {};
+  for (const [key, asset] of Object.entries(snapshot.assets)) {
+    assets[key] = { ...asset, data: new Uint8Array(asset.data) };
+  }
+  return {
+    manifest: {
+      ...snapshot.manifest,
+      workflowKinds: [...snapshot.manifest.workflowKinds],
+      documents: snapshot.manifest.documents.map((d) => ({ ...d })),
+      resources: snapshot.manifest.resources.map((r) => ({ ...r })),
+      thumbnail: snapshot.manifest.thumbnail ? { ...snapshot.manifest.thumbnail } : null,
+      requiredCapabilities: [...snapshot.manifest.requiredCapabilities],
+      degradedFields: [...snapshot.manifest.degradedFields],
+      warnings: [...snapshot.manifest.warnings],
+    },
+    project: {
+      ...snapshot.project,
+      workflowKinds: [...snapshot.project.workflowKinds],
+      documentIds: [...snapshot.project.documentIds],
+      resourceRefs: [...snapshot.project.resourceRefs],
+    },
+    documents: cloneWorkflowDocuments(snapshot.documents),
+    assets,
+    thumbnail: snapshot.thumbnail
+      ? { ...snapshot.thumbnail, data: new Uint8Array(snapshot.thumbnail.data) }
+      : null,
+  };
+}
 
 export const useProjectSessionStore = create<ProjectSessionState>((set, get) => ({
   ...INITIAL_STATE,
@@ -117,6 +188,126 @@ export const useProjectSessionStore = create<ProjectSessionState>((set, get) => 
       documentVersions: {},
       savedDocumentVersions: null,
     });
+  },
+  forkAsNewProject: ({
+    copyId,
+    copyNameSuffix = " (Flat Copy)",
+    ensureOriginalDocuments,
+    transformForkDocuments,
+  }) => {
+    const current = get();
+    const nowIso = new Date().toISOString();
+    const originalProjectId = current.activeProjectId;
+    let originalSnapshot: ProjectSnapshot | null = null;
+
+    if (current.snapshot) {
+      originalSnapshot = cloneProjectSnapshot(current.snapshot);
+      if (ensureOriginalDocuments) {
+        originalSnapshot.documents = ensureOriginalDocuments(originalSnapshot.documents);
+      }
+      set((state) => ({
+        preservedSnapshots: {
+          ...state.preservedSnapshots,
+          [originalSnapshot!.manifest.projectId]: originalSnapshot!,
+        },
+      }));
+    }
+
+    const baseDocs = originalSnapshot
+      ? cloneWorkflowDocuments(originalSnapshot.documents)
+      : {
+          converter: {
+            documentId: "converter",
+            kind: "converter",
+            schemaVersion: 1,
+            payload: {},
+            inputRevisionIds: [],
+            resourceRefs: [],
+            requiredCapabilities: [],
+          },
+        };
+    const forkedDocs = transformForkDocuments ? transformForkDocuments(baseDocs) : baseDocs;
+    const forkRevisionId = `${copyId}-rev-1`;
+    const baseName = originalSnapshot?.manifest.name || "Untitled";
+    const forkName = `${baseName}${copyNameSuffix}`;
+    const forkedSnapshot: ProjectSnapshot = originalSnapshot
+      ? {
+          ...cloneProjectSnapshot(originalSnapshot),
+          manifest: {
+            ...cloneProjectSnapshot(originalSnapshot).manifest,
+            projectId: copyId,
+            revisionId: forkRevisionId,
+            name: forkName,
+            createdAt: nowIso,
+            modifiedAt: nowIso,
+          },
+          project: {
+            ...cloneProjectSnapshot(originalSnapshot).project,
+            projectId: copyId,
+            revisionId: forkRevisionId,
+            name: forkName,
+            sourceProjectId: originalSnapshot.manifest.projectId,
+            sourceRevisionId: originalSnapshot.manifest.revisionId,
+          },
+          documents: forkedDocs,
+        }
+      : {
+          manifest: {
+            format: PROJECT_FORMAT,
+            containerVersion: PROJECT_CONTAINER_VERSION,
+            schemaVersion: PROJECT_SCHEMA_VERSION,
+            projectId: copyId,
+            revisionId: forkRevisionId,
+            name: forkName,
+            workflowKinds: ["converter"],
+            createdAt: nowIso,
+            modifiedAt: nowIso,
+            entryDocumentId: "converter",
+            documents: [
+              {
+                documentId: "converter",
+                kind: "converter",
+                schemaVersion: 1,
+                path: "documents/converter.json",
+              },
+            ],
+            resources: [],
+            thumbnail: null,
+            requiredCapabilities: [],
+            degradedFields: [],
+            warnings: [],
+          },
+          project: {
+            projectId: copyId,
+            revisionId: forkRevisionId,
+            name: forkName,
+            workflowKinds: ["converter"],
+            entryDocumentId: "converter",
+            sourceProjectId: originalProjectId,
+            sourceRevisionId: current.revisionId,
+            documentIds: ["converter"],
+            resourceRefs: [],
+          },
+          documents: forkedDocs,
+          assets: {},
+          thumbnail: null,
+        };
+
+    return {
+      originalProjectId,
+      originalSnapshot,
+      forkedSnapshot,
+    };
+  },
+  reopenPreservedProject: (projectId) => {
+    const preserved = get().preservedSnapshots[projectId] ?? null;
+    if (!preserved) return null;
+    const restored = cloneProjectSnapshot(preserved);
+    get().activate(restored, {
+      savedRevisionId: restored.manifest.revisionId,
+      dirty: false,
+    });
+    return restored;
   },
   markSaved: (revisionId) => {
     set((state) => ({

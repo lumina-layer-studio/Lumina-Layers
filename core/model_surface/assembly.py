@@ -343,6 +343,12 @@ def _cut_surface_polygon_pocket(
         empty_error="Selected surface footprint is empty.",
     )
     epsilon = min(0.02, max(0.002, pocket_depth_mm * 0.05))
+    protrusion_mm = _max_selected_surface_protrusion_mm(
+        base_mesh,
+        footprint,
+        polygon,
+    )
+    top_extension = epsilon + protrusion_mm
     prepared_base_mesh = prepare_model_surface_mesh_for_boolean(
         base_mesh,
         _take_ownership=True,
@@ -352,7 +358,7 @@ def _cut_surface_polygon_pocket(
 
         cutter = _build_polygon_prism(
             polygon,
-            height_mm=float(pocket_depth_mm + epsilon * 2.0),
+            height_mm=float(pocket_depth_mm + epsilon + top_extension),
         )
         transform = _footprint_prism_to_surface_transform(
             footprint,
@@ -622,6 +628,165 @@ def _pattern_depth_mm(pattern_scene: trimesh.Scene) -> float:
     return max_z - min_z
 
 
+def _precompute_projected_triangles_2d(
+    tris: np.ndarray,
+    origin: np.ndarray,
+    normal: np.ndarray,
+    u_axis: np.ndarray,
+    v_axis: np.ndarray,
+) -> tuple[
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+] | None:
+    if len(tris) == 0:
+        return None
+    delta = tris - origin
+    tu = delta @ u_axis
+    tv = delta @ v_axis
+    th = delta @ normal
+    v0u, v1u, v2u = tu[:, 0], tu[:, 1], tu[:, 2]
+    v0v, v1v, v2v = tv[:, 0], tv[:, 1], tv[:, 2]
+    e1u = v1u - v0u
+    e1v = v1v - v0v
+    e2u = v2u - v0u
+    e2v = v2v - v0v
+    denom = e1u * e2v - e1v * e2u
+    valid = np.isfinite(denom) & (np.abs(denom) > 1e-12)
+    if not np.any(valid):
+        return None
+    return (
+        v0u[valid],
+        v0v[valid],
+        e1u[valid],
+        e1v[valid],
+        e2u[valid],
+        e2v[valid],
+        1.0 / denom[valid],
+        th[valid, 0],
+        th[valid, 1],
+        th[valid, 2],
+    )
+
+
+def _lookup_original_surface_height_2d(
+    projected: tuple[
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+    ],
+    u: float,
+    v: float,
+) -> tuple[float | None, str]:
+    v0u, v0v, e1u, e1v, e2u, e2v, inv_denom, h0, h1, h2 = projected
+    du = u - v0u
+    dv = v - v0v
+    alpha = (du * e2v - dv * e2u) * inv_denom
+    beta = (e1u * dv - e1v * du) * inv_denom
+    inside = (alpha >= -1e-6) & (beta >= -1e-6) & (alpha + beta <= 1.0 + 1e-6)
+    if np.any(inside):
+        heights = (
+            (1.0 - alpha[inside] - beta[inside]) * h0[inside]
+            + alpha[inside] * h1[inside]
+            + beta[inside] * h2[inside]
+        )
+        return float(np.max(heights)), "hit"
+    near_edge = (alpha >= -1e-4) & (beta >= -1e-4) & (alpha + beta <= 1.0 + 1e-4)
+    if np.any(near_edge):
+        return None, "grazing"
+    return None, "no_entry"
+
+
+def _max_selected_surface_protrusion_mm(
+    base_mesh: trimesh.Trimesh,
+    footprint: SurfaceFootprint,
+    polygon: BaseGeometry,
+) -> float:
+    """Return max outward height of the selected original faces over ``polygon``."""
+
+    if not footprint.face_indices or len(base_mesh.faces) == 0:
+        return 0.0
+    if any(
+        not isinstance(index, int)
+        or isinstance(index, bool)
+        or index < 0
+        or index >= len(base_mesh.faces)
+        for index in footprint.face_indices
+    ):
+        return 0.0
+
+    origin = np.asarray(footprint.frame.origin, dtype=np.float64)
+    normal = np.asarray(footprint.frame.normal, dtype=np.float64)
+    normal_len = float(np.linalg.norm(normal))
+    if normal_len <= 1e-9:
+        return 0.0
+    normal = normal / normal_len
+    u_axis = np.asarray(footprint.frame.u_axis, dtype=np.float64)
+    v_axis = np.asarray(footprint.frame.v_axis, dtype=np.float64)
+
+    vertices = np.asarray(base_mesh.vertices, dtype=np.float64)
+    faces = np.asarray(base_mesh.faces, dtype=np.int64)
+    orig_tris = vertices[faces[list(footprint.face_indices)]]
+    all_h = np.einsum("ijk,k->ij", orig_tris - origin, normal)
+    global_max = float(np.max(all_h)) if all_h.size > 0 else 0.0
+    if not np.isfinite(global_max) or global_max <= 1e-6:
+        return 0.0
+
+    projected = _precompute_projected_triangles_2d(
+        orig_tris, origin, normal, u_axis, v_axis
+    )
+    if projected is None:
+        return 0.0
+
+    max_h = 0.0
+    delta_verts = orig_tris.reshape((-1, 3)) - origin
+    vu = delta_verts @ u_axis
+    vv = delta_verts @ v_axis
+    vh = delta_verts @ normal
+    buffered = polygon.buffer(1e-4)
+    for x_val, y_val, h_val in zip(vu, vv, vh, strict=True):
+        if float(h_val) > max_h and buffered.contains(sg.Point(float(x_val), float(y_val))):
+            max_h = float(h_val)
+
+    for poly in _iter_polygon_components(polygon):
+        coords = list(poly.exterior.coords)
+        for ring in poly.interiors:
+            coords.extend(ring.coords)
+        for x_val, y_val in coords:
+            h_val, status = _lookup_original_surface_height_2d(
+                projected, float(x_val), float(y_val)
+            )
+            if status == "hit" and h_val is not None and h_val > max_h:
+                max_h = h_val
+        p_min_x, p_min_y, p_max_x, p_max_y = poly.bounds
+        for x_val in np.linspace(p_min_x, p_max_x, num=5):
+            for y_val in np.linspace(p_min_y, p_max_y, num=5):
+                pt = sg.Point(float(x_val), float(y_val))
+                if not buffered.contains(pt):
+                    continue
+                h_val, status = _lookup_original_surface_height_2d(
+                    projected, float(x_val), float(y_val)
+                )
+                if status == "hit" and h_val is not None and h_val > max_h:
+                    max_h = h_val
+
+    return min(max(0.0, max_h), max(0.0, global_max))
+
+
 def _available_surface_depth_mm(
     base_mesh: trimesh.Trimesh,
     footprint: SurfaceFootprint,
@@ -658,20 +823,26 @@ def _available_surface_depth_mm(
 
     trace_mesh = base_mesh
     mapped_face_indices: tuple[int, ...] = footprint.face_indices
-    use_face_mask = bool(mapped_face_indices)
-    entry_tolerance_mm = 0.02
-    if use_face_mask and all(
+    has_valid_orig_faces = bool(mapped_face_indices) and all(
         isinstance(index, int)
         and not isinstance(index, bool)
         and 0 <= index < len(base_mesh.faces)
         for index in mapped_face_indices
-    ):
-        orig_tris = vertices[np.asarray(base_mesh.faces, dtype=np.int64)[list(mapped_face_indices)]]
-        fit_residual = float(
-            np.max(np.abs(np.einsum("ijk,k->ij", orig_tris - origin, normal)))
+    )
+    use_face_mask = bool(mapped_face_indices)
+    projected_orig_tris = None
+    cutter_outward_reach_mm = 0.02
+    if has_valid_orig_faces:
+        orig_tris = vertices[
+            np.asarray(base_mesh.faces, dtype=np.int64)[list(mapped_face_indices)]
+        ]
+        projected_orig_tris = _precompute_projected_triangles_2d(
+            orig_tris, origin, normal, u_axis, v_axis
         )
-        if np.isfinite(fit_residual):
-            entry_tolerance_mm = max(0.02, fit_residual + 1e-3)
+        cutter_outward_reach_mm = (
+            _max_selected_surface_protrusion_mm(base_mesh, footprint, polygon) + 0.02
+        )
+
     if len(base_mesh.faces) > 0 and base_mesh.is_watertight:
         analysis = analyze_closed_shells(base_mesh)
         if analysis.status == "ok" and analysis.any_needs_union:
@@ -706,20 +877,30 @@ def _available_surface_depth_mm(
     local_depths: list[float] = []
     non_grazing_misses = 0
     grazing_offsets = ((1e-4, 0.0), (-1e-4, 0.0), (0.0, 1e-4), (0.0, -1e-4))
+    local_entry_tol_mm = 0.002 if projected_orig_tris is not None else 0.02
 
-    for point in sample_points:
-        surface_point = (
-            origin
-            + u_axis * float(point.x)
-            + v_axis * float(point.y)
-        )
-        depth, status = _trace_surface_ray_depth(
+    def _trace_at_uv(u_coord: float, v_coord: float) -> tuple[float | None, str]:
+        expected_entry: float | None = None
+        if projected_orig_tris is not None:
+            orig_h, orig_status = _lookup_original_surface_height_2d(
+                projected_orig_tris, u_coord, v_coord
+            )
+            if orig_status != "hit" or orig_h is None:
+                return None, orig_status
+            expected_entry = -orig_h
+        surface_point = origin + u_axis * u_coord + v_axis * v_coord
+        return _trace_surface_ray_depth(
             triangles,
             surface_point,
             inward_direction,
             surface_face_mask,
-            entry_tolerance_mm=entry_tolerance_mm,
+            entry_tolerance_mm=local_entry_tol_mm,
+            expected_entry_mm=expected_entry,
+            min_overhang_clearance_mm=cutter_outward_reach_mm,
         )
+
+    for point in sample_points:
+        depth, status = _trace_at_uv(float(point.x), float(point.y))
         if status == "hit" and depth is not None:
             local_depths.append(depth)
             continue
@@ -731,17 +912,8 @@ def _available_surface_depth_mm(
                 candidate_pt = sg.Point(float(point.x) + du, float(point.y) + dv)
                 if not polygon.contains(candidate_pt):
                     continue
-                neighbor_origin = (
-                    origin
-                    + u_axis * float(candidate_pt.x)
-                    + v_axis * float(candidate_pt.y)
-                )
-                n_depth, n_status = _trace_surface_ray_depth(
-                    triangles,
-                    neighbor_origin,
-                    inward_direction,
-                    surface_face_mask,
-                    entry_tolerance_mm=entry_tolerance_mm,
+                n_depth, n_status = _trace_at_uv(
+                    float(candidate_pt.x), float(candidate_pt.y)
                 )
                 if n_status == "no_exit":
                     raise ModelSurfaceError(MODEL_SURFACE_THICKNESS_UNKNOWN)
@@ -817,12 +989,20 @@ def _trace_surface_ray_depth(
     surface_face_mask: np.ndarray | None = None,
     *,
     entry_tolerance_mm: float = 0.02,
+    expected_entry_mm: float | None = None,
+    min_overhang_clearance_mm: float | None = None,
 ) -> tuple[float | None, str]:
     """Pair the selected surface entry with its first exit and classify misses.
 
     Returns ``(depth_mm, status)`` where ``status`` is one of
     ``"hit"``, ``"grazing"``, ``"no_entry"``, or ``"no_exit"``.
     """
+    target_entry = 0.0 if expected_entry_mm is None else float(expected_entry_mm)
+    overhang_ceiling = (
+        None
+        if min_overhang_clearance_mm is None
+        else -max(entry_tolerance_mm, float(min_overhang_clearance_mm))
+    )
     edge_a = triangles[:, 1] - triangles[:, 0]
     edge_b = triangles[:, 2] - triangles[:, 0]
     direction = np.broadcast_to(ray_direction, edge_b.shape)
@@ -879,18 +1059,24 @@ def _trace_surface_ray_depth(
 
     if surface_face_mask is not None:
         entry = float(np.min(entries))
-        if abs(entry) > entry_tolerance_mm:
+        if abs(entry - target_entry) > entry_tolerance_mm:
+            return None, "no_entry"
+        if overhang_ceiling is not None and entry < overhang_ceiling - 1e-6:
             return None, "no_entry"
         all_exits = distance[valid & (determinant < 0.0)]
         # Verify the selected entry is not buried inside another solid interval
-        # along the ray (e.g. an enclosing overlapping solid above the surface).
+        # along the ray and that no overhang intrudes into the cutter's outward reach.
         other_entries = distance[valid & (determinant > 0.0) & (~surface_face_mask)]
         for other_entry in other_entries:
             other_entry_f = float(other_entry)
             if other_entry_f < entry - entry_tolerance_mm:
                 paired_exits = all_exits[all_exits >= other_entry_f - 1e-9]
-                if paired_exits.size > 0 and float(np.min(paired_exits)) > entry + entry_tolerance_mm:
-                    return None, "no_entry"
+                if paired_exits.size > 0:
+                    paired_exit_f = float(np.min(paired_exits))
+                    if paired_exit_f > entry - entry_tolerance_mm:
+                        return None, "no_entry"
+                    if overhang_ceiling is not None and paired_exit_f > overhang_ceiling:
+                        return None, "no_entry"
         exits = all_exits[all_exits >= entry - 1e-9]
         if exits.size == 0:
             near_exits = distance[
@@ -902,10 +1088,10 @@ def _trace_surface_ray_depth(
         exit_distance = float(np.min(exits))
     else:
         # Without face provenance (rebuilt intersecting group or legacy footprint),
-        # require an exterior entry coplanar with the selected plane (within
-        # entry_tolerance_mm). Skip separate solid slabs strictly above the plane
-        # (entry < -tol and exit <= tol), and reject any point buried inside a
-        # solid interval (entry < -tol and exit > tol) or floating in air.
+        # require an exterior entry matching the exact local expected surface
+        # height within tight tolerance. Skip separate overhanging solids strictly
+        # beyond the cutter's outward reach, and reject any point buried inside a
+        # solid interval, blocked by a close overhang, or unreachable by the cutter.
         all_exits = distance[valid & (determinant < 0.0)]
         all_near_exits = distance[near_edge & (determinant < 0.0)]
         chosen_entry: float | None = None
@@ -919,11 +1105,15 @@ def _trace_surface_ray_depth(
                     return None, "grazing"
                 return None, "no_exit"
             cand_exit_f = float(np.min(cand_exits))
-            if cand_entry_f < -entry_tolerance_mm:
-                if cand_exit_f <= entry_tolerance_mm:
-                    continue
+            if cand_entry_f < target_entry - entry_tolerance_mm:
+                if cand_exit_f > target_entry - entry_tolerance_mm:
+                    return None, "no_entry"
+                if overhang_ceiling is not None and cand_exit_f > overhang_ceiling:
+                    return None, "no_entry"
+                continue
+            if cand_entry_f > target_entry + entry_tolerance_mm:
                 return None, "no_entry"
-            if cand_entry_f > entry_tolerance_mm:
+            if overhang_ceiling is not None and cand_entry_f < overhang_ceiling - 1e-6:
                 return None, "no_entry"
             chosen_entry = cand_entry_f
             chosen_exit = cand_exit_f
@@ -931,8 +1121,8 @@ def _trace_surface_ray_depth(
         if chosen_entry is None or chosen_exit is None:
             if np.any(
                 near_entry_mask
-                & (distance >= -entry_tolerance_mm - 1e-5)
-                & (distance <= entry_tolerance_mm + 1e-5)
+                & (distance >= target_entry - entry_tolerance_mm - 1e-5)
+                & (distance <= target_entry + entry_tolerance_mm + 1e-5)
             ):
                 return None, "grazing"
             return None, "no_entry"

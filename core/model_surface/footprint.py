@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
 
 import numpy as np
@@ -9,22 +10,116 @@ import shapely.ops as so
 from shapely.validation import make_valid
 import trimesh
 
-from core.model_surface.cleanup import analyze_closed_shells
+from core.model_surface.cleanup import (
+    _mesh_geometry_fingerprint,
+    analyze_closed_shells,
+)
 from core.model_surface.types import ModelSurfaceError, PlaneFrame, SurfaceFootprint
 from core.model_surface.validation import (
     MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED,
     MODEL_SURFACE_NO_PLANAR_REGION,
+    _REBUILT_GROUP_FACE_RANGES_KEY,
     get_prepared_boolean_mesh_with_face_map,
 )
 
 _MICRO_GAP_CLOSE_MM = 1e-4
 _MIN_PHYSICAL_ISLAND_AREA_MM2 = 1e-6
 _MIN_NUMERICAL_HOLE_AREA_MM2 = 1e-9
+_LOCAL_SURFACE_MATCH_TOL_MM = 2e-4
+_LOCAL_NORMAL_MATCH_MIN_DOT = math.cos(math.radians(0.5))
+
+
+@dataclass(frozen=True)
+class _FootprintBooleanContext:
+    """Precomputed per-call shell/boolean context reused across candidate footprints."""
+
+    needs_clip: bool
+    prepared_mesh: trimesh.Trimesh | None = None
+    face_map: np.ndarray | None = None
+    untouched_count: int = 0
+    prepared_vertices: np.ndarray | None = None
+    prepared_faces: np.ndarray | None = None
+    prepared_unit_normals: np.ndarray | None = None
+    prepared_valid_normals: np.ndarray | None = None
+    prepared_area_faces: np.ndarray | None = None
+    face_to_shell: np.ndarray | None = None
+    rebuilt_group_ranges: dict[int, tuple[int, int]] | None = None
+
+
+def prepare_footprint_boolean_context(
+    mesh: trimesh.Trimesh,
+    *,
+    _fingerprint: tuple[tuple[int, ...], tuple[int, ...], bytes] | None = None,
+) -> _FootprintBooleanContext:
+    """Validate geometry digest once and prepare boolean clipping context for a call.
+
+    Single-shell and non-intersecting meshes return ``needs_clip=False`` after a
+    single digest check so candidate enumeration never re-hashes the whole mesh
+    per candidate.
+    """
+
+    if len(mesh.faces) == 0 or not mesh.is_watertight:
+        return _FootprintBooleanContext(needs_clip=False)
+
+    fingerprint = (
+        _fingerprint if _fingerprint is not None else _mesh_geometry_fingerprint(mesh)
+    )
+    analysis = analyze_closed_shells(mesh, _fingerprint=fingerprint)
+    if analysis.status != "ok" or not analysis.any_needs_union:
+        return _FootprintBooleanContext(needs_clip=False)
+
+    prepared_mesh, face_map = get_prepared_boolean_mesh_with_face_map(
+        mesh,
+        _analysis=analysis,
+        _fingerprint=fingerprint,
+    )
+    if face_map is None:
+        return _FootprintBooleanContext(needs_clip=False)
+
+    untouched_count = int(np.count_nonzero(face_map >= 0))
+    prepared_vertices = np.asarray(prepared_mesh.vertices, dtype=np.float64)
+    prepared_faces = np.asarray(prepared_mesh.faces, dtype=np.int64)
+    prepared_normals = np.asarray(prepared_mesh.face_normals, dtype=np.float64)
+    normal_lens = np.linalg.norm(prepared_normals, axis=1)
+    valid_normals = np.isfinite(normal_lens) & (normal_lens > 1e-12)
+    unit_normals = np.zeros_like(prepared_normals, dtype=np.float64)
+    unit_normals[valid_normals] = (
+        prepared_normals[valid_normals] / normal_lens[valid_normals, None]
+    )
+    prepared_area_faces = np.asarray(prepared_mesh.area_faces, dtype=np.float64)
+
+    face_to_shell = np.full(len(mesh.faces), -1, dtype=np.int64)
+    for shell_idx, comp_faces in enumerate(analysis.components):
+        face_to_shell[comp_faces] = shell_idx
+
+    raw_ranges = (
+        prepared_mesh.metadata.get(_REBUILT_GROUP_FACE_RANGES_KEY)
+        if isinstance(prepared_mesh.metadata, dict)
+        else None
+    )
+    rebuilt_group_ranges = (
+        dict(raw_ranges) if isinstance(raw_ranges, dict) else None
+    )
+    return _FootprintBooleanContext(
+        needs_clip=True,
+        prepared_mesh=prepared_mesh,
+        face_map=face_map,
+        untouched_count=untouched_count,
+        prepared_vertices=prepared_vertices,
+        prepared_faces=prepared_faces,
+        prepared_unit_normals=unit_normals,
+        prepared_valid_normals=valid_normals,
+        prepared_area_faces=prepared_area_faces,
+        face_to_shell=face_to_shell,
+        rebuilt_group_ranges=rebuilt_group_ranges,
+    )
 
 
 def build_surface_footprint(
     mesh: trimesh.Trimesh,
     face_indices: tuple[int, ...],
+    *,
+    _boolean_context: _FootprintBooleanContext | None = None,
 ) -> SurfaceFootprint:
     """Project selected mesh faces into a single-ring 2D footprint with true holes.
 
@@ -77,6 +172,7 @@ def build_surface_footprint(
         face_indices=face_indices,
         frame=frame,
         polygon=cleaned_polygon,
+        boolean_context=_boolean_context,
     )
 
     minx, miny, maxx, maxy = cleaned_polygon.bounds
@@ -297,44 +393,167 @@ def _project_axis_onto_plane(axis: np.ndarray, normal: np.ndarray) -> np.ndarray
     return projected / length
 
 
+def _rebuilt_triangles_match_original_surface(
+    *,
+    orig_tris: np.ndarray,
+    orig_unit_normals: np.ndarray,
+    orig_valid_normals: np.ndarray,
+    rebuilt_tris: np.ndarray,
+    rebuilt_unit_normals: np.ndarray,
+    frame: PlaneFrame,
+    height_tol_mm: float = _LOCAL_SURFACE_MATCH_TOL_MM,
+    min_local_normal_dot: float = _LOCAL_NORMAL_MATCH_MIN_DOT,
+) -> np.ndarray:
+    """Verify each candidate rebuilt triangle lies on the original selected surface.
+
+    Checks exact local height and outward normal at interior sample points
+    (centroid and 3 inset corners) against the original selected triangles,
+    never using the patch's global plane-fit residual as a loose matching band.
+    """
+
+    num_candidates = len(rebuilt_tris)
+    if num_candidates == 0 or len(orig_tris) == 0:
+        return np.zeros(num_candidates, dtype=bool)
+
+    origin = np.asarray(frame.origin, dtype=np.float64)
+    normal = np.asarray(frame.normal, dtype=np.float64)
+    u_axis = np.asarray(frame.u_axis, dtype=np.float64)
+    v_axis = np.asarray(frame.v_axis, dtype=np.float64)
+
+    delta_orig = orig_tris - origin
+    orig_u = delta_orig @ u_axis
+    orig_v = delta_orig @ v_axis
+    orig_h = delta_orig @ normal
+
+    v0u, v1u, v2u = orig_u[:, 0], orig_u[:, 1], orig_u[:, 2]
+    v0v, v1v, v2v = orig_v[:, 0], orig_v[:, 1], orig_v[:, 2]
+    e1u = v1u - v0u
+    e1v = v1v - v0v
+    e2u = v2u - v0u
+    e2v = v2v - v0v
+    denom = e1u * e2v - e1v * e2u
+    valid_orig = orig_valid_normals & np.isfinite(denom) & (np.abs(denom) > 1e-12)
+    if not np.any(valid_orig):
+        return np.zeros(num_candidates, dtype=bool)
+
+    v0u = v0u[valid_orig]
+    v0v = v0v[valid_orig]
+    e1u = e1u[valid_orig]
+    e1v = e1v[valid_orig]
+    e2u = e2u[valid_orig]
+    e2v = e2v[valid_orig]
+    inv_denom = 1.0 / denom[valid_orig]
+    h0 = orig_h[valid_orig, 0]
+    h1 = orig_h[valid_orig, 1]
+    h2 = orig_h[valid_orig, 2]
+    o_normals = orig_unit_normals[valid_orig]
+
+    centroids = rebuilt_tris.mean(axis=1)
+    samples = np.empty((num_candidates, 4, 3), dtype=np.float64)
+    samples[:, 0, :] = centroids
+    samples[:, 1, :] = 0.98 * rebuilt_tris[:, 0, :] + 0.02 * centroids
+    samples[:, 2, :] = 0.98 * rebuilt_tris[:, 1, :] + 0.02 * centroids
+    samples[:, 3, :] = 0.98 * rebuilt_tris[:, 2, :] + 0.02 * centroids
+
+    delta_samples = samples - origin
+    sample_u = delta_samples @ u_axis
+    sample_v = delta_samples @ v_axis
+    sample_h = delta_samples @ normal
+
+    matched_mask = np.zeros(num_candidates, dtype=bool)
+    for idx in range(num_candidates):
+        compat = np.flatnonzero((o_normals @ rebuilt_unit_normals[idx]) >= min_local_normal_dot)
+        if compat.size == 0:
+            continue
+        qu = sample_u[idx][:, None]
+        qv = sample_v[idx][:, None]
+        qh = sample_h[idx][:, None]
+
+        du = qu - v0u[compat][None, :]
+        dv = qv - v0v[compat][None, :]
+        inv_d = inv_denom[compat][None, :]
+        alpha = (du * e2v[compat][None, :] - dv * e2u[compat][None, :]) * inv_d
+        beta = (e1u[compat][None, :] * dv - e1v[compat][None, :] * du) * inv_d
+        inside = (alpha >= -1e-6) & (beta >= -1e-6) & (alpha + beta <= 1.0 + 1e-6)
+        if not np.all(np.any(inside, axis=1)):
+            continue
+
+        h_interp = (
+            (1.0 - alpha - beta) * h0[compat][None, :]
+            + alpha * h1[compat][None, :]
+            + beta * h2[compat][None, :]
+        )
+        point_match = inside & (np.abs(qh - h_interp) <= height_tol_mm)
+        if np.all(np.any(point_match, axis=1)):
+            matched_mask[idx] = True
+
+    return matched_mask
+
+
 def _clip_footprint_to_boolean_exposed_surface(
     *,
     mesh: trimesh.Trimesh,
     face_indices: tuple[int, ...],
     frame: PlaneFrame,
     polygon: sg.Polygon,
+    boolean_context: _FootprintBooleanContext | None = None,
 ) -> tuple[PlaneFrame, sg.Polygon]:
     """Clip a unioned-group patch footprint to its truly exposed exterior boundary.
 
     When intersecting positive shells undergo local boolean union, portions of
     originally selected faces may end up buried inside the merged solid.
     Untouched groups keep their exact original footprint; rebuilt groups are
-    intersected with the coplanar outward-facing exterior triangles of the
-    unioned solid and recentered onto the exposed region.
+    intersected only with exterior union triangles that match the original
+    selected faces in exact local height and outward normal.
     """
 
-    if len(mesh.faces) == 0 or not mesh.is_watertight:
+    ctx = (
+        boolean_context
+        if boolean_context is not None
+        else prepare_footprint_boolean_context(mesh)
+    )
+    if not ctx.needs_clip or ctx.face_map is None or ctx.prepared_faces is None:
         return frame, polygon
 
-    analysis = analyze_closed_shells(mesh)
-    if analysis.status != "ok" or not analysis.any_needs_union:
-        return frame, polygon
-
-    prepared_mesh, face_map = get_prepared_boolean_mesh_with_face_map(mesh)
-    if face_map is None:
-        return frame, polygon
-
+    face_map = ctx.face_map
     if all(
         0 <= int(idx) < len(face_map) and int(face_map[int(idx)]) >= 0
         for idx in face_indices
     ):
         return frame, polygon
 
-    untouched_count = int(np.count_nonzero(face_map >= 0))
-    rebuilt_faces = np.asarray(prepared_mesh.faces, dtype=np.int64)[untouched_count:]
-    if len(rebuilt_faces) == 0:
+    assert ctx.prepared_vertices is not None
+    assert ctx.prepared_unit_normals is not None
+    assert ctx.prepared_valid_normals is not None
+    assert ctx.prepared_area_faces is not None
+
+    # Narrow the rebuilt-face search to the specific unioned group(s) owning
+    # the selected faces whenever per-group ranges are available.
+    slice_ranges: list[tuple[int, int]] = []
+    if ctx.face_to_shell is not None and ctx.rebuilt_group_ranges:
+        seen_ranges: set[tuple[int, int]] = set()
+        for raw_idx in face_indices:
+            idx_i = int(raw_idx)
+            if 0 <= idx_i < len(ctx.face_to_shell):
+                shell_idx = int(ctx.face_to_shell[idx_i])
+                rng = ctx.rebuilt_group_ranges.get(shell_idx)
+                if rng is not None and rng not in seen_ranges:
+                    seen_ranges.add(rng)
+                    slice_ranges.append(rng)
+
+    if slice_ranges:
+        rebuilt_indices = np.concatenate(
+            [np.arange(start, end, dtype=np.int64) for start, end in sorted(slice_ranges)]
+        )
+    else:
+        rebuilt_indices = np.arange(
+            ctx.untouched_count, len(ctx.prepared_faces), dtype=np.int64
+        )
+
+    if rebuilt_indices.size == 0:
         raise ModelSurfaceError(MODEL_SURFACE_NO_PLANAR_REGION)
 
+    rebuilt_faces = ctx.prepared_faces[rebuilt_indices]
     origin = np.asarray(frame.origin, dtype=np.float64)
     normal = np.asarray(frame.normal, dtype=np.float64)
 
@@ -345,46 +564,55 @@ def _clip_footprint_to_boolean_exposed_surface(
     fit_residual = float(
         np.max(np.abs(np.einsum("ijk,k->ij", orig_tris - origin, normal)))
     )
-    plane_tol = max(0.02, fit_residual + 1e-3)
+    # Fast coarse bounding pre-filter only; exact local height & normal matching
+    # below decides whether a rebuilt triangle genuinely belongs to the selection.
+    coarse_band_mm = max(0.02, fit_residual + 1e-3)
 
     orig_normals = np.asarray(mesh.face_normals[index_list], dtype=np.float64)
     orig_lens = np.linalg.norm(orig_normals, axis=1)
     valid_orig = np.isfinite(orig_lens) & (orig_lens > 1e-12)
+    orig_unit_normals = np.zeros_like(orig_normals, dtype=np.float64)
+    orig_unit_normals[valid_orig] = (
+        orig_normals[valid_orig] / orig_lens[valid_orig, None]
+    )
     min_orig_dot = (
-        float(np.min((orig_normals[valid_orig] / orig_lens[valid_orig, None]) @ normal))
+        float(np.min(orig_unit_normals[valid_orig] @ normal))
         if np.any(valid_orig)
         else 1.0
     )
     min_dot = min(math.cos(math.radians(5.0)), min_orig_dot - 1e-3)
 
-    rebuilt_normals = np.asarray(prepared_mesh.face_normals, dtype=np.float64)[
-        untouched_count:
-    ]
-    rebuilt_lens = np.linalg.norm(rebuilt_normals, axis=1)
-    valid_rebuilt = np.isfinite(rebuilt_lens) & (rebuilt_lens > 1e-12)
-    unit_rebuilt = np.zeros_like(rebuilt_normals, dtype=np.float64)
-    unit_rebuilt[valid_rebuilt] = (
-        rebuilt_normals[valid_rebuilt] / rebuilt_lens[valid_rebuilt, None]
-    )
+    valid_rebuilt = ctx.prepared_valid_normals[rebuilt_indices]
+    unit_rebuilt = ctx.prepared_unit_normals[rebuilt_indices]
     dots = unit_rebuilt @ normal
 
-    prepared_vertices = np.asarray(prepared_mesh.vertices, dtype=np.float64)
+    prepared_vertices = ctx.prepared_vertices
     rebuilt_tris = prepared_vertices[rebuilt_faces]
     dists = np.max(
         np.abs(np.einsum("ijk,k->ij", rebuilt_tris - origin, normal)),
         axis=1,
     )
-    rebuilt_areas = np.asarray(prepared_mesh.area_faces, dtype=np.float64)[
-        untouched_count:
-    ]
-    coplanar_mask = (
+    rebuilt_areas = ctx.prepared_area_faces[rebuilt_indices]
+    coarse_mask = (
         valid_rebuilt
         & (dots >= min_dot)
-        & (dists <= plane_tol)
+        & (dists <= coarse_band_mm)
         & np.isfinite(rebuilt_areas)
         & (rebuilt_areas > 1e-10)
     )
-    matching_faces = rebuilt_faces[coplanar_mask]
+    candidate_faces = rebuilt_faces[coarse_mask]
+    if len(candidate_faces) == 0:
+        raise ModelSurfaceError(MODEL_SURFACE_NO_PLANAR_REGION)
+
+    local_match_mask = _rebuilt_triangles_match_original_surface(
+        orig_tris=orig_tris,
+        orig_unit_normals=orig_unit_normals,
+        orig_valid_normals=valid_orig,
+        rebuilt_tris=rebuilt_tris[coarse_mask],
+        rebuilt_unit_normals=unit_rebuilt[coarse_mask],
+        frame=frame,
+    )
+    matching_faces = candidate_faces[local_match_mask]
     if len(matching_faces) == 0:
         raise ModelSurfaceError(MODEL_SURFACE_NO_PLANAR_REGION)
 

@@ -1749,3 +1749,238 @@ def test_r5_p1_3_small_corner_penetration_unioned_zero_3mf_overlap_and_touching_
     prep_pen = prepare_model_surface_mesh_for_boolean(pen)
     assert len(prep_pen.split(only_watertight=False)) == 2
     assert abs(float(prep_pen.volume)) == pytest.approx(1663.9968, abs=0.001)
+
+
+def test_r6_p1_1_curved_lower_plate_overlapping_flat_plate_zero_3mf_occlusion(
+    tmp_path,
+):
+    """R6 P1-1: Slightly curved lower plate + overlapping flat upper plate exports 0 occluded 3MF area."""
+    from dataclasses import replace as dc_replace
+
+    import shapely.affinity as sa
+    import shapely.geometry as sg
+    import shapely.ops as so
+    from fastapi.testclient import TestClient
+
+    from api.app import app
+    from core.model_surface.assembly import (
+        PreparedSurfacePattern,
+        _available_surface_depth_mm,
+        build_embedded_overlay_scene,
+        orient_overlay_scene_for_print,
+    )
+    from core.model_surface.serialization import surface_footprint_from_payload
+    from core.model_surface.validation import MODEL_SURFACE_THICKNESS_UNKNOWN
+    from utils.bambu_3mf_writer import export_scene_with_bambu_metadata
+
+    client = TestClient(app)
+
+    variants = (
+        (0.12, 0.11),
+        (0.08, 0.0805),
+        (0.10, 0.1005),
+        (0.12, 0.1205),
+        (0.0, 0.11),  # flat subdivided control
+    )
+    for idx, (amp, upper_z) in enumerate(variants):
+        lower = trimesh.creation.box(extents=(10.0, 10.0, 2.0)).subdivide()
+        if amp > 0.0:
+            verts = lower.vertices.copy()
+            top_mask = np.isclose(verts[:, 2], 1.0)
+            verts[top_mask, 2] += amp * np.abs(verts[top_mask, 1]) / 5.0
+            lower = trimesh.Trimesh(
+                vertices=verts,
+                faces=lower.faces.copy(),
+                process=False,
+            )
+        upper = trimesh.creation.box(extents=(10.0, 10.0, 2.0))
+        upper.apply_translation((4.0, 0.0, upper_z))
+        combined = trimesh.util.concatenate([lower, upper])
+
+        stl_path = tmp_path / f"curved_overlap_{idx}.stl"
+        combined.export(stl_path)
+
+        with stl_path.open("rb") as fh:
+            up = client.post(
+                "/api/convert/model-surface/upload",
+                files={"model": (stl_path.name, fh, "application/octet-stream")},
+            )
+        assert up.status_code == 200, up.text
+        model_id = up.json()["model_file_id"]
+
+        sel_face = client.post(
+            "/api/convert/model-surface/select",
+            json={"model_file_id": model_id, "hit": {"face_index": 16}},
+        )
+        assert sel_face.status_code == 200, sel_face.text
+        sel_cand = client.post(
+            "/api/convert/model-surface/select",
+            json={"model_file_id": model_id, "hit": {"candidate_id": "surface-16"}},
+        )
+        assert sel_cand.status_code == 200, sel_cand.text
+
+        sel_body = sel_face.json()
+        assert sel_body["selection"]["area_mm2"] == pytest.approx(
+            sel_cand.json()["selection"]["area_mm2"], abs=1e-4
+        )
+        fp = surface_footprint_from_payload(sel_body["footprint"])
+        if amp == 0.0 or upper_z > amp:
+            assert fp.area_mm2 == pytest.approx(40.0, abs=1e-2)
+        else:
+            # (0.12, 0.11): exposed x in [-5, -1] (40 mm²) plus two thin wings where z > 1.11 (~5 mm²).
+            assert fp.area_mm2 < 50.0
+
+        loaded = load_model_surface_mesh(stl_path)
+        depth = _available_surface_depth_mm(loaded.mesh, fp)
+        assert depth >= 1.9
+
+        # Clip a generous artwork (extending to |y| = 4.6 on the curved edge to verify cutter reachability)
+        # to the exposed footprint polygon, export real 3MF face-down, and read back.
+        fp_poly = sg.Polygon(fp.outer, holes=list(fp.holes))
+        minx, miny, maxx, maxy = fp_poly.bounds
+        w, h = maxx - minx, maxy - miny
+        art_box = sg.box(minx + 0.2, miny + 0.4, maxx - 0.2, maxy - 0.4)
+        clipped_art = fp_poly.intersection(art_box)
+        local_art = sa.translate(clipped_art, xoff=-minx, yoff=-miny)
+        pat_mesh = trimesh.creation.extrude_polygon(local_art, 0.4)
+        pat_scene = trimesh.Scene({"color_ff0000": pat_mesh})
+        pat_scene.metadata["model_surface_logical_xy_bounds_mm"] = (0.0, 0.0, w, h)
+        prepared_pattern = PreparedSurfacePattern(
+            scene=pat_scene,
+            printable_footprint=local_art,
+        )
+
+        overlay = build_embedded_overlay_scene(
+            base_mesh=loaded.mesh,
+            pattern_scene=prepared_pattern,
+            footprint=fp,
+            pocket_depth_mm=0.4,
+            base_slot_name="surface_base",
+            base_color=(245, 245, 245),
+        )
+        oriented = orient_overlay_scene_for_print(overlay, "down")
+        out_3mf = tmp_path / f"curved_overlap_{idx}.3mf"
+        export_scene_with_bambu_metadata(
+            scene=oriented.scene,
+            output_path=str(out_3mf),
+            slot_names=oriented.slot_names,
+            preview_colors=oriented.preview_colors,
+        )
+
+        exported = _read_3mf_object_meshes(out_3mf)
+        base_m = exported["surface_base"]
+        pat_m = exported["color_ff0000"]
+        pat_front_z = float(pat_m.bounds[0, 2])
+        front_tris = base_m.triangles[
+            np.all(base_m.triangles[:, :, 2] < pat_front_z - 1e-4, axis=1)
+        ]
+        pat_xy = so.unary_union(
+            [
+                sg.Polygon(t[:, :2])
+                for t in pat_m.triangles
+                if sg.Polygon(t[:, :2]).area > 1e-9
+            ]
+        )
+        assert pat_xy.area > 10.0
+        if len(front_tris) > 0:
+            front_xy = so.unary_union(
+                [
+                    sg.Polygon(t[:, :2])
+                    for t in front_tris
+                    if sg.Polygon(t[:, :2]).area > 1e-9
+                ]
+            )
+            occluded_area = float(pat_xy.intersection(front_xy).area)
+        else:
+            occluded_area = 0.0
+        assert occluded_area == 0.0, (
+            f"amp={amp}, upper_z={upper_z}: occluded_area={occluded_area}"
+        )
+
+        # Forcing an unclipped 100 mm² footprint onto the buried region must be rejected.
+        unclipped_fp = dc_replace(
+            fp,
+            frame=dc_replace(fp.frame, origin=(0.0, 0.0, fp.frame.origin[2])),
+            outer=((-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0), (-5.0, -5.0)),
+            bounds_min=(-5.0, -5.0),
+            bounds_max=(5.0, 5.0),
+            bounds_width_mm=10.0,
+            bounds_height_mm=10.0,
+            area_mm2=100.0,
+        )
+        with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
+            _available_surface_depth_mm(loaded.mesh, unclipped_fp)
+
+
+def test_r6_p1_2_large_icosphere_candidate_recompute_digest_budget_and_invalidation(
+    tmp_path,
+    monkeypatch,
+):
+    """R6 P1-2: 20,480-face icosphere candidate recompute runs <= 2 whole-mesh digests and preserves cache invalidation."""
+    import time
+
+    from fastapi.testclient import TestClient
+
+    import api.routers.converter.model_surface as router_mod
+    import core.model_surface.cleanup as cleanup_mod
+    import core.model_surface.footprint as footprint_mod
+    import core.model_surface.validation as validation_mod
+    from api.app import app
+
+    client = TestClient(app)
+
+    sphere = trimesh.creation.icosphere(subdivisions=5, radius=150.0)
+    assert len(sphere.faces) == 20480
+    stl_path = tmp_path / "icosphere_20k.stl"
+    sphere.export(stl_path)
+
+    with stl_path.open("rb") as fh:
+        up = client.post(
+            "/api/convert/model-surface/upload",
+            files={"model": ("icosphere_20k.stl", fh, "application/octet-stream")},
+        )
+    assert up.status_code == 200, up.text
+    model_id = up.json()["model_file_id"]
+
+    orig_fp = cleanup_mod._mesh_geometry_fingerprint
+    digest_calls = 0
+
+    def counting_fp(mesh: trimesh.Trimesh):
+        nonlocal digest_calls
+        digest_calls += 1
+        return orig_fp(mesh)
+
+    monkeypatch.setattr(cleanup_mod, "_mesh_geometry_fingerprint", counting_fp)
+    monkeypatch.setattr(footprint_mod, "_mesh_geometry_fingerprint", counting_fp)
+    monkeypatch.setattr(validation_mod, "_mesh_geometry_fingerprint", counting_fp)
+    monkeypatch.setattr(router_mod, "_mesh_geometry_fingerprint", counting_fp)
+
+    t0 = time.perf_counter()
+    resp = client.post(
+        "/api/convert/model-surface/candidates",
+        json={
+            "model_file_id": model_id,
+            "angle_tolerance_deg": 0.5,
+            "plane_tolerance_mm": 0.25,
+        },
+    )
+    elapsed = time.perf_counter() - t0
+
+    assert resp.status_code == 200, resp.text
+    assert len(resp.json()["surface_candidates"]) == 254
+    assert digest_calls <= 2, f"Expected <= 2 whole-mesh digest calls, got {digest_calls}"
+    assert elapsed < 15.0, f"20,480-face icosphere recompute too slow: {elapsed:.2f}s"
+
+    # Cross-request / geometry mutation cache invalidation must remain intact.
+    box_a = trimesh.creation.box(extents=(10.0, 10.0, 2.0))
+    box_b = trimesh.creation.box(extents=(10.0, 10.0, 2.0))
+    box_b.apply_translation((20.0, 0.0, 0.0))
+    mut_mesh = trimesh.util.concatenate([box_a, box_b])
+    first_analysis = cleanup_mod.analyze_closed_shells(mut_mesh)
+    assert first_analysis.status == "ok"
+    assert not first_analysis.any_needs_union
+    # Mutate second box in-place to overlap first box; digest must invalidate cache.
+    mut_mesh.vertices[len(box_a.vertices) :, 0] -= 16.0
+    second_analysis = cleanup_mod.analyze_closed_shells(mut_mesh)
+    assert second_analysis.status == "ok"
+    assert second_analysis.any_needs_union

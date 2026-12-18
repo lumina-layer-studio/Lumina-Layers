@@ -5,6 +5,7 @@ import trimesh
 
 from core.manifold_compat import remove_degenerate_triangles
 from core.model_surface.cleanup import (
+    ClosedShellAnalysis,
     _mesh_geometry_fingerprint,
     analyze_closed_shells,
     analyze_closed_shells_for_validation,
@@ -24,6 +25,7 @@ MODEL_SURFACE_INVALID_FACE_INDEX = "model_surface_invalid_face_index"
 MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED = "model_surface_multi_island_unsupported"
 
 _PREPARED_BOOLEAN_CACHE_KEY = "_lumina_prepared_boolean_mesh"
+_REBUILT_GROUP_FACE_RANGES_KEY = "_lumina_rebuilt_group_face_ranges"
 
 
 def _retriangulate_collinear_faces(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
@@ -134,7 +136,11 @@ def prepare_surface_base_for_export(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     return result
 
 
-def validate_model_surface_mesh_for_boolean(mesh: trimesh.Trimesh) -> None:
+def validate_model_surface_mesh_for_boolean(
+    mesh: trimesh.Trimesh,
+    *,
+    _fingerprint: tuple[tuple[int, ...], tuple[int, ...], bytes] | None = None,
+) -> None:
     """Validate that a model-surface mesh is safe for solid booleans.
 
     验证模型覆面网格能否安全参与实体布尔运算。
@@ -155,7 +161,11 @@ def validate_model_surface_mesh_for_boolean(mesh: trimesh.Trimesh) -> None:
         raise ModelSurfaceError(MODEL_SURFACE_MESH_NOT_WATERTIGHT)
     if not mesh.is_winding_consistent or not mesh.is_volume:
         raise ModelSurfaceError(MODEL_SURFACE_MESH_NOT_VOLUME)
-    shell_status, _has_intersecting_positive = analyze_closed_shells_for_validation(mesh)
+    if _fingerprint is not None:
+        analysis = analyze_closed_shells(mesh, _fingerprint=_fingerprint)
+        shell_status = analysis.status
+    else:
+        shell_status, _has_intersecting_positive = analyze_closed_shells_for_validation(mesh)
     if shell_status == "not_watertight":
         raise ModelSurfaceError(MODEL_SURFACE_MESH_NOT_WATERTIGHT)
     if shell_status != "ok":
@@ -181,6 +191,8 @@ def prepare_model_surface_mesh_for_boolean_with_face_map(
     mesh: trimesh.Trimesh,
     *,
     _take_ownership: bool = False,
+    _analysis: ClosedShellAnalysis | None = None,
+    _fingerprint: tuple[tuple[int, ...], tuple[int, ...], bytes] | None = None,
 ) -> tuple[trimesh.Trimesh, np.ndarray | None]:
     """Prepare a validated mesh for booleans, unioning ONLY intersecting groups.
 
@@ -190,8 +202,22 @@ def prepare_model_surface_mesh_for_boolean_with_face_map(
     faces map to ``-1``; ``None`` means the mesh was untouched with identity map).
     """
 
-    validate_model_surface_mesh_for_boolean(mesh)
-    analysis = analyze_closed_shells(mesh)
+    if _analysis is None:
+        validate_model_surface_mesh_for_boolean(mesh)
+        analysis = analyze_closed_shells(mesh, _fingerprint=_fingerprint)
+    else:
+        if not isinstance(mesh, trimesh.Trimesh) or len(mesh.faces) == 0:
+            raise ModelSurfaceError(MODEL_SURFACE_MESH_NOT_VOLUME)
+        if not mesh.is_watertight:
+            raise ModelSurfaceError(MODEL_SURFACE_MESH_NOT_WATERTIGHT)
+        if not mesh.is_winding_consistent or not mesh.is_volume:
+            raise ModelSurfaceError(MODEL_SURFACE_MESH_NOT_VOLUME)
+        if _analysis.status == "not_watertight":
+            raise ModelSurfaceError(MODEL_SURFACE_MESH_NOT_WATERTIGHT)
+        if _analysis.status != "ok":
+            raise ModelSurfaceError(MODEL_SURFACE_MESH_NOT_VOLUME)
+        analysis = _analysis
+
     if not analysis.any_needs_union:
         return (mesh if _take_ownership else mesh.copy()), None
 
@@ -206,12 +232,15 @@ def prepare_model_surface_mesh_for_boolean_with_face_map(
                 untouched_chunks.append(analysis.components[shell_idx])
 
     result_parts: list[trimesh.Trimesh] = []
+    face_offset = 0
     if untouched_chunks:
         untouched_indices = np.sort(np.concatenate(untouched_chunks))
         untouched_mesh = _extract_submesh_for_faces(vertices, faces, untouched_indices)
         face_map[untouched_indices] = np.arange(len(untouched_indices), dtype=np.int64)
         result_parts.append(untouched_mesh)
+        face_offset += len(untouched_mesh.faces)
 
+    rebuilt_group_ranges: dict[int, tuple[int, int]] = {}
     for group in analysis.groups:
         if not group.needs_union:
             continue
@@ -227,6 +256,11 @@ def prepare_model_surface_mesh_for_boolean_with_face_map(
             raise ModelSurfaceError(MODEL_SURFACE_BOOLEAN_FAILED) from exc
         if not isinstance(unioned, trimesh.Trimesh) or not unioned.is_volume:
             raise ModelSurfaceError(MODEL_SURFACE_BOOLEAN_FAILED)
+        start_face = face_offset
+        end_face = face_offset + len(unioned.faces)
+        face_offset = end_face
+        for shell_idx in group.shell_indices:
+            rebuilt_group_ranges[int(shell_idx)] = (start_face, end_face)
         result_parts.append(unioned)
 
     if len(result_parts) == 1:
@@ -240,14 +274,18 @@ def prepare_model_surface_mesh_for_boolean_with_face_map(
         {
             k: v
             for k, v in (mesh.metadata or {}).items()
-            if k != _PREPARED_BOOLEAN_CACHE_KEY
+            if k not in {_PREPARED_BOOLEAN_CACHE_KEY, _REBUILT_GROUP_FACE_RANGES_KEY}
         }
     )
+    result.metadata[_REBUILT_GROUP_FACE_RANGES_KEY] = rebuilt_group_ranges
     return result, face_map
 
 
 def get_prepared_boolean_mesh_with_face_map(
     mesh: trimesh.Trimesh,
+    *,
+    _analysis: ClosedShellAnalysis | None = None,
+    _fingerprint: tuple[tuple[int, ...], tuple[int, ...], bytes] | None = None,
 ) -> tuple[trimesh.Trimesh, np.ndarray | None]:
     """Return a cached read-only boolean-prepared mesh and face map for ``mesh``.
 
@@ -256,7 +294,9 @@ def get_prepared_boolean_mesh_with_face_map(
     """
 
     metadata = mesh.metadata
-    fingerprint = _mesh_geometry_fingerprint(mesh)
+    fingerprint = (
+        _fingerprint if _fingerprint is not None else _mesh_geometry_fingerprint(mesh)
+    )
     if isinstance(metadata, dict):
         cached = metadata.get(_PREPARED_BOOLEAN_CACHE_KEY)
         if (
@@ -267,7 +307,11 @@ def get_prepared_boolean_mesh_with_face_map(
         ):
             return cached[1], cached[2]
 
-    prepared, face_map = prepare_model_surface_mesh_for_boolean_with_face_map(mesh)
+    prepared, face_map = prepare_model_surface_mesh_for_boolean_with_face_map(
+        mesh,
+        _analysis=_analysis,
+        _fingerprint=fingerprint,
+    )
     if isinstance(metadata, dict):
         metadata[_PREPARED_BOOLEAN_CACHE_KEY] = (fingerprint, prepared, face_map)
     return prepared, face_map

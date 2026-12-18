@@ -484,7 +484,11 @@ def _mesh_geometry_fingerprint(
     return vertices.shape, faces.shape, hasher.digest()
 
 
-def _get_cached_shell_analysis(mesh: trimesh.Trimesh) -> ClosedShellAnalysis | None:
+def _get_cached_shell_analysis(
+    mesh: trimesh.Trimesh,
+    *,
+    fingerprint: tuple[tuple[int, ...], tuple[int, ...], bytes] | None = None,
+) -> ClosedShellAnalysis | None:
     metadata = mesh.metadata
     if not isinstance(metadata, dict):
         return None
@@ -494,7 +498,10 @@ def _get_cached_shell_analysis(mesh: trimesh.Trimesh) -> ClosedShellAnalysis | N
     cached_fp, cached_analysis = cached
     if not isinstance(cached_analysis, ClosedShellAnalysis):
         return None
-    if cached_fp != _mesh_geometry_fingerprint(mesh):
+    actual_fp = (
+        fingerprint if fingerprint is not None else _mesh_geometry_fingerprint(mesh)
+    )
+    if cached_fp != actual_fp:
         return None
     return cached_analysis
 
@@ -502,11 +509,16 @@ def _get_cached_shell_analysis(mesh: trimesh.Trimesh) -> ClosedShellAnalysis | N
 def _store_cached_shell_analysis(
     mesh: trimesh.Trimesh,
     analysis: ClosedShellAnalysis,
+    *,
+    fingerprint: tuple[tuple[int, ...], tuple[int, ...], bytes] | None = None,
 ) -> None:
     if not isinstance(mesh.metadata, dict):
         return
+    actual_fp = (
+        fingerprint if fingerprint is not None else _mesh_geometry_fingerprint(mesh)
+    )
     mesh.metadata[_SHELL_ANALYSIS_CACHE_KEY] = (
-        _mesh_geometry_fingerprint(mesh),
+        actual_fp,
         analysis,
     )
 
@@ -698,27 +710,27 @@ def _analyze_outward_shell_groups(
                 parent[ra] = rb
 
     depths: list[int | None] = [0] * count
-    containment_edges: list[tuple[int, int]] = []
-    partial_edges: list[tuple[int, int]] = []
-    failure_edges: list[tuple[int, int]] = []
+    containment_shells: set[int] = set()
+    partial_shells: set[int] = set()
+    failure_shells: set[int] = set()
 
     def _process_pair(i: int, j: int) -> None:
         solid_i = _get_solid(i)
         solid_j = _get_solid(j)
         if solid_i is None or solid_j is None:
             union(i, j)
-            failure_edges.append((i, j))
+            failure_shells.add(i)
             return
         try:
             inter = solid_i ^ solid_j
             inter_vol = 0.0 if inter.is_empty() else float(inter.volume())
         except Exception:
             union(i, j)
-            failure_edges.append((i, j))
+            failure_shells.add(i)
             return
         if not np.isfinite(inter_vol):
             union(i, j)
-            failure_edges.append((i, j))
+            failure_shells.add(i)
             return
 
         # Distinguish empty / zero-volume contact (coplanar touching, edge/point
@@ -746,16 +758,16 @@ def _analyze_outward_shell_groups(
             and strict_i_in_j
         ):
             depths[i] = int(depths[i] or 0) + 1
-            containment_edges.append((i, j))
+            containment_shells.add(i)
         elif (
             abs(inter_vol - vol_j) <= contain_vol_tol
             and vol_j < vol_i - contain_vol_tol
             and strict_j_in_i
         ):
             depths[j] = int(depths[j] or 0) + 1
-            containment_edges.append((i, j))
+            containment_shells.add(i)
         else:
-            partial_edges.append((i, j))
+            partial_shells.add(i)
 
     _process_pair(*first_pair)
     for pair in pair_iter:
@@ -765,10 +777,10 @@ def _analyze_outward_shell_groups(
     for idx in range(count):
         group_members.setdefault(find(idx), []).append(idx)
 
-    group_has_partial: set[int] = {find(i) for i, _ in partial_edges}
-    group_has_containment: set[int] = {find(i) for i, _ in containment_edges}
+    group_has_partial: set[int] = {find(i) for i in partial_shells}
+    group_has_containment: set[int] = {find(i) for i in containment_shells}
     group_has_failure: set[int] = {find(i) for i in failed_shells} | {
-        find(i) for i, _ in failure_edges
+        find(i) for i in failure_shells
     }
 
     groups: list[ShellInteractionGroup] = []
@@ -820,7 +832,11 @@ def _evaluate_groups_status(
     return "ok"
 
 
-def analyze_closed_shells(mesh: trimesh.Trimesh) -> ClosedShellAnalysis:
+def analyze_closed_shells(
+    mesh: trimesh.Trimesh,
+    *,
+    _fingerprint: tuple[tuple[int, ...], tuple[int, ...], bytes] | None = None,
+) -> ClosedShellAnalysis:
     """Analyze closed-shell watertightness, containment groups, and union needs.
 
     Results are cached on ``mesh.metadata`` keyed by an exact geometry digest so
@@ -828,7 +844,7 @@ def analyze_closed_shells(mesh: trimesh.Trimesh) -> ClosedShellAnalysis:
     same analysis without risking stale data after mutation.
     """
 
-    cached = _get_cached_shell_analysis(mesh)
+    cached = _get_cached_shell_analysis(mesh, fingerprint=_fingerprint)
     if cached is not None:
         return cached
 
@@ -843,7 +859,7 @@ def analyze_closed_shells(mesh: trimesh.Trimesh) -> ClosedShellAnalysis:
             depths=(),
             groups=(),
         )
-        _store_cached_shell_analysis(mesh, result)
+        _store_cached_shell_analysis(mesh, result, fingerprint=_fingerprint)
         return result
 
     whole_watertight = bool(mesh.is_watertight)
@@ -865,7 +881,7 @@ def analyze_closed_shells(mesh: trimesh.Trimesh) -> ClosedShellAnalysis:
                     depths=(),
                     groups=(),
                 )
-                _store_cached_shell_analysis(mesh, result)
+                _store_cached_shell_analysis(mesh, result, fingerprint=_fingerprint)
                 return result
             if not sub.is_winding_consistent:
                 result = ClosedShellAnalysis(
@@ -875,7 +891,7 @@ def analyze_closed_shells(mesh: trimesh.Trimesh) -> ClosedShellAnalysis:
                     depths=(),
                     groups=(),
                 )
-                _store_cached_shell_analysis(mesh, result)
+                _store_cached_shell_analysis(mesh, result, fingerprint=_fingerprint)
                 return result
 
         vol, bounds, extents = _component_signed_volume_and_bounds(vertices, comp_faces)
@@ -887,7 +903,7 @@ def analyze_closed_shells(mesh: trimesh.Trimesh) -> ClosedShellAnalysis:
                 depths=(),
                 groups=(),
             )
-            _store_cached_shell_analysis(mesh, result)
+            _store_cached_shell_analysis(mesh, result, fingerprint=_fingerprint)
             return result
         signed_vols.append(vol)
         bounds_list.append(bounds)
@@ -910,7 +926,7 @@ def analyze_closed_shells(mesh: trimesh.Trimesh) -> ClosedShellAnalysis:
                 ),
             ),
         )
-        _store_cached_shell_analysis(mesh, result)
+        _store_cached_shell_analysis(mesh, result, fingerprint=_fingerprint)
         return result
 
     depths, groups = _analyze_outward_shell_groups(
@@ -924,7 +940,7 @@ def analyze_closed_shells(mesh: trimesh.Trimesh) -> ClosedShellAnalysis:
         depths=tuple(depths),
         groups=tuple(groups),
     )
-    _store_cached_shell_analysis(mesh, result)
+    _store_cached_shell_analysis(mesh, result, fingerprint=_fingerprint)
     return result
 
 

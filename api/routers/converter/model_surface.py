@@ -27,6 +27,7 @@ from api.schemas.model_surface import (
 from api.structured_logging import get_logger
 from config import TEMP_DIR
 from core.model_surface.artwork import render_surface_artwork
+from core.model_surface.cleanup import _mesh_geometry_fingerprint
 from core.model_surface.footprint import build_surface_footprint
 from core.model_surface.loader import load_model_surface_mesh
 from core.model_surface.selection import (
@@ -284,12 +285,17 @@ def _analyze_uploaded_model_surface(
     ).clamped()
     with _SURFACE_ANALYSIS_SEMAPHORE:
         loaded = load_model_surface_mesh(temp_path)
-        validate_model_surface_mesh_for_boolean(loaded.mesh)
+        fingerprint = _mesh_geometry_fingerprint(loaded.mesh)
+        validate_model_surface_mesh_for_boolean(
+            loaded.mesh,
+            _fingerprint=fingerprint,
+        )
         candidates = list_planar_surface_candidates(
             loaded.mesh,
             angle_tolerance_deg=options.angle_tolerance_deg,
             plane_tolerance_mm=options.plane_tolerance_mm,
             cleaned_to_original_face_map=loaded.cleaned_to_original_face_map,
+            _fingerprint=fingerprint,
         )
     return loaded, candidates
 

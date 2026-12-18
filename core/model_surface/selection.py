@@ -132,6 +132,7 @@ def list_planar_surface_candidates(
     min_area_mm2: float = MIN_SELECTABLE_SURFACE_AREA_MM2,
     max_candidates: int = SLICER_SURFACE_PICK_LIMIT,
     cleaned_to_original_face_map: np.ndarray | None = None,
+    _fingerprint: tuple[tuple[int, ...], tuple[int, ...], bytes] | None = None,
 ) -> tuple[SurfaceCandidate, ...]:
     """List disjoint planar/quasi-planar candidates with unique stable seed IDs.
 
@@ -152,7 +153,15 @@ def list_planar_surface_candidates(
     claimed: set[int] = set()
     candidates: list[SurfaceCandidate] = []
 
-    from core.model_surface.footprint import build_surface_footprint
+    from core.model_surface.footprint import (
+        build_surface_footprint,
+        prepare_footprint_boolean_context,
+    )
+
+    boolean_context = prepare_footprint_boolean_context(
+        mesh,
+        _fingerprint=_fingerprint,
+    )
 
     # Seed from largest faces first so stable flat regions anchor the plane
     # frame and claim shared boundary faces deterministically before slivers.
@@ -190,7 +199,11 @@ def list_planar_surface_candidates(
         if selection.area_mm2 < min_area_mm2:
             continue
         try:
-            footprint = build_surface_footprint(mesh, selection.face_indices)
+            footprint = build_surface_footprint(
+                mesh,
+                selection.face_indices,
+                _boolean_context=boolean_context,
+            )
         except ModelSurfaceError:
             continue
         if footprint.area_mm2 < min_area_mm2:

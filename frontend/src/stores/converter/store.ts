@@ -41,6 +41,7 @@ import {
   replaceColorsBatch as apiReplaceColorsBatch,
   replacementHistory as apiReplacementHistory,
   resetReplacements as apiResetReplacements,
+  recomputeModelSurfaceCandidates as apiRecomputeModelSurfaceCandidates,
   selectModelSurface as apiSelectModelSurface,
   uploadHeightmap as apiUploadHeightmap,
   uploadCloisonneWireMap as apiUploadWireMap,
@@ -1973,6 +1974,12 @@ function persistMaterialBackingMaterialDirName(name: string | null): void {
 // ========== Default State ==========
 
 const DEFAULT_LUT_NAME = loadLutName();
+let modelSurfaceModelGeneration = 0;
+let modelSurfaceToleranceGeneration = 0;
+let modelSurfaceSelectionGeneration = 0;
+let modelSurfaceCommittedAngleToleranceDeg = 5;
+let modelSurfaceCommittedPlaneToleranceMm = 0.25;
+let modelSurfaceOwnedGlobalError: string | null = null;
 
 export const DEFAULT_STATE: ConverterState = {
   projectSettings: null,
@@ -1995,10 +2002,13 @@ export const DEFAULT_STATE: ConverterState = {
   modelSurfaceSelection: null,
   modelSurfaceFootprint: null,
   modelSurfaceCandidates: [],
+  modelSurfaceAngleToleranceDeg: 5,
+  modelSurfacePlaneToleranceMm: 0.25,
   modelSurfacePlacement: { ...DEFAULT_MODEL_SURFACE_PLACEMENT },
   modelSurfaceModelRotation: { ...DEFAULT_MODEL_SURFACE_MODEL_ROTATION },
   modelSurfaceLoading: false,
   modelSurfaceSelecting: false,
+  modelSurfaceRecomputingCandidates: false,
   modelSurfaceError: null,
   modelSurfaceWarnings: [],
   sessionId: null,
@@ -2891,6 +2901,12 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       if (prev && prev.startsWith("blob:")) {
         URL.revokeObjectURL(prev);
       }
+      modelSurfaceModelGeneration += 1;
+      modelSurfaceToleranceGeneration += 1;
+      modelSurfaceSelectionGeneration += 1;
+      modelSurfaceCommittedAngleToleranceDeg = 5;
+      modelSurfaceCommittedPlaneToleranceMm = 0.25;
+      const uploadGeneration = modelSurfaceModelGeneration;
       const previewUrl = URL.createObjectURL(file);
       set({
         modelSurfaceEnabled: true,
@@ -2906,21 +2922,28 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         modelSurfaceSelection: null,
         modelSurfaceFootprint: null,
         modelSurfaceCandidates: [],
+        modelSurfaceAngleToleranceDeg: 5,
+        modelSurfacePlaneToleranceMm: 0.25,
         modelSurfacePlacement: { ...DEFAULT_MODEL_SURFACE_PLACEMENT },
         modelSurfaceModelRotation: { ...DEFAULT_MODEL_SURFACE_MODEL_ROTATION },
         modelSurfaceLoading: true,
         modelSurfaceSelecting: false,
+        modelSurfaceRecomputingCandidates: false,
         modelSurfaceError: null,
         modelSurfaceWarnings: [],
         ...buildPreviewSessionResetState(currentState),
       });
       try {
         const response = await apiUploadModelSurface(file);
-        if (_get().modelSurfaceFile !== file) {
+        if (
+          modelSurfaceModelGeneration !== uploadGeneration ||
+          _get().modelSurfaceFile !== file
+        ) {
           return;
         }
         set({
           modelSurfaceLoading: false,
+          modelSurfaceRecomputingCandidates: false,
           modelSurfaceModelFileId: response.model_file_id,
           modelSurfaceSummary: response.summary,
           modelSurfaceCandidates: response.surface_candidates ?? [],
@@ -2928,12 +2951,16 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           modelSurfaceError: null,
         });
       } catch (err) {
-        if (_get().modelSurfaceFile !== file) {
+        if (
+          modelSurfaceModelGeneration !== uploadGeneration ||
+          _get().modelSurfaceFile !== file
+        ) {
           return;
         }
         const message = visibleConverterError(err, tRuntime("model_surface_upload_failed"));
         set({
           modelSurfaceLoading: false,
+          modelSurfaceRecomputingCandidates: false,
           modelSurfaceModelFileId: null,
           modelSurfaceError: message,
           error: message,
@@ -2948,6 +2975,11 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       if (prev && prev.startsWith("blob:")) {
         URL.revokeObjectURL(prev);
       }
+      modelSurfaceModelGeneration += 1;
+      modelSurfaceToleranceGeneration += 1;
+      modelSurfaceSelectionGeneration += 1;
+      modelSurfaceCommittedAngleToleranceDeg = 5;
+      modelSurfaceCommittedPlaneToleranceMm = 0.25;
       set({
         modelSurfaceEnabled: false,
         modelSurfaceFile: null,
@@ -2958,10 +2990,13 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         modelSurfaceSelection: null,
         modelSurfaceFootprint: null,
         modelSurfaceCandidates: [],
+        modelSurfaceAngleToleranceDeg: 5,
+        modelSurfacePlaneToleranceMm: 0.25,
         modelSurfacePlacement: { ...DEFAULT_MODEL_SURFACE_PLACEMENT },
         modelSurfaceModelRotation: { ...DEFAULT_MODEL_SURFACE_MODEL_ROTATION },
         modelSurfaceLoading: false,
         modelSurfaceSelecting: false,
+        modelSurfaceRecomputingCandidates: false,
         modelSurfaceError: null,
         modelSurfaceWarnings: [],
         ...buildPreviewSessionResetState(currentState),
@@ -2970,7 +3005,11 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
 
     selectModelSurfaceFace: documentCommand(async (faceIndex: number, candidateId?: string) => {
       const state = _get();
-      if (state.modelSurfaceLoading || state.modelSurfaceSelecting) {
+      if (
+        state.modelSurfaceLoading ||
+        state.modelSurfaceSelecting ||
+        (state.modelSurfaceRecomputingCandidates && Boolean(candidateId))
+      ) {
         return;
       }
       if (!state.modelSurfaceModelFileId || !Number.isFinite(faceIndex)) {
@@ -2979,12 +3018,24 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         return;
       }
       const modelFileId = state.modelSurfaceModelFileId;
+      const modelGen = modelSurfaceModelGeneration;
+      const tolGen = modelSurfaceToleranceGeneration;
+      modelSurfaceSelectionGeneration += 1;
+      const selectionGen = modelSurfaceSelectionGeneration;
       set({
         modelSurfaceSelecting: true,
         modelSurfaceError: null,
         error: null,
       });
       try {
+        const customTolerancePayload =
+          state.modelSurfaceAngleToleranceDeg !== 5 ||
+          state.modelSurfacePlaneToleranceMm !== 0.25
+            ? {
+                angle_tolerance_deg: state.modelSurfaceAngleToleranceDeg,
+                plane_tolerance_mm: state.modelSurfacePlaneToleranceMm,
+              }
+            : {};
         const response: ModelSurfaceSelectResponse = await apiSelectModelSurface(
           modelFileId,
           {
@@ -2997,9 +3048,16 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
                 z: state.modelSurfaceModelRotation.z_deg,
               },
             },
+            ...customTolerancePayload,
           },
         );
-        if (_get().modelSurfaceModelFileId !== modelFileId) {
+        const latest = _get();
+        if (
+          modelSurfaceModelGeneration !== modelGen ||
+          modelSurfaceToleranceGeneration !== tolGen ||
+          modelSurfaceSelectionGeneration !== selectionGen ||
+          latest.modelSurfaceModelFileId !== modelFileId
+        ) {
           return;
         }
         set((currentState) => ({
@@ -3013,7 +3071,13 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           ...buildPreviewSessionResetState(currentState),
         }));
       } catch (err) {
-        if (_get().modelSurfaceModelFileId !== modelFileId) {
+        const latest = _get();
+        if (
+          modelSurfaceModelGeneration !== modelGen ||
+          modelSurfaceToleranceGeneration !== tolGen ||
+          modelSurfaceSelectionGeneration !== selectionGen ||
+          latest.modelSurfaceModelFileId !== modelFileId
+        ) {
           return;
         }
         const message = visibleConverterError(err, tRuntime("model_surface_select_failed"));
@@ -3058,6 +3122,104 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         ...buildPreviewSessionResetState(state),
       }));
     }),
+
+    setModelSurfaceTolerances: documentCommand(async (updates: {
+      angleToleranceDeg?: number;
+      planeToleranceMm?: number;
+    }) => {
+      const current = _get();
+      const nextAngle = Math.round(
+        clampValue(
+          updates.angleToleranceDeg ?? current.modelSurfaceAngleToleranceDeg,
+          0.5,
+          35,
+        ) * 10000,
+      ) / 10000;
+      const nextPlane = Math.round(
+        clampValue(
+          updates.planeToleranceMm ?? current.modelSurfacePlaneToleranceMm,
+          0.02,
+          5,
+        ) * 10000,
+      ) / 10000;
+
+      const modelFileId = current.modelSurfaceModelFileId;
+      if (!current.modelSurfaceRecomputingCandidates) {
+        modelSurfaceCommittedAngleToleranceDeg = current.modelSurfaceAngleToleranceDeg;
+        modelSurfaceCommittedPlaneToleranceMm = current.modelSurfacePlaneToleranceMm;
+      }
+      const modelGen = modelSurfaceModelGeneration;
+      modelSurfaceToleranceGeneration += 1;
+      modelSurfaceSelectionGeneration += 1;
+      const tolGen = modelSurfaceToleranceGeneration;
+
+      set((prev) => ({
+        modelSurfaceAngleToleranceDeg: nextAngle,
+        modelSurfacePlaneToleranceMm: nextPlane,
+        modelSurfaceSelecting: false,
+        modelSurfaceRecomputingCandidates: Boolean(modelFileId),
+        modelSurfaceError: null,
+        ...(modelSurfaceOwnedGlobalError !== null &&
+        prev.error === modelSurfaceOwnedGlobalError
+          ? { error: null, errorMeta: null }
+          : {}),
+      }));
+      if (modelSurfaceOwnedGlobalError !== null && _get().error === null) {
+        modelSurfaceOwnedGlobalError = null;
+      }
+      if (!modelFileId) {
+        modelSurfaceCommittedAngleToleranceDeg = nextAngle;
+        modelSurfaceCommittedPlaneToleranceMm = nextPlane;
+        return;
+      }
+      try {
+        const response = await apiRecomputeModelSurfaceCandidates(modelFileId, {
+          angle_tolerance_deg: nextAngle,
+          plane_tolerance_mm: nextPlane,
+        });
+        const latest = _get();
+        if (
+          modelSurfaceModelGeneration !== modelGen ||
+          modelSurfaceToleranceGeneration !== tolGen ||
+          latest.modelSurfaceModelFileId !== modelFileId
+        ) {
+          return;
+        }
+        modelSurfaceCommittedAngleToleranceDeg = nextAngle;
+        modelSurfaceCommittedPlaneToleranceMm = nextPlane;
+        const shouldClearOwnedError =
+          modelSurfaceOwnedGlobalError !== null &&
+          latest.error === modelSurfaceOwnedGlobalError;
+        if (shouldClearOwnedError) {
+          modelSurfaceOwnedGlobalError = null;
+        }
+        set({
+          modelSurfaceCandidates: response.surface_candidates ?? [],
+          modelSurfaceRecomputingCandidates: false,
+          modelSurfaceError: null,
+          ...(shouldClearOwnedError ? { error: null, errorMeta: null } : {}),
+        });
+      } catch (err) {
+        const latest = _get();
+        if (
+          modelSurfaceModelGeneration !== modelGen ||
+          modelSurfaceToleranceGeneration !== tolGen ||
+          latest.modelSurfaceModelFileId !== modelFileId
+        ) {
+          return;
+        }
+        const message = visibleConverterError(err, tRuntime("model_surface_select_failed"));
+        modelSurfaceOwnedGlobalError = message;
+        set({
+          modelSurfaceAngleToleranceDeg: modelSurfaceCommittedAngleToleranceDeg,
+          modelSurfacePlaneToleranceMm: modelSurfaceCommittedPlaneToleranceMm,
+          modelSurfaceRecomputingCandidates: false,
+          modelSurfaceError: message,
+          error: message,
+          errorMeta: extractApiErrorMeta(err),
+        });
+      }
+    }, { blocked: () => Promise.resolve() }),
 
     // --- 基础参数 ---
     setLutName: documentCommand((name: string) => {
@@ -8509,7 +8671,7 @@ export const converterDocumentHistory = installConverterDocumentHistory(useConve
     isLoading: false, isGenerating: false, isCropping: false, batchLoading: false, batchResult: null, batchPreviewItems: [],
     cropModalOpen: false, historyBusy: false, replacePreviewLoading: false,
     contentCommitStatus: "idle", contentCommitOperationId: null, pendingSelectionMutations: [], pendingReplacement: null,
-    modelSurfaceLoading: false, modelSurfaceSelecting: false, modelSurfaceError: null,
+    modelSurfaceLoading: false, modelSurfaceSelecting: false, modelSurfaceRecomputingCandidates: false, modelSurfaceError: null,
     nativeMaterialSelection: null, nativeMaterialSelectionLoading: false, nativeMaterialSelectionAction: null, nativeMaterialSelectionError: null,
     materialSuggestions: null, materialSuggestionsLoading: false, materialSuggestionsTargetHex: null, materialSuggestionsError: null,
     gradientGroupsLoading: false, gradientGroupsError: null, layerImagesLoading: false,

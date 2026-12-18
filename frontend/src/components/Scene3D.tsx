@@ -999,10 +999,13 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const modelSurfaceModelFileId = useConverterStore((s) => s.modelSurfaceModelFileId);
   const modelSurfaceFootprint = useConverterStore((s) => s.modelSurfaceFootprint);
   const modelSurfaceCandidates = useConverterStore((s) => s.modelSurfaceCandidates);
+  const modelSurfaceSummary = useConverterStore((s) => s.modelSurfaceSummary);
   const modelSurfacePlacement = useConverterStore((s) => s.modelSurfacePlacement);
   const modelSurfaceModelRotation = useConverterStore((s) => s.modelSurfaceModelRotation);
   const modelSurfaceLoading = useConverterStore((s) => s.modelSurfaceLoading);
   const modelSurfaceSelecting = useConverterStore((s) => s.modelSurfaceSelecting);
+  const modelSurfaceRecomputingCandidates = useConverterStore((s) => s.modelSurfaceRecomputingCandidates);
+  const modelSurfacePlaneToleranceMm = useConverterStore((s) => s.modelSurfacePlaneToleranceMm);
   const imagePreviewUrl = useConverterStore((s) => s.imagePreviewUrl);
   const aspectRatio = useConverterStore((s) => s.aspectRatio);
   const previewBaseImageUrl = useConverterStore((s) => s.previewBaseImageUrl);
@@ -1147,7 +1150,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
     ],
   );
   const modelSurfaceBusy =
-    showModelSurfaceSelector && (modelSurfaceLoading || modelSurfaceSelecting);
+    showModelSurfaceSelector && (modelSurfaceLoading || modelSurfaceSelecting || modelSurfaceRecomputingCandidates);
   const modelBounds = useConverterStore((s) => s.modelBounds);
   const modelPreviewSpace = useMemo(
     () => (modelBounds ? createPreviewSpace(modelBounds, scaleX, scaleY) : null),
@@ -1731,7 +1734,18 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
                 selectionId={modelSurfaceSelectionId}
                 bedGridVisible={modelSurfaceBedGridVisible}
                 selectionReady={Boolean(modelSurfaceSelectionId)}
-                selecting={modelSurfaceLoading || modelSurfaceSelecting}
+                selecting={
+                  modelSurfaceLoading ||
+                  modelSurfaceSelecting ||
+                  modelSurfaceRecomputingCandidates
+                }
+                planeToleranceMm={modelSurfacePlaneToleranceMm}
+                expectedFaceCount={
+                  modelSurfaceSummary
+                    ? modelSurfaceSummary.face_count +
+                      (modelSurfaceSummary.cleanup?.removed_degenerate_faces ?? 0)
+                    : null
+                }
                 onSelectFace={(faceIndex, candidateId) => {
                   void selectModelSurfaceFace(faceIndex, candidateId);
                 }}

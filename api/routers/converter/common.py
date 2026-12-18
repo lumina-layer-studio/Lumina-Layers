@@ -29,12 +29,18 @@ from core.print_layers import resolve_layer_height_mm
 from core.material_lut_synthesis import infer_material_archive_base_channel_idx, material_output_names
 from core.model_surface.types import MODEL_SURFACE_ARTWORK_NO_OVERLAP
 from core.model_surface.validation import (
+    MODEL_SURFACE_AREA_TOO_SMALL,
     MODEL_SURFACE_BOOLEAN_FAILED,
+    MODEL_SURFACE_CONCAVITY_UNSUPPORTED,
     MODEL_SURFACE_EMPTY_GEOMETRY,
     MODEL_SURFACE_INSUFFICIENT_THICKNESS,
+    MODEL_SURFACE_INVALID_FACE_INDEX,
     MODEL_SURFACE_INVALID_FILE,
     MODEL_SURFACE_MESH_NOT_VOLUME,
     MODEL_SURFACE_MESH_NOT_WATERTIGHT,
+    MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED,
+    MODEL_SURFACE_NO_PLANAR_REGION,
+    MODEL_SURFACE_SELECTION_TOO_COMPLEX,
     MODEL_SURFACE_THICKNESS_UNKNOWN,
 )
 from core.pipeline._input_validation_common import (
@@ -86,6 +92,30 @@ MODEL_SURFACE_PUBLIC_ERROR_MESSAGES: dict[str, str] = {
     MODEL_SURFACE_ARTWORK_NO_OVERLAP: (
         "The artwork does not cover the selected model surface. "
         "Move it onto the surface and preview again."
+    ),
+    MODEL_SURFACE_NO_PLANAR_REGION: (
+        "No flat or gently curved patch could be formed at this click point. "
+        "Try increasing the angle/flatness tolerance or clicking an adjacent flatter face."
+    ),
+    MODEL_SURFACE_AREA_TOO_SMALL: (
+        "The selected patch is too small for surface overlay. "
+        "Increase the tolerance or select a larger face."
+    ),
+    MODEL_SURFACE_INVALID_FACE_INDEX: (
+        "The clicked face index is out of range for this model. "
+        "Reload the model and click a visible surface again."
+    ),
+    MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED: (
+        "Disconnected multi-island surface selection is not supported in single-surface mode. "
+        "Select one connected surface at a time."
+    ),
+    MODEL_SURFACE_CONCAVITY_UNSUPPORTED: (
+        "The selected surface is too concave for the pattern to embed securely without floating. "
+        "Reduce the angle/flatness tolerance or select a flatter surface."
+    ),
+    MODEL_SURFACE_SELECTION_TOO_COMPLEX: (
+        "The selected surface or model exceeds the processing complexity budget. "
+        "Reduce the selection area, tighten the tolerance, or simplify the mesh."
     ),
 }
 PREVIEW_CACHE_UNAVAILABLE_DETAIL = (

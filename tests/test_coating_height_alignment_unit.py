@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from io import BytesIO
 import json
 from pathlib import Path
 from xml.etree import ElementTree
+import zipfile
 from zipfile import ZipFile
 
 import numpy as np
 import pytest
 from PIL import Image
+import trimesh
 
 from config import ModelingMode, PrinterConfig
 from core.export_materials import resolve_coating_material
@@ -25,7 +28,9 @@ from core.print_layers import (
     MIN_COATING_HEIGHT_MM,
     resolve_coating_height_mm,
 )
+import utils.bambu_3mf_writer as writer_module
 from utils.bambu_3mf_writer import (
+    BambuStudio3MFWriter,
     _CoatingRegions,
     _align_project_coating_layers,
     _fit_bottom_coating_layer_height,
@@ -311,3 +316,144 @@ class TestMultiNozzleCoatingExportAlignment:
         if face_mode in {"down", "double"}:
             # Layer 2 starts immediately at z = coat_height with main layer_height = 0.08.
             assert round(coat_height + 0.08, 6) in boundaries
+
+
+def test_merge_coating_alignment_preserves_distinct_roof_z_across_plates(tmp_path) -> None:
+    from utils.merged_bambu_3mf_writer import MaterialSlot, MergedBambu3MFWriter, MergedItem
+
+    plate_a = tmp_path / "plate_a.3mf"
+    plate_b = tmp_path / "plate_b.3mf"
+    merged_path = tmp_path / "merged.3mf"
+    target = None
+
+    for out_path, roof_z in ((plate_a, 1.00), (plate_b, 1.48)):
+        writer = BambuStudio3MFWriter(
+            str(out_path),
+            slicer="BambuStudio",
+            printer_id="bambu-p1s",
+            face_orientation="up",
+            settings={"layer_height": "0.08", "initial_layer_print_height": "0.2"},
+            coating_regions=writer_module._CoatingRegions(
+                0.14,
+                False,
+                ((roof_z, roof_z + 0.14), (roof_z + 0.16, roof_z + 0.30)),
+            ),
+        )
+        mesh = trimesh.creation.box(extents=[160.0, 160.0, 0.08])
+        writer.add_mesh(mesh, "White", (255, 255, 255))
+        writer.export()
+        target = writer._select_metadata_target()
+
+    assert target is not None
+
+    def _slot(name: str = "White") -> MaterialSlot:
+        return MaterialSlot(
+            slot_id=0,
+            slot_name=name,
+            preview_color="#FFFFFF",
+            material_id="MAT00",
+        )
+
+    MergedBambu3MFWriter().write_puzzle(
+        [
+            MergedItem(
+                source_filename="plate_a.png",
+                source_3mf_path=plate_a,
+                slots=(_slot(),),
+                tx_mm=10.0,
+                ty_mm=10.0,
+            ),
+            MergedItem(
+                source_filename="plate_b.png",
+                source_3mf_path=plate_b,
+                slots=(_slot(),),
+                tx_mm=30.0,
+                ty_mm=10.0,
+            ),
+        ],
+        merged_path,
+        build_transforms=[
+            [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 170.0, 0.0, 0.0],
+        ],
+        overview_png_bytes=None,
+        metadata_target=target,
+        printer_id="bambu-p1s",
+        nozzle_size="0.4",
+        device_profile_id=None,
+        build_plate_id=None,
+        enable_wipe_tower_auto_placement=True,
+        separate_print_positions=True,
+    )
+
+    with zipfile.ZipFile(merged_path, "r") as archive:
+        raw_meta = json.loads(archive.read(writer_module.COATING_ALIGNMENT_METADATA_PATH))
+
+    entries = raw_meta.get("entries")
+    assert isinstance(entries, list) and len(entries) == 2
+    roof_zs = sorted(
+        round(float(conflict["roof_start_z_mm"]), 2)
+        for entry in entries
+        for conflict in entry.get("conflicts", [])
+    )
+    assert roof_zs == [1.00, 1.48]
+
+    # Display layer deduplicates identical warning codes into one notice.
+    warnings = writer_module.read_export_warnings(merged_path)
+    assert warnings == [
+        "coating_stepped_roof_alignment_conflict:target=0.14;deviation=+0.02;recommended=0.12,0.16"
+    ]
+
+
+def test_read_export_warnings_isolates_invalid_utf8_plate_from_valid_plates(tmp_path) -> None:
+    valid_plate = tmp_path / "valid_plate.3mf"
+    writer = BambuStudio3MFWriter(
+        str(valid_plate),
+        slicer="BambuStudio",
+        printer_id="bambu-p1s",
+        face_orientation="up",
+        settings={"layer_height": "0.08", "initial_layer_print_height": "0.2"},
+        coating_regions=writer_module._CoatingRegions(
+            0.14,
+            False,
+            ((1.00, 1.14), (1.16, 1.30)),
+        ),
+    )
+    writer.add_mesh(trimesh.creation.box(extents=[1, 1, 0.08]), "White", (255, 255, 255))
+    writer.export()
+
+    bad_utf8_plate_bytes = BytesIO()
+    with zipfile.ZipFile(bad_utf8_plate_bytes, "w") as zf:
+        zf.writestr(writer_module.COATING_ALIGNMENT_METADATA_PATH, b"\xff\xfe\x80not-utf8")
+
+    bundle_zip = tmp_path / "plates_bundle.zip"
+    with zipfile.ZipFile(bundle_zip, "w") as outer:
+        outer.writestr("plate_1_bad_utf8.3mf", bad_utf8_plate_bytes.getvalue())
+        outer.writestr("plate_2_corrupt.3mf", b"not-a-zip-archive")
+        outer.writestr("plate_3_valid.3mf", valid_plate.read_bytes())
+
+    assert writer_module.read_export_warnings(bundle_zip) == [
+        "coating_stepped_roof_alignment_conflict:target=0.14;deviation=+0.02;recommended=0.12,0.16"
+    ]
+
+    # Within a single 3MF, invalid UTF-8 in coating alignment metadata must not drop other warnings.
+    anycubic_base = tmp_path / "anycubic_base.3mf"
+    anycubic_writer = BambuStudio3MFWriter(
+        str(anycubic_base),
+        slicer="AnycubicSlicerNext",
+        printer_id="anycubic-kobra-s1",
+        face_orientation="up",
+        settings={"layer_height": "0.04"},
+    )
+    anycubic_writer.add_mesh(trimesh.creation.box(extents=[1, 1, 0.08]), "White", (255, 255, 255))
+    anycubic_writer.export()
+
+    single_mixed = tmp_path / "single_mixed.3mf"
+    with zipfile.ZipFile(anycubic_base, "r") as src, zipfile.ZipFile(single_mixed, "w") as dst:
+        for item in src.infolist():
+            dst.writestr(item, src.read(item.filename))
+        dst.writestr(writer_module.COATING_ALIGNMENT_METADATA_PATH, b"\xff\xfe\x80bad")
+
+    assert writer_module.read_export_warnings(single_mixed) == [
+        writer_module.ANYCUBIC_FINE_LAYER_NOTICE
+    ]

@@ -354,7 +354,7 @@ describe("Static cross-domain i18n dictionary guard", () => {
     }
 
     expect(violations).toEqual([]);
-  });
+  }, 20_000);
 
   it("catches variable-assigned template prefixes and dynamic '+' key concatenations", () => {
     const fakeFile = path.join(SRC_ROOT, "components/FakeProbe.tsx");

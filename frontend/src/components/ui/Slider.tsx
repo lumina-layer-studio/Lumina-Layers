@@ -88,14 +88,16 @@ export default function Slider(props: SliderProps) {
       if (text === formatValue(value, step, displayDecimals)) return;
       const num = parseFloat(text);
       if (!Number.isFinite(num)) return;
-      // Text input is the precise-entry path: clamp to [min, inputMax] and round
-      // to the display precision. Same treatment as range drag — see
-      // `clampAndRound` above.
-      // 文本框同样只做 [min, inputMax] 夹紧与显示精度圆整，路径与滑条拖动一致。
+      // Text input is the precise-entry path: clamp to [min, inputMax], then
+      // either hand the unrounded clamped value directly to `normalizeTextValue`
+      // (avoiding double rounding before domain quantization) or round to the
+      // display precision like range drag.
+      // 文本框先夹紧到 [min, inputMax]：若提供自定义标准化函数则直接传入原值
+      // （避免先按显示小数位二次舍入），否则按显示精度圆整。
       const clamped = Math.min(preciseInputMax, Math.max(min, num));
-      const decimals = getDisplayDecimals(step, displayDecimals);
-      const final = parseFloat(clamped.toFixed(decimals));
-      const normalized = normalizeTextValue?.(final) ?? final;
+      const normalized = normalizeTextValue
+        ? normalizeTextValue(clamped)
+        : parseFloat(clamped.toFixed(getDisplayDecimals(step, displayDecimals)));
       onChange(normalized);
     },
     [value, step, min, preciseInputMax, onChange, normalizeTextValue, displayDecimals],

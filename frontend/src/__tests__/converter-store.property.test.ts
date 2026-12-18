@@ -1,5 +1,6 @@
 import { describe, it, beforeEach, expect } from "vitest";
 import * as fc from "fast-check";
+import { MAX_COATING_HEIGHT_MM, MIN_COATING_HEIGHT_MM } from "../constants/coating";
 import { useSettingsStore } from "../stores/settingsStore";
 import {
   useConverterStore,
@@ -20,7 +21,7 @@ const NUMERIC_FIELDS = [
   ["setOutlineWidth", "outline_width", 0.5, 10.0],
   ["setWireWidthMm", "wire_width_mm", 0.2, 1.2],
   ["setWireHeightMm", "wire_height_mm", 0.04, 1.0],
-  ["setCoatingHeightMm", "coating_height_mm", 0.04, 0.12],
+  ["setCoatingHeightMm", "coating_height_mm", MIN_COATING_HEIGHT_MM, MAX_COATING_HEIGHT_MM],
   ["setHeightmapMaxHeight", "heightmap_max_height", 0.08, 15.0],
 ] as const;
 

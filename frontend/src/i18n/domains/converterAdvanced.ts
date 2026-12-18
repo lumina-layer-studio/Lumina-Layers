@@ -390,6 +390,10 @@ export const converterAdvancedTranslations: Record<string, TranslationEntry> = {
     zh: "启用透明镀层",
     en: "Enable Transparent Coating",
   },
+  coating_disabled_model_surface: {
+    zh: "模型贴图不支持透明镀层。关闭模型贴图后即可使用。",
+    en: "Model texture mode does not support transparent coating. Turn off Model texture to use it.",
+  },
   coating_enable_hint: {
     zh: "在作品表面增加透明耗材保护层。材质跟随模型耗材，混合材质默认使用 PLA。",
     en: "Adds a protective layer for transparent filament. Follows the model material type; mixed types default to PLA.",

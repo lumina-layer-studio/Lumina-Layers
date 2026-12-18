@@ -44,7 +44,7 @@ import {
 } from "../domains/loaderRegistry";
 import { resolveModelSurfaceArtworkAsset } from "./modelSurface/artworkAsset";
 import { useConverterStore } from "../stores/converter";
-import { materialBackingSlot } from "../stores/converter/sources";
+import { effectiveCoatingEnabled, materialBackingSlot } from "../stores/converter/sources";
 import { sidewallRevision } from "../stores/converter/useReliefWallLayers";
 import { currentPreviewGlbRender } from "../utils/vectorPreviewRenderer";
 import { useSettingsStore } from "../stores/settingsStore";
@@ -1031,7 +1031,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const outlineWidth = useConverterStore((s) => s.outline_width);
   const wireWidthMm = useConverterStore((s) => s.wire_width_mm);
   const wireHeightMm = useConverterStore((s) => s.wire_height_mm);
-  const enableCoating = useConverterStore((s) => s.enable_coating);
+  const enableCoating = useConverterStore(effectiveCoatingEnabled);
   const coatingHeightMm = useConverterStore((s) => s.coating_height_mm);
   const colorLayers = useConverterStore((s) => s.color_layers);
   const layerHeightMm = useConverterStore((s) => s.layer_height_mm);

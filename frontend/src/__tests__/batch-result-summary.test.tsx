@@ -84,6 +84,24 @@ describe("BatchResultSummary", () => {
     expect(screen.getByText(translations.anycubic_save_copy_fine_layer_notice[language])).toBeInTheDocument();
   });
 
+  it.each(["zh", "en"] as const)("localizes the stepped-roof coating alignment warning in %s", async (language) => {
+    currentLang = language;
+    const BatchResultSummary = await importComponent();
+    render(<BatchResultSummary result={{
+      ...propsA,
+      warnings: [{
+        code: "coating_stepped_roof_alignment_conflict:target=0.18;deviation=-0.02;recommended=0.16,0.20",
+        message: "raw fallback",
+      }],
+    }} />);
+    expect(
+      screen.getByText(translations.coating_stepped_roof_alignment_warning_title[language]),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/0\.18 mm/)).toBeInTheDocument();
+    expect(screen.getByText(/-0\.02 mm/)).toBeInTheDocument();
+    expect(screen.getByText(/0\.16 mm \/ 0\.20 mm/)).toBeInTheDocument();
+  });
+
   describe("Props A: download_url non-empty + warnings empty", () => {
     it("renders download button with correct text and href", async () => {
       const BatchResultSummary = await importComponent();

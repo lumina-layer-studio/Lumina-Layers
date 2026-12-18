@@ -32,6 +32,7 @@ from core.model_surface.assembly import (
     OverlaySceneResult,
     PreparedSurfacePattern,
     _available_surface_depth_mm,
+    _pattern_footprint_in_surface_coordinates,
     _pattern_layer_heights_mm,
     _pattern_xy_bounds_mm,
     _pattern_z_bounds_mm,
@@ -628,6 +629,24 @@ def test_contacting_surface_pattern_exports_after_rigid_rotation(
 
 
 
+
+
+def test_surface_pattern_preserves_both_lobes_and_small_hole_when_mapped():
+    base = trimesh.creation.box(extents=(20.0, 20.0, 2.0))
+    top = tuple(np.flatnonzero(base.face_normals[:, 2] > 0.99))
+    footprint = build_surface_footprint(base, top)
+    # Fit a 10 mm pattern onto a 20 mm surface. The hole lies in the upper lobe.
+    scene = trimesh.Scene(trimesh.creation.box(extents=(10.0, 10.0, 0.08)))
+    bow_tie = sg.Polygon(
+        [(-5, -5), (5, 5), (-5, 5), (5, -5)],
+        holes=[sg.box(0, 3, 0.01, 3.02).exterior.coords],
+    )
+    area = _pattern_footprint_in_surface_coordinates(
+        PreparedSurfacePattern(scene, bow_tie), footprint,
+    )
+    assert area.is_valid
+    assert area.area == pytest.approx(200.0 - 0.02 * 0.04, abs=1e-9)
+    assert sum(len(part.interiors) for part in area.geoms) == 1
 
 
 def test_native_vector_pattern_footprint_excludes_transparent_and_air_shapes():

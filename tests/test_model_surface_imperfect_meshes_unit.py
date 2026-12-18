@@ -1062,3 +1062,318 @@ def test_r2_p1_perf_icosphere_5120_faces_subsecond():
     elapsed = time.perf_counter() - t0
     assert cands == ()
     assert elapsed < 1.5, f"Expected sub-1.5s enumeration on 5120-face icosphere, got {elapsed:.3f}s"
+
+
+def _distant_crossing_bars(offset=(30.0, 0.0, 0.0)) -> list[trimesh.Trimesh]:
+    bar_x = trimesh.creation.box(extents=(10.0, 1.0, 1.0))
+    bar_y = trimesh.creation.box(extents=(1.0, 10.0, 1.5))
+    bar_x.apply_translation(offset)
+    bar_y.apply_translation(offset)
+    return [bar_x, bar_y]
+
+
+def test_r3_p0_1_distant_crossing_isolates_hollow_box_and_stacked_plates(
+    tmp_path,
+    client: TestClient,
+):
+    """R3 P0-1 + New P1: Distant crossing solids never corrupt independent hollow boxes or stacked plates."""
+    from core.model_surface.assembly import _available_surface_depth_mm
+
+    # 1a. Origin 10/8 concentric BOTH-positive hollow box + distant crossing bars at (30,0,0).
+    outer = trimesh.creation.box(extents=(10.0, 10.0, 10.0))
+    inner_pos = trimesh.creation.box(extents=(8.0, 8.0, 8.0))
+    combo_pos = trimesh.util.concatenate([outer, inner_pos, *_distant_crossing_bars()])
+    combo_pos_path = tmp_path / "hollow_pos_plus_cross.stl"
+    combo_pos.export(combo_pos_path)
+
+    with combo_pos_path.open("rb") as fh:
+        up_pos = client.post(
+            "/api/convert/model-surface/upload",
+            files={"model": ("hollow_pos_plus_cross.stl", fh, "application/octet-stream")},
+        )
+    assert up_pos.status_code == 200
+    assert up_pos.json()["summary"]["cleanup"]["repaired_winding"] is True
+
+    loaded_pos = load_model_surface_mesh(combo_pos_path)
+    assert loaded_pos.mesh.volume == pytest.approx(513.0, abs=1e-4)
+    prepared_pos = prepare_model_surface_mesh_for_boolean(loaded_pos.mesh)
+    assert prepared_pos.volume == pytest.approx(512.0, abs=1e-3)
+
+    top_faces_pos = tuple(
+        int(i)
+        for i in np.flatnonzero(
+            (loaded_pos.mesh.face_normals[:, 2] > 0.99)
+            & (loaded_pos.mesh.triangles_center[:, 2] > 4.5)
+            & (loaded_pos.mesh.triangles_center[:, 0] < 10.0)
+        )
+    )
+    fp_pos = build_surface_footprint(loaded_pos.mesh, top_faces_pos)
+    assert _available_surface_depth_mm(loaded_pos.mesh, fp_pos) == pytest.approx(1.0, abs=1e-4)
+
+    # 1b. Origin 10/8 concentric CORRECT-negative hollow box + same distant crossing bars.
+    hollow_valid = _hollow_box_mesh(10.0, 8.0)
+    combo_valid = trimesh.util.concatenate([hollow_valid, *_distant_crossing_bars()])
+    combo_valid_path = tmp_path / "hollow_valid_plus_cross.stl"
+    combo_valid.export(combo_valid_path)
+
+    with combo_valid_path.open("rb") as fh:
+        up_valid = client.post(
+            "/api/convert/model-surface/upload",
+            files={"model": ("hollow_valid_plus_cross.stl", fh, "application/octet-stream")},
+        )
+    assert up_valid.status_code == 200
+    loaded_valid = load_model_surface_mesh(combo_valid_path)
+    prepared_valid = prepare_model_surface_mesh_for_boolean(loaded_valid.mesh)
+    assert prepared_valid.volume == pytest.approx(512.0, abs=1e-3)
+    top_faces_valid = tuple(
+        int(i)
+        for i in np.flatnonzero(
+            (loaded_valid.mesh.face_normals[:, 2] > 0.99)
+            & (loaded_valid.mesh.triangles_center[:, 2] > 4.5)
+            & (loaded_valid.mesh.triangles_center[:, 0] < 10.0)
+        )
+    )
+    fp_valid = build_surface_footprint(loaded_valid.mesh, top_faces_valid)
+    assert _available_surface_depth_mm(loaded_valid.mesh, fp_valid) == pytest.approx(1.0, abs=1e-4)
+
+    # 1c. Same-group ambiguity: hollow box + bar intersecting the same outer box -> rejected 422.
+    piercing_bar = trimesh.creation.box(extents=(14.0, 1.0, 1.0))
+    ambiguous = trimesh.util.concatenate([_hollow_box_mesh(10.0, 8.0), piercing_bar])
+    ambig_path = tmp_path / "hollow_pierced_ambiguous.stl"
+    ambiguous.export(ambig_path)
+    with ambig_path.open("rb") as fh:
+        up_ambig = client.post(
+            "/api/convert/model-surface/upload",
+            files={"model": ("hollow_pierced_ambiguous.stl", fh, "application/octet-stream")},
+        )
+    assert up_ambig.status_code == 422
+    assert up_ambig.json()["detail"]["error"] == MODEL_SURFACE_MESH_NOT_VOLUME
+
+    # 2. Stacked 10x10x2 plates at (0,0,0) and (0,0,6) + distant crossing bars at (30,0,0).
+    lower_plate = trimesh.creation.box(extents=(10.0, 10.0, 2.0))
+    upper_plate = trimesh.creation.box(extents=(10.0, 10.0, 2.0))
+    upper_plate.apply_translation((0.0, 0.0, 6.0))
+    stacked_combo = trimesh.util.concatenate([lower_plate, upper_plate, *_distant_crossing_bars()])
+    stacked_path = tmp_path / "stacked_plates_plus_cross.stl"
+    stacked_combo.export(stacked_path)
+
+    with stacked_path.open("rb") as fh:
+        up_stacked = client.post(
+            "/api/convert/model-surface/upload",
+            files={"model": ("stacked_plates_plus_cross.stl", fh, "application/octet-stream")},
+        )
+    assert up_stacked.status_code == 200
+    loaded_stacked = load_model_surface_mesh(stacked_path)
+    prepared_stacked = prepare_model_surface_mesh_for_boolean(loaded_stacked.mesh)
+    assert prepared_stacked.volume == pytest.approx(424.0, abs=1e-3)
+
+    upper_top = tuple(
+        int(i)
+        for i in np.flatnonzero(
+            (loaded_stacked.mesh.face_normals[:, 2] > 0.99)
+            & (np.abs(loaded_stacked.mesh.triangles_center[:, 2] - 7.0) < 1e-3)
+            & (loaded_stacked.mesh.triangles_center[:, 0] < 10.0)
+        )
+    )
+    lower_top = tuple(
+        int(i)
+        for i in np.flatnonzero(
+            (loaded_stacked.mesh.face_normals[:, 2] > 0.99)
+            & (np.abs(loaded_stacked.mesh.triangles_center[:, 2] - 1.0) < 1e-3)
+            & (loaded_stacked.mesh.triangles_center[:, 0] < 10.0)
+        )
+    )
+    fp_upper = build_surface_footprint(loaded_stacked.mesh, upper_top)
+    fp_lower = build_surface_footprint(loaded_stacked.mesh, lower_top)
+    assert _available_surface_depth_mm(loaded_stacked.mesh, fp_upper) == pytest.approx(2.0, abs=1e-4)
+    assert _available_surface_depth_mm(loaded_stacked.mesh, fp_lower) == pytest.approx(2.0, abs=1e-4)
+
+    # Also verify no-mask fallback ignores the overhead upper plate behind the ray origin.
+    fp_lower_legacy = SurfaceFootprint(
+        frame=fp_lower.frame,
+        outer=fp_lower.outer,
+        holes=fp_lower.holes,
+        bounds_min=fp_lower.bounds_min,
+        bounds_max=fp_lower.bounds_max,
+        bounds_width_mm=fp_lower.bounds_width_mm,
+        bounds_height_mm=fp_lower.bounds_height_mm,
+        area_mm2=fp_lower.area_mm2,
+        hole_count=fp_lower.hole_count,
+        face_indices=(),
+    )
+    assert _available_surface_depth_mm(loaded_stacked.mesh, fp_lower_legacy) == pytest.approx(
+        2.0, abs=1e-4
+    )
+
+
+def test_r3_p1_3_multi_material_obj_preserves_file_triangle_order(
+    tmp_path,
+    client: TestClient,
+):
+    """R3 P1-3: Multi-object OBJ with distinct usemtl materials keeps exact file triangle order."""
+    box_a = trimesh.creation.box(extents=(10.0, 10.0, 2.0))
+    box_a.apply_translation((0.0, 0.0, 1.0))
+    box_b = trimesh.creation.box(extents=(10.0, 10.0, 2.0))
+    box_b.apply_translation((20.0, 0.0, 1.0))
+
+    def _top_first_faces(mesh: trimesh.Trimesh) -> np.ndarray:
+        top_idx = np.flatnonzero(mesh.face_normals[:, 2] > 0.99)
+        other_idx = np.flatnonzero(mesh.face_normals[:, 2] <= 0.99)
+        return np.vstack([mesh.faces[top_idx], mesh.faces[other_idx]])
+
+    faces_a = _top_first_faces(box_a)
+    faces_b = _top_first_faces(box_b)
+    lines: list[str] = []
+    for v in box_a.vertices:
+        lines.append(f"v {v[0]:.6f} {v[1]:.6f} {v[2]:.6f}")
+    for v in box_b.vertices:
+        lines.append(f"v {v[0]:.6f} {v[1]:.6f} {v[2]:.6f}")
+    lines.append("o A")
+    lines.append("usemtl red")
+    for f in faces_a:
+        lines.append(f"f {int(f[0]) + 1} {int(f[1]) + 1} {int(f[2]) + 1}")
+    lines.append("o B")
+    lines.append("usemtl blue")
+    offset = len(box_a.vertices)
+    for f in faces_b:
+        lines.append(f"f {int(f[0]) + 1 + offset} {int(f[1]) + 1 + offset} {int(f[2]) + 1 + offset}")
+
+    obj_path = tmp_path / "two_objects_multi_mtl.obj"
+    obj_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    with obj_path.open("rb") as fh:
+        up = client.post(
+            "/api/convert/model-surface/upload",
+            files={"model": ("two_objects_multi_mtl.obj", fh, "text/plain")},
+        )
+    assert up.status_code == 200
+    model_id = up.json()["model_file_id"]
+
+    sel_a = client.post(
+        "/api/convert/model-surface/select",
+        json={"model_file_id": model_id, "hit": {"face_index": 0}},
+    )
+    sel_b = client.post(
+        "/api/convert/model-surface/select",
+        json={"model_file_id": model_id, "hit": {"face_index": 12}},
+    )
+    assert sel_a.status_code == 200
+    assert sel_b.status_code == 200
+    assert sel_a.json()["selection"]["plane_origin"] == pytest.approx([0.0, 0.0, 2.0], abs=1e-4)
+    assert sel_b.json()["selection"]["plane_origin"] == pytest.approx([20.0, 0.0, 2.0], abs=1e-4)
+
+
+def test_r3_p1_perf_1200_disjoint_cubes_subsecond_and_reused(monkeypatch: pytest.MonkeyPatch):
+    """R3 New P1: Sweep-and-prune + analysis reuse keeps 1200 disjoint shells well under 0.3s."""
+    import time
+    from core.model_surface import cleanup as cleanup_mod
+
+    unit = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
+    base_v = np.asarray(unit.vertices, dtype=np.float64)
+    base_f = np.asarray(unit.faces, dtype=np.int64)
+    all_v = []
+    all_f = []
+    for i in range(1200):
+        shift = np.array([3.0 * (i % 40), 0.0, 3.0 * (i // 40)], dtype=np.float64)
+        all_v.append(base_v + shift)
+        all_f.append(base_f + i * len(base_v))
+    grid_mesh = trimesh.Trimesh(
+        vertices=np.vstack(all_v),
+        faces=np.vstack(all_f),
+        process=False,
+    )
+
+    t0 = time.perf_counter()
+    cleaned, _report = clean_model_surface_mesh(grid_mesh)
+    t_clean = time.perf_counter() - t0
+
+    # Validation on the unchanged cleaned mesh must reuse cached analysis (0 extra component splits).
+    split_calls = 0
+    orig_split = cleanup_mod._edge_connected_face_components
+
+    def _counting_split(*args, **kwargs):
+        nonlocal split_calls
+        split_calls += 1
+        return orig_split(*args, **kwargs)
+
+    monkeypatch.setattr(cleanup_mod, "_edge_connected_face_components", _counting_split)
+    t1 = time.perf_counter()
+    validate_model_surface_mesh_for_boolean(cleaned)
+    t_val = time.perf_counter() - t1
+
+    assert split_calls == 0
+    assert (t_clean + t_val) < 0.3, (
+        f"Expected 1200 disjoint shells cleanup+validation < 0.3s, "
+        f"got clean={t_clean:.4f}s, val={t_val:.4f}s"
+    )
+
+
+def test_r3_p1_10_direct_face_index_singleflight_coalesces_concurrent_requests(
+    tmp_path,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """R3 P1-10: Concurrent cold /select(face_index) calls coalesce load + region-grow once."""
+    import concurrent.futures
+    import threading
+    from api.routers.converter import model_surface as ms_router
+
+    box_path = tmp_path / "box_direct_sf.stl"
+    trimesh.creation.box(extents=(10.0, 10.0, 10.0)).export(box_path)
+    with box_path.open("rb") as fh:
+        up = client.post(
+            "/api/convert/model-surface/upload",
+            files={"model": ("box_direct_sf.stl", fh, "application/octet-stream")},
+        )
+    assert up.status_code == 200
+    model_id = up.json()["model_file_id"]
+
+    load_calls = 0
+    select_calls = 0
+    count_lock = threading.Lock()
+    entered = threading.Event()
+    release = threading.Event()
+    orig_load = ms_router.load_model_surface_mesh
+    orig_select = ms_router.select_planar_component
+
+    def _counting_load(*args, **kwargs):
+        nonlocal load_calls
+        with count_lock:
+            load_calls += 1
+        entered.set()
+        release.wait(timeout=2.0)
+        return orig_load(*args, **kwargs)
+
+    def _counting_select(*args, **kwargs):
+        nonlocal select_calls
+        with count_lock:
+            select_calls += 1
+        return orig_select(*args, **kwargs)
+
+    monkeypatch.setattr(ms_router, "load_model_surface_mesh", _counting_load)
+    monkeypatch.setattr(ms_router, "select_planar_component", _counting_select)
+
+    def _call_direct():
+        return client.post(
+            "/api/convert/model-surface/select",
+            json={
+                "model_file_id": model_id,
+                "hit": {"face_index": 0},
+                "angle_tolerance_deg": 8.0,
+            },
+        )
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(_call_direct)
+        assert entered.wait(timeout=2.0)
+        f2 = pool.submit(_call_direct)
+        threading.Event().wait(0.05)
+        release.set()
+        r1 = f1.result(timeout=5.0)
+        r2 = f2.result(timeout=5.0)
+
+    assert r1.status_code == 200
+    assert r2.status_code == 200
+    assert load_calls == 1
+    assert select_calls == 1
+    assert r1.json()["selection"]["face_indices"] == r2.json()["selection"]["face_indices"]

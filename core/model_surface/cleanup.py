@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import asdict, dataclass
+import hashlib
 from typing import Any
 
 import numpy as np
@@ -14,6 +15,33 @@ _MAX_WELD_NEIGHBOR_PAIRS = 200_000
 _MAX_WELD_CLUSTER_SIZE = 32
 _MIN_SHELL_VOLUME_MM3 = 1e-9
 _MIN_SHELL_THICKNESS_MM = 1e-9
+_SHELL_ANALYSIS_CACHE_KEY = "_lumina_closed_shell_analysis_cache"
+
+
+@dataclass(frozen=True)
+class ShellInteractionGroup:
+    """Connected group of closed shells coupled by real volumetric overlap."""
+
+    shell_indices: tuple[int, ...]
+    has_partial_intersection: bool
+    has_containment: bool
+    has_failure: bool
+    needs_union: bool
+
+
+@dataclass(frozen=True)
+class ClosedShellAnalysis:
+    """Cached per-shell topology, containment depth, and local-union analysis."""
+
+    status: str  # "ok" | "not_watertight" | "not_volume"
+    components: tuple[np.ndarray, ...]
+    signed_volumes: tuple[float, ...]
+    depths: tuple[int | None, ...]
+    groups: tuple[ShellInteractionGroup, ...]
+
+    @property
+    def any_needs_union(self) -> bool:
+        return any(group.needs_union for group in self.groups)
 
 
 @dataclass(frozen=True)
@@ -444,76 +472,245 @@ def _component_is_collapsed_or_overlapping(sub: trimesh.Trimesh) -> bool:
     return _component_has_duplicate_vertex_triples(np.asarray(sub.faces, dtype=np.int64))
 
 
-def _analyze_outward_shell_relations(
-    outward_shells: list[trimesh.Trimesh],
-) -> tuple[list[int] | None, bool]:
-    """Compute exact nesting depths and intersection status for outward closed shells.
+def _mesh_geometry_fingerprint(
+    mesh: trimesh.Trimesh,
+) -> tuple[tuple[int, ...], tuple[int, ...], bytes]:
+    vertices = np.ascontiguousarray(mesh.vertices, dtype=np.float64)
+    faces = np.ascontiguousarray(mesh.faces, dtype=np.int64)
+    hasher = hashlib.blake2b(digest_size=16)
+    hasher.update(vertices.view(np.uint8))
+    hasher.update(faces.view(np.uint8))
+    return vertices.shape, faces.shape, hasher.digest()
 
-    Uses AABB culling followed by exact Manifold3D boolean intersection on
-    AABB-overlapping pairs so orthogonal/edge-only crossings are never missed.
 
-    Returns ``(depths, has_intersections)``. When ``has_intersections`` is True
-    or any overlapping shell fails exact manifold construction, ``depths`` is
-    ``None``.
+def _get_cached_shell_analysis(mesh: trimesh.Trimesh) -> ClosedShellAnalysis | None:
+    metadata = mesh.metadata
+    if not isinstance(metadata, dict):
+        return None
+    cached = metadata.get(_SHELL_ANALYSIS_CACHE_KEY)
+    if not isinstance(cached, tuple) or len(cached) != 2:
+        return None
+    cached_fp, cached_analysis = cached
+    if not isinstance(cached_analysis, ClosedShellAnalysis):
+        return None
+    if cached_fp != _mesh_geometry_fingerprint(mesh):
+        return None
+    return cached_analysis
+
+
+def _store_cached_shell_analysis(
+    mesh: trimesh.Trimesh,
+    analysis: ClosedShellAnalysis,
+) -> None:
+    if not isinstance(mesh.metadata, dict):
+        return
+    mesh.metadata[_SHELL_ANALYSIS_CACHE_KEY] = (
+        _mesh_geometry_fingerprint(mesh),
+        analysis,
+    )
+
+
+def _component_signed_volume_and_bounds(
+    vertices: np.ndarray,
+    comp_faces: np.ndarray,
+) -> tuple[float, np.ndarray, np.ndarray]:
+    tris = vertices[comp_faces]
+    b_min = np.min(tris, axis=(0, 1))
+    b_max = np.max(tris, axis=(0, 1))
+    bounds = np.vstack((b_min, b_max))
+    extents = b_max - b_min
+    cross = np.cross(tris[:, 1], tris[:, 2])
+    signed_vol = float(np.einsum("ij,ij->i", tris[:, 0], cross).sum() / 6.0)
+    return signed_vol, bounds, extents
+
+
+def _component_metrics_collapsed_or_overlapping(
+    signed_vol: float,
+    extents: np.ndarray,
+    comp_faces: np.ndarray,
+) -> bool:
+    if not np.isfinite(signed_vol) or abs(signed_vol) <= _MIN_SHELL_VOLUME_MM3:
+        return True
+    if (
+        extents.shape != (3,)
+        or not np.all(np.isfinite(extents))
+        or float(np.min(extents)) <= _MIN_SHELL_THICKNESS_MM
+    ):
+        return True
+    return _component_has_duplicate_vertex_triples(comp_faces)
+
+
+def _find_aabb_overlapping_pairs(
+    bounds_list: list[np.ndarray],
+    *,
+    eps: float = 1e-6,
+) -> list[tuple[int, int]]:
+    """Find AABB-overlapping shell pairs using axis-sorted Sweep-and-Prune."""
+
+    count = len(bounds_list)
+    if count <= 1:
+        return []
+
+    bounds_arr = np.asarray(bounds_list, dtype=np.float64)
+    mins = bounds_arr[:, 0, :]
+    maxs = bounds_arr[:, 1, :]
+    extents = np.maximum(maxs - mins, eps)
+    spreads = np.max(maxs, axis=0) - np.min(mins, axis=0)
+    medians = np.median(extents, axis=0)
+    axis = int(np.argmax(spreads / np.maximum(medians, eps)))
+    other_a = (axis + 1) % 3
+    other_b = (axis + 2) % 3
+
+    order = np.argsort(mins[:, axis], kind="mergesort")
+    s_min0 = mins[order, axis].tolist()
+    s_max0 = maxs[order, axis].tolist()
+    s_min1 = mins[order, other_a].tolist()
+    s_max1 = maxs[order, other_a].tolist()
+    s_min2 = mins[order, other_b].tolist()
+    s_max2 = maxs[order, other_b].tolist()
+    s_idx = order.tolist()
+
+    pairs: list[tuple[int, int]] = []
+    for pos_a in range(count):
+        max0_a = s_max0[pos_a] + eps
+        min1_a = s_min1[pos_a] - eps
+        max1_a = s_max1[pos_a] + eps
+        min2_a = s_min2[pos_a] - eps
+        max2_a = s_max2[pos_a] + eps
+        idx_a = s_idx[pos_a]
+        pos_b = pos_a + 1
+        while pos_b < count and s_min0[pos_b] <= max0_a:
+            if (
+                s_max1[pos_b] >= min1_a
+                and s_min1[pos_b] <= max1_a
+                and s_max2[pos_b] >= min2_a
+                and s_min2[pos_b] <= max2_a
+            ):
+                idx_b = s_idx[pos_b]
+                pairs.append((idx_a, idx_b) if idx_a < idx_b else (idx_b, idx_a))
+            pos_b += 1
+    return pairs
+
+
+def _analyze_outward_shell_groups(
+    vertices: np.ndarray,
+    component_faces_list: list[np.ndarray],
+    signed_vols: list[float],
+    bounds_list: list[np.ndarray],
+) -> tuple[list[int | None], list[ShellInteractionGroup]]:
+    """Partition closed shells into geometric interaction groups and compute depths.
+
+    Uses Sweep-and-Prune AABB culling followed by exact Manifold3D intersection
+    only on AABB-overlapping pairs. Disjoint groups are completely isolated so
+    distant intersecting solids never affect containment depths or parity of
+    independent hollow or stacked components.
     """
 
-    count = len(outward_shells)
-    if count <= 1:
-        return [0] * count, False
+    count = len(component_faces_list)
+    if count == 0:
+        return [], []
+    if count == 1:
+        return [0], [
+            ShellInteractionGroup(
+                shell_indices=(0,),
+                has_partial_intersection=False,
+                has_containment=False,
+                has_failure=False,
+                needs_union=False,
+            )
+        ]
 
-    bounds_list = [np.asarray(shell.bounds, dtype=np.float64) for shell in outward_shells]
     eps = 1e-6
-    overlapping_pairs: list[tuple[int, int]] = []
-    for i in range(count):
-        b_i = bounds_list[i]
-        for j in range(i + 1, count):
-            b_j = bounds_list[j]
-            if np.any(b_i[1] < b_j[0] - eps) or np.any(b_i[0] > b_j[1] + eps):
-                continue
-            overlapping_pairs.append((i, j))
-
+    overlapping_pairs = _find_aabb_overlapping_pairs(bounds_list, eps=eps)
     if not overlapping_pairs:
-        return [0] * count, False
+        return [0] * count, [
+            ShellInteractionGroup(
+                shell_indices=(idx,),
+                has_partial_intersection=False,
+                has_containment=False,
+                has_failure=False,
+                needs_union=False,
+            )
+            for idx in range(count)
+        ]
 
     import manifold3d as m3d
 
     solids: dict[int, Any] = {}
     solid_volumes: dict[int, float] = {}
+    failed_shells: set[int] = set()
     needed_indices = {idx for pair in overlapping_pairs for idx in pair}
     for idx in needed_indices:
-        shell = outward_shells[idx]
+        comp_faces = component_faces_list[idx]
+        referenced, inverse = np.unique(comp_faces.reshape(-1), return_inverse=True)
+        local_faces = inverse.reshape((-1, 3))
+        if signed_vols[idx] < 0.0:
+            local_faces = local_faces[:, [0, 2, 1]]
         try:
             solid = m3d.Manifold(
                 m3d.Mesh64(
-                    np.asarray(shell.vertices, dtype=np.float64),
-                    np.asarray(shell.faces, dtype=np.uint64),
+                    np.asarray(vertices[referenced], dtype=np.float64),
+                    np.asarray(local_faces, dtype=np.uint64),
                 )
             )
             if solid.status() != m3d.Error.NoError or solid.is_empty():
-                return None, True
+                failed_shells.add(idx)
+                continue
             vol = float(solid.volume())
             if not np.isfinite(vol) or vol <= _MIN_SHELL_VOLUME_MM3:
-                return None, True
+                failed_shells.add(idx)
+                continue
         except Exception:
-            return None, True
+            failed_shells.add(idx)
+            continue
         solids[idx] = solid
         solid_volumes[idx] = vol
 
-    depths = [0] * count
+    parent = list(range(count))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            if ra < rb:
+                parent[rb] = ra
+            else:
+                parent[ra] = rb
+
+    depths: list[int | None] = [0] * count
+    containment_edges: list[tuple[int, int]] = []
+    partial_edges: list[tuple[int, int]] = []
+    failure_edges: list[tuple[int, int]] = []
+
     for i, j in overlapping_pairs:
+        if i in failed_shells or j in failed_shells:
+            union(i, j)
+            failure_edges.append((i, j))
+            continue
         try:
             inter = solids[i] ^ solids[j]
             inter_vol = 0.0 if inter.is_empty() else float(inter.volume())
         except Exception:
-            return None, True
+            union(i, j)
+            failure_edges.append((i, j))
+            continue
         if not np.isfinite(inter_vol):
-            return None, True
+            union(i, j)
+            failure_edges.append((i, j))
+            continue
 
         vol_i = solid_volumes[i]
         vol_j = solid_volumes[j]
         vol_tol = max(1e-6, 1e-5 * min(vol_i, vol_j))
         if inter_vol <= vol_tol:
             continue
+
+        union(i, j)
         b_i = bounds_list[i]
         b_j = bounds_list[j]
         strict_i_in_j = bool(
@@ -523,13 +720,179 @@ def _analyze_outward_shell_relations(
             np.all(b_j[0] > b_i[0] + eps) and np.all(b_j[1] < b_i[1] - eps)
         )
         if abs(inter_vol - vol_i) <= vol_tol and vol_i < vol_j - vol_tol and strict_i_in_j:
-            depths[i] += 1
+            depths[i] = int(depths[i] or 0) + 1
+            containment_edges.append((i, j))
         elif abs(inter_vol - vol_j) <= vol_tol and vol_j < vol_i - vol_tol and strict_j_in_i:
-            depths[j] += 1
+            depths[j] = int(depths[j] or 0) + 1
+            containment_edges.append((i, j))
         else:
-            return None, True
+            partial_edges.append((i, j))
 
-    return depths, False
+    group_members: dict[int, list[int]] = {}
+    for idx in range(count):
+        group_members.setdefault(find(idx), []).append(idx)
+
+    group_has_partial: set[int] = {find(i) for i, _ in partial_edges}
+    group_has_containment: set[int] = {find(i) for i, _ in containment_edges}
+    group_has_failure: set[int] = {find(i) for i in failed_shells} | {
+        find(i) for i, _ in failure_edges
+    }
+
+    groups: list[ShellInteractionGroup] = []
+    for root in sorted(group_members):
+        members = tuple(group_members[root])
+        has_partial = root in group_has_partial
+        has_containment = root in group_has_containment
+        has_failure = root in group_has_failure
+        if has_partial or has_failure:
+            for idx in members:
+                depths[idx] = None
+        all_positive = all(signed_vols[idx] > _MIN_SHELL_VOLUME_MM3 for idx in members)
+        needs_union = bool(
+            has_partial and not has_containment and not has_failure and all_positive
+        )
+        groups.append(
+            ShellInteractionGroup(
+                shell_indices=members,
+                has_partial_intersection=has_partial,
+                has_containment=has_containment,
+                has_failure=has_failure,
+                needs_union=needs_union,
+            )
+        )
+
+    return depths, groups
+
+
+def _evaluate_groups_status(
+    signed_vols: list[float],
+    depths: list[int | None],
+    groups: list[ShellInteractionGroup],
+) -> str:
+    for group in groups:
+        if group.has_failure:
+            return "not_volume"
+        if group.has_partial_intersection:
+            if not group.needs_union:
+                return "not_volume"
+            continue
+        for idx in group.shell_indices:
+            depth = depths[idx]
+            if depth is None:
+                return "not_volume"
+            desired_positive = (depth % 2) == 0
+            vol = signed_vols[idx]
+            if abs(vol) <= _MIN_SHELL_VOLUME_MM3 or (vol > 0.0) != desired_positive:
+                return "not_volume"
+    return "ok"
+
+
+def analyze_closed_shells(mesh: trimesh.Trimesh) -> ClosedShellAnalysis:
+    """Analyze closed-shell watertightness, containment groups, and union needs.
+
+    Results are cached on ``mesh.metadata`` keyed by an exact geometry digest so
+    repeated validation, boolean preparation, and thickness queries reuse the
+    same analysis without risking stale data after mutation.
+    """
+
+    cached = _get_cached_shell_analysis(mesh)
+    if cached is not None:
+        return cached
+
+    vertices = np.asarray(mesh.vertices, dtype=np.float64)
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    components = _edge_connected_face_components(faces)
+    if not components:
+        result = ClosedShellAnalysis(
+            status="not_volume",
+            components=(),
+            signed_volumes=(),
+            depths=(),
+            groups=(),
+        )
+        _store_cached_shell_analysis(mesh, result)
+        return result
+
+    whole_watertight = bool(mesh.is_watertight)
+    whole_winding_consistent = bool(mesh.is_winding_consistent)
+
+    signed_vols: list[float] = []
+    bounds_list: list[np.ndarray] = []
+    comp_faces_list: list[np.ndarray] = []
+
+    for comp_face_indices in components:
+        comp_faces = faces[comp_face_indices]
+        if not whole_watertight or not whole_winding_consistent:
+            sub = _build_local_submesh(vertices, comp_faces)
+            if not sub.is_watertight:
+                result = ClosedShellAnalysis(
+                    status="not_watertight",
+                    components=tuple(components),
+                    signed_volumes=(),
+                    depths=(),
+                    groups=(),
+                )
+                _store_cached_shell_analysis(mesh, result)
+                return result
+            if not sub.is_winding_consistent:
+                result = ClosedShellAnalysis(
+                    status="not_volume",
+                    components=tuple(components),
+                    signed_volumes=(),
+                    depths=(),
+                    groups=(),
+                )
+                _store_cached_shell_analysis(mesh, result)
+                return result
+
+        vol, bounds, extents = _component_signed_volume_and_bounds(vertices, comp_faces)
+        if _component_metrics_collapsed_or_overlapping(vol, extents, comp_faces):
+            result = ClosedShellAnalysis(
+                status="not_volume",
+                components=tuple(components),
+                signed_volumes=(),
+                depths=(),
+                groups=(),
+            )
+            _store_cached_shell_analysis(mesh, result)
+            return result
+        signed_vols.append(vol)
+        bounds_list.append(bounds)
+        comp_faces_list.append(comp_faces)
+
+    if len(components) == 1:
+        status = "ok" if signed_vols[0] > _MIN_SHELL_VOLUME_MM3 else "not_volume"
+        result = ClosedShellAnalysis(
+            status=status,
+            components=tuple(components),
+            signed_volumes=(signed_vols[0],),
+            depths=(0,),
+            groups=(
+                ShellInteractionGroup(
+                    shell_indices=(0,),
+                    has_partial_intersection=False,
+                    has_containment=False,
+                    has_failure=False,
+                    needs_union=False,
+                ),
+            ),
+        )
+        _store_cached_shell_analysis(mesh, result)
+        return result
+
+    depths, groups = _analyze_outward_shell_groups(
+        vertices, comp_faces_list, signed_vols, bounds_list
+    )
+    status = _evaluate_groups_status(signed_vols, depths, groups)
+    result = ClosedShellAnalysis(
+        status=status,
+        components=tuple(components),
+        signed_volumes=tuple(signed_vols),
+        depths=tuple(depths),
+        groups=tuple(groups),
+    )
+    _store_cached_shell_analysis(mesh, result)
+    return result
 
 
 def analyze_closed_shells_for_validation(
@@ -541,49 +904,8 @@ def analyze_closed_shells_for_validation(
     one of ``"ok"``, ``"not_watertight"``, or ``"not_volume"``.
     """
 
-    vertices = np.asarray(mesh.vertices, dtype=np.float64)
-    faces = np.asarray(mesh.faces, dtype=np.int64)
-    components = _edge_connected_face_components(faces)
-    if not components:
-        return "not_volume", False
-
-    signed_vols: list[float] = []
-    outward_shells: list[trimesh.Trimesh] = []
-
-    for comp_face_indices in components:
-        comp_faces = faces[comp_face_indices]
-        sub = _build_local_submesh(vertices, comp_faces)
-        if not sub.is_watertight:
-            return "not_watertight", False
-        if not sub.is_winding_consistent:
-            return "not_volume", False
-        if _component_is_collapsed_or_overlapping(sub):
-            return "not_volume", False
-        vol = float(sub.volume)
-        signed_vols.append(vol)
-        if len(components) > 1:
-            outward = sub.copy()
-            if vol < 0.0:
-                outward.invert()
-            outward_shells.append(outward)
-
-    if len(components) == 1:
-        return ("ok" if signed_vols[0] > _MIN_SHELL_VOLUME_MM3 else "not_volume"), False
-
-    depths, has_intersections = _analyze_outward_shell_relations(outward_shells)
-    if has_intersections or depths is None:
-        # Intersecting shells are only unambiguous when every shell is already
-        # an outward-oriented positive solid (unioned by prepare_for_boolean).
-        if all(vol > _MIN_SHELL_VOLUME_MM3 for vol in signed_vols):
-            return "ok", True
-        return "not_volume", False
-
-    for vol, depth in zip(signed_vols, depths):
-        desired_positive = (depth % 2) == 0
-        if (vol > 0.0) != desired_positive:
-            return "not_volume", False
-
-    return "ok", False
+    analysis = analyze_closed_shells(mesh)
+    return analysis.status, analysis.any_needs_union
 
 
 def _repair_winding_if_needed(
@@ -591,9 +913,9 @@ def _repair_winding_if_needed(
 ) -> tuple[trimesh.Trimesh, bool]:
     """Fix per-shell winding consistency and restore even-odd cavity/solid orientation.
 
-    Never short-circuits multi-shell meshes on positive global volume: every
-    connected shell is checked for containment, exact intersection, and
-    even-odd solid/cavity orientation before returning.
+    Operates independently per geometric interaction group so distant intersecting
+    solids never block parity repair of unrelated hollow or disjoint components,
+    while intersecting groups themselves are never silently auto-repaired.
     """
 
     if not bool(mesh.is_watertight):
@@ -605,64 +927,126 @@ def _repair_winding_if_needed(
     if not components:
         return mesh, False
 
-    # Single-shell fast path: already winding-consistent and positive volume.
-    if (
-        len(components) == 1
-        and bool(mesh.is_winding_consistent)
-        and float(mesh.volume) > _MIN_SHELL_VOLUME_MM3
-    ):
-        return mesh, False
+    whole_winding_consistent = bool(mesh.is_winding_consistent)
 
-    repaired_shells: list[trimesh.Trimesh] = []
-    outward_shells: list[trimesh.Trimesh] = []
-    comp_vertex_maps: list[np.ndarray] = []
-    any_repaired = False
+    # Single-shell fast path: already winding-consistent and positive volume.
+    if len(components) == 1 and whole_winding_consistent:
+        vol, _bounds, extents = _component_signed_volume_and_bounds(
+            vertices, faces[components[0]]
+        )
+        if not _component_metrics_collapsed_or_overlapping(vol, extents, faces[components[0]]):
+            if vol > _MIN_SHELL_VOLUME_MM3:
+                _store_cached_shell_analysis(
+                    mesh,
+                    ClosedShellAnalysis(
+                        status="ok",
+                        components=(components[0],),
+                        signed_volumes=(vol,),
+                        depths=(0,),
+                        groups=(
+                            ShellInteractionGroup(
+                                shell_indices=(0,),
+                                has_partial_intersection=False,
+                                has_containment=False,
+                                has_failure=False,
+                                needs_union=False,
+                            ),
+                        ),
+                    ),
+                )
+                return mesh, False
+
+    comp_faces_list: list[np.ndarray] = []
+    comp_winding_fixed: list[bool] = []
+    signed_vols: list[float] = []
+    bounds_list: list[np.ndarray] = []
 
     for comp_face_indices in components:
-        comp_faces = faces[comp_face_indices]
-        referenced, inverse = np.unique(comp_faces.reshape(-1), return_inverse=True)
-        local_faces = inverse.reshape((-1, 3))
-        sub = trimesh.Trimesh(
-            vertices=vertices[referenced].copy(),
-            faces=local_faces,
-            process=False,
+        orig_comp_faces = faces[comp_face_indices]
+        fixed_local_faces = orig_comp_faces
+        winding_fixed = False
+
+        if not whole_winding_consistent:
+            referenced, inverse = np.unique(
+                orig_comp_faces.reshape(-1), return_inverse=True
+            )
+            local_faces = inverse.reshape((-1, 3))
+            sub = trimesh.Trimesh(
+                vertices=vertices[referenced].copy(),
+                faces=local_faces,
+                process=False,
+            )
+            if not sub.is_watertight:
+                return mesh, False
+            if not sub.is_winding_consistent:
+                try:
+                    trimesh.repair.fix_winding(sub)
+                except Exception:
+                    return mesh, False
+                if not sub.is_winding_consistent or not sub.is_watertight:
+                    return mesh, False
+                fixed_local_faces = referenced[np.asarray(sub.faces, dtype=np.int64)]
+                winding_fixed = True
+
+        vol, bounds, extents = _component_signed_volume_and_bounds(
+            vertices, fixed_local_faces
         )
-        if not sub.is_watertight:
+        if _component_metrics_collapsed_or_overlapping(vol, extents, fixed_local_faces):
             return mesh, False
-        if not sub.is_winding_consistent:
-            try:
-                trimesh.repair.fix_winding(sub)
-            except Exception:
-                return mesh, False
-            if not sub.is_winding_consistent or not sub.is_watertight:
-                return mesh, False
-            any_repaired = True
-        if _component_is_collapsed_or_overlapping(sub):
-            return mesh, False
-        vol = float(sub.volume)
 
-        outward = sub.copy()
-        if vol < 0.0:
-            outward.invert()
-        repaired_shells.append(sub)
-        outward_shells.append(outward)
-        comp_vertex_maps.append(referenced)
+        comp_faces_list.append(fixed_local_faces)
+        comp_winding_fixed.append(winding_fixed)
+        signed_vols.append(vol)
+        bounds_list.append(bounds)
 
-    depths, has_intersections = _analyze_outward_shell_relations(outward_shells)
-    if depths is None or has_intersections:
-        return mesh, False
+    depths, groups = _analyze_outward_shell_groups(
+        vertices, comp_faces_list, signed_vols, bounds_list
+    )
 
     repaired_faces = faces.copy()
-    for comp_face_indices, sub, depth, referenced in zip(
-        components, repaired_shells, depths, comp_vertex_maps
-    ):
-        desired_positive = (depth % 2) == 0
-        if (float(sub.volume) > 0.0) != desired_positive:
-            sub.invert()
-            any_repaired = True
-        repaired_faces[comp_face_indices] = referenced[np.asarray(sub.faces, dtype=np.int64)]
+    final_signed_vols = list(signed_vols)
+    any_repaired = False
+    unrepaired_inconsistent = False
+
+    for group in groups:
+        if group.has_partial_intersection or group.has_failure:
+            # Never auto-repair winding or orientation on intersecting/failed groups.
+            for idx in group.shell_indices:
+                if comp_winding_fixed[idx]:
+                    unrepaired_inconsistent = True
+            continue
+        for idx in group.shell_indices:
+            depth = depths[idx]
+            if depth is None:
+                continue
+            comp_faces = comp_faces_list[idx]
+            vol = signed_vols[idx]
+            desired_positive = (depth % 2) == 0
+            modified_this = comp_winding_fixed[idx]
+            if (vol > 0.0) != desired_positive:
+                comp_faces = comp_faces[:, [0, 2, 1]]
+                vol = -vol
+                modified_this = True
+            if modified_this:
+                repaired_faces[components[idx]] = comp_faces
+                final_signed_vols[idx] = vol
+                any_repaired = True
+
+    if unrepaired_inconsistent:
+        return mesh, False
 
     if not any_repaired:
+        status = _evaluate_groups_status(final_signed_vols, depths, groups)
+        _store_cached_shell_analysis(
+            mesh,
+            ClosedShellAnalysis(
+                status=status,
+                components=tuple(components),
+                signed_volumes=tuple(final_signed_vols),
+                depths=tuple(depths),
+                groups=tuple(groups),
+            ),
+        )
         return mesh, False
 
     candidate = trimesh.Trimesh(vertices=vertices, faces=repaired_faces, process=False)
@@ -674,4 +1058,15 @@ def _repair_winding_if_needed(
         return mesh, False
 
     candidate.metadata.update(mesh.metadata or {})
+    status = _evaluate_groups_status(final_signed_vols, depths, groups)
+    _store_cached_shell_analysis(
+        candidate,
+        ClosedShellAnalysis(
+            status=status,
+            components=tuple(components),
+            signed_volumes=tuple(final_signed_vols),
+            depths=tuple(depths),
+            groups=tuple(groups),
+        ),
+    )
     return candidate, True

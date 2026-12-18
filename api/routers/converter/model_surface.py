@@ -92,6 +92,10 @@ _INFLIGHT_CANDIDATE_COMPUTATIONS: dict[
     tuple[str, float, float],
     tuple[Event, dict[str, object]],
 ] = {}
+_INFLIGHT_FACE_SELECTIONS: dict[
+    tuple[str, str, int, float, float],
+    tuple[Event, dict[str, object]],
+] = {}
 
 
 def _source_unavailable_error() -> HTTPException:
@@ -360,6 +364,83 @@ def _compute_or_get_surface_candidates(
         event.set()
 
 
+def _compute_direct_face_selection(
+    *,
+    model_file_id: str,
+    model_path: str,
+    raw_face_index: int,
+    angle_tolerance_deg: float,
+    plane_tolerance_mm: float,
+) -> tuple[SurfaceSelection, SurfaceFootprint]:
+    """Coalesce concurrent direct face_index /select calls via singleflight."""
+
+    options = SurfaceSelectionOptions(
+        angle_tolerance_deg=angle_tolerance_deg,
+        plane_tolerance_mm=plane_tolerance_mm,
+    ).clamped()
+    inflight_key = (
+        model_file_id,
+        str(model_path),
+        int(raw_face_index),
+        options.angle_tolerance_deg,
+        options.plane_tolerance_mm,
+    )
+
+    is_owner = False
+    with _SURFACE_CANDIDATE_CACHE_LOCK:
+        existing = _INFLIGHT_FACE_SELECTIONS.get(inflight_key)
+        if existing is None:
+            event = Event()
+            result_box: dict[str, object] = {}
+            _INFLIGHT_FACE_SELECTIONS[inflight_key] = (event, result_box)
+            is_owner = True
+        else:
+            event, result_box = existing
+
+    if not is_owner:
+        event.wait()
+        error = result_box.get("error")
+        if isinstance(error, BaseException):
+            raise error
+        selection = result_box.get("selection")
+        footprint = result_box.get("footprint")
+        if isinstance(selection, SurfaceSelection) and isinstance(
+            footprint, SurfaceFootprint
+        ):
+            return selection, footprint
+        raise ModelSurfaceError("Select a valid model surface.")
+
+    try:
+        with _SURFACE_ANALYSIS_SEMAPHORE:
+            loaded = load_model_surface_mesh(model_path)
+            validate_model_surface_mesh_for_boolean(loaded.mesh)
+            try:
+                mapped_face_index = loaded.map_original_face_index(int(raw_face_index))
+            except IndexError as exc:
+                raise ModelSurfaceError(MODEL_SURFACE_INVALID_FACE_INDEX) from exc
+            if mapped_face_index is None:
+                raise ModelSurfaceError(MODEL_SURFACE_NO_PLANAR_REGION)
+            selection = select_planar_component(
+                loaded.mesh,
+                mapped_face_index,
+                angle_tolerance_deg=options.angle_tolerance_deg,
+                plane_tolerance_mm=options.plane_tolerance_mm,
+                include_same_plane_disconnected=False,
+                min_area_mm2=MIN_SELECTABLE_SURFACE_AREA_MM2,
+            )
+            footprint = build_surface_footprint(loaded.mesh, selection.face_indices)
+        result_box["selection"] = selection
+        result_box["footprint"] = footprint
+        return selection, footprint
+    except BaseException as exc:
+        result_box["error"] = exc
+        raise
+    finally:
+        with _SURFACE_CANDIDATE_CACHE_LOCK:
+            _INFLIGHT_FACE_SELECTIONS.pop(inflight_key, None)
+        event.set()
+
+
 @router.post("/candidates", response_model=ModelSurfaceCandidatesResponse)
 async def recompute_model_surface_candidates(
     request: ModelSurfaceCandidatesRequest,
@@ -454,24 +535,13 @@ def select_model_surface(
                 raise ModelSurfaceError(
                     "A face_index is required for model-surface selection."
                 )
-            with _SURFACE_ANALYSIS_SEMAPHORE:
-                loaded = load_model_surface_mesh(model_path)
-                validate_model_surface_mesh_for_boolean(loaded.mesh)
-                try:
-                    mapped_face_index = loaded.map_original_face_index(int(raw_face_index))
-                except IndexError as exc:
-                    raise ModelSurfaceError(MODEL_SURFACE_INVALID_FACE_INDEX) from exc
-                if mapped_face_index is None:
-                    raise ModelSurfaceError(MODEL_SURFACE_NO_PLANAR_REGION)
-                selection = select_planar_component(
-                    loaded.mesh,
-                    mapped_face_index,
-                    angle_tolerance_deg=options.angle_tolerance_deg,
-                    plane_tolerance_mm=options.plane_tolerance_mm,
-                    include_same_plane_disconnected=False,
-                    min_area_mm2=MIN_SELECTABLE_SURFACE_AREA_MM2,
-                )
-                footprint = build_surface_footprint(loaded.mesh, selection.face_indices)
+            selection, footprint = _compute_direct_face_selection(
+                model_file_id=request.model_file_id,
+                model_path=model_path,
+                raw_face_index=int(raw_face_index),
+                angle_tolerance_deg=options.angle_tolerance_deg,
+                plane_tolerance_mm=options.plane_tolerance_mm,
+            )
 
         _cache_surface_selection(
             model_file_id=request.model_file_id,

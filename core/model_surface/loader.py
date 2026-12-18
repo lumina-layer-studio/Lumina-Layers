@@ -45,13 +45,18 @@ def load_model_surface_mesh(path: str | Path) -> LoadedSurfaceMesh:
         raise ModelSurfaceError(f"Model file does not exist: {model_path}")
 
     try:
-        loaded: Any = trimesh.load_mesh(model_path, process=False, force="mesh")
+        if suffix == ".obj":
+            mesh = _load_obj_preserving_face_order(model_path)
+        else:
+            loaded: Any = trimesh.load_mesh(model_path, process=False, force="mesh")
+            mesh = _coerce_trimesh(loaded)
     except MODEL_SURFACE_FATAL_ERRORS:
+        raise
+    except ModelSurfaceError:
         raise
     except Exception as exc:  # pragma: no cover - delegated parser failures vary
         raise ModelSurfaceError(f"Could not load model file: {exc}") from exc
 
-    mesh = _coerce_trimesh(loaded)
     if mesh.vertices.size == 0 or mesh.faces.size == 0:
         raise ModelSurfaceError(MODEL_SURFACE_EMPTY_GEOMETRY)
 
@@ -83,6 +88,76 @@ def load_model_surface_mesh(path: str | Path) -> LoadedSurfaceMesh:
         summary=summary,
         original_to_cleaned_face_map=face_map,
         cleaned_to_original_face_map=cleaned_to_original,
+    )
+
+
+def _load_obj_preserving_face_order(model_path: Path) -> trimesh.Trimesh:
+    """Parse Wavefront OBJ preserving exact file triangle declaration order.
+
+    Trimesh's built-in ``load_obj`` groups chunks by ``usemtl`` and consumes
+    chunks via ``pop()`` from the tail, reversing multi-material objects relative
+    to Three.js ``OBJLoader``. Reading ``v`` and ``f`` lines directly with fan
+    triangulation keeps global triangle indices 1:1 identical to the frontend.
+    """
+
+    raw_bytes = model_path.read_bytes()
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        text = raw_bytes.decode("latin-1")
+
+    if "\\\n" in text or "\\\r\n" in text:
+        text = text.replace("\\\r\n", " ").replace("\\\n", " ")
+
+    vertices: list[tuple[float, float, float]] = []
+    faces: list[tuple[int, int, int]] = []
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "#" in line:
+            line = line.split("#", 1)[0].strip()
+            if not line:
+                continue
+        if len(line) < 2 or line[1] not in (" ", "\t"):
+            continue
+        tag = line[0]
+        if tag == "v":
+            parts = line.split()
+            if len(parts) < 4:
+                continue
+            vertices.append((float(parts[1]), float(parts[2]), float(parts[3])))
+        elif tag == "f":
+            parts = line.split()[1:]
+            if len(parts) < 3:
+                continue
+            v_count = len(vertices)
+            poly_indices: list[int] = []
+            for token in parts:
+                slash_pos = token.find("/")
+                idx_str = token if slash_pos < 0 else token[:slash_pos]
+                raw_idx = int(idx_str)
+                if raw_idx > 0:
+                    resolved = raw_idx - 1
+                elif raw_idx < 0:
+                    resolved = v_count + raw_idx
+                else:
+                    raise ModelSurfaceError("Invalid OBJ face vertex index 0.")
+                if resolved < 0 or resolved >= v_count:
+                    raise ModelSurfaceError("OBJ face vertex index is out of range.")
+                poly_indices.append(resolved)
+            v0 = poly_indices[0]
+            for i in range(1, len(poly_indices) - 1):
+                faces.append((v0, poly_indices[i], poly_indices[i + 1]))
+
+    if not vertices or not faces:
+        raise ModelSurfaceError(MODEL_SURFACE_EMPTY_GEOMETRY)
+
+    return trimesh.Trimesh(
+        vertices=np.asarray(vertices, dtype=np.float64),
+        faces=np.asarray(faces, dtype=np.int64),
+        process=False,
     )
 
 

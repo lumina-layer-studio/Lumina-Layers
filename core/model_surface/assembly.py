@@ -19,7 +19,7 @@ from core.manifold_compat import (
     cross_section_even_odd,
     remove_degenerate_triangles,
 )
-from core.model_surface.cleanup import analyze_closed_shells_for_validation
+from core.model_surface.cleanup import analyze_closed_shells
 from core.model_surface.types import (
     MODEL_SURFACE_FATAL_ERRORS,
     ModelSurfaceError,
@@ -29,6 +29,7 @@ from core.model_surface.validation import (
     MODEL_SURFACE_INSUFFICIENT_THICKNESS,
     MODEL_SURFACE_THICKNESS_UNKNOWN,
     prepare_model_surface_mesh_for_boolean,
+    prepare_model_surface_mesh_for_boolean_with_face_map,
 )
 
 if TYPE_CHECKING:
@@ -655,12 +656,28 @@ def _available_surface_depth_mm(
                 sample_points.append(point)
 
     trace_mesh = base_mesh
-    use_face_mask = bool(footprint.face_indices)
+    mapped_face_indices: tuple[int, ...] = footprint.face_indices
+    use_face_mask = bool(mapped_face_indices)
     if len(base_mesh.faces) > 0 and base_mesh.is_watertight:
-        shell_status, has_intersecting_positive = analyze_closed_shells_for_validation(base_mesh)
-        if shell_status == "ok" and has_intersecting_positive:
-            trace_mesh = prepare_model_surface_mesh_for_boolean(base_mesh)
-            use_face_mask = False
+        analysis = analyze_closed_shells(base_mesh)
+        if analysis.status == "ok" and analysis.any_needs_union:
+            trace_mesh, face_map = prepare_model_surface_mesh_for_boolean_with_face_map(
+                base_mesh
+            )
+            if use_face_mask and face_map is not None:
+                if all(
+                    isinstance(index, int)
+                    and not isinstance(index, bool)
+                    and 0 <= index < len(face_map)
+                    and int(face_map[index]) >= 0
+                    for index in footprint.face_indices
+                ):
+                    mapped_face_indices = tuple(
+                        int(face_map[index]) for index in footprint.face_indices
+                    )
+                    use_face_mask = True
+                else:
+                    use_face_mask = False
 
     triangles = np.asarray(trace_mesh.triangles, dtype=np.float64)
     surface_face_mask = None
@@ -668,11 +685,11 @@ def _available_surface_depth_mm(
         if any(
             not isinstance(index, int) or isinstance(index, bool)
             or index < 0 or index >= len(triangles)
-            for index in footprint.face_indices
+            for index in mapped_face_indices
         ):
             raise ModelSurfaceError(MODEL_SURFACE_THICKNESS_UNKNOWN)
         surface_face_mask = np.zeros(len(triangles), dtype=bool)
-        surface_face_mask[list(footprint.face_indices)] = True
+        surface_face_mask[list(mapped_face_indices)] = True
     inward_direction = -normal
     local_depths: list[float] = []
     non_grazing_misses = 0
@@ -844,17 +861,46 @@ def _trace_surface_ray_depth(
             return None, "grazing"
         return None, "no_entry"
 
-    # A legacy hand-built footprint without provenance uses the first exterior
-    # entry conservatively; a later solid must never substitute for this wall.
-    entry = float(np.min(entries))
-    exits = distance[valid & (determinant < 0.0) & (distance >= entry - 1e-9)]
-    if exits.size == 0:
-        near_exits = distance[near_edge & (determinant < 0.0) & (distance >= entry - 1e-5)]
-        if near_exits.size > 0:
-            return None, "grazing"
-        return None, "no_exit"
+    if surface_face_mask is not None:
+        entry = float(np.min(entries))
+        exits = distance[valid & (determinant < 0.0) & (distance >= entry - 1e-9)]
+        if exits.size == 0:
+            near_exits = distance[
+                near_edge & (determinant < 0.0) & (distance >= entry - 1e-5)
+            ]
+            if near_exits.size > 0:
+                return None, "grazing"
+            return None, "no_exit"
+        exit_distance = float(np.min(exits))
+    else:
+        # Without face provenance (rebuilt intersecting group or legacy footprint),
+        # ignore any solid slab strictly behind the ray origin (entry < 0 and exit <= 0)
+        # so an overhead plate cannot mask the selected surface at t ≈ 0.
+        all_exits = distance[valid & (determinant < 0.0)]
+        all_near_exits = distance[near_edge & (determinant < 0.0)]
+        chosen_entry: float | None = None
+        chosen_exit: float | None = None
+        for cand_entry in np.sort(entries):
+            cand_entry_f = float(cand_entry)
+            cand_exits = all_exits[all_exits >= cand_entry_f - 1e-9]
+            if cand_exits.size == 0:
+                near_exits = all_near_exits[all_near_exits >= cand_entry_f - 1e-5]
+                if near_exits.size > 0:
+                    return None, "grazing"
+                return None, "no_exit"
+            cand_exit_f = float(np.min(cand_exits))
+            if cand_entry_f < -1e-6 and cand_exit_f <= 1e-6:
+                continue
+            chosen_entry = cand_entry_f
+            chosen_exit = cand_exit_f
+            break
+        if chosen_entry is None or chosen_exit is None:
+            if np.any(near_entry_mask & (distance >= -1e-5)):
+                return None, "grazing"
+            return None, "no_entry"
+        entry = chosen_entry
+        exit_distance = chosen_exit
 
-    exit_distance = float(np.min(exits))
     # Exclude empty space above the true surface and material above an inset
     # fitted plane. The overlay is embedded starting at that fitted plane.
     depth = exit_distance - max(entry, 0.0)

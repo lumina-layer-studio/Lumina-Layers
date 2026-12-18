@@ -4,7 +4,10 @@ import numpy as np
 import trimesh
 
 from core.manifold_compat import remove_degenerate_triangles
-from core.model_surface.cleanup import analyze_closed_shells_for_validation
+from core.model_surface.cleanup import (
+    analyze_closed_shells,
+    analyze_closed_shells_for_validation,
+)
 from core.model_surface.types import MODEL_SURFACE_FATAL_ERRORS, ModelSurfaceError
 
 MODEL_SURFACE_MESH_NOT_WATERTIGHT = "model_surface_mesh_not_watertight"
@@ -156,55 +159,97 @@ def validate_model_surface_mesh_for_boolean(mesh: trimesh.Trimesh) -> None:
         raise ModelSurfaceError(MODEL_SURFACE_MESH_NOT_VOLUME)
 
 
+def _extract_submesh_for_faces(
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    face_indices: np.ndarray,
+) -> trimesh.Trimesh:
+    selected_faces = faces[face_indices]
+    referenced, inverse = np.unique(selected_faces.reshape(-1), return_inverse=True)
+    local_faces = inverse.reshape((-1, 3))
+    return trimesh.Trimesh(
+        vertices=vertices[referenced].copy(),
+        faces=local_faces,
+        process=False,
+    )
+
+
+def prepare_model_surface_mesh_for_boolean_with_face_map(
+    mesh: trimesh.Trimesh,
+    *,
+    _take_ownership: bool = False,
+) -> tuple[trimesh.Trimesh, np.ndarray | None]:
+    """Prepare a validated mesh for booleans, unioning ONLY intersecting groups.
+
+    Non-intersecting groups (including hollow boxes with cavity shells and
+    disjoint stacked plates) keep their exact original boundary triangles and
+    are mapped 1:1 in the returned ``face_map`` (rebuilt intersecting-group
+    faces map to ``-1``; ``None`` means the mesh was untouched with identity map).
+    """
+
+    validate_model_surface_mesh_for_boolean(mesh)
+    analysis = analyze_closed_shells(mesh)
+    if not analysis.any_needs_union:
+        return (mesh if _take_ownership else mesh.copy()), None
+
+    vertices = np.asarray(mesh.vertices, dtype=np.float64)
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    face_map = np.full(len(faces), -1, dtype=np.int64)
+
+    untouched_chunks: list[np.ndarray] = []
+    for group in analysis.groups:
+        if not group.needs_union:
+            for shell_idx in group.shell_indices:
+                untouched_chunks.append(analysis.components[shell_idx])
+
+    result_parts: list[trimesh.Trimesh] = []
+    if untouched_chunks:
+        untouched_indices = np.sort(np.concatenate(untouched_chunks))
+        untouched_mesh = _extract_submesh_for_faces(vertices, faces, untouched_indices)
+        face_map[untouched_indices] = np.arange(len(untouched_indices), dtype=np.int64)
+        result_parts.append(untouched_mesh)
+
+    for group in analysis.groups:
+        if not group.needs_union:
+            continue
+        group_parts = [
+            _extract_submesh_for_faces(vertices, faces, analysis.components[shell_idx])
+            for shell_idx in group.shell_indices
+        ]
+        try:
+            unioned = trimesh.boolean.union(group_parts, engine="manifold")
+        except MODEL_SURFACE_FATAL_ERRORS:
+            raise
+        except Exception as exc:
+            raise ModelSurfaceError(MODEL_SURFACE_BOOLEAN_FAILED) from exc
+        if not isinstance(unioned, trimesh.Trimesh) or not unioned.is_volume:
+            raise ModelSurfaceError(MODEL_SURFACE_BOOLEAN_FAILED)
+        result_parts.append(unioned)
+
+    if len(result_parts) == 1:
+        result = result_parts[0]
+    else:
+        result = trimesh.util.concatenate(result_parts)
+    if not isinstance(result, trimesh.Trimesh) or not result.is_volume:
+        raise ModelSurfaceError(MODEL_SURFACE_BOOLEAN_FAILED)
+
+    result.metadata.update(mesh.metadata or {})
+    return result, face_map
+
+
 def prepare_model_surface_mesh_for_boolean(
     mesh: trimesh.Trimesh,
     *,
     _take_ownership: bool = False,
 ) -> trimesh.Trimesh:
-    """Return a validated single-volume mesh for model-surface booleans.
+    """Return a validated volume mesh for model-surface booleans.
 
-    返回经验证、可用于模型覆面布尔运算的单实体网格。
-
-    Args:
-        mesh: Source triangle mesh. Independent positive volumes are unioned;
-            reversed inner shells are preserved as cavity geometry.
-            源三角网格；独立正体积会合并，反向内壳则保留为空腔几何。
-        _take_ownership: Internal opt-in allowing an already validated single
-            body to be returned without a full array copy. 内部所有权转移开关；
-            已验证的单实体可直接复用，避免完整数组复制。
-
-    Returns:
-        A copied or unioned volume mesh with source metadata preserved.
-        保留源元数据的复制实体或合并实体。
-
-    Raises:
-        ModelSurfaceError: If validation or the safe union fails.
-            当几何验证或安全合并失败时抛出。
+    返回经验证、可用于模型覆面布尔运算的实体网格。仅对真实相交的正体积壳组
+    执行局部布尔求并，保持无关独立实体与空腔壳的原始几何边界。
     """
 
-    validate_model_surface_mesh_for_boolean(mesh)
-    if _take_ownership:
-        try:
-            if int(mesh.body_count) <= 1:
-                return mesh
-        except MODEL_SURFACE_FATAL_ERRORS:
-            raise
-        except (AttributeError, TypeError, ValueError):
-            pass
-    parts = list(mesh.split(only_watertight=True))
-    if len(parts) <= 1:
-        return mesh if _take_ownership else mesh.copy()
-    if not all(part.is_volume for part in parts):
-        return mesh if _take_ownership else mesh.copy()
-
-    try:
-        result = trimesh.boolean.union(parts, engine="manifold")
-    except MODEL_SURFACE_FATAL_ERRORS:
-        raise
-    except Exception as exc:
-        raise ModelSurfaceError(MODEL_SURFACE_BOOLEAN_FAILED) from exc
-    if not isinstance(result, trimesh.Trimesh) or not result.is_volume:
-        raise ModelSurfaceError(MODEL_SURFACE_BOOLEAN_FAILED)
-
-    result.metadata.update(mesh.metadata or {})
+    result, _face_map = prepare_model_surface_mesh_for_boolean_with_face_map(
+        mesh,
+        _take_ownership=_take_ownership,
+    )
     return result

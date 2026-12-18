@@ -2720,13 +2720,18 @@ class LibraryStore:
                         preserved_source_identity = dict(prior_source_identity)
 
             effective_expected_sha = validated_expected or sha256
-            effective_source_identity: dict[str, Any] | None = None
-            if effective_expected_sha is None:
-                effective_source_identity = (
-                    preserved_source_identity
-                    if preserved_source_identity is not None
-                    else self._capture_external_source_identity_fd(ext_fh.fileno(), ext_st)
+            # R9 P1-1: Independently preserve original sourceIdentity even when a digest
+            # is computed for <256 MiB files so post-extraction re-verification and crash
+            # recovery never drop the original intent.
+            effective_source_identity: dict[str, Any] | None = (
+                preserved_source_identity
+                if preserved_source_identity is not None
+                else (
+                    self._capture_external_source_identity_fd(ext_fh.fileno(), ext_st)
+                    if effective_expected_sha is None
+                    else None
                 )
+            )
 
             pending_record_payload: dict[str, Any] = {
                 "protocol": 1,
@@ -2801,6 +2806,16 @@ class LibraryStore:
                 ):
                     raise LibraryObjectConflictError(
                         f"op_id {resolved_op_id} external source identity changed during metadata extraction"
+                    )
+            if sha256 is not None:
+                post_sha, post_size = _hash_open_fd(ext_fh.fileno(), max_bytes=None)
+                if (
+                    post_sha is None
+                    or post_sha.lower() != sha256.lower()
+                    or post_size != byte_size
+                ):
+                    raise LibraryObjectConflictError(
+                        f"op_id {resolved_op_id} external file content digest changed during metadata extraction"
                     )
         merged_summary = self._merge_summary(extracted, summary)
         thumb_relpath = self._save_thumbnail_if_any(sha256, extracted, merged_summary)

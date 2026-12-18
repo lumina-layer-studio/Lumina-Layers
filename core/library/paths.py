@@ -10,6 +10,7 @@ import os
 import re
 import stat
 import sys
+import time
 import uuid
 from pathlib import Path
 from typing import Literal
@@ -553,17 +554,38 @@ def safe_open_in_dir(
     """Open a single-segment *filename* inside a verified directory without following symlinks."""
     safe_name = _validate_single_segment_name(filename)
     open_flags = flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    dir_fd, _ = open_verified_dir_fd(dir_path, root=root, expected_identity=expected_identity)
-    try:
-        if dir_fd is not None:
-            return os.open(safe_name, open_flags, mode, dir_fd=dir_fd)
-        target = dir_path / safe_name
-        if _is_reparse_or_symlink(target):
-            raise ValueError(f"Symlink/reparse target rejected: {target}")
-        return os.open(target, open_flags, mode)
-    finally:
-        if dir_fd is not None:
-            os.close(dir_fd)
+    creating = bool(flags & os.O_CREAT)
+    max_attempts = 8 if creating else 1
+    for attempt in range(max_attempts):
+        dir_fd, bound_id = open_verified_dir_fd(
+            dir_path,
+            root=root,
+            expected_identity=expected_identity,
+        )
+        try:
+            if dir_fd is not None:
+                try:
+                    return os.open(safe_name, open_flags, mode, dir_fd=dir_fd)
+                except FileNotFoundError:
+                    if not creating or attempt + 1 >= max_attempts:
+                        raise
+                    # R9 P1-2: On macOS APFS, concurrent openat(O_CREAT | O_NOFOLLOW) on a
+                    # newly created file (e.g. locks/.init.lock) can spuriously return ENOENT.
+                    # Retry boundedly ONLY when the verified directory inode is still intact;
+                    # the next iteration re-walks from the trusted anchor and checks expected_identity.
+                    st_after = os.fstat(dir_fd)
+                    if (st_after.st_dev, st_after.st_ino) != bound_id or st_after.st_nlink == 0:
+                        raise
+                    time.sleep(0.002 * (attempt + 1))
+                    continue
+            target = dir_path / safe_name
+            if _is_reparse_or_symlink(target):
+                raise ValueError(f"Symlink/reparse target rejected: {target}")
+            return os.open(target, open_flags, mode)
+        finally:
+            if dir_fd is not None:
+                os.close(dir_fd)
+    raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), safe_name)
 
 
 def safe_unlink_in_dir(

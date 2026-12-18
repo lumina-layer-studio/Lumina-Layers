@@ -2997,3 +2997,254 @@ def test_r8_p1_4_cold_start_incompatible_writer_never_initializes_missing_or_emp
             assert db_path.exists() and db_path.stat().st_size == 0, (
                 "cold start with minWriterVersion=99 must leave 0-byte index.sqlite3 untouched"
             )
+
+
+def _r9_http_first_init_worker(
+    barrier: Any, root_str: str, cache_str: str, result_q: Any
+) -> None:
+    """Subprocess worker for R9 P1-2 concurrent cold-start /api/library/status test."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from api import dependencies as deps
+    from api.routers import library as lib_router
+
+    os.environ["LUMINA_LIBRARY_ROOT"] = root_str
+    os.environ["LUMINA_LIBRARY_CACHE_ROOT"] = cache_str
+    os.environ.pop("LUMINA_LIBRARY_DISABLED", None)
+    deps._library_store_cache = None
+
+    app = FastAPI()
+    app.include_router(lib_router.router)
+    client = TestClient(app, raise_server_exceptions=False)
+    barrier.wait()
+    try:
+        resp = client.get("/api/library/status", headers={"Origin": "http://127.0.0.1:5173"})
+        body = resp.json() if resp.status_code == 200 else resp.text
+        lib_id = body.get("library_id") if isinstance(body, dict) else None
+        result_q.put((resp.status_code, lib_id, None if resp.status_code == 200 else str(body)))
+    except Exception as exc:
+        result_q.put((500, None, repr(exc)))
+
+
+def test_r9_p1_1_small_zip_digestless_pending_preserves_source_identity_and_blocks_inplace_mutation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R9 P1-1: For <256 MiB small ZIPs with digest-less pending records (sourceIdentity),
+    computing sha256 must NOT drop sourceIdentity; in-place mutation with restored mtime_ns
+    before metadata extraction must be rejected on both active retry (409, pending preserved)
+    and reconcile (recovered=0, quarantined=1)."""
+    import io
+    import subprocess
+    import zipfile
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import core.library.store as store_mod
+    from api import dependencies as deps
+    from api.routers import library as lib_router
+
+    def _make_small_3mf_zip(tag: str) -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+            zf.writestr("3D/3dmodel.model", f"<model>{tag}</model>".encode("utf-8"))
+        return buf.getvalue()
+
+    zip_a = _make_small_3mf_zip("AAAA")
+    zip_b = _make_small_3mf_zip("BBBB")
+    assert len(zip_a) == len(zip_b) < 512
+
+    lib_root = tmp_path / "lib" / "v1"
+    cache_root = tmp_path / "cache"
+    store = LibraryStore(lib_root, cache_root=cache_root)
+    orig_extract = store_mod.extract_artifact_metadata
+
+    def _write_digestless_pending(op_id: str, file_path: Path, raw_bytes: bytes) -> os.stat_result:
+        file_path.write_bytes(raw_bytes)
+        st = file_path.stat()
+        head = raw_bytes[:65536]
+        (store.pending_dir / f"{op_id}.json").write_text(
+            json.dumps(
+                {
+                    "protocol": 1,
+                    "opId": op_id,
+                    "ownership": "external",
+                    "via": "electron_download",
+                    "sourcePath": str(file_path),
+                    "expectedSha256": None,
+                    "format": "3mf",
+                    "sourceIdentity": {
+                        "size": st.st_size,
+                        "mtimeMs": st.st_mtime * 1000.0,
+                        "mtimeNs": str(st.st_mtime_ns),
+                        "ino": str(st.st_ino),
+                        "dev": str(st.st_dev),
+                        "headSha256": hashlib.sha256(head).hexdigest(),
+                        "headSampleBytes": len(head),
+                    },
+                    "title": "small_zip",
+                    "createdAt": "2026-12-19T00:00:00.000Z",
+                }
+            ),
+            encoding="utf-8",
+        )
+        return st
+
+    def _mutate_in_subprocess(target: Path, new_bytes: bytes, orig_st: os.stat_result) -> None:
+        script = (
+            "import os, sys; "
+            "p = sys.argv[1]; "
+            "data = bytes.fromhex(sys.argv[2]); "
+            "atime_ns = int(sys.argv[3]); "
+            "mtime_ns = int(sys.argv[4]); "
+            "f = open(p, 'r+b'); f.seek(0); f.write(data); f.flush(); os.fsync(f.fileno()); f.close(); "
+            "os.utime(p, ns=(atime_ns, mtime_ns))"
+        )
+        subprocess.run(
+            [sys.executable, "-c", script, str(target), new_bytes.hex(), str(orig_st.st_atime_ns), str(orig_st.st_mtime_ns)],
+            check=True,
+        )
+
+    # 1) Active retry via HTTP POST /api/library/deliveries/index-external
+    op_retry = str(uuid.uuid4())
+    file_retry = tmp_path / "small_retry.3mf"
+    st_retry = _write_digestless_pending(op_retry, file_retry, zip_a)
+    mutated_once = False
+
+    def _extract_hook_retry(p: Path, *args: Any, **kwargs: Any) -> Any:
+        nonlocal mutated_once
+        if not mutated_once and p.resolve() == file_retry.resolve():
+            mutated_once = True
+            _mutate_in_subprocess(file_retry, zip_b, st_retry)
+        return orig_extract(p, *args, **kwargs)
+
+    monkeypatch.setattr(store_mod, "extract_artifact_metadata", _extract_hook_retry)
+    monkeypatch.setenv("LUMINA_LIBRARY_ROOT", str(lib_root))
+    monkeypatch.setenv("LUMINA_LIBRARY_CACHE_ROOT", str(cache_root))
+    monkeypatch.setenv("LUMINA_LIBRARY_DESKTOP_TOKEN", "r9-test-token")
+    monkeypatch.delenv("LUMINA_LIBRARY_DISABLED", raising=False)
+    monkeypatch.setattr(deps, "_library_store_cache", None)
+
+    app = FastAPI()
+    app.include_router(lib_router.router)
+    client = TestClient(app, raise_server_exceptions=False)
+    resp = client.post(
+        "/api/library/deliveries/index-external",
+        headers={
+            "Origin": "http://127.0.0.1:5173",
+            "X-Lumina-Library-Token": "r9-test-token",
+        },
+        json={
+            "external_path": str(file_retry),
+            "via": "electron_download",
+            "op_id": op_retry,
+            "format_hint": "3mf",
+        },
+    )
+    assert resp.status_code == 409, f"Expected 409 conflict, got {resp.status_code}: {resp.text}"
+    assert resp.json().get("code") == "library_object_conflict"
+    assert store.get_delivery(op_retry) is None
+    pending_retry_path = store.pending_dir / f"{op_retry}.json"
+    assert pending_retry_path.exists(), "Active retry conflict must preserve pending record"
+    preserved_payload = json.loads(pending_retry_path.read_text(encoding="utf-8"))
+    assert isinstance(preserved_payload.get("sourceIdentity"), dict), (
+        "Original sourceIdentity must be preserved in pending record even for <256 MiB files"
+    )
+    # Remove retry pending so reconcile test only observes its own op
+    pending_retry_path.unlink()
+
+    # 2) Background reconcile path
+    op_reconcile = str(uuid.uuid4())
+    file_reconcile = tmp_path / "small_reconcile.3mf"
+    st_reconcile = _write_digestless_pending(op_reconcile, file_reconcile, zip_a)
+    mutated_reconcile = False
+
+    def _extract_hook_reconcile(p: Path, *args: Any, **kwargs: Any) -> Any:
+        nonlocal mutated_reconcile
+        if not mutated_reconcile and p.resolve() == file_reconcile.resolve():
+            mutated_reconcile = True
+            _mutate_in_subprocess(file_reconcile, zip_b, st_reconcile)
+        return orig_extract(p, *args, **kwargs)
+
+    monkeypatch.setattr(store_mod, "extract_artifact_metadata", _extract_hook_reconcile)
+    stats = store.reconcile_pending(include_housekeeping=False)
+    assert stats["reconciled_deliveries"] == 0
+    assert stats["unrecoverable_pending"] == 1
+    assert store.get_delivery(op_reconcile) is None
+    assert not (store.pending_dir / f"{op_reconcile}.json").exists()
+    quarantined = list(store.quarantine_dir.glob(f"*{op_reconcile}*"))
+    assert len(quarantined) == 1
+
+    # 3) Mutation past the 64 KiB head sample on a <256 MiB file (same size + restored mtime_ns)
+    op_tail = str(uuid.uuid4())
+    file_tail = tmp_path / "tail_mutated.3mf"
+    tail_a = b"A" * 70000
+    tail_b = b"A" * 69999 + b"B"
+    st_tail = _write_digestless_pending(op_tail, file_tail, tail_a)
+    mutated_tail = False
+
+    def _extract_hook_tail(p: Path, *args: Any, **kwargs: Any) -> Any:
+        nonlocal mutated_tail
+        if not mutated_tail and p.resolve() == file_tail.resolve():
+            mutated_tail = True
+            _mutate_in_subprocess(file_tail, tail_b, st_tail)
+        return orig_extract(p, *args, **kwargs)
+
+    monkeypatch.setattr(store_mod, "extract_artifact_metadata", _extract_hook_tail)
+    with pytest.raises(LibraryObjectConflictError):
+        store.record_external_delivery(file_tail, via="electron_download", op_id=op_tail, expected_sha256=None)
+    assert store.get_delivery(op_tail) is None
+
+
+def test_r9_p1_2_concurrent_first_init_dual_process_zero_500_and_consistent_library_id(
+    tmp_path: Path,
+) -> None:
+    """R9 P1-2: Two independent processes cold-starting against the same fresh library root
+    via FastAPI GET /api/library/status must return 100% HTTP 200 with identical library_id
+    and zero FileNotFoundError/HTTP 500 across 35 barrier-synchronized rounds."""
+    import multiprocessing as mp
+
+    from core.library.paths import ensure_safe_directory, safe_open_in_dir
+
+    mp_ctx = mp.get_context("fork") if hasattr(os, "fork") else mp.get_context("spawn")
+    rounds = 35
+    for idx in range(rounds):
+        lib_root = tmp_path / f"cold_{idx}" / "v1"
+        cache_root = tmp_path / f"cache_{idx}"
+        barrier = mp_ctx.Barrier(2)
+        result_q = mp_ctx.Queue()
+        p1 = mp_ctx.Process(
+            target=_r9_http_first_init_worker,
+            args=(barrier, str(lib_root), str(cache_root), result_q),
+        )
+        p2 = mp_ctx.Process(
+            target=_r9_http_first_init_worker,
+            args=(barrier, str(lib_root), str(cache_root), result_q),
+        )
+        p1.start()
+        p2.start()
+        r1 = result_q.get(timeout=20)
+        r2 = result_q.get(timeout=20)
+        p1.join(timeout=10)
+        p2.join(timeout=10)
+        assert p1.exitcode == 0 and p2.exitcode == 0
+        assert r1[0] == 200, f"round {idx} p1 failed: {r1}"
+        assert r2[0] == 200, f"round {idx} p2 failed: {r2}"
+        assert r1[1] and r1[1] == r2[1], f"round {idx} library_id mismatch: {r1[1]} vs {r2[1]}"
+
+    # Directory-replacement rejection must remain intact (retry must never bypass identity checks)
+    guard_root = tmp_path / "guard" / "v1"
+    locks_dir = guard_root / "locks"
+    orig_id = ensure_safe_directory(locks_dir, root=guard_root, create=True)
+    locks_dir.rename(guard_root / "locks_old")
+    locks_dir.mkdir()
+    with pytest.raises(ValueError, match="Directory identity changed"):
+        safe_open_in_dir(
+            locks_dir,
+            ".init.lock",
+            os.O_RDWR | os.O_CREAT,
+            0o600,
+            root=guard_root,
+            expected_identity=orig_id,
+        )

@@ -51,6 +51,12 @@ function hasSvgEnvelope(bytes) {
   return /<\/svg>\s*$/.test(decoder.decode(bytes.subarray(-1024)));
 }
 
+function isUnsafeWorldWritableDirectory(dirSt) {
+  if (process.platform === 'win32') return false;
+  if (!dirSt || typeof dirSt.mode !== 'number') return false;
+  return (dirSt.mode & 0o002) !== 0 && (dirSt.mode & 0o1000) === 0;
+}
+
 async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveDialog, defaultDirectory = '', fileSystem = fs, isForbiddenSaveTarget = null, onSaved = null }) {
   if (!isTrustedMainFrameSender(event, window, trustedUrl)) {
     return { status: 'error', code: 'denied' };
@@ -93,6 +99,9 @@ async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveD
         if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) {
           return { ok: false, code: 'forbidden-target' };
         }
+        if (isUnsafeWorldWritableDirectory(dirSt)) {
+          return { ok: false, code: 'unsafe-directory' };
+        }
         const curId = `${dirSt.dev}:${dirSt.ino}`;
         if (boundParentId && boundParentId !== curId) {
           return { ok: false, code: 'forbidden-target' };
@@ -101,6 +110,15 @@ async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveD
       }
       if (typeof fileSystem.realpath === 'function') {
         realTargetDir = await fileSystem.realpath(targetDir);
+      }
+      if (realTargetDir !== targetDir && typeof fileSystem.lstat === 'function') {
+        const realDirSt = await fileSystem.lstat(realTargetDir);
+        if (realDirSt.isSymbolicLink() || !realDirSt.isDirectory()) {
+          return { ok: false, code: 'forbidden-target' };
+        }
+        if (isUnsafeWorldWritableDirectory(realDirSt)) {
+          return { ok: false, code: 'unsafe-directory' };
+        }
       }
       const resolvedTarget = path.join(realTargetDir, targetBase);
       if (typeof isForbiddenSaveTarget === 'function' && isForbiddenSaveTarget(resolvedTarget)) {
@@ -126,16 +144,18 @@ async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveD
     }
     const destExistedBefore = preCheck.destIdentity !== null;
     const expectedSha256 = createHash('sha256').update(bytes).digest('hex');
-    // P0-1 / R8 boundary: Always stage to a fresh exclusive temp file in the verified parent
-    // directory (O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW) and sync before atomic publish.
-    // Never truncate(0) an existing target in place: that preserves OLD bytes on ENOSPC and
-    // prevents mutating archived library originals reached through hard links.
-    // POSIX single-UID trust boundary: parent directory identity, symlink checks, and staged
+    // P0-1 / R9 boundary: Reject non-sticky world-writable POSIX directories (0o002 && !0o1000)
+    // before creating any temp file or mutating entries; only user-owned trusted directories or
+    // sticky-bit directories (e.g. 01777) are accepted. Always stage to a fresh exclusive temp
+    // file (O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW) and sync before atomic publish. Never
+    // truncate(0) an existing target in place so ENOSPC preserves OLD bytes and archived library
+    // originals reached through hard links are never mutated.
+    // POSIX single-UID trust boundary: parent directory mode/identity, symlink checks, and staged
     // temp `(dev, ino)` identity are verified before publish and before every cleanup `unlink`.
     // Because POSIX has no atomic conditional `unlink-if-inode-matches` or `rename-if-inode-matches`
-    // syscall, a concurrent same-UID process with write permission to the user-chosen save
-    // directory mutating the exact directory entry between the final `lstat` and `unlink`/`rename`
-    // is outside single-UID POSIX guarantees (consistent with managed library / private trash).
+    // syscall, a concurrent same-UID process with write permission to the user-chosen directory
+    // mutating the exact directory entry between the final `lstat` and `unlink`/`rename` is
+    // outside single-UID POSIX guarantees.
     const candidatePath = path.join(realTargetDir, `.lumina-save-${randomBytes(16).toString('hex')}.tmp`);
     const createFlags =
       typeof fsConstants.O_CREAT === 'number' &&
@@ -174,6 +194,7 @@ async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveD
           if (
             !dirSt.isSymbolicLink() &&
             dirSt.isDirectory() &&
+            !isUnsafeWorldWritableDirectory(dirSt) &&
             boundParentId !== null &&
             `${dirSt.dev}:${dirSt.ino}` === boundParentId &&
             !curTmpSt.isSymbolicLink() &&
@@ -229,6 +250,7 @@ async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveD
           if (
             dirSt.isSymbolicLink() ||
             !dirSt.isDirectory() ||
+            isUnsafeWorldWritableDirectory(dirSt) ||
             boundParentId === null ||
             `${dirSt.dev}:${dirSt.ino}` !== boundParentId
           ) {

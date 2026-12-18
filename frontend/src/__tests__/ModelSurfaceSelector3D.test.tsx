@@ -5415,13 +5415,13 @@ describe("ModelSurfaceSelector3D", () => {
     await waitFor(() => requireModelSurfaceBody());
 
     expect(colorSetSpy).not.toHaveBeenCalledWith("#89c2ff");
-    expect(colorSetSpy).toHaveBeenCalledWith("#a8b4c4");
+    expect(colorSetSpy).toHaveBeenCalledWith("#cbd5e1");
 
     colorSetSpy.mockClear();
     useSettingsStore.setState({ theme: "dark" });
 
     await waitFor(() => {
-      expect(colorSetSpy).toHaveBeenCalledWith("#64748b");
+      expect(colorSetSpy).toHaveBeenCalledWith("#8899ae");
     });
   });
 
@@ -5471,7 +5471,7 @@ describe("ModelSurfaceSelector3D", () => {
     expect(prepared.getAttribute("position").count).toBe(6);
   });
 
-  it("renders the model body as an unlit opaque depth-writing surface to avoid STL triangle shimmer", async () => {
+  it("renders the model body as a matte shaded opaque depth-writing surface with feature edges", async () => {
     vi.spyOn(THREE.Box3.prototype, "setFromObject").mockImplementation(function (this: THREE.Box3) {
       this.min.set(-10, -5, 0);
       this.max.set(10, 5, 2);
@@ -5483,7 +5483,6 @@ describe("ModelSurfaceSelector3D", () => {
     });
     const file = new File(["solid"], "plate.stl");
     vi.spyOn(file, "arrayBuffer").mockResolvedValue(new ArrayBuffer(16));
-    const basicMaterialSetValuesSpy = vi.spyOn(THREE.MeshBasicMaterial.prototype, "setValues");
     const standardMaterialSetValuesSpy = vi.spyOn(
       THREE.MeshStandardMaterial.prototype,
       "setValues",
@@ -5499,22 +5498,21 @@ describe("ModelSurfaceSelector3D", () => {
     );
 
     await waitFor(() => requireModelSurfaceBody());
-    const bodyMaterialOptions = basicMaterialSetValuesSpy.mock.calls
-      .map(([options]) => options as Partial<THREE.MeshBasicMaterialParameters> | undefined)
-      .find((options) => options?.color === "#a8b4c4");
     const shadedBodyMaterialOptions = standardMaterialSetValuesSpy.mock.calls
       .map(([options]) => options as Partial<THREE.MeshStandardMaterialParameters> | undefined)
-      .filter((options) => options?.color === "#a8b4c4");
+      .find((options) => options?.color === "#cbd5e1");
 
-    expect(bodyMaterialOptions).toMatchObject({
+    expect(shadedBodyMaterialOptions).toMatchObject({
       transparent: false,
       opacity: 1,
+      roughness: 0.78,
+      metalness: 0.04,
       depthTest: true,
       depthWrite: true,
       side: THREE.DoubleSide,
-      toneMapped: false,
+      polygonOffset: true,
     });
-    expect(shadedBodyMaterialOptions).toEqual([]);
+    expect(document.querySelector('[name="model-surface-feature-edges"]')).not.toBeNull();
   });
 
   it("draws rotated inset artwork inside the preview clearance", async () => {

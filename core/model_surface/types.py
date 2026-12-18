@@ -8,6 +8,40 @@ from typing import Any
 MODEL_SURFACE_FATAL_ERRORS = (MemoryError,)
 MODEL_SURFACE_ARTWORK_NO_OVERLAP = "model_surface_artwork_no_overlap"
 
+DEFAULT_SURFACE_ANGLE_TOLERANCE_DEG = 5.0
+MIN_SURFACE_ANGLE_TOLERANCE_DEG = 0.5
+MAX_SURFACE_ANGLE_TOLERANCE_DEG = 35.0
+DEFAULT_SURFACE_PLANE_TOLERANCE_MM = 0.25
+MIN_SURFACE_PLANE_TOLERANCE_MM = 0.02
+MAX_SURFACE_PLANE_TOLERANCE_MM = 5.0
+
+
+@dataclass(frozen=True)
+class SurfaceSelectionOptions:
+    """User-configurable tolerance parameters for model-surface region growing.
+
+    可由用户调节的模型覆面选区容差参数。
+    """
+
+    angle_tolerance_deg: float = DEFAULT_SURFACE_ANGLE_TOLERANCE_DEG
+    plane_tolerance_mm: float = DEFAULT_SURFACE_PLANE_TOLERANCE_MM
+    include_same_plane_disconnected: bool = False
+
+    def clamped(self) -> SurfaceSelectionOptions:
+        angle = max(
+            MIN_SURFACE_ANGLE_TOLERANCE_DEG,
+            min(MAX_SURFACE_ANGLE_TOLERANCE_DEG, float(self.angle_tolerance_deg)),
+        )
+        plane = max(
+            MIN_SURFACE_PLANE_TOLERANCE_MM,
+            min(MAX_SURFACE_PLANE_TOLERANCE_MM, float(self.plane_tolerance_mm)),
+        )
+        return SurfaceSelectionOptions(
+            angle_tolerance_deg=angle,
+            plane_tolerance_mm=plane,
+            include_same_plane_disconnected=bool(self.include_same_plane_disconnected),
+        )
+
 
 class ModelSurfaceError(ValueError):
     """Domain error for model-surface workflow.
@@ -42,6 +76,7 @@ class MeshSummary:
     is_winding_consistent: bool
     body_count: int
     unit_warning: str | None
+    cleanup: dict[str, Any] | None = None
 
     def to_public_dict(self) -> dict[str, Any]:
         """Return a JSON-safe representation.

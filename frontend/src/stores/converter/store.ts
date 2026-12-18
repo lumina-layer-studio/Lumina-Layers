@@ -40,6 +40,7 @@ import {
   replaceColorsBatch as apiReplaceColorsBatch,
   replacementHistory as apiReplacementHistory,
   resetReplacements as apiResetReplacements,
+  recomputeModelSurfaceCandidates as apiRecomputeModelSurfaceCandidates,
   selectModelSurface as apiSelectModelSurface,
   uploadHeightmap as apiUploadHeightmap,
   uploadCloisonneWireMap as apiUploadWireMap,
@@ -1994,6 +1995,8 @@ export const DEFAULT_STATE: ConverterState = {
   modelSurfaceSelection: null,
   modelSurfaceFootprint: null,
   modelSurfaceCandidates: [],
+  modelSurfaceAngleToleranceDeg: 5,
+  modelSurfacePlaneToleranceMm: 0.25,
   modelSurfacePlacement: { ...DEFAULT_MODEL_SURFACE_PLACEMENT },
   modelSurfaceModelRotation: { ...DEFAULT_MODEL_SURFACE_MODEL_ROTATION },
   modelSurfaceLoading: false,
@@ -2905,6 +2908,8 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         modelSurfaceSelection: null,
         modelSurfaceFootprint: null,
         modelSurfaceCandidates: [],
+  modelSurfaceAngleToleranceDeg: 5,
+  modelSurfacePlaneToleranceMm: 0.25,
         modelSurfacePlacement: { ...DEFAULT_MODEL_SURFACE_PLACEMENT },
         modelSurfaceModelRotation: { ...DEFAULT_MODEL_SURFACE_MODEL_ROTATION },
         modelSurfaceLoading: true,
@@ -2957,6 +2962,8 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         modelSurfaceSelection: null,
         modelSurfaceFootprint: null,
         modelSurfaceCandidates: [],
+  modelSurfaceAngleToleranceDeg: 5,
+  modelSurfacePlaneToleranceMm: 0.25,
         modelSurfacePlacement: { ...DEFAULT_MODEL_SURFACE_PLACEMENT },
         modelSurfaceModelRotation: { ...DEFAULT_MODEL_SURFACE_MODEL_ROTATION },
         modelSurfaceLoading: false,
@@ -2984,6 +2991,14 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         error: null,
       });
       try {
+        const customTolerancePayload =
+          state.modelSurfaceAngleToleranceDeg !== 5 ||
+          state.modelSurfacePlaneToleranceMm !== 0.25
+            ? {
+                angle_tolerance_deg: state.modelSurfaceAngleToleranceDeg,
+                plane_tolerance_mm: state.modelSurfacePlaneToleranceMm,
+              }
+            : {};
         const response: ModelSurfaceSelectResponse = await apiSelectModelSurface(
           modelFileId,
           {
@@ -2996,6 +3011,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
                 z: state.modelSurfaceModelRotation.z_deg,
               },
             },
+            ...customTolerancePayload,
           },
         );
         if (_get().modelSurfaceModelFileId !== modelFileId) {
@@ -3057,6 +3073,59 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         ...buildPreviewSessionResetState(state),
       }));
     }),
+
+    setModelSurfaceTolerances: documentCommand(async (updates: {
+      angleToleranceDeg?: number;
+      planeToleranceMm?: number;
+    }) => {
+      const current = _get();
+      const nextAngle = clampValue(
+        updates.angleToleranceDeg ?? current.modelSurfaceAngleToleranceDeg,
+        0.5,
+        35,
+      );
+      const nextPlane = clampValue(
+        updates.planeToleranceMm ?? current.modelSurfacePlaneToleranceMm,
+        0.02,
+        5,
+      );
+      set({
+        modelSurfaceAngleToleranceDeg: nextAngle,
+        modelSurfacePlaneToleranceMm: nextPlane,
+      });
+      const modelFileId = current.modelSurfaceModelFileId;
+      if (!modelFileId) {
+        return;
+      }
+      try {
+        const response = await apiRecomputeModelSurfaceCandidates(modelFileId, {
+          angle_tolerance_deg: nextAngle,
+          plane_tolerance_mm: nextPlane,
+        });
+        const latest = _get();
+        if (
+          latest.modelSurfaceModelFileId !== modelFileId ||
+          latest.modelSurfaceAngleToleranceDeg !== nextAngle ||
+          latest.modelSurfacePlaneToleranceMm !== nextPlane
+        ) {
+          return;
+        }
+        set({
+          modelSurfaceCandidates: response.surface_candidates ?? [],
+          modelSurfaceError: null,
+        });
+      } catch (err) {
+        if (_get().modelSurfaceModelFileId !== modelFileId) {
+          return;
+        }
+        const message = visibleConverterError(err, tRuntime("model_surface_select_failed"));
+        set({
+          modelSurfaceError: message,
+          error: message,
+          errorMeta: extractApiErrorMeta(err),
+        });
+      }
+    }, { blocked: () => Promise.resolve() }),
 
     // --- 基础参数 ---
     setLutName: documentCommand((name: string) => {

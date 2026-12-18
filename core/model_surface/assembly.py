@@ -661,6 +661,7 @@ def _available_surface_depth_mm(
         surface_face_mask[list(footprint.face_indices)] = True
     inward_direction = -normal
     local_depths: list[float] = []
+    missed_samples = 0
     for point in sample_points:
         surface_point = (
             origin
@@ -674,10 +675,14 @@ def _available_surface_depth_mm(
             surface_face_mask,
         )
         if depth is None:
-            raise ModelSurfaceError(MODEL_SURFACE_THICKNESS_UNKNOWN)
+            missed_samples += 1
+            continue
         local_depths.append(depth)
 
-    if not local_depths:
+    # Require a majority of interior sample rays to resolve cleanly so an
+    # isolated seam-grazing ray on a micro-curved or perforated face does not
+    # falsely reject a solid wall, while open/broken geometry still fails.
+    if not local_depths or len(local_depths) * 2 < len(sample_points):
         raise ModelSurfaceError(MODEL_SURFACE_THICKNESS_UNKNOWN)
     return min(local_depths)
 

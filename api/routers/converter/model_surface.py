@@ -15,6 +15,8 @@ from api.dependencies import get_file_registry
 from api.file_registry import FileRegistry
 from api.routers.converter.common import public_model_surface_error_detail
 from api.schemas.model_surface import (
+    ModelSurfaceCandidatesRequest,
+    ModelSurfaceCandidatesResponse,
     ModelSurfaceSelectRequest,
     ModelSurfaceSelectResponse,
     ModelSurfaceUploadResponse,
@@ -32,8 +34,15 @@ from core.model_surface.selection import (
 from core.model_surface.serialization import (
     surface_placement_from_payload,
 )
-from core.model_surface.types import ModelSurfaceError
-from core.model_surface.types import SurfaceCandidate, SurfaceFootprint, SurfaceSelection
+from core.model_surface.types import (
+    DEFAULT_SURFACE_ANGLE_TOLERANCE_DEG,
+    DEFAULT_SURFACE_PLANE_TOLERANCE_MM,
+    ModelSurfaceError,
+    SurfaceCandidate,
+    SurfaceFootprint,
+    SurfaceSelection,
+    SurfaceSelectionOptions,
+)
 from core.model_surface.validation import (
     MODEL_SURFACE_INVALID_FILE,
     validate_model_surface_mesh_for_boolean,
@@ -47,11 +56,30 @@ _MODEL_SURFACE_UPLOAD_LIMIT_BYTES = 256 * 1024 * 1024
 _MODEL_SURFACE_UPLOAD_CHUNK_BYTES = 1024 * 1024
 _SURFACE_CANDIDATE_CACHE_LIMIT = 128
 _SURFACE_CANDIDATE_CACHE_LOCK = Lock()
-_SURFACE_CANDIDATE_CACHE: dict[str, tuple[str, tuple[SurfaceCandidate, ...]]] = {}
+_SURFACE_CANDIDATE_CACHE: dict[
+    tuple[str, float, float],
+    tuple[str, tuple[SurfaceCandidate, ...]],
+] = {}
 _SURFACE_SELECTION_CACHE: dict[
     tuple[str, tuple[int, ...]],
     tuple[str, SurfaceFootprint],
 ] = {}
+
+
+def _candidate_cache_key(
+    model_file_id: str,
+    angle_tolerance_deg: float = DEFAULT_SURFACE_ANGLE_TOLERANCE_DEG,
+    plane_tolerance_mm: float = DEFAULT_SURFACE_PLANE_TOLERANCE_MM,
+) -> tuple[str, float, float]:
+    options = SurfaceSelectionOptions(
+        angle_tolerance_deg=angle_tolerance_deg,
+        plane_tolerance_mm=plane_tolerance_mm,
+    ).clamped()
+    return (
+        model_file_id,
+        round(options.angle_tolerance_deg, 3),
+        round(options.plane_tolerance_mm, 4),
+    )
 
 
 @router.post("/upload", response_model=ModelSurfaceUploadResponse)
@@ -140,9 +168,88 @@ async def upload_model_surface(
     )
 
 
-def _analyze_uploaded_model_surface(temp_path: str):
+def _analyze_uploaded_model_surface(
+    temp_path: str,
+    *,
+    angle_tolerance_deg: float = DEFAULT_SURFACE_ANGLE_TOLERANCE_DEG,
+    plane_tolerance_mm: float = DEFAULT_SURFACE_PLANE_TOLERANCE_MM,
+):
     loaded = load_model_surface_mesh(temp_path)
-    return loaded, list_planar_surface_candidates(loaded.mesh)
+    return loaded, list_planar_surface_candidates(
+        loaded.mesh,
+        angle_tolerance_deg=angle_tolerance_deg,
+        plane_tolerance_mm=plane_tolerance_mm,
+    )
+
+
+@router.post("/candidates", response_model=ModelSurfaceCandidatesResponse)
+async def recompute_model_surface_candidates(
+    request: ModelSurfaceCandidatesRequest,
+    registry: FileRegistry = Depends(get_file_registry),
+) -> ModelSurfaceCandidatesResponse:
+    """Recompute selectable planar/micro-curved candidates with custom tolerances.
+
+    按用户自定义角度与平整度容差重新计算可选覆面候选区域。
+    """
+
+    resolved = registry.resolve(request.model_file_id)
+    if resolved is None:
+        raise HTTPException(409, detail={
+            "code": "model_surface_source_unavailable",
+            "message": "Upload the surface model again and select a surface.",
+            "stage": "model_surface",
+            "recoverable": True,
+        })
+    model_path, _filename = resolved
+    options = SurfaceSelectionOptions(
+        angle_tolerance_deg=request.angle_tolerance_deg,
+        plane_tolerance_mm=request.plane_tolerance_mm,
+    ).clamped()
+
+    cached = _get_cached_surface_candidates(
+        request.model_file_id,
+        model_path,
+        angle_tolerance_deg=options.angle_tolerance_deg,
+        plane_tolerance_mm=options.plane_tolerance_mm,
+    )
+    if cached is not None:
+        surface_candidates = cached
+    else:
+        try:
+            _loaded, surface_candidates = await anyio.to_thread.run_sync(
+                lambda: _analyze_uploaded_model_surface(
+                    model_path,
+                    angle_tolerance_deg=options.angle_tolerance_deg,
+                    plane_tolerance_mm=options.plane_tolerance_mm,
+                )
+            )
+        except ModelSurfaceError as exc:
+            raise HTTPException(
+                422,
+                detail=public_model_surface_error_detail(exc) or {
+                    "code": "model_surface_selection_invalid",
+                    "message": "Could not analyze model surfaces.",
+                    "recoverable": True,
+                },
+            ) from exc
+        _cache_surface_candidates(
+            request.model_file_id,
+            model_path,
+            surface_candidates,
+            angle_tolerance_deg=options.angle_tolerance_deg,
+            plane_tolerance_mm=options.plane_tolerance_mm,
+        )
+
+    return ModelSurfaceCandidatesResponse(
+        status="ok",
+        model_file_id=request.model_file_id,
+        angle_tolerance_deg=options.angle_tolerance_deg,
+        plane_tolerance_mm=options.plane_tolerance_mm,
+        surface_candidates=[
+            _surface_candidate_to_public_dict(candidate)
+            for candidate in surface_candidates
+        ],
+    )
 
 
 @router.post("/select", response_model=ModelSurfaceSelectResponse)
@@ -162,6 +269,11 @@ def select_model_surface(
             "stage": "model_surface", "recoverable": True,
         })
     model_path, _filename = resolved
+    options = SurfaceSelectionOptions(
+        angle_tolerance_deg=request.angle_tolerance_deg,
+        plane_tolerance_mm=request.plane_tolerance_mm,
+        include_same_plane_disconnected=request.include_same_plane_disconnected,
+    ).clamped()
 
     try:
         if request.hit.candidate_id:
@@ -169,6 +281,8 @@ def select_model_surface(
                 model_file_id=request.model_file_id,
                 model_path=model_path,
                 candidate_id=request.hit.candidate_id,
+                angle_tolerance_deg=options.angle_tolerance_deg,
+                plane_tolerance_mm=options.plane_tolerance_mm,
             )
             if candidate is None:
                 loaded = load_model_surface_mesh(model_path)
@@ -177,6 +291,8 @@ def select_model_surface(
                     model_path=model_path,
                     candidate_id=request.hit.candidate_id,
                     loaded_mesh=loaded.mesh,
+                    angle_tolerance_deg=options.angle_tolerance_deg,
+                    plane_tolerance_mm=options.plane_tolerance_mm,
                 )
             selection = _selection_from_candidate(candidate)
             footprint = candidate.footprint
@@ -187,7 +303,13 @@ def select_model_surface(
                 raise ModelSurfaceError(
                     "A face_index is required for model-surface selection."
                 )
-            selection = select_planar_component(loaded.mesh, int(face_index))
+            selection = select_planar_component(
+                loaded.mesh,
+                int(face_index),
+                angle_tolerance_deg=options.angle_tolerance_deg,
+                plane_tolerance_mm=options.plane_tolerance_mm,
+                include_same_plane_disconnected=options.include_same_plane_disconnected,
+            )
             footprint = build_surface_footprint(loaded.mesh, selection.face_indices)
     except ModelSurfaceError as exc:
         raise HTTPException(422, detail=public_model_surface_error_detail(exc) or {
@@ -231,17 +353,27 @@ def _cache_surface_candidates(
     model_file_id: str,
     model_path: str,
     candidates: tuple[SurfaceCandidate, ...],
+    *,
+    angle_tolerance_deg: float = DEFAULT_SURFACE_ANGLE_TOLERANCE_DEG,
+    plane_tolerance_mm: float = DEFAULT_SURFACE_PLANE_TOLERANCE_MM,
 ) -> None:
+    cache_key = _candidate_cache_key(
+        model_file_id,
+        angle_tolerance_deg=angle_tolerance_deg,
+        plane_tolerance_mm=plane_tolerance_mm,
+    )
     with _SURFACE_CANDIDATE_CACHE_LOCK:
-        _SURFACE_CANDIDATE_CACHE[model_file_id] = (str(model_path), candidates)
+        _SURFACE_CANDIDATE_CACHE[cache_key] = (str(model_path), candidates)
         while len(_SURFACE_CANDIDATE_CACHE) > _SURFACE_CANDIDATE_CACHE_LIMIT:
             oldest_key = next(iter(_SURFACE_CANDIDATE_CACHE))
             _SURFACE_CANDIDATE_CACHE.pop(oldest_key, None)
-            stale_selection_keys = [
-                key for key in _SURFACE_SELECTION_CACHE if key[0] == oldest_key
-            ]
-            for key in stale_selection_keys:
-                _SURFACE_SELECTION_CACHE.pop(key, None)
+            oldest_model_id = oldest_key[0]
+            if not any(key[0] == oldest_model_id for key in _SURFACE_CANDIDATE_CACHE):
+                stale_selection_keys = [
+                    key for key in _SURFACE_SELECTION_CACHE if key[0] == oldest_model_id
+                ]
+                for key in stale_selection_keys:
+                    _SURFACE_SELECTION_CACHE.pop(key, None)
 
 
 def _cache_surface_selection(
@@ -264,12 +396,29 @@ def _resolve_surface_candidate(
     model_path: str,
     candidate_id: str,
     loaded_mesh,
+    angle_tolerance_deg: float = DEFAULT_SURFACE_ANGLE_TOLERANCE_DEG,
+    plane_tolerance_mm: float = DEFAULT_SURFACE_PLANE_TOLERANCE_MM,
 ) -> SurfaceCandidate:
     face_index_from_surface_candidate_id(candidate_id)
-    candidates = _get_cached_surface_candidates(model_file_id, model_path)
+    candidates = _get_cached_surface_candidates(
+        model_file_id,
+        model_path,
+        angle_tolerance_deg=angle_tolerance_deg,
+        plane_tolerance_mm=plane_tolerance_mm,
+    )
     if candidates is None:
-        candidates = list_planar_surface_candidates(loaded_mesh)
-        _cache_surface_candidates(model_file_id, model_path, candidates)
+        candidates = list_planar_surface_candidates(
+            loaded_mesh,
+            angle_tolerance_deg=angle_tolerance_deg,
+            plane_tolerance_mm=plane_tolerance_mm,
+        )
+        _cache_surface_candidates(
+            model_file_id,
+            model_path,
+            candidates,
+            angle_tolerance_deg=angle_tolerance_deg,
+            plane_tolerance_mm=plane_tolerance_mm,
+        )
     for candidate in candidates:
         if candidate.id == candidate_id:
             return candidate
@@ -281,9 +430,16 @@ def _resolve_cached_surface_candidate(
     model_file_id: str,
     model_path: str,
     candidate_id: str,
+    angle_tolerance_deg: float = DEFAULT_SURFACE_ANGLE_TOLERANCE_DEG,
+    plane_tolerance_mm: float = DEFAULT_SURFACE_PLANE_TOLERANCE_MM,
 ) -> SurfaceCandidate | None:
     face_index_from_surface_candidate_id(candidate_id)
-    candidates = _get_cached_surface_candidates(model_file_id, model_path)
+    candidates = _get_cached_surface_candidates(
+        model_file_id,
+        model_path,
+        angle_tolerance_deg=angle_tolerance_deg,
+        plane_tolerance_mm=plane_tolerance_mm,
+    )
     if candidates is None:
         return None
     for candidate in candidates:
@@ -295,9 +451,17 @@ def _resolve_cached_surface_candidate(
 def _get_cached_surface_candidates(
     model_file_id: str,
     model_path: str,
+    *,
+    angle_tolerance_deg: float = DEFAULT_SURFACE_ANGLE_TOLERANCE_DEG,
+    plane_tolerance_mm: float = DEFAULT_SURFACE_PLANE_TOLERANCE_MM,
 ) -> tuple[SurfaceCandidate, ...] | None:
+    cache_key = _candidate_cache_key(
+        model_file_id,
+        angle_tolerance_deg=angle_tolerance_deg,
+        plane_tolerance_mm=plane_tolerance_mm,
+    )
     with _SURFACE_CANDIDATE_CACHE_LOCK:
-        cached = _SURFACE_CANDIDATE_CACHE.get(model_file_id)
+        cached = _SURFACE_CANDIDATE_CACHE.get(cache_key)
     if cached is None:
         return None
     cached_path, candidates = cached

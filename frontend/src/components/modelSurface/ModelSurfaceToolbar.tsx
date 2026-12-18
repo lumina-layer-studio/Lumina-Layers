@@ -44,6 +44,7 @@ export type SurfaceSelectionMode = "grouped" | "triangle";
 type SurfaceToolbarTab = "model" | "artwork" | "view";
 
 export interface ViewDisplayOptions {
+  featureEdges: boolean;
   navigator: boolean;
   zoomButton: boolean;
   axes: boolean;
@@ -168,6 +169,11 @@ export function ModelSurfaceToolbar({
     label: string;
     description: string;
   }> = [
+    {
+      key: "featureEdges",
+      label: t("model_surface_display_feature_edges"),
+      description: t("model_surface_display_feature_edges_hint"),
+    },
     {
       key: "navigator",
       label: t("model_surface_display_navigator"),

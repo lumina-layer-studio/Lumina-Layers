@@ -3,9 +3,13 @@ from __future__ import annotations
 import numpy as np
 import shapely.geometry as sg
 import shapely.ops as so
+from shapely.validation import make_valid
 import trimesh
 
 from core.model_surface.types import ModelSurfaceError, PlaneFrame, SurfaceFootprint
+
+_MICRO_GAP_CLOSE_MM = 1e-4
+_MIN_PHYSICAL_HOLE_AREA_MM2 = 0.01
 
 
 def build_surface_footprint(
@@ -51,37 +55,80 @@ def build_surface_footprint(
 
     merged = so.unary_union(polygons)
     if not merged.is_valid:
-        merged = merged.buffer(0)
-    if merged.geom_type == "MultiPolygon":
-        merged = max(merged.geoms, key=lambda geometry: geometry.area)
-    if not isinstance(merged, sg.Polygon) or merged.area <= 0.0:
+        merged = make_valid(merged)
+    # Close hairline numerical cracks between slightly non-coplanar projected
+    # triangles (e.g., float32 noise or gentle micro-curvature) without
+    # altering real physical contours or holes.
+    if merged.geom_type in {"MultiPolygon", "GeometryCollection"} or (
+        isinstance(merged, sg.Polygon)
+        and any(sg.Polygon(ring).area < _MIN_PHYSICAL_HOLE_AREA_MM2 for ring in merged.interiors)
+    ):
+        closed = merged.buffer(_MICRO_GAP_CLOSE_MM, join_style=2).buffer(
+            -_MICRO_GAP_CLOSE_MM, join_style=2
+        )
+        if not closed.is_valid:
+            closed = make_valid(closed)
+        if not closed.is_empty:
+            merged = closed
+    merged = _select_largest_polygon(merged)
+    if merged is None or merged.area <= 0.0:
         raise ModelSurfaceError("Selected surface footprint is invalid.")
 
-    minx, miny, maxx, maxy = merged.bounds
+    # Filter out microscopic numerical sliver holes while preserving real cutouts.
+    real_holes = tuple(
+        tuple((float(x), float(y)) for x, y in ring.coords)
+        for ring in merged.interiors
+        if sg.Polygon(ring).area >= _MIN_PHYSICAL_HOLE_AREA_MM2
+    )
+    cleaned_polygon = sg.Polygon(merged.exterior, holes=real_holes)
+    if not cleaned_polygon.is_valid:
+        cleaned_polygon = _select_largest_polygon(make_valid(cleaned_polygon)) or merged
+
+    minx, miny, maxx, maxy = cleaned_polygon.bounds
     return SurfaceFootprint(
         frame=frame,
-        outer=tuple((float(x), float(y)) for x, y in merged.exterior.coords),
+        outer=tuple((float(x), float(y)) for x, y in cleaned_polygon.exterior.coords),
         holes=tuple(
             tuple((float(x), float(y)) for x, y in ring.coords)
-            for ring in merged.interiors
+            for ring in cleaned_polygon.interiors
         ),
         bounds_min=(float(minx), float(miny)),
         bounds_max=(float(maxx), float(maxy)),
         bounds_width_mm=float(maxx - minx),
         bounds_height_mm=float(maxy - miny),
-        area_mm2=float(merged.area),
-        hole_count=len(merged.interiors),
+        area_mm2=float(cleaned_polygon.area),
+        hole_count=len(cleaned_polygon.interiors),
         face_indices=tuple(int(index) for index in face_indices),
     )
+
+
+def _select_largest_polygon(geometry) -> sg.Polygon | None:
+    if geometry is None or geometry.is_empty:
+        return None
+    if isinstance(geometry, sg.Polygon):
+        return geometry if geometry.area > 0.0 else None
+    if isinstance(geometry, (sg.MultiPolygon, sg.GeometryCollection)):
+        polys = [
+            item
+            for item in geometry.geoms
+            if isinstance(item, sg.Polygon) and item.area > 0.0
+        ]
+        if polys:
+            return max(polys, key=lambda item: item.area)
+    return None
 
 
 def _frame_from_faces(mesh: trimesh.Trimesh, face_indices: tuple[int, ...]) -> PlaneFrame:
     vertices = np.asarray(mesh.vertices, dtype=np.float64)
     faces = np.asarray(mesh.faces, dtype=np.int64)
-    points = vertices[faces[list(face_indices)].reshape(-1)]
-    origin = points.mean(axis=0)
+    index_list = list(face_indices)
+    area_faces = np.asarray(mesh.area_faces, dtype=np.float64)
+    weights = np.maximum(area_faces[index_list], 1e-9)
+    centroids = vertices[faces[index_list]].mean(axis=1)
+    origin = np.sum(centroids * weights[:, None], axis=0) / float(np.sum(weights))
 
-    normal = np.asarray(mesh.face_normals[list(face_indices)], dtype=np.float64).mean(axis=0)
+    face_normals = np.asarray(mesh.face_normals[index_list], dtype=np.float64)
+    normal = np.sum(face_normals * weights[:, None], axis=0)
     normal_len = float(np.linalg.norm(normal))
     if normal_len <= 0.0:
         raise ModelSurfaceError("Selected surface has invalid normal.")

@@ -13,7 +13,8 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { isValidImageType, useConverterStore } from "../../stores/converter";
 import Checkbox from "../ui/Checkbox";
-import { StatusBanner } from "../ui/panelPrimitives";
+import DisclosureSummary from "../ui/DisclosureSummary";
+import { StatusBanner, wellClass } from "../ui/panelPrimitives";
 import { useI18n } from "../../i18n/context";
 import { isSupportedModelSurfaceFile } from "../../hooks/useConverterDropRouting";
 
@@ -34,9 +35,12 @@ export default function ModelSurfacePanel() {
     modelSurfaceSelecting,
     modelSurfaceError,
     modelSurfaceWarnings,
+    modelSurfaceAngleToleranceDeg,
+    modelSurfacePlaneToleranceMm,
     setModelSurfaceEnabled,
     uploadModelSurfaceFile,
     clearModelSurface,
+    setModelSurfaceTolerances,
     handleFilesSelect,
   } = useConverterStore(useShallow((s) => ({
     modelSurfaceEnabled: s.modelSurfaceEnabled,
@@ -50,9 +54,12 @@ export default function ModelSurfacePanel() {
     modelSurfaceSelecting: s.modelSurfaceSelecting,
     modelSurfaceError: s.modelSurfaceError,
     modelSurfaceWarnings: s.modelSurfaceWarnings,
+    modelSurfaceAngleToleranceDeg: s.modelSurfaceAngleToleranceDeg,
+    modelSurfacePlaneToleranceMm: s.modelSurfacePlaneToleranceMm,
     setModelSurfaceEnabled: s.setModelSurfaceEnabled,
     uploadModelSurfaceFile: s.uploadModelSurfaceFile,
     clearModelSurface: s.clearModelSurface,
+    setModelSurfaceTolerances: s.setModelSurfaceTolerances,
     handleFilesSelect: s.handleFilesSelect,
   })));
 
@@ -248,6 +255,85 @@ export default function ModelSurfacePanel() {
               {warning}
             </StatusBanner>
           ))}
+
+          {modelSurfaceFile && modelSurfaceModelFileId && (
+            <details className={`${wellClass} px-3 py-2 text-xs`}>
+              <DisclosureSummary className="font-medium text-slate-700 dark:text-slate-200">
+                <span>{t("model_surface_tolerance_section")}</span>
+              </DisclosureSummary>
+              <div className="mt-2.5 flex flex-col gap-2.5">
+                <label className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                    <span title={t("model_surface_angle_tolerance_hint")}>
+                      {t("model_surface_angle_tolerance")}
+                    </span>
+                    <span className="font-mono text-slate-800 dark:text-slate-100">
+                      {modelSurfaceAngleToleranceDeg.toFixed(1)}°
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={30}
+                    step={0.5}
+                    aria-label={t("model_surface_angle_tolerance")}
+                    value={modelSurfaceAngleToleranceDeg}
+                    onChange={(event) => {
+                      void setModelSurfaceTolerances({
+                        angleToleranceDeg: Number(event.target.value),
+                      });
+                    }}
+                    className="h-1.5 w-full cursor-pointer accent-blue-600"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                    <span title={t("model_surface_plane_tolerance_hint")}>
+                      {t("model_surface_plane_tolerance")}
+                    </span>
+                    <span className="font-mono text-slate-800 dark:text-slate-100">
+                      {modelSurfacePlaneToleranceMm.toFixed(2)} {t("common_unit_mm_symbol")}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.05}
+                    max={2.0}
+                    step={0.05}
+                    aria-label={t("model_surface_plane_tolerance")}
+                    value={modelSurfacePlaneToleranceMm}
+                    onChange={(event) => {
+                      void setModelSurfaceTolerances({
+                        planeToleranceMm: Number(event.target.value),
+                      });
+                    }}
+                    className="h-1.5 w-full cursor-pointer accent-blue-600"
+                  />
+                </label>
+                {(modelSurfaceAngleToleranceDeg !== 5 ||
+                  modelSurfacePlaneToleranceMm !== 0.25) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void setModelSurfaceTolerances({
+                        angleToleranceDeg: 5,
+                        planeToleranceMm: 0.25,
+                      });
+                    }}
+                    className="action-control self-start rounded-lg border px-2.5 py-1 text-[11px] font-medium"
+                  >
+                    {t("model_surface_tolerance_reset")}
+                  </button>
+                )}
+              </div>
+            </details>
+          )}
+
+          {modelSurfaceSummary?.cleanup && (
+            <StatusBanner tone="info">
+              {t("model_surface_cleanup_repaired")}
+            </StatusBanner>
+          )}
 
           {modelSurfaceFile && modelSurfaceModelFileId && (
             <StatusBanner tone="info">

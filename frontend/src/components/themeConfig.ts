@@ -30,6 +30,12 @@ export interface ThemeColors {
   bedBrand: string;
   /** Neutral model body color in the model-surface workflow (覆面模型本体中性色) */
   modelSurfaceBody: string;
+  /** Feature/crease edge line color in the model-surface workflow (覆面模型特征轮廓线色) */
+  modelSurfaceEdge: string;
+  /** Translucent hover fill color for candidate surfaces (候选面片悬停填充色) */
+  modelSurfaceHoverFill: string;
+  /** Crisp hover outline color for candidate surfaces (候选面片悬停轮廓色) */
+  modelSurfaceHoverOutline: string;
   /** Large-format tile cut line; bright so it reads on dark artwork (大画幅切割线色) */
   largeFormatTileOutline: string;
   /** Halo under the cut line so it reads on light artwork (大画幅切割线描边色) */
@@ -108,7 +114,10 @@ export const THEME_CONFIG: Record<"light" | "dark", ThemeColors> = {
     bedBoldGrid: "#7d8794",
     bedBorder: "#9da6b1",
     bedBrand: "#606b78",
-    modelSurfaceBody: "#a8b4c4",
+    modelSurfaceBody: "#cbd5e1",
+    modelSurfaceEdge: "#334155",
+    modelSurfaceHoverFill: "#f59e0b",
+    modelSurfaceHoverOutline: "#d97706",
     largeFormatTileOutline: "#f59e0b",
     largeFormatTileOutlineHalo: "#0f172a",
   },
@@ -123,7 +132,10 @@ export const THEME_CONFIG: Record<"light" | "dark", ThemeColors> = {
     bedBoldGrid: "#697482",
     bedBorder: "#171b22",
     bedBrand: "#9ba6b4",
-    modelSurfaceBody: "#64748b",
+    modelSurfaceBody: "#8899ae",
+    modelSurfaceEdge: "#e2e8f0",
+    modelSurfaceHoverFill: "#fbbf24",
+    modelSurfaceHoverOutline: "#facc15",
     largeFormatTileOutline: "#f59e0b",
     largeFormatTileOutlineHalo: "#0f172a",
   },

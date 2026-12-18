@@ -580,6 +580,12 @@ export interface GenerateResponse {
   selection_revision?: number | null;
 }
 
+export interface ModelSurfaceCleanupReport {
+  welded_vertices: number;
+  removed_degenerate_faces: number;
+  repaired_winding: boolean;
+}
+
 export interface ModelSurfaceMeshSummary {
   vertex_count: number;
   face_count: number;
@@ -590,6 +596,7 @@ export interface ModelSurfaceMeshSummary {
   is_winding_consistent: boolean;
   body_count: number;
   unit_warning: string | null;
+  cleanup?: ModelSurfaceCleanupReport | null;
 }
 
 export interface ModelSurfaceUploadResponse {
@@ -637,6 +644,14 @@ export interface ModelSurfaceSelectResponse {
   selection: Record<string, unknown>;
   footprint: Record<string, unknown>;
   warnings: string[];
+}
+
+export interface ModelSurfaceCandidatesResponse {
+  status: string;
+  model_file_id: string;
+  angle_tolerance_deg: number;
+  plane_tolerance_mm: number;
+  surface_candidates: ModelSurfaceCandidate[];
 }
 
 export interface LutListResponse {

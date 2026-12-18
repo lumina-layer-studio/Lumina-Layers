@@ -272,6 +272,8 @@ export interface ConverterSourceRuntimeState {
   modelSurfaceSelectionId: string | null;
   modelSurfaceFootprint: Record<string, unknown> | null;
   modelSurfaceCandidates: ModelSurfaceCandidate[];
+  modelSurfaceAngleToleranceDeg: number;
+  modelSurfacePlaneToleranceMm: number;
   selectedLutInfo: LutInfoResponse | null;
   heightmapThumbnailUrl: string | null;
   heightmapUploadSessionId: string | null;
@@ -568,6 +570,10 @@ export interface ConverterActions {
   uploadModelSurfaceFile: (file: File) => Promise<void>;
   clearModelSurface: () => void;
   selectModelSurfaceFace: (faceIndex: number, candidateId?: string) => Promise<void>;
+  setModelSurfaceTolerances: (updates: {
+    angleToleranceDeg?: number;
+    planeToleranceMm?: number;
+  }) => Promise<void>;
   updateModelSurfacePlacement: (updates: Partial<ModelSurfacePlacement>) => void;
   updateModelSurfaceModelRotation: (updates: Partial<ModelSurfaceModelRotation>) => void;
   fitModelSurfaceArtwork: () => void;

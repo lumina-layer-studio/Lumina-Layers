@@ -82,6 +82,11 @@ import {
   type SurfaceTool,
   type ViewDisplayOptions,
 } from "./modelSurface/ModelSurfaceToolbar";
+import {
+  createModelFeatureEdgesGeometry,
+  createObjectFeatureEdgesGroup,
+  disposeFeatureEdgesGroup,
+} from "./modelSurface/featureEdges";
 import { ModelViewNavigator } from "./modelSurface/ModelViewNavigator";
 import WikiTooltip from "./ui/WikiTooltip";
 
@@ -278,6 +283,7 @@ const SURFACE_CANDIDATE_PICK_LIMIT = 254;
 const SURFACE_CANDIDATE_VISUAL_INSET_RATIO = 0.9;
 const SURFACE_PICK_PLANE_TOLERANCE_MM = 1.5;
 const DEFAULT_VIEW_DISPLAY: ViewDisplayOptions = {
+  featureEdges: true,
   navigator: true,
   zoomButton: true,
   axes: true,
@@ -1477,24 +1483,39 @@ function CandidateSurfacePlane({
   candidate,
   modelOffset,
   highlighted,
+  fillColor,
+  outlineColor,
 }: {
   candidate: ResolvedSurfaceCandidate;
   modelOffset: THREE.Vector3;
   highlighted: boolean;
+  fillColor: string;
+  outlineColor: string;
 }) {
   if (!highlighted) {
     return null;
   }
 
-  return <CandidateSurfaceHighlight candidate={candidate} modelOffset={modelOffset} />;
+  return (
+    <CandidateSurfaceHighlight
+      candidate={candidate}
+      modelOffset={modelOffset}
+      fillColor={fillColor}
+      outlineColor={outlineColor}
+    />
+  );
 }
 
 function CandidateSurfaceHighlight({
   candidate,
   modelOffset,
+  fillColor,
+  outlineColor,
 }: {
   candidate: ResolvedSurfaceCandidate;
   modelOffset: THREE.Vector3;
+  fillColor: string;
+  outlineColor: string;
 }) {
   const { surface } = candidate;
   const position = useMemo(
@@ -1502,18 +1523,25 @@ function CandidateSurfaceHighlight({
     [modelOffset, surface],
   );
   const quaternion = useMemo(() => getSurfaceQuaternion(surface), [surface]);
-  const outlineGeometry = useMemo(() => createCandidateSurfaceOutlineGeometry(surface), [surface]);
+  const fillGeometry = useMemo(
+    () => new THREE.ShapeGeometry(createSurfaceShape(surface)),
+    [surface],
+  );
+  const outlineGeometry = useMemo(() => createSurfaceOutlineGeometry(surface), [surface]);
+  const insetOutlineGeometry = useMemo(() => createCandidateSurfaceOutlineGeometry(surface), [surface]);
   const normalGeometry = useMemo(() => createSurfaceNormalIndicatorGeometry(surface), [surface]);
   const normalIndicator = useMemo(() => getSurfaceNormalIndicatorDimensions(surface), [surface]);
   const holeOutlineGeometries = useMemo(() => createSurfaceHoleOutlineGeometries(surface), [surface]);
 
   useEffect(() => {
     return () => {
+      fillGeometry.dispose();
       outlineGeometry.dispose();
+      insetOutlineGeometry.dispose();
       normalGeometry.dispose();
       holeOutlineGeometries.forEach((geometry) => geometry.dispose());
     };
-  }, [holeOutlineGeometries, normalGeometry, outlineGeometry]);
+  }, [fillGeometry, holeOutlineGeometries, insetOutlineGeometry, normalGeometry, outlineGeometry]);
 
   return (
     <group
@@ -1521,15 +1549,34 @@ function CandidateSurfaceHighlight({
       position={position}
       quaternion={quaternion}
     >
+      <mesh
+        name={`model-surface-candidate-fill-${candidate.id}`}
+        geometry={fillGeometry}
+        position={[0, 0, SURFACE_EPSILON_MM * 0.6]}
+        raycast={() => undefined}
+        renderOrder={SURFACE_CANDIDATE_RENDER_ORDER + 1}
+      >
+        <meshBasicMaterial
+          color={fillColor}
+          transparent
+          opacity={0.28}
+          side={THREE.DoubleSide}
+          polygonOffset
+          polygonOffsetFactor={-1}
+          polygonOffsetUnits={-1}
+          {...SURFACE_MARKER_MATERIAL_DEPTH_FLAGS}
+        />
+      </mesh>
       <lineSegments
         name={`model-surface-candidate-outline-${candidate.id}`}
         geometry={outlineGeometry}
+        position={[0, 0, SURFACE_EPSILON_MM]}
         renderOrder={SURFACE_CANDIDATE_RENDER_ORDER + 2}
       >
         <lineBasicMaterial
-          color="#facc15"
+          color={outlineColor}
           transparent
-          opacity={0.95}
+          opacity={0.96}
           {...SURFACE_MARKER_MATERIAL_DEPTH_FLAGS}
         />
       </lineSegments>
@@ -1539,7 +1586,7 @@ function CandidateSurfaceHighlight({
         renderOrder={SURFACE_CANDIDATE_RENDER_ORDER + 2}
       >
         <lineBasicMaterial
-          color="#facc15"
+          color={outlineColor}
           transparent
           opacity={0.95}
           {...SURFACE_MARKER_MATERIAL_DEPTH_FLAGS}
@@ -1553,9 +1600,9 @@ function CandidateSurfaceHighlight({
       >
         <circleGeometry args={[normalIndicator.tipRadius, 32]} />
         <meshBasicMaterial
-          color="#facc15"
+          color={outlineColor}
           transparent
-          opacity={0.88}
+          opacity={0.9}
           side={THREE.DoubleSide}
           {...SURFACE_MARKER_MATERIAL_DEPTH_FLAGS}
         />
@@ -1565,12 +1612,13 @@ function CandidateSurfaceHighlight({
           key={`${candidate.id}-hole-${index}`}
           name={`model-surface-candidate-hole-outline-${candidate.id}-${index}`}
           geometry={geometry}
+          position={[0, 0, SURFACE_EPSILON_MM]}
           renderOrder={SURFACE_CANDIDATE_RENDER_ORDER + 2}
         >
           <lineBasicMaterial
-            color="#facc15"
+            color={outlineColor}
             transparent
-            opacity={0.78}
+            opacity={0.85}
             {...SURFACE_MARKER_MATERIAL_DEPTH_FLAGS}
           />
         </lineSegments>
@@ -3139,8 +3187,12 @@ export default function ModelSurfaceSelector3D({
   const invalidate = useThree((state) => state.invalidate);
   const gl = useThree((state) => state.gl as { domElement?: HTMLCanvasElement } | undefined);
   const themeColors = useThemeConfig();
+  const activeTheme = useSettingsStore((s) => s.theme);
   const modelBodyColor = themeColors.modelSurfaceBody;
+  const modelEdgeColor = themeColors.modelSurfaceEdge;
   const initialModelBodyColorRef = useRef(modelBodyColor);
+  const initialModelEdgeColorRef = useRef(modelEdgeColor);
+  const initialThemeRef = useRef(activeTheme);
   const defaultCameraFovRef = useRef<number | null>(null);
   const initialCameraUpRef = useRef(camera.up.clone());
   const cameraControlsRef = useRef(controls);
@@ -3194,17 +3246,60 @@ export default function ModelSurfaceSelector3D({
   }, [camera, getPerspectiveCameraFov]);
   const material = useMemo(
     () =>
-      new THREE.MeshBasicMaterial({
+      new THREE.MeshStandardMaterial({
         color: initialModelBodyColorRef.current,
+        roughness: 0.78,
+        metalness: 0.04,
         transparent: false,
         opacity: 1,
         depthTest: true,
         depthWrite: true,
         side: THREE.DoubleSide,
-        toneMapped: false,
+        polygonOffset: true,
+        polygonOffsetFactor: 1,
+        polygonOffsetUnits: 1,
       }),
     [],
   );
+  const featureEdgeMaterial = useMemo(
+    () =>
+      new THREE.LineBasicMaterial({
+        color: initialModelEdgeColorRef.current,
+        transparent: true,
+        opacity: initialThemeRef.current === "dark" ? 0.52 : 0.65,
+        depthTest: true,
+        depthWrite: false,
+      }),
+    [],
+  );
+  useEffect(() => {
+    featureEdgeMaterial.color.set(modelEdgeColor);
+    featureEdgeMaterial.opacity = activeTheme === "dark" ? 0.52 : 0.65;
+    featureEdgeMaterial.needsUpdate = true;
+    invalidate();
+  }, [activeTheme, featureEdgeMaterial, invalidate, modelEdgeColor]);
+  useEffect(() => () => {
+    featureEdgeMaterial.dispose();
+  }, [featureEdgeMaterial]);
+
+  const stlFeatureEdgesGeometry = useMemo(
+    () => (model?.kind === "stl" ? createModelFeatureEdgesGeometry(model.geometry) : null),
+    [model],
+  );
+  useEffect(() => () => {
+    stlFeatureEdgesGeometry?.dispose();
+  }, [stlFeatureEdgesGeometry]);
+
+  const objectFeatureEdgesGroup = useMemo(
+    () =>
+      model?.kind === "object"
+        ? createObjectFeatureEdgesGroup(model.object, featureEdgeMaterial)
+        : null,
+    [featureEdgeMaterial, model],
+  );
+  useEffect(() => () => {
+    disposeFeatureEdgesGroup(objectFeatureEdgesGroup);
+  }, [objectFeatureEdgesGroup]);
   const resolvedSurface = useMemo(
     () => resolveSurfaceFootprint(footprint),
     [footprint],
@@ -4362,6 +4457,8 @@ export default function ModelSurfaceSelector3D({
 
   return (
     <group>
+      <hemisphereLight args={["#f8fafc", "#334155", 0.55]} />
+      <directionalLight position={[-180, -160, 240]} intensity={0.42} color="#ffffff" />
       <ModelSurfaceToolbar
         activeTool={activeTool}
         selectionReady={selectionReady}
@@ -4448,6 +4545,23 @@ export default function ModelSurfaceSelector3D({
             onPointerLeave={activeTool === "modelRotate" ? undefined : handleModelPointerLeave}
           />
         )}
+        {viewDisplay.featureEdges && model.kind === "stl" && stlFeatureEdgesGeometry ? (
+          <lineSegments
+            name="model-surface-feature-edges"
+            geometry={stlFeatureEdgesGeometry}
+            material={featureEdgeMaterial}
+            position={model.offset}
+            raycast={() => undefined}
+            renderOrder={2}
+          />
+        ) : null}
+        {viewDisplay.featureEdges && model.kind === "object" && objectFeatureEdgesGroup ? (
+          <primitive
+            name="model-surface-feature-edges"
+            object={objectFeatureEdgesGroup}
+            raycast={() => undefined}
+          />
+        ) : null}
         {showTriangleFacetHover && model.kind === "stl" ? (
           <TriangleFacetHover
             geometry={model.geometry}
@@ -4462,6 +4576,8 @@ export default function ModelSurfaceSelector3D({
                 candidate={candidate}
                 modelOffset={modelOffset}
                 highlighted={hoveredCandidateId === candidate.id}
+                fillColor={themeColors.modelSurfaceHoverFill}
+                outlineColor={themeColors.modelSurfaceHoverOutline}
               />
             ))
           : null}

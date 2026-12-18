@@ -1662,6 +1662,14 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "显示或隐藏视图立方体和坐标轴标签。",
     en: "Show or hide view cube and axis labels.",
   },
+  model_surface_display_feature_edges: {
+    zh: "特征轮廓线",
+    en: "Feature Edges",
+  },
+  model_surface_display_feature_edges_hint: {
+    zh: "显示或隐藏模型的棱边与面界轮廓线，便于分辨各个面片与倒角结构。",
+    en: "Show or hide crease and feature edge outlines to distinguish faces and chamfers.",
+  },
   model_surface_rotate_axis_x: {
     zh: "X 轴旋转",
     en: "Rotate around X",
@@ -1969,6 +1977,34 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   model_surface_adjust_in_viewer: {
     zh: "请在右侧 3D 预览中旋转模型、选择或重选面；选好后再移动、旋转或缩放贴图。",
     en: "Rotate the model and select or reselect a surface in the 3D preview, then move, rotate, or scale the artwork.",
+  },
+  model_surface_tolerance_section: {
+    zh: "选面容差设置",
+    en: "Surface Selection Tolerance",
+  },
+  model_surface_angle_tolerance: {
+    zh: "角度容差",
+    en: "Angle tolerance",
+  },
+  model_surface_angle_tolerance_hint: {
+    zh: "允许合并到同一覆面区域的最大法线夹角。调大可兼容带法线抖动或微曲面的模型。",
+    en: "Maximum normal angle difference merged into one surface patch. Increase for noisy or gently curved meshes.",
+  },
+  model_surface_plane_tolerance: {
+    zh: "平整度容差",
+    en: "Flatness tolerance",
+  },
+  model_surface_plane_tolerance_hint: {
+    zh: "允许顶点偏离拟合平面的最大距离（毫米）。调大可兼容轻微翘曲或导角过渡面。",
+    en: "Maximum vertex offset from the fitted plane in mm. Increase for slight camber or export noise.",
+  },
+  model_surface_tolerance_reset: {
+    zh: "恢复默认",
+    en: "Reset defaults",
+  },
+  model_surface_cleanup_repaired: {
+    zh: "已自动修复网格拓扑",
+    en: "Mesh topology auto-repaired",
   },
   bug_report_toast_saved_locally: {
     zh: "报告已保存在本机。工单号：{{ticket}}",

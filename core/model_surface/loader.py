@@ -6,6 +6,7 @@ from typing import Any
 import numpy as np
 import trimesh
 
+from core.model_surface.cleanup import clean_model_surface_mesh
 from core.model_surface.types import (
     MODEL_SURFACE_FATAL_ERRORS,
     LoadedSurfaceMesh,
@@ -54,6 +55,10 @@ def load_model_surface_mesh(path: str | Path) -> LoadedSurfaceMesh:
     if mesh.vertices.size == 0 or mesh.faces.size == 0:
         raise ModelSurfaceError(MODEL_SURFACE_EMPTY_GEOMETRY)
 
+    mesh, cleanup_report = clean_model_surface_mesh(mesh)
+    if mesh.vertices.size == 0 or mesh.faces.size == 0:
+        raise ModelSurfaceError(MODEL_SURFACE_EMPTY_GEOMETRY)
+
     bounds = np.asarray(mesh.bounds, dtype=float)
     extents = np.asarray(mesh.extents, dtype=float)
     if bounds.shape != (2, 3) or extents.shape != (3,) or not np.all(np.isfinite(bounds)):
@@ -69,6 +74,7 @@ def load_model_surface_mesh(path: str | Path) -> LoadedSurfaceMesh:
         is_winding_consistent=bool(mesh.is_winding_consistent),
         body_count=_count_mesh_bodies(mesh),
         unit_warning=_infer_unit_warning(extents),
+        cleanup=cleanup_report.to_public_dict() if cleanup_report.modified else None,
     )
     return LoadedSurfaceMesh(path=model_path, mesh=mesh, summary=summary)
 

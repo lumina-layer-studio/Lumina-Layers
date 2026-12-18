@@ -30,6 +30,7 @@ from PIL import Image
 from pydantic import BaseModel, StrictBool, TypeAdapter, ValidationError
 
 from core.color_modes import is_five_color_extended_mode
+from core.print_layers import MAX_COATING_HEIGHT_MM, MIN_COATING_HEIGHT_MM
 from core.projects.export import embed_project_in_generated_file
 from api.project_export import revision_bytes
 from api.dependencies import get_file_registry, get_session_store, get_worker_pool
@@ -4582,7 +4583,12 @@ async def convert_batch(
     registry: FileRegistry = Depends(get_file_registry),
     pool: WorkerPoolManager = Depends(get_worker_pool),
     enable_coating: bool = Form(False, description="启用透明镀层"),
-    coating_height_mm: float = Form(0.08, ge=0.04, le=0.12, description="透明镀层厚度 (mm)"),
+    coating_height_mm: float = Form(
+        0.08,
+        ge=MIN_COATING_HEIGHT_MM,
+        le=MAX_COATING_HEIGHT_MM,
+        description="透明镀层厚度 (mm)",
+    ),
     coating_material: str | None = Form(None),
     backing_output: Literal["same_project", "separate_project"] = Form("same_project"),
     enable_outline: bool = Form(False, description="启用外边框"),

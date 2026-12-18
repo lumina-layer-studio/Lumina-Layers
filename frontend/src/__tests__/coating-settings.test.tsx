@@ -1,7 +1,13 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import CoatingSettings from "../components/sections/CoatingSettings";
+import {
+  COATING_HEIGHT_STEP_MM,
+  MAX_COATING_HEIGHT_MM,
+  MIN_COATING_HEIGHT_MM,
+} from "../constants/coating";
 import { listGradientCardMaterials } from "../api/extractor";
+import { captureConversionParameters, normalizeConversionPreferences } from "../stores/conversionPreferences";
 import { useConverterStore } from "../stores/converter";
 import { DEFAULT_STATE } from "../stores/converter/store";
 import { DEFAULT_SETTINGS } from "../stores/settingsStore";
@@ -52,5 +58,53 @@ describe("coating toggle and thickness", () => {
       expect(params.coating_height_mm).toBe(0.12);
       expect(params).not.toHaveProperty("coating_material");
     }
+  });
+
+  it("supports 0.16 and 0.20 mm slider bounds and clamps values above 0.20 mm", () => {
+    useConverterStore.setState({ enable_coating: true });
+    render(<CoatingSettings />);
+    const slider = screen.getByRole("slider");
+    expect(slider).toHaveAttribute("min", String(MIN_COATING_HEIGHT_MM));
+    expect(slider).toHaveAttribute("max", String(MAX_COATING_HEIGHT_MM));
+    expect(slider).toHaveAttribute("step", String(COATING_HEIGHT_STEP_MM));
+
+    fireEvent.change(slider, { target: { value: "0.16" } });
+    expect(useConverterStore.getState().coating_height_mm).toBe(0.16);
+
+    fireEvent.change(slider, { target: { value: "0.2" } });
+    expect(useConverterStore.getState().coating_height_mm).toBe(0.2);
+
+    act(() => {
+      useConverterStore.getState().setCoatingHeightMm(0.3);
+    });
+    expect(useConverterStore.getState().coating_height_mm).toBe(MAX_COATING_HEIGHT_MM);
+
+    act(() => {
+      useConverterStore.getState().setCoatingHeightMm(0.01);
+    });
+    expect(useConverterStore.getState().coating_height_mm).toBe(MIN_COATING_HEIGHT_MM);
+  });
+
+  it("accepts 0.16 and 0.20 mm in conversion preferences and rejects values above 0.20 mm", () => {
+    const base = captureConversionParameters({
+      ...DEFAULT_STATE,
+      enable_coating: true,
+      coating_height_mm: 0.16,
+    });
+    expect(normalizeConversionPreferences({ last: base, presets: [], selectedPresetId: null }).last?.coating_height_mm).toBe(0.16);
+    expect(
+      normalizeConversionPreferences({
+        last: { ...base, coating_height_mm: 0.2 },
+        presets: [],
+        selectedPresetId: null,
+      }).last?.coating_height_mm,
+    ).toBe(0.2);
+    expect(
+      normalizeConversionPreferences({
+        last: { ...base, coating_height_mm: 0.22 },
+        presets: [],
+        selectedPresetId: null,
+      }).last,
+    ).toBeNull();
   });
 });

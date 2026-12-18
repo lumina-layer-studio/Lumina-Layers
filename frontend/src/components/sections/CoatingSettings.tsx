@@ -1,3 +1,8 @@
+import {
+  COATING_HEIGHT_STEP_MM,
+  MAX_COATING_HEIGHT_MM,
+  MIN_COATING_HEIGHT_MM,
+} from "../../constants/coating";
 import { effectiveViewingFace } from "../../stores/converter/sources";
 import { useConverterStore } from "../../stores/converter";
 import { useI18n } from "../../i18n/context";
@@ -29,9 +34,9 @@ export default function CoatingSettings() {
           tooltip={t("coating_height_hint")}
           wikiPath={WIKI_DOCS.transparentCoating}
           value={coating_height_mm}
-          min={0.04}
-          max={0.12}
-          step={0.02}
+          min={MIN_COATING_HEIGHT_MM}
+          max={MAX_COATING_HEIGHT_MM}
+          step={COATING_HEIGHT_STEP_MM}
           unit="mm"
           onChange={setCoatingHeightMm}
         />

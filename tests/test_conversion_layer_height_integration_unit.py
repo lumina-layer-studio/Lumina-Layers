@@ -243,7 +243,7 @@ def test_vector_route_writes_exact_native_coating(tmp_path, monkeypatch, main_he
         project = json.loads(archive.read("Metadata/project_settings.config"))
         ranges = ElementTree.fromstring(archive.read("Metadata/layer_config_ranges.xml"))
     assert float(project["layer_height"]) == pytest.approx(main_height)
-    assert float(project["initial_layer_print_height"]) == pytest.approx(0.04)
+    assert float(project["initial_layer_print_height"]) == pytest.approx(coat_height)
     top = max(ranges.iter("range"), key=lambda span: float(span.get("max_z")))
     assert float(top.get("max_z")) - float(top.get("min_z")) == pytest.approx(coat_height)
     assert float(top.findtext("option[@opt_key='layer_height']")) == pytest.approx(0.04)

@@ -987,7 +987,7 @@ class TestBatchWorkerPoolSubmit:
         assert response.status_code == 422
         _mock_pool.submit.assert_not_called()
 
-    @pytest.mark.parametrize("height", ["0.03", "0.13", "nan", "inf"])
+    @pytest.mark.parametrize("height", ["0.03", "0.21", "nan", "inf"])
     def test_batch_rejects_invalid_coating_height(self, height):
         _mock_pool.submit = AsyncMock()
         response = client.post(

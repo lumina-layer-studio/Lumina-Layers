@@ -19,7 +19,13 @@ from api.dynamic_material_settings import normalize_dynamic_material_settings
 from api.schemas.dynamic_material import DynamicMaterialResultResponse
 from api.schemas.lut import LutSourceSelection
 from core.color_modes import is_five_color_extended_mode
-from core.print_layers import FRIDGE_MAGNET_SHELL_THICKNESS_MM, minimum_magnet_backing_mm, resolve_layer_height_mm
+from core.print_layers import (
+    FRIDGE_MAGNET_SHELL_THICKNESS_MM,
+    MAX_COATING_HEIGHT_MM,
+    MIN_COATING_HEIGHT_MM,
+    minimum_magnet_backing_mm,
+    resolve_layer_height_mm,
+)
 from config import (
     PrinterConfig,
     SVG_PIXELS_PER_MM_DEFAULT,
@@ -677,7 +683,12 @@ class ConvertGenerateRequest(LutSourceSelection, CloisonneOptions):
     enable_outline: bool = Field(False, description="启用描边")
     outline_width: float = Field(2.0, ge=0.5, le=10.0, description="描边宽度 (mm)")
     enable_coating: bool = Field(False, description="启用涂层")
-    coating_height_mm: float = Field(0.08, ge=0.04, le=0.12, description="涂层高度 (mm)")
+    coating_height_mm: float = Field(
+        0.08,
+        ge=MIN_COATING_HEIGHT_MM,
+        le=MAX_COATING_HEIGHT_MM,
+        description="涂层高度 (mm)",
+    )
     coating_material: CoatingMaterialReference | None = Field(
         default=None, deprecated=True,
         description="Legacy selection, ignored; coating follows source types and mixed types default to PLA.",

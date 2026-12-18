@@ -1,3 +1,4 @@
+import { MAX_COATING_HEIGHT_MM, MIN_COATING_HEIGHT_MM } from "../../constants/coating";
 import { generatedSceneInputsChanged } from "./document";
 import { create, type StateCreator } from "zustand";
 import { invalidatePreviewRequest } from "../previewRequestCoordinator";
@@ -4240,7 +4241,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
     }),
     setCoatingHeightMm: documentCommand((height: number) => {
       invalidateGeneratedArtifacts({ preservePreviews: true });
-      set({ coating_height_mm: clampValue(height, 0.04, 0.12),
+      set({ coating_height_mm: clampValue(height, MIN_COATING_HEIGHT_MM, MAX_COATING_HEIGHT_MM),
         threemfDiskPath: null, downloadUrl: null });
     }),
 

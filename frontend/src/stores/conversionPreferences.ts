@@ -1,4 +1,5 @@
 import { StructureMode } from "../api/types";
+import { MAX_COATING_HEIGHT_MM, MIN_COATING_HEIGHT_MM } from "../constants/coating";
 import type { ConverterState, ConverterActions } from "./converter/types";
 
 export const PRESET_OPTION_KEYS = {
@@ -121,7 +122,7 @@ function normalizeParameters(value: unknown): ConversionParameters | null {
       ![p.materialLayerCount, p.materialMinLayerCount, p.materialMaxLayerCount].every(Number.isInteger) ||
       Number(p.materialMinLayerCount) > Number(p.materialMaxLayerCount) ||
       typeof p.largeFormatEnabled !== "boolean" || !number("tileWidthMm", 50) || !number("tileHeightMm", 50) ||
-      (p.coating_height_mm !== undefined && !number("coating_height_mm", 0.04, 0.12)) ||
+      (p.coating_height_mm !== undefined && !number("coating_height_mm", MIN_COATING_HEIGHT_MM, MAX_COATING_HEIGHT_MM)) ||
       typeof p.materialDynamicLayerCountEnabled !== "boolean" || (p.enable_coating !== undefined && typeof p.enable_coating !== "boolean") ||
       !strings("selectedMaterialDirNames") || !strings("lut_names") || !strings("selectedNativeDbNames") ||
       typeof p.selectedNativeBrandKey !== "string" ||

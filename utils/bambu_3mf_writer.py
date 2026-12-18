@@ -41,7 +41,7 @@ from core.mesh_export_parts import (
     mesh_export_parts_are_conditional,
 )
 from core.print_layers import (
-    BackingProcess, MAX_LAYER_HEIGHT_NOZZLE_RATIO,
+    BackingProcess, MAX_LAYER_HEIGHT_NOZZLE_RATIO, MIN_COATING_HEIGHT_MM,
     compatible_backing_layer_height_mm as _resolve_compatible_base_layer_height_mm,
 )
 from core.backing_infill import (
@@ -748,6 +748,19 @@ def _fit_coating_layer_height(
     return height if height >= minimum - tolerance else None
 
 
+def _fit_bottom_coating_layer_height(
+    thickness: float, minimum: float, maximum: float, main: float,
+) -> float | None:
+    """Prefer a single build-plate coating layer when thicker than main and printable."""
+    tolerance = _COATING_Z_TOLERANCE_MM
+    if (
+        thickness > main + tolerance
+        and minimum - tolerance <= thickness <= maximum + tolerance
+    ):
+        return round(thickness, 9)
+    return _fit_coating_layer_height(thickness, minimum, maximum, main)
+
+
 def _plan_top_coating_ranges(
     intervals: tuple[tuple[float, float], ...],
     *,
@@ -826,7 +839,7 @@ def _align_project_coating_layers(
     thickness = coating.thickness_mm
     native_max = layout["max_layer_height"]
     max_height = min(nozzle_mm * MAX_LAYER_HEIGHT_NOZZLE_RATIO, native_max or math.inf)
-    minimum = min(0.04, main, layout["min_layer_height"] or 0.04)
+    minimum = min(MIN_COATING_HEIGHT_MM, main, layout["min_layer_height"] or MIN_COATING_HEIGHT_MM)
     layer_height = _fit_coating_layer_height(thickness, minimum, max_height, main)
     if layer_height is None:
         raise CoatingLayerHeightError(
@@ -840,19 +853,27 @@ def _align_project_coating_layers(
     ranges = _plan_top_coating_ranges(
         coating.top_intervals_mm, main=main, minimum=minimum, maximum=max_height, top_layer=layer_height,
     )
+    bottom_layer_height = layer_height
     if coating.on_build_plate:
+        bottom_layer_height = (
+            _fit_bottom_coating_layer_height(thickness, minimum, max_height, main)
+            or layer_height
+        )
         first_key = process_setting_aliases(slicer_id).get("initial_layer_height", "initial_layer_height")
         native_settings[first_key] = (
-            {"is_percent": False, "value": layer_height}
-            if native_settings is not project else f"{layer_height:g}"
+            {"is_percent": False, "value": bottom_layer_height}
+            if native_settings is not project else f"{bottom_layer_height:g}"
         )
         # The project already fixes the first film layer. Only subsequent
         # non-default layers in that same film need an object range.
-        if thickness > layer_height + _COATING_Z_TOLERANCE_MM and not math.isclose(layer_height, main):
-            ranges.insert(0, (0.0, thickness, layer_height))
+        if (
+            thickness > bottom_layer_height + _COATING_Z_TOLERANCE_MM
+            and not math.isclose(bottom_layer_height, main)
+        ):
+            ranges.insert(0, (0.0, thickness, bottom_layer_height))
 
     range_minimum = min((height for _, _, height in ranges), default=main)
-    finest = min(range_minimum, layer_height) if coating.on_build_plate else range_minimum
+    finest = min(range_minimum, bottom_layer_height) if coating.on_build_plate else range_minimum
     if finest < main:
         _allow_authored_layer_height(native_settings, finest, layout, slicer_id)
     return _CoatingLayerPlan(tuple(ranges), finest)

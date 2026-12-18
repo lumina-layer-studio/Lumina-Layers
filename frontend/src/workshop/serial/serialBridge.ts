@@ -414,9 +414,16 @@ export class WorkshopSerialCoordinator {
         conflictTimer = setTimeout(() => {
           conflictTimer = null;
           if (settled || !matchedIdentity) return;
-          const remainingMs = partialFrameDeadlineAt - Date.now();
-          if (decoder.hasPendingPartialProtocolFrame() && remainingMs > 0) {
-            scheduleConflictCheck(Math.min(conflictWindowMs, remainingMs));
+          if (decoder.hasPendingPartialProtocolFrame()) {
+            const remainingMs = partialFrameDeadlineAt - Date.now();
+            if (remainingMs > 0) {
+              scheduleConflictCheck(Math.min(conflictWindowMs, remainingMs));
+              return;
+            }
+            // A second protocol frame started arriving after the first ACK and did not
+            // finish within the bounded wait window: fail closed as conflicting_response
+            // and close the port instead of committing or leaking partial bytes.
+            finishAndClose({ status: "unidentified", reason: "conflicting_response" });
             return;
           }
           commitIdentified();
@@ -498,6 +505,10 @@ export class WorkshopSerialCoordinator {
         if (settled) return;
         if (ev.type === "closed") {
           if (matchedIdentity) {
+            if (decoder.hasPendingPartialProtocolFrame()) {
+              finishAndClose({ status: "unidentified", reason: "conflicting_response" });
+              return;
+            }
             commitIdentified();
             return;
           }

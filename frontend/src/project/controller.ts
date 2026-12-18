@@ -235,6 +235,47 @@ export function newProject(kind: string, name: string) {
     useWidgetStore.getState().setActiveTab(PROJECT_TABS[kind] ?? "converter");
   } finally { suppressed = false; }
 }
+/** Activate an independent forked flat-copy project, unbinding any original file handle. */
+export function activateForkedProjectCopy(forkedSnapshot: ProjectSnapshot): void {
+  suppressed = true;
+  try {
+    useProjectSessionStore.getState().activate(forkedSnapshot, {
+      savedRevisionId: null,
+      dirty: true,
+    });
+    useConverterStore.setState({
+      workshopForm: null,
+      sessionId: null,
+      modelUrl: null,
+      previewGlbUrl: null,
+      downloadUrl: null,
+      threemfDiskPath: null,
+    });
+    establishDocumentBaseline();
+    touched.clear();
+    touched.add("converter");
+    useProjectUi.setState({
+      name: forkedSnapshot.manifest.name,
+      entry: null,
+      draftId: forkedSnapshot.project.projectId,
+      limited: [],
+      centerOpen: false,
+    });
+    useWidgetStore.getState().setActiveTab("converter");
+  } finally { suppressed = false; }
+}
+/** Reopen a previously preserved original project, restoring its workflow state, save point, and file binding. */
+export function reopenPreservedProject(projectId: string): ProjectSnapshot | null {
+  suppressed = true;
+  try {
+    const restored = useProjectSessionStore.getState().reopenPreservedProject(projectId);
+    if (restored) {
+      touched.clear();
+      useWidgetStore.getState().setActiveTab("converter");
+    }
+    return restored;
+  } finally { suppressed = false; }
+}
 export async function recoverProject(record: RecoveryRecord) {
   await run("opening", async () => {
     const unavailable = (await projectAdapterRegistry.unavailable(record.snapshot)).map((doc) => doc.kind);

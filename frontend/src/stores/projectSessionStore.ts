@@ -19,6 +19,14 @@ export interface ProjectSavePoint {
   documentVersions: Record<string, string>;
 }
 
+export interface PreservedProjectMeta {
+  dirty: boolean;
+  savedRevisionId: string | null;
+  documentVersions: Record<string, string>;
+  savedDocumentVersions: Record<string, string> | null;
+  restoreWorkflow?: () => void;
+}
+
 function sameVersions(left: Record<string, string>, right: Record<string, string>) {
   return Object.keys(left).length === Object.keys(right).length
     && Object.keys(left).every(key => left[key] === right[key]);
@@ -52,6 +60,7 @@ export interface ProjectSessionState {
   lastError: string | null;
   snapshot: ProjectSnapshot | null;
   preservedSnapshots: Record<string, ProjectSnapshot>;
+  preservedMeta: Record<string, PreservedProjectMeta>;
   activate: (
     snapshot: ProjectSnapshot,
     options?: { savedRevisionId?: string | null; dirty?: boolean },
@@ -65,6 +74,9 @@ export interface ProjectSessionState {
     transformForkDocuments?: (
       documents: Record<string, WorkflowDocument>,
     ) => Record<string, WorkflowDocument>;
+    preserveMeta?: {
+      restoreWorkflow?: () => void;
+    };
   }) => {
     originalProjectId: string | null;
     originalSnapshot: ProjectSnapshot | null;
@@ -122,6 +134,7 @@ const INITIAL_STATE: Omit<
   lastError: null,
   snapshot: null,
   preservedSnapshots: {},
+  preservedMeta: {},
 };
 
 function cloneWorkflowDocuments(
@@ -194,6 +207,7 @@ export const useProjectSessionStore = create<ProjectSessionState>((set, get) => 
     copyNameSuffix = " (Flat Copy)",
     ensureOriginalDocuments,
     transformForkDocuments,
+    preserveMeta,
   }) => {
     const current = get();
     const nowIso = new Date().toISOString();
@@ -205,10 +219,23 @@ export const useProjectSessionStore = create<ProjectSessionState>((set, get) => 
       if (ensureOriginalDocuments) {
         originalSnapshot.documents = ensureOriginalDocuments(originalSnapshot.documents);
       }
+      const metaRecord: PreservedProjectMeta = {
+        dirty: current.dirty,
+        savedRevisionId: current.savedRevisionId,
+        documentVersions: { ...current.documentVersions },
+        savedDocumentVersions: current.savedDocumentVersions
+          ? { ...current.savedDocumentVersions }
+          : null,
+        restoreWorkflow: preserveMeta?.restoreWorkflow,
+      };
       set((state) => ({
         preservedSnapshots: {
           ...state.preservedSnapshots,
           [originalSnapshot!.manifest.projectId]: originalSnapshot!,
+        },
+        preservedMeta: {
+          ...state.preservedMeta,
+          [originalSnapshot!.manifest.projectId]: metaRecord,
         },
       }));
     }
@@ -302,11 +329,25 @@ export const useProjectSessionStore = create<ProjectSessionState>((set, get) => 
   reopenPreservedProject: (projectId) => {
     const preserved = get().preservedSnapshots[projectId] ?? null;
     if (!preserved) return null;
+    const meta = get().preservedMeta[projectId] ?? null;
     const restored = cloneProjectSnapshot(preserved);
+    const restoredDirty = meta ? meta.dirty : false;
+    const restoredSavedRevisionId = meta ? meta.savedRevisionId : restored.manifest.revisionId;
+    meta?.restoreWorkflow?.();
     get().activate(restored, {
-      savedRevisionId: restored.manifest.revisionId,
-      dirty: false,
+      savedRevisionId: restoredSavedRevisionId,
+      dirty: restoredDirty,
     });
+    if (meta) {
+      set({
+        documentVersions: { ...meta.documentVersions },
+        savedDocumentVersions: meta.savedDocumentVersions
+          ? { ...meta.savedDocumentVersions }
+          : null,
+        dirty: restoredDirty,
+        savedRevisionId: restoredSavedRevisionId,
+      });
+    }
     return restored;
   },
   markSaved: (revisionId) => {

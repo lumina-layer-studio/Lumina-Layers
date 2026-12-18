@@ -3,6 +3,7 @@ import Button from "../../components/ui/Button";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useConverterStore } from "../../stores/converter";
 import { useProjectSessionStore } from "../../stores/projectSessionStore";
+import { activateForkedProjectCopy, reopenPreservedProject, useProjectUi } from "../../project/controller";
 import type { JsonValue, ProjectSnapshot, WorkflowDocument } from "../../project/types";
 import type { WorkshopFormSelection } from "./workflowTypes";
 import {
@@ -30,6 +31,13 @@ const ConverterWorkshopFormInner: React.FC = () => {
   const setWorkshopForm = (next: typeof workshopForm) =>
     useConverterStore.setState({ workshopForm: next });
   const palette = useConverterStore((s) => s.palette);
+  const activeSnapshot = useProjectSessionStore((s) => s.snapshot);
+  const preservedSnapshots = useProjectSessionStore((s) => s.preservedSnapshots);
+  const preservedSourceProjectId =
+    activeSnapshot?.project.sourceProjectId &&
+    preservedSnapshots[activeSnapshot.project.sourceProjectId]
+      ? activeSnapshot.project.sourceProjectId
+      : null;
   const [duplicatedCopyNotice, setDuplicatedCopyNotice] = useState<{
     copyId: string;
     preservedForm: WorkshopFormSelection;
@@ -108,6 +116,23 @@ const ConverterWorkshopFormInner: React.FC = () => {
       return next;
     };
 
+    const liveConverter = useConverterStore.getState();
+    const preservedConverterData: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(liveConverter)) {
+      if (typeof value !== "function") {
+        preservedConverterData[key] = value;
+      }
+    }
+    preservedConverterData.workshopForm = preservedForm;
+
+    const liveProjectUi = useProjectUi.getState();
+    const preservedUiBinding = {
+      entry: liveProjectUi.entry,
+      name: liveProjectUi.name,
+      draftId: liveProjectUi.draftId,
+      limited: [...liveProjectUi.limited],
+    };
+
     const { originalProjectId, forkedSnapshot } = useProjectSessionStore
       .getState()
       .forkAsNewProject({
@@ -115,6 +140,17 @@ const ConverterWorkshopFormInner: React.FC = () => {
         copyNameSuffix: isZh ? "（基础平面副本）" : " (Flat Copy)",
         ensureOriginalDocuments: (docs) => patchConverterDocs(docs, serializedForm),
         transformForkDocuments: (docs) => patchConverterDocs(docs, null),
+        preserveMeta: {
+          restoreWorkflow: () => {
+            useConverterStore.setState(preservedConverterData as Partial<typeof liveConverter>);
+            useProjectUi.setState({
+              entry: preservedUiBinding.entry,
+              name: preservedUiBinding.name,
+              draftId: preservedUiBinding.draftId,
+              limited: preservedUiBinding.limited,
+            });
+          },
+        },
       });
 
     try {
@@ -142,21 +178,16 @@ const ConverterWorkshopFormInner: React.FC = () => {
 
   const openDuplicatedFlatCopy = () => {
     if (!duplicatedCopyNotice) return;
-    // Switch ProjectSessionStore to the independent forked flat project snapshot
-    // (new activeProjectId, new snapshot, incremented runtimeEpoch); original remains intact.
-    useProjectSessionStore.getState().activate(duplicatedCopyNotice.forkedSnapshot, {
-      savedRevisionId: null,
-      dirty: true,
-    });
-    useConverterStore.setState({
-      workshopForm: null,
-      sessionId: null,
-      modelUrl: null,
-      previewGlbUrl: null,
-      downloadUrl: null,
-      threemfDiskPath: null,
-    });
+    // Switch through the project controller to the independent forked flat project snapshot:
+    // unbinds any original file handle (entry = null), assigns independent flat-copy name,
+    // increments runtimeEpoch, and clears converter workshopForm while keeping original intact.
+    activateForkedProjectCopy(duplicatedCopyNotice.forkedSnapshot);
     setDuplicatedCopyNotice(null);
+  };
+
+  const handleReopenPreservedOriginal = () => {
+    if (!preservedSourceProjectId) return;
+    reopenPreservedProject(preservedSourceProjectId);
   };
 
   const selectForm = (formId: string) => {
@@ -226,6 +257,25 @@ const ConverterWorkshopFormInner: React.FC = () => {
           );
         })}
       </div>
+
+      {preservedSourceProjectId ? (
+        <div
+          role="status"
+          className="rounded-[8px] border border-[var(--surface-card-outline)] bg-[var(--surface-card)] p-2.5 text-xs flex flex-wrap items-center justify-between gap-2"
+        >
+          <span className="text-[var(--text-secondary)]">
+            {isZh
+              ? "当前为独立基础平面副本（已脱离原项目保存目标），原项目已完整保留。"
+              : "Editing independent flat copy (detached from original save target); original project is preserved."}
+          </span>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={handleReopenPreservedOriginal}
+            label={isZh ? "重新打开保留的原项目" : "Reopen Preserved Original Project"}
+          />
+        </div>
+      ) : null}
 
       {!exportGuard.allowed ? (
         <div

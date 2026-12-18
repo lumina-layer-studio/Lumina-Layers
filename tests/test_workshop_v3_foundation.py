@@ -1377,3 +1377,199 @@ def test_r4_p1_07_truncated_manifest_preserves_installed_version_floor_blocks_do
     )
     assert match_resp.status_code == 200
     assert match_resp.json()["candidates"] == []
+
+    # R5 P1-07: valid JSON empty object `{}` or missing required manifest fields
+    # MUST also be treated as corrupted (intact=False), never skipped as legacy!
+    for bad_payload in ("{}", '{"name": "broken-only-name"}'):
+        manifest_path.write_text(bad_payload, encoding="utf-8")
+        cat_resp2 = client.get("/api/workshop/v1/v3/catalog")
+        assert cat_resp2.status_code == 200
+        installed2 = cat_resp2.json()["installed"]
+        assert "lab.meter" in installed2
+        assert installed2["lab.meter"]["version"] == "2.0.0"
+        assert installed2["lab.meter"]["intact"] is False
+
+        match_resp2 = client.post(
+            "/api/workshop/v1/v3/hardware-match",
+            json={"device_model": "lab.box-v1", "platform": "web"},
+        )
+        assert match_resp2.status_code == 200
+        assert match_resp2.json()["candidates"] == []
+
+
+def test_r5_p0_01_foreign_gen12_ledger_swap_and_truncated_history_recovery_fail_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R5 P0-01: all 5 history/ledger integrity scenarios must enforce fail-closed revocations."""
+    import hashlib
+    import shutil
+    import api.routers.workshop as workshop_router
+
+    priv = Ed25519PrivateKey.generate()
+    pub = priv.public_key()
+    data_dir = tmp_path / "ws-r5-p0-01"
+    monkeypatch.setenv("LUMINA_WORKSHOP_DATA_DIR", str(data_dir))
+    monkeypatch.delenv("LUMINA_WORKSHOP_LOCAL_DEV", raising=False)
+
+    pkg = _build_v3_package(
+        tmp_path,
+        module_id="lab.meter",
+        version="1.0.0",
+        entry_code="export function activate() { return 'ok'; }",
+    )
+    installer = WorkshopInstaller(data_dir=data_dir)
+    installer.install_candidate(
+        pkg,
+        source="registry",
+        source_repository="https://registry.example",
+        official=True,
+    )
+    installer.activate("lab.meter", "1.0.0")
+
+    pkg_sha = hashlib.sha256(pkg.read_bytes()).hexdigest()
+    manifest_sha = hashlib.sha256(
+        (installer.version_path("lab.meter", "1.0.0") / "manifest.json").read_bytes()
+    ).hexdigest()
+
+    class _FakeRegClient:
+        _keys = {"k1": pub}
+
+    monkeypatch.setattr(workshop_router, "get_workshop_registry_client", lambda: _FakeRegClient())
+
+    def _mod(state: str, revocation: dict | None = None) -> dict:
+        m = _sample_v3_module(
+            "lab.meter",
+            "1.0.0",
+            device_models=["lab.box-v1"],
+            state=state,
+            revocation=revocation,
+        )
+        m["versions"][0]["sha256"] = pkg_sha
+        m["versions"][0]["manifestSha256"] = manifest_sha
+        return m
+
+    store = workshop_router._get_v3_registry_store()
+    reg_dir = data_dir / "v3-registry"
+    ledger_path = reg_dir / "v3-revocations.json"
+
+    idx10, sig10 = _sign_index(priv, "k1", _sample_v3_index(10, modules=[_mod("active")]))
+    store.ingest_signed_snapshot(index_bytes=idx10, signature_bytes=sig10)
+    gen10_ledger_backup = ledger_path.read_bytes()
+
+    idx11, sig11 = _sign_index(
+        priv,
+        "k1",
+        _sample_v3_index(
+            11,
+            modules=[
+                _mod(
+                    "blocked",
+                    {
+                        "reasonCode": "malware",
+                        "severity": "critical",
+                        "message": {"zh-CN": "严重撤销", "en-US": "Critical"},
+                    },
+                )
+            ],
+        ),
+    )
+    store.ingest_signed_snapshot(index_bytes=idx11, signature_bytes=sig11)
+
+    idx12, sig12 = _sign_index(priv, "k1", _sample_v3_index(12, modules=[_mod("active")]))
+    store.ingest_signed_snapshot(index_bytes=idx12, signature_bytes=sig12)
+
+    client = TestClient(create_app())
+
+    # 1. Complete gen-12: catalog 200 with gen-11 revocation preserved, match empty, JS 409
+    cat_ok = client.get("/api/workshop/v1/v3/catalog")
+    assert cat_ok.status_code == 200
+    assert "lab.meter@1.0.0" in cat_ok.json()["effective_revocations"]
+    match_ok = client.post(
+        "/api/workshop/v1/v3/hardware-match",
+        json={"device_model": "lab.box-v1", "platform": "web"},
+    )
+    assert match_ok.status_code == 200
+    assert match_ok.json()["candidates"] == []
+    assert client.get("/api/workshop/v1/v3/modules/lab.meter/1.0.0/assets/index.js").status_code == 409
+
+    # Backup clean gen-12 ledger for subsequent scenarios
+    gen12_ledger_backup = ledger_path.read_bytes()
+
+    # 2. Restore gen-10 ledger -> 503 everywhere
+    ledger_path.write_bytes(gen10_ledger_backup)
+    assert client.get("/api/workshop/v1/v3/catalog").status_code == 503
+    assert (
+        client.post(
+            "/api/workshop/v1/v3/hardware-match",
+            json={"device_model": "lab.box-v1", "platform": "web"},
+        ).status_code
+        == 503
+    )
+    assert client.get("/api/workshop/v1/v3/modules/lab.meter/1.0.0/assets/index.js").status_code == 503
+
+    # 3. Anti-example A: another empty cache ingests only the same signed gen-12;
+    #    replace local ledger with that native gen-12 ledger (same sequence & digest, empty revocations)
+    foreign_cache = tmp_path / "foreign-empty-cache"
+    foreign_store = WorkshopV3RegistryStore(keys={"k1": pub}, cache_dir=foreign_cache)
+    foreign_store.ingest_signed_snapshot(index_bytes=idx12, signature_bytes=sig12)
+    foreign_ledger_bytes = (foreign_cache / "v3-revocations.json").read_bytes()
+
+    ledger_path.write_bytes(foreign_ledger_bytes)
+    assert client.get("/api/workshop/v1/v3/catalog").status_code == 503
+    assert (
+        client.post(
+            "/api/workshop/v1/v3/hardware-match",
+            json={"device_model": "lab.box-v1", "platform": "web"},
+        ).status_code
+        == 503
+    )
+    assert client.get("/api/workshop/v1/v3/modules/lab.meter/1.0.0/assets/index.js").status_code == 503
+
+    # Even if attacker also tampers historyFloorSequence to 10 in foreign ledger,
+    # cryptographic replay of gen-10/11/12 MUST still reject the missing revocation!
+    import json as _json
+
+    forged = _json.loads(foreign_ledger_bytes.decode("utf-8"))
+    forged["historyFloorSequence"] = 10
+    forged["ingestedSequences"] = [10, 11, 12]
+    ledger_path.write_text(_json.dumps(forged), encoding="utf-8")
+    assert client.get("/api/workshop/v1/v3/catalog").status_code == 503
+    assert (
+        client.post(
+            "/api/workshop/v1/v3/hardware-match",
+            json={"device_model": "lab.box-v1", "platform": "web"},
+        ).status_code
+        == 503
+    )
+    assert client.get("/api/workshop/v1/v3/modules/lab.meter/1.0.0/assets/index.js").status_code == 503
+
+    # Restore clean ledger before next scenario
+    ledger_path.write_bytes(gen12_ledger_backup)
+    assert client.get("/api/workshop/v1/v3/catalog").status_code == 200
+
+    # 4. Anti-example B: truncate ledger, delete gen-10 & gen-11 keeping only gen-12 + v3-current.json,
+    #    then attempt explicit recovery with gen-13 (no explicit restoration entry) -> MUST reject & stay 503!
+    ledger_path.write_text("{", encoding="utf-8")
+    shutil.rmtree(reg_dir / "gen-10")
+    shutil.rmtree(reg_dir / "gen-11")
+    anchor_path = reg_dir / "v3-history-anchor.json"
+    if anchor_path.exists():
+        anchor_path.unlink()
+
+    idx13, sig13 = _sign_index(priv, "k1", _sample_v3_index(13, modules=[_mod("active")]))
+    with pytest.raises(WorkshopRegistryError):
+        workshop_router._get_v3_registry_store().ingest_signed_snapshot(
+            index_bytes=idx13,
+            signature_bytes=sig13,
+            allow_corrupted_recovery=True,
+        )
+    assert client.get("/api/workshop/v1/v3/catalog").status_code == 503
+    assert (
+        client.post(
+            "/api/workshop/v1/v3/hardware-match",
+            json={"device_model": "lab.box-v1", "platform": "web"},
+        ).status_code
+        == 503
+    )
+    assert client.get("/api/workshop/v1/v3/modules/lab.meter/1.0.0/assets/index.js").status_code == 503

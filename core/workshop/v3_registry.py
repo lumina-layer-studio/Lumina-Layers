@@ -172,6 +172,53 @@ class V3RegistryLoadResult:
     last_verified_at: str
 
 
+def _replay_revocations_from_indexes(
+    verified_indexes: list[RegistryV3Index],
+) -> dict[str, dict[str, Any]]:
+    """Deterministically replay cumulative revocations across ascending verified snapshots."""
+
+    reconstructed: dict[str, dict[str, Any]] = {}
+    for idx in verified_indexes:
+        for mod in idx.modules:
+            for ver in mod.versions:
+                if ver.state == "blocked" and ver.revocation is not None:
+                    key = f"{mod.module_id}@{ver.version}"
+                    existing = reconstructed.get(key)
+                    if existing is None or int(existing.get("revokedAtSequence", 0)) <= idx.sequence:
+                        reconstructed[key] = {
+                            "moduleId": mod.module_id,
+                            "version": ver.version,
+                            "reasonCode": ver.revocation.reason_code,
+                            "severity": ver.revocation.severity,
+                            "revokedAtSequence": idx.sequence,
+                        }
+        for entry in idx.revocations:
+            key = f"{entry.module_id}@{entry.version}"
+            if (
+                entry.restored_at_sequence is not None
+                and entry.restored_at_sequence > entry.revoked_at_sequence
+                and entry.restored_at_sequence <= idx.sequence
+            ):
+                existing = reconstructed.get(key)
+                if existing is not None and entry.restored_at_sequence > int(
+                    existing.get("revokedAtSequence", 0)
+                ):
+                    reconstructed.pop(key, None)
+            else:
+                existing = reconstructed.get(key)
+                if existing is None or entry.revoked_at_sequence >= int(
+                    existing.get("revokedAtSequence", 0)
+                ):
+                    reconstructed[key] = {
+                        "moduleId": entry.module_id,
+                        "version": entry.version,
+                        "reasonCode": entry.reason_code,
+                        "severity": entry.severity,
+                        "revokedAtSequence": entry.revoked_at_sequence,
+                    }
+    return reconstructed
+
+
 class V3RevocationLedger:
     """Monotonic persistent ledger preventing offline/old-snapshot revocation rollback.
 
@@ -180,22 +227,34 @@ class V3RevocationLedger:
     (never resetting the watermark to 0).
     """
 
-    def __init__(self, path: Path, *, lock_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        lock_path: Path | None = None,
+        keys: Mapping[str, Ed25519PublicKey] | None = None,
+    ) -> None:
         self._path = Path(path)
         self._lock_path = lock_path or (self._path.parent / ".v3-registry.lock")
+        self._keys: dict[str, Ed25519PublicKey] | None = dict(keys) if keys is not None else None
         self._highest_sequence: int = 0
         self._highest_index_sha256: str | None = None
+        self._history_floor_sequence: int | None = None
+        self._ingested_sequences: list[int] = []
         self._revoked: dict[str, dict[str, Any]] = {}
         self._corrupted: bool = False
         self._corruption_reason: str | None = None
         with _exclusive_file_lock(self._lock_path):
             self._load_unlocked()
 
+    def _history_anchor_path(self) -> Path:
+        return self._path.parent / "v3-history-anchor.json"
+
     def _has_prior_registry_state_unlocked(self) -> bool:
         parent = self._path.parent
         if not parent.exists():
             return False
-        if (parent / "v3-current.json").exists():
+        if (parent / "v3-current.json").exists() or self._history_anchor_path().exists():
             return True
         try:
             for entry in parent.iterdir():
@@ -205,28 +264,54 @@ class V3RevocationLedger:
             return True
         return False
 
-    def _inspect_disk_state_unlocked(self) -> tuple[int, dict[str, Any] | None, str | None]:
-        """Inspect sibling v3-current.json and gen-* directories for ledger consistency."""
+    def _inspect_disk_state_unlocked(
+        self,
+    ) -> tuple[int, int | None, dict[str, Any] | None, dict[str, Any] | None, str | None]:
+        """Inspect sibling v3-current.json, v3-history-anchor.json, and gen-* directories."""
 
         parent = self._path.parent
         if not parent.exists():
-            return 0, None, None
+            return 0, None, None, None, None
 
         known_floor = 0
+        min_gen_seq: int | None = None
         current_meta: dict[str, Any] | None = None
+        anchor_meta: dict[str, Any] | None = None
         meta_path = parent / "v3-current.json"
         if meta_path.exists():
             try:
                 parsed_meta = json.loads(meta_path.read_text(encoding="utf-8"))
                 if not isinstance(parsed_meta, dict):
-                    return 0, None, "v3-current.json root must be a JSON object"
+                    return 0, None, None, None, "v3-current.json root must be a JSON object"
                 cur_seq = parsed_meta.get("sequence")
                 if isinstance(cur_seq, bool) or not isinstance(cur_seq, int) or cur_seq < 0:
-                    return 0, None, "v3-current.json sequence is missing or invalid"
+                    return 0, None, None, None, "v3-current.json sequence is missing or invalid"
                 current_meta = parsed_meta
                 known_floor = max(known_floor, cur_seq)
             except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-                return 0, None, f"v3-current.json unreadable or malformed: {exc}"
+                return 0, None, None, None, f"v3-current.json unreadable or malformed: {exc}"
+
+        anchor_path = self._history_anchor_path()
+        if anchor_path.exists():
+            try:
+                parsed_anchor = json.loads(anchor_path.read_text(encoding="utf-8"))
+                if not isinstance(parsed_anchor, dict):
+                    return 0, None, current_meta, None, "v3-history-anchor.json root must be a JSON object"
+                anchor_high = parsed_anchor.get("highestSequence")
+                anchor_floor = parsed_anchor.get("historyFloorSequence")
+                if (
+                    isinstance(anchor_high, bool)
+                    or not isinstance(anchor_high, int)
+                    or anchor_high < 0
+                    or isinstance(anchor_floor, bool)
+                    or not isinstance(anchor_floor, int)
+                    or anchor_floor < 1
+                ):
+                    return 0, None, current_meta, None, "v3-history-anchor.json contains invalid sequence fields"
+                anchor_meta = parsed_anchor
+                known_floor = max(known_floor, anchor_high)
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                return 0, None, current_meta, None, f"v3-history-anchor.json unreadable or malformed: {exc}"
 
         try:
             for entry in parent.iterdir():
@@ -234,7 +319,9 @@ class V3RevocationLedger:
                     continue
                 suffix = entry.name[4:]
                 if suffix.isdigit():
-                    known_floor = max(known_floor, int(suffix))
+                    dir_seq = int(suffix)
+                    known_floor = max(known_floor, dir_seq)
+                    min_gen_seq = dir_seq if min_gen_seq is None else min(min_gen_seq, dir_seq)
                 idx_file = entry / "registry-v3.json"
                 if idx_file.is_file():
                     try:
@@ -245,14 +332,91 @@ class V3RevocationLedger:
                     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
                         pass
         except OSError as exc:
-            return known_floor, current_meta, f"failed to inspect v3 cache directory: {exc}"
+            return known_floor, min_gen_seq, current_meta, anchor_meta, f"failed to inspect v3 cache directory: {exc}"
 
-        return known_floor, current_meta, None
+        return known_floor, min_gen_seq, current_meta, anchor_meta, None
+
+    def _verify_local_history_against_ledger_unlocked(
+        self,
+        *,
+        seq: int,
+        entries: Mapping[str, Any],
+        required_sequences: set[int],
+    ) -> str | None:
+        """Cross-check ledger revocations against all verified signed local gen-* files."""
+
+        if self._keys is None or seq <= 0:
+            return None
+        parent = self._path.parent
+        if not parent.exists():
+            return "v3 cache directory missing during history verification"
+
+        verified_by_seq: dict[int, RegistryV3Index] = {}
+        try:
+            dir_entries = sorted(parent.iterdir(), key=lambda p: p.name)
+        except OSError as exc:
+            return f"failed to read v3 cache directory: {exc}"
+
+        for entry in dir_entries:
+            if not entry.name.startswith("gen-"):
+                continue
+            if not entry.is_dir():
+                return f"historical v3 generation entry {entry.name} is not a directory"
+            suffix = entry.name[4:]
+            if not suffix.isdigit():
+                return f"historical v3 generation directory {entry.name} has invalid sequence suffix"
+            dir_seq = int(suffix)
+            idx_path = entry / "registry-v3.json"
+            sig_path = entry / "registry-v3.sig"
+            if not idx_path.is_file() or not sig_path.is_file():
+                return f"historical v3 generation {entry.name} is missing index or signature file"
+            try:
+                idx_bytes = idx_path.read_bytes()
+                sig_bytes = sig_path.read_bytes()
+                verify_registry_signature(idx_bytes, sig_bytes, self._keys)
+                parsed = parse_v3_index(idx_bytes)
+            except (OSError, WorkshopRegistryError) as exc:
+                return f"historical v3 generation {entry.name} failed verification: {exc}"
+            if parsed.sequence != dir_seq:
+                return f"historical v3 generation {entry.name} sequence mismatch ({parsed.sequence} != {dir_seq})"
+            verified_by_seq[dir_seq] = parsed
+
+        for req_seq in sorted(required_sequences):
+            if req_seq not in verified_by_seq:
+                return f"missing verified signed historical generation gen-{req_seq}"
+
+        if not verified_by_seq:
+            return None
+
+        replayed = _replay_revocations_from_indexes(
+            [verified_by_seq[s] for s in sorted(verified_by_seq)]
+        )
+        for key, expected in replayed.items():
+            actual = entries.get(key)
+            if not isinstance(actual, dict):
+                return (
+                    f"v3 revocation ledger is missing historical revocation {key} "
+                    f"(revoked at sequence {expected.get('revokedAtSequence')})"
+                )
+            actual_seq = actual.get("revokedAtSequence")
+            expected_seq = expected.get("revokedAtSequence", 0)
+            if (
+                isinstance(actual_seq, bool)
+                or not isinstance(actual_seq, int)
+                or actual_seq < int(expected_seq)
+            ):
+                return (
+                    f"v3 revocation ledger has stale revocation sequence for {key} "
+                    f"({actual_seq} < {expected_seq})"
+                )
+        return None
 
     def _load_unlocked(self) -> None:
         self._corrupted = False
         self._corruption_reason = None
-        known_floor, current_meta, disk_error = self._inspect_disk_state_unlocked()
+        known_floor, min_gen_seq, current_meta, anchor_meta, disk_error = (
+            self._inspect_disk_state_unlocked()
+        )
         if not self._path.exists():
             if self._has_prior_registry_state_unlocked() or disk_error is not None:
                 self._corrupted = True
@@ -263,6 +427,8 @@ class V3RevocationLedger:
                 return
             self._highest_sequence = 0
             self._highest_index_sha256 = None
+            self._history_floor_sequence = None
+            self._ingested_sequences = []
             self._revoked = {}
             return
         try:
@@ -291,6 +457,24 @@ class V3RevocationLedger:
             self._corrupted = True
             self._corruption_reason = "ledger highestSequenceIndexSha256 is invalid"
             return
+        ledger_floor = raw.get("historyFloorSequence")
+        if ledger_floor is not None and (
+            isinstance(ledger_floor, bool) or not isinstance(ledger_floor, int) or ledger_floor < 1
+        ):
+            self._corrupted = True
+            self._corruption_reason = "ledger historyFloorSequence is invalid"
+            return
+        raw_ingested = raw.get("ingestedSequences")
+        ingested_sequences: list[int] = []
+        if raw_ingested is not None:
+            if not isinstance(raw_ingested, list) or any(
+                isinstance(item, bool) or not isinstance(item, int) or item < 1
+                for item in raw_ingested
+            ):
+                self._corrupted = True
+                self._corruption_reason = "ledger ingestedSequences is invalid"
+                return
+            ingested_sequences = sorted(set(raw_ingested))
         if disk_error is not None:
             self._corrupted = True
             self._corruption_reason = disk_error
@@ -301,6 +485,13 @@ class V3RevocationLedger:
                 f"v3 revocation ledger sequence ({seq}) lags behind cached state ({known_floor})"
             )
             return
+
+        required_sequences: set[int] = set(ingested_sequences)
+        if seq > 0:
+            required_sequences.add(seq)
+        if ledger_floor is not None:
+            required_sequences.add(ledger_floor)
+
         if current_meta is not None:
             cur_seq = current_meta.get("sequence")
             if cur_seq != seq:
@@ -317,21 +508,99 @@ class V3RevocationLedger:
                         "v3 revocation ledger digest does not match current snapshot digest"
                     )
                     return
+            cur_floor = current_meta.get("historyFloorSequence")
+            if isinstance(cur_floor, int) and not isinstance(cur_floor, bool) and cur_floor >= 1:
+                required_sequences.add(cur_floor)
+                if ledger_floor is not None and ledger_floor != cur_floor:
+                    self._corrupted = True
+                    self._corruption_reason = (
+                        f"v3 revocation ledger historyFloorSequence ({ledger_floor}) "
+                        f"does not match current snapshot floor ({cur_floor})"
+                    )
+                    return
+            cur_ingested = current_meta.get("ingestedSequences")
+            if isinstance(cur_ingested, list):
+                for item in cur_ingested:
+                    if isinstance(item, int) and not isinstance(item, bool) and item >= 1:
+                        required_sequences.add(item)
+
+        if anchor_meta is not None:
+            anchor_floor = anchor_meta.get("historyFloorSequence")
+            if isinstance(anchor_floor, int) and not isinstance(anchor_floor, bool) and anchor_floor >= 1:
+                required_sequences.add(anchor_floor)
+                if ledger_floor is not None and ledger_floor != anchor_floor:
+                    self._corrupted = True
+                    self._corruption_reason = (
+                        f"v3 revocation ledger historyFloorSequence ({ledger_floor}) "
+                        f"does not match history anchor floor ({anchor_floor})"
+                    )
+                    return
+            anchor_ingested = anchor_meta.get("ingestedSequences")
+            if isinstance(anchor_ingested, list):
+                for item in anchor_ingested:
+                    if isinstance(item, int) and not isinstance(item, bool) and item >= 1:
+                        required_sequences.add(item)
+
+        if min_gen_seq is not None and ledger_floor is not None and min_gen_seq < ledger_floor:
+            self._corrupted = True
+            self._corruption_reason = (
+                f"v3 revocation ledger historyFloorSequence ({ledger_floor}) "
+                f"excludes earlier local generation gen-{min_gen_seq}"
+            )
+            return
+
+        history_err = self._verify_local_history_against_ledger_unlocked(
+            seq=seq,
+            entries=entries,
+            required_sequences=required_sequences,
+        )
+        if history_err is not None:
+            self._corrupted = True
+            self._corruption_reason = history_err
+            return
+
         self._highest_sequence = seq
         self._highest_index_sha256 = idx_sha
+        if ledger_floor is not None:
+            self._history_floor_sequence = ledger_floor
+        elif required_sequences:
+            self._history_floor_sequence = min(required_sequences)
+        else:
+            self._history_floor_sequence = None
+        self._ingested_sequences = sorted(required_sequences)
         self._revoked = dict(entries)
 
     def _save_unlocked(self) -> None:
+        if self._highest_sequence > 0:
+            if self._history_floor_sequence is None:
+                self._history_floor_sequence = self._highest_sequence
+            if self._highest_sequence not in self._ingested_sequences:
+                self._ingested_sequences = sorted(
+                    set(self._ingested_sequences) | {self._highest_sequence}
+                )
         payload = json.dumps(
             {
                 "highestSequence": self._highest_sequence,
                 "highestSequenceIndexSha256": self._highest_index_sha256,
+                "historyFloorSequence": self._history_floor_sequence,
+                "ingestedSequences": self._ingested_sequences,
                 "revoked": self._revoked,
             },
             sort_keys=True,
             indent=2,
         ).encode("utf-8")
         _fsync_atomic_write(self._path, payload)
+        if self._highest_sequence > 0 and self._history_floor_sequence is not None:
+            anchor_payload = json.dumps(
+                {
+                    "highestSequence": self._highest_sequence,
+                    "historyFloorSequence": self._history_floor_sequence,
+                    "ingestedSequences": self._ingested_sequences,
+                },
+                sort_keys=True,
+                indent=2,
+            ).encode("utf-8")
+            _fsync_atomic_write(self._history_anchor_path(), anchor_payload)
 
     def _ensure_healthy_unlocked(self) -> None:
         if self._corrupted:
@@ -376,6 +645,8 @@ class V3RevocationLedger:
         recovery_floor_sequence: int = 0,
         known_floor_sequence: int = 0,
         historical_revocations: Mapping[str, dict[str, Any]] | None = None,
+        recovered_history_floor: int | None = None,
+        recovered_ingested_sequences: list[int] | None = None,
     ) -> None:
         """Advance watermark monotonically while caller holds the exclusive lock."""
 
@@ -395,6 +666,18 @@ class V3RevocationLedger:
             self._corruption_reason = None
             self._highest_sequence = index.sequence
             self._highest_index_sha256 = index_sha256
+            if recovered_history_floor is not None:
+                self._history_floor_sequence = (
+                    recovered_history_floor
+                    if self._history_floor_sequence is None
+                    else min(self._history_floor_sequence, recovered_history_floor)
+                )
+            if recovered_ingested_sequences:
+                self._ingested_sequences = sorted(
+                    set(self._ingested_sequences) | set(recovered_ingested_sequences) | {index.sequence}
+                )
+            else:
+                self._ingested_sequences = sorted(set(self._ingested_sequences) | {index.sequence})
             merged_prior: dict[str, dict[str, Any]] = dict(self._revoked)
             if historical_revocations:
                 for key, item in historical_revocations.items():
@@ -423,6 +706,9 @@ class V3RevocationLedger:
             self._highest_sequence = index.sequence
             if index_sha256 is not None:
                 self._highest_index_sha256 = index_sha256
+            if self._history_floor_sequence is None:
+                self._history_floor_sequence = index.sequence
+            self._ingested_sequences = sorted(set(self._ingested_sequences) | {index.sequence})
 
         # Record any blocked versions from modules list
         for mod in index.modules:
@@ -506,6 +792,7 @@ class WorkshopV3RegistryStore:
         self._ledger = V3RevocationLedger(
             self._cache_dir / "v3-revocations.json",
             lock_path=self._lock_path,
+            keys=self._keys,
         )
 
     @property
@@ -547,15 +834,50 @@ class WorkshopV3RegistryStore:
                 pass
         return floor
 
+    def _read_history_requirements_unlocked(self) -> tuple[int | None, set[int]]:
+        """Read trusted history floor and previously ingested sequences from surviving metadata."""
+
+        floors: list[int] = []
+        required: set[int] = set()
+        for meta_path in (
+            self._current_meta_path(),
+            self._cache_dir / "v3-history-anchor.json",
+            self._cache_dir / "v3-revocations.json",
+        ):
+            if not meta_path.exists():
+                continue
+            try:
+                raw = json.loads(meta_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            if not isinstance(raw, dict):
+                continue
+            floor_val = raw.get("historyFloorSequence")
+            if isinstance(floor_val, int) and not isinstance(floor_val, bool) and floor_val >= 1:
+                floors.append(floor_val)
+                required.add(floor_val)
+            seq_val = raw.get("sequence")
+            if isinstance(seq_val, int) and not isinstance(seq_val, bool) and seq_val >= 1:
+                required.add(seq_val)
+            high_val = raw.get("highestSequence")
+            if isinstance(high_val, int) and not isinstance(high_val, bool) and high_val >= 1:
+                required.add(high_val)
+            ingested = raw.get("ingestedSequences")
+            if isinstance(ingested, list):
+                for item in ingested:
+                    if isinstance(item, int) and not isinstance(item, bool) and item >= 1:
+                        required.add(item)
+        return (min(floors) if floors else None), required
+
     def _reconstruct_historical_revocations_unlocked(
         self,
         *,
         known_floor: int = 0,
-    ) -> dict[str, dict[str, Any]]:
+    ) -> tuple[dict[str, dict[str, Any]], int | None, list[int]]:
         """Replay all verified signed gen-* snapshots in ascending sequence order.
 
         Fail-closed: never skip any generation directory with missing or unverifiable
-        index/signature files, nor any gap in the historical generation chain.
+        index/signature files, nor any gap from the trusted history floor to the current floor.
         """
 
         if not self._cache_dir.exists():
@@ -563,7 +885,13 @@ class WorkshopV3RegistryStore:
                 raise WorkshopRegistryError(
                     "historical v3 cache directory missing during recovery; cannot verify prior revocations"
                 )
-            return {}
+            return {}, None, []
+
+        trusted_history_floor, required_sequences = self._read_history_requirements_unlocked()
+        if known_floor > 0 and trusted_history_floor is None:
+            raise WorkshopRegistryError(
+                "trusted v3 history floor metadata is missing during recovery; cannot verify prior revocations"
+            )
 
         verified_by_seq: dict[int, RegistryV3Index] = {}
         for entry in sorted(self._cache_dir.iterdir(), key=lambda p: p.name):
@@ -626,56 +954,24 @@ class WorkshopV3RegistryStore:
             raise WorkshopRegistryError(
                 f"missing verified signed generation for floor gen-{known_floor} during recovery"
             )
-        if verified_by_seq:
-            min_seq = min(verified_by_seq)
-            max_seq = max(verified_by_seq)
-            for seq in range(min_seq, max_seq + 1):
-                if seq not in verified_by_seq:
-                    raise WorkshopRegistryError(
-                        f"incomplete historical v3 generation chain during recovery: missing verified gen-{seq} between {min_seq} and {max_seq}"
-                    )
+        if trusted_history_floor is not None and trusted_history_floor not in verified_by_seq:
+            raise WorkshopRegistryError(
+                f"missing verified signed history start gen-{trusted_history_floor} during recovery"
+            )
+        for req_seq in sorted(required_sequences):
+            if req_seq not in verified_by_seq:
+                raise WorkshopRegistryError(
+                    f"incomplete historical v3 generation chain during recovery: missing verified gen-{req_seq}"
+                )
 
         verified_indexes = [verified_by_seq[seq] for seq in sorted(verified_by_seq)]
-        reconstructed: dict[str, dict[str, Any]] = {}
-        for idx in verified_indexes:
-            for mod in idx.modules:
-                for ver in mod.versions:
-                    if ver.state == "blocked" and ver.revocation is not None:
-                        key = f"{mod.module_id}@{ver.version}"
-                        existing = reconstructed.get(key)
-                        if existing is None or int(existing.get("revokedAtSequence", 0)) <= idx.sequence:
-                            reconstructed[key] = {
-                                "moduleId": mod.module_id,
-                                "version": ver.version,
-                                "reasonCode": ver.revocation.reason_code,
-                                "severity": ver.revocation.severity,
-                                "revokedAtSequence": idx.sequence,
-                            }
-            for entry in idx.revocations:
-                key = f"{entry.module_id}@{entry.version}"
-                if (
-                    entry.restored_at_sequence is not None
-                    and entry.restored_at_sequence > entry.revoked_at_sequence
-                    and entry.restored_at_sequence <= idx.sequence
-                ):
-                    existing = reconstructed.get(key)
-                    if existing is not None and entry.restored_at_sequence > int(
-                        existing.get("revokedAtSequence", 0)
-                    ):
-                        reconstructed.pop(key, None)
-                else:
-                    existing = reconstructed.get(key)
-                    if existing is None or entry.revoked_at_sequence >= int(
-                        existing.get("revokedAtSequence", 0)
-                    ):
-                        reconstructed[key] = {
-                            "moduleId": entry.module_id,
-                            "version": entry.version,
-                            "reasonCode": entry.reason_code,
-                            "severity": entry.severity,
-                            "revokedAtSequence": entry.revoked_at_sequence,
-                        }
-        return reconstructed
+        reconstructed = _replay_revocations_from_indexes(verified_indexes)
+        effective_history_floor = (
+            min(trusted_history_floor, min(verified_by_seq))
+            if trusted_history_floor is not None and verified_by_seq
+            else (min(verified_by_seq) if verified_by_seq else trusted_history_floor)
+        )
+        return reconstructed, effective_history_floor, sorted(verified_by_seq)
 
     def ingest_signed_snapshot(
         self,
@@ -695,11 +991,15 @@ class WorkshopV3RegistryStore:
         with _exclusive_file_lock(self._lock_path):
             known_floor = self._read_current_sequence_floor_unlocked()
             effective_floor = max(known_floor, recovery_min_sequence or 0)
-            historical_revocations = (
-                self._reconstruct_historical_revocations_unlocked(known_floor=known_floor)
-                if allow_corrupted_recovery
-                else None
-            )
+            historical_revocations: dict[str, dict[str, Any]] | None = None
+            recovered_history_floor: int | None = None
+            recovered_ingested_sequences: list[int] | None = None
+            if allow_corrupted_recovery:
+                (
+                    historical_revocations,
+                    recovered_history_floor,
+                    recovered_ingested_sequences,
+                ) = self._reconstruct_historical_revocations_unlocked(known_floor=known_floor)
             self._ledger.ingest_signed_index_unlocked(
                 index,
                 index_sha256=index_sha256,
@@ -707,6 +1007,8 @@ class WorkshopV3RegistryStore:
                 recovery_floor_sequence=effective_floor,
                 known_floor_sequence=known_floor,
                 historical_revocations=historical_revocations,
+                recovered_history_floor=recovered_history_floor,
+                recovered_ingested_sequences=recovered_ingested_sequences,
             )
 
             now_iso = datetime.now(timezone.utc).isoformat()
@@ -720,6 +1022,8 @@ class WorkshopV3RegistryStore:
             meta = {
                 "sequence": index.sequence,
                 "indexSha256": index_sha256,
+                "historyFloorSequence": self._ledger._history_floor_sequence,
+                "ingestedSequences": list(self._ledger._ingested_sequences),
                 "indexFile": str(index_path),
                 "sigFile": str(sig_path),
                 "verifiedAt": now_iso,

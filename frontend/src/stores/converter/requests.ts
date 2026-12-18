@@ -1,6 +1,11 @@
 import type { ColorReplacementItem, LutColorEntry, PaletteEntry } from "../../api/types";
 import { svgHoleCompensationOptions } from "../../constants/svgHoleCompensation";
 import { computeAutoHeightMap, reliefHeightKey, toAbsoluteReliefHeightMap } from "../../utils/colorUtils";
+import { ensureWorkshopV3Bootstrapped } from "../../workshop/v3/bootstrap";
+import {
+  buildWorkflowSnapshotFromConverter,
+  generateActiveFormPlan,
+} from "../../workshop/v3/workflowBridge";
 import type { SettingsState } from "../settingsStore";
 import { newestEditorContentRevision } from "./editorRevision";
 import { externalSpoolMaterial, scopedNativeFilamentProfiles } from "./nativeMaterialSelection";
@@ -141,6 +146,53 @@ export function buildPreviewParams(
       ? { replacement_regions: previewReplacementRegions }
       : {}),
     ...buildSurfaceParams(state),
+  };
+}
+
+export async function buildPreviewParamsWithWorkshopForm(
+  state: ConverterState,
+  settings: SettingsState,
+  sourceParams: SourceParams,
+  previewReplacementRegions: ColorReplacementItem[],
+  signal?: AbortSignal,
+) {
+  const basePreviewParams = buildPreviewParams(
+    state,
+    settings,
+    sourceParams,
+    previewReplacementRegions,
+  );
+  if (!state.workshopForm) {
+    return basePreviewParams;
+  }
+  ensureWorkshopV3Bootstrapped();
+  const formSnapshot = buildWorkflowSnapshotFromConverter(
+    {
+      imageFile: state.imageFile,
+      target_width_mm: state.target_width_mm,
+      target_height_mm: state.aspectRatio
+        ? state.target_width_mm / state.aspectRatio
+        : state.target_width_mm,
+      face_orientation: state.face_orientation === "up" ? "up" : "down",
+      layer_height_mm: state.layer_height_mm ?? 0.08,
+      workshopForm: state.workshopForm,
+      palette: (state.palette ?? []).map((entry, idx) => ({
+        hex: entry.matched_hex || entry.quantized_hex || "",
+        name: `Slot ${idx + 1}`,
+      })),
+    },
+    Math.max(1, Number.parseInt(String(state.source_version || "1"), 10) || 1),
+  );
+  const plan = await generateActiveFormPlan(
+    formSnapshot,
+    signal ?? new AbortController().signal,
+  );
+  if (!plan) {
+    return basePreviewParams;
+  }
+  return {
+    ...basePreviewParams,
+    workshop_form_plan: plan as unknown as Record<string, unknown>,
   };
 }
 

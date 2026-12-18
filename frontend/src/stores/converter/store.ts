@@ -1,9 +1,5 @@
 import { generatedSceneInputsChanged } from "./document";
-import {
-  buildWorkflowSnapshotFromConverter,
-  evaluateWorkshopFormExportGuard,
-  generateActiveFormPlan,
-} from "../../workshop/v3/workflowBridge";
+import { evaluateWorkshopFormExportGuard } from "../../workshop/v3/workflowBridge";
 import { create, type StateCreator } from "zustand";
 import { invalidatePreviewRequest } from "../previewRequestCoordinator";
 import { boundProjectResources, captureProjectSettings, resolveConverterSettings, withCurrentConverterCatalogs } from "./project";
@@ -164,7 +160,7 @@ import {
   type PreviewCommitGuard,
   type PreviewCommitOwner,
 } from "./previewCommitGuard";
-import { buildMissingAutoReliefHeightMap,buildPreviewParams } from "./requests";
+import { buildMissingAutoReliefHeightMap, buildPreviewParamsWithWorkshopForm } from "./requests";
 import {
   effectiveConverterLayerHeight,
   converterWireProcess,
@@ -7311,34 +7307,13 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           });
           return;
         }
-        const basePreviewParams = buildPreviewParams(state, useSettingsStore.getState(), sourceParams, previewReplacementRegions);
-        let workshopFormPlanPayload: Record<string, unknown> | undefined;
-        if (state.workshopForm) {
-          const formSnapshot = buildWorkflowSnapshotFromConverter(
-            {
-              imageFile: state.imageFile,
-              target_width_mm: state.target_width_mm,
-              target_height_mm: state.aspectRatio
-                ? state.target_width_mm / state.aspectRatio
-                : state.target_width_mm,
-              face_orientation: state.face_orientation === "up" ? "up" : "down",
-              layer_height_mm: state.layer_height_mm ?? 0.08,
-              workshopForm: state.workshopForm,
-              palette: (state.palette ?? []).map((entry, idx) => ({
-                hex: entry.matched_hex || entry.quantized_hex || "",
-                name: `Slot ${idx + 1}`,
-              })),
-            },
-            Math.max(1, Number.parseInt(String(state.source_version || "1"), 10) || 1),
-          );
-          const plan = await generateActiveFormPlan(formSnapshot, signal);
-          if (plan) {
-            workshopFormPlanPayload = plan as unknown as Record<string, unknown>;
-          }
-        }
-        const previewParams = workshopFormPlanPayload
-          ? { ...basePreviewParams, workshop_form_plan: workshopFormPlanPayload }
-          : basePreviewParams;
+        const previewParams = await buildPreviewParamsWithWorkshopForm(
+          state,
+          useSettingsStore.getState(),
+          sourceParams,
+          previewReplacementRegions,
+          signal,
+        );
         _logPreviewTimer("request sent");
         _previewClientLog("preview: request sent", {
           source_kind: sourceParams.source_kind,

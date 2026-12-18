@@ -295,7 +295,13 @@ function createNativeSerialBridge({
     }
 
     const controller = new AbortController();
-    selectionInFlight = controller;
+    const pendingSelection = {
+      controller,
+      ownerInstanceId,
+      webContentsId: event.sender?.id ?? -1,
+      cancelledByRevocation: false,
+    };
+    selectionInFlight = pendingSelection;
     const frame = event.senderFrame;
     const frameUrl = frame?.url;
     watchSender(event.sender);
@@ -304,6 +310,9 @@ function createNativeSerialBridge({
       const listed = await listPorts();
       if (!listed.ok) {
         return { status: "error", error: listed.error };
+      }
+      if (pendingSelection.cancelledByRevocation) {
+        return { status: "error", error: "serial_owner_unauthorized" };
       }
       if (
         controller.signal.aborted
@@ -329,15 +338,51 @@ function createNativeSerialBridge({
         };
       });
 
-      const selectedPath = await pickPort(event, pickerItems, controller.signal);
+      const picked = await pickPort(event, pickerItems, controller.signal);
+      if (pendingSelection.cancelledByRevocation) {
+        return { status: "error", error: "serial_owner_unauthorized" };
+      }
       if (
-        !selectedPath
-        || controller.signal.aborted
+        controller.signal.aborted
         || !isTrustedIpcSender(event)
         || event.senderFrame !== frame
         || frame?.url !== frameUrl
       ) {
         return { status: "cancelled" };
+      }
+
+      if (picked && typeof picked === "object") {
+        if (picked.status === "no_ports") {
+          return { status: "error", error: "serial_no_ports" };
+        }
+        if (picked.status === "all_ports_busy") {
+          return { status: "error", error: "serial_all_ports_busy" };
+        }
+        if (picked.status === "cancelled") {
+          return { status: "cancelled" };
+        }
+      }
+
+      const selectedPath =
+        typeof picked === "string"
+          ? picked
+          : picked && typeof picked === "object" && picked.status === "selected" && typeof picked.path === "string"
+            ? picked.path
+            : null;
+      if (!selectedPath) {
+        return { status: "cancelled" };
+      }
+
+      // Re-verify owner authorization AFTER picker resolves and BEFORE minting any lease
+      // so revocations occurring while the picker dialog was open are strictly enforced.
+      const postPickAuth = await checkOwnerAuthorized({
+        event,
+        ownerInstanceId,
+        operation: "request_lease",
+        authContext,
+      });
+      if (!postPickAuth.ok) {
+        return { status: "error", error: postPickAuth.error };
       }
 
       const chosen = listed.ports.find((item) => item.path === selectedPath);
@@ -416,7 +461,7 @@ function createNativeSerialBridge({
         error: normalizeSerialWorkerError(error, "serial_list_failed"),
       };
     } finally {
-      if (selectionInFlight === controller) {
+      if (selectionInFlight === pendingSelection) {
         selectionInFlight = null;
       }
     }
@@ -500,6 +545,15 @@ function createNativeSerialBridge({
   async function openLease(event, leaseHandle, options = {}) {
     const { lease, error } = validateLeaseAccess(event, leaseHandle);
     if (error) return { status: "error", error };
+    const openAuth = await checkOwnerAuthorized({
+      event,
+      ownerInstanceId: lease.ownerInstanceId,
+      operation: "open_lease",
+    });
+    if (!openAuth.ok) {
+      await releaseLeaseRecord(lease, "owner_revoked");
+      return { status: "error", error: openAuth.error };
+    }
     if (lease.openState === "open" || lease.openState === "opening") {
       return { status: "error", error: "lease_already_open" };
     }
@@ -714,6 +768,10 @@ function createNativeSerialBridge({
   }
 
   async function releaseOwnerByHost(ownerInstanceId, reason = "owner_revoked") {
+    if (selectionInFlight && selectionInFlight.ownerInstanceId === ownerInstanceId) {
+      selectionInFlight.cancelledByRevocation = true;
+      selectionInFlight.controller.abort();
+    }
     const matching = Array.from(leasesByHandle.values()).filter(
       (lease) => lease.ownerInstanceId === ownerInstanceId,
     );
@@ -733,6 +791,14 @@ function createNativeSerialBridge({
     if (!auth.ok) {
       return { status: "error", error: auth.error };
     }
+    if (
+      selectionInFlight
+      && selectionInFlight.ownerInstanceId === ownerInstanceId
+      && selectionInFlight.webContentsId === (event.sender?.id ?? -1)
+    ) {
+      selectionInFlight.cancelledByRevocation = true;
+      selectionInFlight.controller.abort();
+    }
     const matching = Array.from(leasesByHandle.values()).filter(
       (lease) => lease.webContents === event.sender && lease.ownerInstanceId === ownerInstanceId,
     );
@@ -741,8 +807,8 @@ function createNativeSerialBridge({
   }
 
   async function releaseByWebContentsId(webContentsId, reason) {
-    if (selectionInFlight) {
-      selectionInFlight.abort();
+    if (selectionInFlight && selectionInFlight.webContentsId === webContentsId) {
+      selectionInFlight.controller.abort();
       selectionInFlight = null;
     }
     const matching = Array.from(leasesByEndpoint.values()).filter(
@@ -755,7 +821,7 @@ function createNativeSerialBridge({
 
   async function dispose() {
     if (selectionInFlight) {
-      selectionInFlight.abort();
+      selectionInFlight.controller.abort();
       selectionInFlight = null;
     }
     const all = Array.from(leasesByEndpoint.values()).filter((lease) => !lease.released);
@@ -896,7 +962,7 @@ function createHostSerialOwnerAuthorizer({
   async function authorizeOwner({ event = null, ownerInstanceId, operation }) {
     const callerWebContentsId = typeof event?.sender?.id === "number" ? event.sender.id : null;
     if (ownerInstanceId === probeOwnerId) {
-      if (operation === "request_lease" || operation === "release_owner") {
+      if (operation === "request_lease" || operation === "open_lease" || operation === "release_owner") {
         return { ok: true };
       }
       return { ok: false, error: "probe_owner_cannot_receive_handoff" };
@@ -912,7 +978,10 @@ function createHostSerialOwnerAuthorizer({
     ) {
       return { ok: false, error: "serial_owner_unauthorized" };
     }
-    if (typeof verifyPluginOwner === "function" && (operation === "request_lease" || operation === "handoff")) {
+    if (
+      typeof verifyPluginOwner === "function"
+      && (operation === "request_lease" || operation === "open_lease" || operation === "handoff")
+    ) {
       const stillValid = await verifyPluginOwner({
         moduleId: entry.moduleId,
         version: entry.version,
@@ -944,6 +1013,50 @@ function createHostSerialOwnerAuthorizer({
   };
 }
 
+/**
+ * Production port picker logic shared by `electron/main.cjs` and tests.
+ * Distinguishes `no_ports`, `all_ports_busy`, `cancelled`, and `selected`.
+ */
+function createNativeSerialPortPicker({ showMessageBox, getLang = () => "en" }) {
+  return async function pickNativeSerialPort(_event, ports, signal) {
+    if (signal?.aborted) {
+      return { status: "cancelled" };
+    }
+    if (!Array.isArray(ports) || ports.length === 0) {
+      return { status: "no_ports" };
+    }
+    const available = ports.filter((item) => !item.busy);
+    if (available.length === 0) {
+      return { status: "all_ports_busy" };
+    }
+    const isZh = getLang() === "zh";
+    const buttons = [
+      ...available.map((item) => `${item.displayLabel} (${item.path})`),
+      isZh ? "取消" : "Cancel",
+    ];
+    const cancelId = buttons.length - 1;
+    const options = {
+      type: "question",
+      title: isZh ? "选择空闲测色设备" : "Select an idle colorimeter device",
+      message: isZh
+        ? "请选择要连接的空闲测色硬件串口"
+        : "Choose an idle serial port for your colorimeter",
+      detail: isZh
+        ? "仅选择空闲测色设备，勿选正在打印的设备、烧录器或控制台。"
+        : "Select only an idle colorimeter. Do not choose an active printer, programmer, or console.",
+      buttons,
+      cancelId,
+      defaultId: cancelId,
+      noLink: true,
+    };
+    const result = await showMessageBox(options);
+    if (signal?.aborted || !result || result.response < 0 || result.response >= available.length) {
+      return { status: "cancelled" };
+    }
+    return { status: "selected", path: available[result.response].path };
+  };
+}
+
 module.exports = {
   LEASE_EVENT_CHANNEL_PREFIX,
   leaseEventChannel,
@@ -954,4 +1067,5 @@ module.exports = {
   formatSafePortLabel,
   createNativeSerialBridge,
   createHostSerialOwnerAuthorizer,
+  createNativeSerialPortPicker,
 };

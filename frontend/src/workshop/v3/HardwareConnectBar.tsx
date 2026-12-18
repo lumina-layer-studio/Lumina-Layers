@@ -456,6 +456,22 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
         return;
       }
       if (outcome.status === "error") {
+        if (outcome.error === "serial_no_ports") {
+          setStatusMessage(
+            isZh
+              ? "未检测到可用串口设备（serial_no_ports），请先接入测色硬件并检查 USB 线缆或系统驱动后重试。"
+              : "No serial devices detected (serial_no_ports). Connect your colorimeter and check the USB cable or driver, then retry.",
+          );
+          return;
+        }
+        if (outcome.error === "serial_all_ports_busy") {
+          setStatusMessage(
+            isZh
+              ? "当前检测到的串口均已被占用（serial_all_ports_busy），请先释放占用中的串口后重试。"
+              : "All detected serial ports are currently busy (serial_all_ports_busy). Release an occupied port and retry.",
+          );
+          return;
+        }
         setStatusMessage(
           isZh
             ? `串口连接失败（${outcome.error}），可改用手动选择插件。`

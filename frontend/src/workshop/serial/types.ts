@@ -9,6 +9,8 @@ export type SerialErrorCode =
   | "permission_revoked"
   | "browser_unsupported"
   | "serial_binding_missing"
+  | "serial_no_ports"
+  | "serial_all_ports_busy"
   | "serial_port_busy"
   | "serial_open_failed"
   | "serial_write_failed"

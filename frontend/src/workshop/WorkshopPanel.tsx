@@ -879,6 +879,20 @@ export function WorkshopPanel({
         message: isZh ? "已取消串口选择。" : "Serial port selection cancelled.",
       };
     }
+    if (conn.error === "serial_no_ports") {
+      return {
+        error: isZh
+          ? "未检测到可用串口设备（serial_no_ports），请先接入测色硬件并检查 USB 线缆或系统驱动后重试。"
+          : "No serial devices detected (serial_no_ports). Connect your colorimeter and check the USB cable or driver, then retry.",
+      };
+    }
+    if (conn.error === "serial_all_ports_busy") {
+      return {
+        error: isZh
+          ? "当前检测到的串口均已被占用（serial_all_ports_busy），请先释放占用中的串口后重试。"
+          : "All detected serial ports are currently busy (serial_all_ports_busy). Release an occupied port and retry.",
+      };
+    }
     return {
       error: isZh
         ? `串口直连失败（${conn.error}），请确认插件已获串口授权并重新选择空闲串口。`

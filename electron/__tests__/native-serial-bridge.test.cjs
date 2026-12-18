@@ -7,6 +7,7 @@ const { EventEmitter } = require("node:events");
 const {
   createNativeSerialBridge,
   createHostSerialOwnerAuthorizer,
+  createNativeSerialPortPicker,
   normalizeEndpointKey,
   leaseEventChannel,
 } = require("../native-serial-bridge.cjs");
@@ -819,5 +820,164 @@ test("R3 P1-04: pauseLease + handoffLease + resumeLease preserves abc->def->ghi-
   openChild.emit("message", { type: "data", data: Buffer.from("jkl") });
 
   assert.equal(received.join(""), "abcdefghijkl");
+  await bridge.dispose();
+});
+
+test("R5 P1-02: revoking owner while port picker dialog is open cancels pending request and blocks lease/open", async () => {
+  const { win, event } = makeTrustedWindowAndEvent(51);
+  const authorizer = createHostSerialOwnerAuthorizer({
+    probeOwnerId: "host.hardware-probe",
+    issueHostOwnerId: true,
+    verifyPluginOwner: async () => ({ ok: true, grantedCapabilities: ["serial"] }),
+  });
+
+  const reg = await authorizer.registerOwner({
+    moduleId: "lab.meter",
+    version: "1.0.0",
+    webContentsId: event.sender.id,
+  });
+  assert.equal(reg.ok, true);
+  const ownerId = reg.ownerInstanceId;
+
+  let resolvePicker;
+  let pickerSignalAborted = false;
+  const bridge = createNativeSerialBridge({
+    isTrustedIpcSender: (ev) => isTrustedMainFrameSender(ev, win, TRUSTED_URL),
+    authorizeOwner: authorizer.authorizeOwner,
+    pickPort: async (_ev, ports, signal) => {
+      signal.addEventListener("abort", () => {
+        pickerSignalAborted = true;
+      });
+      return new Promise((resolve) => {
+        resolvePicker = () => resolve({ status: "selected", path: ports[0].path });
+      });
+    },
+    spawnWorker: () => {
+      const child = new FakeChildProcess((msg, c) => {
+        if (msg.command === "list") {
+          queueMicrotask(() => c.emit("message", {
+            requestId: msg.requestId,
+            command: "list",
+            ok: true,
+            value: [{ path: "/dev/ttyUSB51", manufacturer: "Lab" }],
+          }));
+        } else if (msg.command === "open") {
+          queueMicrotask(() => c.emit("message", { requestId: msg.requestId, command: "open", ok: true }));
+        } else if (msg.command === "close") {
+          queueMicrotask(() => c.emit("message", { requestId: msg.requestId, command: "close", ok: true }));
+        }
+      });
+      queueMicrotask(() => child.emit("message", { type: "ready" }));
+      return child;
+    },
+  });
+
+  // Start requestLease; it will pause inside pickPort
+  const leasePromise = bridge.requestLease(event, { ownerInstanceId: ownerId });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(typeof resolvePicker, "function");
+
+  // Revoke owner BEFORE picker returns!
+  assert.equal(authorizer.revokeOwner(ownerId, { webContentsId: event.sender.id }).ok, true);
+  await bridge.releaseOwnerByHost(ownerId, "owner_revoked");
+  assert.equal(pickerSignalAborted, true);
+
+  // Now picker resolves with the port path -> MUST still reject as serial_owner_unauthorized!
+  resolvePicker();
+  const leaseResult = await leasePromise;
+  assert.equal(leaseResult.status, "error");
+  assert.equal(leaseResult.error, "serial_owner_unauthorized");
+  assert.equal(leaseResult.leaseHandle, undefined);
+
+  const statusAfter = await bridge.getStatus(event);
+  assert.equal(statusAfter.activeLeaseCount, 0);
+
+  // Also test revoking AFTER requestLease succeeds but BEFORE openLease
+  const reg2 = await authorizer.registerOwner({
+    moduleId: "lab.meter",
+    version: "1.0.0",
+    webContentsId: event.sender.id,
+  });
+  const ownerId2 = reg2.ownerInstanceId;
+  const leasePromise2 = bridge.requestLease(event, { ownerInstanceId: ownerId2 });
+  await new Promise((r) => setTimeout(r, 15));
+  resolvePicker();
+  const leased2 = await leasePromise2;
+  assert.equal(leased2.status, "leased");
+
+  // Revoke in authorizer without calling releaseOwnerByHost -> openLease MUST re-verify and reject!
+  assert.equal(authorizer.revokeOwner(ownerId2, { webContentsId: event.sender.id }).ok, true);
+  const open2 = await bridge.openLease(event, leased2.leaseHandle);
+  assert.equal(open2.status, "error");
+  assert.equal(open2.error, "serial_owner_unauthorized");
+  assert.equal((await bridge.getStatus(event)).activeLeaseCount, 0);
+
+  await bridge.dispose();
+});
+
+test("R5 P1-05: production port picker distinguishes no_ports, all_ports_busy, cancelled, and selected", async () => {
+  const { win, event } = makeTrustedWindowAndEvent(52);
+  let availablePorts = [];
+  let dialogCalls = 0;
+  let dialogResponse = 0;
+
+  const picker = createNativeSerialPortPicker({
+    getLang: () => "zh",
+    showMessageBox: async () => {
+      dialogCalls += 1;
+      return { response: dialogResponse };
+    },
+  });
+
+  const bridge = createNativeSerialBridge({
+    isTrustedIpcSender: (ev) => isTrustedMainFrameSender(ev, win, TRUSTED_URL),
+    authorizeOwner: () => ({ ok: true }),
+    pickPort: picker,
+    spawnWorker: () => {
+      const child = new FakeChildProcess((msg, c) => {
+        if (msg.command === "list") {
+          queueMicrotask(() => c.emit("message", {
+            requestId: msg.requestId,
+            command: "list",
+            ok: true,
+            value: availablePorts,
+          }));
+        } else if (msg.command === "open") {
+          queueMicrotask(() => c.emit("message", { requestId: msg.requestId, command: "open", ok: true }));
+        } else if (msg.command === "close") {
+          queueMicrotask(() => c.emit("message", { requestId: msg.requestId, command: "close", ok: true }));
+        }
+      });
+      queueMicrotask(() => child.emit("message", { type: "ready" }));
+      return child;
+    },
+  });
+
+  // 1. Empty port list -> no dialog, returns serial_no_ports (NOT cancelled!)
+  availablePorts = [];
+  const noPorts = await bridge.requestLease(event, { ownerInstanceId: "plugin:a" });
+  assert.equal(dialogCalls, 0);
+  assert.equal(noPorts.status, "error");
+  assert.equal(noPorts.error, "serial_no_ports");
+
+  // 2. Single port available, user clicks Cancel (button index 1) -> dialog once, returns cancelled
+  availablePorts = [{ path: "/dev/ttyUSB52", manufacturer: "Lab" }];
+  dialogResponse = 1; // Cancel button
+  const cancelled = await bridge.requestLease(event, { ownerInstanceId: "plugin:a" });
+  assert.equal(dialogCalls, 1);
+  assert.equal(cancelled.status, "cancelled");
+
+  // 3. Single port available, user selects it (button index 0) -> leased
+  dialogResponse = 0;
+  const leased = await bridge.requestLease(event, { ownerInstanceId: "plugin:a" });
+  assert.equal(dialogCalls, 2);
+  assert.equal(leased.status, "leased");
+
+  // 4. Same single port is now occupied -> second request gets serial_all_ports_busy, NO dialog!
+  const allBusy = await bridge.requestLease(event, { ownerInstanceId: "plugin:b" });
+  assert.equal(dialogCalls, 2);
+  assert.equal(allBusy.status, "error");
+  assert.equal(allBusy.error, "serial_all_ports_busy");
+
   await bridge.dispose();
 });

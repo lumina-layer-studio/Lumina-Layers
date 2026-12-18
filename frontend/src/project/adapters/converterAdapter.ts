@@ -18,7 +18,7 @@ import { previewResultState } from "../../stores/converter/previewResult";
 import { startPublishedPreviewGlb } from "../../stores/converter/previewArtifacts";
 import { externalSpoolPaletteKey } from "../../stores/converter/nativeMaterialSelection";
 import { editorMutationPending } from "../../stores/converter/editorRuntime";
-import { buildPreviewParams } from "../../stores/converter/requests";
+import { buildPreviewParamsWithWorkshopForm } from "../../stores/converter/requests";
 import { buildConversionSourceParams } from "../../stores/converter/sources";
 import type { ConverterState } from "../../stores/converter/types";
 import { DEFAULT_SETTINGS, useSettingsStore, withExternalSpoolSelection } from "../../stores/settingsStore";
@@ -270,7 +270,13 @@ async function prepareRestore(snapshot: ProjectSnapshot, context: ProjectRestore
     if (image && payload.editor.hadPreview) {
       const source = buildConversionSourceParams(state);
       if (!source) throw new Error("Project color source is incomplete");
-      const params = buildPreviewParams(state, useSettingsStore.getState(), source, state.replacement_regions);
+      const params = await buildPreviewParamsWithWorkshopForm(
+        state,
+        useSettingsStore.getState(),
+        source,
+        state.replacement_regions,
+      );
+      assertRestoreIsCurrent(context);
       submittedSmooth = params.enable_smooth_vector_preview;
       const preview = await convertPreview(image, params, undefined, { lut, materials, editor: editorFile });
       freshSessionId = preview.session_id;

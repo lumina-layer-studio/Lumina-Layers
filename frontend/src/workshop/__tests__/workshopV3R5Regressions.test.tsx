@@ -1,0 +1,774 @@
+import { createRequire } from "node:module";
+import { EventEmitter } from "node:events";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { WorkshopSerialCoordinator, workshopSerialCoordinator } from "../serial/serialBridge";
+import { workshopV3Runtime } from "../v3/loader";
+import { ensureWorkshopV3Bootstrapped } from "../v3/bootstrap";
+import { BUILTIN_FRAME_FORM_ID, BUILTIN_FRAME_PROVIDER_ID } from "../v3/builtin/frameReferencePlugin";
+import { ConverterWorkshopFormSection } from "../v3/ConverterWorkshopFormSection";
+import { WorkshopPanel } from "../WorkshopPanel";
+import type { V3CatalogResponseDto } from "../v3/HardwareConnectBar";
+import { DEFAULT_STATE, useConverterStore } from "../../stores/converter";
+import { useProjectSessionStore } from "../../stores/projectSessionStore";
+import { useSettingsStore } from "../../stores/settingsStore";
+import { saveCurrentProject, useProjectUi } from "../../project/controller";
+import { createConverterProjectAdapter } from "../../project/adapters/converterAdapter";
+import { createProjectSnapshot } from "../../project/identity";
+import { parseProject, serializeProject } from "../../project/archive";
+import { projectAdapterRegistry } from "../../project/adapters/registry";
+import type { ProjectFileEntry, ProjectFileHandle } from "../../project/files";
+import apiClient from "../../api/client";
+import { ColorMode } from "../../api/types";
+import {
+  PROJECT_CONTAINER_VERSION,
+  PROJECT_FORMAT,
+  PROJECT_SCHEMA_VERSION,
+  type ProjectSnapshot,
+} from "../../project/types";
+
+const nodeRequire = createRequire(import.meta.url);
+
+function makeOriginalMissingFormSnapshot(projectId = "orig-r5-proj"): ProjectSnapshot {
+  const now = "2026-12-19T00:00:00Z";
+  return {
+    manifest: {
+      format: PROJECT_FORMAT,
+      containerVersion: PROJECT_CONTAINER_VERSION,
+      schemaVersion: PROJECT_SCHEMA_VERSION,
+      projectId,
+      revisionId: `${projectId}-rev-1`,
+      name: "Original Missing-Form Project",
+      workflowKinds: ["converter"],
+      createdAt: now,
+      modifiedAt: now,
+      entryDocumentId: "converter",
+      documents: [
+        {
+          documentId: "converter",
+          kind: "converter",
+          schemaVersion: 1,
+          path: "documents/converter.json",
+        },
+      ],
+      resources: [],
+      thumbnail: null,
+      requiredCapabilities: [],
+      degradedFields: [],
+      warnings: [],
+    },
+    project: {
+      projectId,
+      revisionId: `${projectId}-rev-1`,
+      name: "Original Missing-Form Project",
+      workflowKinds: ["converter"],
+      entryDocumentId: "converter",
+      sourceProjectId: null,
+      sourceRevisionId: null,
+      documentIds: ["converter"],
+      resourceRefs: [],
+    },
+    documents: {
+      converter: {
+        documentId: "converter",
+        kind: "converter",
+        schemaVersion: 1,
+        payload: {
+          workshopForm: {
+            formId: "thirdparty.missing-frame",
+            providerId: "thirdparty.missing",
+            providerVersion: "1.0.0",
+            schemaVersion: 1,
+            params: { borderWidthMm: 9 },
+            managedAssetRefs: [],
+          },
+        },
+        inputRevisionIds: [],
+        resourceRefs: [],
+        requiredCapabilities: [],
+      },
+    },
+    assets: {},
+    thumbnail: null,
+  };
+}
+
+describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
+  const origFetch = globalThis.fetch;
+  const origSerial = (navigator as unknown as { serial?: unknown }).serial;
+  const origElectronApi = (window as unknown as { electronAPI?: unknown }).electronAPI;
+  const origAxiosAdapter = apiClient.defaults.adapter;
+  const origSavePicker = (window as unknown as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+
+  beforeEach(() => {
+    ensureWorkshopV3Bootstrapped();
+    Object.defineProperty(window, "isSecureContext", { value: true, configurable: true });
+    useSettingsStore.setState({ language: "zh" });
+    useConverterStore.setState({
+      ...DEFAULT_STATE,
+      workshopForm: null,
+      sessionId: null,
+      modelUrl: null,
+      previewGlbUrl: null,
+      downloadUrl: null,
+      threemfDiskPath: null,
+      target_width_mm: 40,
+      aspectRatio: 40 / 24,
+      lut_name: "RYBW_Test",
+      lutList: ["RYBW_Test"],
+      lutListFull: [{ name: "RYBW_Test", color_mode: ColorMode.FOUR_COLOR_RYBW, path: "RYBW_Test.npz" }],
+      color_mode: ColorMode.FOUR_COLOR_RYBW,
+      source_version: "legacy",
+    });
+    useProjectSessionStore.getState().reset();
+    useProjectUi.setState({
+      name: "Untitled",
+      entry: null,
+      draftId: "draft-r5",
+      limited: [],
+      notice: null,
+      recoveryError: null,
+      centerOpen: false,
+    });
+  });
+
+  afterEach(async () => {
+    cleanup();
+    globalThis.fetch = origFetch;
+    apiClient.defaults.adapter = origAxiosAdapter;
+    if (origSerial === undefined) {
+      delete (navigator as unknown as { serial?: unknown }).serial;
+    } else {
+      Object.defineProperty(navigator, "serial", { value: origSerial, configurable: true });
+    }
+    if (origElectronApi === undefined) {
+      delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+    } else {
+      (window as unknown as { electronAPI?: unknown }).electronAPI = origElectronApi;
+    }
+    if (origSavePicker === undefined) {
+      delete (window as unknown as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+    } else {
+      (window as unknown as { showSaveFilePicker?: unknown }).showSaveFilePicker = origSavePicker;
+    }
+    for (const inst of workshopV3Runtime.listActiveInstances()) {
+      if (inst.manifest.id !== "builtin.picture-frame") {
+        await workshopV3Runtime.dispose(inst.manifest.id).catch(() => {});
+      }
+    }
+    vi.restoreAllMocks();
+  });
+
+  // -------------------------------------------------------------------------
+  // P0-02: Flat copy detaches original file handle (0 writes to original)
+  //        and Reopen Preserved Original Project restores full workflow state
+  // -------------------------------------------------------------------------
+  it("P0-02: flat copy detaches original file handle on saveCurrentProject and reopening restores 40mm + form + dirty + entry", async () => {
+    const converterAdapter = createConverterProjectAdapter();
+    if (!projectAdapterRegistry.get("converter")) {
+      projectAdapterRegistry.register(converterAdapter);
+    }
+    apiClient.defaults.adapter = vi.fn(async (config) => {
+      if (String(config.url ?? "").includes("/lut/project-source")) {
+        return {
+          data: new Blob([new Uint8Array([1, 2, 3, 4])]),
+          status: 200,
+          statusText: "OK",
+          headers: { "x-project-filename": "RYBW_Test.npz" },
+          config,
+        };
+      }
+      return { data: {}, status: 200, statusText: "OK", headers: {}, config };
+    });
+
+    const writeSpy = vi.fn(async () => {});
+    const closeSpy = vi.fn(async () => {});
+    const abortSpy = vi.fn(async () => {});
+    const originalHandle: ProjectFileHandle = {
+      name: "original.lum",
+      requestPermission: vi.fn(async () => "granted" as const),
+      createWritable: vi.fn(async () => ({
+        write: writeSpy,
+        close: closeSpy,
+        abort: abortSpy,
+      })),
+      getFile: vi.fn(async () => new File([], "original.lum")),
+      isSameEntry: vi.fn(async (other) => other === originalHandle),
+    };
+    const originalEntry: ProjectFileEntry = {
+      fileEntryId: "original-entry",
+      projectId: "orig-r5-proj",
+      revisionId: "orig-r5-proj-rev-1",
+      name: "Original Missing-Form Project",
+      workflowKinds: ["converter"],
+      modifiedAt: "2026-12-19T00:00:00Z",
+      lastOpenedAt: "2026-12-19T00:00:00Z",
+      pinned: false,
+      handle: originalHandle,
+    };
+
+    // Mock save file picker for the detached flat copy so saveCurrentProject cancels or writes to a NEW handle
+    const flatCopyWriteSpy = vi.fn(async () => {});
+    const flatCopyCloseSpy = vi.fn(async () => {});
+    const flatCopyHandle: ProjectFileHandle = {
+      name: "flat-copy.lum",
+      requestPermission: vi.fn(async () => "granted" as const),
+      createWritable: vi.fn(async () => ({
+        write: flatCopyWriteSpy,
+        close: flatCopyCloseSpy,
+        abort: vi.fn(async () => {}),
+      })),
+      getFile: vi.fn(async () => new File([], "flat-copy.lum")),
+      isSameEntry: vi.fn(async (other) => other === flatCopyHandle),
+    };
+    (window as unknown as { showSaveFilePicker?: unknown }).showSaveFilePicker = vi.fn(
+      async () => flatCopyHandle,
+    );
+
+    const origSnapshot = makeOriginalMissingFormSnapshot("orig-r5-proj");
+    useProjectSessionStore.getState().activate(origSnapshot, {
+      savedRevisionId: null,
+      dirty: true,
+    });
+    useProjectUi.setState({
+      name: origSnapshot.manifest.name,
+      entry: originalEntry,
+      draftId: origSnapshot.project.projectId,
+    });
+    useConverterStore.setState({
+      target_width_mm: 40,
+      workshopForm: {
+        formId: "thirdparty.missing-frame",
+        providerId: "thirdparty.missing",
+        providerVersion: "1.0.0",
+        schemaVersion: 1,
+        params: { borderWidthMm: 9 },
+        managedAssetRefs: [],
+      },
+    });
+
+    const epochBefore = useProjectSessionStore.getState().runtimeEpoch;
+    render(<ConverterWorkshopFormSection />);
+
+    // 1. Click duplicate -> original form & entry still intact
+    fireEvent.click(screen.getByRole("button", { name: "复制为基础平面项目" }));
+    expect(useConverterStore.getState().workshopForm?.formId).toBe("thirdparty.missing-frame");
+    expect(useProjectUi.getState().entry).toBe(originalEntry);
+
+    // 2. Click open flat copy -> detached from original handle, independent name, epoch incremented
+    fireEvent.click(screen.getByRole("button", { name: "打开新建的基础平面副本" }));
+    expect(useProjectSessionStore.getState().activeProjectId).toMatch(/^flat-copy-/);
+    expect(useProjectSessionStore.getState().runtimeEpoch).toBe(epochBefore + 1);
+    expect(useProjectUi.getState().entry).toBeNull();
+    expect(useProjectUi.getState().name).toContain("基础平面副本");
+    expect(useConverterStore.getState().workshopForm).toBeNull();
+
+    // 3. Normal saveCurrentProject() MUST NOT write to originalHandle!
+    await saveCurrentProject(false);
+    expect(writeSpy).toHaveBeenCalledTimes(0);
+    expect(closeSpy).toHaveBeenCalledTimes(0);
+    expect(flatCopyWriteSpy).toHaveBeenCalledTimes(1);
+
+    // 4. Edit flat copy width to 88mm, then click production "重新打开保留的原项目" button
+    useConverterStore.setState({ target_width_mm: 88 });
+    expect(useConverterStore.getState().target_width_mm).toBe(88);
+
+    const reopenBtn = screen.getByRole("button", { name: "重新打开保留的原项目" });
+    fireEvent.click(reopenBtn);
+
+    // 5. Original workflow state, width=40mm, form, dirty=true, and originalEntry MUST all be restored!
+    expect(useProjectSessionStore.getState().activeProjectId).toBe("orig-r5-proj");
+    expect(useProjectSessionStore.getState().dirty).toBe(true);
+    expect(useConverterStore.getState().target_width_mm).toBe(40);
+    expect(useConverterStore.getState().workshopForm?.formId).toBe("thirdparty.missing-frame");
+    expect(useProjectUi.getState().entry).toBe(originalEntry);
+
+    const recaptured = await converterAdapter.capture();
+    const recapturedPayload = recaptured.document.payload as Record<string, unknown>;
+    expect((recapturedPayload.recipe as { base: { target_width_mm: number } }).base.target_width_mm).toBe(40);
+    expect((recapturedPayload.workshopForm as { formId: string } | undefined)?.formId).toBe(
+      "thirdparty.missing-frame",
+    );
+  });
+
+  // -------------------------------------------------------------------------
+  // P1-04: Unfinished second protocol frame exceeding wait limit (>200ms)
+  //        MUST abort as conflicting_response and close port (0 leaked bytes)
+  // -------------------------------------------------------------------------
+  it("P1-04: rejects unfinished partial second protocol frame (>200ms) as conflicting_response and closes port", async () => {
+    const enc = new TextEncoder();
+    let closeCalls = 0;
+
+    const fakePort = {
+      readable: null as ReadableStream<Uint8Array> | null,
+      writable: null as WritableStream<Uint8Array> | null,
+      async open() {
+        let ctrl: ReadableStreamDefaultController<Uint8Array> | null = null;
+        this.readable = new ReadableStream<Uint8Array>({
+          start(c) {
+            ctrl = c;
+          },
+        });
+        this.writable = new WritableStream<Uint8Array>({
+          write(chunk) {
+            const req = JSON.parse(new TextDecoder().decode(chunk).trim()) as { challenge: string };
+            const firstAck = `${JSON.stringify({
+              protocol: "lumina.hardware.hello",
+              version: 1,
+              type: "hello_ack",
+              challenge: req.challenge,
+              device_model: "lab.model-one",
+            })}\n`;
+            const secondAck = `${JSON.stringify({
+              protocol: "lumina.hardware.hello",
+              version: 1,
+              type: "hello_ack",
+              challenge: req.challenge,
+              device_model: "lab.model-two",
+            })}\n`;
+            ctrl?.enqueue(enc.encode(firstAck));
+            // 4ms later: send first 90 bytes of second conflicting ACK
+            setTimeout(() => {
+              try {
+                ctrl?.enqueue(enc.encode(secondAck.slice(0, 90)));
+              } catch {
+                // Stream already closed by fail-closed abort
+              }
+            }, 4);
+            // 260ms later (> 200ms partialFrameMaxWaitMs, < 3000ms probe timeout): send remainder
+            setTimeout(() => {
+              try {
+                ctrl?.enqueue(enc.encode(secondAck.slice(90)));
+              } catch {
+                // Stream already closed by fail-closed abort
+              }
+            }, 260);
+          },
+        });
+      },
+      async close() {
+        closeCalls += 1;
+      },
+    };
+
+    Object.defineProperty(navigator, "serial", {
+      value: { requestPort: vi.fn(async () => fakePort) },
+      configurable: true,
+    });
+
+    const coordinator = new WorkshopSerialCoordinator();
+    const outcome = await coordinator.identifyHardwareOnDemand({
+      conflictWindowMs: 25,
+      partialFrameMaxWaitMs: 120,
+      timeoutMs: 3000,
+    });
+
+    expect(outcome.status).toBe("unidentified");
+    if (outcome.status === "unidentified") {
+      expect(outcome.reason).toBe("conflicting_response");
+    }
+    expect(closeCalls).toBe(1);
+  });
+
+  // -------------------------------------------------------------------------
+  // P1-05: WorkshopPanel wired to REAL native-serial-bridge + REAL production
+  //        createNativeSerialPortPicker distinguishes no_ports, all_ports_busy,
+  //        cancelled, and selected
+  // -------------------------------------------------------------------------
+  it("P1-05: WorkshopPanel with real native-serial-bridge & production port picker distinguishes no_ports, all_ports_busy, cancelled, and selected", async () => {
+    const {
+      createNativeSerialBridge,
+      createHostSerialOwnerAuthorizer,
+      createNativeSerialPortPicker,
+    } = nodeRequire("../../../../electron/native-serial-bridge.cjs");
+
+    class FakeWorkerChild extends EventEmitter {
+      postMessage(msg: { requestId: string; command: string }) {
+        if (msg.command === "probe") {
+          queueMicrotask(() =>
+            this.emit("message", {
+              requestId: msg.requestId,
+              command: "probe",
+              ok: true,
+              value: { available: true },
+            }),
+          );
+        } else if (msg.command === "list") {
+          queueMicrotask(() =>
+            this.emit("message", {
+              requestId: msg.requestId,
+              command: "list",
+              ok: true,
+              value: currentPorts,
+            }),
+          );
+        } else if (msg.command === "open") {
+          queueMicrotask(() =>
+            this.emit("message", { requestId: msg.requestId, command: "open", ok: true }),
+          );
+        } else if (msg.command === "close") {
+          queueMicrotask(() =>
+            this.emit("message", { requestId: msg.requestId, command: "close", ok: true }),
+          );
+        }
+      }
+      kill() {
+        queueMicrotask(() => this.emit("exit", 0));
+      }
+    }
+
+    let currentPorts: Array<{ path: string; manufacturer: string }> = [];
+    let dialogCalls = 0;
+    let dialogResponse = 0;
+
+    const fakeSender = Object.assign(new EventEmitter(), {
+      id: 77,
+      send: vi.fn(),
+      isDestroyed: () => false,
+    });
+    const fakeEvent = {
+      sender: fakeSender,
+      senderFrame: { url: "http://127.0.0.1:4174/" },
+    };
+
+    const authorizer = createHostSerialOwnerAuthorizer({
+      probeOwnerId: "host.hardware-probe",
+      issueHostOwnerId: true,
+      verifyPluginOwner: async () => ({ ok: true, grantedCapabilities: ["serial"] }),
+    });
+    const picker = createNativeSerialPortPicker({
+      getLang: () => "zh",
+      showMessageBox: async () => {
+        dialogCalls += 1;
+        return { response: dialogResponse };
+      },
+    });
+    const bridge = createNativeSerialBridge({
+      isTrustedIpcSender: () => true,
+      authorizeOwner: authorizer.authorizeOwner,
+      pickPort: picker,
+      spawnWorker: () => {
+        const child = new FakeWorkerChild();
+        queueMicrotask(() => child.emit("message", { type: "ready" }));
+        return child;
+      },
+    });
+
+    (window as unknown as { electronAPI?: unknown }).electronAPI = {
+      serial: {
+        status: () => bridge.getStatus(fakeEvent),
+        registerPluginOwner: (payload: { moduleId: string; version: string }) =>
+          authorizer.registerOwner({
+            moduleId: payload.moduleId,
+            version: payload.version,
+            webContentsId: fakeSender.id,
+          }),
+        revokePluginOwner: async (ownerId: string) => {
+          authorizer.revokeOwner(ownerId, { webContentsId: fakeSender.id });
+          await bridge.releaseOwnerByHost(ownerId, "owner_revoked");
+          return { ok: true };
+        },
+        requestProbeLease: () =>
+          bridge.requestLease(fakeEvent, { ownerInstanceId: "host.hardware-probe" }),
+        requestPluginLease: (ownerInstanceId: string) =>
+          bridge.requestLease(fakeEvent, { ownerInstanceId }),
+        open: (handle: string, opts: { baudRate?: number }) =>
+          bridge.openLease(fakeEvent, handle, opts),
+        write: (handle: string, bytes: Uint8Array) =>
+          bridge.writeLease(fakeEvent, handle, bytes),
+        pauseLease: (handle: string) => bridge.pauseLease(fakeEvent, handle),
+        handoff: (handle: string, opts: { nextOwnerInstanceId: string; trailingBytes?: Uint8Array }) =>
+          bridge.handoffLease(fakeEvent, handle, opts),
+        resumeLease: (handle: string) => bridge.resumeLease(fakeEvent, handle),
+        close: (handle: string) => bridge.closeLease(fakeEvent, handle),
+        releaseProbeLeases: () => bridge.releaseOwnerByHost("host.hardware-probe", "probe_released"),
+        subscribeLease: () => () => {},
+      },
+    };
+
+    const catalogBody: V3CatalogResponseDto = {
+      verified: true,
+      last_verified_at: "2026-12-19T00:00:00Z",
+      host_native_api: "1.0.0",
+      host_lumina_version: "2.0.1",
+      effective_revocations: {},
+      index: {
+        schemaVersion: 3,
+        sequence: 1,
+        modules: [
+          {
+            moduleId: "lab.meter",
+            publisher: "Lab",
+            name: { "zh-CN": "实验室测色仪", "en-US": "Lab Meter" },
+            summary: { "zh-CN": "测试", "en-US": "Test" },
+            versions: [
+              {
+                version: "1.0.0",
+                state: "active",
+                sha256: "a".repeat(64),
+                manifestSha256: "b".repeat(64),
+                platforms: ["darwin", "win32", "linux", "web"],
+                luminaVersion: { min: "2.0.0" },
+                nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
+                reviewScope: ["native-frontend", "hardware-match"],
+                requiredCapabilities: ["ui", "serial"],
+                hardwareMatch: { device_models: ["lab.box-v1"] },
+                revocation: null,
+              },
+            ],
+          },
+        ],
+      },
+      installed: {
+        "lab.meter": {
+          module_id: "lab.meter",
+          version: "1.0.0",
+          source: "registry",
+          enabled: true,
+          intact: true,
+          package_sha256: "a".repeat(64),
+          manifest_sha256: "b".repeat(64),
+        },
+      },
+    };
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/workshop/v1/v3/catalog")) {
+        return new Response(
+          JSON.stringify({
+            ...catalogBody,
+            installed: installedNow ? catalogBody.installed : {},
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/workshop/v1/catalog")) {
+        return new Response(JSON.stringify({ source: "cache", modules: [] }), { status: 200 });
+      }
+      if (url.includes("/api/workshop/v1/modules")) {
+        return new Response(JSON.stringify({ modules: [] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    let installedNow = false;
+    const mockApi = {
+      listModules: vi.fn(async () => ({ modules: [] })),
+      getCatalog: vi.fn(async () => ({ source: "cache", modules: [] })),
+      installRegistry: vi.fn(async () => {
+        installedNow = true;
+        return {};
+      }),
+      activateModule: vi.fn(async () => ({})),
+      setModuleEnabled: vi.fn(async () => ({})),
+    };
+
+    vi.spyOn(workshopSerialCoordinator, "identifyHardwareOnDemand").mockResolvedValue({
+      status: "identified",
+      identity: { deviceModel: "lab.box-v1", pluginIdHint: null },
+      displayLabel: "Lab Box",
+      handoffTo: async () => {
+        throw new Error("not used in direct connect test");
+      },
+      release: async () => {},
+    });
+
+    const receivedLeases: unknown[] = [];
+    const realActivate = workshopV3Runtime.activate.bind(workshopV3Runtime);
+    vi.spyOn(workshopV3Runtime, "activate").mockImplementation((manifest) =>
+      realActivate(manifest, {
+        moduleLoader: async () => ({
+          activate() {},
+          onSerialLease(lease: unknown) {
+            receivedLeases.push(lease);
+          },
+          dispose() {},
+        }),
+      }),
+    );
+
+    render(<WorkshopPanel api={mockApi as never} runtimeMode="desktop-secure" />);
+
+    const identifyBtn = await screen.findByRole("button", { name: /连接 \/ 识别测色硬件/ });
+    await waitFor(() => expect(identifyBtn).not.toBeDisabled());
+    fireEvent.click(identifyBtn);
+
+    const connectBtn = await screen.findByRole("button", { name: /^直接连接$|安装并连接/ });
+    fireEvent.click(connectBtn);
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toContain("已安装并激活"),
+    );
+
+    const directBtn = await screen.findByRole("button", { name: /已知插件，直接连接/ });
+
+    // 1. No ports -> no dialog, status shows serial_no_ports (NOT cancelled!)
+    currentPorts = [];
+    fireEvent.click(directBtn);
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toContain("serial_no_ports"),
+    );
+    expect(screen.getByRole("status").textContent).not.toContain("已取消串口选择");
+    expect(dialogCalls).toBe(0);
+
+    // 2. Single port available, user cancels -> dialog called once, status shows cancelled
+    currentPorts = [{ path: "/dev/ttyUSB77", manufacturer: "Lab" }];
+    dialogResponse = 1; // Cancel
+    fireEvent.click(directBtn);
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toContain("已取消串口选择"),
+    );
+    expect(dialogCalls).toBe(1);
+
+    // 3. Single port available, user selects it -> connected!
+    dialogResponse = 0; // Select port 0
+    fireEvent.click(directBtn);
+    await waitFor(() => expect(receivedLeases.length).toBe(1));
+    expect(dialogCalls).toBe(2);
+
+    // 4. Same single port is now busy -> clicking direct connect again reports serial_all_ports_busy (NOT cancelled, NO dialog!)
+    fireEvent.click(directBtn);
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toContain("serial_all_ports_busy"),
+    );
+    expect(screen.getByRole("status").textContent).not.toContain("已取消串口选择");
+    expect(dialogCalls).toBe(2);
+
+    await bridge.dispose();
+  });
+
+  // -------------------------------------------------------------------------
+  // P1-11: Restored project auto-preview MUST attach async workshop_form_plan
+  //        (same FormData pipeline as manual preview, for both PNG and SVG)
+  // -------------------------------------------------------------------------
+  it("P1-11: converterAdapter restore auto-preview attaches workshop_form_plan for builtin picture-frame (PNG & SVG)", async () => {
+    const converterAdapter = createConverterProjectAdapter();
+    for (const sample of [
+      {
+        name: "red.png",
+        type: "image/png",
+        bytes: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]),
+      },
+      {
+        name: "art.svg",
+        type: "image/svg+xml",
+        bytes: new TextEncoder().encode(
+          '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="48"><rect width="80" height="48" fill="rgba(255,0,0,0.5)"/></svg>',
+        ),
+      },
+    ]) {
+      apiClient.defaults.adapter = vi.fn(async (config) => {
+        if (String(config.url ?? "").includes("/lut/project-source")) {
+          return {
+            data: new Blob([new Uint8Array([1, 2, 3, 4])]),
+            status: 200,
+            statusText: "OK",
+            headers: { "x-project-filename": "RYBW_Test.npz" },
+            config,
+          };
+        }
+        return { data: {}, status: 200, statusText: "OK", headers: {}, config };
+      });
+      const file = new File([sample.bytes], sample.name, { type: sample.type });
+      useConverterStore.setState({
+        ...DEFAULT_STATE,
+        imageFile: file,
+        sessionId: "prev-session-id",
+        target_width_mm: 40,
+        target_height_mm: 24,
+        aspectRatio: 40 / 24,
+        lut_name: "RYBW_Test",
+        lutList: ["RYBW_Test"],
+        lutListFull: [{ name: "RYBW_Test", color_mode: ColorMode.FOUR_COLOR_RYBW, path: "RYBW_Test.npz" }],
+        color_mode: ColorMode.FOUR_COLOR_RYBW,
+        source_version: "legacy",
+        workshopForm: {
+          formId: BUILTIN_FRAME_FORM_ID,
+          providerId: BUILTIN_FRAME_PROVIDER_ID,
+          providerVersion: "1.0.0",
+          schemaVersion: 1,
+          params: {
+            borderWidthMm: 8,
+            backplateThicknessMm: 1.6,
+            hangingHoleDiameterMm: 4,
+            frameSlotIndex: 0,
+          },
+          managedAssetRefs: [],
+        },
+      });
+
+      const captured = await converterAdapter.capture();
+      const snapshot = createProjectSnapshot({
+        name: `Frame Project (${sample.name})`,
+        workflowKinds: ["converter"],
+        documents: [captured.document],
+        assets: captured.assets,
+      });
+      const bytes = await serializeProject(snapshot);
+      const parsed = await parseProject(bytes);
+
+      let capturedFormData: FormData | null = null;
+      apiClient.defaults.adapter = vi.fn(async (config) => {
+        const url = String(config.url ?? "");
+        if (url.includes("/convert/preview")) {
+          capturedFormData = config.data as FormData;
+          return {
+            data: {
+              session_id: "restored-session-1",
+              status: "ok",
+              message: "ok",
+              preview_url: "/api/files/preview.png",
+              preview_glb_url: "/api/files/preview.glb",
+              palette: [],
+              dimensions: { width: 56, height: 40 },
+            },
+            status: 200,
+            statusText: "OK",
+            headers: {},
+            config,
+          };
+        }
+        if (url.includes("/selection")) {
+          return {
+            data: {
+              session_id: "restored-session-1",
+              editor_content_revision: 1,
+              selection_revision: 1,
+              components: [],
+              selected_color_hexes: [],
+            },
+            status: 200,
+            statusText: "OK",
+            headers: {},
+            config,
+          };
+        }
+        return { data: {}, status: 200, statusText: "OK", headers: {}, config };
+      });
+
+      const prepared = (await converterAdapter.prepareRestore(parsed, {
+        projectId: parsed.project.projectId,
+        revisionId: parsed.project.revisionId,
+        runtimeEpoch: 1,
+        isCurrent: () => true,
+      })) as { state?: { workshopForm?: { formId?: string } | null } };
+      expect(prepared.state?.workshopForm?.formId).toBe(BUILTIN_FRAME_FORM_ID);
+      expect(capturedFormData).toBeInstanceOf(FormData);
+      expect(capturedFormData!.get("target_width_mm")).toBe("40");
+
+      const rawPlan = capturedFormData!.get("workshop_form_plan");
+      expect(typeof rawPlan).toBe("string");
+      const plan = JSON.parse(String(rawPlan)) as {
+        formId: string;
+        parts: Array<{ partId: string }>;
+        boundingBoxMm: { width: number; height: number; depth: number };
+      };
+      expect(plan.formId).toBe(BUILTIN_FRAME_FORM_ID);
+      expect(Array.isArray(plan.parts)).toBe(true);
+      expect(plan.parts.length).toBeGreaterThan(0);
+      expect(plan.boundingBoxMm.width).toBeCloseTo(56, 3);
+      expect(plan.boundingBoxMm.height).toBeCloseTo(40, 3);
+      expect(plan.boundingBoxMm.depth).toBeCloseTo(2.8, 3);
+    }
+  });
+});

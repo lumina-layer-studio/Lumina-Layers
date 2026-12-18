@@ -101,6 +101,7 @@ from core.workshop.models import (
     RegistryVersion,
     WorkshopManifestV2,
     compare_semver,
+    parse_workshop_manifest,
     parse_workshop_manifest_json,
     semver_sort_key,
 )
@@ -1997,7 +1998,12 @@ def _inspect_installed_v3_manifest(module_root: Path) -> tuple[WorkshopManifestV
     if not isinstance(raw, dict):
         return None, False
     if raw.get("manifestVersion") != WORKSHOP_V3_MANIFEST_VERSION:
-        # Valid non-v3 (v1/v2) manifest JSON object -> not a v3 module.
+        # Only skip when the manifest actually passes legacy v1/v2 model validation;
+        # empty `{}` or malformed/field-missing JSON objects MUST be treated as corrupted.
+        try:
+            parse_workshop_manifest(raw)
+        except (ValidationError, ValueError):
+            return None, False
         return None, True
     try:
         return WorkshopManifestV3.model_validate(raw), False

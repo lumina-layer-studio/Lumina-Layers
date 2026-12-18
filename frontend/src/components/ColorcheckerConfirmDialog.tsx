@@ -18,6 +18,7 @@ import {
 } from "../api/extractor";
 import { apiErrorToVisibleMessage, extractApiErrorMeta } from "../api/client";
 import { useI18n } from "../i18n/context";
+import { useTopModalEscape } from "../hooks/useTopModalEscape";
 import { tRuntime } from "../i18n/runtime";
 import { useColorcheckerArtifactLease } from "../hooks/useColorcheckerArtifactLease";
 import { useExtractorStore } from "../stores/extractorStore";
@@ -1725,17 +1726,7 @@ export function ColorcheckerModalShell({
   children: React.ReactNode;
 }) {
   const { t } = useI18n();
-  useEffect(() => {
-    if (!open) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [open, onClose]);
+  useTopModalEscape(open, onClose);
 
   if (!open) return null;
 

@@ -136,7 +136,7 @@ describe('WidgetWorkspace stale same-version layout regression', () => {
 
     // The previously-missing panel is rendered with its default visible state.
     expect(
-      screen.getByTestId('w-content-model-surface-settings'),
+      await screen.findByTestId('w-content-model-surface-settings'),
     ).toBeInTheDocument();
     // Header title comes from translations (zh label in tests).
     expect(screen.getByText('模型贴图')).toBeInTheDocument();

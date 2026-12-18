@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ExportMaterialSelection } from "../../api/types";
 import { useI18n } from "../../i18n/context";
+import { useTopModalEscape } from "../../hooks/useTopModalEscape";
 import { useConverterStore } from "../../stores/converter";
 import { resolveConverterSettings } from "../../stores/converter/project";
 import {
@@ -81,14 +82,13 @@ function MaterialSelectionContent({ selection, isEditing }: {
   const canApply = !isChecking && !selectionError && selection.ready &&
     Boolean(plate?.compatible) && plateUid === selection.build_plate_uid;
 
+  useTopModalEscape(true, cancelSelection);
+
   useEffect(() => {
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     dialogRef.current?.focus();
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        cancelSelection();
-      } else if (event.key === "Tab" && dialogRef.current) {
+      if (event.key === "Tab" && dialogRef.current) {
         const controls = dialogRef.current.querySelectorAll<HTMLElement>(
           'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), [tabindex="0"]',
         );

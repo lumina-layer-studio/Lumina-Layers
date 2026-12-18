@@ -6,6 +6,8 @@ import { TUTORIAL_STEPS } from "../../data/tutorialSteps";
 import type { TutorialStep } from "../../data/tutorialSteps";
 import { useDialogFocusTrap } from "../../hooks/useDialogFocusTrap";
 import { findTutorialAnchorElement, useTutorialAnchor } from "../../hooks/useTutorialAnchor";
+import type { DomainId } from "../../domains/loaderRegistry";
+import { TAB_DOMAIN_MAP } from "../lazyDomains";
 import { useTutorialStore } from "../../stores/tutorialStore";
 import Button from "../ui/Button";
 import { wellPadClass } from "../ui/panelPrimitives";
@@ -250,6 +252,18 @@ function TutorialFinalEscapeTip() {
  * 区域，用户可以直接在引导里完成设置（选设备、选耗材、设层高等），但不强制。用户
  * 从高亮区域打开对话框时，引导暂时让开，关闭后再回来。找不到目标元素时卡片居中显示。
  */
+function resolveTutorialStepDomain(step: TutorialStep): DomainId | null {
+  if (step.id === "view-3d") return "converter3d";
+  const tab = step.prepare?.tab;
+  if (tab === "converter") {
+    return step.prepare?.converterSubTab === "advanced" ? "converterAdvanced" : null;
+  }
+  if (tab && tab in TAB_DOMAIN_MAP) {
+    return TAB_DOMAIN_MAP[tab] ?? null;
+  }
+  return null;
+}
+
 export default function TutorialTour(): JSX.Element | null {
   const { t } = useI18n();
   const stepIndex = useTutorialStore((s) => s.stepIndex);
@@ -263,7 +277,8 @@ export default function TutorialTour(): JSX.Element | null {
   const isFirst = stepIndex === 0;
   const isLast = stepIndex === TUTORIAL_STEPS.length - 1;
 
-  const anchor = useTutorialAnchor(step.anchor);
+  const targetDomain = resolveTutorialStepDomain(step);
+  const anchor = useTutorialAnchor(step.anchor, targetDomain);
   const viewport = useViewportSize();
   const cardRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -272,6 +287,25 @@ export default function TutorialTour(): JSX.Element | null {
   const [remainingMsByStep, setRemainingMsByStep] = useState<Record<string, number>>({});
   const showCard = anchor.status !== "searching";
   const stepReadKey = `${startedAtMs ?? "none"}:${stepIndex}`;
+  const prevAnchorStatusRef = useRef(anchor.status);
+  const prevStepReadKeyRef = useRef(stepReadKey);
+  useEffect(() => {
+    const prevStatus = prevAnchorStatusRef.current;
+    const prevKey = prevStepReadKeyRef.current;
+    prevAnchorStatusRef.current = anchor.status;
+    prevStepReadKeyRef.current = stepReadKey;
+    if (
+      isMandatory &&
+      prevKey === stepReadKey &&
+      prevStatus === "missing" &&
+      anchor.status === "found"
+    ) {
+      setRemainingMsByStep((prev) => ({
+        ...prev,
+        [stepReadKey]: TUTORIAL_STEP_MIN_READ_MS,
+      }));
+    }
+  }, [anchor.status, isMandatory, stepReadKey]);
   const remainingMs = isMandatory
     ? (remainingMsByStep[stepReadKey] ?? TUTORIAL_STEP_MIN_READ_MS)
     : 0;

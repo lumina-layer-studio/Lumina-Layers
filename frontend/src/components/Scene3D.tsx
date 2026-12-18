@@ -34,7 +34,14 @@ import FridgeMagnet3D from "./FridgeMagnet3D";
 import LargeFormatTileOverlay3D from "./LargeFormatTileOverlay3D";
 import { computePuzzleOverlayPlacement } from "./puzzleOverlay3DUtils";
 import { resolveLargeFormatTotalHeightMm } from "../utils/largeFormatTileLayout";
-import ModelSurfaceSelector3D from "./ModelSurfaceSelector3D";
+import { LazyModelSurfaceSelector3D } from "./lazyDomains";
+import {
+  getDomainSnapshot,
+  isLikelyStaleChunkError,
+  resetFailedDomain,
+  retryDomain,
+  subscribeDomain,
+} from "../domains/loaderRegistry";
 import { resolveModelSurfaceArtworkAsset } from "./modelSurface/artworkAsset";
 import { useConverterStore } from "../stores/converter";
 import { effectiveCoatingEnabled, materialBackingSlot } from "../stores/converter/sources";
@@ -960,6 +967,31 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
     }
     setSceneAttempt((attempt) => attempt + 1);
   };
+  const [surfaceSelectorAttempt, setSurfaceSelectorAttempt] = useState(0);
+  const [surfaceSelectorDismissed, setSurfaceSelectorDismissed] = useState(false);
+  const [surfaceSelectorError, setSurfaceSelectorError] = useState<{
+    kind: "load" | "render";
+    stale: boolean;
+    generation: number;
+  } | null>(null);
+  const handleSurfaceSelectorError = useCallback((error: Error) => {
+    const snap = getDomainSnapshot("modelSurface3d");
+    const isLoad = snap.status === "error" || isLikelyStaleChunkError(error);
+    setSurfaceSelectorError({
+      kind: isLoad ? "load" : "render",
+      stale: isLikelyStaleChunkError(error) || snap.staleAssetLikely,
+      generation: snap.generation,
+    });
+  }, []);
+  const retrySurfaceSelector = useCallback(() => {
+    retryDomain("modelSurface3d");
+    setSurfaceSelectorDismissed(false);
+    setSurfaceSelectorError(null);
+    setSurfaceSelectorAttempt((attempt) => attempt + 1);
+  }, []);
+  const reloadApp = useCallback(() => {
+    window.location.reload();
+  }, []);
   const modelSurfaceEnabled = useConverterStore((s) => s.modelSurfaceEnabled);
   const modelSurfaceFile = useConverterStore((s) => s.modelSurfaceFile);
   const modelSurfacePreviewUrl = useConverterStore((s) => s.modelSurfacePreviewUrl);
@@ -1060,11 +1092,35 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const selectedFridgeMagnetId = useConverterStore((s) => s.selectedFridgeMagnetId);
   const selectFridgeMagnet = useConverterStore((s) => s.selectFridgeMagnet);
   const updateFridgeMagnetCenter = useConverterStore((s) => s.updateFridgeMagnetCenter);
+  useEffect(() => {
+    setSurfaceSelectorDismissed(false);
+  }, [modelSurfaceEnabled, modelSurfacePreviewUrl, modelSurfaceFile, modelSurfaceModelFileId]);
   const showModelSurfaceSelector =
     modelSurfaceEnabled &&
+    !surfaceSelectorDismissed &&
     Boolean(modelSurfacePreviewUrl) &&
     Boolean(modelSurfaceFile) &&
     batchPreviewItems.length === 0;
+
+  // Sync cross-boundary recovery for modelSurface3d and reset failed state when leaving the mode.
+  useEffect(() => {
+    if (!showModelSurfaceSelector) {
+      setSurfaceSelectorError(null);
+      resetFailedDomain("modelSurface3d");
+      return;
+    }
+    return subscribeDomain("modelSurface3d", () => {
+      const snap = getDomainSnapshot("modelSurface3d");
+      setSurfaceSelectorError((prev) => {
+        if (!prev || prev.kind !== "load") return prev;
+        if (snap.status === "loaded" || snap.generation > prev.generation) {
+          setSurfaceSelectorAttempt((attempt) => attempt + 1);
+          return null;
+        }
+        return prev;
+      });
+    });
+  }, [showModelSurfaceSelector]);
   const modelSurfaceArtworkAsset = useMemo(
     () =>
       resolveModelSurfaceArtworkAsset({
@@ -1659,26 +1715,34 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
           onReadyChange={setBedReady}
         />
         {showModelSurfaceSelector && modelSurfacePreviewUrl && modelSurfaceFile ? (
-          <ModelSurfaceSelector3D
-            file={modelSurfaceFile}
-            artworkAsset={modelSurfaceArtworkAsset}
-            footprint={modelSurfaceFootprint}
-            surfaceCandidates={modelSurfaceCandidates}
-            placement={modelSurfacePlacement}
-            modelRotation={modelSurfaceModelRotation}
-            selectionId={modelSurfaceSelectionId}
-            bedGridVisible={modelSurfaceBedGridVisible}
-            selectionReady={Boolean(modelSurfaceSelectionId)}
-            selecting={modelSurfaceLoading || modelSurfaceSelecting}
-            onSelectFace={(faceIndex, candidateId) => {
-              void selectModelSurfaceFace(faceIndex, candidateId);
-            }}
-            onUpdatePlacement={updateModelSurfacePlacement}
-            onUpdateModelRotation={updateModelSurfaceModelRotation}
-            onFitArtwork={fitModelSurfaceArtwork}
-            onBedGridVisibleChange={setModelSurfaceBedGridVisible}
-            onReadyChange={handleModelReadyChange}
-          />
+          <SceneErrorBoundary
+            key={surfaceSelectorAttempt}
+            onError={handleSurfaceSelectorError}
+            fallback={null}
+          >
+            <Suspense fallback={null}>
+              <LazyModelSurfaceSelector3D
+                file={modelSurfaceFile}
+                artworkAsset={modelSurfaceArtworkAsset}
+                footprint={modelSurfaceFootprint}
+                surfaceCandidates={modelSurfaceCandidates}
+                placement={modelSurfacePlacement}
+                modelRotation={modelSurfaceModelRotation}
+                selectionId={modelSurfaceSelectionId}
+                bedGridVisible={modelSurfaceBedGridVisible}
+                selectionReady={Boolean(modelSurfaceSelectionId)}
+                selecting={modelSurfaceLoading || modelSurfaceSelecting}
+                onSelectFace={(faceIndex, candidateId) => {
+                  void selectModelSurfaceFace(faceIndex, candidateId);
+                }}
+                onUpdatePlacement={updateModelSurfacePlacement}
+                onUpdateModelRotation={updateModelSurfaceModelRotation}
+                onFitArtwork={fitModelSurfaceArtwork}
+                onBedGridVisibleChange={setModelSurfaceBedGridVisible}
+                onReadyChange={handleModelReadyChange}
+              />
+            </Suspense>
+          </SceneErrorBoundary>
         ) : batchPreviewItems.length > 0 ? (
           <Suspense fallback={null}>
             <BatchPreviewModels
@@ -1848,6 +1912,52 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
         >
           <span>{t("viewer_lighting_fallback")}</span>
           <Button label={t("viewer_retry_lighting")} size="sm" onClick={retryEnvironment} />
+        </div>
+      )}
+      {showModelSurfaceSelector && surfaceSelectorError && (
+        <div
+          role="alert"
+          data-testid="model-surface-selector-error"
+          className="absolute inset-x-0 top-14 z-[60] mx-auto flex w-fit max-w-md flex-wrap items-center justify-center gap-2 rounded-xl border border-slate-200/80 px-4 py-2.5 text-xs shadow-lg dark:border-slate-700/80"
+          style={{
+            background: "var(--surface-panel-strong)",
+            color: "var(--surface-text-muted)",
+          }}
+        >
+          <span>
+            {t(
+              surfaceSelectorError.kind === "load"
+                ? "lazy_domain_surface_load_failed"
+                : "app_3d_scene_error",
+            )}
+          </span>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            label={t("resources_retry")}
+            onClick={retrySurfaceSelector}
+          />
+          {surfaceSelectorError.stale && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              label={t("lazy_domain_reload_app")}
+              onClick={reloadApp}
+            />
+          )}
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            label={t("common_close")}
+            onClick={() => {
+              setSurfaceSelectorError(null);
+              setSurfaceSelectorDismissed(true);
+              resetFailedDomain("modelSurface3d");
+            }}
+          />
         </div>
       )}
       {visibleSnapshot && (

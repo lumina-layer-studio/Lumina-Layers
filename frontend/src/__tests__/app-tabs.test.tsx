@@ -62,11 +62,11 @@ describe("App Widget Toggles", () => {
   it("defers only converter re-entry until the indicator finishes and keeps the page shell visible", async () => {
     render(<App />);
     await screen.findByTestId("tab-converter");
-    expect(screen.getByTestId("scene3d-mock")).toHaveAttribute("data-deferred", "false");
+    expect(await screen.findByTestId("scene3d-mock")).toHaveAttribute("data-deferred", "false");
     fireEvent.click(screen.getByTestId("tab-vectorizer"));
     expect(screen.queryByTestId("scene3d-mock")).toBeNull();
     fireEvent.click(screen.getByTestId("tab-converter"));
-    expect(screen.getByTestId("scene3d-mock")).toHaveAttribute("data-deferred", "true");
+    expect(await screen.findByTestId("scene3d-mock")).toHaveAttribute("data-deferred", "true");
     expect(screen.getByTestId("panel-controls-toggle")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("tab-converter"));
     expect(screen.getByTestId("scene3d-mock")).toHaveAttribute("data-deferred", "true");
@@ -167,7 +167,7 @@ describe("App Widget Toggles", () => {
 
     fireEvent.click(screen.getByTestId("tab-workshop"));
 
-    await screen.findByRole("heading", { name: "创意工坊" });
+    await screen.findByRole("heading", { name: "创意工坊" }, { timeout: 5_000 });
     expect(
       screen.getByTestId("panel-controls-toggle").parentElement,
     ).toHaveClass("invisible");

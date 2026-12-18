@@ -39,6 +39,8 @@ from config import TEMP_DIR
 from core.library.paths import resolve_library_mode
 from core.library.store import (
     LibraryBoundaryError,
+    LibraryCorruptedError,
+    LibraryDisabledError,
     LibraryError,
     LibraryObjectConflictError,
     LibraryStore,
@@ -83,7 +85,48 @@ def get_library_status(
     mode = resolve_library_mode()
     if store is None:
         return LibraryStatusResponse(enabled=False, mode=mode)
-    status = store.get_status()
+    try:
+        status = store.get_status()
+    except LibraryVersionIncompatibleError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "status": "error",
+                "code": "library_version_incompatible",
+                "recoverable": True,
+                "message": str(exc),
+            },
+        ) from exc
+    except LibraryDisabledError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "status": "error",
+                "code": "library_disabled",
+                "recoverable": True,
+                "message": str(exc),
+            },
+        ) from exc
+    except LibraryBoundaryError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "status": "error",
+                "code": "library_boundary_error",
+                "recoverable": True,
+                "message": str(exc),
+            },
+        ) from exc
+    except LibraryCorruptedError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "status": "error",
+                "code": "library_corrupted",
+                "recoverable": True,
+                "message": str(exc),
+            },
+        ) from exc
     return LibraryStatusResponse(enabled=True, mode=mode, **status)
 
 
@@ -162,6 +205,22 @@ def archive_to_library(
             status_code=400,
             content=LibraryDeliveryResponse(status="error", message=str(exc)).model_dump(),
         )
+    except LibraryDisabledError as exc:
+        return JSONResponse(
+            status_code=503,
+            content={
+                **LibraryDeliveryResponse(status="error", message=str(exc)).model_dump(),
+                "code": "library_disabled",
+            },
+        )
+    except LibraryCorruptedError as exc:
+        return JSONResponse(
+            status_code=503,
+            content={
+                **LibraryDeliveryResponse(status="error", message=str(exc)).model_dump(),
+                "code": "library_corrupted",
+            },
+        )
     except (LibraryError, OSError) as exc:
         log.error("Library archive failed", extra={"event": "library_archive_failed", "error": str(exc)})
         return JSONResponse(
@@ -234,6 +293,22 @@ def index_external_delivery(
             status_code=409,
             content=LibraryDeliveryResponse(status="error", message=str(exc)).model_dump(),
         )
+    except LibraryDisabledError as exc:
+        return JSONResponse(
+            status_code=503,
+            content={
+                **LibraryDeliveryResponse(status="error", message=str(exc)).model_dump(),
+                "code": "library_disabled",
+            },
+        )
+    except LibraryCorruptedError as exc:
+        return JSONResponse(
+            status_code=503,
+            content={
+                **LibraryDeliveryResponse(status="error", message=str(exc)).model_dump(),
+                "code": "library_corrupted",
+            },
+        )
     except (LibraryError, OSError) as exc:
         log.error("External delivery index failed", extra={"event": "library_index_external_failed", "error": str(exc)})
         return JSONResponse(
@@ -270,7 +345,35 @@ def list_library_works(
             cursor_id=cursor_id,
         )
     except LibraryVersionIncompatibleError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "status": "error",
+                "code": "library_version_incompatible",
+                "recoverable": True,
+                "message": str(exc),
+            },
+        ) from exc
+    except LibraryDisabledError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "status": "error",
+                "code": "library_disabled",
+                "recoverable": True,
+                "message": str(exc),
+            },
+        ) from exc
+    except LibraryCorruptedError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "status": "error",
+                "code": "library_corrupted",
+                "recoverable": True,
+                "message": str(exc),
+            },
+        ) from exc
     return LibraryWorksListResponse(**page)
 
 
@@ -284,7 +387,35 @@ def reconcile_library(
     try:
         stats = store.reconcile_pending()
     except LibraryVersionIncompatibleError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "status": "error",
+                "code": "library_version_incompatible",
+                "recoverable": True,
+                "message": str(exc),
+            },
+        ) from exc
+    except LibraryDisabledError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "status": "error",
+                "code": "library_disabled",
+                "recoverable": True,
+                "message": str(exc),
+            },
+        ) from exc
+    except LibraryCorruptedError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "status": "error",
+                "code": "library_corrupted",
+                "recoverable": True,
+                "message": str(exc),
+            },
+        ) from exc
     return LibraryReconcileResponse(status="success", **stats)
 
 
@@ -382,6 +513,45 @@ def reopen_library_asset_in_slicer(
                 library_delivery=delivery_payload,
             ).model_dump(),
         )
+    except LibraryVersionIncompatibleError as exc:
+        delivery_payload = _safe_update_dispatch_state(store, reopen_delivery, "launch_failed", request.slicer_id)
+        return JSONResponse(
+            status_code=409,
+            content={
+                **SlicerLaunchResponse(
+                    status="error",
+                    message=str(exc),
+                    library_delivery=delivery_payload,
+                ).model_dump(),
+                "code": "library_version_incompatible",
+            },
+        )
+    except LibraryDisabledError as exc:
+        delivery_payload = _safe_update_dispatch_state(store, reopen_delivery, "launch_failed", request.slicer_id)
+        return JSONResponse(
+            status_code=503,
+            content={
+                **SlicerLaunchResponse(
+                    status="error",
+                    message=str(exc),
+                    library_delivery=delivery_payload,
+                ).model_dump(),
+                "code": "library_disabled",
+            },
+        )
+    except LibraryCorruptedError as exc:
+        delivery_payload = _safe_update_dispatch_state(store, reopen_delivery, "launch_failed", request.slicer_id)
+        return JSONResponse(
+            status_code=503,
+            content={
+                **SlicerLaunchResponse(
+                    status="error",
+                    message=str(exc),
+                    library_delivery=delivery_payload,
+                ).model_dump(),
+                "code": "library_corrupted",
+            },
+        )
     except LibraryBoundaryError as exc:
         delivery_payload = _safe_update_dispatch_state(store, reopen_delivery, "launch_failed", request.slicer_id)
         return JSONResponse(
@@ -406,6 +576,19 @@ def reopen_library_asset_in_slicer(
 
     try:
         store.verify_slicer_working_copy(request.asset_id, copy_path)
+    except LibraryVersionIncompatibleError as exc:
+        delivery_payload = _safe_update_dispatch_state(store, reopen_delivery, "launch_failed", request.slicer_id)
+        return JSONResponse(
+            status_code=409,
+            content={
+                **SlicerLaunchResponse(
+                    status="error",
+                    message=str(exc),
+                    library_delivery=delivery_payload,
+                ).model_dump(),
+                "code": "library_version_incompatible",
+            },
+        )
     except (LibraryObjectConflictError, FileNotFoundError, OSError, ValueError):
         delivery_payload = _safe_update_dispatch_state(store, reopen_delivery, "launch_failed", request.slicer_id)
         return JSONResponse(

@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { randomBytes, randomUUID } = require('node:crypto');
 
 function validateSingleSegmentName(name, fieldName = 'filename') {
   if (
@@ -259,7 +259,14 @@ async function assertTargetNotSymlink(targetPath) {
 async function safeAtomicWrite(
   targetPath,
   bytes,
-  { trustedRoot, dirIdentities = null, createDir = true, tempPrefix = null, env = process.env } = {},
+  {
+    trustedRoot,
+    dirIdentities = null,
+    createDir = true,
+    tempPrefix = null,
+    allowOverwrite = true,
+    env = process.env,
+  } = {},
 ) {
   const filename = validateSingleSegmentName(path.basename(targetPath), 'target filename');
   const dirPath = path.dirname(targetPath);
@@ -272,9 +279,10 @@ async function safeAtomicWrite(
   const realTarget = path.join(realDir, filename);
   await assertTargetNotSymlink(realTarget);
 
+  const entropy = randomBytes(16).toString('hex');
   const tmpName = tempPrefix
-    ? `.${tempPrefix}.${randomUUID()}.tmp`
-    : `.${filename}.${randomUUID()}.tmp`;
+    ? `.${tempPrefix}.${entropy}.tmp`
+    : `.${filename}.${entropy}.tmp`;
   const temporary = path.join(realDir, tmpName);
   let handle;
   let created = false;
@@ -288,15 +296,28 @@ async function safeAtomicWrite(
     await handle.close();
     handle = null;
 
-    // Re-verify parent directory identity, temp file identity, and target before rename
+    // Re-verify parent directory identity, temp file identity, and target before publish
     await ensureSafeDirectory(dirPath, { trustedRoot, dirIdentities, create: false, env });
     const tmpStat = await fs.promises.lstat(temporary);
     if (tmpStat.isSymbolicLink() || !tmpStat.isFile() || statIdentity(tmpStat) !== tmpIdentity) {
       throw new Error(`Temporary file identity changed before rename: ${temporary}`);
     }
     await assertTargetNotSymlink(realTarget);
-    await fs.promises.rename(temporary, realTarget);
-    created = false;
+    if (!allowOverwrite) {
+      // P0-1: Use non-overwriting atomic link + identity-checked temp unlink so a symlinked
+      // parent swap can NEVER overwrite a pre-existing target or outside sentinel!
+      await fs.promises.link(temporary, realTarget);
+      await safeRemoveFile(temporary, {
+        trustedRoot,
+        dirIdentities,
+        expectedFileIdentity: tmpIdentity,
+        env,
+      }).catch(() => {});
+      created = false;
+    } else {
+      await fs.promises.rename(temporary, realTarget);
+      created = false;
+    }
     await ensureSafeDirectory(dirPath, { trustedRoot, dirIdentities, create: false, env });
     const dstStat = await fs.promises.lstat(realTarget);
     if (dstStat.isSymbolicLink() || !dstStat.isFile() || statIdentity(dstStat) !== tmpIdentity) {

@@ -193,6 +193,7 @@ export default function SlicerSelector({
   const setSelectedSlicerId = useSlicerStore((s) => s.setSelectedSlicerId);
   const launchSlicer = useSlicerStore((s) => s.launchSlicer);
   const clearMessage = useSlicerStore((s) => s.clearMessage);
+  const freezeArtifactProvenance = useSlicerStore((s) => s.freezeArtifactProvenance);
   const slicerSoftware = useSettingsStore((s) => s.slicerSoftware);
 
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
@@ -363,6 +364,23 @@ export default function SlicerSelector({
     }
   };
 
+  // P1-9: Freeze artifact provenance (workId / sessionId / savedRevisionId) the moment
+  // a generated artifact lands so subsequent draft saves never re-attribute it.
+  useEffect(() => {
+    if (!launchArtifactSource) return;
+    const conv = useConverterStore.getState();
+    const projUi = useProjectUi.getState();
+    const launchMode = conv.enable_cloisonne
+      ? "cloisonne"
+      : String(conv.modeling_mode || "flat");
+    freezeArtifactProvenance(launchArtifactSource, {
+      mode: launchMode,
+      ...(projUi.activeWorkId ? { workId: projUi.activeWorkId } : {}),
+      ...(conv.sessionId ? { taskId: conv.sessionId } : {}),
+      ...(projUi.name && projUi.name !== "Untitled" ? { title: projUi.name } : {}),
+    });
+  }, [launchArtifactSource, freezeArtifactProvenance]);
+
   const handleMainClick = async () => {
     if (largeFormat || !canOpenInSlicer) {
       await handleDownloadOrGenerate();
@@ -380,12 +398,13 @@ export default function SlicerSelector({
       const launchMode = conv.enable_cloisonne
         ? "cloisonne"
         : String(conv.modeling_mode || "flat");
-      const launchContext: SlicerLaunchContext = {
+      const frozen = freezeArtifactProvenance(source, {
         mode: launchMode,
         ...(projUi.activeWorkId ? { workId: projUi.activeWorkId } : {}),
         ...(conv.sessionId ? { taskId: conv.sessionId } : {}),
         ...(projUi.name && projUi.name !== "Untitled" ? { title: projUi.name } : {}),
-      };
+      });
+      const launchContext: SlicerLaunchContext = { ...frozen };
       void launchSlicer(source, activeSlicerId, launchContext);
       handleArtifactAction();
     };

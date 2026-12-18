@@ -20,13 +20,64 @@ function isApiFilesUrl(value: string): boolean {
 
 // ========== State Interface ==========
 
-export interface SlicerLaunchContext {
+export interface ArtifactSourceProvenance {
   title?: string;
   mode?: string;
   workId?: string;
   taskId?: string;
+  projectId?: string;
+  revisionId?: string;
+  baseRevisionId?: string;
+  dirtyDraft?: boolean;
+}
+
+export interface SlicerLaunchContext extends ArtifactSourceProvenance {
   opId?: string;
   summary?: Record<string, unknown>;
+}
+
+const MAX_FROZEN_ARTIFACTS = 64;
+
+function captureCurrentArtifactProvenance(
+  overrides?: Partial<ArtifactSourceProvenance>,
+): ArtifactSourceProvenance {
+  const projectSession = useProjectSessionStore.getState();
+  const projectUi = useProjectUi.getState();
+  const projectTitle = projectSession.snapshot?.manifest?.name?.trim() || projectUi.name?.trim();
+  const resolvedTitle =
+    overrides?.title?.trim() ||
+    (projectTitle && projectTitle !== "Untitled" ? projectTitle : undefined);
+  const resolvedWorkId = overrides?.workId || projectUi.activeWorkId || undefined;
+  const projectId = overrides?.projectId ?? (projectSession.activeProjectId ?? undefined);
+  const dirtyDraft =
+    overrides?.dirtyDraft !== undefined
+      ? overrides.dirtyDraft
+      : projectId
+        ? Boolean(projectSession.dirty)
+        : undefined;
+  const revisionId =
+    overrides?.revisionId !== undefined
+      ? overrides.revisionId
+      : projectId && !dirtyDraft
+        ? (projectSession.savedRevisionId ?? projectSession.snapshot?.project?.revisionId ?? undefined)
+        : undefined;
+  const baseRevisionId =
+    overrides?.baseRevisionId !== undefined
+      ? overrides.baseRevisionId
+      : projectId && dirtyDraft
+        ? (projectSession.savedRevisionId ?? projectSession.snapshot?.project?.revisionId ?? undefined)
+        : undefined;
+
+  return {
+    ...(resolvedTitle ? { title: resolvedTitle } : {}),
+    ...(overrides?.mode ? { mode: overrides.mode } : {}),
+    ...(resolvedWorkId ? { workId: resolvedWorkId } : {}),
+    ...(overrides?.taskId ? { taskId: overrides.taskId } : {}),
+    ...(projectId ? { projectId } : {}),
+    ...(revisionId ? { revisionId } : {}),
+    ...(baseRevisionId ? { baseRevisionId } : {}),
+    ...(dirtyDraft !== undefined ? { dirtyDraft } : {}),
+  };
 }
 
 export interface SlicerState {
@@ -37,6 +88,7 @@ export interface SlicerState {
   isValidatingCustomPath: boolean;
   launchMessage: string | null;
   lastLibraryDelivery: LibraryDeliverySummary | null;
+  artifactProvenanceBySource: Record<string, ArtifactSourceProvenance>;
   customPathMessage: string | null;
   customPathError: string | null;
   error: string | null;
@@ -49,6 +101,10 @@ export interface SlicerActions {
   setSelectedSlicerId: (id: string | null) => void;
   validateAndSaveCustomSlicerPath: (path: string) => Promise<void>;
   clearCustomSlicerPath: () => void;
+  freezeArtifactProvenance: (
+    artifactSource: string,
+    overrides?: Partial<ArtifactSourceProvenance>,
+  ) => ArtifactSourceProvenance;
   launchSlicer: (
     artifactSource: string,
     slicerId?: string | null,
@@ -67,6 +123,7 @@ const DEFAULT_STATE: SlicerState = {
   isValidatingCustomPath: false,
   launchMessage: null,
   lastLibraryDelivery: null,
+  artifactProvenanceBySource: {},
   customPathMessage: null,
   customPathError: null,
   error: null,
@@ -256,6 +313,31 @@ export const useSlicerStore = create<SlicerState & SlicerActions>(
       void _get().detectSlicers();
     },
 
+    freezeArtifactProvenance: (
+      artifactSource: string,
+      overrides?: Partial<ArtifactSourceProvenance>,
+    ) => {
+      const key = artifactSource.trim();
+      const existing = _get().artifactProvenanceBySource[key];
+      if (existing) {
+        return existing;
+      }
+      const frozen = captureCurrentArtifactProvenance(overrides);
+      if (key) {
+        set((prev) => {
+          const next = { ...prev.artifactProvenanceBySource, [key]: frozen };
+          const keys = Object.keys(next);
+          if (keys.length > MAX_FROZEN_ARTIFACTS) {
+            for (const oldest of keys.slice(0, keys.length - MAX_FROZEN_ARTIFACTS)) {
+              delete next[oldest];
+            }
+          }
+          return { artifactProvenanceBySource: next };
+        });
+      }
+      return frozen;
+    },
+
     launchSlicer: async (
       artifactSource: string,
       slicerId?: string | null,
@@ -270,7 +352,6 @@ export const useSlicerStore = create<SlicerState & SlicerActions>(
       set({ isLaunching: true, error: null, launchMessage: null });
       try {
         const settingsState = useSettingsStore.getState();
-        const projectSession = useProjectSessionStore.getState();
         const selectedSlicer = state.slicers.find(
           (slicer) => slicer.id === targetSlicerId,
         );
@@ -281,17 +362,15 @@ export const useSlicerStore = create<SlicerState & SlicerActions>(
             ? settingsState.customSlicerPath
             : undefined;
         const source = artifactSource.trim();
-        const projectTitle = projectSession.snapshot?.manifest?.name?.trim() || useProjectUi.getState().name?.trim();
-        const resolvedTitle = context?.title?.trim() || (projectTitle && projectTitle !== "Untitled" ? projectTitle : undefined);
-        const resolvedWorkId = context?.workId || useProjectUi.getState().activeWorkId || undefined;
-        const projectId = projectSession.activeProjectId ?? undefined;
-        const dirtyDraft = projectId ? Boolean(projectSession.dirty) : undefined;
-        const revisionId = projectId && !dirtyDraft
-          ? (projectSession.savedRevisionId ?? projectSession.snapshot?.project?.revisionId ?? undefined)
-          : undefined;
-        const baseRevisionId = projectId && dirtyDraft
-          ? (projectSession.savedRevisionId ?? projectSession.snapshot?.project?.revisionId ?? undefined)
-          : undefined;
+        // P1-9: Always read provenance frozen when this generated artifact landed;
+        // never re-attribute an older artifact to a later saved revision or session!
+        const provenance = state.freezeArtifactProvenance(source, context);
+        const resolvedTitle = provenance.title;
+        const resolvedWorkId = provenance.workId;
+        const projectId = provenance.projectId;
+        const dirtyDraft = provenance.dirtyDraft;
+        const revisionId = provenance.revisionId;
+        const baseRevisionId = provenance.baseRevisionId;
 
         const response = await apiLaunchSlicer({
           slicer_id: targetSlicerId,
@@ -301,9 +380,9 @@ export const useSlicerStore = create<SlicerState & SlicerActions>(
           ...(slicerPath ? { slicer_path: slicerPath } : {}),
           ...(context?.opId ? { op_id: context.opId } : {}),
           ...(resolvedTitle ? { title: resolvedTitle } : {}),
-          ...(context?.mode ? { mode: context.mode } : {}),
+          ...(provenance.mode ? { mode: provenance.mode } : {}),
           ...(resolvedWorkId ? { work_id: resolvedWorkId } : {}),
-          ...(context?.taskId ? { task_id: context.taskId } : {}),
+          ...(provenance.taskId ? { task_id: provenance.taskId } : {}),
           ...(projectId ? { project_id: projectId } : {}),
           ...(revisionId ? { revision_id: revisionId } : {}),
           ...(baseRevisionId ? { base_revision_id: baseRevisionId } : {}),

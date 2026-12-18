@@ -235,10 +235,15 @@ class PostgresFileRegistryBackend(FileRegistry):
             return {str(row._mapping["id"]): self._entry_from_row(row) for row in rows}
 
     def cleanup_expired(self) -> int:
-        """删除所有已过期条目及磁盘文件，返回清理数量。"""
+        """删除所有已过期条目及磁盘文件，返回清理数量（保留状态未知的 slicer_working_copy）。"""
         now = self._now()
         with self._engine.begin() as conn:
-            rows = conn.execute(select(_FILES.c.id).where(_FILES.c.expires_at.is_not(None)).where(_FILES.c.expires_at <= now)).all()
+            rows = conn.execute(
+                select(_FILES.c.id)
+                .where(_FILES.c.expires_at.is_not(None))
+                .where(_FILES.c.expires_at <= now)
+                .where(or_(_FILES.c.purpose.is_(None), _FILES.c.purpose != "slicer_working_copy"))
+            ).all()
             file_ids = [str(row._mapping["id"]) for row in rows]
         return self._cleanup_entries(file_ids, expired_only=True)
 
@@ -271,19 +276,31 @@ class PostgresFileRegistryBackend(FileRegistry):
         """
         return self._cleanup_entries([file_id], expire_failed_session_bound=True)
 
-    def clear_all(self) -> int:
-        """清除所有注册文件并删除磁盘文件，返回清理数量（保留活跃切片副本与跨实例读租约）。"""
+    def clear_all(self, *, include_slicer_working_copies: bool = False) -> int:
+        """清除所有注册文件并删除磁盘文件，返回清理数量（默认保留状态未知的切片副本与活跃读租约）。"""
         now = self._now()
         with self._engine.begin() as conn:
-            rows = conn.execute(
-                select(_FILES.c.id).where(
-                    or_(
-                        _FILES.c.purpose.is_(None),
-                        _FILES.c.purpose.notin_(("slicer_working_copy", "read_lease")),
-                        _FILES.c.expires_at.is_(None),
-                        _FILES.c.expires_at <= now,
-                    )
+            query = select(_FILES.c.id).where(
+                or_(
+                    _FILES.c.purpose.is_(None),
+                    _FILES.c.purpose != "read_lease",
+                    _FILES.c.expires_at.is_(None),
+                    _FILES.c.expires_at <= now,
                 )
+            )
+            if not include_slicer_working_copies:
+                query = query.where(
+                    or_(_FILES.c.purpose.is_(None), _FILES.c.purpose != "slicer_working_copy")
+                )
+            rows = conn.execute(query).all()
+            file_ids = [str(row._mapping["id"]) for row in rows]
+        return self._cleanup_entries(file_ids)
+
+    def cleanup_slicer_working_copies(self) -> int:
+        """显式整理无活租约的切片器工作副本（仅由用户或归档维护显式触发）。"""
+        with self._engine.begin() as conn:
+            rows = conn.execute(
+                select(_FILES.c.id).where(_FILES.c.purpose == "slicer_working_copy")
             ).all()
             file_ids = [str(row._mapping["id"]) for row in rows]
         return self._cleanup_entries(file_ids)

@@ -337,6 +337,9 @@ export async function openDraftFromImage(payload: NativeImageImportPayload): Pro
     const prevSessionSnapshot = prevSession.snapshot;
     const prevSavedRevisionId = prevSession.savedRevisionId;
     const prevDirty = prevSession.dirty;
+    // P1-5: Snapshot full converter canvas & history state before clearing so a failed import restores everything
+    const prevConverterState = { ...useConverterStore.getState() };
+    const prevConverterHistory = { ...converterDocumentHistory.store.getState() };
 
     suppressed = true;
     try {
@@ -360,7 +363,14 @@ export async function openDraftFromImage(payload: NativeImageImportPayload): Pro
       });
       useWidgetStore.getState().setActiveTab("converter");
     } catch (error) {
-      // P1-5: Complete rollback if setImageFile or workspace initialization throws!
+      // P1-5: Complete rollback of canvas, mode switches, history, session, and UI if setImageFile throws!
+      const currentConverter = useConverterStore.getState();
+      if (typeof currentConverter.commitProjectRestore === "function") {
+        currentConverter.commitProjectRestore(prevConverterState);
+      } else {
+        useConverterStore.setState(prevConverterState);
+      }
+      converterDocumentHistory.store.setState(prevConverterHistory);
       if (prevSessionSnapshot) {
         useProjectSessionStore.getState().activate(prevSessionSnapshot, {
           savedRevisionId: prevSavedRevisionId,

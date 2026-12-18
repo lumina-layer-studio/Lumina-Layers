@@ -1,3 +1,4 @@
+import logging
 import os
 import stat
 import threading
@@ -10,6 +11,8 @@ from typing import Iterator, Optional, Tuple
 from api.file_paths import physical_file_key
 from config import MATERIALS_DIR, TEMP_DIR
 from core.library.paths import is_protected_library_path
+
+_log = logging.getLogger(__name__)
 
 
 def _write_all(fd: int, data: bytes) -> None:
@@ -210,13 +213,15 @@ class FileRegistry:
             }
 
     def cleanup_expired(self) -> int:
-        """删除所有已过期条目及磁盘文件，返回清理数量。"""
+        """删除所有已过期条目及磁盘文件，返回清理数量（保留状态未知的 slicer_working_copy）。"""
         now = time.time()
         with self._lock:
             expired_ids = [
                 fid
                 for fid, entry in self._registry.items()
-                if entry.get("expires_at") is not None and now >= entry["expires_at"]
+                if entry.get("purpose") != "slicer_working_copy"
+                and entry.get("expires_at") is not None
+                and now >= entry["expires_at"]
             ]
         return self._cleanup_entries(expired_ids, expired_only=True)
 
@@ -250,18 +255,26 @@ class FileRegistry:
         """
         return self._cleanup_entries([file_id], expire_failed_session_bound=True)
 
-    def clear_all(self) -> int:
-        """清除所有注册文件并删除磁盘文件，返回清理数量（保留活跃切片副本与活跃读租约）。"""
-        now = time.time()
+    def clear_all(self, *, include_slicer_working_copies: bool = False) -> int:
+        """清除所有注册文件并删除磁盘文件，返回清理数量。
+
+        默认保留状态未知的 ``slicer_working_copy`` 待显式整理（不按 TTL 静默清除）。
+        """
         with self._lock:
             file_ids = [
                 fid
                 for fid, entry in self._registry.items()
-                if not (
-                    entry.get("purpose") == "slicer_working_copy"
-                    and entry.get("expires_at") is not None
-                    and entry["expires_at"] > now
-                )
+                if include_slicer_working_copies or entry.get("purpose") != "slicer_working_copy"
+            ]
+        return self._cleanup_entries(file_ids)
+
+    def cleanup_slicer_working_copies(self) -> int:
+        """显式整理无活租约的切片器工作副本（仅由用户或归档维护显式触发）。"""
+        with self._lock:
+            file_ids = [
+                fid
+                for fid, entry in self._registry.items()
+                if entry.get("purpose") == "slicer_working_copy"
             ]
         return self._cleanup_entries(file_ids)
 
@@ -292,7 +305,14 @@ class FileRegistry:
         return True
 
     def _delete_path_with_key(self, path: str, expected_key: str) -> bool:
-        """Atomically verify physical key inside the parent dir_fd and unlink on POSIX."""
+        """Atomically stage-rename inside the parent dir_fd, verify inode identity, and unlink.
+
+        P0-3: Never call ``os.remove(name)`` directly after ``stat(name)`` because a
+        concurrent writer can swap ``name`` to a replacement file B in between.
+        Instead, atomically rename ``name`` to a private same-directory trash name,
+        verify ``(st_dev, st_ino)`` on the private name, unlink ONLY if it matches
+        ``expected_key``, and otherwise restore B without overwriting any newer entry.
+        """
         if not os.path.lexists(path):
             return True
         supported = getattr(os, "supports_dir_fd", set())
@@ -301,6 +321,7 @@ class FileRegistry:
             and hasattr(os, "O_DIRECTORY")
             and os.open in supported
             and os.stat in supported
+            and os.rename in supported
             and os.unlink in supported
         ):
             parent = os.path.dirname(os.path.abspath(path))
@@ -319,23 +340,72 @@ class FileRegistry:
                     st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
                 except FileNotFoundError:
                     return True
-                if expected_key.startswith("inode:"):
-                    if stat.S_ISLNK(st.st_mode):
-                        if os.path.exists(path) and self._path_key(path) != expected_key:
-                            return True
-                    else:
-                        actual_key = f"inode:{st.st_dev}:{st.st_ino}"
-                        if actual_key != expected_key:
-                            return True  # A different file has since taken this name.
-                elif os.path.exists(path) and self._path_key(path) != expected_key:
-                    return True
+                if expected_key.startswith("inode:") and not stat.S_ISLNK(st.st_mode):
+                    if f"inode:{st.st_dev}:{st.st_ino}" != expected_key:
+                        return True  # A different file has already taken this name.
+
+                trash_name = f".lumina-unlink-{uuid.uuid4().hex}"
                 try:
-                    os.remove(name, dir_fd=dir_fd)
-                    return True
+                    os.rename(name, trash_name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
                 except FileNotFoundError:
                     return True
                 except (PermissionError, OSError):
                     return not os.path.lexists(path)
+
+                try:
+                    trash_st = os.stat(trash_name, dir_fd=dir_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    return True
+
+                matches_expected = False
+                if expected_key.startswith("inode:"):
+                    if stat.S_ISLNK(trash_st.st_mode):
+                        trash_full = os.path.join(parent, trash_name)
+                        matches_expected = (not os.path.exists(trash_full)) or self._path_key(trash_full) == expected_key
+                    else:
+                        matches_expected = f"inode:{trash_st.st_dev}:{trash_st.st_ino}" == expected_key
+                else:
+                    trash_full = os.path.join(parent, trash_name)
+                    matches_expected = (not os.path.exists(trash_full)) or self._path_key(trash_full) == expected_key
+
+                if matches_expected:
+                    try:
+                        os.remove(trash_name, dir_fd=dir_fd)
+                        return True
+                    except FileNotFoundError:
+                        return True
+                    except (PermissionError, OSError):
+                        # Restore original name best-effort so locked files remain tracked at their original path
+                        if os.link in supported:
+                            try:
+                                os.link(trash_name, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                                os.unlink(trash_name, dir_fd=dir_fd)
+                            except OSError:
+                                pass
+                        return False
+
+                # Mismatch: a concurrent replacement file B occupied `name` right before rename!
+                # NEVER unlink B; attempt non-overwriting atomic restore via link+unlink.
+                restored = False
+                if os.link in supported:
+                    try:
+                        os.link(trash_name, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                        try:
+                            os.unlink(trash_name, dir_fd=dir_fd)
+                        except OSError:
+                            pass
+                        restored = True
+                    except FileExistsError:
+                        restored = False
+                    except OSError:
+                        restored = False
+                if not restored:
+                    _log.warning(
+                        "Preserved concurrent replacement file at private staging name %s (original %s occupied)",
+                        os.path.join(parent, trash_name),
+                        path,
+                    )
+                return True
             finally:
                 os.close(dir_fd)
 

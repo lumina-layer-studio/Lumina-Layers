@@ -170,12 +170,12 @@ def register_slicer_working_copy(
     *,
     session_prefix: str = "slicer-launch",
 ) -> None:
-    """Register an isolated slicer working copy with explicit purpose so cache cleanup respects it."""
+    """Register an isolated slicer working copy retained until explicit cleanup (unknown external slicer state)."""
     registry.register_path(
         session_id=f"{session_prefix}:{uuid.uuid4().hex}",
         path=copy_path,
         filename=os.path.basename(copy_path),
-        ttl_seconds=_SLICER_LAUNCH_COPY_TTL_SECONDS,
+        ttl_seconds=None,
         purpose="slicer_working_copy",
     )
 

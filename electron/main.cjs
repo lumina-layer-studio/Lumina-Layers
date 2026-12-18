@@ -785,12 +785,26 @@ function createWindow() {
         item.once("done", (_doneEvent, state) => {
           if (state !== "completed") return;
           const finalPath = item.getSavePath() || savePath;
+          const { createHash, randomUUID } = require("node:crypto");
+          const downloadOpId = randomUUID();
+          const downloadTitle = path.basename(
+            suggestedFilename || finalPath,
+            path.extname(suggestedFilename || finalPath),
+          );
+          let indexedOrPersisted = false;
+          const basePayload = {
+            externalPath: finalPath,
+            via: "electron_download",
+            opId: downloadOpId,
+            title: downloadTitle,
+            ...(downloadFileId ? { summary: { downloadFileId } } : {}),
+          };
           // Freeze content identity immediately upon download completion via single-fd streaming SHA-256
-          // and synchronously register into launcherBridge pendingWrites so before-quit flush waits for it.
+          // and synchronously register into launcherBridge pendingWrites with an urgent fast-persist fallback
+          // so before-quit atomically persists pending metadata even if large-file hashing/network exceeds 6s.
           const indexJob = (async () => {
             let expectedSha256 = null;
             try {
-              const { createHash } = require("node:crypto");
               const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
               const fh = await fs.promises.open(finalPath, flags);
               try {
@@ -815,15 +829,20 @@ function createWindow() {
             } catch (_) {
               expectedSha256 = null;
             }
+            if (indexedOrPersisted) return;
+            indexedOrPersisted = true;
             await launcherBridge.indexExternalSave({
-              externalPath: finalPath,
-              via: "electron_download",
-              title: path.basename(suggestedFilename || finalPath, path.extname(suggestedFilename || finalPath)),
+              ...basePayload,
               ...(expectedSha256 ? { expectedSha256 } : {}),
-              ...(downloadFileId ? { summary: { downloadFileId } } : {}),
             });
           })().catch(() => {});
-          launcherBridge.trackPendingWrite(indexJob);
+          launcherBridge.trackPendingWrite(indexJob, {
+            onUrgentFlush: async () => {
+              if (indexedOrPersisted) return;
+              indexedOrPersisted = true;
+              await launcherBridge.writePendingExternalRecord(basePayload).catch(() => {});
+            },
+          });
         });
       }
     } else {
@@ -1150,10 +1169,7 @@ app.on("before-quit", (event) => {
   if (!pendingWritesFlushedOnQuit && launcherBridge.hasPendingWrites()) {
     event.preventDefault();
     pendingWritesFlushedOnQuit = true;
-    void Promise.race([
-      launcherBridge.flushPendingWrites(),
-      new Promise((resolve) => setTimeout(resolve, 6000)),
-    ]).finally(() => {
+    void launcherBridge.flushPendingWrites({ timeoutMs: 5500 }).finally(() => {
       app.quit();
     });
   }
@@ -1261,14 +1277,20 @@ app.whenReady().then(async () => {
       portFile: path.join(app.getPath("userData"), "backend-port.json"),
       endpoint: backendEndpoint,
     });
-    await launcherBridge.publishInstanceLiveness().catch((error) => {
-      logErr(`Library instance liveness publish failed: ${error.message}`);
-    });
-    if (launchProject) {
-      void projectsHost.enqueueProject(launchProject, { isColdStart: true });
+    let livenessOk = true;
+    try {
+      await launcherBridge.publishInstanceLiveness();
+    } catch (error) {
+      livenessOk = false;
+      logErr(`Library instance liveness publish failed (fail-closed): ${error.message}`);
     }
-    if (launchImageImport) {
-      void launcherBridge.processImageImportRequest(launchImageImport, { isColdStart: true });
+    if (livenessOk) {
+      if (launchProject) {
+        void projectsHost.enqueueProject(launchProject, { isColdStart: true });
+      }
+      if (launchImageImport) {
+        void launcherBridge.processImageImportRequest(launchImageImport, { isColdStart: true });
+      }
     }
   } catch (err) {
     const failureCode = ["startup_backend_timeout", "startup_backend_exited"].includes(err.message)

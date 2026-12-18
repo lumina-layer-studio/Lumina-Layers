@@ -661,7 +661,13 @@ test('R2 P0-1, P1-6, P1-8, New P2, and Wave 2 report JSON contract verification'
     assert.equal(wave2Res.state, 'awaiting-user');
     assert.equal(wave2Res.workId, wave2WorkId);
 
-    // New P2: Crash recovery — new instance C sees non-terminal receipt from dead instance B -> transitions to failed!
+    // New P2: Crash recovery — new instance C sees non-terminal receipt from provably dead instance B (ESRCH) -> transitions to failed!
+    const instancesDir = path.join(tmp, 'library', 'instances');
+    fs.mkdirSync(instancesDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(instancesDir, 'inst-B.json'),
+      JSON.stringify({ protocol: 1, pid: 99999999, instanceId: 'inst-B' }),
+    );
     const hostC = createLauncherBridgeHost({
       app: mock.app,
       ipcMain: mock.ipcMain,
@@ -863,6 +869,203 @@ test('Astra R3: parent library symlink, strict libraryId/authorizedRoot, live ta
     assert.equal(legacyOverwrite.code, 'already_claimed');
     await projHost.flushReceipts();
     assert.equal(JSON.parse(fs.readFileSync(receiptFile, 'utf8')).state, 'opened');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Astra R5: P0-1 non-overwriting publish & safe finally unlink, P1-6 unreadable liveness guard & fail-closed, P1-8 urgent before-quit flush', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-r5-bridge-'));
+  try {
+    const { saveGeneratedFile } = require('../generated-file-save.cjs');
+
+    // 1) P0-1: generated-file-save.cjs symlink swap before publish MUST NOT overwrite sentinel or unlink outside temp sentinel in finally!
+    const userDir = path.join(tmp, 'user-save');
+    const libDir = path.join(tmp, 'managed-lib');
+    const backupDir = path.join(tmp, 'user-backup');
+    fs.mkdirSync(userDir, { recursive: true });
+    fs.mkdirSync(libDir, { recursive: true });
+    const libSentinel = path.join(libDir, 'export.svg');
+    fs.writeFileSync(libSentinel, '<sentinel>KEEP</sentinel>');
+
+    let capturedTmpName = null;
+    const realFsp = fs.promises;
+    const racingFs = {
+      lstat: (p) => realFsp.lstat(p),
+      realpath: (p) => realFsp.realpath(p),
+      open: async (p, flags, mode) => {
+        capturedTmpName = path.basename(p);
+        return realFsp.open(p, flags, mode);
+      },
+      link: async (src, dst) => {
+        // Swap userDir -> symlink to libDir right at publish AND place same-named temp sentinel inside libDir!
+        fs.renameSync(userDir, backupDir);
+        fs.symlinkSync(libDir, userDir, 'dir');
+        if (capturedTmpName) {
+          fs.writeFileSync(path.join(libDir, capturedTmpName), 'OUTSIDE_TMP_SENTINEL');
+        }
+        return realFsp.link(src, dst);
+      },
+      rename: (a, b) => realFsp.rename(a, b),
+      unlink: (p) => realFsp.unlink(p),
+    };
+
+    const svgBytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+    const saveMock = makeMockElectron(path.join(tmp, 'local-save'));
+    const saveRes = await saveGeneratedFile({
+      event: saveMock.trustedEvent,
+      window: saveMock.win,
+      trustedUrl: TRUSTED_URL,
+      payload: { purpose: 'svg', filename: 'export.svg', bytes: new Uint8Array(svgBytes) },
+      showSaveDialog: async () => ({ canceled: false, filePath: path.join(userDir, 'export.svg') }),
+      fileSystem: racingFs,
+      isForbiddenSaveTarget: (p) => path.resolve(p).startsWith(path.resolve(libDir)),
+    });
+    assert.equal(saveRes.status, 'error');
+    // Library sentinel MUST remain completely untouched!
+    assert.equal(fs.readFileSync(libSentinel, 'utf8'), '<sentinel>KEEP</sentinel>');
+    // Same-named temp sentinel in libDir MUST NOT be deleted by finally!
+    assert.ok(capturedTmpName);
+    assert.equal(fs.readFileSync(path.join(libDir, capturedTmpName), 'utf8'), 'OUTSIDE_TMP_SENTINEL');
+
+    // 2) P1-6: Unreadable/missing liveness file when prior PID is alive MUST preserve receipt & NOT rewrite to interrupted_prior_instance!
+    const managed = path.join(tmp, 'managed-r5');
+    const libV1 = path.join(managed, 'library', 'v1');
+    fs.mkdirSync(libV1, { recursive: true });
+    const libId = randomUUID();
+    fs.writeFileSync(
+      path.join(libV1, 'library.json'),
+      JSON.stringify({ protocol: 'lumina-library', schemaVersion: 1, minReaderVersion: 1, minWriterVersion: 1, libraryId: libId }),
+    );
+    const env = {
+      LUMINA_MANAGED_USER_DATA: managed,
+      LUMINA_MANAGED_RUNTIME_KEY: 'studio-2.0.1-stable',
+    };
+    const mockB = makeMockElectron(path.join(tmp, 'local-b'));
+    const hostB = createLauncherBridgeHost({
+      app: mockB.app,
+      ipcMain: mockB.ipcMain,
+      getWindow: () => mockB.win,
+      getTrustedUrl: () => TRUSTED_URL,
+      getBackendOrigin: () => null,
+      getInstanceId: () => 'inst-B',
+      librarySessionToken: 'tok-b',
+      allowedImageRoots: [tmp],
+      env,
+    });
+    await hostB.publishInstanceLiveness();
+
+    const imgPath = path.join(tmp, 'r5.png');
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+    fs.writeFileSync(imgPath, pngBytes);
+    const reqId = randomUUID();
+    const workId = randomUUID();
+    const reqDir = path.join(managed, 'library', 'requests');
+    fs.mkdirSync(reqDir, { recursive: true });
+    const reqPayload = {
+      protocol: 1,
+      action: 'new-from-image',
+      requestId: reqId,
+      targetRuntimeKey: 'studio-2.0.1-stable',
+      targetInstanceId: 'inst-B',
+      sessionNonce: hostB.sessionNonce,
+      libraryId: libId,
+      nonce: 'r5-nonce-001',
+      mode: 'flat',
+      workId,
+      authorizedRoot: tmp,
+      source: { path: imgPath },
+      expectedSha256: createHash('sha256').update(pngBytes).digest('hex'),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+    fs.writeFileSync(path.join(reqDir, `${reqId}.json`), JSON.stringify(reqPayload));
+    const resB = await hostB.processImageImportRequest({ requestId: reqId }, { isColdStart: false });
+    assert.equal(resB.state, 'awaiting-user');
+
+    // Remove B's liveness file while B (this process!) is still alive
+    fs.unlinkSync(path.join(managed, 'library', 'instances', 'inst-B.json'));
+
+    const mockC = makeMockElectron(path.join(tmp, 'local-c'));
+    const hostC = createLauncherBridgeHost({
+      app: mockC.app,
+      ipcMain: mockC.ipcMain,
+      getWindow: () => mockC.win,
+      getTrustedUrl: () => TRUSTED_URL,
+      getBackendOrigin: () => null,
+      getInstanceId: () => 'inst-C',
+      librarySessionToken: 'tok-c',
+      allowedImageRoots: [tmp],
+      env,
+    });
+    fs.writeFileSync(
+      path.join(reqDir, `${reqId}.json`),
+      JSON.stringify({ ...reqPayload, targetInstanceId: 'inst-C', sessionNonce: hostC.sessionNonce }),
+    );
+    const resC = await hostC.processImageImportRequest({ requestId: reqId }, { isColdStart: true });
+    assert.notEqual(resC.code, 'interrupted_prior_instance');
+    assert.equal(resC.state, 'awaiting-user');
+    const receiptOnDisk = JSON.parse(fs.readFileSync(path.join(managed, 'library', 'receipts', `${reqId}.json`), 'utf8'));
+    assert.equal(receiptOnDisk.state, 'awaiting-user');
+    assert.equal(receiptOnDisk.instanceId, 'inst-B');
+
+    // P1-6 fail-closed: invalid instanceId causes publishInstanceLiveness to reject and blocks subsequent requests
+    const badHost = createLauncherBridgeHost({
+      app: mockC.app,
+      ipcMain: mockC.ipcMain,
+      getWindow: () => mockC.win,
+      getTrustedUrl: () => TRUSTED_URL,
+      getBackendOrigin: () => null,
+      getInstanceId: () => '../bad-instance',
+      librarySessionToken: 'tok-bad',
+      allowedImageRoots: [tmp],
+      env,
+    });
+    await assert.rejects(() => badHost.publishInstanceLiveness());
+    const coldReqId = randomUUID();
+    fs.writeFileSync(
+      path.join(reqDir, `${coldReqId}.json`),
+      JSON.stringify({
+        protocol: 1,
+        action: 'new-from-image',
+        requestId: coldReqId,
+        targetRuntimeKey: 'studio-2.0.1-stable',
+        libraryId: libId,
+        nonce: 'r5-cold-nonce',
+        mode: 'flat',
+        workId: randomUUID(),
+        authorizedRoot: tmp,
+        source: { path: imgPath },
+        expectedSha256: createHash('sha256').update(pngBytes).digest('hex'),
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      }),
+    );
+    const failClosed = await badHost.processImageImportRequest({ requestId: coldReqId }, { isColdStart: true });
+    assert.equal(failClosed.state, 'failed');
+    assert.equal(failClosed.code, 'instance_liveness_unavailable');
+
+    // 3) P1-8: Urgent before-quit flush persists pending/<opId>.json within timeoutMs even when main promise hangs!
+    const urgentOpId = randomUUID();
+    const externalSaved = path.join(tmp, 'big-download.3mf');
+    fs.writeFileSync(externalSaved, 'PK\x03\x04big');
+    const neverResolving = new Promise(() => {});
+    hostC.trackPendingWrite(neverResolving, {
+      onUrgentFlush: async () => {
+        await hostC.writePendingExternalRecord({
+          externalPath: externalSaved,
+          via: 'electron_download',
+          opId: urgentOpId,
+          title: 'big-download',
+        });
+      },
+    });
+    const t0 = Date.now();
+    await hostC.flushPendingWrites({ timeoutMs: 300 });
+    assert.ok(Date.now() - t0 < 2000);
+    const urgentPendingPath = path.join(libV1, 'pending', `${urgentOpId}.json`);
+    assert.ok(fs.existsSync(urgentPendingPath));
+    const urgentRecord = JSON.parse(fs.readFileSync(urgentPendingPath, 'utf8'));
+    assert.equal(urgentRecord.opId, urgentOpId);
+    assert.equal(urgentRecord.sourcePath, externalSaved);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

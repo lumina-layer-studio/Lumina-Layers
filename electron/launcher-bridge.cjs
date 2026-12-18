@@ -385,12 +385,14 @@ function createLauncherBridgeHost({
   const requests = new Map();
   const delivered = new Set();
   const pendingWrites = new Set();
+  const urgentFlushers = new Map();
   let reservedBytes = 0;
   let expiryTimer = null;
   let rendererReady = false;
   let trackedContents = null;
   let receiptQueue = Promise.resolve();
   let livenessPath = null;
+  let livenessPublishFailed = false;
 
   function watchRenderer() {
     const contents = getWindow()?.webContents;
@@ -502,6 +504,7 @@ function createLauncherBridgeHost({
       state: entry.state,
       runtimeKey: currentRuntimeKey,
       instanceId: getInstanceId?.() || null,
+      pid: process.pid,
       libraryId: readLibraryIdSync(libraryRoot, { dirIdentities: libraryDirIdentities, env }),
       nonce: entry.nonce || null,
       workId: entry.workId || null,
@@ -554,10 +557,21 @@ function createLauncherBridgeHost({
     });
   }
 
-  async function isInstanceAlive(instanceId) {
+  async function checkInstanceLiveness(instanceId, { fallbackPid = null, requestId = null } = {}) {
     if (!managedBridgeRoot || typeof instanceId !== 'string' || !INSTANCE_ID_RE.test(instanceId)) {
-      return false;
+      return 'unknown';
     }
+    const probePid = (pid) => {
+      if (!Number.isInteger(pid) || pid <= 0) return 'unknown';
+      try {
+        process.kill(pid, 0);
+        return 'alive';
+      } catch (killErr) {
+        if (killErr && killErr.code === 'ESRCH') return 'dead';
+        if (killErr && killErr.code === 'EPERM') return 'alive';
+        return 'unknown';
+      }
+    };
     try {
       const info = await safeReadJsonSingleFd(
         path.join(managedBridgeRoot, 'instances'),
@@ -569,22 +583,48 @@ function createLauncherBridgeHost({
           env,
         },
       );
-      if (!info || !Number.isInteger(info.pid) || info.pid <= 0) return false;
-      try {
-        process.kill(info.pid, 0);
-        return true;
-      } catch (killErr) {
-        return Boolean(killErr && killErr.code === 'EPERM');
+      if (!info || !Number.isInteger(info.pid) || info.pid <= 0) {
+        return 'unknown';
       }
+      return probePid(info.pid);
     } catch (_) {
-      return false;
+      // P1-6: Missing or unreadable liveness file MUST NOT be treated as provably dead!
+      // Check known PID from receipt or claim lock; if still alive -> 'alive', otherwise 'unknown'.
+      if (Number.isInteger(fallbackPid) && fallbackPid > 0) {
+        const res = probePid(fallbackPid);
+        if (res === 'alive') return 'alive';
+      }
+      if (requestId) {
+        try {
+          const claimInfo = await safeReadJsonSingleFd(
+            path.join(managedBridgeRoot, 'claims'),
+            `${requestId}.lock`,
+            {
+              trustedRoot: managedBridgeRoot,
+              dirIdentities: bridgeDirIdentities,
+              maxBytes: MAX_REQUEST_JSON_BYTES,
+              env,
+            },
+          );
+          if (claimInfo && Number.isInteger(claimInfo.pid) && claimInfo.pid > 0) {
+            const res = probePid(claimInfo.pid);
+            if (res === 'alive') return 'alive';
+          }
+        } catch (_) {
+          // Ignore claim read errors and stay conservatively 'unknown'
+        }
+      }
+      return 'unknown';
     }
   }
 
   async function publishInstanceLiveness() {
     if (!managed || !managedBridgeRoot || disabled) return null;
     const instanceId = getInstanceId?.();
-    if (!instanceId || !INSTANCE_ID_RE.test(instanceId)) return null;
+    if (!instanceId || !INSTANCE_ID_RE.test(instanceId)) {
+      livenessPublishFailed = true;
+      throw new Error('Cannot publish instance liveness without a valid instanceId');
+    }
     const instancesDir = path.join(managedBridgeRoot, 'instances');
     const target = path.join(instancesDir, `${instanceId}.json`);
     const payload = Buffer.from(JSON.stringify({
@@ -598,13 +638,19 @@ function createLauncherBridgeHost({
       capabilitiesVersion: 1,
       executablePath: process.execPath,
     }));
-    await safeAtomicWrite(target, payload, {
-      trustedRoot: managedBridgeRoot,
-      dirIdentities: bridgeDirIdentities,
-      env,
-    });
-    livenessPath = target;
-    return target;
+    try {
+      await safeAtomicWrite(target, payload, {
+        trustedRoot: managedBridgeRoot,
+        dirIdentities: bridgeDirIdentities,
+        env,
+      });
+      livenessPath = target;
+      livenessPublishFailed = false;
+      return target;
+    } catch (err) {
+      livenessPublishFailed = true;
+      throw err;
+    }
   }
 
   async function removeInstanceLiveness() {
@@ -662,6 +708,7 @@ function createLauncherBridgeHost({
         trustedRoot: libraryRoot,
         dirIdentities: libraryDirIdentities,
         tempPrefix: `ext-${opId}.json`,
+        allowOverwrite: false,
         env,
       },
     );
@@ -686,6 +733,13 @@ function createLauncherBridgeHost({
     } catch (_) {
       return { status: 'skipped', reason: 'invalid_op_id' };
     }
+
+    let urgentWritten = false;
+    const urgentFlush = async () => {
+      if (urgentWritten) return;
+      urgentWritten = true;
+      await writePendingExternalRecord({ ...payload, externalPath: normalized, opId }).catch(() => {});
+    };
 
     const run = (async () => {
       const origin = getBackendOrigin?.();
@@ -740,14 +794,20 @@ function createLauncherBridgeHost({
           // Backend unreachable or timed out -> write crash-recoverable pending journal
         }
       }
+      if (urgentWritten) {
+        return { status: 'pending', opId };
+      }
+      urgentWritten = true;
       return writePendingExternalRecord({ ...payload, externalPath: normalized, opId });
     })();
 
     pendingWrites.add(run);
+    urgentFlushers.set(run, urgentFlush);
     try {
       return await run;
     } finally {
       pendingWrites.delete(run);
+      urgentFlushers.delete(run);
     }
   }
 
@@ -868,6 +928,15 @@ function createLauncherBridgeHost({
       return { requestId, state: 'failed', code: 'target_instance_mismatch', error: 'Missing required libraryId for running-instance forward' };
     }
 
+    if (managed && livenessPublishFailed) {
+      return {
+        requestId,
+        state: 'failed',
+        code: 'instance_liveness_unavailable',
+        error: 'Instance liveness publication failed; refusing to accept managed requests',
+      };
+    }
+
     // 4) Persistent one-time claim on requestId (survives restart; recovers crashed prior non-terminal claims)
     const claimedRequest = await claimPersistentToken('claims', `${requestId}.lock`);
     if (!claimedRequest) {
@@ -882,10 +951,15 @@ function createLauncherBridgeHost({
           const differentPriorInstance = Boolean(
             priorReceipt.instanceId && currentInst && priorReceipt.instanceId !== currentInst,
           );
-          const priorStillAlive = differentPriorInstance
-            ? await isInstanceAlive(priorReceipt.instanceId)
-            : false;
-          if (isExpired || (differentPriorInstance && !priorStillAlive)) {
+          const priorLiveness = differentPriorInstance
+            ? await checkInstanceLiveness(priorReceipt.instanceId, {
+              fallbackPid: priorReceipt.pid,
+              requestId,
+            })
+            : 'alive';
+          // P1-6: Only rewrite receipt to interrupted_prior_instance when prior instance is PROVABLY dead (ESRCH).
+          // When liveness file is missing/unreadable ('unknown') or PID is alive ('alive'), preserve original receipt!
+          if (isExpired || (differentPriorInstance && priorLiveness === 'dead')) {
             const terminalCode = isExpired ? 'request_expired' : 'interrupted_prior_instance';
             const terminalError = isExpired
               ? 'Prior claimed request expired before completion'
@@ -1125,13 +1199,18 @@ function createLauncherBridgeHost({
     startedAt,
     getLibraryId: () => readLibraryIdSync(libraryRoot, { dirIdentities: libraryDirIdentities, env }),
     hasPendingWrites: () => pendingWrites.size > 0,
-    trackPendingWrite: (promise) => {
+    trackPendingWrite: (promise, { onUrgentFlush } = {}) => {
       if (!promise || typeof promise.finally !== 'function') return promise;
       pendingWrites.add(promise);
+      if (typeof onUrgentFlush === 'function') {
+        urgentFlushers.set(promise, onUrgentFlush);
+      }
       return promise.finally(() => {
         pendingWrites.delete(promise);
+        urgentFlushers.delete(promise);
       });
     },
+    writePendingExternalRecord,
     isForbiddenSaveTarget,
     publishInstanceLiveness,
     removeInstanceLiveness,
@@ -1140,8 +1219,27 @@ function createLauncherBridgeHost({
     processImageImportRequest,
     enqueueArgv,
     flushReceipts: () => receiptQueue,
-    flushPendingWrites: async () => {
-      await Promise.allSettled([...pendingWrites]);
+    flushPendingWrites: async ({ timeoutMs = null } = {}) => {
+      if (typeof timeoutMs === 'number' && timeoutMs > 0) {
+        const fastBudget = Math.max(100, Math.min(timeoutMs - 1000, Math.floor(timeoutMs * 0.65)));
+        let timedOut = false;
+        await Promise.race([
+          Promise.allSettled([...pendingWrites]),
+          new Promise((resolve) => setTimeout(() => {
+            timedOut = true;
+            resolve();
+          }, fastBudget)),
+        ]);
+        if (timedOut && urgentFlushers.size > 0) {
+          const flushTasks = [...urgentFlushers.values()].map((fn) => Promise.resolve().then(() => fn()));
+          await Promise.race([
+            Promise.allSettled(flushTasks),
+            new Promise((resolve) => setTimeout(resolve, Math.max(200, timeoutMs - fastBudget))),
+          ]);
+        }
+      } else {
+        await Promise.allSettled([...pendingWrites]);
+      }
       await receiptQueue.catch(() => {});
     },
   };

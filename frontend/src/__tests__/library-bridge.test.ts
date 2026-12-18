@@ -256,8 +256,72 @@ describe("attachLauncherImageImportBridge", () => {
       ).rejects.toThrow("injected setImageFile failure");
       expect(useProjectUi.getState().name).toBe("cat");
       expect(useProjectUi.getState().activeWorkId).toBe("550e8400-e29b-41d4-a716-446655440000");
+      // P1-5 R5: Full canvas & mode rollback — imageFile and cloisonne switch MUST be restored!
+      expect(useConverterStore.getState().imageFile?.name).toBe("cat.png");
+      expect(useConverterStore.getState().enable_cloisonne).toBe(true);
     } finally {
       useConverterStore.setState({ setImageFile: origSetImageFile });
     }
+  });
+
+  it("P1-9: freezes artifact source provenance (workId, sessionId, savedRevisionId) so later draft saves do not re-attribute old artifacts", async () => {
+    const { useSlicerStore } = await import("../stores/slicerStore");
+    const { useProjectSessionStore } = await import("../stores/projectSessionStore");
+    const { useProjectUi } = await import("../project/controller");
+
+    vi.mocked(apiClient.post).mockResolvedValue({
+      data: { status: "success", message: "launched", library_delivery: null },
+    });
+
+    useSlicerStore.setState({
+      slicers: [{ id: "bambu_studio", display_name: "Bambu Studio", exe_path: "/app/bambu", source: "auto" }],
+      selectedSlicerId: "bambu_studio",
+      artifactProvenanceBySource: {},
+    });
+    useProjectUi.setState({ activeWorkId: "work-A", name: "Draft A" });
+    useProjectSessionStore.setState({
+      activeProjectId: "proj-A",
+      savedRevisionId: "rev-A",
+      dirty: false,
+    });
+
+    // Artifact lands under rev-A / session-A / work-A
+    const artifactUrl = "/api/files/same-file-id";
+    useSlicerStore.getState().freezeArtifactProvenance(artifactUrl, {
+      mode: "flat",
+      workId: "work-A",
+      taskId: "session-A",
+      title: "Draft A",
+    });
+
+    // User saves a newer draft revision B and switches workId/session
+    useProjectUi.setState({ activeWorkId: "work-B", name: "Draft B" });
+    useProjectSessionStore.setState({
+      activeProjectId: "proj-A",
+      savedRevisionId: "rev-B",
+      dirty: false,
+    });
+
+    // Direct slicer launch on the older artifact MUST still carry frozen rev-A / work-A / session-A!
+    await useSlicerStore.getState().launchSlicer(artifactUrl, "bambu_studio", {
+      mode: "cloisonne",
+      workId: "work-B",
+      taskId: "session-B",
+      title: "Draft B",
+    });
+
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/slicer/launch",
+      expect.objectContaining({
+        slicer_id: "bambu_studio",
+        download_url: artifactUrl,
+        work_id: "work-A",
+        task_id: "session-A",
+        revision_id: "rev-A",
+        project_id: "proj-A",
+        mode: "flat",
+        title: "Draft A",
+      }),
+    );
   });
 });

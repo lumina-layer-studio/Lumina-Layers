@@ -7,6 +7,7 @@ from typing import Any
 
 MODEL_SURFACE_FATAL_ERRORS = (MemoryError,)
 MODEL_SURFACE_ARTWORK_NO_OVERLAP = "model_surface_artwork_no_overlap"
+MODEL_SURFACE_SELECTION_TOO_COMPLEX = "model_surface_selection_too_complex"
 
 DEFAULT_SURFACE_ANGLE_TOLERANCE_DEG = 5.0
 MIN_SURFACE_ANGLE_TOLERANCE_DEG = 0.5
@@ -160,6 +161,11 @@ class SurfaceSelection:
     plane_origin: tuple[float, float, float]
     area_mm2: float
     face_count: int
+    seed_mode: str | None = None
+    seed_face_index: int | None = None
+    candidate_id: str | None = None
+    angle_tolerance_deg: float | None = None
+    plane_tolerance_mm: float | None = None
 
 
 @dataclass(frozen=True)

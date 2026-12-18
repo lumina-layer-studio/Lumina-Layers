@@ -1023,6 +1023,26 @@ export const translations: Record<string, TranslationEntry> = {
     zh: "当前单表面覆面暂不支持同时选中多个不连通的同面岛屿，请一次选择一个连通表面。",
     en: "Disconnected multi-island surface selection is not supported in single-surface mode. Select one connected surface at a time.",
   },
+  api_error_model_surface_concavity_unsupported: {
+    zh: "所选表面凹陷过深，图案将悬空而无法稳固嵌入。请调小角度/平整度容差，或重新选择更平整的表面。",
+    en: "The selected surface is too concave for the pattern to embed securely without floating. Reduce the angle/flatness tolerance or select a flatter surface.",
+  },
+  api_error_model_surface_selection_too_complex: {
+    zh: "选区或模型面片过多，超出处理预算。请缩小选区、收紧容差或降低模型网格密度。",
+    en: "The selected surface or model exceeds the processing complexity budget. Reduce the selection area, tighten the tolerance, or simplify the mesh.",
+  },
+  model_surface_restore_reselect_required: {
+    zh: "已载入项目模型，但原选区无法唯一对应当前网格，请重新点击选择覆面。",
+    en: "The project model was loaded, but the saved surface selection could not be matched safely. Click the model to select a surface again.",
+  },
+  model_surface_warning_dimensions_look_like_inches: {
+    zh: "模型尺寸偏小（可能以英寸为单位导出），请确认毫米比例是否符合预期。",
+    en: "Model dimensions look very small and may have been exported in inches. Verify the millimeter scale before printing.",
+  },
+  model_surface_warning_dimensions_look_too_large_for_mm: {
+    zh: "模型尺寸过大（超过 1200 mm），请确认导出单位是否为毫米。",
+    en: "Model dimensions exceed 1200 mm and may be scaled incorrectly. Verify that the model was exported in millimeters.",
+  },
   model_surface_edges_disabled_high_poly: {
     zh: "模型面数超过 350,000，已自动停用轮廓线以保证交互流畅",
     en: "Feature edges auto-disabled above 350,000 triangles to keep viewport responsive",

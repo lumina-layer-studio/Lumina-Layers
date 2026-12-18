@@ -29,6 +29,7 @@ from core.model_surface.types import (
     SurfaceFootprint,
 )
 from core.model_surface.validation import (
+    MODEL_SURFACE_CONCAVITY_UNSUPPORTED,
     MODEL_SURFACE_INSUFFICIENT_THICKNESS,
     MODEL_SURFACE_THICKNESS_UNKNOWN,
     get_prepared_boolean_mesh_with_face_map,
@@ -144,6 +145,13 @@ def build_embedded_overlay_scene(
             footprint,
         )
     )
+    if not allow_uncut_base and pocket_polygon is not None:
+        _validate_pattern_component_embedment(
+            base_mesh,
+            footprint,
+            pocket_polygon,
+            embed_depth_mm=embed_depth_mm,
+        )
     available_depth_mm = _available_surface_depth_mm(
         base_mesh,
         footprint,
@@ -396,9 +404,17 @@ def _cut_surface_polygon_pocket(
         )
         # Export only the final solid: exporting/reimporting the intermediate
         # cutter loses native topology at tiny holes and coincident vertices.
+        base_volume = float(base.volume())
         result = base - cutter.transform(transform[:3, :])
         if result.status() != m3d.Error.NoError or result.is_empty():
             raise ModelSurfaceError("model_surface_boolean_failed")
+        result_volume = float(result.volume())
+        if (
+            np.isfinite(base_volume)
+            and np.isfinite(result_volume)
+            and base_volume - result_volume <= 1e-9
+        ):
+            raise ModelSurfaceError(MODEL_SURFACE_CONCAVITY_UNSUPPORTED)
         mesh_data = result.to_mesh64()
         result_mesh = trimesh.Trimesh(
             vertices=np.asarray(mesh_data.vert_properties)[:, :3].copy(),
@@ -1062,6 +1078,174 @@ def _max_selected_surface_protrusion_mm(
     return min(max(0.0, max_h), max(0.0, global_max))
 
 
+def _min_selected_surface_height_mm(
+    base_mesh: trimesh.Trimesh,
+    footprint: SurfaceFootprint,
+    polygon: BaseGeometry,
+) -> float | None:
+    """Return exact analytical minimum local surface height over ``polygon``.
+
+    Height is an affine function on each projected selected triangle, so the
+    minimum over ``triangle ∩ polygon`` (including exterior rings, hole rings,
+    and triangle-edge intersections with polygon edges) is attained at the
+    intersection vertices. Returns ``None`` if no selected triangle overlaps
+    ``polygon`` with positive area.
+    """
+
+    if polygon is None or polygon.is_empty:
+        return None
+    if not footprint.face_indices or len(base_mesh.faces) == 0:
+        return None
+    if any(
+        not isinstance(index, int)
+        or isinstance(index, bool)
+        or index < 0
+        or index >= len(base_mesh.faces)
+        for index in footprint.face_indices
+    ):
+        return None
+
+    origin = np.asarray(footprint.frame.origin, dtype=np.float64)
+    normal = np.asarray(footprint.frame.normal, dtype=np.float64)
+    normal_len = float(np.linalg.norm(normal))
+    if normal_len <= 1e-9:
+        return None
+    normal = normal / normal_len
+    u_axis = np.asarray(footprint.frame.u_axis, dtype=np.float64)
+    v_axis = np.asarray(footprint.frame.v_axis, dtype=np.float64)
+
+    vertices = np.asarray(base_mesh.vertices, dtype=np.float64)
+    faces = np.asarray(base_mesh.faces, dtype=np.int64)
+    orig_tris = vertices[faces[list(footprint.face_indices)]]
+    if orig_tris.size == 0:
+        return None
+
+    if not polygon.is_valid:
+        polygon = polygon.buffer(0)
+    if polygon.is_empty:
+        return None
+
+    projected = _precompute_projected_triangles_2d(
+        orig_tris, origin, normal, u_axis, v_axis
+    )
+    if projected is None:
+        return None
+
+    v0u, v0v, e1u, e1v, e2u, e2v, inv_denom, h0, h1, h2 = projected
+    v1u = v0u + e1u
+    v1v = v0v + e1v
+    v2u = v0u + e2u
+    v2v = v0v + e2v
+    tri_min_h = np.minimum(np.minimum(h0, h1), h2)
+    tri_max_h = np.maximum(np.maximum(h0, h1), h2)
+
+    p_min_x, p_min_y, p_max_x, p_max_y = polygon.bounds
+    tri_min_u = np.minimum(np.minimum(v0u, v1u), v2u)
+    tri_max_u = np.maximum(np.maximum(v0u, v1u), v2u)
+    tri_min_v = np.minimum(np.minimum(v0v, v1v), v2v)
+    tri_max_v = np.maximum(np.maximum(v0v, v1v), v2v)
+    cand_mask = (
+        (tri_max_u >= p_min_x - 1e-7)
+        & (tri_min_u <= p_max_x + 1e-7)
+        & (tri_max_v >= p_min_y - 1e-7)
+        & (tri_min_v <= p_max_y + 1e-7)
+    )
+    cand_indices = np.flatnonzero(cand_mask)
+    if cand_indices.size == 0:
+        return None
+
+    # Branch-and-bound in ascending order of triangle min height.
+    order = cand_indices[np.argsort(tri_min_h[cand_indices])]
+    prepared_polygon = prep(polygon)
+    min_h: float | None = None
+    for idx in order:
+        t_min = float(tri_min_h[idx])
+        if min_h is not None and t_min >= min_h - 1e-12:
+            break
+        tri_poly = sg.Polygon(
+            (
+                (float(v0u[idx]), float(v0v[idx])),
+                (float(v1u[idx]), float(v1v[idx])),
+                (float(v2u[idx]), float(v2v[idx])),
+            )
+        )
+        if tri_poly.is_empty or not prepared_polygon.intersects(tri_poly):
+            continue
+        if prepared_polygon.covers(tri_poly):
+            min_h = t_min if min_h is None else min(min_h, t_min)
+            break
+        inter = tri_poly.intersection(polygon)
+        if inter.is_empty or inter.area <= 1e-12:
+            continue
+        coords = _iter_geometry_coords_2d(inter)
+        if not coords:
+            continue
+        pts = np.asarray(coords, dtype=np.float64)
+        du = pts[:, 0] - float(v0u[idx])
+        dv = pts[:, 1] - float(v0v[idx])
+        inv_d = float(inv_denom[idx])
+        alpha = (du * float(e2v[idx]) - dv * float(e2u[idx])) * inv_d
+        beta = (float(e1u[idx]) * dv - float(e1v[idx]) * du) * inv_d
+        heights = (
+            (1.0 - alpha - beta) * float(h0[idx])
+            + alpha * float(h1[idx])
+            + beta * float(h2[idx])
+        )
+        local_min = float(np.min(heights))
+        local_min = min(max(local_min, t_min), float(tri_max_h[idx]))
+        if min_h is None or local_min < min_h:
+            min_h = local_min
+
+    return min_h
+
+
+def _validate_pattern_component_embedment(
+    base_mesh: trimesh.Trimesh,
+    footprint: SurfaceFootprint,
+    pocket_polygon: BaseGeometry,
+    *,
+    embed_depth_mm: float,
+) -> None:
+    """Verify every independent pattern component embeds into solid base material.
+
+    On concave selections with relaxed flatness tolerance, the fitted plane can
+    hover above a trough so the pattern bottom sits in air with zero cut volume.
+    Checks each connected component analytically against the selected triangles.
+    """
+
+    if not footprint.face_indices or len(base_mesh.faces) == 0:
+        return
+    if any(
+        not isinstance(index, int)
+        or isinstance(index, bool)
+        or index < 0
+        or index >= len(base_mesh.faces)
+        for index in footprint.face_indices
+    ):
+        return
+
+    components = polygon_components(pocket_polygon)
+    if not components:
+        return
+
+    min_support_mm = _cutter_epsilon_mm(embed_depth_mm)
+    for comp_poly in components:
+        min_w_surf = _min_selected_surface_height_mm(base_mesh, footprint, comp_poly)
+        if min_w_surf is None:
+            raise ModelSurfaceError(
+                f"{MODEL_SURFACE_CONCAVITY_UNSUPPORTED}: no_surface_support"
+            )
+        local_embed_mm = float(embed_depth_mm) + float(min_w_surf)
+        if local_embed_mm < min_support_mm - 1e-6:
+            raise ModelSurfaceError(
+                f"{MODEL_SURFACE_CONCAVITY_UNSUPPORTED}: "
+                f"pattern={embed_depth_mm:.6f}, "
+                f"min_surface_height={min_w_surf:.6f}, "
+                f"local_embed={local_embed_mm:.6f}, "
+                f"required_support={min_support_mm:.6f}"
+            )
+
+
 def _clip_triangle_to_max_w(
     u0: float,
     v0: float,
@@ -1354,6 +1538,7 @@ def _resolve_rebuilt_selected_face_mask(
     ]
     | None,
     orig_grid: _GridIndex2D | None,
+    target_polygon: BaseGeometry | None = None,
 ) -> np.ndarray:
     """Identify rebuilt triangles in ``trace_mesh`` that lie directly on the original selected surface.
 
@@ -1410,6 +1595,8 @@ def _resolve_rebuilt_selected_face_mask(
     onz = np.where(valid_on, onz / safe_on_len, 0.0)
     all_orig_indices = np.arange(len(v0u), dtype=np.int64)
 
+    prepared_target = prep(target_polygon) if target_polygon is not None else None
+
     for idx in cand_indices:
         u0, u1, u2 = float(tu[idx, 0]), float(tu[idx, 1]), float(tu[idx, 2])
         v0, v1, v2 = float(tv[idx, 0]), float(tv[idx, 1]), float(tv[idx, 2])
@@ -1427,15 +1614,50 @@ def _resolve_rebuilt_selected_face_mask(
         cny /= cn_len
         cnz /= cn_len
 
-        cu = (u0 + u1 + u2) / 3.0
-        cv = (v0 + v1 + v2) / 3.0
-        cw = (w0 + w1 + w2) / 3.0
-        samples = (
-            (cu, cv, cw),
-            (0.9 * u0 + 0.1 * cu, 0.9 * v0 + 0.1 * cv, 0.9 * w0 + 0.1 * cw),
-            (0.9 * u1 + 0.1 * cu, 0.9 * v1 + 0.1 * cv, 0.9 * w1 + 0.1 * cw),
-            (0.9 * u2 + 0.1 * cu, 0.9 * v2 + 0.1 * cv, 0.9 * w2 + 0.1 * cw),
-        )
+        samples: list[tuple[float, float, float]] = []
+        if target_polygon is not None and prepared_target is not None:
+            tri_denom = ce1u * ce2v - ce1v * ce2u
+            if abs(tri_denom) > 1e-12:
+                reb_poly = sg.Polygon(((u0, v0), (u1, v1), (u2, v2)))
+                if not reb_poly.is_empty and prepared_target.intersects(reb_poly):
+                    clip = (
+                        reb_poly
+                        if prepared_target.covers(reb_poly)
+                        else reb_poly.intersection(target_polygon)
+                    )
+                    if not clip.is_empty and clip.area > 1e-9:
+                        inv_tri_denom = 1.0 / tri_denom
+                        rep = clip.representative_point()
+                        coords = [(float(rep.x), float(rep.y))]
+                        coords.extend(_iter_geometry_coords_2d(clip))
+                        for pu, pv in coords:
+                            pw = _triangle_w_at_uv(
+                                pu,
+                                pv,
+                                u0,
+                                v0,
+                                w0,
+                                ce1u,
+                                ce1v,
+                                ce2u,
+                                ce2v,
+                                inv_tri_denom,
+                                w1,
+                                w2,
+                                float(tri_min_w[idx]),
+                                float(tri_max_w[idx]),
+                            )
+                            samples.append((pu, pv, pw))
+        if not samples:
+            cu = (u0 + u1 + u2) / 3.0
+            cv = (v0 + v1 + v2) / 3.0
+            cw = (w0 + w1 + w2) / 3.0
+            samples = [
+                (cu, cv, cw),
+                (0.9 * u0 + 0.1 * cu, 0.9 * v0 + 0.1 * cv, 0.9 * w0 + 0.1 * cw),
+                (0.9 * u1 + 0.1 * cu, 0.9 * v1 + 0.1 * cv, 0.9 * w1 + 0.1 * cw),
+                (0.9 * u2 + 0.1 * cu, 0.9 * v2 + 0.1 * cv, 0.9 * w2 + 0.1 * cw),
+            ]
 
         all_match = True
         for pu, pv, pw in samples:
@@ -2131,6 +2353,7 @@ def _available_surface_depth_mm(
                 target_bounds,
                 projected_orig_tris,
                 orig_grid,
+                target_polygon=target_polygon,
             )
         )
 

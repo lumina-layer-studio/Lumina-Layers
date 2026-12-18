@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 
 
 class ModelSurfaceUploadResponse(BaseModel):
@@ -17,7 +17,7 @@ class ModelSurfaceUploadResponse(BaseModel):
 class ModelSurfaceHitTriangle(BaseModel):
     """Triangle hit payload from the frontend model viewer."""
 
-    face_index: int | None = None
+    face_index: StrictInt | None = None
     candidate_id: str | None = None
     point: tuple[float, float, float] | None = None
     normal: tuple[float, float, float] | None = None

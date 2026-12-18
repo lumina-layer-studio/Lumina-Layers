@@ -7,6 +7,7 @@ import numpy as np
 import shapely.geometry as sg
 from shapely.geometry.base import BaseGeometry
 import shapely.ops as so
+from shapely.strtree import STRtree
 from shapely.validation import make_valid
 import trimesh
 
@@ -424,7 +425,7 @@ def _project_axis_onto_plane(axis: np.ndarray, normal: np.ndarray) -> np.ndarray
     return projected / length
 
 
-def _rebuilt_triangles_match_original_surface(
+def _extract_exposed_polygons_matching_original_surface(
     *,
     orig_tris: np.ndarray,
     orig_unit_normals: np.ndarray,
@@ -434,17 +435,19 @@ def _rebuilt_triangles_match_original_surface(
     frame: PlaneFrame,
     height_tol_mm: float = _LOCAL_SURFACE_MATCH_TOL_MM,
     min_local_normal_dot: float = _LOCAL_NORMAL_MATCH_MIN_DOT,
-) -> np.ndarray:
-    """Verify each candidate rebuilt triangle lies on the original selected surface.
+) -> list[sg.Polygon]:
+    """Return local 2D overlap polygons where rebuilt exterior faces match the original surface.
 
-    Checks exact local height and outward normal at interior sample points
-    (centroid and 3 inset corners) against the original selected triangles,
-    never using the patch's global plane-fit residual as a loose matching band.
+    Uses a 2D spatial index over the original selected triangles and clips each
+    candidate rebuilt triangle to every overlapping, normal-compatible original
+    triangle before verifying exact local height agreement across the overlap.
+    This preserves coplanar faces merged across adjacent shells while still
+    rejecting elevated or foreign shells.
     """
 
     num_candidates = len(rebuilt_tris)
     if num_candidates == 0 or len(orig_tris) == 0:
-        return np.zeros(num_candidates, dtype=bool)
+        return []
 
     origin = np.asarray(frame.origin, dtype=np.float64)
     normal = np.asarray(frame.normal, dtype=np.float64)
@@ -465,10 +468,14 @@ def _rebuilt_triangles_match_original_surface(
     denom = e1u * e2v - e1v * e2u
     valid_orig = orig_valid_normals & np.isfinite(denom) & (np.abs(denom) > 1e-12)
     if not np.any(valid_orig):
-        return np.zeros(num_candidates, dtype=bool)
+        return []
 
     v0u = v0u[valid_orig]
     v0v = v0v[valid_orig]
+    v1u = v1u[valid_orig]
+    v1v = v1v[valid_orig]
+    v2u = v2u[valid_orig]
+    v2v = v2v[valid_orig]
     e1u = e1u[valid_orig]
     e1v = e1v[valid_orig]
     e2u = e2u[valid_orig]
@@ -479,46 +486,90 @@ def _rebuilt_triangles_match_original_surface(
     h2 = orig_h[valid_orig, 2]
     o_normals = orig_unit_normals[valid_orig]
 
-    centroids = rebuilt_tris.mean(axis=1)
-    samples = np.empty((num_candidates, 4, 3), dtype=np.float64)
-    samples[:, 0, :] = centroids
-    samples[:, 1, :] = 0.98 * rebuilt_tris[:, 0, :] + 0.02 * centroids
-    samples[:, 2, :] = 0.98 * rebuilt_tris[:, 1, :] + 0.02 * centroids
-    samples[:, 3, :] = 0.98 * rebuilt_tris[:, 2, :] + 0.02 * centroids
-
-    delta_samples = samples - origin
-    sample_u = delta_samples @ u_axis
-    sample_v = delta_samples @ v_axis
-    sample_h = delta_samples @ normal
-
-    matched_mask = np.zeros(num_candidates, dtype=bool)
-    for idx in range(num_candidates):
-        compat = np.flatnonzero((o_normals @ rebuilt_unit_normals[idx]) >= min_local_normal_dot)
-        if compat.size == 0:
-            continue
-        qu = sample_u[idx][:, None]
-        qv = sample_v[idx][:, None]
-        qh = sample_h[idx][:, None]
-
-        du = qu - v0u[compat][None, :]
-        dv = qv - v0v[compat][None, :]
-        inv_d = inv_denom[compat][None, :]
-        alpha = (du * e2v[compat][None, :] - dv * e2u[compat][None, :]) * inv_d
-        beta = (e1u[compat][None, :] * dv - e1v[compat][None, :] * du) * inv_d
-        inside = (alpha >= -1e-6) & (beta >= -1e-6) & (alpha + beta <= 1.0 + 1e-6)
-        if not np.all(np.any(inside, axis=1)):
-            continue
-
-        h_interp = (
-            (1.0 - alpha - beta) * h0[compat][None, :]
-            + alpha * h1[compat][None, :]
-            + beta * h2[compat][None, :]
+    orig_polys: list[sg.Polygon] = []
+    orig_poly_map: list[int] = []
+    for o_idx in range(len(v0u)):
+        poly = sg.Polygon(
+            (
+                (float(v0u[o_idx]), float(v0v[o_idx])),
+                (float(v1u[o_idx]), float(v1v[o_idx])),
+                (float(v2u[o_idx]), float(v2v[o_idx])),
+            )
         )
-        point_match = inside & (np.abs(qh - h_interp) <= height_tol_mm)
-        if np.all(np.any(point_match, axis=1)):
-            matched_mask[idx] = True
+        if not poly.is_empty and poly.area > 1e-10:
+            orig_polys.append(poly)
+            orig_poly_map.append(o_idx)
+    if not orig_polys:
+        return []
 
-    return matched_mask
+    orig_tree = STRtree(orig_polys)
+
+    delta_rebuilt = rebuilt_tris - origin
+    reb_u = delta_rebuilt @ u_axis
+    reb_v = delta_rebuilt @ v_axis
+    reb_h = delta_rebuilt @ normal
+
+    exposed_polys: list[sg.Polygon] = []
+    for idx in range(num_candidates):
+        ru0, ru1, ru2 = float(reb_u[idx, 0]), float(reb_u[idx, 1]), float(reb_u[idx, 2])
+        rv0, rv1, rv2 = float(reb_v[idx, 0]), float(reb_v[idx, 1]), float(reb_v[idx, 2])
+        re1u, re1v = ru1 - ru0, rv1 - rv0
+        re2u, re2v = ru2 - ru0, rv2 - rv0
+        r_denom = re1u * re2v - re1v * re2u
+        if not np.isfinite(r_denom) or abs(r_denom) <= 1e-12:
+            continue
+        r_inv_denom = 1.0 / r_denom
+        rh0, rh1, rh2 = float(reb_h[idx, 0]), float(reb_h[idx, 1]), float(reb_h[idx, 2])
+
+        rebuilt_poly = sg.Polygon(((ru0, rv0), (ru1, rv1), (ru2, rv2)))
+        if rebuilt_poly.is_empty or rebuilt_poly.area <= 1e-9:
+            continue
+
+        hit_tree_indices = orig_tree.query(rebuilt_poly, predicate="intersects")
+        if len(hit_tree_indices) == 0:
+            continue
+
+        reb_normal = rebuilt_unit_normals[idx]
+        for tree_idx in hit_tree_indices:
+            o_idx = orig_poly_map[int(tree_idx)]
+            if float(o_normals[o_idx] @ reb_normal) < min_local_normal_dot:
+                continue
+            inter = rebuilt_poly.intersection(orig_polys[int(tree_idx)])
+            if inter.is_empty:
+                continue
+            for part in _extract_physical_polygons(inter):
+                if part.area <= 1e-9:
+                    continue
+                rep = part.representative_point()
+                coords = list(part.exterior.coords)
+                coords.append((float(rep.x), float(rep.y)))
+                pts = np.asarray(coords, dtype=np.float64)
+                pu = pts[:, 0]
+                pv = pts[:, 1]
+
+                # Exact local height on rebuilt triangle
+                rdu = pu - ru0
+                rdv = pv - rv0
+                r_alpha = (rdu * re2v - rdv * re2u) * r_inv_denom
+                r_beta = (re1u * rdv - re1v * rdu) * r_inv_denom
+                h_reb = (1.0 - r_alpha - r_beta) * rh0 + r_alpha * rh1 + r_beta * rh2
+
+                # Exact local height on original selected triangle
+                odu = pu - float(v0u[o_idx])
+                odv = pv - float(v0v[o_idx])
+                o_inv_d = float(inv_denom[o_idx])
+                o_alpha = (odu * float(e2v[o_idx]) - odv * float(e2u[o_idx])) * o_inv_d
+                o_beta = (float(e1u[o_idx]) * odv - float(e1v[o_idx]) * odu) * o_inv_d
+                h_orig = (
+                    (1.0 - o_alpha - o_beta) * float(h0[o_idx])
+                    + o_alpha * float(h1[o_idx])
+                    + o_beta * float(h2[o_idx])
+                )
+
+                if np.all(np.abs(h_reb - h_orig) <= height_tol_mm):
+                    exposed_polys.append(part)
+
+    return exposed_polys
 
 
 def _clip_footprint_to_boolean_exposed_surface(
@@ -635,7 +686,7 @@ def _clip_footprint_to_boolean_exposed_surface(
     if len(candidate_faces) == 0:
         raise ModelSurfaceError(MODEL_SURFACE_NO_PLANAR_REGION)
 
-    local_match_mask = _rebuilt_triangles_match_original_surface(
+    exposed_polys = _extract_exposed_polygons_matching_original_surface(
         orig_tris=orig_tris,
         orig_unit_normals=orig_unit_normals,
         orig_valid_normals=valid_orig,
@@ -643,18 +694,6 @@ def _clip_footprint_to_boolean_exposed_surface(
         rebuilt_unit_normals=unit_rebuilt[coarse_mask],
         frame=frame,
     )
-    matching_faces = candidate_faces[local_match_mask]
-    if len(matching_faces) == 0:
-        raise ModelSurfaceError(MODEL_SURFACE_NO_PLANAR_REGION)
-
-    projected = _project(
-        frame, prepared_vertices[matching_faces.reshape(-1)]
-    ).reshape((-1, 3, 2))
-    exposed_polys: list[sg.Polygon] = []
-    for tri_2d in projected:
-        tri_poly = sg.Polygon(tri_2d)
-        if tri_poly.area > 1e-9:
-            exposed_polys.append(tri_poly)
     if not exposed_polys:
         raise ModelSurfaceError(MODEL_SURFACE_NO_PLANAR_REGION)
 

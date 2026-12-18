@@ -1,0 +1,280 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as converterApi from "../api/converter";
+import {
+  createConverterProjectAdapter,
+  type ConverterPayload,
+} from "../project/adapters/converterAdapter";
+import { DEFAULT_STATE, useConverterStore } from "../stores/converter";
+import {
+  PROJECT_CONTAINER_VERSION,
+  PROJECT_FORMAT,
+  PROJECT_SCHEMA_VERSION,
+  type JsonObject,
+  type ProjectAsset,
+  type ProjectSnapshot,
+} from "../project/types";
+
+const converterAdapter = createConverterProjectAdapter();
+
+vi.mock("../api/converter", async () => {
+  const actual = await vi.importActual<typeof import("../api/converter")>("../api/converter");
+  return {
+    ...actual,
+    uploadModelSurface: vi.fn(),
+    selectModelSurface: vi.fn(),
+    recomputeModelSurfaceCandidates: vi.fn(),
+  };
+});
+
+function buildSnapshot(payload: ConverterPayload, modelAsset: ProjectAsset): ProjectSnapshot {
+  return {
+    manifest: {
+      format: PROJECT_FORMAT,
+      containerVersion: PROJECT_CONTAINER_VERSION,
+      schemaVersion: PROJECT_SCHEMA_VERSION,
+      projectId: "proj-test",
+      revisionId: "rev-1",
+      name: "Test Project",
+      workflowKinds: ["converter"],
+      createdAt: "2026-12-19T00:00:00Z",
+      modifiedAt: "2026-12-19T00:00:00Z",
+      entryDocumentId: "converter.main",
+      documents: [
+        {
+          documentId: "converter.main",
+          kind: "converter",
+          schemaVersion: 2,
+          path: "documents/converter.main.json",
+        },
+      ],
+      resources: [],
+      thumbnail: null,
+      requiredCapabilities: ["converter.recipe-v5"],
+      degradedFields: [],
+      warnings: [],
+    },
+    documents: {
+      "converter.main": {
+        documentId: "converter.main",
+        kind: "converter",
+        schemaVersion: 2,
+        payload: payload as unknown as JsonObject,
+        inputRevisionIds: [],
+        resourceRefs: [modelAsset.assetId],
+        requiredCapabilities: ["converter.recipe-v5"],
+      },
+    },
+    assets: {
+      [modelAsset.assetId]: modelAsset,
+    },
+    project: {
+      name: "Test Project",
+      activeWorkspace: "converter",
+      notes: "",
+    },
+    thumbnail: null,
+  } as unknown as ProjectSnapshot;
+}
+
+describe("converterAdapter model-surface save/reopen (P1-2)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useConverterStore.setState({ ...DEFAULT_STATE });
+  });
+
+  it("captures and replays original seed_face_index and custom tolerances without shifting entities", async () => {
+    const modelFile = new File(["solid two"], "two.stl", {
+      type: "application/octet-stream",
+    });
+    useConverterStore.setState({
+      ...DEFAULT_STATE,
+      modelSurfaceEnabled: true,
+      modelSurfaceFile: modelFile,
+      modelSurfaceModelFileId: "model-orig",
+      modelSurfaceAngleToleranceDeg: 10,
+      modelSurfacePlaneToleranceMm: 2,
+      modelSurfaceSelection: {
+        face_indices: [12, 14], // cleaned indices shifted by -1
+        normal: [-1, 0, 0],
+        plane_origin: [25, 0, 0],
+        area_mm2: 100,
+        face_count: 2,
+        seed_mode: "face",
+        seed_face_index: 13, // original uncleaned face index
+        candidate_id: null,
+        angle_tolerance_deg: 10,
+        plane_tolerance_mm: 2,
+      },
+    });
+
+    const captured = await converterAdapter.capture();
+    const payload = captured.document.payload as unknown as ConverterPayload;
+    expect(payload.model.faceIndex).toBe(13);
+    expect(payload.model.angleToleranceDeg).toBe(10);
+    expect(payload.model.planeToleranceMm).toBe(2);
+    expect(payload.model.selectionSeed).toMatchObject({
+      version: 1,
+      mode: "face",
+      seedFaceIndex: 13,
+      candidateId: null,
+      angleToleranceDeg: 10,
+      planeToleranceMm: 2,
+      expectedAreaMm2: 100,
+      expectedNormal: [-1, 0, 0],
+    });
+
+    vi.mocked(converterApi.uploadModelSurface).mockResolvedValueOnce({
+      status: "ok",
+      model_file_id: "model-reopened",
+      summary: {
+        vertex_count: 16,
+        face_count: 24,
+        bounds_min_mm: [-5, -5, -5],
+        bounds_max_mm: [35, 5, 5],
+        extents_mm: [40, 10, 10],
+        is_watertight: true,
+        is_winding_consistent: true,
+        body_count: 2,
+        unit_warning: null,
+        cleanup: {
+          welded_vertices: 0,
+          removed_degenerate_faces: 1,
+          repaired_winding: false,
+        },
+      },
+      surface_candidates: [],
+      warnings: [],
+    });
+    vi.mocked(converterApi.recomputeModelSurfaceCandidates).mockResolvedValueOnce({
+      status: "ok",
+      model_file_id: "model-reopened",
+      angle_tolerance_deg: 10,
+      plane_tolerance_mm: 2,
+      surface_candidates: [],
+    });
+    vi.mocked(converterApi.selectModelSurface).mockResolvedValueOnce({
+      status: "ok",
+      selection_id: "sel-reopened",
+      selection: {
+        face_indices: [12, 14],
+        normal: [-1, 0, 0],
+        plane_origin: [25, 0, 0],
+        area_mm2: 100,
+        face_count: 2,
+        seed_mode: "face",
+        seed_face_index: 13,
+        candidate_id: null,
+        angle_tolerance_deg: 10,
+        plane_tolerance_mm: 2,
+      },
+      footprint: {
+        frame: {
+          origin: [25, 0, 0],
+          normal: [-1, 0, 0],
+          u_axis: [0, 1, 0],
+          v_axis: [0, 0, 1],
+        },
+        outer: [
+          [-5, -5],
+          [5, -5],
+          [5, 5],
+          [-5, 5],
+        ],
+        holes: [],
+        bounds_min: [-5, -5],
+        bounds_max: [5, 5],
+        bounds_width_mm: 10,
+        bounds_height_mm: 10,
+        area_mm2: 100,
+        hole_count: 0,
+      },
+      warnings: [],
+    });
+
+    const modelAsset = captured.assets.find((a) => a.assetId === payload.files.model)!;
+    const snapshot = buildSnapshot(payload, modelAsset);
+    const prepared = (await converterAdapter.prepareRestore(snapshot, {
+      projectId: "proj-test",
+      revisionId: "rev-1",
+      runtimeEpoch: 1,
+      isCurrent: () => true,
+    })) as unknown as { state: ReturnType<typeof useConverterStore.getState> };
+
+    expect(converterApi.recomputeModelSurfaceCandidates).toHaveBeenCalledWith(
+      "model-reopened",
+      { angle_tolerance_deg: 10, plane_tolerance_mm: 2 },
+    );
+    expect(converterApi.selectModelSurface).toHaveBeenCalledWith(
+      "model-reopened",
+      expect.objectContaining({
+        face_index: 13,
+        angle_tolerance_deg: 10,
+        plane_tolerance_mm: 2,
+      }),
+    );
+    expect(prepared.state.modelSurfaceAngleToleranceDeg).toBe(10);
+    expect(prepared.state.modelSurfacePlaneToleranceMm).toBe(2);
+    expect(prepared.state.modelSurfaceSelection?.normal).toEqual([-1, 0, 0]);
+    expect(prepared.state.modelSurfaceError).toBeNull();
+  });
+
+  it("prompts re-selection instead of silently selecting wrong entity for legacy projects with degenerate face shift", async () => {
+    const modelFile = new File(["solid legacy"], "two.stl", {
+      type: "application/octet-stream",
+    });
+    useConverterStore.setState({
+      ...DEFAULT_STATE,
+      modelSurfaceEnabled: true,
+      modelSurfaceFile: modelFile,
+      modelSurfaceModelFileId: "model-legacy",
+      modelSurfaceSelection: {
+        face_indices: [12, 14], // legacy selection without seed_face_index
+        normal: [-1, 0, 0],
+        plane_origin: [25, 0, 0],
+        area_mm2: 100,
+        face_count: 2,
+      },
+    });
+
+    const captured = await converterAdapter.capture();
+    const payload = captured.document.payload as unknown as ConverterPayload;
+    // Simulate legacy project lacking selectionSeed
+    delete payload.model.selectionSeed;
+
+    vi.mocked(converterApi.uploadModelSurface).mockResolvedValueOnce({
+      status: "ok",
+      model_file_id: "model-legacy-reopen",
+      summary: {
+        vertex_count: 16,
+        face_count: 24,
+        bounds_min_mm: [-5, -5, -5],
+        bounds_max_mm: [35, 5, 5],
+        extents_mm: [40, 10, 10],
+        is_watertight: true,
+        is_winding_consistent: true,
+        body_count: 2,
+        unit_warning: null,
+        cleanup: {
+          welded_vertices: 0,
+          removed_degenerate_faces: 1,
+          repaired_winding: false,
+        },
+      },
+      surface_candidates: [],
+      warnings: [],
+    });
+
+    const modelAsset = captured.assets.find((a) => a.assetId === payload.files.model)!;
+    const snapshot = buildSnapshot(payload, modelAsset);
+    const prepared = (await converterAdapter.prepareRestore(snapshot, {
+      projectId: "proj-test",
+      revisionId: "rev-1",
+      runtimeEpoch: 1,
+      isCurrent: () => true,
+    })) as unknown as { state: ReturnType<typeof useConverterStore.getState> };
+
+    expect(converterApi.selectModelSurface).not.toHaveBeenCalled();
+    expect(prepared.state.modelSurfaceSelection).toBeNull();
+    expect(prepared.state.modelSurfaceError).toBeTruthy();
+  });
+});

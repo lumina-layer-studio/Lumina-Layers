@@ -233,6 +233,10 @@ def list_planar_surface_candidates(
                 cleaned_face_index=face_index,
             )
         )
+        cap = max(0, max_candidates)
+        if cap > 0 and len(candidates) > cap * 4:
+            candidates.sort(key=lambda candidate: candidate.area_mm2, reverse=True)
+            del candidates[cap:]
 
     candidates.sort(key=lambda candidate: candidate.area_mm2, reverse=True)
     return tuple(candidates[: max(0, max_candidates)])

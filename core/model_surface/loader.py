@@ -9,6 +9,7 @@ import trimesh
 from core.model_surface.cleanup import clean_model_surface_mesh_with_map
 from core.model_surface.types import (
     MODEL_SURFACE_FATAL_ERRORS,
+    MODEL_SURFACE_SELECTION_TOO_COMPLEX,
     LoadedSurfaceMesh,
     MeshSummary,
     ModelSurfaceError,
@@ -16,6 +17,8 @@ from core.model_surface.types import (
 from core.model_surface.validation import MODEL_SURFACE_EMPTY_GEOMETRY
 
 SUPPORTED_MODEL_EXTENSIONS = {".stl", ".obj"}
+_MAX_MODEL_SURFACE_VERTICES = 2_000_000
+_MAX_MODEL_SURFACE_FACES = 2_000_000
 
 
 def load_model_surface_mesh(path: str | Path) -> LoadedSurfaceMesh:
@@ -59,10 +62,20 @@ def load_model_surface_mesh(path: str | Path) -> LoadedSurfaceMesh:
 
     if mesh.vertices.size == 0 or mesh.faces.size == 0:
         raise ModelSurfaceError(MODEL_SURFACE_EMPTY_GEOMETRY)
+    if (
+        len(mesh.vertices) > _MAX_MODEL_SURFACE_VERTICES
+        or len(mesh.faces) > _MAX_MODEL_SURFACE_FACES
+    ):
+        raise ModelSurfaceError(MODEL_SURFACE_SELECTION_TOO_COMPLEX)
 
     mesh, cleanup_report, face_map = clean_model_surface_mesh_with_map(mesh)
     if mesh.vertices.size == 0 or mesh.faces.size == 0:
         raise ModelSurfaceError(MODEL_SURFACE_EMPTY_GEOMETRY)
+    if (
+        len(mesh.vertices) > _MAX_MODEL_SURFACE_VERTICES
+        or len(mesh.faces) > _MAX_MODEL_SURFACE_FACES
+    ):
+        raise ModelSurfaceError(MODEL_SURFACE_SELECTION_TOO_COMPLEX)
 
     bounds = np.asarray(mesh.bounds, dtype=float)
     extents = np.asarray(mesh.extents, dtype=float)
@@ -129,6 +142,8 @@ def _load_obj_preserving_face_order(model_path: Path) -> trimesh.Trimesh:
             if len(parts) < 4:
                 continue
             vertices.append((float(parts[1]), float(parts[2]), float(parts[3])))
+            if len(vertices) > _MAX_MODEL_SURFACE_VERTICES:
+                raise ModelSurfaceError(MODEL_SURFACE_SELECTION_TOO_COMPLEX)
         elif tag == "f":
             parts = line.split()[1:]
             if len(parts) < 3:
@@ -151,6 +166,8 @@ def _load_obj_preserving_face_order(model_path: Path) -> trimesh.Trimesh:
             v0 = poly_indices[0]
             for i in range(1, len(poly_indices) - 1):
                 faces.append((v0, poly_indices[i], poly_indices[i + 1]))
+            if len(faces) > _MAX_MODEL_SURFACE_FACES:
+                raise ModelSurfaceError(MODEL_SURFACE_SELECTION_TOO_COMPLEX)
 
     if not vertices or not faces:
         raise ModelSurfaceError(MODEL_SURFACE_EMPTY_GEOMETRY)

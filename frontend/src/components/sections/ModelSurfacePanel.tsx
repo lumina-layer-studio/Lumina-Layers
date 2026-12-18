@@ -14,9 +14,21 @@ import { useShallow } from "zustand/react/shallow";
 import { isValidImageType, useConverterStore } from "../../stores/converter";
 import Checkbox from "../ui/Checkbox";
 import DisclosureSummary from "../ui/DisclosureSummary";
+import Slider from "../ui/Slider";
 import { StatusBanner, wellClass } from "../ui/panelPrimitives";
 import { useI18n } from "../../i18n/context";
 import { isSupportedModelSurfaceFile } from "../../hooks/useConverterDropRouting";
+
+const MODEL_SURFACE_WARNING_I18N: Record<
+  string,
+  | "model_surface_warning_dimensions_look_like_inches"
+  | "model_surface_warning_dimensions_look_too_large_for_mm"
+> = {
+  model_dimensions_look_like_inches:
+    "model_surface_warning_dimensions_look_like_inches",
+  model_dimensions_look_too_large_for_mm:
+    "model_surface_warning_dimensions_look_too_large_for_mm",
+};
 
 export default function ModelSurfacePanel() {
   const { t } = useI18n();
@@ -69,9 +81,12 @@ export default function ModelSurfacePanel() {
   const [draftPlaneMm, setDraftPlaneMm] = useState(modelSurfacePlaneToleranceMm);
   const toleranceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingToleranceRef = useRef<{
+    modelFileId: string | null;
     angleToleranceDeg?: number;
     planeToleranceMm?: number;
   } | null>(null);
+  const activeModelFileIdRef = useRef<string | null>(modelSurfaceModelFileId);
+  activeModelFileIdRef.current = modelSurfaceModelFileId;
 
   useEffect(() => {
     setDraftAngleDeg(modelSurfaceAngleToleranceDeg);
@@ -81,30 +96,34 @@ export default function ModelSurfacePanel() {
     setDraftPlaneMm(modelSurfacePlaneToleranceMm);
   }, [modelSurfacePlaneToleranceMm]);
 
-  useEffect(() => () => {
+  // Cancel any pending debounced tolerance commit whenever the active model changes or unmounts.
+  useEffect(() => {
     if (toleranceTimerRef.current !== null) {
       clearTimeout(toleranceTimerRef.current);
       toleranceTimerRef.current = null;
     }
-  }, []);
-
-  const flushToleranceUpdate = useCallback(() => {
-    if (toleranceTimerRef.current !== null) {
-      clearTimeout(toleranceTimerRef.current);
-      toleranceTimerRef.current = null;
-    }
-    const pending = pendingToleranceRef.current;
-    if (pending) {
+    pendingToleranceRef.current = null;
+    return () => {
+      if (toleranceTimerRef.current !== null) {
+        clearTimeout(toleranceTimerRef.current);
+        toleranceTimerRef.current = null;
+      }
       pendingToleranceRef.current = null;
-      void setModelSurfaceTolerances(pending);
-    }
-  }, [setModelSurfaceTolerances]);
+    };
+  }, [modelSurfaceModelFileId]);
 
   const scheduleToleranceUpdate = useCallback(
     (updates: { angleToleranceDeg?: number; planeToleranceMm?: number }) => {
+      const targetModelId = activeModelFileIdRef.current;
+      const previous =
+        pendingToleranceRef.current &&
+        pendingToleranceRef.current.modelFileId === targetModelId
+          ? pendingToleranceRef.current
+          : { modelFileId: targetModelId };
       pendingToleranceRef.current = {
-        ...pendingToleranceRef.current,
+        ...previous,
         ...updates,
+        modelFileId: targetModelId,
       };
       if (toleranceTimerRef.current !== null) {
         clearTimeout(toleranceTimerRef.current);
@@ -113,9 +132,17 @@ export default function ModelSurfacePanel() {
         toleranceTimerRef.current = null;
         const pending = pendingToleranceRef.current;
         pendingToleranceRef.current = null;
-        if (pending) {
-          void setModelSurfaceTolerances(pending);
+        if (!pending || pending.modelFileId !== activeModelFileIdRef.current) {
+          return;
         }
+        void setModelSurfaceTolerances({
+          ...(pending.angleToleranceDeg !== undefined
+            ? { angleToleranceDeg: pending.angleToleranceDeg }
+            : {}),
+          ...(pending.planeToleranceMm !== undefined
+            ? { planeToleranceMm: pending.planeToleranceMm }
+            : {}),
+        });
       }, 150);
     },
     [setModelSurfaceTolerances],
@@ -308,72 +335,53 @@ export default function ModelSurfacePanel() {
           {modelSurfaceError && (
             <StatusBanner tone="error">{modelSurfaceError}</StatusBanner>
           )}
-          {modelSurfaceWarnings.map((warning) => (
-            <StatusBanner key={warning} tone="warning">
-              {warning}
-            </StatusBanner>
-          ))}
+          {modelSurfaceWarnings.map((warning) => {
+            const key = MODEL_SURFACE_WARNING_I18N[warning];
+            return (
+              <StatusBanner key={warning} tone="warning">
+                {key ? t(key) : warning}
+              </StatusBanner>
+            );
+          })}
 
           {modelSurfaceFile && modelSurfaceModelFileId && (
             <details className={`${wellClass} px-3 py-2 text-xs`}>
-              <DisclosureSummary className="font-medium text-slate-700 dark:text-slate-200">
+              <DisclosureSummary className="font-medium text-[var(--text-primary)]">
                 <span>{t("model_surface_tolerance_section")}</span>
               </DisclosureSummary>
               <div className="mt-2.5 flex flex-col gap-2.5">
-                <label className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
-                    <span title={t("model_surface_angle_tolerance_hint")}>
-                      {t("model_surface_angle_tolerance")}
-                    </span>
-                    <span className="font-mono text-slate-800 dark:text-slate-100">
-                      {draftAngleDeg.toFixed(1)}°
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.5}
-                    max={30}
-                    step={0.5}
-                    aria-label={t("model_surface_angle_tolerance")}
-                    value={draftAngleDeg}
-                    onChange={(event) => {
-                      const next = Number(event.target.value);
-                      setDraftAngleDeg(next);
-                      scheduleToleranceUpdate({ angleToleranceDeg: next });
-                    }}
-                    onPointerUp={flushToleranceUpdate}
-                    onKeyUp={flushToleranceUpdate}
-                    className="h-1.5 w-full cursor-pointer accent-blue-600"
-                  />
-                </label>
-                <label className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
-                    <span title={t("model_surface_plane_tolerance_hint")}>
-                      {t("model_surface_plane_tolerance")}
-                    </span>
-                    <span className="font-mono text-slate-800 dark:text-slate-100">
-                      {draftPlaneMm.toFixed(2)} {t("common_unit_mm_symbol")}
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.05}
-                    max={2.0}
-                    step={0.05}
-                    aria-label={t("model_surface_plane_tolerance")}
-                    value={draftPlaneMm}
-                    onChange={(event) => {
-                      const next = Number(event.target.value);
-                      setDraftPlaneMm(next);
-                      scheduleToleranceUpdate({ planeToleranceMm: next });
-                    }}
-                    onPointerUp={flushToleranceUpdate}
-                    onKeyUp={flushToleranceUpdate}
-                    className="h-1.5 w-full cursor-pointer accent-blue-600"
-                  />
-                </label>
+                <Slider
+                  label={t("model_surface_angle_tolerance")}
+                  tooltip={t("model_surface_angle_tolerance_hint")}
+                  value={draftAngleDeg}
+                  min={0.5}
+                  max={35}
+                  step={0.5}
+                  unit="°"
+                  displayDecimals={1}
+                  data-testid="model-surface-angle-tolerance-slider"
+                  onChange={(next) => {
+                    setDraftAngleDeg(next);
+                    scheduleToleranceUpdate({ angleToleranceDeg: next });
+                  }}
+                />
+                <Slider
+                  label={t("model_surface_plane_tolerance")}
+                  tooltip={t("model_surface_plane_tolerance_hint")}
+                  value={draftPlaneMm}
+                  min={0.02}
+                  max={5}
+                  step={0.02}
+                  unit={t("common_unit_mm_symbol")}
+                  displayDecimals={2}
+                  data-testid="model-surface-plane-tolerance-slider"
+                  onChange={(next) => {
+                    setDraftPlaneMm(next);
+                    scheduleToleranceUpdate({ planeToleranceMm: next });
+                  }}
+                />
                 {modelSurfaceRecomputingCandidates && (
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  <p role="status" className="text-[11px] text-[var(--text-muted)]">
                     {t("model_surface_recomputing_candidates")}
                   </p>
                 )}

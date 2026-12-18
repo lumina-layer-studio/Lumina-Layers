@@ -1979,6 +1979,7 @@ let modelSurfaceToleranceGeneration = 0;
 let modelSurfaceSelectionGeneration = 0;
 let modelSurfaceCommittedAngleToleranceDeg = 5;
 let modelSurfaceCommittedPlaneToleranceMm = 0.25;
+let modelSurfaceOwnedGlobalError: string | null = null;
 
 export const DEFAULT_STATE: ConverterState = {
   projectSettings: null,
@@ -3152,13 +3153,20 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       modelSurfaceSelectionGeneration += 1;
       const tolGen = modelSurfaceToleranceGeneration;
 
-      set({
+      set((prev) => ({
         modelSurfaceAngleToleranceDeg: nextAngle,
         modelSurfacePlaneToleranceMm: nextPlane,
         modelSurfaceSelecting: false,
         modelSurfaceRecomputingCandidates: Boolean(modelFileId),
         modelSurfaceError: null,
-      });
+        ...(modelSurfaceOwnedGlobalError !== null &&
+        prev.error === modelSurfaceOwnedGlobalError
+          ? { error: null, errorMeta: null }
+          : {}),
+      }));
+      if (modelSurfaceOwnedGlobalError !== null && _get().error === null) {
+        modelSurfaceOwnedGlobalError = null;
+      }
       if (!modelFileId) {
         modelSurfaceCommittedAngleToleranceDeg = nextAngle;
         modelSurfaceCommittedPlaneToleranceMm = nextPlane;
@@ -3179,10 +3187,17 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         }
         modelSurfaceCommittedAngleToleranceDeg = nextAngle;
         modelSurfaceCommittedPlaneToleranceMm = nextPlane;
+        const shouldClearOwnedError =
+          modelSurfaceOwnedGlobalError !== null &&
+          latest.error === modelSurfaceOwnedGlobalError;
+        if (shouldClearOwnedError) {
+          modelSurfaceOwnedGlobalError = null;
+        }
         set({
           modelSurfaceCandidates: response.surface_candidates ?? [],
           modelSurfaceRecomputingCandidates: false,
           modelSurfaceError: null,
+          ...(shouldClearOwnedError ? { error: null, errorMeta: null } : {}),
         });
       } catch (err) {
         const latest = _get();
@@ -3194,6 +3209,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           return;
         }
         const message = visibleConverterError(err, tRuntime("model_surface_select_failed"));
+        modelSurfaceOwnedGlobalError = message;
         set({
           modelSurfaceAngleToleranceDeg: modelSurfaceCommittedAngleToleranceDeg,
           modelSurfacePlaneToleranceMm: modelSurfaceCommittedPlaneToleranceMm,

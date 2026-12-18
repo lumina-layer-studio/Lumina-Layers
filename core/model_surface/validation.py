@@ -10,7 +10,11 @@ from core.model_surface.cleanup import (
     analyze_closed_shells,
     analyze_closed_shells_for_validation,
 )
-from core.model_surface.types import MODEL_SURFACE_FATAL_ERRORS, ModelSurfaceError
+from core.model_surface.types import (
+    MODEL_SURFACE_FATAL_ERRORS,
+    MODEL_SURFACE_SELECTION_TOO_COMPLEX,
+    ModelSurfaceError,
+)
 
 MODEL_SURFACE_MESH_NOT_WATERTIGHT = "model_surface_mesh_not_watertight"
 MODEL_SURFACE_MESH_NOT_VOLUME = "model_surface_mesh_not_volume"
@@ -23,6 +27,7 @@ MODEL_SURFACE_NO_PLANAR_REGION = "model_surface_no_planar_region"
 MODEL_SURFACE_AREA_TOO_SMALL = "model_surface_area_too_small"
 MODEL_SURFACE_INVALID_FACE_INDEX = "model_surface_invalid_face_index"
 MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED = "model_surface_multi_island_unsupported"
+MODEL_SURFACE_CONCAVITY_UNSUPPORTED = "model_surface_concavity_unsupported"
 
 _PREPARED_BOOLEAN_CACHE_KEY = "_lumina_prepared_boolean_mesh"
 _REBUILT_GROUP_FACE_RANGES_KEY = "_lumina_rebuilt_group_face_ranges"

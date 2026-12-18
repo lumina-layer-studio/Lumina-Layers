@@ -50,10 +50,12 @@ from core.model_surface.types import (
     SurfaceSelectionOptions,
 )
 from core.model_surface.validation import (
+    MODEL_SURFACE_AREA_TOO_SMALL,
     MODEL_SURFACE_INVALID_FACE_INDEX,
     MODEL_SURFACE_INVALID_FILE,
     MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED,
     MODEL_SURFACE_NO_PLANAR_REGION,
+    MODEL_SURFACE_SELECTION_TOO_COMPLEX,
     validate_model_surface_mesh_for_boolean,
 )
 
@@ -145,17 +147,18 @@ def _candidate_cache_key(
 def _estimate_footprint_bytes(footprint: SurfaceFootprint) -> int:
     hole_points = sum(len(ring) for ring in footprint.holes)
     return (
-        512
-        + len(footprint.outer) * 32
-        + hole_points * 32
-        + len(footprint.face_indices) * 16
+        1024
+        + len(footprint.holes) * 64
+        + len(footprint.outer) * 120
+        + hole_points * 120
+        + len(footprint.face_indices) * 40
     )
 
 
 def _estimate_candidates_bytes(candidates: tuple[SurfaceCandidate, ...]) -> int:
-    total = 256
+    total = 512
     for candidate in candidates:
-        total += 256 + len(candidate.face_indices) * 16
+        total += 512 + len(candidate.face_indices) * 40
         if isinstance(candidate.footprint, SurfaceFootprint):
             total += _estimate_footprint_bytes(candidate.footprint)
     return total
@@ -544,7 +547,14 @@ def select_model_surface(
             )
             if candidate is None:
                 raise ModelSurfaceError("Selected surface candidate is unavailable.")
-            selection = _selection_from_candidate(candidate)
+            selection = replace(
+                _selection_from_candidate(candidate),
+                seed_mode="candidate",
+                seed_face_index=int(candidate.face_index),
+                candidate_id=candidate.id,
+                angle_tolerance_deg=options.angle_tolerance_deg,
+                plane_tolerance_mm=options.plane_tolerance_mm,
+            )
             footprint = candidate.footprint
         else:
             raw_face_index = request.hit.face_index
@@ -556,6 +566,14 @@ def select_model_surface(
                 model_file_id=request.model_file_id,
                 model_path=model_path,
                 raw_face_index=int(raw_face_index),
+                angle_tolerance_deg=options.angle_tolerance_deg,
+                plane_tolerance_mm=options.plane_tolerance_mm,
+            )
+            selection = replace(
+                selection,
+                seed_mode="face",
+                seed_face_index=int(raw_face_index),
+                candidate_id=None,
                 angle_tolerance_deg=options.angle_tolerance_deg,
                 plane_tolerance_mm=options.plane_tolerance_mm,
             )
@@ -598,13 +616,34 @@ def select_model_surface(
 
 
 def _surface_candidate_to_public_dict(candidate: SurfaceCandidate) -> dict:
-    payload = asdict(candidate)
-    payload.pop("face_indices", None)
-    payload.pop("cleaned_face_index", None)
-    footprint_payload = payload.get("footprint")
-    if isinstance(footprint_payload, dict):
-        footprint_payload.pop("face_indices", None)
-    return payload
+    fp = candidate.footprint
+    footprint_payload: dict | None = None
+    if isinstance(fp, SurfaceFootprint):
+        footprint_payload = {
+            "frame": {
+                "origin": fp.frame.origin,
+                "normal": fp.frame.normal,
+                "u_axis": fp.frame.u_axis,
+                "v_axis": fp.frame.v_axis,
+            },
+            "outer": fp.outer,
+            "holes": fp.holes,
+            "bounds_min": fp.bounds_min,
+            "bounds_max": fp.bounds_max,
+            "bounds_width_mm": fp.bounds_width_mm,
+            "bounds_height_mm": fp.bounds_height_mm,
+            "area_mm2": fp.area_mm2,
+            "hole_count": fp.hole_count,
+        }
+    return {
+        "id": candidate.id,
+        "face_index": candidate.face_index,
+        "normal": candidate.normal,
+        "plane_origin": candidate.plane_origin,
+        "area_mm2": candidate.area_mm2,
+        "face_count": candidate.face_count,
+        "footprint": footprint_payload,
+    }
 
 
 def _cache_surface_candidates(
@@ -672,7 +711,8 @@ def _cache_surface_selection(
             )
         if entry_bytes > _SURFACE_SELECTION_CACHE_MAX_BYTES:
             raise ModelSurfaceError(
-                "Selected surface exceeds preview cache memory budget."
+                f"{MODEL_SURFACE_SELECTION_TOO_COMPLEX}: "
+                f"entry_bytes={entry_bytes}, budget={_SURFACE_SELECTION_CACHE_MAX_BYTES}"
             )
         _SURFACE_SELECTION_CACHE[cache_key] = (
             str(model_path),

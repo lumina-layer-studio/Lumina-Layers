@@ -31,6 +31,7 @@ from core.model_surface.types import MODEL_SURFACE_ARTWORK_NO_OVERLAP
 from core.model_surface.validation import (
     MODEL_SURFACE_AREA_TOO_SMALL,
     MODEL_SURFACE_BOOLEAN_FAILED,
+    MODEL_SURFACE_CONCAVITY_UNSUPPORTED,
     MODEL_SURFACE_EMPTY_GEOMETRY,
     MODEL_SURFACE_INSUFFICIENT_THICKNESS,
     MODEL_SURFACE_INVALID_FACE_INDEX,
@@ -39,6 +40,7 @@ from core.model_surface.validation import (
     MODEL_SURFACE_MESH_NOT_WATERTIGHT,
     MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED,
     MODEL_SURFACE_NO_PLANAR_REGION,
+    MODEL_SURFACE_SELECTION_TOO_COMPLEX,
     MODEL_SURFACE_THICKNESS_UNKNOWN,
 )
 from core.pipeline._input_validation_common import (
@@ -106,6 +108,14 @@ MODEL_SURFACE_PUBLIC_ERROR_MESSAGES: dict[str, str] = {
     MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED: (
         "Disconnected multi-island surface selection is not supported in single-surface mode. "
         "Select one connected surface at a time."
+    ),
+    MODEL_SURFACE_CONCAVITY_UNSUPPORTED: (
+        "The selected surface is too concave for the pattern to embed securely without floating. "
+        "Reduce the angle/flatness tolerance or select a flatter surface."
+    ),
+    MODEL_SURFACE_SELECTION_TOO_COMPLEX: (
+        "The selected surface or model exceeds the processing complexity budget. "
+        "Reduce the selection area, tighten the tolerance, or simplify the mesh."
     ),
 }
 PREVIEW_CACHE_UNAVAILABLE_DETAIL = (

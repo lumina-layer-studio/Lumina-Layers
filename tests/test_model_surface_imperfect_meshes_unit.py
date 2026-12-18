@@ -1041,7 +1041,7 @@ def test_r2_p1_10_cold_select_singleflight_and_strict_byte_budget(tmp_path, clie
     assert stored is False
     assert ms_router._SURFACE_CANDIDATE_CACHE_BYTES <= ms_router._SURFACE_CANDIDATE_CACHE_MAX_BYTES
 
-    with pytest.raises(ModelSurfaceError, match="memory budget"):
+    with pytest.raises(ModelSurfaceError, match="model_surface_selection_too_complex"):
         ms_router._cache_surface_selection(
             model_file_id="oversized-sel-test",
             model_path=str(box_path),

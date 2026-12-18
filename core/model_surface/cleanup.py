@@ -9,10 +9,17 @@ import numpy as np
 from scipy.spatial import cKDTree
 import trimesh
 
+from core.model_surface.types import (
+    MODEL_SURFACE_FATAL_ERRORS,
+    MODEL_SURFACE_SELECTION_TOO_COMPLEX,
+    ModelSurfaceError,
+)
+
 DEFAULT_VERTEX_WELD_TOLERANCE_MM = 1e-4
 DEFAULT_DEGENERATE_AREA_EPS_MM2 = 1e-10
 _MAX_WELD_NEIGHBOR_PAIRS = 200_000
 _MAX_WELD_CLUSTER_SIZE = 32
+_MAX_SHELL_INTERSECTION_PAIRS = 4_096
 _MIN_SHELL_VOLUME_MM3 = 1e-9
 _MIN_SHELL_THICKNESS_MM = 1e-9
 _MIN_OVERLAP_VOLUME_MM3 = 1e-6
@@ -686,6 +693,8 @@ def _analyze_outward_shell_groups(
             if not np.isfinite(vol) or vol <= _MIN_SHELL_VOLUME_MM3:
                 failed_shells.add(idx)
                 return None
+        except MODEL_SURFACE_FATAL_ERRORS:
+            raise
         except Exception:
             failed_shells.add(idx)
             return None
@@ -724,6 +733,8 @@ def _analyze_outward_shell_groups(
         try:
             inter = solid_i ^ solid_j
             inter_vol = 0.0 if inter.is_empty() else float(inter.volume())
+        except MODEL_SURFACE_FATAL_ERRORS:
+            raise
         except Exception:
             union(i, j)
             failure_shells.add(i)
@@ -769,8 +780,12 @@ def _analyze_outward_shell_groups(
         else:
             partial_shells.add(i)
 
+    pair_count = 1
     _process_pair(*first_pair)
     for pair in pair_iter:
+        pair_count += 1
+        if pair_count > _MAX_SHELL_INTERSECTION_PAIRS:
+            raise ModelSurfaceError(MODEL_SURFACE_SELECTION_TOO_COMPLEX)
         _process_pair(*pair)
 
     group_members: dict[int, list[int]] = {}
@@ -1030,6 +1045,8 @@ def _repair_winding_if_needed(
             if not sub.is_winding_consistent:
                 try:
                     trimesh.repair.fix_winding(sub)
+                except MODEL_SURFACE_FATAL_ERRORS:
+                    raise
                 except Exception:
                     return mesh, False
                 if not sub.is_winding_consistent or not sub.is_watertight:

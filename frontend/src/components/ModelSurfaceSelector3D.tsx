@@ -3367,6 +3367,13 @@ export default function ModelSurfaceSelector3D({
   }, [model]);
   const featureEdgesAutoDisabled =
     viewDisplay.featureEdges && modelTriangleCount > MAX_FEATURE_EDGE_TRIANGLES;
+  const toolbarDisplay = useMemo(
+    () =>
+      featureEdgesAutoDisabled
+        ? { ...viewDisplay, featureEdges: false }
+        : viewDisplay,
+    [featureEdgesAutoDisabled, viewDisplay],
+  );
 
   const stlFeatureEdgesGeometry = useMemo(
     () =>
@@ -4593,8 +4600,14 @@ export default function ModelSurfaceSelector3D({
 
   return (
     <group>
-      <hemisphereLight args={["#f8fafc", "#334155", 0.55]} />
-      <directionalLight position={[-180, -160, 240]} intensity={0.42} color="#ffffff" />
+      <hemisphereLight
+        args={[themeColors.modelSurfaceHemiSky, themeColors.modelSurfaceHemiGround, 0.55]}
+      />
+      <directionalLight
+        position={[-180, -160, 240]}
+        intensity={0.42}
+        color={themeColors.keyLightColor}
+      />
       <ModelSurfaceToolbar
         activeTool={activeTool}
         selectionReady={selectionReady}
@@ -4605,7 +4618,7 @@ export default function ModelSurfaceSelector3D({
         candidateCount={showSurfaceCandidates ? selectableCandidates.length : 0}
         selectionMode={surfaceSelectionMode}
         placement={placement}
-        display={viewDisplay}
+        display={toolbarDisplay}
         contextualPanel={contextualRotationPanel}
         onSetTool={handleSetTool}
         onFitArtwork={onFitArtwork}
@@ -4632,8 +4645,9 @@ export default function ModelSurfaceSelector3D({
         <CanvasOverlayHtml>
           <div
             role="status"
+            data-tone="warning"
             data-testid="feature-edges-auto-disabled-notice"
-            className="pointer-events-none fixed bottom-4 left-4 z-20 rounded-lg border border-amber-500/40 bg-amber-50/90 px-2.5 py-1 text-[11px] font-medium text-amber-800 shadow-sm backdrop-blur-sm dark:border-amber-400/30 dark:bg-amber-950/85 dark:text-amber-200"
+            className="status-banner pointer-events-none fixed bottom-4 left-4 z-20 rounded-lg px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] shadow-sm backdrop-blur-sm"
           >
             {t("model_surface_edges_disabled_high_poly")}
           </div>

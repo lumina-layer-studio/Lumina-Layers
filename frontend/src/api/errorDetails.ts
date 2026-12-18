@@ -170,6 +170,14 @@ const STRUCTURED_DETAIL_TRANSLATION_KEYS: ReadonlyMap<string, string> = new Map(
     "model_surface_multi_island_unsupported",
     "api_error_model_surface_multi_island_unsupported",
   ],
+  [
+    "model_surface_concavity_unsupported",
+    "api_error_model_surface_concavity_unsupported",
+  ],
+  [
+    "model_surface_selection_too_complex",
+    "api_error_model_surface_selection_too_complex",
+  ],
   ["The contribution server URL is invalid.", "community_err_invalid_url"],
   ["The material server returned invalid device credentials.", "community_err_invalid_credentials"],
   ["The contribution server has not been configured.", "community_err_unconfigured"],

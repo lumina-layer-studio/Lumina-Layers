@@ -693,6 +693,11 @@ def persist_thumbnail_to_cache(
     validated_sha = validate_sha256(sha256, field_name="thumbnail sha256")
     thumbs_dir = cache_dir / "thumbnails"
     thumbs_dir.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        try:
+            os.chmod(thumbs_dir, 0o700)
+        except OSError:
+            pass
     relpath = f"thumbnails/{validated_sha}_card.png"
     target = cache_dir / relpath
     if target.is_file():

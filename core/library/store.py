@@ -6,6 +6,7 @@ Lumina 本地作品库核心引擎：SQLite WAL 事务索引 + 内容寻址受�
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -65,6 +66,7 @@ _BUSY_TIMEOUT_MS = 1000
 _WRITE_TOTAL_TIMEOUT_S = 6.0
 _WRITE_RETRY_BASE_SLEEP = 0.03
 _MAX_EXTERNAL_HASH_BYTES = 256 * 1024 * 1024  # 256 MiB cap when expected_sha256 is omitted
+_EXTERNAL_IN_MEMORY_SNAPSHOT_BYTES = 16 * 1024 * 1024  # 16 MiB in-memory immutable snapshot cap
 _MAX_VERIFIED_EXTERNAL_HASH_BYTES = 512 * 1024 * 1024  # 512 MiB cap when expected_sha256 is provided
 _COPY_CHUNK_BYTES = 1024 * 1024  # 1 MiB streaming buffer
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._\-\u4e00-\u9fff]+")
@@ -727,6 +729,8 @@ class LibraryStore:
         self.cache_dir = resolve_library_cache_dir(self.library_id, cache_root)
         try:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
+            if os.name != "nt":
+                os.chmod(self.cache_dir, 0o700)
         except OSError:
             pass
 
@@ -1038,10 +1042,13 @@ class LibraryStore:
                         created_fd = os.open(
                             db_name,
                             os.O_CREAT | os.O_EXCL | os.O_RDWR | nofollow,
-                            0o644,
+                            0o600,
                             dir_fd=root_fd,
                         )
-                        os.close(created_fd)
+                        try:
+                            os.fchmod(created_fd, 0o600)
+                        finally:
+                            os.close(created_fd)
                     except FileExistsError:
                         pass
                 try:
@@ -1052,6 +1059,17 @@ class LibraryStore:
                     db_st = os.fstat(db_fd)
                     if _stat_is_reparse_or_symlink(db_st) or not stat.S_ISREG(db_st.st_mode):
                         raise LibraryBoundaryError("Database entry is not a regular file inside managed root")
+                    if os.name != "nt":
+                        geteuid = getattr(os, "geteuid", None)
+                        if geteuid is not None and db_st.st_uid != geteuid():
+                            raise LibraryBoundaryError("Database file not owned by current user")
+                        db_mode = stat.S_IMODE(db_st.st_mode)
+                        if (db_mode & 0o002) != 0:
+                            raise LibraryBoundaryError(
+                                f"Database file has unsafe world-writable permissions ({oct(db_mode)})"
+                            )
+                        if db_mode != 0o600:
+                            os.fchmod(db_fd, 0o600)
                     db_identity = (db_st.st_dev, db_st.st_ino)
                     if self._db_identity is not None and db_identity != self._db_identity:
                         raise LibraryBoundaryError(
@@ -1065,7 +1083,7 @@ class LibraryStore:
                     fd = os.open(
                         str(self.db_path),
                         os.O_CREAT | os.O_EXCL | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0),
-                        0o644,
+                        0o600,
                     )
                     os.close(fd)
                 db_st = os.lstat(self.db_path)
@@ -2585,6 +2603,107 @@ class LibraryStore:
                 summary=summary,
             )
 
+    def _capture_immutable_external_snapshot(
+        self,
+        src_fd: int,
+        src_st: os.stat_result,
+        op_id: str,
+    ) -> tuple[Any, str, int, str | None, tuple[int, int] | None]:
+        """Stream-read an open external fd (<= 256 MiB) ONCE into an immutable snapshot while hashing.
+
+        Files <= 16 MiB are buffered in memory (BytesIO); files 16..256 MiB are streamed into a
+        private 0600 temporary file inside the verified 0700 staging directory. Metadata extraction
+        and thumbnail decoding read strictly from this immutable snapshot, making A->B->A tampering
+        impossible.
+        """
+        os.lseek(src_fd, 0, os.SEEK_SET)
+        hasher = hashlib.sha256()
+        total = 0
+        if src_st.st_size <= _EXTERNAL_IN_MEMORY_SNAPSHOT_BYTES:
+            buf = bytearray()
+            while True:
+                chunk = os.read(src_fd, _COPY_CHUNK_BYTES)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > _MAX_EXTERNAL_HASH_BYTES:
+                    raise LibraryObjectConflictError(
+                        f"op_id {op_id} external file grew past snapshot limit during read"
+                    )
+                hasher.update(chunk)
+                buf.extend(chunk)
+            os.lseek(src_fd, 0, os.SEEK_SET)
+            after_st = os.fstat(src_fd)
+            if (
+                (after_st.st_dev, after_st.st_ino) != (src_st.st_dev, src_st.st_ino)
+                or after_st.st_size != src_st.st_size
+                or after_st.st_size != total
+                or after_st.st_mtime_ns != src_st.st_mtime_ns
+            ):
+                raise LibraryObjectConflictError(
+                    f"op_id {op_id} external file changed on open handle during snapshot read"
+                )
+            return io.BytesIO(bytes(buf)), hasher.hexdigest(), total, None, None
+
+        staging_dir_id = self._verify_dir(self.staging_dir)
+        snap_name = f".extsnap-{op_id}.{uuid.uuid4().hex}.tmp"
+        snap_fd = safe_open_in_dir(
+            self.staging_dir,
+            snap_name,
+            os.O_RDWR | os.O_CREAT | os.O_EXCL,
+            0o600,
+            root=self.root,
+            expected_identity=staging_dir_id,
+        )
+        snap_fh: Any = None
+        try:
+            snap_fh = os.fdopen(snap_fd, "w+b", closefd=True)
+            snap_fd = -1
+            while True:
+                chunk = os.read(src_fd, _COPY_CHUNK_BYTES)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > _MAX_EXTERNAL_HASH_BYTES:
+                    raise LibraryObjectConflictError(
+                        f"op_id {op_id} external file grew past snapshot limit during read"
+                    )
+                hasher.update(chunk)
+                snap_fh.write(chunk)
+            snap_fh.flush()
+            snap_fh.seek(0)
+            os.lseek(src_fd, 0, os.SEEK_SET)
+            after_st = os.fstat(src_fd)
+            if (
+                (after_st.st_dev, after_st.st_ino) != (src_st.st_dev, src_st.st_ino)
+                or after_st.st_size != src_st.st_size
+                or after_st.st_size != total
+                or after_st.st_mtime_ns != src_st.st_mtime_ns
+            ):
+                raise LibraryObjectConflictError(
+                    f"op_id {op_id} external file changed on open handle during snapshot read"
+                )
+            return snap_fh, hasher.hexdigest(), total, snap_name, staging_dir_id
+        except Exception:
+            if snap_fh is not None:
+                try:
+                    snap_fh.close()
+                except OSError:
+                    pass
+            elif snap_fd >= 0:
+                os.close(snap_fd)
+            try:
+                safe_unlink_in_dir(
+                    self.staging_dir,
+                    snap_name,
+                    root=self.root,
+                    expected_identity=staging_dir_id,
+                    missing_ok=True,
+                )
+            except (OSError, ValueError):
+                pass
+            raise
+
     def _record_external_delivery_claimed(
         self,
         external_path: str | os.PathLike[str],
@@ -2627,21 +2746,20 @@ class LibraryStore:
         asset_kind = _infer_asset_kind(fmt, kind)
         now = _utc_now_iso()
 
-        # P1-8: Single-handle stat + streaming SHA-256 + metadata extraction (zero TOCTOU between hash and metadata).
-        # When expected_sha256 is provided, stream-verify in constant 1 MiB chunks without an artificial 512 MiB cap.
+        # P1-8 / R10 P1-1 & P1-2: Single-handle open + immutable snapshot for <= 256 MiB +
+        # post-read & pre-commit handle/path re-verification.
+        # When expected_sha256 is provided on >256 MiB files, stream-verify in constant 1 MiB chunks.
         hash_limit = None if validated_expected else _MAX_EXTERNAL_HASH_BYTES
         ext_fd, ext_st = open_verified_regular_file(resolved)
         file_id_str = f"{ext_st.st_dev}:{ext_st.st_ino}"
         mtime = ext_st.st_mtime
         with os.fdopen(ext_fd, "rb", closefd=True) as ext_fh:
-            sha256, byte_size = _hash_open_fd(ext_fh.fileno(), max_bytes=hash_limit)
-
             existing = self.get_delivery(resolved_op_id)
             if existing is not None:
                 # R8 P1-1: If the committed record already has a frozen sha256, NEVER skip
                 # comparison just because this retry omitted expected_sha256 on a >256 MiB file.
-                if existing.sha256 and sha256 is None:
-                    sha256, byte_size = _hash_open_fd(ext_fh.fileno(), max_bytes=None)
+                existing_hash_limit = None if (validated_expected or existing.sha256) else _MAX_EXTERNAL_HASH_BYTES
+                sha256, byte_size = _hash_open_fd(ext_fh.fileno(), max_bytes=existing_hash_limit)
                 verified = self._verify_idempotent_delivery(
                     existing,
                     ownership="external",
@@ -2653,60 +2771,78 @@ class LibraryStore:
                 self._remove_pending_record(resolved_op_id)
                 return verified
 
-            if validated_expected:
-                if sha256 is None or validated_expected != sha256.lower():
-                    raise LibraryError("External file SHA-256 does not match expected digest")
-
-            # P0-2: Unified full-field intent & reservation conflict check (NEVER let external hijack managed opId!)
-            prior_reserved_sha = self._find_reserved_object_for_op(resolved_op_id)
-            if prior_reserved_sha is not None:
-                raise LibraryObjectConflictError(
-                    f"op_id {resolved_op_id} already has an active managed publishing reservation"
-                )
-            preserved_source_identity: dict[str, Any] | None = None
-            pending_exists, prior_pending = self._read_pending_record_if_exists(resolved_op_id)
-            if pending_exists:
-                if not isinstance(prior_pending, dict):
-                    self._quarantine_op_artifacts(resolved_op_id, "corrupt_retry")
-                    raise LibraryObjectConflictError(
-                        f"op_id {resolved_op_id} already has a corrupted pending record; preserved in quarantine"
+            snapshot_fh: Any = None
+            snapshot_name: str | None = None
+            snapshot_dir_id: tuple[int, int] | None = None
+            try:
+                if ext_st.st_size <= _MAX_EXTERNAL_HASH_BYTES:
+                    (
+                        snapshot_fh,
+                        sha256,
+                        byte_size,
+                        snapshot_name,
+                        snapshot_dir_id,
+                    ) = self._capture_immutable_external_snapshot(
+                        ext_fh.fileno(),
+                        ext_st,
+                        resolved_op_id,
                     )
-                prior_ownership = prior_pending.get("ownership")
-                if prior_ownership is not None and str(prior_ownership) != "external":
-                    raise LibraryObjectConflictError(
-                        f"op_id {resolved_op_id} already has an incomplete operation with different ownership ({prior_ownership})"
-                    )
-                prior_via = prior_pending.get("via")
-                if prior_via is not None and str(prior_via) != via:
-                    raise LibraryObjectConflictError(
-                        f"op_id {resolved_op_id} already has an incomplete operation with different via ({prior_via})"
-                    )
-                prior_fmt = prior_pending.get("format")
-                if prior_fmt is not None and str(prior_fmt).lower() != fmt.lower():
-                    raise LibraryObjectConflictError(
-                        f"op_id {resolved_op_id} already has an incomplete operation with different format ({prior_fmt})"
-                    )
-                prior_work_id = prior_pending.get("workId")
-                if isinstance(prior_work_id, str) and prior_work_id.strip():
-                    if explicit_work_id and explicit_work_id.lower() != prior_work_id.strip().lower():
-                        raise LibraryObjectConflictError(
-                            f"op_id {resolved_op_id} already has an incomplete operation bound to workId {prior_work_id}"
-                        )
-                    if not explicit_work_id:
-                        resolved_work_id = prior_work_id.strip().lower()
-                prior_sha_raw = prior_pending.get("expectedSha256")
-                if isinstance(prior_sha_raw, str) and prior_sha_raw.strip():
-                    prior_sha = validate_sha256(prior_sha_raw)
-                    if sha256 is None:
-                        sha256, byte_size = _hash_open_fd(ext_fh.fileno(), max_bytes=None)
-                    if sha256 is None or sha256.lower() != prior_sha:
-                        raise LibraryObjectConflictError(
-                            f"op_id {resolved_op_id} already has a pending external record for different content bytes"
-                        )
                 else:
-                    # P1-5 / R8 P1-1: Digest-less external pending intent -> verify sourceIdentity on
-                    # the EXACT same open file descriptor used for hashing & registration, and
-                    # preserve it verbatim until final commit so a secondary crash never loses it.
+                    sha256, byte_size = _hash_open_fd(ext_fh.fileno(), max_bytes=hash_limit)
+
+                if validated_expected:
+                    if sha256 is None or validated_expected != sha256.lower():
+                        raise LibraryError("External file SHA-256 does not match expected digest")
+
+                # P0-2: Unified full-field intent & reservation conflict check (NEVER let external hijack managed opId!)
+                prior_reserved_sha = self._find_reserved_object_for_op(resolved_op_id)
+                if prior_reserved_sha is not None:
+                    raise LibraryObjectConflictError(
+                        f"op_id {resolved_op_id} already has an active managed publishing reservation"
+                    )
+                preserved_source_identity: dict[str, Any] | None = None
+                pending_exists, prior_pending = self._read_pending_record_if_exists(resolved_op_id)
+                if pending_exists:
+                    if not isinstance(prior_pending, dict):
+                        self._quarantine_op_artifacts(resolved_op_id, "corrupt_retry")
+                        raise LibraryObjectConflictError(
+                            f"op_id {resolved_op_id} already has a corrupted pending record; preserved in quarantine"
+                        )
+                    prior_ownership = prior_pending.get("ownership")
+                    if prior_ownership is not None and str(prior_ownership) != "external":
+                        raise LibraryObjectConflictError(
+                            f"op_id {resolved_op_id} already has an incomplete operation with different ownership ({prior_ownership})"
+                        )
+                    prior_via = prior_pending.get("via")
+                    if prior_via is not None and str(prior_via) != via:
+                        raise LibraryObjectConflictError(
+                            f"op_id {resolved_op_id} already has an incomplete operation with different via ({prior_via})"
+                        )
+                    prior_fmt = prior_pending.get("format")
+                    if prior_fmt is not None and str(prior_fmt).lower() != fmt.lower():
+                        raise LibraryObjectConflictError(
+                            f"op_id {resolved_op_id} already has an incomplete operation with different format ({prior_fmt})"
+                        )
+                    prior_work_id = prior_pending.get("workId")
+                    if isinstance(prior_work_id, str) and prior_work_id.strip():
+                        if explicit_work_id and explicit_work_id.lower() != prior_work_id.strip().lower():
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} already has an incomplete operation bound to workId {prior_work_id}"
+                            )
+                        if not explicit_work_id:
+                            resolved_work_id = prior_work_id.strip().lower()
+                    prior_sha_raw = prior_pending.get("expectedSha256")
+                    if isinstance(prior_sha_raw, str) and prior_sha_raw.strip():
+                        prior_sha = validate_sha256(prior_sha_raw)
+                        if sha256 is None:
+                            sha256, byte_size = _hash_open_fd(ext_fh.fileno(), max_bytes=None)
+                        if sha256 is None or sha256.lower() != prior_sha:
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} already has a pending external record for different content bytes"
+                            )
+                    # R10 P1-2: Independently verify & preserve sourceIdentity whenever present in
+                    # prior_pending, regardless of whether expectedSha256 has already been persisted,
+                    # so secondary crashes never drop sourceIdentity and same-bytes inode swaps fail.
                     prior_source_identity = prior_pending.get("sourceIdentity")
                     if isinstance(prior_source_identity, dict):
                         if not self._verify_external_source_identity_fd(
@@ -2717,162 +2853,215 @@ class LibraryStore:
                             raise LibraryObjectConflictError(
                                 f"op_id {resolved_op_id} external source identity does not match pending intent"
                             )
+                        if snapshot_fh is not None:
+                            exp_head_sha = prior_source_identity.get("headSha256")
+                            if isinstance(exp_head_sha, str) and exp_head_sha:
+                                sample_bytes = prior_source_identity.get("headSampleBytes")
+                                sample_len = (
+                                    int(sample_bytes)
+                                    if isinstance(sample_bytes, int) and sample_bytes >= 0
+                                    else min(byte_size, 64 * 1024)
+                                )
+                                snapshot_fh.seek(0)
+                                snap_head = snapshot_fh.read(sample_len)
+                                snapshot_fh.seek(0)
+                                if (
+                                    len(snap_head) != sample_len
+                                    or hashlib.sha256(snap_head).hexdigest().lower() != exp_head_sha.lower()
+                                ):
+                                    raise LibraryObjectConflictError(
+                                        f"op_id {resolved_op_id} external snapshot head does not match pending intent"
+                                    )
                         preserved_source_identity = dict(prior_source_identity)
 
-            effective_expected_sha = validated_expected or sha256
-            # R9 P1-1: Independently preserve original sourceIdentity even when a digest
-            # is computed for <256 MiB files so post-extraction re-verification and crash
-            # recovery never drop the original intent.
-            effective_source_identity: dict[str, Any] | None = (
-                preserved_source_identity
-                if preserved_source_identity is not None
-                else (
-                    self._capture_external_source_identity_fd(ext_fh.fileno(), ext_st)
-                    if effective_expected_sha is None
-                    else None
-                )
-            )
-
-            pending_record_payload: dict[str, Any] = {
-                "protocol": 1,
-                "opId": resolved_op_id,
-                "ownership": "external",
-                "via": via,
-                "sourcePath": str(resolved),
-                "expectedSha256": effective_expected_sha,
-                "bytes": byte_size,
-                "sourceFileId": file_id_str,
-                "format": fmt,
-                "kind": asset_kind,
-                "title": title or resolved.stem,
-                "mode": mode or "",
-                "workId": resolved_work_id,
-                "taskId": task_id,
-                "projectId": project_id,
-                "revisionId": revision_id,
-                "baseRevisionId": base_revision_id,
-                "dirtyDraft": bool(dirty_draft),
-                "source": source,
-                "summary": summary or {},
-                "createdAt": now,
-            }
-            if effective_source_identity is not None:
-                pending_record_payload["sourceIdentity"] = effective_source_identity
-
-            self._write_pending_record(resolved_op_id, pending_record_payload)
-
-            # Extract metadata from the SAME open file handle (rewound to 0)
-            ext_fh.seek(0)
-            extracted = extract_artifact_metadata(
-                resolved,
-                format_hint=fmt,
-                source_name=resolved.stem,
-                fileobj=ext_fh,
-            )
-
-            # R8 P1-1: Re-verify the SAME open file descriptor AND the target directory entry
-            # AFTER metadata extraction and BEFORE committing so in-place mutation or atomic
-            # path replacement during extraction is rejected and quarantined.
-            post_fd_st = os.fstat(ext_fh.fileno())
-            if (
-                (post_fd_st.st_dev, post_fd_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
-                or post_fd_st.st_size != ext_st.st_size
-                or post_fd_st.st_mtime_ns != ext_st.st_mtime_ns
-            ):
-                raise LibraryObjectConflictError(
-                    f"op_id {resolved_op_id} external file changed on open handle during metadata extraction"
-                )
-            try:
-                post_path_st = os.lstat(resolved)
-            except OSError as exc:
-                raise LibraryObjectConflictError(
-                    f"op_id {resolved_op_id} external path disappeared during metadata extraction: {exc}"
-                ) from exc
-            if (
-                _stat_is_reparse_or_symlink(post_path_st)
-                or not stat.S_ISREG(post_path_st.st_mode)
-                or (post_path_st.st_dev, post_path_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
-                or post_path_st.st_size != ext_st.st_size
-                or post_path_st.st_mtime_ns != ext_st.st_mtime_ns
-            ):
-                raise LibraryObjectConflictError(
-                    f"op_id {resolved_op_id} external path was replaced during metadata extraction"
-                )
-            if effective_source_identity is not None:
-                if not self._verify_external_source_identity_fd(
-                    ext_fh.fileno(),
-                    post_fd_st,
-                    effective_source_identity,
-                ):
-                    raise LibraryObjectConflictError(
-                        f"op_id {resolved_op_id} external source identity changed during metadata extraction"
+                effective_expected_sha = validated_expected or sha256
+                effective_source_identity: dict[str, Any] | None = (
+                    preserved_source_identity
+                    if preserved_source_identity is not None
+                    else (
+                        self._capture_external_source_identity_fd(ext_fh.fileno(), ext_st)
+                        if effective_expected_sha is None
+                        else None
                     )
-            if sha256 is not None:
-                post_sha, post_size = _hash_open_fd(ext_fh.fileno(), max_bytes=None)
-                if (
-                    post_sha is None
-                    or post_sha.lower() != sha256.lower()
-                    or post_size != byte_size
-                ):
-                    raise LibraryObjectConflictError(
-                        f"op_id {resolved_op_id} external file content digest changed during metadata extraction"
+                )
+
+                pending_record_payload: dict[str, Any] = {
+                    "protocol": 1,
+                    "opId": resolved_op_id,
+                    "ownership": "external",
+                    "via": via,
+                    "sourcePath": str(resolved),
+                    "expectedSha256": effective_expected_sha,
+                    "bytes": byte_size,
+                    "sourceFileId": file_id_str,
+                    "format": fmt,
+                    "kind": asset_kind,
+                    "title": title or resolved.stem,
+                    "mode": mode or "",
+                    "workId": resolved_work_id,
+                    "taskId": task_id,
+                    "projectId": project_id,
+                    "revisionId": revision_id,
+                    "baseRevisionId": base_revision_id,
+                    "dirtyDraft": bool(dirty_draft),
+                    "source": source,
+                    "summary": summary or {},
+                    "createdAt": now,
+                }
+                if effective_source_identity is not None:
+                    pending_record_payload["sourceIdentity"] = effective_source_identity
+
+                self._write_pending_record(resolved_op_id, pending_record_payload)
+
+                # Extract metadata strictly from the immutable snapshot when <= 256 MiB,
+                # or from the open handle for > 256 MiB files.
+                if snapshot_fh is not None:
+                    snapshot_fh.seek(0)
+                    extracted = extract_artifact_metadata(
+                        resolved,
+                        format_hint=fmt,
+                        source_name=resolved.stem,
+                        fileobj=snapshot_fh,
                     )
-        merged_summary = self._merge_summary(extracted, summary)
-        thumb_relpath = self._save_thumbnail_if_any(sha256, extracted, merged_summary)
-        effective_title = (title or extracted.title or resolved.stem).strip() or "Untitled"
-        effective_mode = (mode or extracted.craft_mode or "").strip()
-        effective_project_id = project_id or extracted.project_id
-        effective_revision_id = None if dirty_draft else (revision_id or extracted.revision_id)
+                else:
+                    ext_fh.seek(0)
+                    extracted = extract_artifact_metadata(
+                        resolved,
+                        format_hint=fmt,
+                        source_name=resolved.stem,
+                        fileobj=ext_fh,
+                    )
 
-        asset_id = str(uuid.uuid4())
-        location_id = str(uuid.uuid4())
-        norm_path = str(resolved)
+                def _verify_external_handle_and_path_intact(*, rehash: bool) -> None:
+                    def _check_stat_and_identity() -> None:
+                        post_fd_st = os.fstat(ext_fh.fileno())
+                        if (
+                            (post_fd_st.st_dev, post_fd_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
+                            or post_fd_st.st_size != ext_st.st_size
+                            or post_fd_st.st_mtime_ns != ext_st.st_mtime_ns
+                        ):
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} external file changed on open handle before commit"
+                            )
+                        try:
+                            post_path_st = os.lstat(resolved)
+                        except OSError as exc:
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} external path disappeared before commit: {exc}"
+                            ) from exc
+                        if (
+                            _stat_is_reparse_or_symlink(post_path_st)
+                            or not stat.S_ISREG(post_path_st.st_mode)
+                            or (post_path_st.st_dev, post_path_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
+                            or post_path_st.st_size != ext_st.st_size
+                            or post_path_st.st_mtime_ns != ext_st.st_mtime_ns
+                        ):
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} external path was replaced before commit"
+                            )
+                        if effective_source_identity is not None:
+                            if not self._verify_external_source_identity_fd(
+                                ext_fh.fileno(),
+                                post_fd_st,
+                                effective_source_identity,
+                            ):
+                                raise LibraryObjectConflictError(
+                                    f"op_id {resolved_op_id} external source identity changed before commit"
+                                )
 
-        def _commit(conn: sqlite3.Connection) -> DeliveryRecordResult:
-            commit_ts = _utc_now_iso()
-            conn.execute(
-                """
-                UPDATE location
-                SET state = 'superseded', updated_at = ?
-                WHERE ownership = 'external' AND path = ? AND state = 'active'
-                  AND (sha256 IS NULL OR sha256 != ? OR size != ?)
-                """,
-                (commit_ts, norm_path, sha256 or "", byte_size),
-            )
-            return self._insert_delivery_graph(
-                conn,
-                op_id=resolved_op_id,
-                work_id=resolved_work_id,
-                asset_id=asset_id,
-                location_id=location_id,
-                generation_id=None,
-                ownership="external",
-                location_path=norm_path,
-                file_id_str=file_id_str,
-                byte_size=byte_size,
-                mtime=mtime,
-                sha256=sha256,
-                fmt=fmt,
-                asset_kind=asset_kind,
-                title=effective_title,
-                mode=effective_mode,
-                task_id=task_id,
-                project_id=effective_project_id,
-                revision_id=effective_revision_id,
-                base_revision_id=base_revision_id,
-                dirty_draft=dirty_draft,
-                params_digest=None,
-                merged_summary=merged_summary,
-                thumb_relpath=thumb_relpath,
-                source=source,
-                via=via,
-                slicer=None,
-                dispatch_state="completed",
-                has_embedded_project=False,
-                deduplicated=False,
-            )
+                    _check_stat_and_identity()
+                    if rehash and sha256 is not None:
+                        post_sha, post_size = _hash_open_fd(ext_fh.fileno(), max_bytes=None)
+                        if (
+                            post_sha is None
+                            or post_sha.lower() != sha256.lower()
+                            or post_size != byte_size
+                        ):
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} external file content digest changed before commit"
+                            )
+                        # R10 P1-1: Re-check open fd & target path identity AFTER the full rehash
+                        # read completes so an atomic replacement during rehash is never committed.
+                        _check_stat_and_identity()
 
-        result = self._run_write_tx(_commit)
+                _verify_external_handle_and_path_intact(rehash=True)
+
+                merged_summary = self._merge_summary(extracted, summary)
+                thumb_relpath = self._save_thumbnail_if_any(sha256, extracted, merged_summary)
+                effective_title = (title or extracted.title or resolved.stem).strip() or "Untitled"
+                effective_mode = (mode or extracted.craft_mode or "").strip()
+                effective_project_id = project_id or extracted.project_id
+                effective_revision_id = None if dirty_draft else (revision_id or extracted.revision_id)
+
+                asset_id = str(uuid.uuid4())
+                location_id = str(uuid.uuid4())
+                norm_path = str(resolved)
+
+                def _commit(conn: sqlite3.Connection) -> DeliveryRecordResult:
+                    # R10 P1-1: Final gate inside the SQLite write transaction right before commit.
+                    _verify_external_handle_and_path_intact(rehash=False)
+                    commit_ts = _utc_now_iso()
+                    conn.execute(
+                        """
+                        UPDATE location
+                        SET state = 'superseded', updated_at = ?
+                        WHERE ownership = 'external' AND path = ? AND state = 'active'
+                          AND (sha256 IS NULL OR sha256 != ? OR size != ?)
+                        """,
+                        (commit_ts, norm_path, sha256 or "", byte_size),
+                    )
+                    return self._insert_delivery_graph(
+                        conn,
+                        op_id=resolved_op_id,
+                        work_id=resolved_work_id,
+                        asset_id=asset_id,
+                        location_id=location_id,
+                        generation_id=None,
+                        ownership="external",
+                        location_path=norm_path,
+                        file_id_str=file_id_str,
+                        byte_size=byte_size,
+                        mtime=mtime,
+                        sha256=sha256,
+                        fmt=fmt,
+                        asset_kind=asset_kind,
+                        title=effective_title,
+                        mode=effective_mode,
+                        task_id=task_id,
+                        project_id=effective_project_id,
+                        revision_id=effective_revision_id,
+                        base_revision_id=base_revision_id,
+                        dirty_draft=dirty_draft,
+                        params_digest=None,
+                        merged_summary=merged_summary,
+                        thumb_relpath=thumb_relpath,
+                        source=source,
+                        via=via,
+                        slicer=None,
+                        dispatch_state="completed",
+                        has_embedded_project=False,
+                        deduplicated=False,
+                    )
+
+                result = self._run_write_tx(_commit)
+            finally:
+                if snapshot_fh is not None:
+                    try:
+                        snapshot_fh.close()
+                    except OSError:
+                        pass
+                if snapshot_name is not None:
+                    try:
+                        safe_unlink_in_dir(
+                            self.staging_dir,
+                            snapshot_name,
+                            root=self.root,
+                            expected_identity=snapshot_dir_id,
+                            missing_ok=True,
+                        )
+                    except (OSError, ValueError):
+                        pass
+
         self._remove_pending_record(resolved_op_id)
         self._remove_staging_file(resolved_op_id)
         return result
@@ -3507,9 +3696,14 @@ class LibraryStore:
             # candidates and ALWAYS acquire the owning op lock before deleting!
             tmp_op_id: str | None = None
             is_prefixed_candidate = False
-            if stem.startswith(".stage-") or stem.startswith(".recover-"):
+            if stem.startswith(".stage-") or stem.startswith(".recover-") or stem.startswith(".extsnap-"):
                 is_prefixed_candidate = True
-                prefix_len = len(".stage-") if stem.startswith(".stage-") else len(".recover-")
+                if stem.startswith(".stage-"):
+                    prefix_len = len(".stage-")
+                elif stem.startswith(".recover-"):
+                    prefix_len = len(".recover-")
+                else:
+                    prefix_len = len(".extsnap-")
                 op_part = stem[prefix_len:].split(".", 1)[0]
                 try:
                     tmp_op_id = validate_single_segment_uuid(op_part)

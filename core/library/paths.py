@@ -364,11 +364,43 @@ def ensure_no_reparse_point_in_ancestors(target: Path, stop_at: Path) -> None:
 ensure_no_symlink_in_ancestors = ensure_no_reparse_point_in_ancestors
 
 
+def _enforce_managed_dir_permissions_fd(fd: int, path_label: str | Path) -> os.stat_result:
+    """Enforce current-UID ownership and 0700 isolation on a POSIX managed library directory fd.
+
+    - Rejects directories not owned by the current effective UID.
+    - Rejects world-writable directories (mode & 0o002 != 0, e.g. 0777).
+    - Tightens legacy user-owned non-world-writable directories (e.g. 0755) to 0700 via fchmod.
+    """
+    st = os.fstat(fd)
+    if os.name == "nt":
+        return st
+    geteuid = getattr(os, "geteuid", None)
+    if geteuid is not None and st.st_uid != geteuid():
+        raise ValueError(
+            f"Managed library directory not owned by current user (uid={st.st_uid} != {geteuid()}): {path_label}"
+        )
+    mode = stat.S_IMODE(st.st_mode)
+    if (mode & 0o002) != 0:
+        raise ValueError(
+            f"Managed library directory has unsafe world-writable permissions ({oct(mode)}): {path_label}"
+        )
+    if mode != 0o700:
+        os.fchmod(fd, 0o700)
+        st = os.fstat(fd)
+        if stat.S_IMODE(st.st_mode) != 0o700:
+            raise ValueError(
+                f"Failed to enforce 0700 permissions on managed library directory "
+                f"({oct(stat.S_IMODE(st.st_mode))}): {path_label}"
+            )
+    return st
+
+
 def _open_dir_component_fd(
     parent_fd: int | None,
     name_or_path: str | Path,
     *,
     create: bool = False,
+    mode: int = 0o777,
 ) -> int:
     flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
     try:
@@ -379,10 +411,18 @@ def _open_dir_component_fd(
         if not create:
             raise
         if parent_fd is None:
-            Path(name_or_path).mkdir(parents=True, exist_ok=True)
+            p = Path(name_or_path)
+            if mode == 0o700 and p.parent != p:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.mkdir(p, 0o700)
+                except FileExistsError:
+                    pass
+            else:
+                p.mkdir(parents=True, exist_ok=True)
             return os.open(name_or_path, flags)
         try:
-            os.mkdir(str(name_or_path), dir_fd=parent_fd)
+            os.mkdir(str(name_or_path), mode, dir_fd=parent_fd)
         except FileExistsError:
             pass
         return os.open(str(name_or_path), flags, dir_fd=parent_fd)
@@ -404,7 +444,9 @@ def open_verified_dir_fd(
     """Open a verified directory descriptor by walking component-by-component from the trusted anchor.
 
     On POSIX, every step uses ``O_DIRECTORY | O_NOFOLLOW`` relative to the previous ``dir_fd``,
-    binding the returned descriptor directly to the verified directory inode.
+    binding the returned descriptor directly to the verified directory inode, and enforces
+    current-UID ownership + ``0700`` permissions (rejecting world-writable ``0777`` dirs) on
+    *root* and every managed subdirectory beneath it.
     Returns ``(dir_fd_or_none, (st_dev, st_ino))``. Caller must close ``dir_fd`` when not None.
     """
     if any(part == ".." for part in dir_path.parts):
@@ -413,28 +455,46 @@ def open_verified_dir_fd(
     stop_abs = root.absolute()
     target_abs = dir_path.absolute()
     try:
-        stop_abs.relative_to(anchor_abs)
+        stop_rel = stop_abs.relative_to(anchor_abs)
         target_abs.relative_to(stop_abs)
         rel_from_anchor = target_abs.relative_to(anchor_abs)
     except ValueError as exc:
         raise ValueError(f"Directory {dir_path} escapes managed root {root}") from exc
 
+    stop_depth = len(stop_rel.parts)
+
     if _supports_dir_fd():
         if _is_reparse_or_symlink(anchor_abs):
             raise ValueError(f"Trusted anchor root must not be a symlink/reparse point: {anchor_abs}")
-        cur_fd = _open_dir_component_fd(None, anchor_abs, create=create)
+        anchor_is_managed = stop_depth == 0
+        cur_fd = _open_dir_component_fd(
+            None,
+            anchor_abs,
+            create=create,
+            mode=0o700 if anchor_is_managed else 0o777,
+        )
         try:
             st = os.fstat(cur_fd)
             if _stat_is_reparse_or_symlink(st) or not stat.S_ISDIR(st.st_mode):
                 raise ValueError(f"Trusted anchor root is not a real directory: {anchor_abs}")
-            for part in rel_from_anchor.parts:
+            if anchor_is_managed:
+                st = _enforce_managed_dir_permissions_fd(cur_fd, anchor_abs)
+            for idx, part in enumerate(rel_from_anchor.parts, start=1):
                 _validate_single_segment_name(part)
-                next_fd = _open_dir_component_fd(cur_fd, part, create=create)
+                part_is_managed = idx >= stop_depth
+                next_fd = _open_dir_component_fd(
+                    cur_fd,
+                    part,
+                    create=create,
+                    mode=0o700 if part_is_managed else 0o777,
+                )
                 os.close(cur_fd)
                 cur_fd = next_fd
                 st = os.fstat(cur_fd)
                 if _stat_is_reparse_or_symlink(st) or not stat.S_ISDIR(st.st_mode):
                     raise ValueError(f"Directory component is not a real directory: {part}")
+                if part_is_managed:
+                    st = _enforce_managed_dir_permissions_fd(cur_fd, part)
             fd_identity = (st.st_dev, st.st_ino)
             if expected_identity is not None and fd_identity != expected_identity:
                 raise ValueError(

@@ -3248,3 +3248,369 @@ def test_r9_p1_2_concurrent_first_init_dual_process_zero_500_and_consistent_libr
             root=guard_root,
             expected_identity=orig_id,
         )
+
+
+def _make_r10_3mf_zip_with_layer_height(layer_height: str, *, pad_bytes: int = 0) -> bytes:
+    """Create a valid 3MF ZIP with Metadata/project_settings.config layer_height and optional padding."""
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("3D/3dmodel.model", b"<model><resources/></model>")
+        zf.writestr(
+            "Metadata/project_settings.config",
+            json.dumps({"layer_height": layer_height}).encode("utf-8"),
+        )
+        if pad_bytes > 0:
+            zf.writestr("Metadata/pad.bin", b"\x00" * pad_bytes)
+    return buf.getvalue()
+
+
+def test_r10_p1_1_dual_process_atomic_replace_during_rehash_rejected_both_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R10 P1-1: If an independent process atomically replaces the target path during the
+    post-extraction rehash (or before SQLite commit), BOTH active retry (HTTP 409, pending
+    preserved) and reconcile (reconciled=0, unrecoverable=1, quarantined) MUST reject it."""
+    import subprocess
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import core.library.store as store_mod
+    from api import dependencies as deps
+    from api.routers import library as lib_router
+
+    zip_02 = _make_r10_3mf_zip_with_layer_height("0.2", pad_bytes=3 * 1024 * 1024)
+    zip_04 = _make_r10_3mf_zip_with_layer_height("0.4", pad_bytes=3 * 1024 * 1024)
+    assert len(zip_02) == len(zip_04) > 3 * 1024 * 1024
+
+    def _write_digestless_pending(store: LibraryStore, op_id: str, file_path: Path, raw_bytes: bytes) -> None:
+        file_path.write_bytes(raw_bytes)
+        st = file_path.stat()
+        head = raw_bytes[:65536]
+        (store.pending_dir / f"{op_id}.json").write_text(
+            json.dumps(
+                {
+                    "protocol": 1,
+                    "opId": op_id,
+                    "ownership": "external",
+                    "via": "electron_download",
+                    "sourcePath": str(file_path),
+                    "expectedSha256": None,
+                    "format": "3mf",
+                    "sourceIdentity": {
+                        "size": st.st_size,
+                        "mtimeMs": st.st_mtime * 1000.0,
+                        "mtimeNs": str(st.st_mtime_ns),
+                        "ino": str(st.st_ino),
+                        "dev": str(st.st_dev),
+                        "headSha256": hashlib.sha256(head).hexdigest(),
+                        "headSampleBytes": len(head),
+                    },
+                    "title": "r10_rehash_swap",
+                    "createdAt": "2026-12-19T00:00:00.000Z",
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def _spawn_atomic_replace(src_replacement: Path, target_path: Path) -> None:
+        script = "import os, sys; os.replace(sys.argv[1], sys.argv[2])"
+        subprocess.run([sys.executable, "-c", script, str(src_replacement), str(target_path)], check=True)
+
+    orig_hash_open_fd = store_mod._hash_open_fd
+
+    # 1) Active retry via HTTP POST /api/library/deliveries/index-external
+    lib_root_1 = tmp_path / "lib1" / "v1"
+    cache_root_1 = tmp_path / "cache1"
+    store_1 = LibraryStore(lib_root_1, cache_root=cache_root_1)
+    op_1 = str(uuid.uuid4())
+    target_1 = tmp_path / "swap_retry.3mf"
+    replacement_1 = tmp_path / "swap_retry_new.3mf"
+    replacement_1.write_bytes(zip_04)
+    _write_digestless_pending(store_1, op_1, target_1, zip_02)
+
+    swapped_1 = False
+
+    def _hash_hook_1(src_fd: int, *, max_bytes: int | None = None) -> tuple[str | None, int]:
+        nonlocal swapped_1
+        res = orig_hash_open_fd(src_fd, max_bytes=max_bytes)
+        if not swapped_1:
+            swapped_1 = True
+            _spawn_atomic_replace(replacement_1, target_1)
+        return res
+
+    monkeypatch.setattr(store_mod, "_hash_open_fd", _hash_hook_1)
+    monkeypatch.setenv("LUMINA_LIBRARY_ROOT", str(lib_root_1))
+    monkeypatch.setenv("LUMINA_LIBRARY_CACHE_ROOT", str(cache_root_1))
+    monkeypatch.setenv("LUMINA_LIBRARY_DESKTOP_TOKEN", "r10-token")
+    monkeypatch.delenv("LUMINA_LIBRARY_DISABLED", raising=False)
+    monkeypatch.setattr(deps, "_library_store_cache", None)
+
+    app = FastAPI()
+    app.include_router(lib_router.router)
+    client = TestClient(app, raise_server_exceptions=False)
+    resp = client.post(
+        "/api/library/deliveries/index-external",
+        headers={"Origin": "http://127.0.0.1:5173", "X-Lumina-Library-Token": "r10-token"},
+        json={"external_path": str(target_1), "via": "electron_download", "op_id": op_1, "format_hint": "3mf"},
+    )
+    assert swapped_1 is True
+    assert resp.status_code == 409, f"Expected 409, got {resp.status_code}: {resp.text}"
+    assert resp.json().get("code") == "library_object_conflict"
+    assert store_1.get_delivery(op_1) is None
+    assert (store_1.pending_dir / f"{op_1}.json").exists()
+
+    # 2) Background reconcile path
+    lib_root_2 = tmp_path / "lib2" / "v1"
+    cache_root_2 = tmp_path / "cache2"
+    store_2 = LibraryStore(lib_root_2, cache_root=cache_root_2)
+    op_2 = str(uuid.uuid4())
+    target_2 = tmp_path / "swap_reconcile.3mf"
+    replacement_2 = tmp_path / "swap_reconcile_new.3mf"
+    replacement_2.write_bytes(zip_04)
+    _write_digestless_pending(store_2, op_2, target_2, zip_02)
+
+    swapped_2 = False
+
+    def _hash_hook_2(src_fd: int, *, max_bytes: int | None = None) -> tuple[str | None, int]:
+        nonlocal swapped_2
+        res = orig_hash_open_fd(src_fd, max_bytes=max_bytes)
+        if not swapped_2:
+            swapped_2 = True
+            _spawn_atomic_replace(replacement_2, target_2)
+        return res
+
+    monkeypatch.setattr(store_mod, "_hash_open_fd", _hash_hook_2)
+    stats = store_2.reconcile_pending(include_housekeeping=False)
+    assert swapped_2 is True
+    assert stats["reconciled_deliveries"] == 0
+    assert stats["unrecoverable_pending"] == 1
+    assert store_2.get_delivery(op_2) is None
+    assert not (store_2.pending_dir / f"{op_2}.json").exists()
+    assert len(list(store_2.quarantine_dir.glob(f"*{op_2}*"))) == 1
+
+
+def test_r10_p1_2_immutable_snapshot_blocks_aba_tampering_and_secondary_crash_preserves_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R10 P1-2:
+    1) For <= 256 MiB files, metadata extraction reads strictly from the immutable snapshot captured
+       during the single-pass hash, so A->B->A tampering around extract_artifact_metadata can NEVER
+       commit B's layer_height (0.4 mm) alongside A's digest (0.2 mm).
+    2) Two consecutive crashes (os._exit(79)) right after pending rewrite must both preserve the
+       original 7-field sourceIdentity; a subsequent same-bytes different-inode swap must be rejected.
+    """
+    import subprocess
+
+    import core.library.store as store_mod
+
+    zip_02 = _make_r10_3mf_zip_with_layer_height("0.2")
+    zip_04 = _make_r10_3mf_zip_with_layer_height("0.4")
+    assert len(zip_02) == len(zip_04) < 1024
+
+    def _mutate_inplace(target: Path, data: bytes, orig_st: os.stat_result) -> None:
+        script = (
+            "import os, sys; "
+            "f = open(sys.argv[1], 'r+b'); f.seek(0); f.write(bytes.fromhex(sys.argv[2])); "
+            "f.flush(); os.fsync(f.fileno()); f.close(); "
+            "os.utime(sys.argv[1], ns=(int(sys.argv[3]), int(sys.argv[4])))"
+        )
+        subprocess.run(
+            [sys.executable, "-c", script, str(target), data.hex(), str(orig_st.st_atime_ns), str(orig_st.st_mtime_ns)],
+            check=True,
+        )
+
+    # Part 1: A -> B -> A tampering around extract_artifact_metadata
+    lib_aba = tmp_path / "lib_aba" / "v1"
+    store_aba = LibraryStore(lib_aba, cache_root=tmp_path / "cache_aba")
+    op_aba = str(uuid.uuid4())
+    file_aba = tmp_path / "aba.3mf"
+    file_aba.write_bytes(zip_02)
+    orig_st = file_aba.stat()
+
+    orig_extract = store_mod.extract_artifact_metadata
+
+    def _extract_with_aba_swap(p: Path, *args: Any, **kwargs: Any) -> Any:
+        if p.resolve() == file_aba.resolve():
+            _mutate_inplace(file_aba, zip_04, orig_st)
+            try:
+                return orig_extract(p, *args, **kwargs)
+            finally:
+                _mutate_inplace(file_aba, zip_02, orig_st)
+        return orig_extract(p, *args, **kwargs)
+
+    monkeypatch.setattr(store_mod, "extract_artifact_metadata", _extract_with_aba_swap)
+    res_aba = store_aba.record_external_delivery(file_aba, via="electron_download", op_id=op_aba, format_hint="3mf")
+    assert res_aba.sha256 == hashlib.sha256(zip_02).hexdigest()
+    with sqlite3.connect(str(store_aba.db_path)) as conn:
+        summary_raw = conn.execute("SELECT summary_json FROM asset WHERE id = ?", (res_aba.asset_id,)).fetchone()[0]
+    summary_obj = json.loads(summary_raw)
+    assert summary_obj.get("layerHeightMm") == 0.2, f"A->B->A leaked mutated metadata: {summary_obj}"
+    monkeypatch.setattr(store_mod, "extract_artifact_metadata", orig_extract)
+
+    # Part 1b: Disk-backed immutable snapshot (> 16 MiB, <= 256 MiB) cleans up .extsnap-* temp file
+    large_snap_zip = _make_r10_3mf_zip_with_layer_height("0.2", pad_bytes=17 * 1024 * 1024)
+    file_disk_snap = tmp_path / "disk_snap.3mf"
+    file_disk_snap.write_bytes(large_snap_zip)
+    op_disk_snap = str(uuid.uuid4())
+    res_disk_snap = store_aba.record_external_delivery(
+        file_disk_snap, via="electron_download", op_id=op_disk_snap, format_hint="3mf"
+    )
+    assert res_disk_snap.sha256 == hashlib.sha256(large_snap_zip).hexdigest()
+    assert not list(store_aba.staging_dir.glob(".extsnap-*")), "Disk snapshot temp file leaked in staging/"
+
+    # Part 2: Secondary crash (two consecutive os._exit(79) runs) preserves sourceIdentity
+    lib_crash = tmp_path / "lib_crash" / "v1"
+    cache_crash = tmp_path / "cache_crash"
+    store_crash = LibraryStore(lib_crash, cache_root=cache_crash)
+    op_crash = str(uuid.uuid4())
+    file_crash = tmp_path / "crash_small.3mf"
+    file_crash.write_bytes(zip_02)
+    st_crash = file_crash.stat()
+    head = zip_02[:65536]
+    orig_identity = {
+        "size": st_crash.st_size,
+        "mtimeMs": st_crash.st_mtime * 1000.0,
+        "mtimeNs": str(st_crash.st_mtime_ns),
+        "ino": str(st_crash.st_ino),
+        "dev": str(st_crash.st_dev),
+        "headSha256": hashlib.sha256(head).hexdigest(),
+        "headSampleBytes": len(head),
+    }
+    pending_path = store_crash.pending_dir / f"{op_crash}.json"
+    pending_path.write_text(
+        json.dumps(
+            {
+                "protocol": 1,
+                "opId": op_crash,
+                "ownership": "external",
+                "via": "electron_download",
+                "sourcePath": str(file_crash),
+                "expectedSha256": None,
+                "format": "3mf",
+                "sourceIdentity": orig_identity,
+                "title": "crash_small",
+                "createdAt": "2026-12-19T00:00:00.000Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    crash_script = (
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "from core.library.store import LibraryStore\n"
+        "store = LibraryStore(Path(sys.argv[1]), cache_root=Path(sys.argv[2]))\n"
+        "orig = store._write_pending_record\n"
+        "def crash_after_write(*a, **kw):\n"
+        "    orig(*a, **kw)\n"
+        "    os._exit(79)\n"
+        "store._write_pending_record = crash_after_write\n"
+        "store.reconcile_pending(include_housekeeping=False)\n"
+    )
+    for round_no in (1, 2):
+        proc = subprocess.run(
+            [sys.executable, "-c", crash_script, str(lib_crash), str(cache_crash)],
+            check=False,
+        )
+        assert proc.returncode == 79, f"Crash round {round_no} expected exit 79, got {proc.returncode}"
+        payload = json.loads(pending_path.read_text(encoding="utf-8"))
+        assert payload.get("expectedSha256") == hashlib.sha256(zip_02).hexdigest()
+        assert payload.get("sourceIdentity") == orig_identity, (
+            f"Crash round {round_no} lost or altered sourceIdentity: {payload}"
+        )
+
+    # Swap in a DIFFERENT inode with IDENTICAL bytes and IDENTICAL mtimeNs
+    alt_file = tmp_path / "crash_small_new_inode.3mf"
+    alt_file.write_bytes(zip_02)
+    os.utime(alt_file, ns=(st_crash.st_atime_ns, st_crash.st_mtime_ns))
+    os.replace(alt_file, file_crash)
+    assert file_crash.stat().st_ino != st_crash.st_ino
+
+    stats_crash = store_crash.reconcile_pending(include_housekeeping=False)
+    assert stats_crash["reconciled_deliveries"] == 0
+    assert stats_crash["unrecoverable_pending"] == 1
+    assert store_crash.get_delivery(op_crash) is None
+    assert len(list(store_crash.quarantine_dir.glob(f"*{op_crash}*"))) == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions check")
+def test_r10_p1_3_posix_managed_dirs_0700_db_0600_and_reject_0777(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R10 P1-3: Under umask 022 in managed mode, all managed library directories MUST be 0700,
+    index.sqlite3 and archived objects MUST be 0600, legacy 0755 user-owned dirs are tightened
+    to 0700, and pre-existing 0777 world-writable v1/objects/pending dirs MUST be rejected."""
+    import stat
+
+    managed_root = tmp_path / "managed_user_data"
+    managed_root.mkdir(mode=0o755)
+    monkeypatch.setenv("LUMINA_MANAGED_USER_DATA", str(managed_root))
+    monkeypatch.setenv("LUMINA_MANAGED_RUNTIME_KEY", "studio-r10-test")
+    monkeypatch.delenv("LUMINA_LIBRARY_ROOT", raising=False)
+    monkeypatch.delenv("LUMINA_LIBRARY_DISABLED", raising=False)
+
+    old_umask = os.umask(0o022)
+    try:
+        store = LibraryStore(cache_root=tmp_path / "cache")
+        svg_src = tmp_path / "sample.svg"
+        svg_src.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm"></svg>', encoding="utf-8")
+        res = store.record_managed_delivery(svg_src, via="manual_archive", title="r10_perm_svg")
+
+        assert res.sha256 is not None
+        shard_dir = store.objects_dir / res.sha256[:2]
+        obj_file = shard_dir / f"{res.sha256}.svg"
+
+        for d in (
+            store.root,
+            store.objects_dir,
+            shard_dir,
+            store.pending_dir,
+            store.staging_dir,
+            store.quarantine_dir,
+            store.locks_dir,
+            store.trash_dir,
+            store.cache_dir,
+        ):
+            assert stat.S_IMODE(d.stat().st_mode) == 0o700, f"Expected 0700 on {d}, got {oct(stat.S_IMODE(d.stat().st_mode))}"
+
+        assert stat.S_IMODE(store.db_path.stat().st_mode) == 0o600, (
+            f"Expected 0600 on index.sqlite3, got {oct(stat.S_IMODE(store.db_path.stat().st_mode))}"
+        )
+        assert stat.S_IMODE(obj_file.stat().st_mode) == 0o600, (
+            f"Expected 0600 on archived object, got {oct(stat.S_IMODE(obj_file.stat().st_mode))}"
+        )
+
+        # Pre-existing 0777 world-writable managed dirs (v1, objects, pending) MUST be rejected!
+        for bad_target in ("v1", "objects", "pending"):
+            bad_managed = tmp_path / f"bad_{bad_target}"
+            v1_dir = bad_managed / "library" / "v1"
+            (v1_dir / "objects").mkdir(parents=True, mode=0o700)
+            (v1_dir / "pending").mkdir(parents=True, mode=0o700)
+            os.chmod(v1_dir, 0o700)
+            os.chmod(v1_dir / "objects", 0o700)
+            os.chmod(v1_dir / "pending", 0o700)
+            target_dir = v1_dir if bad_target == "v1" else (v1_dir / bad_target)
+            os.chmod(target_dir, 0o777)
+            assert stat.S_IMODE(target_dir.stat().st_mode) == 0o777
+
+            monkeypatch.setenv("LUMINA_MANAGED_USER_DATA", str(bad_managed))
+            with pytest.raises(LibraryBoundaryError, match="world-writable"):
+                LibraryStore(cache_root=tmp_path / f"cache_bad_{bad_target}")
+
+        # Pre-existing legacy 0755 user-owned v1 directory is automatically tightened to 0700
+        legacy_managed = tmp_path / "legacy_0755"
+        legacy_v1 = legacy_managed / "library" / "v1"
+        legacy_v1.mkdir(parents=True, mode=0o755)
+        os.chmod(legacy_v1, 0o755)
+        monkeypatch.setenv("LUMINA_MANAGED_USER_DATA", str(legacy_managed))
+        legacy_store = LibraryStore(cache_root=tmp_path / "cache_legacy")
+        assert stat.S_IMODE(legacy_store.root.stat().st_mode) == 0o700
+        assert stat.S_IMODE(legacy_store.objects_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE(legacy_store.pending_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE(legacy_store.db_path.stat().st_mode) == 0o600
+    finally:
+        os.umask(old_umask)

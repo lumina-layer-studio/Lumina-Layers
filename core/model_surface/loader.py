@@ -6,7 +6,7 @@ from typing import Any
 import numpy as np
 import trimesh
 
-from core.model_surface.cleanup import clean_model_surface_mesh
+from core.model_surface.cleanup import clean_model_surface_mesh_with_map
 from core.model_surface.types import (
     MODEL_SURFACE_FATAL_ERRORS,
     LoadedSurfaceMesh,
@@ -45,7 +45,7 @@ def load_model_surface_mesh(path: str | Path) -> LoadedSurfaceMesh:
         raise ModelSurfaceError(f"Model file does not exist: {model_path}")
 
     try:
-        loaded: Any = trimesh.load_mesh(model_path, process=True, force="mesh")
+        loaded: Any = trimesh.load_mesh(model_path, process=False, force="mesh")
     except MODEL_SURFACE_FATAL_ERRORS:
         raise
     except Exception as exc:  # pragma: no cover - delegated parser failures vary
@@ -55,7 +55,7 @@ def load_model_surface_mesh(path: str | Path) -> LoadedSurfaceMesh:
     if mesh.vertices.size == 0 or mesh.faces.size == 0:
         raise ModelSurfaceError(MODEL_SURFACE_EMPTY_GEOMETRY)
 
-    mesh, cleanup_report = clean_model_surface_mesh(mesh)
+    mesh, cleanup_report, face_map = clean_model_surface_mesh_with_map(mesh)
     if mesh.vertices.size == 0 or mesh.faces.size == 0:
         raise ModelSurfaceError(MODEL_SURFACE_EMPTY_GEOMETRY)
 
@@ -76,7 +76,12 @@ def load_model_surface_mesh(path: str | Path) -> LoadedSurfaceMesh:
         unit_warning=_infer_unit_warning(extents),
         cleanup=cleanup_report.to_public_dict() if cleanup_report.modified else None,
     )
-    return LoadedSurfaceMesh(path=model_path, mesh=mesh, summary=summary)
+    return LoadedSurfaceMesh(
+        path=model_path,
+        mesh=mesh,
+        summary=summary,
+        original_to_cleaned_face_map=face_map,
+    )
 
 
 def _coerce_trimesh(loaded: Any) -> trimesh.Trimesh:

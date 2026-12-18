@@ -4112,10 +4112,26 @@ describe("ModelSurfaceSelector3D", () => {
     };
     const hitShape = createSurfaceHitShape(surface);
 
-    expect(hitShape.holes).toHaveLength(0);
+    expect(hitShape.holes).toHaveLength(1);
     expect(
       findSelectableCandidateFromModelPoint(
         new THREE.Vector3(0, 0, 1),
+        [candidate],
+        new THREE.Vector3(),
+        new THREE.Euler(),
+      ),
+    ).toBeNull();
+    expect(
+      findSelectableCandidateFromPointerRay(
+        new THREE.Ray(new THREE.Vector3(0, 0, 20), new THREE.Vector3(0, 0, -1)),
+        [candidate],
+        new THREE.Vector3(),
+        new THREE.Euler(),
+      ),
+    ).toBeNull();
+    expect(
+      findSelectableCandidateFromModelPoint(
+        new THREE.Vector3(5, 0, 1),
         [candidate],
         new THREE.Vector3(),
         new THREE.Euler(),
@@ -4123,7 +4139,7 @@ describe("ModelSurfaceSelector3D", () => {
     ).toBe("surface-4");
     expect(
       findSelectableCandidateFromPointerRay(
-        new THREE.Ray(new THREE.Vector3(0, 0, 20), new THREE.Vector3(0, 0, -1)),
+        new THREE.Ray(new THREE.Vector3(5, 0, 20), new THREE.Vector3(0, 0, -1)),
         [candidate],
         new THREE.Vector3(),
         new THREE.Euler(),
@@ -4590,8 +4606,8 @@ describe("ModelSurfaceSelector3D", () => {
         [candidate],
         new THREE.Vector3(),
         new THREE.Euler(),
-      )?.id,
-    ).toBe("surface-4");
+      ),
+    ).toBeNull();
     expect(
       findSelectableCandidateFromModelPoint(
         new THREE.Vector3(5, 0, 1),
@@ -4653,8 +4669,8 @@ describe("ModelSurfaceSelector3D", () => {
         modelOffset,
         modelEuler,
         modelPivot,
-      )?.id,
-    ).toBe("surface-4");
+      ),
+    ).toBeNull();
   });
 
   it("selects grouped candidate planes from model-body clicks after rotation input changes", async () => {
@@ -4787,7 +4803,7 @@ describe("ModelSurfaceSelector3D", () => {
     await waitFor(() => {
       expect(
         document.querySelector('lineSegments[name="model-surface-candidate-outline-surface-4"]'),
-      ).not.toBeNull();
+      ).toBeNull();
     });
   });
 

@@ -9,7 +9,7 @@
  * 基础设置中的背衬填充密度滑条与结构模式选择器随之隐藏。
  */
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { isValidImageType, useConverterStore } from "../../stores/converter";
 import Checkbox from "../ui/Checkbox";
@@ -33,6 +33,7 @@ export default function ModelSurfacePanel() {
     modelSurfaceFootprint,
     modelSurfaceLoading,
     modelSurfaceSelecting,
+    modelSurfaceRecomputingCandidates,
     modelSurfaceError,
     modelSurfaceWarnings,
     modelSurfaceAngleToleranceDeg,
@@ -52,6 +53,7 @@ export default function ModelSurfacePanel() {
     modelSurfaceFootprint: s.modelSurfaceFootprint,
     modelSurfaceLoading: s.modelSurfaceLoading,
     modelSurfaceSelecting: s.modelSurfaceSelecting,
+    modelSurfaceRecomputingCandidates: s.modelSurfaceRecomputingCandidates,
     modelSurfaceError: s.modelSurfaceError,
     modelSurfaceWarnings: s.modelSurfaceWarnings,
     modelSurfaceAngleToleranceDeg: s.modelSurfaceAngleToleranceDeg,
@@ -62,6 +64,62 @@ export default function ModelSurfacePanel() {
     setModelSurfaceTolerances: s.setModelSurfaceTolerances,
     handleFilesSelect: s.handleFilesSelect,
   })));
+
+  const [draftAngleDeg, setDraftAngleDeg] = useState(modelSurfaceAngleToleranceDeg);
+  const [draftPlaneMm, setDraftPlaneMm] = useState(modelSurfacePlaneToleranceMm);
+  const toleranceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingToleranceRef = useRef<{
+    angleToleranceDeg?: number;
+    planeToleranceMm?: number;
+  } | null>(null);
+
+  useEffect(() => {
+    setDraftAngleDeg(modelSurfaceAngleToleranceDeg);
+  }, [modelSurfaceAngleToleranceDeg]);
+
+  useEffect(() => {
+    setDraftPlaneMm(modelSurfacePlaneToleranceMm);
+  }, [modelSurfacePlaneToleranceMm]);
+
+  useEffect(() => () => {
+    if (toleranceTimerRef.current !== null) {
+      clearTimeout(toleranceTimerRef.current);
+      toleranceTimerRef.current = null;
+    }
+  }, []);
+
+  const flushToleranceUpdate = useCallback(() => {
+    if (toleranceTimerRef.current !== null) {
+      clearTimeout(toleranceTimerRef.current);
+      toleranceTimerRef.current = null;
+    }
+    const pending = pendingToleranceRef.current;
+    if (pending) {
+      pendingToleranceRef.current = null;
+      void setModelSurfaceTolerances(pending);
+    }
+  }, [setModelSurfaceTolerances]);
+
+  const scheduleToleranceUpdate = useCallback(
+    (updates: { angleToleranceDeg?: number; planeToleranceMm?: number }) => {
+      pendingToleranceRef.current = {
+        ...pendingToleranceRef.current,
+        ...updates,
+      };
+      if (toleranceTimerRef.current !== null) {
+        clearTimeout(toleranceTimerRef.current);
+      }
+      toleranceTimerRef.current = setTimeout(() => {
+        toleranceTimerRef.current = null;
+        const pending = pendingToleranceRef.current;
+        pendingToleranceRef.current = null;
+        if (pending) {
+          void setModelSurfaceTolerances(pending);
+        }
+      }, 150);
+    },
+    [setModelSurfaceTolerances],
+  );
 
   const extentsLabel = useMemo(() => {
     const extents = modelSurfaceSummary?.extents_mm;
@@ -268,7 +326,7 @@ export default function ModelSurfacePanel() {
                       {t("model_surface_angle_tolerance")}
                     </span>
                     <span className="font-mono text-slate-800 dark:text-slate-100">
-                      {modelSurfaceAngleToleranceDeg.toFixed(1)}°
+                      {draftAngleDeg.toFixed(1)}°
                     </span>
                   </div>
                   <input
@@ -277,12 +335,14 @@ export default function ModelSurfacePanel() {
                     max={30}
                     step={0.5}
                     aria-label={t("model_surface_angle_tolerance")}
-                    value={modelSurfaceAngleToleranceDeg}
+                    value={draftAngleDeg}
                     onChange={(event) => {
-                      void setModelSurfaceTolerances({
-                        angleToleranceDeg: Number(event.target.value),
-                      });
+                      const next = Number(event.target.value);
+                      setDraftAngleDeg(next);
+                      scheduleToleranceUpdate({ angleToleranceDeg: next });
                     }}
+                    onPointerUp={flushToleranceUpdate}
+                    onKeyUp={flushToleranceUpdate}
                     className="h-1.5 w-full cursor-pointer accent-blue-600"
                   />
                 </label>
@@ -292,7 +352,7 @@ export default function ModelSurfacePanel() {
                       {t("model_surface_plane_tolerance")}
                     </span>
                     <span className="font-mono text-slate-800 dark:text-slate-100">
-                      {modelSurfacePlaneToleranceMm.toFixed(2)} {t("common_unit_mm_symbol")}
+                      {draftPlaneMm.toFixed(2)} {t("common_unit_mm_symbol")}
                     </span>
                   </div>
                   <input
@@ -301,20 +361,33 @@ export default function ModelSurfacePanel() {
                     max={2.0}
                     step={0.05}
                     aria-label={t("model_surface_plane_tolerance")}
-                    value={modelSurfacePlaneToleranceMm}
+                    value={draftPlaneMm}
                     onChange={(event) => {
-                      void setModelSurfaceTolerances({
-                        planeToleranceMm: Number(event.target.value),
-                      });
+                      const next = Number(event.target.value);
+                      setDraftPlaneMm(next);
+                      scheduleToleranceUpdate({ planeToleranceMm: next });
                     }}
+                    onPointerUp={flushToleranceUpdate}
+                    onKeyUp={flushToleranceUpdate}
                     className="h-1.5 w-full cursor-pointer accent-blue-600"
                   />
                 </label>
-                {(modelSurfaceAngleToleranceDeg !== 5 ||
-                  modelSurfacePlaneToleranceMm !== 0.25) && (
+                {modelSurfaceRecomputingCandidates && (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {t("model_surface_recomputing_candidates")}
+                  </p>
+                )}
+                {(draftAngleDeg !== 5 || draftPlaneMm !== 0.25) && (
                   <button
                     type="button"
                     onClick={() => {
+                      if (toleranceTimerRef.current !== null) {
+                        clearTimeout(toleranceTimerRef.current);
+                        toleranceTimerRef.current = null;
+                      }
+                      pendingToleranceRef.current = null;
+                      setDraftAngleDeg(5);
+                      setDraftPlaneMm(0.25);
                       void setModelSurfaceTolerances({
                         angleToleranceDeg: 5,
                         planeToleranceMm: 0.25,

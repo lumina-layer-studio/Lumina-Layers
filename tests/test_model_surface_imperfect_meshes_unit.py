@@ -19,7 +19,12 @@ from core.model_surface.selection import (
 )
 from core.model_surface.types import MODEL_SURFACE_ARTWORK_NO_OVERLAP, ModelSurfaceError
 from core.model_surface.validation import (
+    MODEL_SURFACE_AREA_TOO_SMALL,
+    MODEL_SURFACE_INVALID_FACE_INDEX,
+    MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED,
     MODEL_SURFACE_NO_PLANAR_REGION,
+    MODEL_SURFACE_THICKNESS_UNKNOWN,
+    prepare_model_surface_mesh_for_boolean,
     validate_model_surface_mesh_for_boolean,
 )
 
@@ -265,6 +270,471 @@ def test_category6_artwork_boundary_clipping_and_actionable_errors(tmp_path):
             output_dir=tmp_path,
         )
 
-    # Out-of-range face index raises actionable MODEL_SURFACE_NO_PLANAR_REGION.
-    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_NO_PLANAR_REGION):
+    # Out-of-range face index raises actionable MODEL_SURFACE_INVALID_FACE_INDEX.
+    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_INVALID_FACE_INDEX):
         select_planar_component(mesh, 99999)
+
+
+def _hollow_box_mesh(outer_size: float = 10.0, inner_size: float = 8.0) -> trimesh.Trimesh:
+    outer = trimesh.creation.box(extents=(outer_size, outer_size, outer_size))
+    inner = trimesh.creation.box(extents=(inner_size, inner_size, inner_size))
+    inner.invert()
+    return trimesh.util.concatenate([outer, inner])
+
+
+def _extruded_strip_solid(
+    lengths: list[float],
+    angles_deg: list[float],
+    widths: list[float],
+    bottom_z: float = -2.0,
+) -> trimesh.Trimesh:
+    """Build a closed solid whose top is a piecewise-planar XZ profile extruded along Y."""
+    assert len(lengths) == len(angles_deg)
+    assert len(widths) == len(lengths) + 1
+    xs = [0.0]
+    zs = [0.0]
+    for length, angle in zip(lengths, angles_deg):
+        rad = np.deg2rad(angle)
+        xs.append(xs[-1] + length * float(np.cos(rad)))
+        zs.append(zs[-1] + length * float(np.sin(rad)))
+
+    n_stations = len(xs)
+    # 4 vertices per station: (y=0, top), (y=w, top), (y=0, bottom), (y=w, bottom)
+    verts = []
+    for i in range(n_stations):
+        x, z, w = xs[i], zs[i], widths[i]
+        verts.append([x, 0.0, z])
+        verts.append([x, w, z])
+        verts.append([x, 0.0, bottom_z])
+        verts.append([x, w, bottom_z])
+    verts_arr = np.asarray(verts, dtype=np.float64)
+
+    faces: list[list[int]] = []
+    # Top faces first so face 0 is the first triangle of segment 0.
+    for i in range(n_stations - 1):
+        a0, b0 = 4 * i, 4 * i + 1
+        a1, b1 = 4 * (i + 1), 4 * (i + 1) + 1
+        faces.append([a0, a1, b1])
+        faces.append([a0, b1, b0])
+    # Bottom faces
+    for i in range(n_stations - 1):
+        c0, d0 = 4 * i + 2, 4 * i + 3
+        c1, d1 = 4 * (i + 1) + 2, 4 * (i + 1) + 3
+        faces.append([c0, d1, c1])
+        faces.append([c0, d0, d1])
+    # Side y=0
+    for i in range(n_stations - 1):
+        a0, c0 = 4 * i, 4 * i + 2
+        a1, c1 = 4 * (i + 1), 4 * (i + 1) + 2
+        faces.append([a0, c0, c1])
+        faces.append([a0, c1, a1])
+    # Side y=w
+    for i in range(n_stations - 1):
+        b0, d0 = 4 * i + 1, 4 * i + 3
+        b1, d1 = 4 * (i + 1) + 1, 4 * (i + 1) + 3
+        faces.append([b0, d1, d0])
+        faces.append([b0, b1, d1])
+    # Start cap (i = 0)
+    faces.append([0, 1, 3])
+    faces.append([0, 3, 2])
+    # End cap (i = n_stations - 1)
+    k = 4 * (n_stations - 1)
+    faces.append([k, k + 3, k + 1])
+    faces.append([k, k + 2, k + 3])
+
+    mesh = trimesh.Trimesh(vertices=verts_arr, faces=np.asarray(faces, dtype=np.int64), process=False)
+    assert mesh.is_watertight
+    if mesh.volume < 0:
+        mesh.invert()
+    assert mesh.is_volume
+    return mesh
+
+
+def test_p0_1_hollow_box_cavity_winding_volume_and_wall_thickness(tmp_path, client: TestClient):
+    """P0-1: Winding repair preserves inner cavity orientation, volume (488 mm^3), and 1 mm wall."""
+    from core.model_surface.assembly import _available_surface_depth_mm
+
+    # Case A: Entire hollow box inverted.
+    inverted_hollow = _hollow_box_mesh(10.0, 8.0)
+    inverted_hollow.invert()
+    assert inverted_hollow.volume == pytest.approx(-488.0, abs=1e-4)
+    cleaned_inv, report_inv = clean_model_surface_mesh(inverted_hollow)
+    assert report_inv.repaired_winding is True
+    assert cleaned_inv.volume == pytest.approx(488.0, abs=1e-4)
+    prepared_inv = prepare_model_surface_mesh_for_boolean(cleaned_inv)
+    assert prepared_inv.volume == pytest.approx(488.0, abs=1e-4)
+    top_faces = tuple(
+        int(i)
+        for i in np.flatnonzero(
+            (cleaned_inv.face_normals[:, 2] > 0.99)
+            & (cleaned_inv.triangles_center[:, 2] > 4.9)
+        )
+    )
+    top_fp = build_surface_footprint(cleaned_inv, top_faces)
+    assert _available_surface_depth_mm(prepared_inv, top_fp) == pytest.approx(1.0, abs=1e-4)
+
+    # Case B: Single triangle on outer shell flipped, uploaded via STL.
+    flipped_single = _hollow_box_mesh(10.0, 8.0)
+    faces_copy = flipped_single.faces.copy()
+    faces_copy[0] = faces_copy[0][[0, 2, 1]]
+    broken = trimesh.Trimesh(vertices=flipped_single.vertices.copy(), faces=faces_copy, process=False)
+    stl_path = tmp_path / "hollow_single_flip.stl"
+    broken.export(stl_path)
+
+    with stl_path.open("rb") as fh:
+        upload = client.post(
+            "/api/convert/model-surface/upload",
+            files={"model": ("hollow_single_flip.stl", fh, "application/octet-stream")},
+        )
+    assert upload.status_code == 200
+    assert upload.json()["summary"]["cleanup"]["repaired_winding"] is True
+
+    loaded = load_model_surface_mesh(stl_path)
+    assert loaded.mesh.volume == pytest.approx(488.0, abs=1e-4)
+    prepared = prepare_model_surface_mesh_for_boolean(loaded.mesh)
+    assert prepared.volume == pytest.approx(488.0, abs=1e-4)
+    top_faces_b = tuple(
+        int(i)
+        for i in np.flatnonzero(
+            (loaded.mesh.face_normals[:, 2] > 0.99)
+            & (loaded.mesh.triangles_center[:, 2] > 4.9)
+        )
+    )
+    top_fp_b = build_surface_footprint(loaded.mesh, top_faces_b)
+    assert _available_surface_depth_mm(prepared, top_fp_b) == pytest.approx(1.0, abs=1e-4)
+
+    # Case C: Two independent solid boxes (both inverted) both orient positive.
+    box_a = trimesh.creation.box(extents=(10.0, 10.0, 10.0))
+    box_b = trimesh.creation.box(extents=(8.0, 8.0, 8.0))
+    box_b.apply_translation((30.0, 0.0, 0.0))
+    two_solids = trimesh.util.concatenate([box_a, box_b])
+    two_solids.invert()
+    cleaned_two, report_two = clean_model_surface_mesh(two_solids)
+    assert report_two.repaired_winding is True
+    assert cleaned_two.volume == pytest.approx(1512.0, abs=1e-4)
+
+    # Case D: Ambiguous intersecting nested shells with flipped face are rejected.
+    outer = trimesh.creation.box(extents=(10.0, 10.0, 10.0))
+    crossing = trimesh.creation.box(extents=(8.0, 8.0, 8.0))
+    crossing.apply_translation((3.0, 0.0, 0.0))
+    crossing.invert()
+    ambiguous = trimesh.util.concatenate([outer, crossing])
+    amb_faces = ambiguous.faces.copy()
+    amb_faces[0] = amb_faces[0][[0, 2, 1]]
+    amb_mesh = trimesh.Trimesh(vertices=ambiguous.vertices.copy(), faces=amb_faces, process=False)
+    cleaned_amb, report_amb = clean_model_surface_mesh(amb_mesh)
+    assert report_amb.repaired_winding is False
+    with pytest.raises(ModelSurfaceError):
+        validate_model_surface_mesh_for_boolean(cleaned_amb)
+
+
+def test_p1_2_closed_thin_plate_and_chained_micro_segments_no_drift():
+    """P1-2: Closed thin plates and chained micro-segments must not be welded or drift."""
+    thin_plate = trimesh.creation.box(extents=(10.0, 10.0, 0.00008))
+    cleaned_thin, report_thin = clean_model_surface_mesh(thin_plate)
+    assert report_thin.welded_vertices == 0
+    assert report_thin.removed_degenerate_faces == 0
+    assert cleaned_thin.extents[2] == pytest.approx(0.00008, abs=1e-9)
+    assert cleaned_thin.is_volume is True
+
+    # 100 micro-segments of 0.00009 mm followed by 10 mm segment, Y=10, Z=2.
+    chained = _extruded_strip_solid(
+        lengths=[0.00009] * 100 + [10.0],
+        angles_deg=[0.0] * 101,
+        widths=[10.0] * 102,
+        bottom_z=-2.0,
+    )
+    cleaned_chain, report_chain = clean_model_surface_mesh(chained)
+    assert report_chain.welded_vertices == 0
+    assert cleaned_chain.extents[0] == pytest.approx(10.009, abs=1e-6)
+    assert cleaned_chain.volume == pytest.approx(200.18, abs=1e-4)
+
+
+def test_p1_3_raw_face_index_maps_cleanly_after_degenerate_face_removal(tmp_path, client: TestClient):
+    """P1-3: Prepended degenerate face does not shift direct-click face_index mapping."""
+    box = trimesh.creation.box(extents=(10.0, 10.0, 2.0))
+    expected_face1_normal = tuple(float(v) for v in box.face_normals[0])
+    dirty_faces = np.vstack([np.array([[0, 0, 1]], dtype=np.int64), box.faces])
+    dirty = trimesh.Trimesh(vertices=box.vertices.copy(), faces=dirty_faces, process=False)
+    stl_path = tmp_path / "prepended_degenerate.stl"
+    dirty.export(stl_path)
+
+    with stl_path.open("rb") as fh:
+        upload = client.post(
+            "/api/convert/model-surface/upload",
+            files={"model": ("prepended_degenerate.stl", fh, "application/octet-stream")},
+        )
+    assert upload.status_code == 200
+    model_file_id = upload.json()["model_file_id"]
+
+    # Raw face 0 was degenerate -> explicitly rejected.
+    res_deg = client.post(
+        "/api/convert/model-surface/select",
+        json={"model_file_id": model_file_id, "hit": {"face_index": 0}},
+    )
+    assert res_deg.status_code == 422
+
+    # Raw face 1 maps to cleaned face 0 (same normal as original box face 0).
+    res_first = client.post(
+        "/api/convert/model-surface/select",
+        json={"model_file_id": model_file_id, "hit": {"face_index": 1}},
+    )
+    assert res_first.status_code == 200
+    assert res_first.json()["selection"]["normal"] == pytest.approx(expected_face1_normal, abs=1e-5)
+
+    # Raw face 12 (last real face) succeeds.
+    res_last = client.post(
+        "/api/convert/model-surface/select",
+        json={"model_file_id": model_file_id, "hit": {"face_index": 12}},
+    )
+    assert res_last.status_code == 200
+
+
+def test_p1_4_final_plane_reverification_bounds_all_members():
+    """P1-4: Final-plane verification enforces angle and vertex residual bounds on every member."""
+    # Repro 1: 9-segment progressive curve.
+    curved = _extruded_strip_solid(
+        lengths=[0.2 * (1.3**i) for i in range(9)],
+        angles_deg=[1.5 * i for i in range(9)],
+        widths=[10.0] * 10,
+        bottom_z=-2.0,
+    )
+    sel_curve = select_planar_component(curved, 0, angle_tolerance_deg=5.0, plane_tolerance_mm=0.25)
+    final_n = np.asarray(sel_curve.normal, dtype=np.float64)
+    final_o = np.asarray(sel_curve.plane_origin, dtype=np.float64)
+    for fi in sel_curve.face_indices:
+        fn = curved.face_normals[fi]
+        fn = fn / np.linalg.norm(fn)
+        angle = float(np.rad2deg(np.arccos(np.clip(np.dot(fn, final_n), -1.0, 1.0))))
+        assert angle <= 5.0 + 1e-6
+        verts = curved.vertices[curved.faces[fi]]
+        assert float(np.max(np.abs((verts - final_o) @ final_n))) <= 0.25 + 1e-6
+
+    # Repro 2: 3-segment variable-width wedge.
+    wedge = _extruded_strip_solid(
+        lengths=[8.0, 1.0, 1.0],
+        angles_deg=[0.0, 4.0, 4.0],
+        widths=[0.1, 0.1, 0.1, 10.0],
+        bottom_z=-2.0,
+    )
+    sel_wedge = select_planar_component(wedge, 0, angle_tolerance_deg=5.0, plane_tolerance_mm=0.25)
+    final_nw = np.asarray(sel_wedge.normal, dtype=np.float64)
+    final_ow = np.asarray(sel_wedge.plane_origin, dtype=np.float64)
+    for fi in sel_wedge.face_indices:
+        fn = wedge.face_normals[fi]
+        fn = fn / np.linalg.norm(fn)
+        angle = float(np.rad2deg(np.arccos(np.clip(np.dot(fn, final_nw), -1.0, 1.0))))
+        assert angle <= 5.0 + 1e-6
+        verts = wedge.vertices[wedge.faces[fi]]
+        assert float(np.max(np.abs((verts - final_ow) @ final_nw))) <= 0.25 + 1e-6
+
+
+def test_p1_5_180_segment_cylinder_unique_candidate_ids_and_roundtrip(tmp_path, client: TestClient):
+    """P1-5: 180-segment cylinder returns strictly unique candidate IDs that round-trip identically."""
+    cyl = trimesh.creation.cylinder(radius=20.0, height=25.0, sections=180)
+    stl_path = tmp_path / "cyl180.stl"
+    cyl.export(stl_path)
+
+    with stl_path.open("rb") as fh:
+        upload = client.post(
+            "/api/convert/model-surface/upload",
+            files={"model": ("cyl180.stl", fh, "application/octet-stream")},
+        )
+    assert upload.status_code == 200
+    payload = upload.json()
+    model_file_id = payload["model_file_id"]
+    candidates = payload["surface_candidates"]
+    ids = [c["id"] for c in candidates]
+    assert len(ids) == len(set(ids))
+    # Verify slim payload (P1-10): neither top-level nor footprint carries face_indices.
+    assert all("face_indices" not in c for c in candidates)
+    assert all("face_indices" not in c["footprint"] for c in candidates)
+
+    # Round-trip a representative sample including adjacent side patches.
+    for cand in candidates[:12]:
+        res = client.post(
+            "/api/convert/model-surface/select",
+            json={"model_file_id": model_file_id, "hit": {"candidate_id": cand["id"]}},
+        )
+        assert res.status_code == 200
+        sel = res.json()["selection"]
+        assert sel["normal"] == pytest.approx(cand["normal"], abs=1e-6)
+        assert sel["area_mm2"] == pytest.approx(cand["area_mm2"], rel=1e-6)
+
+
+def test_p1_6_multi_island_request_rejected_consistently(tmp_path, client: TestClient):
+    """P1-6: Single-ring contract explicitly rejects multi-island selection via both HTTP paths."""
+    left = trimesh.creation.box(extents=(10.0, 10.0, 2.0))
+    right = trimesh.creation.box(extents=(10.0, 10.0, 2.0))
+    right.apply_translation((20.0, 0.0, 0.0))
+    two_boxes = trimesh.util.concatenate([left, right])
+    stl_path = tmp_path / "two_boxes.stl"
+    two_boxes.export(stl_path)
+
+    with stl_path.open("rb") as fh:
+        upload = client.post(
+            "/api/convert/model-surface/upload",
+            files={"model": ("two_boxes.stl", fh, "application/octet-stream")},
+        )
+    assert upload.status_code == 200
+    model_file_id = upload.json()["model_file_id"]
+    cand_id = upload.json()["surface_candidates"][0]["id"]
+
+    res_face = client.post(
+        "/api/convert/model-surface/select",
+        json={
+            "model_file_id": model_file_id,
+            "hit": {"face_index": 0},
+            "include_same_plane_disconnected": True,
+        },
+    )
+    assert res_face.status_code == 422
+    assert res_face.json()["detail"]["error"] == MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED
+
+    res_cand = client.post(
+        "/api/convert/model-surface/select",
+        json={
+            "model_file_id": model_file_id,
+            "hit": {"candidate_id": cand_id},
+            "include_same_plane_disconnected": True,
+        },
+    )
+    assert res_cand.status_code == 422
+    assert res_cand.json()["detail"]["error"] == MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED
+
+
+def test_p1_7_tiny_through_hole_preserved_and_strict_ray_majority(monkeypatch: pytest.MonkeyPatch):
+    """P1-7: 0.05 mm through-hole is preserved from mesh topology; 9/18 ray hits fails closed."""
+    import manifold3d as m3d
+    from core.model_surface import assembly as assembly_mod
+
+    plate = m3d.Manifold.cube([10.0, 10.0, 2.0], center=True)
+    tiny_hole = m3d.Manifold.cylinder(4.0, 0.05, 0.05, 24).translate([0.0, 0.0, -2.0])
+    mesh_data = (plate - tiny_hole).to_mesh64()
+    perforated = trimesh.Trimesh(
+        vertices=np.asarray(mesh_data.vert_properties)[:, :3],
+        faces=np.asarray(mesh_data.tri_verts),
+        process=False,
+    )
+    validate_model_surface_mesh_for_boolean(perforated)
+    top_faces = tuple(int(i) for i in np.flatnonzero(perforated.face_normals[:, 2] > 0.99))
+    fp = build_surface_footprint(perforated, top_faces)
+    assert fp.hole_count == 1
+    assert fp.area_mm2 == pytest.approx(99.992235, abs=1e-3)
+    assert assembly_mod._available_surface_depth_mm(perforated, fp) == pytest.approx(2.0, abs=1e-4)
+
+    # Controlled 9/18 (50%, not strict majority) ray sequence must fail closed.
+    box = trimesh.creation.box(extents=(10.0, 10.0, 2.0))
+    box_top = tuple(int(i) for i in np.flatnonzero(box.face_normals[:, 2] > 0.99))
+    box_fp = build_surface_footprint(box, box_top)
+    outcomes = iter([2.0] * 8 + [None] * 20)
+    monkeypatch.setattr(
+        assembly_mod,
+        "_surface_ray_depth_mm",
+        lambda *_args, **_kwargs: next(outcomes, None),
+    )
+    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
+        assembly_mod._available_surface_depth_mm(box, box_fp)
+
+
+def test_p1_9_p1_10_p1_12_precision_cache_purpose_and_error_codes(tmp_path, client: TestClient):
+    """P1-9/P1-10/P1-12/P2-15: Cache key precision, purpose isolation, and distinct error codes."""
+    from api.routers.converter import model_surface as ms_router
+
+    # P1-9: Two segments differing by 5.00025 deg -> 5.0001 vs 5.0004 must not collide in cache.
+    sloped = _extruded_strip_solid(
+        lengths=[1.0, 1.0],
+        angles_deg=[0.0, 5.00025],
+        widths=[10.0, 10.0, 10.0],
+        bottom_z=-2.0,
+    )
+    sloped_path = tmp_path / "sloped_precision.stl"
+    sloped.export(sloped_path)
+
+    with sloped_path.open("rb") as fh:
+        up = client.post(
+            "/api/convert/model-surface/upload",
+            files={"model": ("sloped_precision.stl", fh, "application/octet-stream")},
+        )
+    assert up.status_code == 200
+    mid = up.json()["model_file_id"]
+
+    r1 = client.post(
+        "/api/convert/model-surface/candidates",
+        json={"model_file_id": mid, "angle_tolerance_deg": 5.0001, "plane_tolerance_mm": 0.25},
+    )
+    r2 = client.post(
+        "/api/convert/model-surface/candidates",
+        json={"model_file_id": mid, "angle_tolerance_deg": 5.0004, "plane_tolerance_mm": 0.25},
+    )
+    assert r1.status_code == 200 and r2.status_code == 200
+    assert r1.json()["angle_tolerance_deg"] == pytest.approx(5.0001)
+    assert r2.json()["angle_tolerance_deg"] == pytest.approx(5.0004)
+    top_areas_1 = sorted(
+        c["area_mm2"] for c in r1.json()["surface_candidates"] if c["normal"][2] > 0.9
+    )
+    top_areas_2 = sorted(
+        c["area_mm2"] for c in r2.json()["surface_candidates"] if c["normal"][2] > 0.9
+    )
+    assert len(top_areas_1) == 2
+    assert len(top_areas_2) == 1
+    assert top_areas_2[0] == pytest.approx(20.0, abs=0.2)
+
+    # P1-12: Private open STL registered with purpose="other" must be rejected by /candidates & /select.
+    open_box = trimesh.creation.box(extents=(10.0, 10.0, 2.0))
+    open_box.update_faces(open_box.face_normals[:, 2] < 0.5)
+    open_path = tmp_path / "open_other.stl"
+    open_box.export(open_path)
+    registry = app.dependency_overrides[get_file_registry]()
+    other_id = registry.register_path(
+        session_id="other-session",
+        path=str(open_path),
+        filename="open_other.stl",
+        ttl_seconds=600,
+        is_public=False,
+        purpose="other",
+    )
+    assert client.post(
+        "/api/convert/model-surface/candidates",
+        json={"model_file_id": other_id},
+    ).status_code == 409
+    assert client.post(
+        "/api/convert/model-surface/select",
+        json={"model_file_id": other_id, "hit": {"face_index": 0}},
+    ).status_code == 409
+
+    # P1-10: Selection cache respects capacity bound.
+    dummy_box = trimesh.creation.box(extents=(10.0, 10.0, 2.0))
+    dummy_fp = build_surface_footprint(dummy_box, (0, 1))
+    for i in range(ms_router._SURFACE_SELECTION_CACHE_LIMIT + 10):
+        ms_router._cache_surface_selection(
+            model_file_id="cap-test",
+            model_path=str(sloped_path),
+            face_indices=(i,),
+            footprint=dummy_fp,
+        )
+    assert len(ms_router._SURFACE_SELECTION_CACHE) <= ms_router._SURFACE_SELECTION_CACHE_LIMIT
+
+    # P2-15: 1 mm cube direct click raises MODEL_SURFACE_AREA_TOO_SMALL; out-of-range raises INVALID_FACE_INDEX.
+    tiny_cube_path = tmp_path / "tiny_1mm.stl"
+    trimesh.creation.box(extents=(1.0, 1.0, 1.0)).export(tiny_cube_path)
+    with tiny_cube_path.open("rb") as fh:
+        up_tiny = client.post(
+            "/api/convert/model-surface/upload",
+            files={"model": ("tiny_1mm.stl", fh, "application/octet-stream")},
+        )
+    assert up_tiny.status_code == 200
+    tiny_id = up_tiny.json()["model_file_id"]
+    res_small = client.post(
+        "/api/convert/model-surface/select",
+        json={"model_file_id": tiny_id, "hit": {"face_index": 0}},
+    )
+    assert res_small.status_code == 422
+    assert res_small.json()["detail"]["error"] == MODEL_SURFACE_AREA_TOO_SMALL
+
+    res_oob = client.post(
+        "/api/convert/model-surface/select",
+        json={"model_file_id": tiny_id, "hit": {"face_index": 9999}},
+    )
+    assert res_oob.status_code == 422
+    assert res_oob.json()["detail"]["error"] == MODEL_SURFACE_INVALID_FACE_INDEX

@@ -14,6 +14,16 @@ export function countGeometryTriangles(geometry: THREE.BufferGeometry): number {
   return position ? Math.floor(position.count / 3) : 0;
 }
 
+export function countObjectTriangles(root: THREE.Object3D): number {
+  let totalTriangles = 0;
+  root.traverse((child) => {
+    if (child instanceof THREE.Mesh && child.geometry instanceof THREE.BufferGeometry) {
+      totalTriangles += countGeometryTriangles(child.geometry);
+    }
+  });
+  return totalTriangles;
+}
+
 export function resolveFeatureEdgeThresholdDeg(
   triangleCount: number,
   requestedThresholdDeg = DEFAULT_FEATURE_EDGE_THRESHOLD_DEG,

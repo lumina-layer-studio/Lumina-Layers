@@ -83,6 +83,9 @@ import {
   type ViewDisplayOptions,
 } from "./modelSurface/ModelSurfaceToolbar";
 import {
+  MAX_FEATURE_EDGE_TRIANGLES,
+  countGeometryTriangles,
+  countObjectTriangles,
   createModelFeatureEdgesGeometry,
   createObjectFeatureEdgesGroup,
   disposeFeatureEdgesGroup,
@@ -129,6 +132,7 @@ interface ModelSurfaceSelector3DProps {
   bedGridVisible?: boolean;
   selectionReady: boolean;
   selecting: boolean;
+  planeToleranceMm?: number;
   onSelectFace: (faceIndex: number, candidateId?: string) => void;
   onUpdatePlacement?: (updates: Partial<ModelSurfacePlacement>) => void;
   onUpdateModelRotation?: (rotation: ModelSurfaceModelRotation) => void;
@@ -280,7 +284,6 @@ export const SURFACE_MARKER_MATERIAL_DEPTH_FLAGS = {
 } as const;
 const SURFACE_CANDIDATE_MIN_AREA_RATIO = 0.01;
 const SURFACE_CANDIDATE_PICK_LIMIT = 254;
-const SURFACE_CANDIDATE_VISUAL_INSET_RATIO = 0.9;
 const SURFACE_PICK_PLANE_TOLERANCE_MM = 1.5;
 const DEFAULT_VIEW_DISPLAY: ViewDisplayOptions = {
   featureEdges: true,
@@ -656,14 +659,6 @@ export function insetRingTowardPoint(
   ] as Numeric2);
 }
 
-function getSurfaceCandidateVisualOuterRing(surface: ResolvedSurfaceFootprint): Numeric2[] {
-  return insetRingTowardPoint(
-    getSurfaceOuterRing(surface),
-    getSurfaceCenterLocal(surface),
-    SURFACE_CANDIDATE_VISUAL_INSET_RATIO,
-  );
-}
-
 function createSurfaceShape(
   surface: ResolvedSurfaceFootprint,
   outerRing = getSurfaceOuterRing(surface),
@@ -707,7 +702,7 @@ function createSurfaceShape(
 }
 
 export function createSurfaceHitShape(surface: ResolvedSurfaceFootprint): THREE.Shape {
-  return createSurfaceShape(surface, getSurfaceOuterRing(surface), false);
+  return createSurfaceShape(surface, getSurfaceOuterRing(surface), true);
 }
 
 export function createSurfaceArtworkGeometry(surface: ResolvedSurfaceFootprint): THREE.BufferGeometry {
@@ -780,11 +775,6 @@ function createSurfaceRingOutlineGeometry(
 function createSurfaceOutlineGeometry(surface: ResolvedSurfaceFootprint): THREE.BufferGeometry {
   const [centerU, centerV] = getSurfaceCenterLocal(surface);
   return createSurfaceRingOutlineGeometry(getSurfaceOuterRing(surface), centerU, centerV);
-}
-
-function createCandidateSurfaceOutlineGeometry(surface: ResolvedSurfaceFootprint): THREE.BufferGeometry {
-  const [centerU, centerV] = getSurfaceCenterLocal(surface);
-  return createSurfaceRingOutlineGeometry(getSurfaceCandidateVisualOuterRing(surface), centerU, centerV);
 }
 
 function createSurfaceHoleOutlineGeometries(surface: ResolvedSurfaceFootprint): THREE.BufferGeometry[] {
@@ -1148,11 +1138,16 @@ export function findSelectableCandidateFromModelPoint(
   modelOffset: THREE.Vector3,
   modelEuler: THREE.Euler,
   modelPivot = new THREE.Vector3(),
+  planeToleranceMm = SURFACE_PICK_PLANE_TOLERANCE_MM,
 ): ResolvedSurfaceCandidate | null {
   if (candidates.length === 0) {
     return null;
   }
 
+  const effectivePlaneTolerance = Math.max(
+    SURFACE_PICK_PLANE_TOLERANCE_MM,
+    Number.isFinite(planeToleranceMm) ? planeToleranceMm : SURFACE_PICK_PLANE_TOLERANCE_MM,
+  );
   const modelPoint = inverseRotateModelPointAroundPivot(worldPoint, modelPivot, modelEuler);
   let bestCandidate: ResolvedSurfaceCandidate | null = null;
   let bestScore = Number.POSITIVE_INFINITY;
@@ -1163,7 +1158,7 @@ export function findSelectableCandidateFromModelPoint(
       .sub(modelOffset)
       .sub(candidate.surface.frame.origin);
     const planeDistance = Math.abs(relative.dot(candidate.surface.frame.normal));
-    if (planeDistance > SURFACE_PICK_PLANE_TOLERANCE_MM) {
+    if (planeDistance > effectivePlaneTolerance) {
       continue;
     }
     const localPoint: Numeric2 = [
@@ -1171,6 +1166,9 @@ export function findSelectableCandidateFromModelPoint(
       relative.dot(candidate.surface.frame.vAxis),
     ];
     if (!isPointInRing(localPoint, getSurfaceOuterRing(candidate.surface))) {
+      continue;
+    }
+    if (candidate.surface.holes.some((hole) => isPointInRing(localPoint, hole))) {
       continue;
     }
     const [centerU, centerV] = getSurfaceCenterLocal(candidate.surface);
@@ -1191,6 +1189,7 @@ export function findSelectableCandidateFromPointerRay(
   modelOffset: THREE.Vector3,
   modelEuler: THREE.Euler,
   modelPivot = new THREE.Vector3(),
+  planeToleranceMm = SURFACE_PICK_PLANE_TOLERANCE_MM,
 ): ResolvedSurfaceCandidate | null {
   if (candidates.length === 0) {
     return null;
@@ -1219,6 +1218,7 @@ export function findSelectableCandidateFromPointerRay(
       modelOffset,
       modelEuler,
       modelPivot,
+      planeToleranceMm,
     );
     if (!mappedCandidate) {
       continue;
@@ -1528,7 +1528,6 @@ function CandidateSurfaceHighlight({
     [surface],
   );
   const outlineGeometry = useMemo(() => createSurfaceOutlineGeometry(surface), [surface]);
-  const insetOutlineGeometry = useMemo(() => createCandidateSurfaceOutlineGeometry(surface), [surface]);
   const normalGeometry = useMemo(() => createSurfaceNormalIndicatorGeometry(surface), [surface]);
   const normalIndicator = useMemo(() => getSurfaceNormalIndicatorDimensions(surface), [surface]);
   const holeOutlineGeometries = useMemo(() => createSurfaceHoleOutlineGeometries(surface), [surface]);
@@ -1537,11 +1536,10 @@ function CandidateSurfaceHighlight({
     return () => {
       fillGeometry.dispose();
       outlineGeometry.dispose();
-      insetOutlineGeometry.dispose();
       normalGeometry.dispose();
       holeOutlineGeometries.forEach((geometry) => geometry.dispose());
     };
-  }, [fillGeometry, holeOutlineGeometries, insetOutlineGeometry, normalGeometry, outlineGeometry]);
+  }, [fillGeometry, holeOutlineGeometries, normalGeometry, outlineGeometry]);
 
   return (
     <group
@@ -3102,6 +3100,7 @@ export default function ModelSurfaceSelector3D({
   bedGridVisible = true,
   selectionReady,
   selecting,
+  planeToleranceMm = SURFACE_PICK_PLANE_TOLERANCE_MM,
   onSelectFace,
   onUpdatePlacement,
   onUpdateModelRotation,
@@ -3282,9 +3281,21 @@ export default function ModelSurfaceSelector3D({
     featureEdgeMaterial.dispose();
   }, [featureEdgeMaterial]);
 
+  const modelTriangleCount = useMemo(() => {
+    if (!model) return 0;
+    return model.kind === "stl"
+      ? countGeometryTriangles(model.geometry)
+      : countObjectTriangles(model.object);
+  }, [model]);
+  const featureEdgesAutoDisabled =
+    viewDisplay.featureEdges && modelTriangleCount > MAX_FEATURE_EDGE_TRIANGLES;
+
   const stlFeatureEdgesGeometry = useMemo(
-    () => (model?.kind === "stl" ? createModelFeatureEdgesGeometry(model.geometry) : null),
-    [model],
+    () =>
+      viewDisplay.featureEdges && model?.kind === "stl"
+        ? createModelFeatureEdgesGeometry(model.geometry)
+        : null,
+    [model, viewDisplay.featureEdges],
   );
   useEffect(() => () => {
     stlFeatureEdgesGeometry?.dispose();
@@ -3292,10 +3303,10 @@ export default function ModelSurfaceSelector3D({
 
   const objectFeatureEdgesGroup = useMemo(
     () =>
-      model?.kind === "object"
+      viewDisplay.featureEdges && model?.kind === "object"
         ? createObjectFeatureEdgesGroup(model.object, featureEdgeMaterial)
         : null,
-    [featureEdgeMaterial, model],
+    [featureEdgeMaterial, model, viewDisplay.featureEdges],
   );
   useEffect(() => () => {
     disposeFeatureEdgesGroup(objectFeatureEdgesGroup);
@@ -3545,6 +3556,7 @@ export default function ModelSurfaceSelector3D({
         modelOffset,
         modelEuler,
         modelPivot,
+        planeToleranceMm,
       );
     };
 
@@ -3813,6 +3825,15 @@ export default function ModelSurfaceSelector3D({
   }, [hoveredTriangleFaceIndex, model, showSurfaceCandidates, surfaceSelectionMode]);
 
   useEffect(() => {
+    if (!model) {
+      return undefined;
+    }
+    return () => {
+      disposeLoadedModel(model);
+    };
+  }, [model]);
+
+  useEffect(() => {
     let canceled = false;
     const lowerName = file.name.toLowerCase();
     const handleLoaded = (nextModel: LoadedSurfaceModel) => {
@@ -3820,12 +3841,7 @@ export default function ModelSurfaceSelector3D({
         disposeLoadedModel(nextModel);
         return;
       }
-      setModel((previous) => {
-        if (previous) {
-          disposeLoadedModel(previous);
-        }
-        return nextModel;
-      });
+      setModel(nextModel);
       setLoadState("ready");
       invalidate();
     };
@@ -3841,12 +3857,7 @@ export default function ModelSurfaceSelector3D({
     setSurfaceSelectionMode("grouped");
     setHoveredTriangleFaceIndex(null);
     modelRotateReturnForceReselectRef.current = false;
-    setModel((previous) => {
-      if (previous) {
-        disposeLoadedModel(previous);
-      }
-      return null;
-    });
+    setModel(null);
 
     async function loadFile(): Promise<void> {
       try {
@@ -3877,12 +3888,6 @@ export default function ModelSurfaceSelector3D({
 
     return () => {
       canceled = true;
-      setModel((previous) => {
-        if (previous) {
-          disposeLoadedModel(previous);
-        }
-        return null;
-      });
     };
   }, [file, invalidate, material]);
 
@@ -3971,6 +3976,7 @@ export default function ModelSurfaceSelector3D({
             modelOffset,
             modelEuler,
             modelPivot,
+            planeToleranceMm,
           );
           if (candidate) {
             event.stopPropagation();
@@ -3994,6 +4000,7 @@ export default function ModelSurfaceSelector3D({
       modelOffset,
       modelPivot,
       onSelectFace,
+      planeToleranceMm,
       selectableCandidates,
       selecting,
       showSurfaceCandidates,
@@ -4025,6 +4032,7 @@ export default function ModelSurfaceSelector3D({
                 modelOffset,
                 modelEuler,
                 modelPivot,
+                planeToleranceMm,
               )
             : null;
         const nextCandidateId = candidate?.id ?? null;
@@ -4492,6 +4500,17 @@ export default function ModelSurfaceSelector3D({
         <ArtworkPlacementReadout placement={placement} />
       ) : null}
       <CandidateSurfaceHoverReadout candidate={hoveredCandidate} />
+      {featureEdgesAutoDisabled ? (
+        <CanvasOverlayHtml>
+          <div
+            role="status"
+            data-testid="feature-edges-auto-disabled-notice"
+            className="pointer-events-none fixed bottom-4 left-4 z-20 rounded-lg border border-amber-500/40 bg-amber-50/90 px-2.5 py-1 text-[11px] font-medium text-amber-800 shadow-sm backdrop-blur-sm dark:border-amber-400/30 dark:bg-amber-950/85 dark:text-amber-200"
+          >
+            {t("model_surface_edges_disabled_high_poly")}
+          </div>
+        </CanvasOverlayHtml>
+      ) : null}
       {activeTool === "modelRotate" ? (
         <ModelRotationTooltip
           axis={activeRotationAxis ?? hoveredRotationAxis}

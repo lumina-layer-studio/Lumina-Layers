@@ -33,9 +33,11 @@ from core.model_surface.validation import (
     MODEL_SURFACE_BOOLEAN_FAILED,
     MODEL_SURFACE_EMPTY_GEOMETRY,
     MODEL_SURFACE_INSUFFICIENT_THICKNESS,
+    MODEL_SURFACE_INVALID_FACE_INDEX,
     MODEL_SURFACE_INVALID_FILE,
     MODEL_SURFACE_MESH_NOT_VOLUME,
     MODEL_SURFACE_MESH_NOT_WATERTIGHT,
+    MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED,
     MODEL_SURFACE_NO_PLANAR_REGION,
     MODEL_SURFACE_THICKNESS_UNKNOWN,
 )
@@ -96,6 +98,14 @@ MODEL_SURFACE_PUBLIC_ERROR_MESSAGES: dict[str, str] = {
     MODEL_SURFACE_AREA_TOO_SMALL: (
         "The selected patch is too small for surface overlay. "
         "Increase the tolerance or select a larger face."
+    ),
+    MODEL_SURFACE_INVALID_FACE_INDEX: (
+        "The clicked face index is out of range for this model. "
+        "Reload the model and click a visible surface again."
+    ),
+    MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED: (
+        "Disconnected multi-island surface selection is not supported in single-surface mode. "
+        "Select one connected surface at a time."
     ),
 }
 PREVIEW_CACHE_UNAVAILABLE_DETAIL = (

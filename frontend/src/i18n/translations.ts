@@ -1061,6 +1061,30 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "图案没有覆盖选中的模型表面。请把图案移到表面上，再预览一次。",
     en: "The artwork does not cover the selected model surface. Move it onto the surface and preview again.",
   },
+  api_error_model_surface_no_planar_region: {
+    zh: "该点击位置无法形成平整或微曲覆面区域。请调大角度/平整度容差，或改点相邻较平的面。",
+    en: "No flat or gently curved patch could be formed at this click point. Increase angle/flatness tolerance or click an adjacent flatter face.",
+  },
+  api_error_model_surface_area_too_small: {
+    zh: "选中的覆面区域面积过小，不足以贴图打印。请调大容差或选择更大的表面。",
+    en: "The selected patch is too small for surface overlay. Increase tolerance or select a larger face.",
+  },
+  api_error_model_surface_invalid_face_index: {
+    zh: "点击的面片编号超出当前模型范围。请重新载入模型后再点击可见表面。",
+    en: "The clicked face index is out of range for this model. Reload the model and click a visible surface again.",
+  },
+  api_error_model_surface_multi_island_unsupported: {
+    zh: "当前单表面覆面暂不支持同时选中多个不连通的同面岛屿，请一次选择一个连通表面。",
+    en: "Disconnected multi-island surface selection is not supported in single-surface mode. Select one connected surface at a time.",
+  },
+  model_surface_edges_disabled_high_poly: {
+    zh: "模型面数超过 350,000，已自动停用轮廓线以保证交互流畅",
+    en: "Feature edges auto-disabled above 350,000 triangles to keep viewport responsive",
+  },
+  model_surface_recomputing_candidates: {
+    zh: "正在按新容差重新分析可选表面...",
+    en: "Recomputing selectable surfaces with new tolerance...",
+  },
   api_error_http_429: {
     zh: "请求过于频繁，请稍后再试。",
     en: "Too many requests were sent. Please wait and try again.",

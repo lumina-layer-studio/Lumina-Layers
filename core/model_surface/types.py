@@ -11,9 +11,11 @@ MODEL_SURFACE_ARTWORK_NO_OVERLAP = "model_surface_artwork_no_overlap"
 DEFAULT_SURFACE_ANGLE_TOLERANCE_DEG = 5.0
 MIN_SURFACE_ANGLE_TOLERANCE_DEG = 0.5
 MAX_SURFACE_ANGLE_TOLERANCE_DEG = 35.0
+SURFACE_ANGLE_TOLERANCE_DECIMALS = 4
 DEFAULT_SURFACE_PLANE_TOLERANCE_MM = 0.25
 MIN_SURFACE_PLANE_TOLERANCE_MM = 0.02
 MAX_SURFACE_PLANE_TOLERANCE_MM = 5.0
+SURFACE_PLANE_TOLERANCE_DECIMALS = 4
 
 
 @dataclass(frozen=True)
@@ -28,13 +30,19 @@ class SurfaceSelectionOptions:
     include_same_plane_disconnected: bool = False
 
     def clamped(self) -> SurfaceSelectionOptions:
-        angle = max(
-            MIN_SURFACE_ANGLE_TOLERANCE_DEG,
-            min(MAX_SURFACE_ANGLE_TOLERANCE_DEG, float(self.angle_tolerance_deg)),
+        angle = round(
+            max(
+                MIN_SURFACE_ANGLE_TOLERANCE_DEG,
+                min(MAX_SURFACE_ANGLE_TOLERANCE_DEG, float(self.angle_tolerance_deg)),
+            ),
+            SURFACE_ANGLE_TOLERANCE_DECIMALS,
         )
-        plane = max(
-            MIN_SURFACE_PLANE_TOLERANCE_MM,
-            min(MAX_SURFACE_PLANE_TOLERANCE_MM, float(self.plane_tolerance_mm)),
+        plane = round(
+            max(
+                MIN_SURFACE_PLANE_TOLERANCE_MM,
+                min(MAX_SURFACE_PLANE_TOLERANCE_MM, float(self.plane_tolerance_mm)),
+            ),
+            SURFACE_PLANE_TOLERANCE_DECIMALS,
         )
         return SurfaceSelectionOptions(
             angle_tolerance_deg=angle,
@@ -97,6 +105,24 @@ class LoadedSurfaceMesh:
     path: Path
     mesh: Any
     summary: MeshSummary
+    original_to_cleaned_face_map: Any = None
+
+    def map_original_face_index(self, raw_face_index: int) -> int | None:
+        """Map a raw file face index to the cleaned mesh face index.
+
+        Returns ``None`` if the raw face was dropped as degenerate during cleanup.
+        Raises ``IndexError`` if ``raw_face_index`` is out of bounds.
+        """
+
+        if self.original_to_cleaned_face_map is None:
+            face_count = len(self.mesh.faces)
+            if raw_face_index < 0 or raw_face_index >= face_count:
+                raise IndexError(raw_face_index)
+            return int(raw_face_index)
+        if raw_face_index < 0 or raw_face_index >= len(self.original_to_cleaned_face_map):
+            raise IndexError(raw_face_index)
+        mapped = int(self.original_to_cleaned_face_map[raw_face_index])
+        return None if mapped < 0 else mapped
 
 
 @dataclass(frozen=True)

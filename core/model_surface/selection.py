@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import deque
 import math
 
 import numpy as np
@@ -13,9 +14,58 @@ from core.model_surface.types import (
     SurfaceSelection,
     SurfaceSelectionOptions,
 )
-from core.model_surface.validation import MODEL_SURFACE_NO_PLANAR_REGION
+from core.model_surface.validation import (
+    MODEL_SURFACE_AREA_TOO_SMALL,
+    MODEL_SURFACE_INVALID_FACE_INDEX,
+    MODEL_SURFACE_NO_PLANAR_REGION,
+)
 
 SLICER_SURFACE_PICK_LIMIT = 254
+MIN_SELECTABLE_SURFACE_AREA_MM2 = 5.0
+_MAX_PLANE_REFINEMENT_ITERATIONS = 16
+
+
+class _EdgeFaceAdjacency:
+    """Linear-memory edge-indexed face adjacency (O(F) memory even on high-valence edges)."""
+
+    __slots__ = ("faces", "edge_to_faces")
+
+    def __init__(self, faces: np.ndarray) -> None:
+        self.faces = faces
+        edge_to_faces: dict[tuple[int, int], list[int]] = {}
+        for face_idx, (a, b, c) in enumerate(faces):
+            ia, ib, ic = int(a), int(b), int(c)
+            if ia == ib or ib == ic or ic == ia:
+                continue
+            for u, v in ((ia, ib), (ib, ic), (ic, ia)):
+                key = (u, v) if u < v else (v, u)
+                edge_to_faces.setdefault(key, []).append(face_idx)
+        self.edge_to_faces = edge_to_faces
+
+    def iter_unvisited_neighbors(
+        self,
+        face_idx: int,
+        visited_edges: set[tuple[int, int]],
+    ) -> list[int]:
+        a, b, c = (
+            int(self.faces[face_idx, 0]),
+            int(self.faces[face_idx, 1]),
+            int(self.faces[face_idx, 2]),
+        )
+        if a == b or b == c or c == a:
+            return []
+        neighbors: list[int] = []
+        for u, v in ((a, b), (b, c), (c, a)):
+            key = (u, v) if u < v else (v, u)
+            if key in visited_edges:
+                continue
+            visited_edges.add(key)
+            incident = self.edge_to_faces.get(key)
+            if incident and len(incident) >= 2:
+                for other in incident:
+                    if other != face_idx:
+                        neighbors.append(other)
+        return neighbors
 
 
 def select_planar_component(
@@ -25,31 +75,11 @@ def select_planar_component(
     angle_tolerance_deg: float = DEFAULT_SURFACE_ANGLE_TOLERANCE_DEG,
     plane_tolerance_mm: float = DEFAULT_SURFACE_PLANE_TOLERANCE_MM,
     include_same_plane_disconnected: bool = False,
+    min_area_mm2: float = 0.0,
 ) -> SurfaceSelection:
-    """Select connected faces that stay on the seed face's plane (or gentle micro-curve).
+    """Select connected faces that stay within tolerance of their final fitted plane.
 
-    选择与种子三角面连通且仍位于同一平面或微曲面容差内的面片。
-
-    Args:
-        mesh: Source triangle mesh.
-            源三角网格。
-        face_index: Hit triangle index used as the seed.
-            作为种子的命中三角面索引。
-        angle_tolerance_deg: Maximum normal angle difference in degrees.
-            允许的法线角度差，单位为度。
-        plane_tolerance_mm: Maximum vertex distance from the fitted plane.
-            顶点到拟合平面的最大距离，单位为毫米。
-        include_same_plane_disconnected: Also include disconnected coplanar islands.
-            是否同时包含同一平面上不连通的岛状面片。
-
-    Returns:
-        Connected planar selection with face indices and area.
-        包含面索引和面积的连通平面选择结果。
-
-    Raises:
-        ModelSurfaceError: If the requested face is invalid or no planar
-            component can be selected.
-            当面索引无效或无法选中平面区域时抛出。
+    选择与种子三角面连通且全体成员均满足最终拟合平面角度与残差容差的面片。
     """
 
     options = SurfaceSelectionOptions(
@@ -62,8 +92,8 @@ def select_planar_component(
     faces = np.asarray(mesh.faces, dtype=np.int64)
     vertices = np.asarray(mesh.vertices, dtype=np.float64)
     area_faces = np.asarray(mesh.area_faces, dtype=np.float64)
-    adjacency = _build_face_adjacency(faces)
-    return _select_planar_component_from_arrays(
+    adjacency = _EdgeFaceAdjacency(faces)
+    selection = _select_planar_component_from_arrays(
         normals=normals,
         faces=faces,
         vertices=vertices,
@@ -74,6 +104,9 @@ def select_planar_component(
         plane_tolerance_mm=options.plane_tolerance_mm,
         include_same_plane_disconnected=options.include_same_plane_disconnected,
     )
+    if min_area_mm2 > 0.0 and selection.area_mm2 < min_area_mm2:
+        raise ModelSurfaceError(MODEL_SURFACE_AREA_TOO_SMALL)
+    return selection
 
 
 def list_planar_surface_candidates(
@@ -81,12 +114,12 @@ def list_planar_surface_candidates(
     *,
     angle_tolerance_deg: float = DEFAULT_SURFACE_ANGLE_TOLERANCE_DEG,
     plane_tolerance_mm: float = DEFAULT_SURFACE_PLANE_TOLERANCE_MM,
-    min_area_mm2: float = 5.0,
+    min_area_mm2: float = MIN_SELECTABLE_SURFACE_AREA_MM2,
     max_candidates: int = SLICER_SURFACE_PICK_LIMIT,
 ) -> tuple[SurfaceCandidate, ...]:
-    """List large planar/quasi-planar candidates suitable for slicer-style face picking.
+    """List disjoint planar/quasi-planar candidates with unique stable seed IDs.
 
-    列出适合切片软件式选面的较大平面/微曲面候选区域。
+    按确定性面积优先顺序划分互不重叠的平面/微曲面候选区域，每个候选保留唯一真实起点 ID。
     """
 
     options = SurfaceSelectionOptions(
@@ -98,21 +131,21 @@ def list_planar_surface_candidates(
     faces = np.asarray(mesh.faces, dtype=np.int64)
     vertices = np.asarray(mesh.vertices, dtype=np.float64)
     area_faces = np.asarray(mesh.area_faces, dtype=np.float64)
-    adjacency = _build_face_adjacency(faces)
-    visited: set[int] = set()
+    adjacency = _EdgeFaceAdjacency(faces)
+    claimed: set[int] = set()
     candidates: list[SurfaceCandidate] = []
 
     from core.model_surface.footprint import build_surface_footprint
 
-    # Seed from largest faces first so stable flat regions anchor the running
-    # plane frame instead of noisy sliver triangles on a fillet border.
+    # Seed from largest faces first so stable flat regions anchor the plane
+    # frame and claim shared boundary faces deterministically before slivers.
     order = np.argsort(-area_faces, kind="stable")
     for raw_face_index in order:
         face_index = int(raw_face_index)
-        if face_index in visited:
+        if face_index in claimed:
             continue
         if not np.isfinite(area_faces[face_index]) or area_faces[face_index] <= 1e-10:
-            visited.add(face_index)
+            claimed.add(face_index)
             continue
         try:
             selection = _select_planar_component_from_arrays(
@@ -125,12 +158,13 @@ def list_planar_surface_candidates(
                 angle_tolerance_deg=options.angle_tolerance_deg,
                 plane_tolerance_mm=options.plane_tolerance_mm,
                 include_same_plane_disconnected=False,
+                excluded_faces=claimed,
             )
         except ModelSurfaceError:
-            visited.add(face_index)
+            claimed.add(face_index)
             continue
 
-        visited.update(selection.face_indices)
+        claimed.update(selection.face_indices)
         if selection.area_mm2 < min_area_mm2:
             continue
         try:
@@ -138,11 +172,10 @@ def list_planar_surface_candidates(
         except ModelSurfaceError:
             continue
 
-        seed_face = int(selection.face_indices[0])
         candidates.append(
             SurfaceCandidate(
-                id=surface_candidate_id(seed_face),
-                face_index=seed_face,
+                id=surface_candidate_id(face_index),
+                face_index=face_index,
                 face_indices=selection.face_indices,
                 normal=selection.normal,
                 plane_origin=selection.plane_origin,
@@ -183,53 +216,136 @@ def face_index_from_surface_candidate_id(candidate_id: str) -> int:
     return face_index
 
 
+def _fit_area_weighted_plane(
+    *,
+    unit_normals: np.ndarray,
+    faces: np.ndarray,
+    vertices: np.ndarray,
+    area_faces: np.ndarray,
+    face_list: list[int],
+    fallback_normal: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    selected_areas = area_faces[face_list]
+    weights = np.maximum(selected_areas, 1e-9)
+    normal_sum = np.sum(unit_normals[face_list] * weights[:, None], axis=0)
+    normal_len = float(np.linalg.norm(normal_sum))
+    if np.isfinite(normal_len) and normal_len > 1e-12:
+        final_normal = normal_sum / normal_len
+    else:
+        final_normal = fallback_normal
+    centroids = vertices[faces[face_list]].mean(axis=1)
+    final_origin = np.sum(centroids * weights[:, None], axis=0) / float(np.sum(weights))
+    return final_normal, final_origin
+
+
+def _connected_subset(
+    adjacency: _EdgeFaceAdjacency,
+    allowed: set[int],
+    seed: int,
+) -> set[int]:
+    if seed not in allowed:
+        return set()
+    kept: set[int] = {seed}
+    queue: deque[int] = deque([seed])
+    visited_edges: set[tuple[int, int]] = set()
+    while queue:
+        current = queue.popleft()
+        for neighbor in adjacency.iter_unvisited_neighbors(current, visited_edges):
+            if neighbor in allowed and neighbor not in kept:
+                kept.add(neighbor)
+                queue.append(neighbor)
+    return kept
+
+
+def _grow_from_fixed_plane(
+    *,
+    unit_normals: np.ndarray,
+    valid_normals: np.ndarray,
+    faces: np.ndarray,
+    vertices: np.ndarray,
+    adjacency: _EdgeFaceAdjacency,
+    seed: int,
+    plane_normal: np.ndarray,
+    plane_origin: np.ndarray,
+    min_dot: float,
+    plane_tolerance_mm: float,
+    excluded_faces: set[int] | None,
+) -> set[int]:
+    selected: set[int] = {seed}
+    queue: deque[int] = deque([seed])
+    visited_edges: set[tuple[int, int]] = set()
+    while queue:
+        current = queue.popleft()
+        for neighbor in adjacency.iter_unvisited_neighbors(current, visited_edges):
+            if neighbor in selected:
+                continue
+            if excluded_faces is not None and neighbor in excluded_faces:
+                continue
+            if not valid_normals[neighbor]:
+                continue
+            if float(np.dot(unit_normals[neighbor], plane_normal)) < min_dot:
+                continue
+            triangle = vertices[faces[neighbor]]
+            distances = np.abs((triangle - plane_origin) @ plane_normal)
+            if float(np.max(distances)) > plane_tolerance_mm:
+                continue
+            selected.add(neighbor)
+            queue.append(neighbor)
+    return selected
+
+
 def _select_planar_component_from_arrays(
     *,
     normals: np.ndarray,
     faces: np.ndarray,
     vertices: np.ndarray,
     area_faces: np.ndarray,
-    adjacency: dict[int, list[int]],
+    adjacency: _EdgeFaceAdjacency,
     face_index: int,
     angle_tolerance_deg: float,
     plane_tolerance_mm: float,
     include_same_plane_disconnected: bool = False,
+    excluded_faces: set[int] | None = None,
 ) -> SurfaceSelection:
     if face_index < 0 or face_index >= len(faces):
+        raise ModelSurfaceError(MODEL_SURFACE_INVALID_FACE_INDEX)
+    if excluded_faces is not None and face_index in excluded_faces:
         raise ModelSurfaceError(MODEL_SURFACE_NO_PLANAR_REGION)
 
-    seed_normal = normals[face_index]
-    normal_len = float(np.linalg.norm(seed_normal))
-    if not np.isfinite(normal_len) or normal_len <= 1e-12:
+    normal_lens = np.linalg.norm(normals, axis=1)
+    valid_normals = np.isfinite(normal_lens) & (normal_lens > 1e-12)
+    if not valid_normals[face_index]:
         raise ModelSurfaceError(MODEL_SURFACE_NO_PLANAR_REGION)
-    seed_normal = seed_normal / normal_len
 
-    seed_triangle = vertices[faces[face_index]]
+    unit_normals = np.zeros_like(normals, dtype=np.float64)
+    unit_normals[valid_normals] = normals[valid_normals] / normal_lens[valid_normals, None]
+
+    seed = int(face_index)
+    seed_normal = unit_normals[seed]
+    seed_triangle = vertices[faces[seed]]
     seed_centroid = seed_triangle.mean(axis=0)
-    seed_area = max(float(area_faces[face_index]), 1e-9)
+    seed_area = max(float(area_faces[seed]), 1e-9)
 
     min_dot = math.cos(math.radians(angle_tolerance_deg))
-    # Running area-weighted plane normal and origin absorb per-triangle
-    # floating-point jitter so clicking a slightly noisy triangle still grows
-    # across the entire physical face.
     weighted_normal_sum = seed_normal * seed_area
     weighted_origin_sum = seed_centroid * seed_area
     weight_total = seed_area
     avg_normal = seed_normal.copy()
     avg_origin = seed_centroid.copy()
 
-    selected: set[int] = {int(face_index)}
-    pending: list[int] = list(adjacency.get(int(face_index), ()))
+    selected: set[int] = {seed}
+    visited_edges: set[tuple[int, int]] = set()
+    pending: deque[int] = deque(adjacency.iter_unvisited_neighbors(seed, visited_edges))
 
     while pending:
-        current = pending.pop()
+        current = pending.popleft()
         if current in selected:
             continue
-        current_normal = normals[current]
-        current_len = float(np.linalg.norm(current_normal))
-        if not np.isfinite(current_len) or current_len <= 1e-12:
+        if excluded_faces is not None and current in excluded_faces:
             continue
-        current_normal = current_normal / current_len
+        if not valid_normals[current]:
+            continue
+        current_normal = unit_normals[current]
         if float(np.dot(current_normal, avg_normal)) < min_dot:
             continue
         triangle = vertices[faces[current]]
@@ -247,25 +363,81 @@ def _select_planar_component_from_arrays(
             avg_normal = weighted_normal_sum / running_len
             avg_origin = weighted_origin_sum / weight_total
 
-        for neighbor in adjacency.get(current, ()):
+        for neighbor in adjacency.iter_unvisited_neighbors(current, visited_edges):
             if neighbor not in selected:
                 pending.append(neighbor)
 
     if include_same_plane_disconnected and len(faces) > len(selected):
-        normal_lens = np.linalg.norm(normals, axis=1)
-        valid_mask = np.isfinite(normal_lens) & (normal_lens > 1e-12)
-        unit_normals = np.zeros_like(normals)
-        unit_normals[valid_mask] = normals[valid_mask] / normal_lens[valid_mask, None]
         dots = unit_normals @ avg_normal
-        candidate_indices = np.flatnonzero(valid_mask & (dots >= min_dot))
+        candidate_indices = np.flatnonzero(valid_normals & (dots >= min_dot))
         for raw_idx in candidate_indices:
             idx = int(raw_idx)
             if idx in selected:
+                continue
+            if excluded_faces is not None and idx in excluded_faces:
                 continue
             triangle = vertices[faces[idx]]
             distances = np.abs((triangle - avg_origin) @ avg_normal)
             if float(np.max(distances)) <= plane_tolerance_mm:
                 selected.add(idx)
+
+    # Final-plane verification & pruning: guarantee EVERY member face satisfies
+    # both angle_tolerance_deg and plane_tolerance_mm against the final plane.
+    final_normal = avg_normal
+    final_origin = avg_origin
+    used_seed_fallback = False
+
+    for _ in range(_MAX_PLANE_REFINEMENT_ITERATIONS):
+        selected_list = sorted(selected)
+        final_normal, final_origin = _fit_area_weighted_plane(
+            unit_normals=unit_normals,
+            faces=faces,
+            vertices=vertices,
+            area_faces=area_faces,
+            face_list=selected_list,
+            fallback_normal=seed_normal,
+        )
+        member_dots = unit_normals[selected_list] @ final_normal
+        member_tris = vertices[faces[selected_list]]
+        member_dists = np.max(
+            np.abs(np.einsum("ijk,k->ij", member_tris - final_origin, final_normal)),
+            axis=1,
+        )
+        in_tol = (member_dots >= min_dot - 1e-12) & (member_dists <= plane_tolerance_mm + 1e-12)
+        if bool(np.all(in_tol)):
+            break
+
+        valid_members = {
+            selected_list[i] for i in range(len(selected_list)) if bool(in_tol[i])
+        }
+        if seed not in valid_members:
+            if not used_seed_fallback:
+                used_seed_fallback = True
+                selected = _grow_from_fixed_plane(
+                    unit_normals=unit_normals,
+                    valid_normals=valid_normals,
+                    faces=faces,
+                    vertices=vertices,
+                    adjacency=adjacency,
+                    seed=seed,
+                    plane_normal=seed_normal,
+                    plane_origin=seed_centroid,
+                    min_dot=min_dot,
+                    plane_tolerance_mm=plane_tolerance_mm,
+                    excluded_faces=excluded_faces,
+                )
+                continue
+            selected = {seed}
+            break
+
+        if not include_same_plane_disconnected:
+            valid_members = _connected_subset(adjacency, valid_members, seed)
+        if not valid_members:
+            selected = {seed}
+            break
+        if valid_members == selected:
+            break
+        selected = valid_members
 
     if not selected:
         raise ModelSurfaceError(MODEL_SURFACE_NO_PLANAR_REGION)
@@ -275,16 +447,14 @@ def _select_planar_component_from_arrays(
     selected_areas = area_faces[selected_list]
     area = float(np.sum(selected_areas))
 
-    # Recompute final area-weighted plane normal and centroid cleanly.
-    weights = np.maximum(selected_areas, 1e-9)
-    final_normal = np.sum(normals[selected_list] * weights[:, None], axis=0)
-    final_normal_len = float(np.linalg.norm(final_normal))
-    if final_normal_len > 1e-12:
-        final_normal = final_normal / final_normal_len
-    else:
-        final_normal = avg_normal
-    centroids = vertices[faces[selected_list]].mean(axis=1)
-    final_origin = np.sum(centroids * weights[:, None], axis=0) / float(np.sum(weights))
+    final_normal, final_origin = _fit_area_weighted_plane(
+        unit_normals=unit_normals,
+        faces=faces,
+        vertices=vertices,
+        area_faces=area_faces,
+        face_list=selected_list,
+        fallback_normal=seed_normal,
+    )
 
     return SurfaceSelection(
         face_indices=selected_indices,
@@ -293,34 +463,3 @@ def _select_planar_component_from_arrays(
         area_mm2=area,
         face_count=len(selected_indices),
     )
-
-
-def _build_face_adjacency(faces: np.ndarray) -> dict[int, list[int]]:
-    """Build undirected edge-based face adjacency including non-manifold edges.
-
-    Unlike ``trimesh.Trimesh.face_adjacency`` (which drops edges shared by
-    more than two triangles), an explicit edge-to-faces map keeps planar
-    connectivity intact across non-manifold seams.
-    """
-
-    edge_to_faces: dict[tuple[int, int], list[int]] = {}
-    for face_idx, (a, b, c) in enumerate(faces):
-        ia, ib, ic = int(a), int(b), int(c)
-        if ia == ib or ib == ic or ic == ia:
-            continue
-        for u, v in ((ia, ib), (ib, ic), (ic, ia)):
-            key = (u, v) if u < v else (v, u)
-            edge_to_faces.setdefault(key, []).append(face_idx)
-
-    adjacency: dict[int, list[int]] = {}
-    for incident_faces in edge_to_faces.values():
-        count = len(incident_faces)
-        if count < 2:
-            continue
-        for i in range(count):
-            left = incident_faces[i]
-            neighbors = adjacency.setdefault(left, [])
-            for j in range(count):
-                if i != j:
-                    neighbors.append(incident_faces[j])
-    return adjacency

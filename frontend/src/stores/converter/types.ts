@@ -311,6 +311,7 @@ export interface ConverterRuntimeState {
   // 模型覆面
   modelSurfaceLoading: boolean;
   modelSurfaceSelecting: boolean;
+  modelSurfaceRecomputingCandidates: boolean;
   modelSurfaceError: string | null;
   modelSurfaceWarnings: string[];
 

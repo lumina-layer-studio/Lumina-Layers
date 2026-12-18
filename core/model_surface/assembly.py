@@ -639,13 +639,18 @@ def _available_surface_depth_mm(
         raise ModelSurfaceError(MODEL_SURFACE_THICKNESS_UNKNOWN)
 
     min_x, min_y, max_x, max_y = polygon.bounds
-    sample_points = [polygon.representative_point()]
-    if polygon.contains(polygon.centroid):
-        sample_points.append(polygon.centroid)
+    sample_points: list[sg.Point] = []
+    rep_point = polygon.representative_point()
+    sample_points.append(rep_point)
+    centroid_point = polygon.centroid
+    if polygon.contains(centroid_point) and centroid_point.distance(rep_point) > 1e-9:
+        sample_points.append(centroid_point)
     for x_value in np.linspace(min_x, max_x, num=6)[1:-1]:
         for y_value in np.linspace(min_y, max_y, num=6)[1:-1]:
             point = sg.Point(float(x_value), float(y_value))
-            if polygon.contains(point):
+            if polygon.contains(point) and all(
+                point.distance(existing) > 1e-9 for existing in sample_points
+            ):
                 sample_points.append(point)
 
     triangles = np.asarray(base_mesh.triangles, dtype=np.float64)
@@ -661,28 +666,71 @@ def _available_surface_depth_mm(
         surface_face_mask[list(footprint.face_indices)] = True
     inward_direction = -normal
     local_depths: list[float] = []
-    missed_samples = 0
+    non_grazing_misses = 0
+    using_default_tracer = _surface_ray_depth_mm is _DEFAULT_SURFACE_RAY_DEPTH_FN
+    grazing_offsets = ((1e-4, 0.0), (-1e-4, 0.0), (0.0, 1e-4), (0.0, -1e-4))
+
     for point in sample_points:
         surface_point = (
             origin
             + u_axis * float(point.x)
             + v_axis * float(point.y)
         )
-        depth = _surface_ray_depth_mm(
+        if not using_default_tracer:
+            depth = _surface_ray_depth_mm(
+                triangles,
+                surface_point,
+                inward_direction,
+                surface_face_mask,
+            )
+            if depth is not None:
+                local_depths.append(depth)
+            continue
+
+        depth, status = _trace_surface_ray_depth(
             triangles,
             surface_point,
             inward_direction,
             surface_face_mask,
         )
-        if depth is None:
-            missed_samples += 1
+        if status == "hit" and depth is not None:
+            local_depths.append(depth)
             continue
-        local_depths.append(depth)
+        if status == "no_exit":
+            raise ModelSurfaceError(MODEL_SURFACE_THICKNESS_UNKNOWN)
+        if status == "grazing":
+            neighbor_depths: list[float] = []
+            for du, dv in grazing_offsets:
+                candidate_pt = sg.Point(float(point.x) + du, float(point.y) + dv)
+                if not polygon.contains(candidate_pt):
+                    continue
+                neighbor_origin = (
+                    origin
+                    + u_axis * float(candidate_pt.x)
+                    + v_axis * float(candidate_pt.y)
+                )
+                n_depth, n_status = _trace_surface_ray_depth(
+                    triangles,
+                    neighbor_origin,
+                    inward_direction,
+                    surface_face_mask,
+                )
+                if n_status == "no_exit":
+                    raise ModelSurfaceError(MODEL_SURFACE_THICKNESS_UNKNOWN)
+                if n_status == "hit" and n_depth is not None:
+                    neighbor_depths.append(n_depth)
+            if neighbor_depths:
+                local_depths.append(min(neighbor_depths))
+                continue
+        non_grazing_misses += 1
 
-    # Require a majority of interior sample rays to resolve cleanly so an
-    # isolated seam-grazing ray on a micro-curved or perforated face does not
-    # falsely reject a solid wall, while open/broken geometry still fails.
-    if not local_depths or len(local_depths) * 2 < len(sample_points):
+    # Require strictly more than half of deduplicated interior sample rays to
+    # resolve cleanly AND reject any unexplained non-grazing coverage gap.
+    if (
+        not local_depths
+        or len(local_depths) * 2 <= len(sample_points)
+        or (using_default_tracer and non_grazing_misses > 0)
+    ):
         raise ModelSurfaceError(MODEL_SURFACE_THICKNESS_UNKNOWN)
     return min(local_depths)
 
@@ -734,26 +782,25 @@ def _pattern_xy_bounds_mm(
     return logical_bounds
 
 
-def _surface_ray_depth_mm(
+def _trace_surface_ray_depth(
     triangles: np.ndarray,
     ray_origin: np.ndarray,
     ray_direction: np.ndarray,
     surface_face_mask: np.ndarray | None = None,
-) -> float | None:
-    """Pair the selected surface entry with its first exit.
+) -> tuple[float | None, str]:
+    """Pair the selected surface entry with its first exit and classify misses.
 
-    Signed distances allow the actual surface to lie on either side of the
-    fitted plane. Triangle winding distinguishes entering solid from leaving
-    it, including exits into cavities; an entry is never a back wall.
+    Returns ``(depth_mm, status)`` where ``status`` is one of
+    ``"hit"``, ``"grazing"``, ``"no_entry"``, or ``"no_exit"``.
     """
     edge_a = triangles[:, 1] - triangles[:, 0]
     edge_b = triangles[:, 2] - triangles[:, 0]
     direction = np.broadcast_to(ray_direction, edge_b.shape)
     cross_direction_edge_b = np.cross(direction, edge_b)
     determinant = np.einsum("ij,ij->i", edge_a, cross_direction_edge_b)
-    valid = np.abs(determinant) > 1e-10
+    non_parallel = np.abs(determinant) > 1e-10
     inverse_determinant = np.zeros_like(determinant)
-    inverse_determinant[valid] = 1.0 / determinant[valid]
+    inverse_determinant[non_parallel] = 1.0 / determinant[non_parallel]
 
     origin_delta = ray_origin - triangles[:, 0]
     barycentric_u = inverse_determinant * np.einsum(
@@ -772,27 +819,68 @@ def _surface_ray_depth_mm(
         edge_b,
         origin_cross_edge_a,
     )
-    valid &= barycentric_u >= -1e-9
-    valid &= barycentric_v >= -1e-9
-    valid &= barycentric_u + barycentric_v <= 1.0 + 1e-9
-    valid &= np.isfinite(distance)
+    finite_dist = non_parallel & np.isfinite(distance)
+    valid = (
+        finite_dist
+        & (barycentric_u >= -1e-9)
+        & (barycentric_v >= -1e-9)
+        & (barycentric_u + barycentric_v <= 1.0 + 1e-9)
+    )
+    # Detect numerical seam/edge grazing (within 1e-5 barycentric margin of an
+    # entry/exit triangle edge) so neighborhood resampling is strictly limited
+    # to genuine numerical degeneracies rather than real holes.
+    near_edge = (
+        finite_dist
+        & (barycentric_u >= -1e-5)
+        & (barycentric_v >= -1e-5)
+        & (barycentric_u + barycentric_v <= 1.0 + 1e-5)
+    )
     entry_mask = valid & (determinant > 0.0)
+    near_entry_mask = near_edge & (determinant > 0.0)
     if surface_face_mask is not None:
         entry_mask &= surface_face_mask
+        near_entry_mask &= surface_face_mask
+
     entries = distance[entry_mask]
     if entries.size == 0:
-        return None
+        if np.any(near_entry_mask):
+            return None, "grazing"
+        return None, "no_entry"
+
     # A legacy hand-built footprint without provenance uses the first exterior
     # entry conservatively; a later solid must never substitute for this wall.
     entry = float(np.min(entries))
     exits = distance[valid & (determinant < 0.0) & (distance >= entry - 1e-9)]
     if exits.size == 0:
-        return None
+        near_exits = distance[near_edge & (determinant < 0.0) & (distance >= entry - 1e-5)]
+        if near_exits.size > 0:
+            return None, "grazing"
+        return None, "no_exit"
+
     exit_distance = float(np.min(exits))
     # Exclude empty space above the true surface and material above an inset
     # fitted plane. The overlay is embedded starting at that fitted plane.
     depth = exit_distance - max(entry, 0.0)
-    return max(0.0, depth) if exit_distance - entry > 1e-6 else 0.0
+    return (max(0.0, depth) if exit_distance - entry > 1e-6 else 0.0), "hit"
+
+
+def _surface_ray_depth_mm(
+    triangles: np.ndarray,
+    ray_origin: np.ndarray,
+    ray_direction: np.ndarray,
+    surface_face_mask: np.ndarray | None = None,
+) -> float | None:
+    """Pair the selected surface entry with its first exit."""
+    depth, _status = _trace_surface_ray_depth(
+        triangles,
+        ray_origin,
+        ray_direction,
+        surface_face_mask,
+    )
+    return depth
+
+
+_DEFAULT_SURFACE_RAY_DEPTH_FN = _surface_ray_depth_mm
 
 
 def _pattern_z_bounds_mm(pattern_scene: trimesh.Scene) -> tuple[float, float]:

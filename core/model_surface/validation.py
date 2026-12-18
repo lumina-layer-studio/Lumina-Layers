@@ -15,6 +15,8 @@ MODEL_SURFACE_INSUFFICIENT_THICKNESS = "model_surface_insufficient_thickness"
 MODEL_SURFACE_BOOLEAN_FAILED = "model_surface_boolean_failed"
 MODEL_SURFACE_NO_PLANAR_REGION = "model_surface_no_planar_region"
 MODEL_SURFACE_AREA_TOO_SMALL = "model_surface_area_too_small"
+MODEL_SURFACE_INVALID_FACE_INDEX = "model_surface_invalid_face_index"
+MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED = "model_surface_multi_island_unsupported"
 
 
 def _retriangulate_collinear_faces(mesh: trimesh.Trimesh) -> trimesh.Trimesh:

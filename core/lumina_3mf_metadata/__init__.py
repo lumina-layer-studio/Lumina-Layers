@@ -16,6 +16,7 @@ from .optics import (
 from .schema import (
     LUMINA_MATERIALS_V2_JSON_SCHEMA,
     is_safe_label,
+    is_safe_ref_id,
     normalize_hex_colour,
     normalize_nfc,
     parse_strict_json_bytes,
@@ -79,6 +80,7 @@ __all__ = [
     "evaluate_stage_a_stack",
     "freeze_json_value",
     "is_safe_label",
+    "is_safe_ref_id",
     "linear_to_display_rgb",
     "normalize_hex_colour",
     "normalize_nfc",

@@ -209,18 +209,23 @@ def run(ctx: dict) -> dict:
             },
         )
 
-        _lumina_metadata_eligible = (
-            bool(ctx.get("embed_lumina_materials_metadata", True))
-            and not bool(piece_path)
-            and not bool(plan.split_backing)
-            and not bool(plan.relief)
-            and not bool(ctx.get("batch_preview", False))
-            and str(ctx.get("material_source") or "lut") == "material_archive"
+        from core.material_lut_synthesis import refresh_material_export_identities_for_export
+        from core.pipeline._input_validation_common import is_lumina_materials_metadata_eligible
+
+        _lumina_metadata_eligible = is_lumina_materials_metadata_eligible(
+            ctx,
+            plan=plan,
+            piece_path=piece_path,
         )
         _lumina_metadata_kwargs = {}
         if ctx.get("material_export_identities"):
             if _lumina_metadata_eligible:
-                _lumina_metadata_kwargs["material_export_identities"] = ctx["material_export_identities"]
+                _lumina_metadata_kwargs["material_export_identities"] = (
+                    refresh_material_export_identities_for_export(
+                        ctx["material_export_identities"],
+                        materials_dir=ctx.get("materials_dir"),
+                    )
+                )
                 _lumina_metadata_kwargs["embed_lumina_materials_metadata"] = True
             else:
                 _lumina_metadata_kwargs["embed_lumina_materials_metadata"] = False

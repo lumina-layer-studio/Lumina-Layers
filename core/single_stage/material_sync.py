@@ -139,6 +139,9 @@ _VERIFIED_PACKAGE_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 def has_explicit_profile_export_denial(entry: Mapping[str, Any]) -> bool:
     """Return True when a sync entry explicitly forbids 3MF optical profile sharing."""
+    channel = str(entry.get("channel") or "").strip().lower()
+    if channel == "private":
+        return True
     visibility = str(entry.get("visibility") or "").strip().lower()
     if visibility == "private":
         return True
@@ -150,6 +153,8 @@ def has_explicit_profile_export_denial(entry: Mapping[str, Any]) -> bool:
 def is_verified_public_catalog_revision(entry: Mapping[str, Any]) -> bool:
     """Return True only for verified public catalog revisions without private/deny flags."""
     if has_explicit_profile_export_denial(entry):
+        return False
+    if entry.get("verified_public_catalog") is False:
         return False
     source = str(entry.get("source") or "").strip().lower()
     if source not in {"catalog", "registry_adopted"}:
@@ -660,9 +665,23 @@ def _record_material_sync_entries(
     target_root: Path,
     installed_packages: list[tuple[dict[str, Any], Path]],
     source: str = "package",
+    verified_public_catalog: bool | None = None,
+    verified_package_sha256: str | None = None,
 ) -> None:
     if not installed_packages:
         return
+    is_verified_catalog = (
+        bool(verified_public_catalog)
+        if verified_public_catalog is not None
+        else source in ("catalog", "registry_adopted")
+    )
+    cleaned_verified_sha = (
+        str(verified_package_sha256 or "").strip().lower().removeprefix("sha256:")
+        if verified_package_sha256 is not None
+        else ""
+    )
+    if cleaned_verified_sha and not _VERIFIED_PACKAGE_SHA256_RE.fullmatch(cleaned_verified_sha):
+        cleaned_verified_sha = ""
     now = material_files._now_iso()
     index = _load_material_sync_index(target_root)
     installed = index.setdefault("installed", {})
@@ -695,11 +714,12 @@ def _record_material_sync_entries(
             if source == "package" and backup_source in ("catalog", "registry_adopted")
             else source
         )
-        next_entry = {
+        next_entry: dict[str, Any] = {
             "revision_id": str(package["revision_id"]),
             "content_hash": str(package["content_hash"]),
             "channel": str(package.get("channel") or "manual"),
             "source": entry_source,
+            "verified_public_catalog": is_verified_catalog,
             "local_directory": material_files._relative_directory_name(target_root, destination_dir),
             "display_brand": str(display.get("brand") or ""),
             "display_name": str(display.get("material_name") or destination_dir.name),
@@ -710,9 +730,22 @@ def _record_material_sync_entries(
         raw_visibility = str(package.get("visibility") or "").strip().lower()
         if raw_visibility:
             next_entry["visibility"] = raw_visibility
-        raw_pkg_sha = str(package.get("package_sha256") or "").strip().lower().removeprefix("sha256:")
-        if _VERIFIED_PACKAGE_SHA256_RE.fullmatch(raw_pkg_sha):
-            next_entry["package_sha256"] = raw_pkg_sha
+        if isinstance(package.get("public"), bool):
+            next_entry["public"] = package["public"]
+        if isinstance(package.get("allow_3mf_profile_export"), bool):
+            next_entry["allow_3mf_profile_export"] = package["allow_3mf_profile_export"]
+
+        trusted_pkg_sha = cleaned_verified_sha
+        if not trusted_pkg_sha and is_verified_catalog and source == "registry_adopted":
+            raw_pkg_sha = str(package.get("package_sha256") or "").strip().lower().removeprefix("sha256:")
+            if _VERIFIED_PACKAGE_SHA256_RE.fullmatch(raw_pkg_sha):
+                trusted_pkg_sha = raw_pkg_sha
+        if trusted_pkg_sha:
+            next_entry["package_sha256"] = trusted_pkg_sha
+            next_entry["package_sha256_verified"] = True
+        else:
+            next_entry["package_sha256_verified"] = False
+
         material_revisions[str(next_entry["revision_id"])] = dict(next_entry)
         installed[material_id] = next_entry
     index["last_sync_at"] = now
@@ -766,6 +799,7 @@ def _adopt_existing_local_material_bundle_revision(
         target_root=target_root,
         installed_packages=[(package, candidate_path)],
         source="registry_adopted",
+        verified_public_catalog=True,
     )
     return candidate_path
 

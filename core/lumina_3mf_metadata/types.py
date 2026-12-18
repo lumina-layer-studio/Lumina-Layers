@@ -27,8 +27,6 @@ MAX_JSON_NESTING_DEPTH: int = 32
 
 def freeze_json_value(value: Any) -> Any:
     """Recursively convert mutable dicts/lists into read-only MappingProxyType/tuple."""
-    if isinstance(value, MappingProxyType):
-        return value
     if isinstance(value, Mapping):
         return MappingProxyType({k: freeze_json_value(v) for k, v in value.items()})
     if isinstance(value, list):
@@ -178,6 +176,7 @@ class MaterialExportIdentity:
     profile: StageAOpticalProfile | None = None
     display_label: str | None = None
     allow_profile_export: bool = False
+    profile_export_denied: bool = False
     source_slot_key: str | None = None
     profile_disabled_reason: str | None = None
 

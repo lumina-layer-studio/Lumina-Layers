@@ -716,7 +716,10 @@ def generate_preview_cached(
     _raise_dynamic_material_pipeline_error(ctx)
     if ctx.get("error"):
         return None, None, ctx["error"]
-    return ctx.get("display_image"), ctx.get("cache"), ctx.get("status_msg", "[OK]")
+    cache = ctx.get("cache")
+    if isinstance(cache, dict) and ctx.get("selected_material_revisions_captured") is not None:
+        cache["selected_material_revisions"] = ctx["selected_material_revisions_captured"]
+    return ctx.get("display_image"), cache, ctx.get("status_msg", "[OK]")
 
 
 # ========== Preview Helper Functions ==========

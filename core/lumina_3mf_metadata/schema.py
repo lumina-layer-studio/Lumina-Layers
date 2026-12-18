@@ -33,8 +33,7 @@ _CONTENT_HASH_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _HEX_COLOUR_UPPER_RE = re.compile(r"^#[0-9A-F]{6}([0-9A-F]{2})?$")
 _HEX_COLOUR_ANY_CASE_RE = re.compile(r"^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$")
 _UNSAFE_LABEL_URL_SCHEME_RE = re.compile(r"(?i)(?:[a-z][a-z0-9+.-]*://|\bfile:|\bmailto:|\bdata:)")
-_UNSAFE_LABEL_QUERY_RE = re.compile(r"\?[^\s]*=")
-_UNSAFE_LABEL_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_UNSAFE_LABEL_QUERY_RE = re.compile(r"\?[^\s]+")
 
 _NATIVE_ALLOWED_KEYS: frozenset[str] = frozenset(
     {"filament_type", "filament_settings_id", "filament_ids", "filament_colour"}
@@ -153,9 +152,31 @@ def normalize_hex_colour(value: str) -> str | None:
     return cleaned.upper()
 
 
+def _is_utf8_encodable(value: str) -> bool:
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _has_surrogate_or_control(value: str) -> bool:
+    for ch in value:
+        code = ord(ch)
+        if 0xD800 <= code <= 0xDFFF:
+            return True
+        if code <= 0x1F or 0x7F <= code <= 0x9F:
+            return True
+        if unicodedata.category(ch) == "Cc":
+            return True
+    return False
+
+
 def is_safe_label(value: str) -> bool:
-    """Return True when ``value`` is safe human-readable display text (no paths, URLs, or query strings)."""
+    """Return True when ``value`` is safe human-readable display text (no paths, URLs, query strings, or control/surrogate chars)."""
     if not isinstance(value, str):
+        return False
+    if not _is_utf8_encodable(value):
         return False
     if "/" in value or "\\" in value or ".." in value:
         return False
@@ -163,14 +184,31 @@ def is_safe_label(value: str) -> bool:
         return False
     if _UNSAFE_LABEL_QUERY_RE.search(value):
         return False
-    if _UNSAFE_LABEL_CTRL_RE.search(value):
+    if _has_surrogate_or_control(value):
+        return False
+    return True
+
+
+def is_safe_ref_id(value: str) -> bool:
+    """Return True when ``value`` is a safe material_id or revision_id (no paths, URLs, query fragments, control chars, or surrogates)."""
+    if not isinstance(value, str):
+        return False
+    if not (1 <= len(value) <= MAX_ID_LENGTH):
+        return False
+    if not _is_utf8_encodable(value):
+        return False
+    if "/" in value or "\\" in value or ".." in value or "?" in value:
+        return False
+    if _UNSAFE_LABEL_URL_SCHEME_RE.search(value):
+        return False
+    if _has_surrogate_or_control(value):
         return False
     return True
 
 
 def sanitize_safe_label(value: Any) -> str | None:
     """Return NFC-normalized safe display text within MAX_LABEL_LENGTH, or None if unsafe/empty."""
-    if not isinstance(value, str):
+    if not isinstance(value, str) or not _is_utf8_encodable(value):
         return None
     normalized = normalize_nfc(value).strip()
     if not normalized or not is_safe_label(normalized):
@@ -283,6 +321,11 @@ def parse_strict_json_bytes(
             f"max_bytes must be an integer in [1, {LUMINA_MATERIALS_MAX_BYTES}]",
             code="invalid_max_bytes",
         )
+    if not isinstance(max_depth, int) or isinstance(max_depth, bool) or not (1 <= max_depth <= MAX_JSON_NESTING_DEPTH):
+        raise ValidationError(
+            f"max_depth must be an integer in [1, {MAX_JSON_NESTING_DEPTH}]",
+            code="invalid_max_depth",
+        )
     if not isinstance(raw, (bytes, bytearray)):
         raise ValidationError("Metadata payload must be bytes", code="invalid_bytes")
     if len(raw) > max_bytes:
@@ -317,6 +360,12 @@ def parse_strict_json_bytes(
 def _validate_id(value: Any, *, field_path: str, nfc: bool = False) -> str:
     if not isinstance(value, str):
         raise ValidationError(f"{field_path} must be a non-empty string", code="invalid_id", path=field_path)
+    if not _is_utf8_encodable(value):
+        raise ValidationError(
+            f"{field_path} contains non-UTF-8-encodable surrogate characters",
+            code="invalid_utf8_text",
+            path=field_path,
+        )
     normalized = normalize_nfc(value) if nfc else value
     if not (1 <= len(normalized) <= MAX_ID_LENGTH):
         raise ValidationError(
@@ -325,6 +374,17 @@ def _validate_id(value: Any, *, field_path: str, nfc: bool = False) -> str:
             path=field_path,
         )
     return normalized
+
+
+def _validate_ref_id(value: Any, *, field_path: str) -> str:
+    validated = _validate_id(value, field_path=field_path)
+    if not is_safe_ref_id(validated):
+        raise ValidationError(
+            f"{field_path} contains forbidden path, URL, query, or control content",
+            code="unsafe_ref_id",
+            path=field_path,
+        )
+    return validated
 
 
 def _validate_rgb_triple(
@@ -433,8 +493,8 @@ def _validate_ref(raw: Any, *, field_path: str) -> MaterialRef:
             code="missing_ref_identity",
             path=field_path,
         )
-    material_id = _validate_id(raw["material_id"], field_path=f"{field_path}.material_id")
-    revision_id = _validate_id(raw["revision_id"], field_path=f"{field_path}.revision_id")
+    material_id = _validate_ref_id(raw["material_id"], field_path=f"{field_path}.material_id")
+    revision_id = _validate_ref_id(raw["revision_id"], field_path=f"{field_path}.revision_id")
 
     content_hash: str | None = None
     if "content_hash" in raw:
@@ -611,13 +671,32 @@ def validate_v2_document_dict(data: Any) -> LuminaMaterialsDocument:
         label: str | None = None
         if "label" in raw_slot:
             raw_label = raw_slot["label"]
-            if not isinstance(raw_label, str) or len(raw_label) > MAX_LABEL_LENGTH:
+            if not isinstance(raw_label, str):
                 raise ValidationError(
                     f"{slot_path}.label must be a string with length <= {MAX_LABEL_LENGTH}",
                     code="invalid_label",
                     path=f"{slot_path}.label",
                 )
-            label = normalize_nfc(raw_label)
+            if not _is_utf8_encodable(raw_label):
+                raise ValidationError(
+                    f"{slot_path}.label contains non-UTF-8-encodable surrogate characters",
+                    code="invalid_utf8_text",
+                    path=f"{slot_path}.label",
+                )
+            normalized_label = normalize_nfc(raw_label)
+            if len(normalized_label) > MAX_LABEL_LENGTH:
+                raise ValidationError(
+                    f"{slot_path}.label must be a string with length <= {MAX_LABEL_LENGTH}",
+                    code="invalid_label",
+                    path=f"{slot_path}.label",
+                )
+            if not is_safe_label(normalized_label):
+                raise ValidationError(
+                    f"{slot_path}.label contains forbidden path, URL, query, or control content",
+                    code="unsafe_label",
+                    path=f"{slot_path}.label",
+                )
+            label = normalized_label
 
         validated_slots.append(
             SlotMetadata(
@@ -707,6 +786,12 @@ def serialize_v2_document_dict(doc: LuminaMaterialsDocument) -> dict[str, Any]:
                     code="invalid_label",
                     path=f"{slot_path}.label",
                 )
+            if not _is_utf8_encodable(slot.label):
+                raise ValidationError(
+                    f"{slot_path}.label contains non-UTF-8-encodable surrogate characters",
+                    code="invalid_utf8_text",
+                    path=f"{slot_path}.label",
+                )
             normalized_label = normalize_nfc(slot.label)
             if len(normalized_label) > MAX_LABEL_LENGTH:
                 raise ValidationError(
@@ -716,7 +801,7 @@ def serialize_v2_document_dict(doc: LuminaMaterialsDocument) -> dict[str, Any]:
                 )
             if not is_safe_label(normalized_label):
                 raise ValidationError(
-                    f"{slot_path}.label contains forbidden path, URL, or query content",
+                    f"{slot_path}.label contains forbidden path, URL, query, or control content",
                     code="unsafe_label",
                     path=f"{slot_path}.label",
                 )

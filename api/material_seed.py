@@ -299,6 +299,8 @@ def _import_seed_entry(path: Path, package: dict[str, Any], row: dict[str, Any],
             selected_material_id=row["resource_id"], selected_revision_id=row["revision_id"],
             selected_display=row["display"],
             selected_channel=package.get("channel"),
+            verified_public_catalog=True,
+            verified_package_sha256=hashlib.sha256(selected_path.read_bytes()).hexdigest(),
         )
 
 
@@ -322,6 +324,8 @@ def _install_material_seed(target_root: Path) -> dict[str, Any] | None:
             result = import_saved_stage_a_material_archives(
                 archive_path=str(seed_path),
                 materials_dir=str(target_root),
+                verified_public_catalog=True,
+                verified_package_sha256=hashlib.sha256(seed_path.read_bytes()).hexdigest(),
             )
         return {
             "seed_source": seed_source,

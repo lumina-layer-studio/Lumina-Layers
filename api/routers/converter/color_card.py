@@ -262,6 +262,7 @@ async def generate_color_card(
             body.enable_wipe_tower_auto_placement
         ),
         "material_source": session_material_source,
+        "embed_lumina_materials_metadata": False,
     }
     if session_material_source == "material_archive":
         selected_materials = session_data.get("selected_materials") or []

@@ -45,6 +45,7 @@ from core.lumina_3mf_metadata import (
     SlotMetadata,
     ValidationError,
     build_lumina_materials_v2_bytes,
+    is_safe_ref_id,
     normalize_hex_colour,
     normalize_nfc,
     sanitize_safe_label,
@@ -1587,9 +1588,25 @@ class Slicer3MFWriter:
             if native.is_empty():
                 continue
             ref = identity.to_material_ref()
+            if ref is not None and (
+                not is_safe_ref_id(ref.material_id)
+                or not is_safe_ref_id(ref.revision_id)
+            ):
+                log.warning(
+                    "Omitted unsafe material ref for slot %d without rewriting ID",
+                    slot_index_0based + 1,
+                    extra={
+                        "event": "bambu_3mf_lumina_material_ref_omitted",
+                        "path": self.output_path,
+                        "slot_1based": slot_index_0based + 1,
+                        "reason": "unsafe_ref_id",
+                    },
+                )
+                ref = None
             profile = (
                 identity.profile
                 if identity.profile is not None
+                and not identity.profile_export_denied
                 and (identity.allow_profile_export or self.include_private_material_profiles)
                 else None
             )

@@ -773,6 +773,8 @@ class PreparedMaterialArchive:
         selected_display: dict[str, Any] | None = None,
         selected_channel: str | None = None,
         preserve_internal_paths: bool = False,
+        verified_public_catalog: bool = False,
+        verified_package_sha256: str | None = None,
     ) -> MaterialArchiveImportResult:
         from core.material_lut_synthesis import load_material_params, validate_stage_a_solver_parameters
         target_root = Path(materials_dir or material_files.MATERIALS_DIR)
@@ -868,6 +870,8 @@ class PreparedMaterialArchive:
                 target_root=target_root,
                 installed_packages=installed_packages,
                 source="catalog" if selected_material_id else "package",
+                verified_public_catalog=bool(verified_public_catalog),
+                verified_package_sha256=verified_package_sha256,
             )
             material_files._invalidate_material_library_cache(target_root)
         except Exception:
@@ -1010,6 +1014,8 @@ def import_saved_stage_a_material_archives(
     selected_display: dict[str, Any] | None = None,
     selected_channel: str | None = None,
     preserve_internal_paths: bool = False,
+    verified_public_catalog: bool = False,
+    verified_package_sha256: str | None = None,
 ) -> MaterialArchiveImportResult:
     """Import a validated, staged archive into the local library."""
     target_root = Path(materials_dir or material_files.MATERIALS_DIR)
@@ -1021,6 +1027,8 @@ def import_saved_stage_a_material_archives(
         return prepared.install(
             materials_dir=str(target_root), selected_display=selected_display,
             selected_channel=selected_channel, preserve_internal_paths=preserve_internal_paths,
+            verified_public_catalog=verified_public_catalog,
+            verified_package_sha256=verified_package_sha256,
         )
 
 

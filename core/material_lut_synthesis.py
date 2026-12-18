@@ -17,8 +17,9 @@ import json
 import logging
 import math
 import re
+from dataclasses import replace
 from pathlib import Path, PureWindowsPath
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 
@@ -265,7 +266,10 @@ def _extract_optional_non_negative_triple(raw_value: Any) -> tuple[float, float,
     for item in raw_value:
         if isinstance(item, bool) or not isinstance(item, (int, float)):
             return None
-        num = float(item)
+        try:
+            num = float(item)
+        except OverflowError:
+            return None
         if not math.isfinite(num) or num < 0.0:
             return None
         out.append(num)
@@ -350,7 +354,18 @@ def _resolve_material_export_identity(
                 if material_sync._material_sync_signature(raw_entry) != (normalized_dir, content_hash):
                     return
                 raw_pkg_sha = str(raw_entry.get("package_sha256") or "").strip().lower().removeprefix("sha256:")
-                cand_pkg_sha = raw_pkg_sha if _PACKAGE_SHA256_RE.fullmatch(raw_pkg_sha) else None
+                pkg_sha_trusted = (
+                    raw_entry.get("package_sha256_verified") is True
+                    or (
+                        raw_entry.get("package_sha256_verified") is not False
+                        and raw_entry.get("verified_public_catalog") is not False
+                    )
+                )
+                cand_pkg_sha = (
+                    raw_pkg_sha
+                    if pkg_sha_trusted and _PACKAGE_SHA256_RE.fullmatch(raw_pkg_sha)
+                    else None
+                )
                 cand_deny = material_sync.has_explicit_profile_export_denial(raw_entry)
                 cand_public = material_sync.is_verified_public_catalog_revision(raw_entry)
                 key = (cand_mid, cand_rev)
@@ -413,6 +428,8 @@ def _resolve_material_export_identity(
         )
 
     black_c0 = None if has_ambiguous_multi_channel else _extract_optional_black_c0(stage_a)
+    if black_c0 is None and profile_disabled_reason is None:
+        profile_disabled_reason = "missing_or_invalid_black_c0"
     profile: StageAOpticalProfile | None = None
     if black_c0 is not None:
         profile = StageAOpticalProfile(
@@ -454,6 +471,7 @@ def _resolve_material_export_identity(
         profile=profile,
         display_label=normalized_label,
         allow_profile_export=allow_profile_export,
+        profile_export_denied=explicit_deny,
         source_slot_key=directory_name,
         profile_disabled_reason=profile_disabled_reason,
     )
@@ -625,6 +643,137 @@ def build_material_export_identities(
         if material.export_identity is not None:
             pairs.append((name, material.export_identity))
     return tuple(pairs)
+
+
+def refresh_material_export_identity_live(
+    identity: MaterialExportIdentity,
+    *,
+    materials_dir: str | None = None,
+) -> MaterialExportIdentity:
+    """Re-check live disk sync/archive sharing permissions for a locked revision right before 3MF write.
+
+    If permission was revoked or tightened during conversion, immediately strip the optical profile
+    and tighten ``allow_profile_export`` / ``profile_export_denied`` while preserving the valid ``ref``.
+    """
+    from core.single_stage import material_files, material_sync
+
+    if identity.profile_export_denied:
+        return replace(
+            identity,
+            allow_profile_export=False,
+            profile_export_denied=True,
+            profile=None,
+        )
+
+    root = Path(materials_dir or MATERIALS_DIR)
+    found_live_evidence = False
+    live_sync_deny = False
+    live_public_catalog = False
+    live_archive_deny = False
+    live_explicit_share = False
+
+    # 1. Re-read live sync index from disk for the locked (material_id, revision_id) or (dir, content_hash).
+    sync_index = material_sync._load_material_sync_index(root)
+    if isinstance(sync_index, dict):
+        matched_entries: list[dict[str, Any]] = []
+        installed = sync_index.get("installed")
+        revisions_map = sync_index.get("revisions")
+
+        if identity.material_id and identity.revision_id:
+            if isinstance(revisions_map, dict):
+                mat_revs = revisions_map.get(identity.material_id)
+                if isinstance(mat_revs, dict):
+                    rev_entry = mat_revs.get(identity.revision_id)
+                    if isinstance(rev_entry, dict):
+                        matched_entries.append(rev_entry)
+            if isinstance(installed, dict):
+                inst_entry = installed.get(identity.material_id)
+                if isinstance(inst_entry, dict) and str(inst_entry.get("revision_id") or "").strip() == identity.revision_id:
+                    matched_entries.append(inst_entry)
+        elif identity.source_slot_key and identity.content_hash:
+            try:
+                norm_dir = material_files._normalize_relative_directory_name(identity.source_slot_key)
+            except ValueError:
+                norm_dir = None
+            if norm_dir is not None:
+                sig = (norm_dir, identity.content_hash)
+                if isinstance(revisions_map, dict):
+                    for mat_revs in revisions_map.values():
+                        if isinstance(mat_revs, dict):
+                            for raw_entry in mat_revs.values():
+                                if isinstance(raw_entry, dict) and material_sync._material_sync_signature(raw_entry) == sig:
+                                    matched_entries.append(raw_entry)
+                if isinstance(installed, dict):
+                    for raw_entry in installed.values():
+                        if isinstance(raw_entry, dict) and material_sync._material_sync_signature(raw_entry) == sig:
+                            matched_entries.append(raw_entry)
+
+        if matched_entries:
+            found_live_evidence = True
+            # If any matching sync record for this locked revision denies export, denial wins.
+            live_sync_deny = any(material_sync.has_explicit_profile_export_denial(e) for e in matched_entries)
+            # Authoritative entry (installed if present, else last revision entry) determines public catalog status.
+            live_public_catalog = (
+                not live_sync_deny
+                and material_sync.is_verified_public_catalog_revision(matched_entries[-1])
+            )
+
+    # 2. Re-read live material.json from disk for explicit archive visibility/share/deny flags.
+    if identity.source_slot_key:
+        try:
+            material_dir = material_files.resolve_saved_material_dir(root, identity.source_slot_key)
+            archive_path = material_dir / "material.json"
+            if archive_path.is_file():
+                archive = material_files._load_json_object(
+                    archive_path,
+                    "Material archive unreadable during live permission re-check",
+                )
+                found_live_evidence = True
+                archive_visibility = str(archive.get("visibility") or "").strip().lower()
+                live_archive_deny = (
+                    archive_visibility == "private"
+                    or archive.get("public") is False
+                    or archive.get("allow_3mf_profile_export") is False
+                )
+                live_explicit_share = bool(
+                    not live_archive_deny
+                    and (
+                        archive.get("allow_3mf_profile_export") is True
+                        or archive.get("public") is True
+                    )
+                )
+        except (FileNotFoundError, OSError, ValueError):
+            pass
+
+    if not found_live_evidence:
+        return identity
+
+    final_denied = bool(identity.profile_export_denied or live_sync_deny or live_archive_deny)
+    final_allow = bool(
+        not final_denied
+        and identity.allow_profile_export
+        and (live_public_catalog or live_explicit_share)
+    )
+    if final_denied or not final_allow:
+        return replace(
+            identity,
+            allow_profile_export=False,
+            profile_export_denied=final_denied,
+            profile=None,
+        )
+    return identity
+
+
+def refresh_material_export_identities_for_export(
+    identities: Sequence[tuple[str, MaterialExportIdentity]],
+    *,
+    materials_dir: str | None = None,
+) -> tuple[tuple[str, MaterialExportIdentity], ...]:
+    """Re-verify live permissions for all export identities immediately prior to 3MF packaging."""
+    return tuple(
+        (slot_name, refresh_material_export_identity_live(identity, materials_dir=materials_dir))
+        for slot_name, identity in identities
+    )
 
 
 def capture_locked_material_revisions(

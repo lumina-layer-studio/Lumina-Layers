@@ -2532,6 +2532,7 @@ async def convert_generate(
         "material_min_layer_count": dynamic_material_settings[1],
         "material_max_layer_count": dynamic_material_settings[2],
         "material_delta_e00_tolerance": dynamic_material_settings[3],
+        **({"embed_lumina_materials_metadata": False} if generated_color_card_svg else {}),
     }
     cached_scale = cache.get("pixel_scale")
     if (

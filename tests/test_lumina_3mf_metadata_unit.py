@@ -1047,13 +1047,14 @@ def test_p1_2_history_revisions_cross_name_conflict_and_unverified_package_sha25
                     "revision_id": "rev_h1",
                     "content_hash": ch_h1,
                     "channel": "official",
-                    "package_sha256": "1" * 64,
                     "display": {"material_name": "Red H1"},
                 },
                 dir_h1,
             )
         ],
         source="catalog",
+        verified_public_catalog=True,
+        verified_package_sha256="1" * 64,
     )
     material_sync._record_material_sync_entries(
         target_root=tmp_path,
@@ -1064,13 +1065,14 @@ def test_p1_2_history_revisions_cross_name_conflict_and_unverified_package_sha25
                     "revision_id": "rev_h2",
                     "content_hash": ch_h2,
                     "channel": "official",
-                    "package_sha256": "2" * 64,
                     "display": {"material_name": "Red H2"},
                 },
                 dir_h2,
             )
         ],
         source="catalog",
+        verified_public_catalog=True,
+        verified_package_sha256="2" * 64,
     )
     p1 = load_material_params("hist/red_h1", materials_dir=str(tmp_path))
     p2 = load_material_params("hist/red_h2", materials_dir=str(tmp_path))
@@ -1477,3 +1479,741 @@ def test_p1_6_untrusted_zip_and_json_bounds_strict_v1_and_expm1() -> None:
     )
     res_expm1 = evaluate_stage_a_stack([StageALayer(extreme_small_kt, 1e-12)], backing_rgb=(0.0, 0.0, 0.0))
     assert math.isclose(res_expm1.linear_rgb[0], 1e-3, rel_tol=1e-12, abs_tol=1e-15)
+
+
+# ---------------------------------------------------------------------------
+# 13. R3 Regressions: 1 P0 + 6 P1 + 2 Defensive Boundaries
+# ---------------------------------------------------------------------------
+
+
+def _export_and_repack_bundle_with_overrides(
+    src_root: Path,
+    dir_name: str,
+    out_zip: Path,
+    package_overrides: dict,
+) -> Path:
+    """Export a real Studio material archive ZIP and patch lumina_material_bundle.json package fields."""
+    from core.single_stage.material_library import export_saved_stage_a_material_archives
+
+    exported = export_saved_stage_a_material_archives(
+        directory_names=[dir_name],
+        materials_dir=str(src_root),
+    )
+    raw_zip = Path(exported.archive_path)
+    try:
+        with zipfile.ZipFile(raw_zip, "r") as zin, zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+                if item.filename.endswith("lumina_material_bundle.json"):
+                    manifest = json.loads(data.decode("utf-8"))
+                    for pkg in manifest.get("packages", []):
+                        pkg.update(package_overrides)
+                    data = json.dumps(manifest).encode("utf-8")
+                zout.writestr(item, data)
+    finally:
+        raw_zip.unlink(missing_ok=True)
+    return out_zip
+
+
+def test_r3_p0_explicit_denial_untrusted_source_and_live_s09_revocation(tmp_path: Path) -> None:
+    from PIL import Image
+    from core.converter import convert_image_to_3d
+    from core.single_stage import material_package, material_sync
+    from core.single_stage.material_library import import_saved_stage_a_material_archives
+
+    # Case A: channel=private (no visibility) + archive public=True & allow_3mf_profile_export=True
+    src_a = tmp_path / "src_a"
+    _write_test_material_archive(
+        src_a,
+        "red_priv_ch",
+        material_name="Red Private Channel",
+        e_vec=[0.8, 0.15, 0.1],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={"public": True, "allow_3mf_profile_export": True},
+    )
+    zip_a = _export_and_repack_bundle_with_overrides(
+        src_a, "red_priv_ch", tmp_path / "bundle_a.zip", {"channel": "private"}
+    )
+    dst_a = tmp_path / "dst_a"
+    import_saved_stage_a_material_archives(archive_path=str(zip_a), materials_dir=str(dst_a))
+    mat_a = load_material_params("red_priv_ch", materials_dir=str(dst_a))
+    assert mat_a.export_identity is not None
+    assert mat_a.export_identity.profile_export_denied is True
+    assert mat_a.export_identity.allow_profile_export is False
+
+    # Even direct writer call with include_private_material_profiles=True MUST NOT override explicit denial!
+    out_a = tmp_path / "out_a.3mf"
+    export_scene_with_bambu_metadata(
+        scene=_make_simple_scene(["Red Private Channel"]),
+        output_path=str(out_a),
+        slot_names=["Red Private Channel"],
+        preview_colors={0: [200, 40, 25, 255]},
+        project_slot_names=["Red Private Channel"],
+        material_export_identities=[("Red Private Channel", mat_a.export_identity)],
+        include_private_material_profiles=True,
+    )
+    parsed_a = read_lumina_materials_from_3mf_bytes(out_a.read_bytes())
+    assert parsed_a is not None and parsed_a.document is not None
+    assert parsed_a.document.slots[0].profile is None
+
+    # Case B: Ordinary import self-claiming catalog_source=catalog, channel=official, visibility=public (no archive allow)
+    src_b = tmp_path / "src_b"
+    _write_test_material_archive(
+        src_b,
+        "red_spoof_pub",
+        material_name="Red Spoof Public",
+        e_vec=[0.8, 0.15, 0.1],
+        black_c0=[0.02, 0.02, 0.02],
+    )
+    zip_b = _export_and_repack_bundle_with_overrides(
+        src_b,
+        "red_spoof_pub",
+        tmp_path / "bundle_b.zip",
+        {"catalog_source": "catalog", "channel": "official", "visibility": "public"},
+    )
+    dst_b = tmp_path / "dst_b"
+    import_saved_stage_a_material_archives(archive_path=str(zip_b), materials_dir=str(dst_b))
+    mat_b = load_material_params("red_spoof_pub", materials_dir=str(dst_b))
+    assert mat_b.export_identity is not None
+    assert mat_b.export_identity.allow_profile_export is False
+
+    # Case C & D: Single-flag package denials (allow_3mf_profile_export=False, public=False) override archive public=True
+    for tag, deny_override in (
+        ("deny_allow_flag", {"allow_3mf_profile_export": False, "channel": "official"}),
+        ("deny_public_flag", {"public": False, "channel": "official"}),
+    ):
+        src_d = tmp_path / f"src_{tag}"
+        _write_test_material_archive(
+            src_d,
+            tag,
+            material_name=f"Mat {tag}",
+            e_vec=[0.8, 0.15, 0.1],
+            black_c0=[0.02, 0.02, 0.02],
+            extra_archive_fields={"public": True},
+        )
+        zip_d = _export_and_repack_bundle_with_overrides(
+            src_d, tag, tmp_path / f"{tag}.zip", deny_override
+        )
+        dst_d = tmp_path / f"dst_{tag}"
+        import_saved_stage_a_material_archives(archive_path=str(zip_d), materials_dir=str(dst_d))
+        mat_d = load_material_params(tag, materials_dir=str(dst_d))
+        assert mat_d.export_identity is not None
+        assert mat_d.export_identity.profile_export_denied is True
+        assert mat_d.export_identity.allow_profile_export is False
+
+        out_d = tmp_path / f"out_{tag}.3mf"
+        export_scene_with_bambu_metadata(
+            scene=_make_simple_scene([f"Mat {tag}"]),
+            output_path=str(out_d),
+            slot_names=[f"Mat {tag}"],
+            preview_colors={0: [200, 40, 25, 255]},
+            project_slot_names=[f"Mat {tag}"],
+            material_export_identities=[(f"Mat {tag}", mat_d.export_identity)],
+            include_private_material_profiles=True,
+        )
+        parsed_d = read_lumina_materials_from_3mf_bytes(out_d.read_bytes())
+        assert parsed_d is not None and parsed_d.document is not None
+        assert parsed_d.document.slots[0].profile is None
+
+    # Case E: Live revocation during S09 progress callback strips profile from THIS very 3MF export!
+    live_root = tmp_path / "live_revoke"
+    red_dir = _write_test_material_archive(
+        live_root,
+        "red_live",
+        material_name="Red Live",
+        e_vec=[0.8, 0.15, 0.1],
+        black_c0=[0.02, 0.02, 0.02],
+    )
+    white_dir = _write_test_material_archive(
+        live_root,
+        "white_live",
+        material_name="White Live",
+        e_vec=[0.95, 0.95, 0.95],
+        black_c0=[0.02, 0.02, 0.02],
+    )
+    ch_red = material_package._local_material_content_hash(
+        red_dir, json.loads((red_dir / "material.json").read_text(encoding="utf-8"))
+    )
+    ch_white = material_package._local_material_content_hash(
+        white_dir, json.loads((white_dir / "material.json").read_text(encoding="utf-8"))
+    )
+    material_sync._record_material_sync_entries(
+        target_root=live_root,
+        installed_packages=[
+            (
+                {
+                    "material_id": "mat_red_live",
+                    "revision_id": "rev_live_1",
+                    "content_hash": ch_red,
+                    "channel": "official",
+                    "visibility": "public",
+                    "display": {"material_name": "Red Live"},
+                },
+                red_dir,
+            ),
+            (
+                {
+                    "material_id": "mat_white_live",
+                    "revision_id": "rev_white_1",
+                    "content_hash": ch_white,
+                    "channel": "official",
+                    "visibility": "public",
+                    "display": {"material_name": "White Live"},
+                },
+                white_dir,
+            ),
+        ],
+        source="catalog",
+        verified_public_catalog=True,
+    )
+    img_path = tmp_path / "live_10mm.png"
+    Image.new("RGB", (16, 16), (220, 40, 30)).save(img_path)
+
+    revoked_flag = {"done": False}
+
+    def _on_progress(fraction: float, desc: str = "") -> None:
+        if not revoked_flag["done"] and ("3mf" in str(desc).lower() or "export" in str(desc).lower() or fraction >= 0.8):
+            idx_path = live_root / "_sync" / "index.json"
+            idx_data = json.loads(idx_path.read_text(encoding="utf-8"))
+            idx_data["installed"]["mat_red_live"]["visibility"] = "private"
+            idx_data["revisions"]["mat_red_live"]["rev_live_1"]["visibility"] = "private"
+            idx_path.write_text(json.dumps(idx_data), encoding="utf-8")
+            revoked_flag["done"] = True
+
+    from config import ModelingMode
+
+    out_3mf, _glb, _prev, status_msg, _recipe = convert_image_to_3d(
+        image_path=str(img_path),
+        lut_path="__material_archive__",
+        target_width_mm=10.0,
+        spacer_thick=0.4,
+        structure_mode="Single-sided",
+        color_mode="4-Color",
+        add_loop=False,
+        loop_width=0,
+        loop_length=0,
+        loop_hole=0,
+        loop_pos=None,
+        modeling_mode=ModelingMode.HIGH_FIDELITY,
+        material_source="material_archive",
+        materials_dir=str(live_root),
+        selected_materials=["red_live", "white_live"],
+        material_layer_count=5,
+        material_layer_height_mm=0.08,
+        progress=_on_progress,
+    )
+    assert revoked_flag["done"] is True
+    assert out_3mf and Path(out_3mf).is_file(), status_msg
+    parsed_live = read_lumina_materials_from_3mf_bytes(Path(out_3mf).read_bytes())
+    assert parsed_live is not None and parsed_live.document is not None
+    red_slots = [s for s in parsed_live.document.slots if s.ref and s.ref.material_id == "mat_red_live"]
+    assert len(red_slots) == 1
+    assert red_slots[0].profile is None  # Revoked during S09 -> omitted in THIS export!
+
+
+def test_r3_p1_1_ref_id_and_read_write_label_validation(tmp_path: Path) -> None:
+    from core.lumina_3mf_metadata import is_safe_label, is_safe_ref_id, sanitize_safe_label
+
+    # 1. Unsafe ref IDs rejected by is_safe_ref_id and by read-side parser, omitted by writer without rewriting.
+    assert is_safe_ref_id("folder/private") is False
+    assert is_safe_ref_id("https://example.invalid/?key=demo") is False
+    assert is_safe_ref_id("rev_\ud800") is False
+    assert is_safe_ref_id("rev\x81id") is False
+    assert is_safe_ref_id("mat_valid-1.0") is True
+
+    doc_bad_ref = _valid_v2_doc_dict()
+    doc_bad_ref["slots"][0]["ref"]["revision_id"] = "https://example.invalid/?key=demo"
+    with pytest.raises(ValidationError) as exc_ref:
+        parse_lumina_materials_bytes(json.dumps(doc_bad_ref).encode("utf-8"))
+    assert exc_ref.value.code == "unsafe_ref_id"
+
+    out_unsafe_ref = tmp_path / "unsafe_ref.3mf"
+    export_scene_with_bambu_metadata(
+        scene=_make_simple_scene(["White"]),
+        output_path=str(out_unsafe_ref),
+        slot_names=["White"],
+        preview_colors={0: [255, 255, 255, 255]},
+        project_slot_names=["White"],
+        material_export_identities=[
+            (
+                "White",
+                MaterialExportIdentity(
+                    material_id="folder/private",
+                    revision_id="https://example.invalid/?key=demo",
+                    content_hash=_VALID_CONTENT_HASH,
+                    profile=StageAOpticalProfile(
+                        E=(0.5, 0.5, 0.5),
+                        k_per_mm=(10.0, 10.0, 10.0),
+                        white_c0=(0.95, 0.95, 0.95),
+                        black_c0=(0.02, 0.02, 0.02),
+                    ),
+                    allow_profile_export=True,
+                    display_label="Safe White",
+                ),
+            )
+        ],
+    )
+    parsed_unsafe_ref = read_lumina_materials_from_3mf_bytes(out_unsafe_ref.read_bytes())
+    assert parsed_unsafe_ref is not None and parsed_unsafe_ref.document is not None
+    assert parsed_unsafe_ref.document.slots[0].ref is None  # Omitted, NOT rewritten!
+    assert parsed_unsafe_ref.document.slots[0].profile is not None
+
+    # 2. Unsafe labels rejected identically on BOTH write side and read side (including U+0081, U+0001, red?key).
+    for bad_label in (
+        "Red\x81Name",
+        "Red\x01Name",
+        "red?key",
+        "x?token=demo",
+        "path/to/file",
+        "https://example.invalid/a",
+        "file:///etc/passwd",
+    ):
+        assert is_safe_label(bad_label) is False
+        assert sanitize_safe_label(bad_label) is None
+        doc_bad_lbl = _valid_v2_doc_dict()
+        doc_bad_lbl["slots"][0]["label"] = bad_label
+        with pytest.raises(ValidationError) as exc_lbl:
+            parse_lumina_materials_bytes(json.dumps(doc_bad_lbl).encode("utf-8"))
+        assert exc_lbl.value.code == "unsafe_label"
+
+
+def test_r3_p1_2_preview_route_worker_lock_and_custom_stage_a_params_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi.testclient import TestClient
+    from PIL import Image
+    import api.routers.converter.preview as preview_router
+    import api.routers.converter.generate as generate_router
+    from api.app import app
+    from api.workers.converter_workers import worker_generate_preview
+    from core.material_lut_provider import load_materials
+
+    # Part A: Custom stage_a_params_file ("params/custom.json") must invalidate hot cache on disk edit.
+    custom_root = tmp_path / "custom_params_lib"
+    mat_dir = _write_test_material_archive(
+        custom_root,
+        "custom_red",
+        material_name="Custom Red",
+        e_vec=[0.85, 0.1, 0.1],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={"stage_a_params_file": "params/custom.json"},
+    )
+    (mat_dir / "params").mkdir(parents=True, exist_ok=True)
+    custom_params_path = mat_dir / "params" / "custom.json"
+    custom_params_path.write_text((mat_dir / "stage_A_parameters.json").read_text(encoding="utf-8"), encoding="utf-8")
+    (mat_dir / "stage_A_parameters.json").unlink()
+
+    hot_before = load_materials(["custom_red"], materials_dir=str(custom_root), use_cache=True)
+    assert hot_before[0].E[0] == pytest.approx(0.85)
+    hash_before = hot_before[0].export_identity.content_hash if hot_before[0].export_identity else None
+
+    # Mutate only params/custom.json E[0] -> 0.20
+    params_obj = json.loads(custom_params_path.read_text(encoding="utf-8"))
+    params_obj["parameters"]["channels"][0]["E"][0] = 0.20
+    custom_params_path.write_text(json.dumps(params_obj), encoding="utf-8")
+
+    hot_after = load_materials(["custom_red"], materials_dir=str(custom_root), use_cache=True)
+    assert hot_after[0].E[0] == pytest.approx(0.20)
+    hash_after = hot_after[0].export_identity.content_hash if hot_after[0].export_identity else None
+    assert hash_after != hash_before
+
+    # Part B: Real /api/convert/preview route with inline production worker; swap disk AFTER worker returns
+    # and BEFORE route stores session lock -> session lock MUST keep rev_before and /generate MUST return 409!
+    race_root = tmp_path / "race_lib"
+    race_dir = _write_test_material_archive(
+        race_root,
+        "race_red",
+        material_name="Race Red",
+        e_vec=[0.85, 0.1, 0.1],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={"material_id": "mat_race", "revision_id": "rev_before"},
+    )
+    _write_test_material_archive(
+        race_root,
+        "race_white",
+        material_name="Race White",
+        e_vec=[0.95, 0.95, 0.95],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={"material_id": "mat_race_w", "revision_id": "rev_w1"},
+    )
+
+    monkeypatch.setattr("config.MATERIALS_DIR", str(race_root))
+    monkeypatch.setattr("core.material_lut_synthesis.MATERIALS_DIR", str(race_root))
+    monkeypatch.setattr("core.material_lut_provider.MATERIALS_DIR", str(race_root))
+    monkeypatch.setattr("core.single_stage.material_files.MATERIALS_DIR", str(race_root))
+
+    class _InlinePool:
+        async def submit_timed(self, fn, *args, **kwargs):
+            res = fn(*args, **kwargs)
+            # Mutate disk material right AFTER worker_generate_preview finishes, BEFORE route saves lock!
+            if fn is worker_generate_preview:
+                mat_json = json.loads((race_dir / "material.json").read_text(encoding="utf-8"))
+                mat_json["revision_id"] = "rev_after"
+                (race_dir / "material.json").write_text(json.dumps(mat_json), encoding="utf-8")
+                sa_json = json.loads((race_dir / "stage_A_parameters.json").read_text(encoding="utf-8"))
+                sa_json["parameters"]["channels"][0]["E"][0] = 0.01
+                (race_dir / "stage_A_parameters.json").write_text(json.dumps(sa_json), encoding="utf-8")
+            return res, {"queue_ms": 0.0, "exec_ms": 1.0}
+
+        async def submit(self, fn, *args, **kwargs):
+            return fn(*args, **kwargs)
+
+    from api.dependencies import get_session_store, get_worker_pool
+
+    inline_pool = _InlinePool()
+    app.dependency_overrides[get_worker_pool] = lambda: inline_pool
+    try:
+        img_buf = io.BytesIO()
+        Image.new("RGB", (16, 16), (220, 40, 30)).save(img_buf, format="PNG")
+        img_buf.seek(0)
+
+        client = TestClient(app)
+        prev_resp = client.post(
+            "/api/convert/preview",
+            files={"image": ("test.png", img_buf.getvalue(), "image/png")},
+            data={
+                "material_source": "material_archive",
+                "selected_materials": json.dumps(["race_red", "race_white"]),
+                "target_width_mm": "10",
+                "material_layer_count": "5",
+                "material_layer_height_mm": "0.08",
+                "color_mode": "4-Color",
+                "modeling_mode": "high-fidelity",
+            },
+        )
+        assert prev_resp.status_code == 200, prev_resp.text
+        sid = prev_resp.json()["session_id"]
+        session_data = get_session_store().get(sid) or {}
+        stored_revs = session_data.get("selected_material_revisions")
+        assert stored_revs and stored_revs[0]["revision_id"] == "rev_before"
+
+        gen_resp = client.post(
+            "/api/convert/generate",
+            json={
+                "session_id": sid,
+                "params": {
+                    "lut_name": "__material_archive__",
+                    "target_width_mm": 10.0,
+                    "spacer_thick": 0.4,
+                    "structure_mode": "Single-sided",
+                    "color_mode": "4-Color (CMYW)",
+                    "modeling_mode": "high-fidelity",
+                },
+            },
+        )
+        assert gen_resp.status_code == 409, gen_resp.text
+    finally:
+        app.dependency_overrides.pop(get_worker_pool, None)
+
+
+def test_r3_p1_3_ordinary_import_ignores_self_reported_package_sha256(tmp_path: Path) -> None:
+    import hashlib
+    from core.single_stage.material_library import import_saved_stage_a_material_archives
+
+    src_root = tmp_path / "src"
+    _write_test_material_archive(
+        src_root,
+        "red_sha",
+        material_name="Red Sha",
+        e_vec=[0.8, 0.1, 0.1],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={"public": True},
+    )
+    fake_sha = "b" * 64
+    zip_path = _export_and_repack_bundle_with_overrides(
+        src_root,
+        "red_sha",
+        tmp_path / "spoof_sha.zip",
+        {"package_sha256": fake_sha, "catalog_source": "catalog", "channel": "official"},
+    )
+    actual_zip_sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+    assert actual_zip_sha != fake_sha
+
+    # Ordinary manual import MUST ignore self-reported package_sha256 and emit only content_hash.
+    dst_manual = tmp_path / "dst_manual"
+    import_saved_stage_a_material_archives(archive_path=str(zip_path), materials_dir=str(dst_manual))
+    loaded_manual = load_material_params("red_sha", materials_dir=str(dst_manual))
+    assert loaded_manual.export_identity is not None
+    assert loaded_manual.export_identity.package_sha256 is None
+    assert loaded_manual.export_identity.content_hash is not None
+
+    # Trusted verified install passes real verified_package_sha256 -> emits real ZIP digest.
+    dst_trusted = tmp_path / "dst_trusted"
+    import_saved_stage_a_material_archives(
+        archive_path=str(zip_path),
+        materials_dir=str(dst_trusted),
+        verified_public_catalog=True,
+        verified_package_sha256=actual_zip_sha,
+    )
+    loaded_trusted = load_material_params("red_sha", materials_dir=str(dst_trusted))
+    assert loaded_trusted.export_identity is not None
+    assert loaded_trusted.export_identity.package_sha256 == actual_zip_sha
+
+
+def test_r3_p1_4_color_card_and_same_project_separate_backing_skip_v2_and_conflicts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi.testclient import TestClient
+    from PIL import Image
+    import api.routers.converter.preview as preview_router
+    import api.routers.converter.color_card as color_card_router
+    from api.app import app
+    from core.converter import convert_image_to_3d
+
+    lib_root = tmp_path / "p1_4_lib"
+    _write_test_material_archive(
+        lib_root,
+        "red_main",
+        material_name="Shared Red",
+        e_vec=[0.8, 0.15, 0.1],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={"material_id": "mat_red", "revision_id": "rev_main", "public": True},
+    )
+    _write_test_material_archive(
+        lib_root,
+        "white_main",
+        material_name="White Main",
+        e_vec=[0.95, 0.95, 0.95],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={"material_id": "mat_white", "revision_id": "rev_w", "public": True},
+    )
+    # Backing board with SAME material_name "Shared Red" but DIFFERENT revision -> would conflict if registered!
+    _write_test_material_archive(
+        lib_root,
+        "board",
+        material_name="Shared Red",
+        e_vec=[0.92, 0.92, 0.92],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={"material_id": "mat_board", "revision_id": "rev_board", "public": True},
+    )
+
+    # 1. Same-project separate_backing=True with custom backing board skips v2 BEFORE identity registration!
+    from config import ModelingMode
+    from api.dependencies import get_session_store, get_worker_pool
+
+    img_path = tmp_path / "backing_test.png"
+    Image.new("RGB", (16, 16), (210, 30, 30)).save(img_path)
+    out_3mf, _glb, _prev, status_msg, _recipe = convert_image_to_3d(
+        image_path=str(img_path),
+        lut_path="__material_archive__",
+        target_width_mm=10.0,
+        spacer_thick=0.4,
+        structure_mode="Single-sided",
+        color_mode="4-Color",
+        add_loop=False,
+        loop_width=0,
+        loop_length=0,
+        loop_hole=0,
+        loop_pos=None,
+        modeling_mode=ModelingMode.HIGH_FIDELITY,
+        separate_backing=True,
+        material_source="material_archive",
+        materials_dir=str(lib_root),
+        selected_materials=["red_main", "white_main"],
+        material_backing_material_dir_name="board",
+        material_backing_material_index=2,
+        material_layer_count=5,
+        material_layer_height_mm=0.08,
+    )
+    assert out_3mf and Path(out_3mf).is_file(), status_msg
+    assert read_lumina_materials_from_3mf_bytes(Path(out_3mf).read_bytes()) is None
+
+    # 2. /api/convert/preview -> /api/convert/color-card MUST NOT embed Metadata/lumina_materials.json!
+    monkeypatch.setattr("config.MATERIALS_DIR", str(lib_root))
+    monkeypatch.setattr("core.material_lut_synthesis.MATERIALS_DIR", str(lib_root))
+    monkeypatch.setattr("core.material_lut_provider.MATERIALS_DIR", str(lib_root))
+    monkeypatch.setattr("core.single_stage.material_files.MATERIALS_DIR", str(lib_root))
+
+    class _InlinePool:
+        async def submit_timed(self, fn, *args, **kwargs):
+            return fn(*args, **kwargs), {"queue_ms": 0.0, "exec_ms": 1.0}
+
+        async def submit(self, fn, *args, **kwargs):
+            return fn(*args, **kwargs)
+
+    inline_pool = _InlinePool()
+    app.dependency_overrides[get_worker_pool] = lambda: inline_pool
+    try:
+        client = TestClient(app)
+        prev_resp = client.post(
+            "/api/convert/preview",
+            files={"image": ("cc.png", img_path.read_bytes(), "image/png")},
+            data={
+                "material_source": "material_archive",
+                "selected_materials": json.dumps(["red_main", "white_main"]),
+                "target_width_mm": "10",
+                "material_layer_count": "5",
+                "material_layer_height_mm": "0.08",
+                "color_mode": "4-Color",
+                "modeling_mode": "high-fidelity",
+            },
+        )
+        assert prev_resp.status_code == 200, prev_resp.text
+        sid = prev_resp.json()["session_id"]
+
+        cc_resp = client.post(
+            "/api/convert/color-card",
+            json={"session_id": sid, "target_width_mm": 40.0, "spacer_thick": 0.4},
+        )
+        assert cc_resp.status_code == 200, cc_resp.text
+        dl_url = cc_resp.json()["download_url"]
+        dl_resp = client.get(dl_url)
+        assert dl_resp.status_code == 200
+        assert read_lumina_materials_from_3mf_bytes(dl_resp.content) is None
+    finally:
+        app.dependency_overrides.pop(get_worker_pool, None)
+
+
+def test_r3_p1_5_overflow_int_and_lone_surrogate_degrade_to_validation_error(tmp_path: Path) -> None:
+    # 1. Black substrate C0 containing 10**400 must not raise OverflowError; disables snapshot cleanly.
+    _write_test_material_archive(
+        tmp_path,
+        "huge_black",
+        material_name="Huge Black",
+        e_vec=[0.8, 0.2, 0.1],
+        black_c0=[10**400, 0.02, 0.02],
+        extra_archive_fields={"public": True},
+    )
+    loaded = load_material_params("huge_black", materials_dir=str(tmp_path))
+    assert loaded.export_identity is not None
+    assert loaded.export_identity.profile is None
+
+    # 2. Optics raises ValidationError (NOT bare OverflowError) for 10**400 in any vector or thickness.
+    for field_name in ("E", "k_per_mm", "white_c0", "black_c0"):
+        kwargs = {
+            "E": (0.5, 0.5, 0.5),
+            "k_per_mm": (10.0, 10.0, 10.0),
+            "white_c0": (0.95, 0.95, 0.95),
+            "black_c0": (0.02, 0.02, 0.02),
+        }
+        kwargs[field_name] = (10**400, 1.0, 1.0)
+        with pytest.raises(ValidationError) as exc_ovf:
+            evaluate_stage_a_stack([StageALayer(StageAOpticalProfile(**kwargs), 0.1)], backing_rgb=(0.0, 0.0, 0.0))
+        assert exc_ovf.value.code == "numeric_overflow"
+
+    valid_prof = StageAOpticalProfile(
+        E=(0.5, 0.5, 0.5),
+        k_per_mm=(10.0, 10.0, 10.0),
+        white_c0=(0.95, 0.95, 0.95),
+        black_c0=(0.02, 0.02, 0.02),
+    )
+    with pytest.raises(ValidationError) as exc_thick:
+        evaluate_stage_a_stack([StageALayer(valid_prof, 10**400)], backing_rgb=(0.0, 0.0, 0.0))
+    assert exc_thick.value.code == "numeric_overflow"
+
+    # 3. Lone surrogate revision_id="rev_\ud800" raises ValidationError (NOT UnicodeEncodeError) in builder
+    # and degrades cleanly in Bambu3MFWriter so native 3MF export succeeds.
+    surrogate_slot = SlotMetadata(
+        slot_1based=1,
+        role="physical",
+        native=NativeSlotFields(filament_type="PLA"),
+        ref=MaterialRef("mat_sur", "rev_\ud800", content_hash=_VALID_CONTENT_HASH),
+    )
+    with pytest.raises(ValidationError):
+        build_lumina_materials_v2_bytes(mode="planar_single_plate", slot_count=1, slots=[surrogate_slot])
+
+    out_sur = tmp_path / "surrogate_degraded.3mf"
+    export_scene_with_bambu_metadata(
+        scene=_make_simple_scene(["White"]),
+        output_path=str(out_sur),
+        slot_names=["White"],
+        preview_colors={0: [255, 255, 255, 255]},
+        project_slot_names=["White"],
+        material_export_identities=[
+            (
+                "White",
+                MaterialExportIdentity(
+                    material_id="mat_sur",
+                    revision_id="rev_\ud800",
+                    content_hash=_VALID_CONTENT_HASH,
+                ),
+            )
+        ],
+    )
+    assert out_sur.is_file()
+    assert read_lumina_materials_from_3mf_bytes(out_sur.read_bytes()) is None
+
+
+def test_r3_p1_6_zip_central_directory_mismatch_and_exception_normalization() -> None:
+    import struct
+
+    valid_bytes = json.dumps(_valid_v2_doc_dict()).encode("utf-8")
+
+    # 1. Forged ZIP with 16,385 actual central directory entries where EOCD lies and declares 16,384.
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+        zf.writestr(LUMINA_MATERIALS_PART_PATH, valid_bytes)
+        for idx in range(16384):
+            zf.writestr(f"e/{idx}", b"")
+    raw_zip = bytearray(buf.getvalue())
+    eocd_idx = raw_zip.rfind(b"PK\x05\x06")
+    assert eocd_idx > 0
+    # Patch both disk_entries and total_entries in EOCD to 16384 (lying about actual 16385 entries).
+    struct.pack_into("<HH", raw_zip, eocd_idx + 8, 16384, 16384)
+    with pytest.raises(ValidationError) as exc_cd:
+        read_lumina_materials_from_3mf_bytes(bytes(raw_zip))
+    assert exc_cd.value.code in {"zip_directory_too_large", "zip_directory_mismatch"}
+
+    # 2. Central directory extract_version=99 (unsupported version 9.9 -> NotImplementedError) normalized to ValidationError.
+    buf_ver = io.BytesIO()
+    with zipfile.ZipFile(buf_ver, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(LUMINA_MATERIALS_PART_PATH, valid_bytes)
+    raw_ver = bytearray(buf_ver.getvalue())
+    cd_idx = raw_ver.find(b"PK\x01\x02")
+    assert cd_idx > 0
+    # Patch compression method to unsupported 99 (triggers NotImplementedError in zipfile.open).
+    struct.pack_into("<H", raw_ver, cd_idx + 10, 99)
+    with pytest.raises(ValidationError) as exc_ver:
+        read_lumina_materials_from_3mf_bytes(bytes(raw_ver))
+    assert exc_ver.value.code == "invalid_zip"
+
+    # 3. Stream raising OverflowError during seek/read is normalized to ValidationError.
+    class _OverflowStream:
+        def tell(self) -> int:
+            return 0
+
+        def seek(self, offset: int, whence: int = 0) -> int:
+            raise OverflowError("simulated stream overflow")
+
+        def read(self, n: int = -1) -> bytes:
+            return b""
+
+    with pytest.raises(ValidationError) as exc_stream:
+        read_lumina_materials_from_3mf_bytes(_OverflowStream())  # type: ignore[arg-type]
+    assert exc_stream.value.code == "invalid_zip"
+
+
+def test_r3_defensive_deep_freeze_mapping_proxy_and_max_depth_clamp() -> None:
+    from types import MappingProxyType
+    from core.lumina_3mf_metadata import ParsedMaterialsResult, parse_strict_json_bytes
+
+    # 1. External mutation of nested dict inside an already-wrapped MappingProxyType must NOT leak.
+    nested = {"x": 1}
+    outer = {"model": "opaque.v9", "nested": nested}
+    wrapped = MappingProxyType(outer)
+
+    slot = SlotMetadata(
+        slot_1based=1,
+        role="physical",
+        native=NativeSlotFields(filament_type="PLA"),
+        profile=wrapped,
+    )
+    parsed = ParsedMaterialsResult(
+        format_version="unknown",
+        schema_version=99,
+        raw_payload=wrapped,
+    )
+    nested["x"] = 2
+    assert isinstance(slot.profile, MappingProxyType)
+    assert slot.profile["nested"]["x"] == 1
+    assert parsed.raw_payload is not None
+    assert parsed.raw_payload["nested"]["x"] == 1
+
+    # 2. parse_strict_json_bytes clamps max_depth to [1, 32] (rejects 33, 0, bool).
+    depth_33 = (b'{"a":' * 33) + b"1" + (b"}" * 33)
+    for bad_depth in (33, 0, -1, True):
+        with pytest.raises(ValidationError) as exc_md:
+            parse_strict_json_bytes(depth_33, max_depth=bad_depth)  # type: ignore[arg-type]
+        assert exc_md.value.code == "invalid_max_depth"

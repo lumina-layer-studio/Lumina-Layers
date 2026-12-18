@@ -34,6 +34,7 @@ _V1_MARKER_KEYS: frozenset[str] = frozenset(
 )
 _MAX_ZIP_CENTRAL_DIR_BYTES: int = 16 * 1024 * 1024  # 16 MiB central directory cap
 _MAX_ZIP_ENTRIES: int = 16384
+_ZIP_CD_HEADER_SIG = b"PK\x01\x02"
 _ZIP_EOCD_SIG = b"PK\x05\x06"
 _ZIP64_EOCD_LOCATOR_SIG = b"PK\x06\x07"
 _ZIP64_EOCD_SIG = b"PK\x06\x06"
@@ -74,12 +75,18 @@ def _validate_v1_structure(obj: dict[str, Any]) -> None:
 def _encode_validated_document(doc: LuminaMaterialsDocument) -> tuple[LuminaMaterialsDocument, bytes]:
     payload = serialize_v2_document_dict(doc)
     validated = validate_v2_document_dict(payload)
-    encoded = json.dumps(
-        payload,
-        ensure_ascii=False,
-        separators=(",", ":"),
-        allow_nan=False,
-    ).encode("utf-8")
+    try:
+        encoded = json.dumps(
+            payload,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+    except (UnicodeEncodeError, ValueError, TypeError) as exc:
+        raise ValidationError(
+            f"Failed to encode v2 metadata JSON as UTF-8: {exc}",
+            code="invalid_utf8_text",
+        ) from exc
     return validated, encoded
 
 
@@ -218,51 +225,132 @@ def _check_zip_directory_bounds(
     max_entries: int = _MAX_ZIP_ENTRIES,
     max_central_dir_bytes: int = _MAX_ZIP_CENTRAL_DIR_BYTES,
 ) -> None:
-    """Inspect ZIP End-of-Central-Directory bounds before zipfile parses all entries."""
+    """Inspect and verify ZIP Central Directory bounds and real entries before zipfile parses them."""
+    orig_pos: int | None = None
     try:
         orig_pos = stream.tell()
         stream.seek(0, io.SEEK_END)
         file_size = stream.tell()
-    except (OSError, ValueError, AttributeError) as exc:
-        raise ValidationError(f"Invalid 3MF ZIP stream: {exc}", code="invalid_zip") from exc
+        if not isinstance(file_size, int) or file_size < 22:
+            raise ValidationError("Invalid 3MF ZIP archive: file too small", code="invalid_zip")
 
-    if file_size < 22:
-        stream.seek(orig_pos)
-        raise ValidationError("Invalid 3MF ZIP archive: file too small", code="invalid_zip")
+        tail_len = min(file_size, 65557)
+        stream.seek(file_size - tail_len)
+        tail = stream.read(tail_len)
+        if not isinstance(tail, (bytes, bytearray)) or len(tail) < 22:
+            raise ValidationError("Invalid 3MF ZIP archive: truncated EOCD tail", code="invalid_zip")
 
-    tail_len = min(file_size, 65557)
-    stream.seek(file_size - tail_len)
-    tail = stream.read(tail_len)
-    eocd_pos = tail.rfind(_ZIP_EOCD_SIG)
-    if eocd_pos < 0 or len(tail) - eocd_pos < 22:
-        stream.seek(orig_pos)
-        raise ValidationError("Invalid 3MF ZIP archive: missing EOCD record", code="invalid_zip")
+        eocd_pos = tail.rfind(_ZIP_EOCD_SIG)
+        if eocd_pos < 0 or len(tail) - eocd_pos < 22:
+            raise ValidationError("Invalid 3MF ZIP archive: missing EOCD record", code="invalid_zip")
 
-    _disk, _cd_disk, _disk_entries, total_entries, cd_size, _cd_offset, _comment_len = struct.unpack(
-        "<HHHHIIH", tail[eocd_pos + 4 : eocd_pos + 22]
-    )
+        _disk, _cd_disk, _disk_entries, total_entries, cd_size, cd_offset, _comment_len = struct.unpack(
+            "<HHHHIIH", tail[eocd_pos + 4 : eocd_pos + 22]
+        )
 
-    # Check ZIP64 EOCD locator when 16/32-bit sentinel values are present.
-    if total_entries == 0xFFFF or cd_size == 0xFFFFFFFF:
+        # Check ZIP64 EOCD locator whenever ZIP64 sentinels or a locator record are present.
         loc_pos = eocd_pos - 20
-        if loc_pos >= 0 and tail[loc_pos : loc_pos + 4] == _ZIP64_EOCD_LOCATOR_SIG:
+        has_zip64_locator = loc_pos >= 0 and tail[loc_pos : loc_pos + 4] == _ZIP64_EOCD_LOCATOR_SIG
+        if (
+            total_entries == 0xFFFF
+            or _disk_entries == 0xFFFF
+            or cd_size == 0xFFFFFFFF
+            or cd_offset == 0xFFFFFFFF
+            or has_zip64_locator
+        ):
+            if not has_zip64_locator:
+                raise ValidationError(
+                    "Invalid 3MF ZIP64 archive: missing ZIP64 EOCD locator",
+                    code="invalid_zip",
+                )
             _loc_disk, zip64_eocd_offset, _total_disks = struct.unpack(
                 "<IQI", tail[loc_pos + 4 : loc_pos + 20]
             )
-            if zip64_eocd_offset + 56 <= file_size:
-                stream.seek(zip64_eocd_offset)
-                z64 = stream.read(56)
-                if len(z64) == 56 and z64[:4] == _ZIP64_EOCD_SIG:
-                    total_entries = struct.unpack("<Q", z64[32:40])[0]
-                    cd_size = struct.unpack("<Q", z64[40:48])[0]
+            if zip64_eocd_offset < 0 or zip64_eocd_offset + 56 > file_size:
+                raise ValidationError(
+                    "Invalid 3MF ZIP64 archive: ZIP64 EOCD offset out of bounds",
+                    code="invalid_zip",
+                )
+            stream.seek(zip64_eocd_offset)
+            z64 = stream.read(56)
+            if len(z64) != 56 or z64[:4] != _ZIP64_EOCD_SIG:
+                raise ValidationError(
+                    "Invalid 3MF ZIP64 archive: corrupt ZIP64 EOCD record",
+                    code="invalid_zip",
+                )
+            z64_total_entries = struct.unpack("<Q", z64[32:40])[0]
+            z64_cd_size = struct.unpack("<Q", z64[40:48])[0]
+            z64_cd_offset = struct.unpack("<Q", z64[48:56])[0]
+            if total_entries == 0xFFFF or z64_total_entries != total_entries:
+                total_entries = z64_total_entries
+            if cd_size == 0xFFFFFFFF or z64_cd_size != cd_size:
+                cd_size = z64_cd_size
+            if cd_offset == 0xFFFFFFFF or z64_cd_offset != cd_offset:
+                cd_offset = z64_cd_offset
 
-    stream.seek(orig_pos)
-    if total_entries > max_entries or cd_size > max_central_dir_bytes:
-        raise ValidationError(
-            f"3MF ZIP central directory exceeds safety limits "
-            f"(entries={total_entries}, central_dir_bytes={cd_size})",
-            code="zip_directory_too_large",
-        )
+        if total_entries > max_entries or cd_size > max_central_dir_bytes:
+            raise ValidationError(
+                f"3MF ZIP central directory exceeds safety limits "
+                f"(entries={total_entries}, central_dir_bytes={cd_size})",
+                code="zip_directory_too_large",
+            )
+
+        if cd_offset < 0 or cd_offset + cd_size > file_size:
+            raise ValidationError(
+                "Invalid 3MF ZIP archive: central directory bounds exceed file size",
+                code="invalid_zip",
+            )
+
+        # Read the bounded central directory and verify actual entries, lengths, and count consistency.
+        stream.seek(cd_offset)
+        cd_bytes = stream.read(cd_size)
+        if not isinstance(cd_bytes, (bytes, bytearray)) or len(cd_bytes) != cd_size:
+            raise ValidationError(
+                "Invalid 3MF ZIP archive: truncated central directory",
+                code="invalid_zip",
+            )
+
+        pos = 0
+        actual_entries = 0
+        while pos < cd_size:
+            if cd_size - pos < 46 or cd_bytes[pos : pos + 4] != _ZIP_CD_HEADER_SIG:
+                raise ValidationError(
+                    "Invalid 3MF ZIP archive: corrupt central directory entry header",
+                    code="invalid_zip",
+                )
+            name_len, extra_len, entry_comment_len = struct.unpack(
+                "<HHH", cd_bytes[pos + 28 : pos + 34]
+            )
+            entry_len = 46 + name_len + extra_len + entry_comment_len
+            if pos + entry_len > cd_size:
+                raise ValidationError(
+                    "Invalid 3MF ZIP archive: central directory entry exceeds directory length",
+                    code="invalid_zip",
+                )
+            actual_entries += 1
+            if actual_entries > max_entries:
+                raise ValidationError(
+                    f"3MF ZIP central directory actual entry count exceeds {max_entries}",
+                    code="zip_directory_too_large",
+                )
+            pos += entry_len
+
+        if actual_entries != total_entries:
+            raise ValidationError(
+                f"3MF ZIP central directory entry count mismatch "
+                f"(declared={total_entries}, actual={actual_entries})",
+                code="zip_directory_mismatch",
+            )
+    except ValidationError:
+        raise
+    except (OSError, ValueError, AttributeError, OverflowError, EOFError, struct.error, TypeError) as exc:
+        raise ValidationError(f"Invalid 3MF ZIP stream: {exc}", code="invalid_zip") from exc
+    finally:
+        if orig_pos is not None:
+            try:
+                stream.seek(orig_pos)
+            except (OSError, ValueError, AttributeError, OverflowError):
+                pass
 
 
 def _classify_zip_member_path(member_name: str) -> str:
@@ -307,19 +395,31 @@ def read_lumina_materials_from_3mf_bytes(
 
     try:
         zf = zipfile.ZipFile(stream, "r")
-    except (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, OSError, OverflowError, ValueError) as exc:
+    except (
+        zipfile.BadZipFile,
+        zipfile.LargeZipFile,
+        NotImplementedError,
+        struct.error,
+        EOFError,
+        OSError,
+        OverflowError,
+        RuntimeError,
+        ValueError,
+    ) as exc:
         raise ValidationError(f"Invalid 3MF ZIP archive: {exc}", code="invalid_zip") from exc
 
     with zf:
         matched_infos: list[zipfile.ZipInfo] = []
         for info in zf.infolist():
-            kind = _classify_zip_member_path(info.filename)
-            if kind == "unsafe_alias":
+            raw_name = getattr(info, "orig_filename", info.filename)
+            raw_kind = _classify_zip_member_path(raw_name)
+            norm_kind = _classify_zip_member_path(info.filename)
+            if raw_kind == "unsafe_alias" or norm_kind == "unsafe_alias":
                 raise ValidationError(
-                    f"Unsafe or non-canonical ZIP member path in 3MF archive: {info.filename!r}",
+                    f"Unsafe or non-canonical ZIP member path in 3MF archive: {raw_name!r}",
                     code="unsafe_zip_member_path",
                 )
-            if kind == "exact":
+            if raw_kind == "exact" and norm_kind == "exact":
                 matched_infos.append(info)
 
         if not matched_infos:
@@ -345,6 +445,8 @@ def read_lumina_materials_from_3mf_bytes(
             zipfile.BadZipFile,
             zipfile.LargeZipFile,
             zlib.error,
+            NotImplementedError,
+            struct.error,
             EOFError,
             OSError,
             OverflowError,

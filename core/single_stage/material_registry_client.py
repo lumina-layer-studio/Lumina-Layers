@@ -1038,6 +1038,8 @@ def _install_material_registry_package(
                 import_result = prepared.install(
                     materials_dir=str(target_root), selected_display=display,
                     selected_channel=channel,
+                    verified_public_catalog=True,
+                    verified_package_sha256=expected_package_sha256,
                 )
     except (ValueError, TypeError, FileNotFoundError) as exc:
         raise MaterialRegistryPackageError() from exc
@@ -1364,6 +1366,8 @@ def refresh_material_sync_from_registry(
                                     entry.get("calibration_provenance"),
                                 ),
                                 selected_channel=entry.get("channel"),
+                                verified_public_catalog=True,
+                                verified_package_sha256=expected_package_sha256,
                             )
                 finally:
                     temp_package_path.unlink(missing_ok=True)

@@ -38,15 +38,29 @@ class StackEvaluationResult:
     warnings: tuple[str, ...] = ()
 
 
+def _safe_to_finite_float(value: Any, *, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValidationError(f"{name} must be a real number", code="invalid_number", path=name)
+    try:
+        num = float(value)
+    except OverflowError as exc:
+        raise ValidationError(
+            f"{name} overflows IEEE 754 float64 range",
+            code="numeric_overflow",
+            path=name,
+        ) from exc
+    if not math.isfinite(num):
+        raise ValidationError(f"{name} must be finite", code="invalid_number", path=name)
+    return num
+
+
 def _validate_finite_non_negative_triple(value: Any, *, name: str) -> tuple[float, float, float]:
     if not isinstance(value, (tuple, list)) or len(value) != 3:
         raise ValidationError(f"{name} must be a 3-element numeric sequence", code="invalid_rgb_length", path=name)
     out: list[float] = []
     for idx, item in enumerate(value):
-        if isinstance(item, bool) or not isinstance(item, (int, float)):
-            raise ValidationError(f"{name}[{idx}] must be a real number", code="invalid_number", path=f"{name}[{idx}]")
-        num = float(item)
-        if not math.isfinite(num) or num < 0.0:
+        num = _safe_to_finite_float(item, name=f"{name}[{idx}]")
+        if num < 0.0:
             raise ValidationError(
                 f"{name}[{idx}] must be finite and >= 0",
                 code="invalid_non_negative_number",
@@ -61,10 +75,8 @@ def _validate_finite_positive_triple(value: Any, *, name: str) -> tuple[float, f
         raise ValidationError(f"{name} must be a 3-element numeric sequence", code="invalid_rgb_length", path=name)
     out: list[float] = []
     for idx, item in enumerate(value):
-        if isinstance(item, bool) or not isinstance(item, (int, float)):
-            raise ValidationError(f"{name}[{idx}] must be a real number", code="invalid_number", path=f"{name}[{idx}]")
-        num = float(item)
-        if not math.isfinite(num) or not (num > 0.0):
+        num = _safe_to_finite_float(item, name=f"{name}[{idx}]")
+        if not (num > 0.0):
             raise ValidationError(
                 f"{name}[{idx}] must be finite and > 0",
                 code="invalid_positive_number",
@@ -101,14 +113,8 @@ def evaluate_stage_a_stack(
                 path=f"layers[{idx}]",
             )
         thickness = layer.thickness_mm
-        if isinstance(thickness, bool) or not isinstance(thickness, (int, float)):
-            raise ValidationError(
-                f"layers[{idx}].thickness_mm must be a real number",
-                code="invalid_thickness",
-                path=f"layers[{idx}].thickness_mm",
-            )
-        t_val = float(thickness)
-        if not math.isfinite(t_val) or not (t_val > 0.0):
+        t_val = _safe_to_finite_float(thickness, name=f"layers[{idx}].thickness_mm")
+        if not (t_val > 0.0):
             raise ValidationError(
                 f"layers[{idx}].thickness_mm must be finite and > 0",
                 code="invalid_thickness",

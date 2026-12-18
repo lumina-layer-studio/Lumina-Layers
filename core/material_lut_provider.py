@@ -17,6 +17,7 @@ the memo automatically.
 from __future__ import annotations
 
 import hashlib
+import json
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -79,19 +80,44 @@ def _material_archive_state(
     directory_names: list[str],
     materials_dir: str | None,
 ) -> tuple:
-    """Read archive inputs and sync index fingerprint so replacements and revocations invalidate reuse.
-    读取小型档案输入与同步索引指纹，确保同路径覆盖或同步权限变更都会使复用失效。
+    """Read archive inputs (including custom stage_a_params_file) and sync index fingerprint so replacements and revocations invalidate reuse.
+    读取小型档案输入（含自定义 stage_a_params_file）与同步索引指纹，确保同路径覆盖或同步权限变更都会使复用失效。
     """
     root = Path(materials_dir or MATERIALS_DIR)
     states: list[object] = []
     for directory_name in directory_names:
         material_dir = root / directory_name
-        for filename in ("material.json", "stage_A_parameters.json"):
+        mat_path = material_dir / "material.json"
+        archive_dict: dict | None = None
+        try:
+            mat_st = mat_path.stat()
+            mat_raw = mat_path.read_bytes()
+            states.append(("material.json", mat_st.st_mtime_ns, mat_st.st_size, hashlib.sha256(mat_raw).digest()))
+            parsed = json.loads(mat_raw.decode("utf-8"))
+            if isinstance(parsed, dict):
+                archive_dict = parsed
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            states.append(("material.json", None))
+
+        params_path: Path | None = None
+        if archive_dict is not None:
             try:
-                path = material_dir / filename
-                states.append((path.stat().st_mtime_ns, path.read_bytes()))
-            except OSError:
-                states.append(None)
+                params_path = _material_lut_synthesis._resolve_stage_a_params_path(
+                    material_dir,
+                    archive_dict,
+                    material_label=directory_name,
+                )
+            except (OSError, ValueError):
+                params_path = None
+        if params_path is None:
+            params_path = material_dir / "stage_A_parameters.json"
+
+        try:
+            p_st = params_path.stat()
+            p_raw = params_path.read_bytes()
+            states.append((str(params_path), p_st.st_mtime_ns, p_st.st_size, hashlib.sha256(p_raw).digest()))
+        except OSError:
+            states.append((str(params_path), None))
     sync_index_path = root / "_sync" / "index.json"
     try:
         st = sync_index_path.stat()

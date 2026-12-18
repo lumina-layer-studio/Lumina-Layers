@@ -1844,24 +1844,11 @@ async def convert_preview(
                 material_delta_e00_tolerance,
             )
             if material_source == "material_archive":
-                from core.material_lut_provider import load_materials
-                from core.material_lut_synthesis import (
-                    capture_locked_material_revisions,
-                    material_output_names,
-                )
-
-                _output_mat_names = material_output_names(_selected_mats or [], independent)
-                _preview_materials_dir = (
-                    project_resources.materials_dir
-                    if project_resources is not None
-                    else None
-                )
-                _locked_revisions = capture_locked_material_revisions(
-                    load_materials(
-                        _output_mat_names,
-                        **({"materials_dir": _preview_materials_dir} if _preview_materials_dir else {}),
-                    )
-                ) if _output_mat_names else []
+                # Always take the revision lock directly from the preview worker's actual
+                # in-memory materials instead of re-reading disk after the worker returns.
+                _locked_revisions = result.get("selected_material_revisions")
+                if not isinstance(_locked_revisions, list):
+                    _locked_revisions = []
                 store.put(session_id, "material_backing_material_dir_name", independent)
                 store.put(session_id, "selected_materials", _selected_mats or [])
                 store.put(session_id, "selected_material_revisions", _locked_revisions)

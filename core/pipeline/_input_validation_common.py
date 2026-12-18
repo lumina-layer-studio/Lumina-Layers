@@ -192,6 +192,7 @@ def _apply_material_archive_branch(
 
     try:
         from core.material_lut_synthesis import (
+            capture_locked_material_revisions,
             material_output_names,
             verify_locked_material_revisions,
             with_independent_backing,
@@ -203,6 +204,8 @@ def _apply_material_archive_branch(
     except (FileNotFoundError, ValueError) as exc:
         ctx["error"] = f"[ERROR] Failed to load materials: {exc}"
         return "error"
+
+    ctx["selected_material_revisions_captured"] = capture_locked_material_revisions(materials)
 
     locked_revisions = ctx.get("selected_material_revisions")
     if isinstance(locked_revisions, (list, tuple)) and locked_revisions:
@@ -241,7 +244,11 @@ def _apply_material_archive_branch(
         name: material.material_type
         for name, material in zip(slot_names, materials)
     }
-    ctx["material_export_identities"] = build_material_export_identities(slot_names, materials)
+    ctx["material_export_identities"] = (
+        build_material_export_identities(slot_names, materials)
+        if bool(ctx.get("embed_lumina_materials_metadata", True))
+        else ()
+    )
     ctx["preview_colors"] = preview_colors
     ctx["color_layers"] = material_layer_count
     ctx["layer_height_mm"] = material_layer_height
@@ -291,3 +298,39 @@ def _apply_material_archive_branch(
         },
     )
     return "validated"
+
+
+def is_lumina_materials_metadata_eligible(
+    ctx: dict[str, Any],
+    *,
+    plan: Any,
+    piece_path: str | None = None,
+) -> bool:
+    """Return True only for single-plate planar material-archive exports in Phase 1A scope.
+
+    Excludes color cards (including vector-converted color cards), puzzle pieces,
+    relief exports, batch previews, and all separate/independent backing configurations
+    before material identity registration runs.
+    """
+    if not bool(ctx.get("embed_lumina_materials_metadata", True)):
+        return False
+    if bool(ctx.get("is_color_card", False)):
+        return False
+    raw_mode = ctx.get("modeling_mode")
+    if str(getattr(raw_mode, "value", raw_mode) or "").strip().lower() == "color_card":
+        return False
+    if bool(piece_path) or bool(ctx.get("export_only_3mf_path")):
+        return False
+    if bool(getattr(plan, "split_backing", False)):
+        return False
+    if bool(ctx.get("separate_backing", False)):
+        return False
+    if bool(ctx.get("material_backing_material_dir_name")):
+        return False
+    if bool(getattr(plan, "relief", False)) or bool(ctx.get("enable_relief", False)):
+        return False
+    if bool(ctx.get("batch_preview", False)):
+        return False
+    if str(ctx.get("material_source") or "lut") != "material_archive":
+        return False
+    return True

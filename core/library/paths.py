@@ -5,6 +5,7 @@ Lumina 本地作品库路径解析、单段标识契约与越界隔离守卫。
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import stat
@@ -285,40 +286,76 @@ def _validate_single_segment_name(name: str) -> str:
 
 
 def _supports_dir_fd() -> bool:
+    supported = getattr(os, "supports_dir_fd", set())
     return (
         os.name != "nt"
         and hasattr(os, "O_DIRECTORY")
-        and os.open in getattr(os, "supports_dir_fd", set())
-        and os.lstat in getattr(os, "supports_dir_fd", set())
-        and os.unlink in getattr(os, "supports_dir_fd", set())
-        and os.replace in getattr(os, "supports_dir_fd", set())
+        and os.open in supported
+        and os.stat in supported
+        and os.unlink in supported
+        and os.rename in supported
+        and os.mkdir in supported
     )
 
 
+def resolve_trusted_anchor_root(
+    root: Path,
+    *,
+    env: dict[str, str] | os._Environ[str] | None = None,
+) -> Path:
+    """Resolve the outer trusted anchor root above *root* so parent aliases (e.g. ``library``) are verified.
+
+    If ``LUMINA_MANAGED_USER_DATA`` is an absolute ancestor of *root*, walk from that
+    managed user root. Otherwise, if *root* sits directly under a ``library`` parent
+    directory (e.g. ``<base>/library/v1``), walk from ``<base>`` so a pre-existing
+    symlink at ``library`` is always rejected.
+    """
+    root_abs = root.absolute()
+    source = env if env is not None else os.environ
+    managed_raw = source.get("LUMINA_MANAGED_USER_DATA", "").strip()
+    if managed_raw:
+        managed_abs = Path(managed_raw).expanduser().absolute()
+        if managed_abs.is_absolute():
+            try:
+                root_abs.relative_to(managed_abs)
+                return managed_abs
+            except ValueError:
+                pass
+    if root_abs.parent.name == "library" and root_abs.parent.parent != root_abs.parent:
+        return root_abs.parent.parent
+    return root_abs
+
+
 def ensure_no_reparse_point_in_ancestors(target: Path, stop_at: Path) -> None:
-    """Reject parent traversal, symlinks, and Windows junctions between *stop_at* and *target*."""
+    """Reject parent traversal, symlinks, and Windows junctions from trusted anchor through *stop_at* to *target*."""
     if any(part == ".." for part in target.parts):
         raise ValueError(f"Parent directory component rejected inside managed library: {target}")
+    anchor_abs = resolve_trusted_anchor_root(stop_at)
     stop_abs = stop_at.absolute()
     target_abs = target.absolute()
     try:
-        rel = target_abs.relative_to(stop_abs)
+        stop_abs.relative_to(anchor_abs)
+        target_abs.relative_to(stop_abs)
+        rel_from_anchor = target_abs.relative_to(anchor_abs)
     except ValueError as exc:
         raise ValueError(f"Path {target} escapes managed root {stop_at}") from exc
 
-    if _is_reparse_or_symlink(stop_abs):
-        raise ValueError(f"Managed root must not be a symlink/reparse point: {stop_at}")
+    if _is_reparse_or_symlink(anchor_abs):
+        raise ValueError(f"Trusted anchor root must not be a symlink/reparse point: {anchor_abs}")
 
-    current = stop_abs
-    for part in rel.parts:
+    current = anchor_abs
+    for part in rel_from_anchor.parts:
         if part in {"", ".", ".."}:
             raise ValueError(f"Unsafe path component {part!r} inside managed library")
         current = current / part
         if _is_reparse_or_symlink(current):
             raise ValueError(f"Symlink/reparse component rejected inside managed library: {current}")
 
+    anchor_resolved = anchor_abs.resolve()
     stop_resolved = stop_abs.resolve()
     target_resolved = target_abs.resolve()
+    if not stop_resolved.is_relative_to(anchor_resolved):
+        raise ValueError(f"Managed root {stop_resolved} escapes trusted anchor {anchor_resolved}")
     if not target_resolved.is_relative_to(stop_resolved):
         raise ValueError(f"Resolved path {target_resolved} escapes managed root {stop_resolved}")
 
@@ -326,37 +363,99 @@ def ensure_no_reparse_point_in_ancestors(target: Path, stop_at: Path) -> None:
 ensure_no_symlink_in_ancestors = ensure_no_reparse_point_in_ancestors
 
 
-def ensure_safe_directory(
+def _open_dir_component_fd(
+    parent_fd: int | None,
+    name_or_path: str | Path,
+    *,
+    create: bool = False,
+) -> int:
+    flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        if parent_fd is None:
+            return os.open(name_or_path, flags)
+        return os.open(str(name_or_path), flags, dir_fd=parent_fd)
+    except FileNotFoundError:
+        if not create:
+            raise
+        if parent_fd is None:
+            Path(name_or_path).mkdir(parents=True, exist_ok=True)
+            return os.open(name_or_path, flags)
+        try:
+            os.mkdir(str(name_or_path), dir_fd=parent_fd)
+        except FileExistsError:
+            pass
+        return os.open(str(name_or_path), flags, dir_fd=parent_fd)
+    except OSError as exc:
+        if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
+            raise ValueError(
+                f"Directory component is symlink/reparse or not a directory: {name_or_path}"
+            ) from exc
+        raise
+
+
+def open_verified_dir_fd(
     dir_path: Path,
     *,
     root: Path,
     expected_identity: tuple[int, int] | None = None,
     create: bool = False,
-) -> tuple[int, int]:
-    """Verify (and optionally create component-by-component) a real directory under *root*.
+) -> tuple[int | None, tuple[int, int]]:
+    """Open a verified directory descriptor by walking component-by-component from the trusted anchor.
 
-    Rejects symlinks, Windows junctions/reparse points, non-directories, and post-init
-    directory identity replacement. Returns ``(st_dev, st_ino)``.
+    On POSIX, every step uses ``O_DIRECTORY | O_NOFOLLOW`` relative to the previous ``dir_fd``,
+    binding the returned descriptor directly to the verified directory inode.
+    Returns ``(dir_fd_or_none, (st_dev, st_ino))``. Caller must close ``dir_fd`` when not None.
     """
+    if any(part == ".." for part in dir_path.parts):
+        raise ValueError(f"Parent directory component rejected inside managed library: {dir_path}")
+    anchor_abs = resolve_trusted_anchor_root(root)
     stop_abs = root.absolute()
     target_abs = dir_path.absolute()
     try:
-        rel = target_abs.relative_to(stop_abs)
+        stop_abs.relative_to(anchor_abs)
+        target_abs.relative_to(stop_abs)
+        rel_from_anchor = target_abs.relative_to(anchor_abs)
     except ValueError as exc:
         raise ValueError(f"Directory {dir_path} escapes managed root {root}") from exc
 
-    if _is_reparse_or_symlink(stop_abs):
-        raise ValueError(f"Managed root must not be a symlink/reparse point: {root}")
-    if create and not stop_abs.exists():
-        stop_abs.mkdir(parents=True, exist_ok=True)
-    root_st = os.lstat(stop_abs)
-    if _stat_is_reparse_or_symlink(root_st) or not stat.S_ISDIR(root_st.st_mode):
-        raise ValueError(f"Managed root is not a real directory: {root}")
+    if _supports_dir_fd():
+        if _is_reparse_or_symlink(anchor_abs):
+            raise ValueError(f"Trusted anchor root must not be a symlink/reparse point: {anchor_abs}")
+        cur_fd = _open_dir_component_fd(None, anchor_abs, create=create)
+        try:
+            st = os.fstat(cur_fd)
+            if _stat_is_reparse_or_symlink(st) or not stat.S_ISDIR(st.st_mode):
+                raise ValueError(f"Trusted anchor root is not a real directory: {anchor_abs}")
+            for part in rel_from_anchor.parts:
+                _validate_single_segment_name(part)
+                next_fd = _open_dir_component_fd(cur_fd, part, create=create)
+                os.close(cur_fd)
+                cur_fd = next_fd
+                st = os.fstat(cur_fd)
+                if _stat_is_reparse_or_symlink(st) or not stat.S_ISDIR(st.st_mode):
+                    raise ValueError(f"Directory component is not a real directory: {part}")
+            fd_identity = (st.st_dev, st.st_ino)
+            if expected_identity is not None and fd_identity != expected_identity:
+                raise ValueError(
+                    f"Directory identity changed for {dir_path}: expected {expected_identity}, got {fd_identity}"
+                )
+            return cur_fd, fd_identity
+        except Exception:
+            os.close(cur_fd)
+            raise
 
-    current = stop_abs
-    for part in rel.parts:
-        if part in {"", ".", ".."}:
-            raise ValueError(f"Unsafe directory component {part!r}")
+    # Windows / non-dir_fd fallback: component-by-component lstat from trusted anchor
+    if _is_reparse_or_symlink(anchor_abs):
+        raise ValueError(f"Trusted anchor root must not be a symlink/reparse point: {anchor_abs}")
+    if create and not anchor_abs.exists():
+        anchor_abs.mkdir(parents=True, exist_ok=True)
+    anchor_st = os.lstat(anchor_abs)
+    if _stat_is_reparse_or_symlink(anchor_st) or not stat.S_ISDIR(anchor_st.st_mode):
+        raise ValueError(f"Trusted anchor root is not a real directory: {anchor_abs}")
+
+    current = anchor_abs
+    for part in rel_from_anchor.parts:
+        _validate_single_segment_name(part)
         current = current / part
         try:
             st = os.lstat(current)
@@ -380,37 +479,30 @@ def ensure_safe_directory(
         raise ValueError(
             f"Directory identity changed for {dir_path}: expected {expected_identity}, got {identity}"
         )
-    return identity
+    return None, identity
 
 
-def open_verified_dir_fd(
+def ensure_safe_directory(
     dir_path: Path,
     *,
     root: Path,
     expected_identity: tuple[int, int] | None = None,
-) -> tuple[int | None, tuple[int, int]]:
-    """Open a verified directory descriptor (POSIX) or verify directory identity (Windows).
+    create: bool = False,
+) -> tuple[int, int]:
+    """Verify (and optionally create component-by-component) a real directory under *root*.
 
-    Returns ``(dir_fd_or_none, (st_dev, st_ino))``. Caller must close ``dir_fd`` when not None.
+    Rejects symlinks, Windows junctions/reparse points, non-directories, and post-init
+    directory identity replacement. Returns ``(st_dev, st_ino)``.
     """
-    identity = ensure_safe_directory(dir_path, root=root, expected_identity=expected_identity, create=False)
-    if not _supports_dir_fd():
-        return None, identity
-    flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
-    dir_fd = os.open(dir_path, flags)
-    try:
-        st = os.fstat(dir_fd)
-        if _stat_is_reparse_or_symlink(st) or not stat.S_ISDIR(st.st_mode):
-            raise ValueError(f"Opened path is not a real directory: {dir_path}")
-        fd_identity = (st.st_dev, st.st_ino)
-        if fd_identity != identity:
-            raise ValueError(f"Directory identity changed during open: {dir_path}")
-        if expected_identity is not None and fd_identity != expected_identity:
-            raise ValueError(f"Directory identity mismatch for {dir_path}")
-        return dir_fd, fd_identity
-    except Exception:
+    dir_fd, identity = open_verified_dir_fd(
+        dir_path,
+        root=root,
+        expected_identity=expected_identity,
+        create=create,
+    )
+    if dir_fd is not None:
         os.close(dir_fd)
-        raise
+    return identity
 
 
 def safe_listdir_names(
@@ -442,7 +534,7 @@ def safe_lstat_in_dir(
     dir_fd, _ = open_verified_dir_fd(dir_path, root=root, expected_identity=expected_identity)
     try:
         if dir_fd is not None:
-            return os.lstat(safe_name, dir_fd=dir_fd)
+            return os.stat(safe_name, dir_fd=dir_fd, follow_symlinks=False)
         return os.lstat(dir_path / safe_name)
     finally:
         if dir_fd is not None:
@@ -487,7 +579,11 @@ def safe_unlink_in_dir(
     dir_fd, _ = open_verified_dir_fd(dir_path, root=root, expected_identity=expected_identity)
     try:
         try:
-            st = os.lstat(safe_name, dir_fd=dir_fd) if dir_fd is not None else os.lstat(dir_path / safe_name)
+            st = (
+                os.stat(safe_name, dir_fd=dir_fd, follow_symlinks=False)
+                if dir_fd is not None
+                else os.lstat(dir_path / safe_name)
+            )
         except FileNotFoundError:
             if missing_ok:
                 return False
@@ -525,17 +621,25 @@ def safe_replace_in_dirs(
     dst_fd: int | None = None
     try:
         dst_fd, _ = open_verified_dir_fd(dst_dir, root=root, expected_identity=dst_identity)
-        src_st = os.lstat(safe_src, dir_fd=src_fd) if src_fd is not None else os.lstat(src_dir / safe_src)
+        src_st = (
+            os.stat(safe_src, dir_fd=src_fd, follow_symlinks=False)
+            if src_fd is not None
+            else os.lstat(src_dir / safe_src)
+        )
         if _stat_is_reparse_or_symlink(src_st) or not stat.S_ISREG(src_st.st_mode):
             raise ValueError(f"Refusing to replace from non-regular or symlink source: {src_dir / safe_src}")
         try:
-            dst_st = os.lstat(safe_dst, dir_fd=dst_fd) if dst_fd is not None else os.lstat(dst_dir / safe_dst)
+            dst_st = (
+                os.stat(safe_dst, dir_fd=dst_fd, follow_symlinks=False)
+                if dst_fd is not None
+                else os.lstat(dst_dir / safe_dst)
+            )
             if _stat_is_reparse_or_symlink(dst_st) or not stat.S_ISREG(dst_st.st_mode):
                 raise ValueError(f"Refusing to overwrite non-regular or symlink destination: {dst_dir / safe_dst}")
         except FileNotFoundError:
             pass
         if src_fd is not None and dst_fd is not None:
-            os.replace(safe_src, safe_dst, src_dir_fd=src_fd, dst_dir_fd=dst_fd)
+            os.rename(safe_src, safe_dst, src_dir_fd=src_fd, dst_dir_fd=dst_fd)
         else:
             os.replace(src_dir / safe_src, dst_dir / safe_dst)
     finally:
@@ -562,7 +666,11 @@ def safe_link_in_dirs(
     dst_fd: int | None = None
     try:
         dst_fd, _ = open_verified_dir_fd(dst_dir, root=root, expected_identity=dst_identity)
-        src_st = os.lstat(safe_src, dir_fd=src_fd) if src_fd is not None else os.lstat(src_dir / safe_src)
+        src_st = (
+            os.stat(safe_src, dir_fd=src_fd, follow_symlinks=False)
+            if src_fd is not None
+            else os.lstat(src_dir / safe_src)
+        )
         if _stat_is_reparse_or_symlink(src_st) or not stat.S_ISREG(src_st.st_mode):
             raise ValueError(f"Refusing to link non-regular or symlink source: {src_dir / safe_src}")
         if (

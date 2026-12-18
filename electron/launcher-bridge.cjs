@@ -8,6 +8,7 @@ const {
   safeAtomicWrite,
   safeClaimExclusiveFile,
   safeReadJsonSingleFd,
+  safeReadJsonSingleFdSync,
   safeRemoveFile,
   safeRemoveFileSync,
 } = require('./safe-fs.cjs');
@@ -241,13 +242,14 @@ async function readControlledJsonSingleFd(
   dirPath,
   filename,
   maxBytes = MAX_REQUEST_JSON_BYTES,
-  { trustedRoot = null, dirIdentities = null } = {},
+  { trustedRoot = null, dirIdentities = null, env = process.env } = {},
 ) {
   const root = trustedRoot || path.dirname(dirPath);
   return safeReadJsonSingleFd(dirPath, filename, {
     trustedRoot: root,
     dirIdentities,
     maxBytes,
+    env,
   });
 }
 
@@ -264,7 +266,11 @@ async function readVerifiedImageFile(
     throw new Error('Image source expectedSha256 is required');
   }
   const realSource = await fs.promises.realpath(sourcePath);
-  if (Array.isArray(allowedImageRoots) && allowedImageRoots.length > 0) {
+  const hasAllowedRoots = Array.isArray(allowedImageRoots) && allowedImageRoots.length > 0;
+  if (!hasAllowedRoots && !authorizedRoot) {
+    throw new Error('Image import requires authorizedRoot or host-configured allowedImageRoots');
+  }
+  if (hasAllowedRoots) {
     let withinAllowed = false;
     for (const root of allowedImageRoots) {
       if (typeof root !== 'string' || !path.isAbsolute(root)) continue;
@@ -332,14 +338,19 @@ async function readVerifiedImageFile(
   }
 }
 
-function readLibraryIdSync(libraryRoot) {
+function readLibraryIdSync(libraryRoot, { dirIdentities = null, env = process.env } = {}) {
   try {
-    const raw = JSON.parse(fs.readFileSync(path.join(libraryRoot, 'library.json'), 'utf8'));
+    const raw = safeReadJsonSingleFdSync(libraryRoot, 'library.json', {
+      trustedRoot: libraryRoot,
+      dirIdentities,
+      maxBytes: MAX_REQUEST_JSON_BYTES,
+      env,
+    });
     if (raw && typeof raw.libraryId === 'string' && UUID_RE.test(raw.libraryId)) {
       return raw.libraryId.toLowerCase();
     }
   } catch (_) {
-    // library.json may not exist yet before backend initializes
+    // library.json may not exist yet before backend initializes, or boundary check failed
   }
   return null;
 }
@@ -459,7 +470,11 @@ function createLauncherBridgeHost({
         entry.code = 'request_expired';
         entry.error = 'Queued image import request expired before delivery';
         entry.payload = null;
-        releaseEntryBytes(entry);
+        // New P2: Do NOT release reserved bytes while an in-flight read buffer is still live;
+        // processImageImportRequest releases the reservation as soon as the read settles.
+        if (!entry.reading) {
+          releaseEntryBytes(entry);
+        }
         void writeReceipt(entry).catch(() => {});
       }
     }
@@ -487,7 +502,7 @@ function createLauncherBridgeHost({
       state: entry.state,
       runtimeKey: currentRuntimeKey,
       instanceId: getInstanceId?.() || null,
-      libraryId: readLibraryIdSync(libraryRoot),
+      libraryId: readLibraryIdSync(libraryRoot, { dirIdentities: libraryDirIdentities, env }),
       nonce: entry.nonce || null,
       workId: entry.workId || null,
       code: entry.code || null,
@@ -499,6 +514,7 @@ function createLauncherBridgeHost({
       await safeAtomicWrite(path.join(receiptsDir, `${safeId}.json`), receipt, {
         trustedRoot: managedBridgeRoot,
         dirIdentities: bridgeDirIdentities,
+        env,
       });
     });
     await receiptQueue;
@@ -515,6 +531,7 @@ function createLauncherBridgeHost({
           trustedRoot: managedBridgeRoot,
           dirIdentities: bridgeDirIdentities,
           maxBytes: MAX_REQUEST_JSON_BYTES,
+          env,
         },
       );
       return parsed && typeof parsed === 'object' ? parsed : null;
@@ -533,7 +550,35 @@ function createLauncherBridgeHost({
     return safeClaimExclusiveFile(dir, filename, bytes, {
       trustedRoot: managedBridgeRoot,
       dirIdentities: bridgeDirIdentities,
+      env,
     });
+  }
+
+  async function isInstanceAlive(instanceId) {
+    if (!managedBridgeRoot || typeof instanceId !== 'string' || !INSTANCE_ID_RE.test(instanceId)) {
+      return false;
+    }
+    try {
+      const info = await safeReadJsonSingleFd(
+        path.join(managedBridgeRoot, 'instances'),
+        `${instanceId}.json`,
+        {
+          trustedRoot: managedBridgeRoot,
+          dirIdentities: bridgeDirIdentities,
+          maxBytes: MAX_REQUEST_JSON_BYTES,
+          env,
+        },
+      );
+      if (!info || !Number.isInteger(info.pid) || info.pid <= 0) return false;
+      try {
+        process.kill(info.pid, 0);
+        return true;
+      } catch (killErr) {
+        return Boolean(killErr && killErr.code === 'EPERM');
+      }
+    } catch (_) {
+      return false;
+    }
   }
 
   async function publishInstanceLiveness() {
@@ -548,7 +593,7 @@ function createLauncherBridgeHost({
       startedAt,
       runtimeKey: currentRuntimeKey,
       instanceId,
-      libraryId: readLibraryIdSync(libraryRoot),
+      libraryId: readLibraryIdSync(libraryRoot, { dirIdentities: libraryDirIdentities, env }),
       sessionNonce,
       capabilitiesVersion: 1,
       executablePath: process.execPath,
@@ -556,6 +601,7 @@ function createLauncherBridgeHost({
     await safeAtomicWrite(target, payload, {
       trustedRoot: managedBridgeRoot,
       dirIdentities: bridgeDirIdentities,
+      env,
     });
     livenessPath = target;
     return target;
@@ -568,6 +614,7 @@ function createLauncherBridgeHost({
     await safeRemoveFile(target, {
       trustedRoot: managedBridgeRoot,
       dirIdentities: bridgeDirIdentities,
+      env,
     }).catch(() => {});
   }
 
@@ -578,6 +625,7 @@ function createLauncherBridgeHost({
     safeRemoveFileSync(target, {
       trustedRoot: managedBridgeRoot,
       dirIdentities: bridgeDirIdentities,
+      env,
     });
   }
 
@@ -614,6 +662,7 @@ function createLauncherBridgeHost({
         trustedRoot: libraryRoot,
         dirIdentities: libraryDirIdentities,
         tempPrefix: `ext-${opId}.json`,
+        env,
       },
     );
     return { status: 'pending', opId };
@@ -672,7 +721,17 @@ function createLauncherBridgeHost({
             return { status: 'indexed', opId, delivery: data.delivery || null };
           }
           if (res.status === 503) {
-            return { status: 'disabled', opId, httpStatus: 503 };
+            let errCode = null;
+            try {
+              const errBody = await res.json();
+              errCode = errBody?.code || errBody?.detail?.code || null;
+            } catch (_) {
+              errCode = null;
+            }
+            if (errCode === 'library_corrupted') {
+              return { status: 'corrupted', opId, httpStatus: 503, code: 'library_corrupted' };
+            }
+            return { status: 'disabled', opId, httpStatus: 503, code: errCode || 'library_disabled' };
           }
           if (res.status >= 400 && res.status < 500) {
             return { status: 'rejected', opId, httpStatus: res.status };
@@ -725,19 +784,8 @@ function createLauncherBridgeHost({
       return { requestId: rawRequestId, state: 'failed', code: 'invalid_request_id' };
     }
 
-    // In-memory idempotency check
-    const existing = requests.get(requestId);
-    if (existing) {
-      return {
-        requestId: existing.requestId,
-        state: existing.state,
-        code: existing.code,
-        error: existing.error,
-        workId: existing.workId,
-      };
-    }
-
-    // 1) CLI-level target check BEFORE touching receipts (wrong instance must NEVER clobber receipt!)
+    // 1) CLI-level target check BEFORE in-memory cache lookup or touching receipts
+    // (wrong instance must NEVER receive cached state or clobber receipts!)
     const cliTargetCheck = validateTargetInstance({
       targetRuntimeKey: input.targetRuntimeKey,
       targetInstanceId: input.targetInstanceId,
@@ -753,6 +801,18 @@ function createLauncherBridgeHost({
       return { requestId, state: 'failed', code: cliTargetCheck.code, error: cliTargetCheck.error };
     }
 
+    // In-memory idempotency check (only after target validation succeeds)
+    const existing = requests.get(requestId);
+    if (existing) {
+      return {
+        requestId: existing.requestId,
+        state: existing.state,
+        code: existing.code,
+        error: existing.error,
+        workId: existing.workId,
+      };
+    }
+
     // 2) Single-fd controlled read of requests/<requestId>.json
     const requestsDir = path.join(managedBridgeRoot, 'requests');
     let rawRequest;
@@ -760,6 +820,7 @@ function createLauncherBridgeHost({
       rawRequest = await readControlledJsonSingleFd(requestsDir, `${requestId}.json`, MAX_REQUEST_JSON_BYTES, {
         trustedRoot: managedBridgeRoot,
         dirIdentities: bridgeDirIdentities,
+        env,
       });
     } catch (err) {
       return { requestId, state: 'failed', code: 'invalid_request_file', error: err.message || 'Unreadable request file' };
@@ -791,7 +852,7 @@ function createLauncherBridgeHost({
       return { requestId, state: 'failed', code: reqTargetCheck.code, error: reqTargetCheck.error };
     }
 
-    const currentLibraryId = readLibraryIdSync(libraryRoot);
+    const currentLibraryId = readLibraryIdSync(libraryRoot, { dirIdentities: libraryDirIdentities, env });
     const hasRequestLibraryId = rawRequest.libraryId !== undefined && rawRequest.libraryId !== null && rawRequest.libraryId !== '';
     if (hasRequestLibraryId) {
       if (!UUID_RE.test(String(rawRequest.libraryId))) {
@@ -803,7 +864,7 @@ function createLauncherBridgeHost({
       if (String(rawRequest.libraryId).toLowerCase() !== currentLibraryId) {
         return { requestId, state: 'failed', code: 'target_instance_mismatch', error: 'Target libraryId mismatch' };
       }
-    } else if (!isColdStart && currentLibraryId) {
+    } else if (!isColdStart) {
       return { requestId, state: 'failed', code: 'target_instance_mismatch', error: 'Missing required libraryId for running-instance forward' };
     }
 
@@ -817,27 +878,35 @@ function createLauncherBridgeHost({
         const currentInst = getInstanceId?.() || null;
         const expiresMs = typeof rawRequest.expiresAt === 'string' ? Date.parse(rawRequest.expiresAt) : NaN;
         const isExpired = Number.isFinite(expiresMs) && Date.now() > expiresMs;
-        if (!priorIsTerminal && (isExpired || (priorReceipt.instanceId && currentInst && priorReceipt.instanceId !== currentInst))) {
-          const terminalCode = isExpired ? 'request_expired' : 'interrupted_prior_instance';
-          const terminalError = isExpired
-            ? 'Prior claimed request expired before completion'
-            : 'Prior Studio instance exited before completing this request; retry with a new requestId';
-          const recoveredEntry = {
-            requestId,
-            state: 'failed',
-            nonce: priorReceipt.nonce || rawRequest.nonce || null,
-            workId: priorReceipt.workId || rawRequest.workId || null,
-            code: terminalCode,
-            error: terminalError,
-          };
-          await writeReceipt(recoveredEntry);
-          return {
-            requestId,
-            state: 'failed',
-            code: terminalCode,
-            error: terminalError,
-            workId: recoveredEntry.workId,
-          };
+        if (!priorIsTerminal) {
+          const differentPriorInstance = Boolean(
+            priorReceipt.instanceId && currentInst && priorReceipt.instanceId !== currentInst,
+          );
+          const priorStillAlive = differentPriorInstance
+            ? await isInstanceAlive(priorReceipt.instanceId)
+            : false;
+          if (isExpired || (differentPriorInstance && !priorStillAlive)) {
+            const terminalCode = isExpired ? 'request_expired' : 'interrupted_prior_instance';
+            const terminalError = isExpired
+              ? 'Prior claimed request expired before completion'
+              : 'Prior Studio instance exited before completing this request; retry with a new requestId';
+            const recoveredEntry = {
+              requestId,
+              state: 'failed',
+              nonce: priorReceipt.nonce || rawRequest.nonce || null,
+              workId: priorReceipt.workId || rawRequest.workId || null,
+              code: terminalCode,
+              error: terminalError,
+            };
+            await writeReceipt(recoveredEntry);
+            return {
+              requestId,
+              state: 'failed',
+              code: terminalCode,
+              error: terminalError,
+              workId: recoveredEntry.workId,
+            };
+          }
         }
         return {
           requestId,
@@ -934,8 +1003,11 @@ function createLauncherBridgeHost({
     }
 
     let queueOverflow = false;
+    entry.reading = true;
+    scheduleExpiryTimer();
+    let loadedPayload;
     try {
-      entry.payload = await readVerifiedImageFile(sourcePath, expectedSha256, allowedFormats, {
+      loadedPayload = await readVerifiedImageFile(sourcePath, expectedSha256, allowedFormats, {
         authorizedRoot: rawRequest.authorizedRoot || null,
         allowedImageRoots,
         onReserveBytes: (byteLen) => {
@@ -948,12 +1020,37 @@ function createLauncherBridgeHost({
         },
       });
     } catch (err) {
+      entry.reading = false;
       return fail(
         queueOverflow ? 'queue_full' : 'source_verification_failed',
         err.message || 'Image verification failed',
       );
     }
+    entry.reading = false;
 
+    // New P2: Re-check terminal/expired state after async read completes!
+    // Never deliver or flip a request that expired while reading back to opening.
+    if (TERMINAL_STATES.has(entry.state) || (entry.expiresMs && Date.now() > entry.expiresMs)) {
+      const wasTerminal = TERMINAL_STATES.has(entry.state);
+      entry.state = 'failed';
+      entry.code = entry.code || 'request_expired';
+      entry.error = entry.error || 'Queued image import request expired during read';
+      entry.payload = null;
+      releaseEntryBytes(entry);
+      evictOldTerminalEntries();
+      scheduleExpiryTimer();
+      if (!wasTerminal) {
+        await writeReceipt(entry);
+      }
+      return {
+        requestId: entry.requestId,
+        state: 'failed',
+        code: entry.code,
+        error: entry.error,
+      };
+    }
+
+    entry.payload = loadedPayload;
     entry.state = rendererReady ? 'opening' : 'awaiting-user';
     scheduleExpiryTimer();
     await writeReceipt(entry);
@@ -1026,8 +1123,15 @@ function createLauncherBridgeHost({
     libraryRoot,
     sessionNonce,
     startedAt,
-    getLibraryId: () => readLibraryIdSync(libraryRoot),
+    getLibraryId: () => readLibraryIdSync(libraryRoot, { dirIdentities: libraryDirIdentities, env }),
     hasPendingWrites: () => pendingWrites.size > 0,
+    trackPendingWrite: (promise) => {
+      if (!promise || typeof promise.finally !== 'function') return promise;
+      pendingWrites.add(promise);
+      return promise.finally(() => {
+        pendingWrites.delete(promise);
+      });
+    },
     isForbiddenSaveTarget,
     publishInstanceLiveness,
     removeInstanceLiveness,

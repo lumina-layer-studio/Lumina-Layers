@@ -156,6 +156,15 @@ test('new-from-image validates target instance, SHA-256, replay, expiry, and rec
     fs.writeFileSync(imgPath, PNG_HEADER);
     const sha256 = createHash('sha256').update(PNG_HEADER).digest('hex');
 
+    const libraryId = randomUUID();
+    const libV1Dir = path.join(tmp, 'library', 'v1');
+    fs.mkdirSync(libV1Dir, { recursive: true });
+    fs.writeFileSync(path.join(libV1Dir, 'library.json'), JSON.stringify({
+      protocol: 'lumina-library',
+      schemaVersion: 1,
+      libraryId,
+    }));
+
     const requestsDir = path.join(tmp, 'library', 'requests');
     const receiptsDir = path.join(tmp, 'library', 'receipts');
     fs.mkdirSync(requestsDir, { recursive: true });
@@ -190,8 +199,10 @@ test('new-from-image validates target instance, SHA-256, replay, expiry, and rec
       targetRuntimeKey: 'studio-v2',
       targetInstanceId: 'inst-A',
       sessionNonce: bridge.sessionNonce,
+      libraryId,
       nonce: 'nonce-expired-1234',
       mode: 'flat',
+      authorizedRoot: tmp,
       source: { path: imgPath },
       expectedSha256: sha256,
       expiresAt: new Date(Date.now() - 5_000).toISOString(),
@@ -210,9 +221,11 @@ test('new-from-image validates target instance, SHA-256, replay, expiry, and rec
       targetRuntimeKey: 'studio-v2',
       targetInstanceId: 'inst-A',
       sessionNonce: bridge.sessionNonce,
+      libraryId,
       nonce: 'nonce-valid-123456',
       mode: 'flat',
       workId,
+      authorizedRoot: tmp,
       source: { path: imgPath },
       expectedSha256: sha256,
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
@@ -447,6 +460,7 @@ test('Astra P1-6/P1-7/P1-8: persistent anti-replay, disabled mode no pending, an
       targetRuntimeKey: 'studio-2.0.1-stable',
       nonce: sharedNonce,
       mode: 'flat',
+      authorizedRoot: tmp,
       source: { path: imgPath },
       expectedSha256: sha256,
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
@@ -664,6 +678,191 @@ test('R2 P0-1, P1-6, P1-8, New P2, and Wave 2 report JSON contract verification'
     const recoveredCrash = await hostC.processImageImportRequest({ requestId: wave2ReqId }, { isColdStart: false });
     assert.equal(recoveredCrash.state, 'failed');
     assert.equal(recoveredCrash.code, 'interrupted_prior_instance');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Astra R3: parent library symlink, strict libraryId/authorizedRoot, live takeover guard, 503 code, and read-expiry quota', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-r3-bridge-'));
+  try {
+    const mock = makeMockElectron(path.join(tmp, 'local'));
+
+    // 1) P0-1: Pre-symlinked parent `library` directory MUST be rejected without touching outside v1/pending/*.json
+    const outside = path.join(tmp, 'outside-lib');
+    const outsidePending = path.join(outside, 'v1', 'pending');
+    fs.mkdirSync(outsidePending, { recursive: true });
+    const victimOpId = randomUUID();
+    const victimPendingFile = path.join(outsidePending, `${victimOpId}.json`);
+    fs.writeFileSync(victimPendingFile, '{"sentinel":"untouched"}');
+    const managedSym = path.join(tmp, 'managed-sym');
+    fs.mkdirSync(managedSym, { recursive: true });
+    fs.symlinkSync(outside, path.join(managedSym, 'library'), 'dir');
+    const extFile = path.join(tmp, 'save.svg');
+    fs.writeFileSync(extFile, '<svg/>');
+
+    const symHost = createLauncherBridgeHost({
+      app: mock.app,
+      ipcMain: mock.ipcMain,
+      getWindow: () => mock.win,
+      getTrustedUrl: () => TRUSTED_URL,
+      getBackendOrigin: () => null,
+      getInstanceId: () => 'inst-sym',
+      librarySessionToken: 'tok',
+      env: { LUMINA_MANAGED_USER_DATA: managedSym, LUMINA_MANAGED_RUNTIME_KEY: 'studio-2.0' },
+    });
+    await assert.rejects(
+      () => symHost.indexExternalSave({ externalPath: extFile, via: 'native_save', opId: victimOpId }),
+      /symlink|junction|anchor/i,
+    );
+    assert.equal(fs.readFileSync(victimPendingFile, 'utf8'), '{"sentinel":"untouched"}');
+
+    // 2) P1-6 + Wave 2 §3 & §4: Strict libraryId & authorizedRoot, 503 library_corrupted, cached wrong target, live instance takeover
+    const managed = path.join(tmp, 'managed-ok');
+    const libV1 = path.join(managed, 'library', 'v1');
+    const requestsDir = path.join(managed, 'library', 'requests');
+    fs.mkdirSync(libV1, { recursive: true });
+    fs.mkdirSync(requestsDir, { recursive: true });
+    const env = { LUMINA_MANAGED_USER_DATA: managed, LUMINA_MANAGED_RUNTIME_KEY: 'studio-2.0' };
+    const imgPath = path.join(tmp, 'img.png');
+    fs.writeFileSync(imgPath, PNG_HEADER);
+    const sha256 = createHash('sha256').update(PNG_HEADER).digest('hex');
+
+    // 2a) Without library.json AND omitting libraryId on running-instance forward -> MUST fail target_instance_mismatch
+    const hostNoLibId = createLauncherBridgeHost({
+      app: mock.app,
+      ipcMain: mock.ipcMain,
+      getWindow: () => mock.win,
+      getTrustedUrl: () => TRUSTED_URL,
+      getBackendOrigin: () => 'http://127.0.0.1:1',
+      getInstanceId: () => 'inst-B',
+      librarySessionToken: 'tok',
+      fetchImpl: async () => ({
+        ok: false,
+        status: 503,
+        json: async () => ({ detail: { code: 'library_corrupted' } }),
+      }),
+      env,
+    });
+    const noLibReq = randomUUID();
+    fs.writeFileSync(path.join(requestsDir, `${noLibReq}.json`), JSON.stringify({
+      protocol: 1,
+      action: 'new-from-image',
+      requestId: noLibReq,
+      targetRuntimeKey: 'studio-2.0',
+      targetInstanceId: 'inst-B',
+      sessionNonce: hostNoLibId.sessionNonce,
+      nonce: 'nonce-nolib-0001',
+      mode: 'flat',
+      authorizedRoot: tmp,
+      source: { path: imgPath },
+      expectedSha256: sha256,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    }));
+    const noLibRes = await hostNoLibId.processImageImportRequest({ requestId: noLibReq }, { isColdStart: false });
+    assert.equal(noLibRes.code, 'target_instance_mismatch');
+
+    // 2b) Wave 2 §3: 503 library_corrupted MUST NOT be misclassified as disabled
+    const corruptIdx = await hostNoLibId.indexExternalSave({ externalPath: extFile, via: 'native_save' });
+    assert.equal(corruptIdx.status, 'corrupted');
+    assert.equal(corruptIdx.code, 'library_corrupted');
+
+    // 2c) P1-6: Omitting BOTH authorizedRoot and allowedImageRoots MUST fail source_verification_failed
+    const noRootReq = randomUUID();
+    fs.writeFileSync(path.join(requestsDir, `${noRootReq}.json`), JSON.stringify({
+      protocol: 1,
+      action: 'new-from-image',
+      requestId: noRootReq,
+      targetRuntimeKey: 'studio-2.0',
+      nonce: 'nonce-noroot-0001',
+      mode: 'flat',
+      source: { path: imgPath },
+      expectedSha256: sha256,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    }));
+    const noRootRes = await hostNoLibId.processImageImportRequest({ requestId: noRootReq }, { isColdStart: true });
+    assert.equal(noRootRes.state, 'failed');
+    assert.equal(noRootRes.code, 'source_verification_failed');
+
+    // 2d) Wave 2 §4: Cold-start request claimed by LIVE instance B MUST NOT be taken over by instance C!
+    await hostNoLibId.publishInstanceLiveness();
+    const liveReq = randomUUID();
+    fs.writeFileSync(path.join(requestsDir, `${liveReq}.json`), JSON.stringify({
+      protocol: 1,
+      action: 'new-from-image',
+      requestId: liveReq,
+      targetRuntimeKey: 'studio-2.0',
+      nonce: 'nonce-live-0001',
+      mode: 'flat',
+      authorizedRoot: tmp,
+      source: { path: imgPath },
+      expectedSha256: sha256,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    }));
+    const bRes = await hostNoLibId.processImageImportRequest({ requestId: liveReq }, { isColdStart: true });
+    assert.equal(bRes.state, 'awaiting-user');
+
+    // Cached request with wrong targetInstanceId on same host MUST return target_instance_mismatch!
+    const wrongCached = await hostNoLibId.processImageImportRequest({
+      requestId: liveReq,
+      targetInstanceId: 'inst-WRONG',
+    });
+    assert.equal(wrongCached.code, 'target_instance_mismatch');
+
+    // Instance C reads same cold-start request while B's liveness PID is still alive -> MUST NOT overwrite receipt!
+    const hostC = createLauncherBridgeHost({
+      app: mock.app,
+      ipcMain: mock.ipcMain,
+      getWindow: () => mock.win,
+      getTrustedUrl: () => TRUSTED_URL,
+      getBackendOrigin: () => null,
+      getInstanceId: () => 'inst-C',
+      librarySessionToken: 'tok',
+      env,
+    });
+    const cRes = await hostC.processImageImportRequest({ requestId: liveReq }, { isColdStart: true });
+    assert.equal(cRes.state, 'awaiting-user');
+    assert.equal(cRes.code, 'already_claimed');
+    const receiptAfterC = JSON.parse(
+      fs.readFileSync(path.join(managed, 'library', 'receipts', `${liveReq}.json`), 'utf8'),
+    );
+    assert.equal(receiptAfterC.state, 'awaiting-user');
+    assert.equal(receiptAfterC.instanceId, 'inst-B');
+    await hostNoLibId.removeInstanceLiveness();
+
+    // 3) P1-8: trackPendingWrite makes hasPendingWrites() synchronously true until promise settles
+    let resolveJob;
+    const job = new Promise((resolve) => { resolveJob = resolve; });
+    hostC.trackPendingWrite(job);
+    assert.equal(hostC.hasPendingWrites(), true);
+    resolveJob();
+    await hostC.flushPendingWrites();
+    assert.equal(hostC.hasPendingWrites(), false);
+
+    // 4) P1-6: Legacy local project open in managed mode MUST NOT overwrite an existing UUID receipt
+    const { createProjectsHost } = require('../projects.cjs');
+    const projMock = makeMockElectron(path.join(tmp, 'local-proj'));
+    const projHost = createProjectsHost({
+      app: projMock.app,
+      ipcMain: projMock.ipcMain,
+      dialog: { showOpenDialog: async () => ({ canceled: true }), showSaveDialog: async () => ({ canceled: true }) },
+      shell: { showItemInFolder: () => {} },
+      getWindow: () => projMock.win,
+      getTrustedUrl: () => TRUSTED_URL,
+      getInstanceId: () => 'inst-other',
+      env,
+    });
+    const projUuid = randomUUID();
+    const openReqDir = path.join(managed, 'projects', 'open-requests');
+    fs.mkdirSync(openReqDir, { recursive: true });
+    const receiptFile = path.join(openReqDir, `${projUuid}.json`);
+    fs.writeFileSync(receiptFile, JSON.stringify({ protocol: 1, requestId: projUuid, state: 'opened', instanceId: 'inst-A' }));
+    const dummyLum = path.join(tmp, 'demo.lum');
+    fs.writeFileSync(dummyLum, 'PK\x03\x04dummy');
+    const legacyOverwrite = await projHost.enqueueProject({ projectPath: dummyLum, requestId: projUuid });
+    assert.equal(legacyOverwrite.code, 'already_claimed');
+    await projHost.flushReceipts();
+    assert.equal(JSON.parse(fs.readFileSync(receiptFile, 'utf8')).state, 'opened');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

@@ -11,7 +11,12 @@ const {
   validateUuid,
 } = require('./project-protocol.cjs');
 const { isTrustedMainFrameSender } = require('./generated-file-directory.cjs');
-const { safeAtomicWrite, safeClaimExclusiveFile } = require('./safe-fs.cjs');
+const {
+  safeAtomicWrite,
+  safeClaimExclusiveFile,
+  safeReadJsonSingleFd,
+  safeReadJsonSingleFdSync,
+} = require('./safe-fs.cjs');
 
 function projectOpenFromArgv(argv) {
   const index = argv.indexOf('--open-project');
@@ -136,12 +141,20 @@ function createProjectsHost({
     if (entries) return entries;
     catalogLoad ??= (async () => {
       try {
-        if ((await fs.promises.stat(catalogPath())).size > 16 * 1024 * 1024) throw new Error('Project catalog exceeds its size limit');
-        const data = JSON.parse(await fs.promises.readFile(catalogPath(), 'utf8'));
+        const data = await safeReadJsonSingleFd(projectRoot(), 'catalog.json', {
+          trustedRoot: projectRoot(),
+          dirIdentities: projectDirIdentities,
+          maxBytes: 16 * 1024 * 1024,
+          env,
+        });
         entries = Array.isArray(data) ? data.filter(item => item && typeof item.fileEntryId === 'string' && typeof item.path === 'string') : [];
       } catch (error) {
-        if (error.code !== 'ENOENT') { catalogLoad = null; throw error; }
-        entries = [];
+        if (error && error.code === 'ENOENT') {
+          entries = [];
+        } else {
+          catalogLoad = null;
+          throw error;
+        }
       }
       return entries;
     })();
@@ -153,6 +166,7 @@ function createProjectsHost({
       await safeAtomicWrite(catalogPath(), bytes, {
         trustedRoot: projectRoot(),
         dirIdentities: projectDirIdentities,
+        env,
       });
     });
     await catalogQueue;
@@ -207,7 +221,10 @@ function createProjectsHost({
       }
     }
     if ((value.state === 'opening' && value.result?.bytes) || value.state === 'failed') {
-      if (!delivered.has(value.requestId) && !pickerRequests.has(value.requestId)) getWindow()?.webContents.send('project-open', value);
+      if (!delivered.has(value.requestId) && !pickerRequests.has(value.requestId)) {
+        const forwardedWorkId = requestWorkIds.get(value.requestId);
+        getWindow()?.webContents.send('project-open', forwardedWorkId ? { ...value, workId: forwardedWorkId } : value);
+      }
       delivered.add(value.requestId);
     }
   });
@@ -270,7 +287,7 @@ function createProjectsHost({
         if (!UUID_RE.test(String(open.libraryId)) || !currentLibraryId || String(open.libraryId).toLowerCase() !== currentLibraryId.toLowerCase()) {
           return { requestId: safeRequestId, state: 'failed', code: 'target_instance_mismatch', error: 'Target libraryId mismatch' };
         }
-      } else if (!isColdStart && currentLibraryId) {
+      } else if (!isColdStart) {
         return { requestId: safeRequestId, state: 'failed', code: 'target_instance_mismatch', error: 'Missing required libraryId for running-instance project forward' };
       }
 
@@ -329,6 +346,37 @@ function createProjectsHost({
         return { state: 'failed', code: 'target_instance_mismatch' };
       }
     }
+    if (managed && typeof open.requestId === 'string' && open.requestId.trim()) {
+      // P1-6: Legacy local entry in managed mode MUST NOT overwrite an existing UUID receipt!
+      let safeLegacyId = null;
+      try { safeLegacyId = validateRequestId(open.requestId.trim()); } catch (_) { safeLegacyId = null; }
+      if (safeLegacyId) {
+        try {
+          const existingReceipt = safeReadJsonSingleFdSync(
+            path.join(projectRoot(), 'open-requests'),
+            `${safeLegacyId}.json`,
+            { trustedRoot: projectRoot(), dirIdentities: projectDirIdentities, env },
+          );
+          if (existingReceipt) {
+            return {
+              requestId: safeLegacyId,
+              state: 'failed',
+              code: 'already_claimed',
+              error: 'Refusing to overwrite existing project open receipt via legacy local entry',
+            };
+          }
+        } catch (err) {
+          if (!err || err.code !== 'ENOENT') {
+            return {
+              requestId: safeLegacyId,
+              state: 'failed',
+              code: 'already_claimed',
+              error: 'Unable to verify existing project open receipt safely',
+            };
+          }
+        }
+      }
+    }
     try {
       return await request(open.projectPath, open.requestId);
     } catch (error) {
@@ -350,7 +398,12 @@ function createProjectsHost({
     for (const entry of broker.entries.values()) {
       if (entry.result?.bytes && !delivered.has(entry.requestId) && !pickerRequests.has(entry.requestId)
         && ['opening', 'awaiting-user'].includes(entry.state)) {
-        getWindow()?.webContents.send('project-open', { ...broker.get(entry.requestId), state: 'opening' });
+        const forwardedWorkId = requestWorkIds.get(entry.requestId);
+        getWindow()?.webContents.send('project-open', {
+          ...broker.get(entry.requestId),
+          state: 'opening',
+          ...(forwardedWorkId ? { workId: forwardedWorkId } : {}),
+        });
         delivered.add(entry.requestId);
       }
     }

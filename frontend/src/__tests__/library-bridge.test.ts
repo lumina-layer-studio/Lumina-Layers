@@ -211,5 +211,53 @@ describe("attachLauncherImageImportBridge", () => {
     // Original canvas & workId preserved untouched!
     expect(useProjectUi.getState().activeWorkId).toBe("550e8400-e29b-41d4-a716-446655440000");
     expect(useProjectUi.getState().name).toBe("cat");
+
+    // P1-5 R3: If host progress("opening") returns false, draft MUST NOT be replaced and complete("opened") MUST NOT be called!
+    let emitRejected: ((p: NativeImageImportPayload) => void) | null = null;
+    const progressRejected = vi.fn().mockResolvedValue(false);
+    const completeRejected = vi.fn().mockResolvedValue(true);
+    const rejectedBridge: NativeLibraryBridge = {
+      ready: vi.fn().mockResolvedValue({ managed: true, libraryRoot: "/tmp/lib/v1" }),
+      progress: progressRejected,
+      complete: completeRejected,
+      onImageImport: (listener) => {
+        emitRejected = listener;
+        return () => {};
+      },
+    };
+    const openSpy = vi.fn().mockResolvedValue({ workId: "770e8400-e29b-41d4-a716-446655440000" });
+    const disposeRejected = attachLauncherImageImportBridge(
+      { openDraftFromImage: openSpy },
+      rejectedBridge
+    );
+    emitRejected!({ ...samplePayload, requestId: "req-host-rejected-progress" });
+    await vi.waitFor(() => expect(progressRejected).toHaveBeenCalledWith("req-host-rejected-progress", "opening"));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(completeRejected).not.toHaveBeenCalled();
+    disposeRejected();
+
+    // P1-5 R3: If converter.setImageFile throws inside openDraftFromImage, draft name & activeWorkId MUST roll back!
+    const origSetImageFile = useConverterStore.getState().setImageFile;
+    useConverterStore.setState({
+      setImageFile: () => {
+        throw new Error("injected setImageFile failure");
+      },
+    });
+    try {
+      await expect(
+        openDraftFromImage({
+          ...samplePayload,
+          bytes: validPngBytes,
+          requestId: "req-set-image-throws",
+          filename: "next_image.png",
+          workId: "880e8400-e29b-41d4-a716-446655440000",
+        })
+      ).rejects.toThrow("injected setImageFile failure");
+      expect(useProjectUi.getState().name).toBe("cat");
+      expect(useProjectUi.getState().activeWorkId).toBe("550e8400-e29b-41d4-a716-446655440000");
+    } finally {
+      useConverterStore.setState({ setImageFile: origSetImageFile });
+    }
   });
 });

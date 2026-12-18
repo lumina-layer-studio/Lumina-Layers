@@ -32,6 +32,7 @@ from core.library.store import (
     LibraryBoundaryError,
     LibraryObjectConflictError,
     LibraryStore,
+    LibraryVersionIncompatibleError,
     _sanitize_stem,
 )
 from core.slicer import (
@@ -439,7 +440,7 @@ def launch_slicer_endpoint(
                     dispatch_state="saved",
                 )
                 delivery_payload = delivery.to_dict()
-            except LibraryObjectConflictError as exc:
+            except (LibraryObjectConflictError, LibraryVersionIncompatibleError) as exc:
                 return JSONResponse(
                     status_code=409,
                     content=SlicerLaunchResponse(
@@ -550,6 +551,30 @@ def launch_slicer_endpoint(
             )
             return JSONResponse(
                 status_code=500,
+                content=SlicerLaunchResponse(
+                    status="error",
+                    message=SLICER_LAUNCH_COPY_FAILED_MESSAGE,
+                    library_delivery=delivery_payload,
+                ).model_dump(),
+            )
+
+    # P1-2: Re-verify isolated working copy bytes/digest right before invoking external slicer
+    if library_store is not None and delivery is not None:
+        try:
+            library_store.verify_slicer_working_copy(delivery.asset_id, launch_file_path)
+        except (LibraryObjectConflictError, FileNotFoundError, OSError, ValueError) as exc:
+            delivery_payload = _safe_update_dispatch_state(
+                library_store, delivery, "launch_failed", request.slicer_id
+            )
+            _log_slicer_launch_copy_failed(
+                request=request,
+                status_code=409,
+                original_file_path=source_file_path,
+                safe_message=SLICER_LAUNCH_COPY_FAILED_MESSAGE,
+                error=exc,
+            )
+            return JSONResponse(
+                status_code=409,
                 content=SlicerLaunchResponse(
                     status="error",
                     message=SLICER_LAUNCH_COPY_FAILED_MESSAGE,

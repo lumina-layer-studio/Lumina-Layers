@@ -182,8 +182,9 @@ async function restoreProjectSnapshot(snapshot: ProjectSnapshot, options: {
   dirty?: boolean;
   entry?: ProjectFileEntry | null;
   limited?: string[];
+  activeWorkId?: string | null;
 } = {}): Promise<void> {
-  const { dirty = false, entry = null, limited = [] } = options;
+  const { dirty = false, entry = null, limited = [], activeWorkId = null } = options;
   const epoch = useProjectSessionStore.getState().beginRuntimeEpoch();
   suppressed = true;
   try {
@@ -196,7 +197,7 @@ async function restoreProjectSnapshot(snapshot: ProjectSnapshot, options: {
     });
     establishDocumentBaseline();
     touched.clear();
-    useProjectUi.setState({ name: snapshot.manifest.name, entry, draftId: snapshot.project.projectId, activeWorkId: null, limited, centerOpen: false });
+    useProjectUi.setState({ name: snapshot.manifest.name, entry, draftId: snapshot.project.projectId, activeWorkId, limited, centerOpen: false });
     const preferred = snapshot.documents[snapshot.project.entryDocumentId];
     const document = limited.includes(preferred?.kind)
       ? Object.values(snapshot.documents).find(doc => !limited.includes(doc.kind)) : preferred;
@@ -211,7 +212,11 @@ export async function openProjectFile(opened: OpenedProjectFile, allowLimited = 
     const snapshot = await parseProject(opened.bytes);
     const unknown = (await projectAdapterRegistry.unavailable(snapshot)).map((doc) => doc.kind);
     if (unknown.length && !allowLimited) throw new Error(`Unsupported project workspaces: ${unknown.join(", ")}`);
-    await restoreProjectSnapshot(snapshot, { entry: opened.entry, limited: unknown });
+    await restoreProjectSnapshot(snapshot, {
+      entry: opened.entry,
+      limited: unknown,
+      activeWorkId: opened.workId ?? null,
+    });
     try {
       const entry = await rememberProject(snapshot, opened, unknown.length ? "limited" : "opened");
       useProjectUi.setState({ entry });
@@ -317,6 +322,22 @@ export async function openDraftFromImage(payload: NativeImageImportPayload): Pro
     await validateAndDecodeImageImport(file, payload);
 
     const baseName = payload.filename.replace(/\.[^.]+$/, "").trim() || "Untitled";
+    const prevUiState = useProjectUi.getState();
+    const prevUiSnapshot = {
+      name: prevUiState.name,
+      draftId: prevUiState.draftId,
+      activeWorkId: prevUiState.activeWorkId,
+      entry: prevUiState.entry,
+      limited: prevUiState.limited,
+      centerOpen: prevUiState.centerOpen,
+    };
+    const prevTab = useWidgetStore.getState().activeTab;
+    const prevTouched = new Set(touched);
+    const prevSession = useProjectSessionStore.getState();
+    const prevSessionSnapshot = prevSession.snapshot;
+    const prevSavedRevisionId = prevSession.savedRevisionId;
+    const prevDirty = prevSession.dirty;
+
     suppressed = true;
     try {
       for (const adapter of projectAdapterRegistry.all()) adapter.reset?.();
@@ -324,6 +345,11 @@ export async function openDraftFromImage(payload: NativeImageImportPayload): Pro
       establishDocumentBaseline();
       touched.clear();
       touched.add("converter");
+      const converter = useConverterStore.getState();
+      converter.setImageFile(file);
+      if (typeof converter.setEnableCloisonne === "function") {
+        converter.setEnableCloisonne(payload.mode === "cloisonne");
+      }
       useProjectUi.setState({
         name: baseName,
         draftId: newProjectIdentity(),
@@ -333,11 +359,19 @@ export async function openDraftFromImage(payload: NativeImageImportPayload): Pro
         centerOpen: false,
       });
       useWidgetStore.getState().setActiveTab("converter");
-      const converter = useConverterStore.getState();
-      converter.setImageFile(file);
-      if (typeof converter.setEnableCloisonne === "function") {
-        converter.setEnableCloisonne(payload.mode === "cloisonne");
+    } catch (error) {
+      // P1-5: Complete rollback if setImageFile or workspace initialization throws!
+      if (prevSessionSnapshot) {
+        useProjectSessionStore.getState().activate(prevSessionSnapshot, {
+          savedRevisionId: prevSavedRevisionId,
+          dirty: prevDirty,
+        });
       }
+      touched.clear();
+      for (const item of prevTouched) touched.add(item);
+      useProjectUi.setState(prevUiSnapshot);
+      useWidgetStore.getState().setActiveTab(prevTab);
+      throw error;
     } finally {
       suppressed = false;
     }

@@ -234,8 +234,9 @@ def _open_preflighted_zip(
 
 
 def verify_3mf_archive(file_path: str | Path) -> bool:
-    """Return True iff *file_path* is a structurally valid, safe 3MF ZIP archive."""
+    """Return True iff *file_path* is a structurally valid, CRC-verified, safe 3MF ZIP archive."""
     path = Path(file_path)
+    max_verify_expanded_bytes = 512 * 1024 * 1024
     try:
         with path.open("rb") as magic_fh:
             magic = magic_fh.read(4)
@@ -245,6 +246,7 @@ def verify_3mf_archive(file_path: str | Path) -> bool:
         try:
             seen: set[str] = set()
             has_model = False
+            total_expanded = 0
             for info in infos:
                 norm = info.filename.replace("\\", "/")
                 lower = norm.lower()
@@ -253,12 +255,21 @@ def verify_3mf_archive(file_path: str | Path) -> bool:
                 seen.add(lower)
                 if lower.endswith(".model"):
                     has_model = True
+                if not info.is_dir():
+                    with zf.open(info, "r") as member_fh:
+                        while True:
+                            chunk = member_fh.read(65536)
+                            if not chunk:
+                                break
+                            total_expanded += len(chunk)
+                            if total_expanded > max_verify_expanded_bytes:
+                                return False
             return has_model
         finally:
             zf.close()
             if owns_fh:
                 fh.close()
-    except (ZipBudgetError, zipfile.BadZipFile, OSError):
+    except (ZipBudgetError, zipfile.BadZipFile, OSError, RuntimeError, ValueError):
         return False
 
 
@@ -558,12 +569,13 @@ class _SvgRootFound(Exception):
 
 
 def _parse_svg_root_attributes(raw_bytes: bytes) -> dict[str, str] | None:
-    """Parse only the first real XML root `<svg>` element using expat (ignores comments/children)."""
+    """Parse only the first real XML root `<svg>` element using expat (ignores comments/children/DTD defaults)."""
     root_attrs: dict[str, str] | None = None
     parser = expat.ParserCreate(namespace_separator=" ")
+    parser.specified_attributes = True
 
-    def _forbid_entity(*_args: Any, **_kwargs: Any) -> None:
-        raise ValueError("SVG XML entity declarations are forbidden")
+    def _forbid_dtd_or_entity(*_args: Any, **_kwargs: Any) -> None:
+        raise ValueError("SVG XML DTD/entity declarations are forbidden")
 
     def _on_start_element(name: str, attrs: dict[str, str]) -> None:
         nonlocal root_attrs
@@ -572,8 +584,10 @@ def _parse_svg_root_attributes(raw_bytes: bytes) -> dict[str, str] | None:
             root_attrs = dict(attrs)
         raise _SvgRootFound()
 
-    parser.EntityDeclHandler = _forbid_entity
-    parser.UnparsedEntityDeclHandler = _forbid_entity
+    parser.EntityDeclHandler = _forbid_dtd_or_entity
+    parser.UnparsedEntityDeclHandler = _forbid_dtd_or_entity
+    parser.AttlistDeclHandler = _forbid_dtd_or_entity
+    parser.ElementDeclHandler = _forbid_dtd_or_entity
     parser.ExternalEntityRefHandler = lambda *_args: 0
     parser.StartElementHandler = _on_start_element
 
@@ -581,8 +595,8 @@ def _parse_svg_root_attributes(raw_bytes: bytes) -> dict[str, str] | None:
         parser.Parse(raw_bytes, False)
     except _SvgRootFound:
         return root_attrs
-    except expat.ExpatError:
-        return root_attrs
+    except (expat.ExpatError, ValueError):
+        return None
     return root_attrs
 
 

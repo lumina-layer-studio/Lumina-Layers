@@ -1,4 +1,5 @@
 import os
+import stat
 import threading
 import time
 import uuid
@@ -286,11 +287,61 @@ class FileRegistry:
         for path in sorted(paths, key=lambda name: not os.path.islink(name)):
             if not self._should_delete_path(path):
                 continue
-            if os.path.exists(path) and self._path_key(path) != key:
-                continue  # A different file has since taken this name.
-            if not self._delete_path(path):
+            if not self._delete_path_with_key(path, key):
                 return False
         return True
+
+    def _delete_path_with_key(self, path: str, expected_key: str) -> bool:
+        """Atomically verify physical key inside the parent dir_fd and unlink on POSIX."""
+        if not os.path.lexists(path):
+            return True
+        supported = getattr(os, "supports_dir_fd", set())
+        if (
+            os.name != "nt"
+            and hasattr(os, "O_DIRECTORY")
+            and os.open in supported
+            and os.stat in supported
+            and os.unlink in supported
+        ):
+            parent = os.path.dirname(os.path.abspath(path))
+            name = os.path.basename(os.path.abspath(path))
+            if not name or name in {".", ".."}:
+                return False
+            dir_flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
+            try:
+                dir_fd = os.open(parent, dir_flags)
+            except FileNotFoundError:
+                return True
+            except OSError:
+                return not os.path.lexists(path)
+            try:
+                try:
+                    st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    return True
+                if expected_key.startswith("inode:"):
+                    if stat.S_ISLNK(st.st_mode):
+                        if os.path.exists(path) and self._path_key(path) != expected_key:
+                            return True
+                    else:
+                        actual_key = f"inode:{st.st_dev}:{st.st_ino}"
+                        if actual_key != expected_key:
+                            return True  # A different file has since taken this name.
+                elif os.path.exists(path) and self._path_key(path) != expected_key:
+                    return True
+                try:
+                    os.remove(name, dir_fd=dir_fd)
+                    return True
+                except FileNotFoundError:
+                    return True
+                except (PermissionError, OSError):
+                    return not os.path.lexists(path)
+            finally:
+                os.close(dir_fd)
+
+        if os.path.exists(path) and self._path_key(path) != expected_key:
+            return True
+        return self._delete_path(path)
 
     def _path_lock(self, key: str) -> threading.Lock:
         return self._path_locks[hash(key) % len(self._path_locks)]
@@ -313,7 +364,7 @@ class FileRegistry:
                     return False
             if os.path.exists(path) and self._path_key(path) != key:
                 return False
-            return self._delete_path(path)
+            return self._delete_path_with_key(path, key)
 
     def referenced_paths(self, candidates: set[str]) -> set[str]:
         with self._lock:
@@ -324,6 +375,7 @@ class FileRegistry:
         """Hold a transient read lease on *path* so concurrent cleanups defer unlinking."""
         key = self._path_key(path)
         with self._path_lock(key), self._lock:
+            self._require_current_file(path, key)
             self._path_references[key] = self._path_references.get(key, 0) + 1
         try:
             yield

@@ -456,6 +456,11 @@ const launcherBridge = createLauncherBridgeHost({
     path.join(ROOT_DIR, "output"),
     ...(app.isPackaged ? [path.dirname(process.execPath), process.resourcesPath] : []),
   ].filter(Boolean),
+  allowedImageRoots: [
+    app.getPath("userData"),
+    app.getPath("home"),
+    ...(process.env.LUMINA_MANAGED_USER_DATA ? [process.env.LUMINA_MANAGED_USER_DATA] : []),
+  ].filter((root) => typeof root === "string" && path.isAbsolute(root)),
   fetchImpl: (...args) => electronNet.fetch(...args),
 });
 const projectsHost = createProjectsHost({
@@ -780,8 +785,9 @@ function createWindow() {
         item.once("done", (_doneEvent, state) => {
           if (state !== "completed") return;
           const finalPath = item.getSavePath() || savePath;
-          // Freeze content identity immediately upon download completion via single-fd SHA-256
-          void (async () => {
+          // Freeze content identity immediately upon download completion via single-fd streaming SHA-256
+          // and synchronously register into launcherBridge pendingWrites so before-quit flush waits for it.
+          const indexJob = (async () => {
             let expectedSha256 = null;
             try {
               const { createHash } = require("node:crypto");
@@ -789,7 +795,7 @@ function createWindow() {
               const fh = await fs.promises.open(finalPath, flags);
               try {
                 const st = await fh.stat();
-                if (st.isFile() && st.size <= 512 * 1024 * 1024) {
+                if (st.isFile()) {
                   const hasher = createHash("sha256");
                   const buf = Buffer.allocUnsafe(Math.min(st.size || 1, 1024 * 1024));
                   let pos = 0;
@@ -817,6 +823,7 @@ function createWindow() {
               ...(downloadFileId ? { summary: { downloadFileId } } : {}),
             });
           })().catch(() => {});
+          launcherBridge.trackPendingWrite(indexJob);
         });
       }
     } else {
@@ -1145,7 +1152,7 @@ app.on("before-quit", (event) => {
     pendingWritesFlushedOnQuit = true;
     void Promise.race([
       launcherBridge.flushPendingWrites(),
-      new Promise((resolve) => setTimeout(resolve, 3000)),
+      new Promise((resolve) => setTimeout(resolve, 6000)),
     ]).finally(() => {
       app.quit();
     });

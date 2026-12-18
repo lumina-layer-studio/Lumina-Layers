@@ -69,12 +69,23 @@ export function attachLauncherImageImportBridge(
       try {
         if (handlers.runProtectedImport) {
           if (handlers.hasUnsavedChanges?.()) {
-            await bridge.progress(payload.requestId, "awaiting-user");
+            const awaitingAccepted = await bridge.progress(payload.requestId, "awaiting-user");
+            if (awaitingAccepted === false) {
+              return;
+            }
           }
+          let rejectedByHost = false;
           const outcome = await handlers.runProtectedImport(payload, async () => {
-            await bridge.progress(payload.requestId, "opening");
+            const openingAccepted = await bridge.progress(payload.requestId, "opening");
+            if (openingAccepted === false) {
+              rejectedByHost = true;
+              return undefined;
+            }
             return handlers.openDraftFromImage(payload);
           });
+          if (rejectedByHost) {
+            return;
+          }
           if (!outcome.accepted) {
             await bridge.complete(payload.requestId, "cancelled", {
               workId: payload.workId,
@@ -89,7 +100,10 @@ export function attachLauncherImageImportBridge(
         }
 
         if (handlers.hasUnsavedChanges?.()) {
-          await bridge.progress(payload.requestId, "awaiting-user");
+          const awaitingAccepted = await bridge.progress(payload.requestId, "awaiting-user");
+          if (awaitingAccepted === false) {
+            return;
+          }
           const approved = handlers.confirmDiscardUnsaved
             ? await handlers.confirmDiscardUnsaved(payload)
             : false;
@@ -101,7 +115,10 @@ export function attachLauncherImageImportBridge(
             return;
           }
         }
-        await bridge.progress(payload.requestId, "opening");
+        const openingAccepted = await bridge.progress(payload.requestId, "opening");
+        if (openingAccepted === false) {
+          return;
+        }
         const result = await handlers.openDraftFromImage(payload);
         await bridge.complete(payload.requestId, "opened", {
           workId: result?.workId || payload.workId,

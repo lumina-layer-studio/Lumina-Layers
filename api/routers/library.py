@@ -97,10 +97,13 @@ def archive_to_library(
     if store is None:
         return JSONResponse(
             status_code=503,
-            content=LibraryDeliveryResponse(
-                status="error",
-                message="本地作品库当前未启用",
-            ).model_dump(),
+            content={
+                **LibraryDeliveryResponse(
+                    status="error",
+                    message="本地作品库当前未启用",
+                ).model_dump(),
+                "code": "library_disabled",
+            },
         )
 
     source_path, validation_error = resolve_output_artifact_source(
@@ -186,10 +189,13 @@ def index_external_delivery(
     if store is None:
         return JSONResponse(
             status_code=503,
-            content=LibraryDeliveryResponse(
-                status="error",
-                message="本地作品库当前未启用",
-            ).model_dump(),
+            content={
+                **LibraryDeliveryResponse(
+                    status="error",
+                    message="本地作品库当前未启用",
+                ).model_dump(),
+                "code": "library_disabled",
+            },
         )
 
     try:
@@ -256,12 +262,15 @@ def list_library_works(
     """Cursor-paginated list of works in the local library."""
     if store is None:
         return LibraryWorksListResponse(items=[], has_more=False, next_cursor=None)
-    page = store.list_works(
-        limit=limit,
-        cursor_pinned=cursor_pinned,
-        cursor_updated_at=cursor_updated_at,
-        cursor_id=cursor_id,
-    )
+    try:
+        page = store.list_works(
+            limit=limit,
+            cursor_pinned=cursor_pinned,
+            cursor_updated_at=cursor_updated_at,
+            cursor_id=cursor_id,
+        )
+    except LibraryVersionIncompatibleError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return LibraryWorksListResponse(**page)
 
 
@@ -272,7 +281,10 @@ def reconcile_library(
     """Run pending journal & staging crash recovery reconciliation."""
     if store is None:
         return LibraryReconcileResponse(status="disabled")
-    stats = store.reconcile_pending()
+    try:
+        stats = store.reconcile_pending()
+    except LibraryVersionIncompatibleError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return LibraryReconcileResponse(status="success", **stats)
 
 
@@ -286,10 +298,13 @@ def reopen_library_asset_in_slicer(
     if store is None:
         return JSONResponse(
             status_code=503,
-            content=SlicerLaunchResponse(
-                status="error",
-                message="本地作品库当前未启用",
-            ).model_dump(),
+            content={
+                **SlicerLaunchResponse(
+                    status="error",
+                    message="本地作品库当前未启用",
+                ).model_dump(),
+                "code": "library_disabled",
+            },
         )
 
     reopen_delivery = None
@@ -310,7 +325,7 @@ def reopen_library_asset_in_slicer(
                     message="作品库中找不到该受管 3MF 原件",
                 ).model_dump(),
             )
-        except LibraryObjectConflictError as exc:
+        except (LibraryObjectConflictError, LibraryVersionIncompatibleError) as exc:
             return JSONResponse(
                 status_code=409,
                 content=SlicerLaunchResponse(
@@ -385,6 +400,19 @@ def reopen_library_asset_in_slicer(
             content=SlicerLaunchResponse(
                 status="error",
                 message="准备切片器隔离副本失败",
+                library_delivery=delivery_payload,
+            ).model_dump(),
+        )
+
+    try:
+        store.verify_slicer_working_copy(request.asset_id, copy_path)
+    except (LibraryObjectConflictError, FileNotFoundError, OSError, ValueError):
+        delivery_payload = _safe_update_dispatch_state(store, reopen_delivery, "launch_failed", request.slicer_id)
+        return JSONResponse(
+            status_code=409,
+            content=SlicerLaunchResponse(
+                status="error",
+                message="切片器隔离副本在启动前发生变更，已中止启动。",
                 library_delivery=delivery_payload,
             ).model_dump(),
         )

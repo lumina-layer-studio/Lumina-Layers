@@ -967,3 +967,312 @@ def test_r2_p1_2_p1_4_p1_7_p2_1_p2_3_and_suffix_fixes(
     assert body["code"] == "library_corrupted"
     assert body["recoverable"] is True
     assert (bad_lib / "library.json").read_text(encoding="utf-8") == "{corrupted-json"
+
+
+def test_r3_p0_1_dir_fd_active_parent_symlink_and_audit_unlink_bound(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R3 P0-1: _supports_dir_fd() is True on POSIX, parent library symlink is rejected, and dir_fd binds unlink."""
+    from core.library.paths import _supports_dir_fd
+
+    if os.name != "nt":
+        assert _supports_dir_fd() is True
+
+    # 1) Pre-symlinked parent `library` directory with real `v1` inside outside dir MUST be rejected
+    outside = tmp_path / "outside_target"
+    outside_v1 = outside / "v1"
+    outside_v1.mkdir(parents=True)
+    managed = tmp_path / "managed_user"
+    managed.mkdir()
+    (managed / "library").symlink_to(outside, target_is_directory=True)
+    monkeypatch.setenv("LUMINA_MANAGED_USER_DATA", str(managed))
+    with pytest.raises(LibraryBoundaryError):
+        LibraryStore(managed / "library" / "v1", cache_root=tmp_path / "cache_p01")
+    assert not (outside_v1 / "index.sqlite3").exists()
+
+    # 2) Audit-event os.remove swap: staging renamed & replaced with symlink to outside dir right at unlink!
+    if os.name != "nt":
+        import sys
+
+        monkeypatch.delenv("LUMINA_MANAGED_USER_DATA", raising=False)
+        lib_dir = tmp_path / "bound_lib" / "v1"
+        store = LibraryStore(lib_dir, cache_root=tmp_path / "cache_bound")
+        ext_dir = tmp_path / "ext_victim"
+        ext_dir.mkdir()
+        victim_a = ext_dir / "keep.tmp"
+        victim_a.write_bytes(b"OUTSIDE-VICTIM-A")
+        inside_b = store.staging_dir / "keep.tmp"
+        inside_b.write_bytes(b"INSIDE-ORPHAN-B")
+        moved_staging = tmp_path / "moved_staging_backup"
+
+        swapped = False
+
+        def _audit_hook(event: str, args: tuple) -> None:
+            nonlocal swapped
+            if not swapped and event == "os.remove" and str(args[0]) == "keep.tmp":
+                swapped = True
+                os.rename(store.staging_dir, moved_staging)
+                os.symlink(ext_dir, store.staging_dir)
+
+        sys.addaudithook(_audit_hook)
+        try:
+            # Because safe_unlink_in_dir holds a bound dir_fd to the ORIGINAL staging inode,
+            # unlinking keep.tmp removes INSIDE-ORPHAN-B and NEVER touches OUTSIDE-VICTIM-A!
+            from core.library.paths import safe_unlink_in_dir
+
+            staging_id = store._dir_identities[store.staging_dir]
+            removed = safe_unlink_in_dir(
+                store.staging_dir,
+                "keep.tmp",
+                root=store.root,
+                expected_identity=staging_id,
+            )
+            assert removed is True
+            assert swapped is True
+            assert victim_a.read_bytes() == b"OUTSIDE-VICTIM-A"
+            assert not (moved_staging / "keep.tmp").exists()
+        finally:
+            if store.staging_dir.is_symlink():
+                store.staging_dir.unlink()
+            if moved_staging.exists():
+                os.rename(moved_staging, store.staging_dir)
+
+
+def test_r3_p0_2_extended_crash_and_tamper_breakpoints(tmp_path: Path) -> None:
+    """R3 P0-2: Quarantine interruption, no-digest same-inode rewrite/workId/via conflict, and pre-publish staging swap."""
+    out_dir = tmp_path / "output"
+    out_dir.mkdir()
+    bytes_a = _make_3mf(tmp_path / "seed_a.3mf", b"AAAA-MODEL-A").read_bytes()
+    bytes_b = _make_3mf(tmp_path / "seed_b.3mf", b"BBBB-MODEL-B").read_bytes()
+    sha_a = hashlib.sha256(bytes_a).hexdigest()
+
+    # 1) Quarantine interruption: bad JSON already quarantined & publishing reservation exists, staging A still in staging/
+    store1 = LibraryStore(tmp_path / "lib_q" / "v1", cache_root=tmp_path / "cq", forbidden_roots=(out_dir,))
+    op1 = str(uuid.uuid4())
+    (store1.staging_dir / f"{op1}.tmp").write_bytes(bytes_a)
+    (store1.quarantine_dir / f"corrupt_{op1}.20261219T000000Z.deadbeef.json").write_text("{bad", encoding="utf-8")
+    stats1 = store1.reconcile_pending()
+    assert stats1["cleaned_temp_files"] == 0
+    quarantined_a = [
+        p for p in store1.quarantine_dir.iterdir()
+        if p.is_file() and p.read_bytes() == bytes_a
+    ]
+    assert len(quarantined_a) == 1, "Sole staging A must be preserved in quarantine, never deleted!"
+
+    # 2) No-digest same-inode equal-size rewrite (mtimeNs changed) + normal retry -> conflict & preserves A!
+    store2 = LibraryStore(tmp_path / "lib_nd" / "v1", cache_root=tmp_path / "cnd", forbidden_roots=(out_dir,))
+    src2 = out_dir / "same_inode.3mf"
+    src2.write_bytes(bytes_a)
+    st_a = os.stat(src2)
+    op2 = str(uuid.uuid4())
+    work2 = str(uuid.uuid4())
+    (store2.staging_dir / f"{op2}.tmp").write_bytes(bytes_a)
+    store2._write_pending_record(
+        op2,
+        {
+            "protocol": 1,
+            "opId": op2,
+            "ownership": "managed",
+            "via": "slicer_direct",
+            "sourcePath": str(src2),
+            "sourceFileId": f"{st_a.st_dev}:{st_a.st_ino}",
+            "sourceSize": st_a.st_size,
+            "sourceMtimeNs": st_a.st_mtime_ns - 5_000_000,
+            "format": "3mf",
+            "ext": "3mf",
+            "kind": "model",
+            "title": "SameInode",
+            "workId": work2,
+        },
+    )
+    # Overwrite in place with equal-length bytes_b (same inode!)
+    with open(src2, "r+b") as fh:
+        fh.write(bytes_b)
+        fh.truncate(len(bytes_b))
+    with pytest.raises(LibraryObjectConflictError):
+        store2.record_managed_delivery(src2, via="slicer_direct", op_id=op2, work_id=work2, format_hint="3mf")
+    assert any(p.read_bytes() == bytes_a for p in store2.quarantine_dir.iterdir() if p.is_file())
+
+    # 2b) With digest present, retrying same opId with different workId or via MUST raise LibraryObjectConflictError!
+    store2b = LibraryStore(tmp_path / "lib_intent" / "v1", cache_root=tmp_path / "ci", forbidden_roots=(out_dir,))
+    src2b = out_dir / "intent.3mf"
+    src2b.write_bytes(bytes_a)
+    op2b = str(uuid.uuid4())
+    work_orig = str(uuid.uuid4())
+    work_other = str(uuid.uuid4())
+    store2b._write_pending_record(
+        op2b,
+        {
+            "protocol": 1,
+            "opId": op2b,
+            "ownership": "managed",
+            "via": "slicer_direct",
+            "sourcePath": str(src2b),
+            "expectedSha256": sha_a,
+            "bytes": len(bytes_a),
+            "format": "3mf",
+            "ext": "3mf",
+            "kind": "model",
+            "title": "Intent",
+            "workId": work_orig,
+        },
+    )
+    with pytest.raises(LibraryObjectConflictError):
+        store2b.record_managed_delivery(src2b, via="manual_archive", op_id=op2b, work_id=work_orig, format_hint="3mf")
+    with pytest.raises(LibraryObjectConflictError):
+        store2b.record_managed_delivery(src2b, via="slicer_direct", op_id=op2b, work_id=work_other, format_hint="3mf")
+
+    # 3) Staging swapped to B right before publish to objects/ -> MUST refuse publish!
+    store3 = LibraryStore(tmp_path / "lib_swap" / "v1", cache_root=tmp_path / "cswap", forbidden_roots=(out_dir,))
+    src3 = out_dir / "swap_pub.3mf"
+    src3.write_bytes(bytes_a)
+    op3 = str(uuid.uuid4())
+    orig_publish = store3._publish_staging_to_canonical
+
+    def _tamper_then_publish(staging_tmp: Path, target_obj_path: Path, sha256: str, byte_size: int, **kw):
+        staging_tmp.write_bytes(bytes_b)
+        return orig_publish(staging_tmp, target_obj_path, sha256, byte_size, **kw)
+
+    store3._publish_staging_to_canonical = _tamper_then_publish  # type: ignore[method-assign]
+    with pytest.raises(LibraryObjectConflictError):
+        store3.record_managed_delivery(src3, via="slicer_direct", op_id=op3, format_hint="3mf")
+    assert store3.get_delivery(op3) is None
+    assert not (store3.objects_dir / sha_a[:2] / f"{sha_a}.3mf").exists()
+
+
+def test_r3_p1_1_p1_2_p1_4_p1_7_p1_9_p2_3_p2_4_and_wave2_s3(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify R3 P1-1, P1-2, P1-4, P1-7, P1-9, P2-3, P2-4, and Wave 2 §3 fixes."""
+    out_dir = tmp_path / "output"
+    temp_dir = out_dir / "temp"
+    temp_dir.mkdir(parents=True)
+    bytes_a = _make_3mf(out_dir / "model_a.3mf", b"VALID-MODEL-A-CONTENT").read_bytes()
+    bytes_b = _make_3mf(out_dir / "model_b.3mf", b"TAMPERED-MODEL-B-CONTENT").read_bytes()
+    sha_a = hashlib.sha256(bytes_a).hexdigest()
+
+    # P1-1: Different-extension same-sha256 healing updates ALL old managed location rows & quarantines corrupted old file
+    store_p11 = LibraryStore(tmp_path / "lib_p11" / "v1", cache_root=tmp_path / "cp11", forbidden_roots=(out_dir,))
+    src_3mf = out_dir / "orig.3mf"
+    src_3mf.write_bytes(bytes_a)
+    d1 = store_p11.record_managed_delivery(src_3mf, via="manual_archive", format_hint="3mf")
+    old_obj = store_p11.root / d1.managed_relpath
+    old_obj.write_bytes(bytes_b)  # Corrupt .3mf on disk
+    src_stl = out_dir / "heal.stl"
+    src_stl.write_bytes(bytes_a)
+    d2 = store_p11.record_managed_delivery(src_stl, via="manual_archive", format_hint="stl")
+    assert d2.managed_relpath.endswith(".stl")
+    assert any(p.read_bytes() == bytes_b for p in store_p11.quarantine_dir.iterdir() if p.is_file())
+    resolved_path, _ = store_p11.resolve_managed_asset_path(d1.asset_id, verify_3mf_zip=False)
+    assert resolved_path.read_bytes() == bytes_a
+
+    # P1-9: Same work_id + task_id with different revision_id / mode creates distinct generation rows
+    work_p19 = str(uuid.uuid4())
+    task_p19 = "session-task-1"
+    ga = store_p11.record_managed_delivery(
+        src_3mf, via="slicer_direct", work_id=work_p19, task_id=task_p19, mode="flat", revision_id="rev-1", format_hint="3mf"
+    )
+    gb = store_p11.record_managed_delivery(
+        src_3mf, via="slicer_direct", work_id=work_p19, task_id=task_p19, mode="cloisonne", revision_id="rev-2", format_hint="3mf"
+    )
+    assert ga.generation_id != gb.generation_id
+
+    # P2-3: Expat forbids DTD ATTLIST default attribute injection
+    dtd_svg = tmp_path / "dtd_inject.svg"
+    dtd_svg.write_text('<!DOCTYPE svg [<!ATTLIST svg width CDATA "12mm" height CDATA "14mm">]><svg/>', encoding="utf-8")
+    svg_meta = extract_artifact_metadata(dtd_svg, format_hint="svg")
+    assert svg_meta.dimensions_mm is None
+
+    # P2-4: verify_3mf_archive rejects ZIP with valid central directory but corrupted member CRC
+    from core.library.metadata import verify_3mf_archive
+
+    bad_crc_3mf = tmp_path / "bad_crc.3mf"
+    with zipfile.ZipFile(bad_crc_3mf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("3D/3dmodel.model", b"<model>ORIGINAL-BYTES-12345</model>")
+    raw_zip = bytearray(bad_crc_3mf.read_bytes())
+    idx = raw_zip.index(b"ORIGINAL-BYTES-12345")
+    raw_zip[idx : idx + 8] = b"CORRUPTD"
+    bad_crc_3mf.write_bytes(bytes(raw_zip))
+    assert verify_3mf_archive(bad_crc_3mf) is False
+
+    # P1-7: Valid libraryId + schemaVersion: "oops" -> structured HTTP 503 library_corrupted (not 500)
+    bad_schema_lib = tmp_path / "bad_schema" / "v1"
+    bad_schema_lib.mkdir(parents=True)
+    (bad_schema_lib / "library.json").write_text(
+        json.dumps({"protocol": "lumina-library", "schemaVersion": "oops", "libraryId": str(uuid.uuid4())}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("LUMINA_LIBRARY_ROOT", str(bad_schema_lib))
+    monkeypatch.delenv("LUMINA_LIBRARY_DISABLED", raising=False)
+    import api.dependencies as deps_mod
+
+    monkeypatch.setattr(deps_mod, "_library_store_cache", None)
+    app_p17 = FastAPI()
+    app_p17.include_router(library_router)
+    client_p17 = TestClient(app_p17, raise_server_exceptions=False)
+    r_p17 = client_p17.get("/api/library/status", headers={"Origin": "http://127.0.0.1:4174"})
+    assert r_p17.status_code == 503
+    assert r_p17.json()["detail"]["code"] == "library_corrupted"
+
+    # P1-2 + Wave 2 §3 + P1-4 HTTP 409 on upgraded cached store
+    registry = FileRegistry()
+    store_http = LibraryStore(tmp_path / "lib_http" / "v1", cache_root=tmp_path / "chttp", forbidden_roots=(out_dir, temp_dir))
+    fake_slicer = DetectedSlicer(id="bambu_studio", display_name="Bambu Studio", exe_path="/Applications/BambuStudio.app", source="auto")
+    launched: list[str] = []
+    monkeypatch.setattr("api.routers.slicer.OUTPUT_DIR", str(out_dir))
+    monkeypatch.setattr("api.routers.slicer.TEMP_DIR", str(temp_dir))
+    monkeypatch.setattr("api.routers.slicer.detect_installed_slicers", lambda: [fake_slicer])
+    monkeypatch.setattr("api.routers.slicer.launch_slicer", lambda sid, p, s: (launched.append(p) or True, "Opened"))
+    monkeypatch.setattr("api.routers.library.launch_slicer", lambda sid, p, s: (launched.append(p) or True, "Opened"))
+
+    client = _build_app(registry, store_http)
+    # P1-2: Tamper working copy right before launch_slicer -> 409 and launcher NOT invoked!
+    orig_create = store_http.create_isolated_slicer_copy
+
+    def _tampered_copy(*args, **kwargs):
+        p = orig_create(*args, **kwargs)
+        p.write_bytes(bytes_b)
+        return p
+
+    monkeypatch.setattr(store_http, "create_isolated_slicer_copy", _tampered_copy)
+    r_tamper = client.post(
+        "/api/slicer/launch",
+        json={"slicer_id": "bambu_studio", "file_path": str(src_3mf), "op_id": str(uuid.uuid4())},
+        headers={"Origin": "http://127.0.0.1:4174"},
+    )
+    assert r_tamper.status_code == 409
+    assert len(launched) == 0
+
+    # Restore clean copy and launch once with op_direct
+    monkeypatch.setattr(store_http, "create_isolated_slicer_copy", orig_create)
+    op_direct = str(uuid.uuid4())
+    r_ok = client.post(
+        "/api/slicer/launch",
+        json={"slicer_id": "bambu_studio", "file_path": str(src_3mf), "op_id": op_direct},
+        headers={"Origin": "http://127.0.0.1:4174"},
+    )
+    assert r_ok.status_code == 200
+    asset_id = r_ok.json()["library_delivery"]["asset_id"]
+    # Wave 2 §3: Reusing slicer_direct op_id on /api/library/slicer/reopen MUST return 409 (via mismatch)!
+    r_reopen_conflict = client.post(
+        "/api/library/slicer/reopen",
+        json={"asset_id": asset_id, "slicer_id": "bambu_studio", "op_id": op_direct},
+        headers={"Origin": "http://127.0.0.1:4174"},
+    )
+    assert r_reopen_conflict.status_code == 409
+
+    # P1-4: Upgrade min_writer_version=99 on cached store -> reconcile and slicer launch MUST return 409!
+    conn = sqlite3.connect(str(store_http.db_path))
+    conn.execute("UPDATE library_meta SET value = '99' WHERE key = 'min_writer_version'")
+    conn.commit()
+    conn.close()
+    r_rec_409 = client.post("/api/library/reconcile", headers={"Origin": "http://127.0.0.1:4174"})
+    assert r_rec_409.status_code == 409
+    r_launch_409 = client.post(
+        "/api/slicer/launch",
+        json={"slicer_id": "bambu_studio", "file_path": str(src_3mf), "op_id": str(uuid.uuid4())},
+        headers={"Origin": "http://127.0.0.1:4174"},
+    )
+    assert r_launch_409.status_code == 409

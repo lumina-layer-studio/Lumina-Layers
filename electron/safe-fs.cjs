@@ -33,14 +33,37 @@ function isInsideRealRoot(candidateReal, rootReal) {
   return isRelativeInside(rel);
 }
 
+function resolveTrustedAnchorRoot(trustedRoot, env = process.env) {
+  const rootNorm = path.resolve(trustedRoot);
+  if (env && typeof env.LUMINA_MANAGED_USER_DATA === 'string' && env.LUMINA_MANAGED_USER_DATA.trim()) {
+    const managedRaw = env.LUMINA_MANAGED_USER_DATA.trim();
+    if (path.isAbsolute(managedRaw)) {
+      const managedNorm = path.resolve(managedRaw);
+      if (isRelativeInside(path.relative(managedNorm, rootNorm))) {
+        return managedNorm;
+      }
+    }
+  }
+  const parent = path.dirname(rootNorm);
+  const grandparent = path.dirname(parent);
+  if (path.basename(parent) === 'library' && grandparent !== parent) {
+    return grandparent;
+  }
+  if ((path.basename(rootNorm) === 'library' || path.basename(rootNorm) === 'projects') && parent !== rootNorm) {
+    return parent;
+  }
+  return rootNorm;
+}
+
 /**
  * Verify (and optionally create component-by-component) that `dirPath` and every
- * ancestor from `trustedRoot` to `dirPath` is a real, non-symlink/non-junction directory
- * whose `(dev, ino)` identity has not changed since first observed in `dirIdentities`.
+ * ancestor from the outer trusted anchor (e.g. managed user data root) through
+ * `trustedRoot` to `dirPath` is a real, non-symlink/non-junction directory whose
+ * `(dev, ino)` identity has not changed since first observed in `dirIdentities`.
  */
 async function ensureSafeDirectory(
   dirPath,
-  { trustedRoot, dirIdentities = null, create = false } = {},
+  { trustedRoot, dirIdentities = null, create = false, env = process.env } = {},
 ) {
   if (typeof trustedRoot !== 'string' || !path.isAbsolute(trustedRoot) || trustedRoot.includes('\0')) {
     throw new Error('trustedRoot must be an absolute path');
@@ -51,38 +74,44 @@ async function ensureSafeDirectory(
 
   const rootNorm = path.resolve(trustedRoot);
   const targetNorm = path.resolve(dirPath);
-  const rel = path.relative(rootNorm, targetNorm);
-  if (!isRelativeInside(rel)) {
+  const relFromRoot = path.relative(rootNorm, targetNorm);
+  if (!isRelativeInside(relFromRoot)) {
     throw new Error(`Directory ${targetNorm} escapes trusted root ${rootNorm}`);
   }
 
-  // Verify or create trustedRoot itself (must not be a symlink/junction)
-  let rootStat;
+  const anchorNorm = resolveTrustedAnchorRoot(rootNorm, env);
+  const relFromAnchor = path.relative(anchorNorm, targetNorm);
+  if (!isRelativeInside(relFromAnchor)) {
+    throw new Error(`Directory ${targetNorm} escapes trusted anchor ${anchorNorm}`);
+  }
+
+  // Verify or create anchorNorm itself (must not be a symlink/junction)
+  let anchorStat;
   try {
-    rootStat = await fs.promises.lstat(rootNorm);
+    anchorStat = await fs.promises.lstat(anchorNorm);
   } catch (err) {
     if (err && err.code === 'ENOENT' && create) {
-      await fs.promises.mkdir(rootNorm, { recursive: true });
-      rootStat = await fs.promises.lstat(rootNorm);
+      await fs.promises.mkdir(anchorNorm, { recursive: true });
+      anchorStat = await fs.promises.lstat(anchorNorm);
     } else {
       throw err;
     }
   }
-  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-    throw new Error(`Trusted root is symlinked or not a directory: ${rootNorm}`);
+  if (anchorStat.isSymbolicLink() || !anchorStat.isDirectory()) {
+    throw new Error(`Trusted anchor root is symlinked or not a directory: ${anchorNorm}`);
   }
-  const realRoot = await fs.promises.realpath(rootNorm);
-  const rootId = statIdentity(rootStat);
+  const realAnchor = await fs.promises.realpath(anchorNorm);
+  const anchorId = statIdentity(anchorStat);
   if (dirIdentities instanceof Map) {
-    const bound = dirIdentities.get(rootNorm);
-    if (bound && bound !== rootId) {
-      throw new Error(`Trusted root directory identity changed: ${rootNorm}`);
+    const bound = dirIdentities.get(anchorNorm);
+    if (bound && bound !== anchorId) {
+      throw new Error(`Trusted anchor directory identity changed: ${anchorNorm}`);
     }
-    dirIdentities.set(rootNorm, rootId);
+    dirIdentities.set(anchorNorm, anchorId);
   }
 
-  let current = rootNorm;
-  const parts = rel ? rel.split(/[\\/]/).filter(Boolean) : [];
+  let current = anchorNorm;
+  const parts = relFromAnchor ? relFromAnchor.split(/[\\/]/).filter(Boolean) : [];
   for (const part of parts) {
     validateSingleSegmentName(part, 'directory component');
     current = path.join(current, part);
@@ -105,8 +134,8 @@ async function ensureSafeDirectory(
       throw new Error(`Untrusted symlink/junction or non-directory component: ${current}`);
     }
     const realCurrent = await fs.promises.realpath(current);
-    if (!isInsideRealRoot(realCurrent, realRoot)) {
-      throw new Error(`Directory component resolves outside trusted root: ${current}`);
+    if (!isInsideRealRoot(realCurrent, realAnchor)) {
+      throw new Error(`Directory component resolves outside trusted anchor: ${current}`);
     }
     const curId = statIdentity(st);
     if (dirIdentities instanceof Map) {
@@ -122,11 +151,24 @@ async function ensureSafeDirectory(
   if (finalStat.isSymbolicLink() || !finalStat.isDirectory()) {
     throw new Error(`Target directory is symlinked or invalid: ${targetNorm}`);
   }
+  const realRoot = await fs.promises.realpath(rootNorm);
   const realDir = await fs.promises.realpath(targetNorm);
-  if (!isInsideRealRoot(realDir, realRoot)) {
+  if (!isInsideRealRoot(realRoot, realAnchor) || !isInsideRealRoot(realDir, realRoot)) {
     throw new Error(`Resolved directory escapes trusted root: ${targetNorm}`);
   }
   const finalId = statIdentity(finalStat);
+  if (process.platform !== 'win32' && fs.constants.O_DIRECTORY) {
+    const dirFlags = fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | (fs.constants.O_NOFOLLOW || 0);
+    const dirHandle = await fs.promises.open(targetNorm, dirFlags);
+    try {
+      const fdStat = await dirHandle.stat();
+      if (!fdStat.isDirectory() || statIdentity(fdStat) !== finalId) {
+        throw new Error(`Directory identity changed during verification: ${targetNorm}`);
+      }
+    } finally {
+      await dirHandle.close();
+    }
+  }
   if (dirIdentities instanceof Map) {
     const bound = dirIdentities.get(targetNorm);
     if (bound && bound !== finalId) {
@@ -135,6 +177,71 @@ async function ensureSafeDirectory(
     dirIdentities.set(targetNorm, finalId);
   }
   return { dirPath: targetNorm, realDir, identity: finalId };
+}
+
+function ensureSafeDirectorySync(
+  dirPath,
+  { trustedRoot, dirIdentities = null, env = process.env } = {},
+) {
+  if (typeof trustedRoot !== 'string' || !path.isAbsolute(trustedRoot) || trustedRoot.includes('\0')) {
+    throw new Error('trustedRoot must be an absolute path');
+  }
+  if (typeof dirPath !== 'string' || !path.isAbsolute(dirPath) || dirPath.includes('\0')) {
+    throw new Error('dirPath must be an absolute path');
+  }
+  const rootNorm = path.resolve(trustedRoot);
+  const targetNorm = path.resolve(dirPath);
+  const relFromRoot = path.relative(rootNorm, targetNorm);
+  if (!isRelativeInside(relFromRoot)) {
+    throw new Error(`Directory ${targetNorm} escapes trusted root ${rootNorm}`);
+  }
+  const anchorNorm = resolveTrustedAnchorRoot(rootNorm, env);
+  const relFromAnchor = path.relative(anchorNorm, targetNorm);
+  if (!isRelativeInside(relFromAnchor)) {
+    throw new Error(`Directory ${targetNorm} escapes trusted anchor ${anchorNorm}`);
+  }
+  const anchorStat = fs.lstatSync(anchorNorm);
+  if (anchorStat.isSymbolicLink() || !anchorStat.isDirectory()) {
+    throw new Error(`Trusted anchor root is symlinked or not a directory: ${anchorNorm}`);
+  }
+  const realAnchor = fs.realpathSync(anchorNorm);
+  const anchorId = statIdentity(anchorStat);
+  if (dirIdentities instanceof Map) {
+    const bound = dirIdentities.get(anchorNorm);
+    if (bound && bound !== anchorId) {
+      throw new Error(`Trusted anchor directory identity changed: ${anchorNorm}`);
+    }
+    dirIdentities.set(anchorNorm, anchorId);
+  }
+  let current = anchorNorm;
+  const parts = relFromAnchor ? relFromAnchor.split(/[\\/]/).filter(Boolean) : [];
+  for (const part of parts) {
+    validateSingleSegmentName(part, 'directory component');
+    current = path.join(current, part);
+    const st = fs.lstatSync(current);
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new Error(`Untrusted symlink/junction or non-directory component: ${current}`);
+    }
+    const realCurrent = fs.realpathSync(current);
+    if (!isInsideRealRoot(realCurrent, realAnchor)) {
+      throw new Error(`Directory component resolves outside trusted anchor: ${current}`);
+    }
+    const curId = statIdentity(st);
+    if (dirIdentities instanceof Map) {
+      const bound = dirIdentities.get(current);
+      if (bound && bound !== curId) {
+        throw new Error(`Directory identity changed after initialization: ${current}`);
+      }
+      dirIdentities.set(current, curId);
+    }
+  }
+  const realRoot = fs.realpathSync(rootNorm);
+  const realDir = fs.realpathSync(targetNorm);
+  if (!isInsideRealRoot(realRoot, realAnchor) || !isInsideRealRoot(realDir, realRoot)) {
+    throw new Error(`Resolved directory escapes trusted root: ${targetNorm}`);
+  }
+  const finalStat = fs.lstatSync(targetNorm);
+  return { dirPath: targetNorm, realDir, identity: statIdentity(finalStat) };
 }
 
 async function assertTargetNotSymlink(targetPath) {
@@ -152,7 +259,7 @@ async function assertTargetNotSymlink(targetPath) {
 async function safeAtomicWrite(
   targetPath,
   bytes,
-  { trustedRoot, dirIdentities = null, createDir = true, tempPrefix = null } = {},
+  { trustedRoot, dirIdentities = null, createDir = true, tempPrefix = null, env = process.env } = {},
 ) {
   const filename = validateSingleSegmentName(path.basename(targetPath), 'target filename');
   const dirPath = path.dirname(targetPath);
@@ -160,6 +267,7 @@ async function safeAtomicWrite(
     trustedRoot,
     dirIdentities,
     create: createDir,
+    env,
   });
   const realTarget = path.join(realDir, filename);
   await assertTargetNotSymlink(realTarget);
@@ -170,35 +278,54 @@ async function safeAtomicWrite(
   const temporary = path.join(realDir, tmpName);
   let handle;
   let created = false;
+  let tmpIdentity = null;
   try {
     handle = await fs.promises.open(temporary, 'wx', 0o600);
     created = true;
+    tmpIdentity = statIdentity(await handle.stat());
     await handle.writeFile(bytes);
     await handle.sync();
     await handle.close();
     handle = null;
 
-    // Re-verify parent directory identity and target before rename
-    await ensureSafeDirectory(dirPath, { trustedRoot, dirIdentities, create: false });
+    // Re-verify parent directory identity, temp file identity, and target before rename
+    await ensureSafeDirectory(dirPath, { trustedRoot, dirIdentities, create: false, env });
+    const tmpStat = await fs.promises.lstat(temporary);
+    if (tmpStat.isSymbolicLink() || !tmpStat.isFile() || statIdentity(tmpStat) !== tmpIdentity) {
+      throw new Error(`Temporary file identity changed before rename: ${temporary}`);
+    }
     await assertTargetNotSymlink(realTarget);
     await fs.promises.rename(temporary, realTarget);
     created = false;
+    await ensureSafeDirectory(dirPath, { trustedRoot, dirIdentities, create: false, env });
+    const dstStat = await fs.promises.lstat(realTarget);
+    if (dstStat.isSymbolicLink() || !dstStat.isFile() || statIdentity(dstStat) !== tmpIdentity) {
+      throw new Error(`Destination identity mismatch after rename: ${realTarget}`);
+    }
   } finally {
     if (handle) await handle.close();
-    if (created) await fs.promises.rm(temporary, { force: true }).catch(() => {});
+    if (created) {
+      await safeRemoveFile(temporary, {
+        trustedRoot,
+        dirIdentities,
+        expectedFileIdentity: tmpIdentity,
+        env,
+      }).catch(() => {});
+    }
   }
 }
 
 async function safeReadJsonSingleFd(
   dirPath,
   filename,
-  { trustedRoot, dirIdentities = null, maxBytes = 64 * 1024 } = {},
+  { trustedRoot, dirIdentities = null, maxBytes = 64 * 1024, env = process.env } = {},
 ) {
   const safeName = validateSingleSegmentName(filename, 'json filename');
   const { realDir } = await ensureSafeDirectory(dirPath, {
     trustedRoot,
     dirIdentities,
     create: false,
+    env,
   });
   const target = path.join(realDir, safeName);
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
@@ -228,17 +355,57 @@ async function safeReadJsonSingleFd(
   }
 }
 
+function safeReadJsonSingleFdSync(
+  dirPath,
+  filename,
+  { trustedRoot, dirIdentities = null, maxBytes = 64 * 1024, env = process.env } = {},
+) {
+  const safeName = validateSingleSegmentName(filename, 'json filename');
+  const { realDir } = ensureSafeDirectorySync(dirPath, {
+    trustedRoot,
+    dirIdentities,
+    env,
+  });
+  const target = path.join(realDir, safeName);
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+  const fd = fs.openSync(target, flags);
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size <= 0 || st.size > maxBytes) {
+      throw new Error('JSON file is missing, empty, or exceeds size limit');
+    }
+    const lst = fs.lstatSync(target);
+    if (lst.isSymbolicLink() || (st.ino && lst.ino && statIdentity(st) !== statIdentity(lst))) {
+      throw new Error('File identity changed during read');
+    }
+    const buf = Buffer.allocUnsafe(st.size);
+    let offset = 0;
+    while (offset < st.size) {
+      const bytesRead = fs.readSync(fd, buf, offset, st.size - offset, offset);
+      if (bytesRead <= 0) break;
+      offset += bytesRead;
+    }
+    if (offset !== st.size) {
+      throw new Error('JSON file changed size during read');
+    }
+    return JSON.parse(buf.toString('utf8'));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 async function safeClaimExclusiveFile(
   dirPath,
   filename,
   bytes,
-  { trustedRoot, dirIdentities = null } = {},
+  { trustedRoot, dirIdentities = null, env = process.env } = {},
 ) {
   const safeName = validateSingleSegmentName(filename, 'claim filename');
   const { realDir } = await ensureSafeDirectory(dirPath, {
     trustedRoot,
     dirIdentities,
     create: true,
+    env,
   });
   const target = path.join(realDir, safeName);
   let handle;
@@ -255,19 +422,26 @@ async function safeClaimExclusiveFile(
   }
 }
 
-async function safeRemoveFile(targetPath, { trustedRoot, dirIdentities = null } = {}) {
+async function safeRemoveFile(
+  targetPath,
+  { trustedRoot, dirIdentities = null, expectedFileIdentity = null, env = process.env } = {},
+) {
   const filename = validateSingleSegmentName(path.basename(targetPath), 'remove filename');
   const dirPath = path.dirname(targetPath);
   const { realDir } = await ensureSafeDirectory(dirPath, {
     trustedRoot,
     dirIdentities,
     create: false,
+    env,
   });
   const realTarget = path.join(realDir, filename);
   try {
     const st = await fs.promises.lstat(realTarget);
     if (st.isSymbolicLink() || !st.isFile()) {
       throw new Error(`Refusing to remove symlink or non-regular file: ${realTarget}`);
+    }
+    if (expectedFileIdentity && statIdentity(st) !== expectedFileIdentity) {
+      throw new Error(`Refusing to remove replaced file: ${realTarget}`);
     }
     await fs.promises.unlink(realTarget);
   } catch (err) {
@@ -276,28 +450,11 @@ async function safeRemoveFile(targetPath, { trustedRoot, dirIdentities = null } 
   }
 }
 
-function safeRemoveFileSync(targetPath, { trustedRoot, dirIdentities = null } = {}) {
+function safeRemoveFileSync(targetPath, { trustedRoot, dirIdentities = null, env = process.env } = {}) {
   try {
     const filename = validateSingleSegmentName(path.basename(targetPath), 'remove filename');
-    const rootNorm = path.resolve(trustedRoot);
     const dirNorm = path.resolve(path.dirname(targetPath));
-    const rel = path.relative(rootNorm, dirNorm);
-    if (!isRelativeInside(rel)) return;
-    const rootStat = fs.lstatSync(rootNorm);
-    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return;
-    if (dirIdentities instanceof Map) {
-      const boundRoot = dirIdentities.get(rootNorm);
-      if (boundRoot && boundRoot !== statIdentity(rootStat)) return;
-    }
-    const dirStat = fs.lstatSync(dirNorm);
-    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return;
-    if (dirIdentities instanceof Map) {
-      const boundDir = dirIdentities.get(dirNorm);
-      if (boundDir && boundDir !== statIdentity(dirStat)) return;
-    }
-    const realRoot = fs.realpathSync(rootNorm);
-    const realDir = fs.realpathSync(dirNorm);
-    if (!isInsideRealRoot(realDir, realRoot)) return;
+    const { realDir } = ensureSafeDirectorySync(dirNorm, { trustedRoot, dirIdentities, env });
     const realTarget = path.join(realDir, filename);
     const st = fs.lstatSync(realTarget);
     if (st.isSymbolicLink() || !st.isFile()) return;
@@ -309,10 +466,13 @@ function safeRemoveFileSync(targetPath, { trustedRoot, dirIdentities = null } = 
 
 module.exports = {
   ensureSafeDirectory,
+  ensureSafeDirectorySync,
   isRelativeInside,
+  resolveTrustedAnchorRoot,
   safeAtomicWrite,
   safeClaimExclusiveFile,
   safeReadJsonSingleFd,
+  safeReadJsonSingleFdSync,
   safeRemoveFile,
   safeRemoveFileSync,
   statIdentity,

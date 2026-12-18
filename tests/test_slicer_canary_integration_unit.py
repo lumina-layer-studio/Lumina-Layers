@@ -229,7 +229,7 @@ class TestSlicerLaunchCanary:
         with zipfile.ZipFile(source_path, "w") as zf:
             zf.writestr("3D/3dmodel.model", "<model/>")
         launch_copy = temp_root / "model_launch.3mf"
-        launch_copy.write_bytes(b"placeholder-3mf")
+        launch_copy.write_bytes(source_path.read_bytes())
         fake_slicer = DetectedSlicer(
             id="bambu-studio",
             display_name="Bambu Studio",
@@ -295,7 +295,7 @@ class TestSlicerLaunchCanary:
         with zipfile.ZipFile(source_path, "w") as zf:
             zf.writestr("3D/3dmodel.model", "<model/>")
         launch_copy = temp_root / "model_launch.3mf"
-        launch_copy.write_bytes(b"placeholder-3mf")
+        launch_copy.write_bytes(source_path.read_bytes())
         fake_slicer = DetectedSlicer(
             id="bambu-studio",
             display_name="Bambu Studio",

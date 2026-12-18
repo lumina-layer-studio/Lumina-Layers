@@ -11,6 +11,7 @@ local filesystem.
 from __future__ import annotations
 
 import os
+import socket
 import threading
 import time
 import uuid
@@ -75,6 +76,8 @@ class PostgresFileRegistryBackend(FileRegistry):
         self._path_locks = [threading.Lock() for _ in range(64)]
         self._local_leases: dict[str, int] = {}
         self._local_pending_unlinks: dict[str, set[str]] = {}
+        self._lease_ttl_seconds: int = 600
+        self._lease_heartbeat_seconds: float = 60.0
         if engine is not None:
             self._engine = engine
             return
@@ -326,43 +329,111 @@ class PostgresFileRegistryBackend(FileRegistry):
             if key in keys:
                 yield key, row
 
+    @staticmethod
+    def _lease_owner_id() -> str:
+        return f"host:{socket.gethostname()}:pid:{os.getpid()}"
+
+    @staticmethod
+    def _is_local_owner_alive(owner_id: str | None) -> bool:
+        if not owner_id or not isinstance(owner_id, str):
+            return False
+        prefix = f"host:{socket.gethostname()}:pid:"
+        if not owner_id.startswith(prefix):
+            return False
+        try:
+            pid = int(owner_id[len(prefix):])
+        except ValueError:
+            return False
+        if pid <= 0:
+            return False
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+
     @contextmanager
     def read_lease(self, path: str) -> Iterator[None]:
-        """Hold a cross-instance DB-backed read lease on *path* bound to its original physical key."""
+        """Hold a cross-instance DB-backed read lease on *path* bound to its original physical key.
+
+        Holds the PostgreSQL advisory lock across entry verification AND final unlinking,
+        and renews ``expires_at`` via a background heartbeat so long reads never expire prematurely.
+        """
         key = self._path_key(path)
         lease_uuid = uuid.uuid4()
         now = self._now()
-        lease_ttl_seconds = 600
+        lease_ttl_seconds = max(1, int(self._lease_ttl_seconds))
+        owner_id = self._lease_owner_id()
+
         with self._path_lock(key):
             with self._lock:
                 self._local_leases[key] = self._local_leases.get(key, 0) + 1
-            with self._engine.begin() as conn:
-                self._lock_path(conn, key)
-                conn.execute(
-                    insert(_FILES).values(
-                        id=lease_uuid,
-                        session_id=None,
-                        owner_id=None,
-                        storage_kind="local",
-                        storage_key=path,
-                        physical_path=os.path.normcase(os.path.realpath(path)),
-                        physical_key=key,
-                        pending_unlinks=[],
-                        filename=os.path.basename(path) or "lease",
-                        lifecycle="ephemeral",
-                        delete_on_cleanup=False,
-                        is_public=False,
-                        purpose="read_lease",
-                        created_at=now,
-                        expires_at=self._expiry_from(now, lease_ttl_seconds),
-                        ttl_seconds=lease_ttl_seconds,
+            try:
+                with self._engine.begin() as conn:
+                    self._lock_path(conn, key)
+                    self._require_current_file(path, key)
+                    conn.execute(
+                        insert(_FILES).values(
+                            id=lease_uuid,
+                            session_id=None,
+                            owner_id=owner_id,
+                            storage_kind="local",
+                            storage_key=path,
+                            physical_path=os.path.normcase(os.path.realpath(path)),
+                            physical_key=key,
+                            pending_unlinks=[],
+                            filename=os.path.basename(path) or "lease",
+                            lifecycle="ephemeral",
+                            delete_on_cleanup=False,
+                            is_public=False,
+                            purpose="read_lease",
+                            created_at=now,
+                            expires_at=self._expiry_from(now, lease_ttl_seconds),
+                            ttl_seconds=lease_ttl_seconds,
+                        )
                     )
-                )
+            except Exception:
+                with self._lock:
+                    count = self._local_leases.get(key, 0)
+                    if count <= 1:
+                        self._local_leases.pop(key, None)
+                    else:
+                        self._local_leases[key] = count - 1
+                raise
+
+        stop_heartbeat = threading.Event()
+        heartbeat_interval = max(0.05, min(float(self._lease_heartbeat_seconds), lease_ttl_seconds / 3.0))
+
+        def _heartbeat_loop() -> None:
+            while not stop_heartbeat.wait(heartbeat_interval):
+                try:
+                    renew_now = self._now()
+                    with self._engine.begin() as conn:
+                        conn.execute(
+                            update(_FILES)
+                            .where(_FILES.c.id == lease_uuid)
+                            .values(expires_at=self._expiry_from(renew_now, lease_ttl_seconds))
+                        )
+                except Exception:
+                    # Best-effort renewal; local PID liveness also protects same-host leases
+                    pass
+
+        heartbeat_thread = threading.Thread(
+            target=_heartbeat_loop,
+            name=f"pg-lease-heartbeat-{lease_uuid.hex[:8]}",
+            daemon=True,
+        )
+        heartbeat_thread.start()
+
         try:
             yield
         finally:
+            stop_heartbeat.set()
             pending_to_unlink: set[str] = set()
-            should_unlink = False
             with self._path_lock(key):
                 with self._lock:
                     count = self._local_leases.get(key, 0)
@@ -397,13 +468,11 @@ class PostgresFileRegistryBackend(FileRegistry):
                     elif still_locally_leased and pending_to_unlink:
                         with self._lock:
                             self._local_pending_unlinks.setdefault(key, set()).update(pending_to_unlink)
-                    else:
-                        should_unlink = bool(pending_to_unlink)
+                    elif pending_to_unlink:
+                        # Strictly unlink WHILE STILL HOLDING pg_advisory_xact_lock so no concurrent
+                        # read_lease / register_path can attach to a file that is about to be unlinked!
+                        self._unlink_registered_names(pending_to_unlink, key)
                     conn.execute(delete(_FILES).where(_FILES.c.id == lease_uuid))
-
-                if should_unlink and pending_to_unlink:
-                    # Strictly verify against the ORIGINAL physical key (never re-derive key from path!)
-                    self._unlink_registered_names(pending_to_unlink, key)
 
     def try_delete_unreferenced(self, path: str) -> bool:
         """Delete *path* only when unprotected and unreferenced by both local leases and DB."""
@@ -428,7 +497,7 @@ class PostgresFileRegistryBackend(FileRegistry):
                     return False
                 if os.path.exists(path) and self._path_key(path) != key:
                     return False
-                return self._delete_path(path)
+                return self._delete_path_with_key(path, key)
 
     def unlink_if_unreferenced(self, path: str, *, expected_key: str | None = None) -> bool:
         key = expected_key or self._path_key(path)
@@ -478,6 +547,14 @@ class PostgresFileRegistryBackend(FileRegistry):
                     continue
                 entry = self._entry_from_row(row)
                 if expired_only and (entry["expires_at"] is None or entry["expires_at"] > self._timestamp(self._now())):
+                    continue
+                if entry.get("purpose") == "read_lease" and self._is_local_owner_alive(row._mapping["owner_id"]):
+                    # Active read lease held by a live local process: refresh expiry and NEVER evict!
+                    conn.execute(
+                        update(_FILES)
+                        .where(_FILES.c.id == file_uuid)
+                        .values(expires_at=self._expiry_from(self._now(), max(1, int(self._lease_ttl_seconds))))
+                    )
                     continue
                 owned = set(row._mapping["pending_unlinks"] or ())
                 if entry["delete_on_cleanup"]:

@@ -82,15 +82,58 @@ async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveD
     if (typeof isForbiddenSaveTarget === 'function' && isForbiddenSaveTarget(choice.filePath)) {
       return { status: 'error', code: 'forbidden-target' };
     }
+    const targetDir = path.dirname(choice.filePath);
+    const targetBase = path.basename(choice.filePath);
+    let realTargetDir = targetDir;
+    let boundParentId = null;
+    const verifySaveDirectory = async () => {
+      if (typeof fileSystem.lstat === 'function') {
+        const dirSt = await fileSystem.lstat(targetDir);
+        if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) {
+          return { ok: false, code: 'forbidden-target' };
+        }
+        const curId = `${dirSt.dev}:${dirSt.ino}`;
+        if (boundParentId && boundParentId !== curId) {
+          return { ok: false, code: 'forbidden-target' };
+        }
+        boundParentId = curId;
+      }
+      if (typeof fileSystem.realpath === 'function') {
+        realTargetDir = await fileSystem.realpath(targetDir);
+      }
+      const resolvedTarget = path.join(realTargetDir, targetBase);
+      if (typeof isForbiddenSaveTarget === 'function' && isForbiddenSaveTarget(resolvedTarget)) {
+        return { ok: false, code: 'forbidden-target' };
+      }
+      if (typeof fileSystem.lstat === 'function') {
+        try {
+          const dstSt = await fileSystem.lstat(resolvedTarget);
+          if (dstSt.isSymbolicLink() || !dstSt.isFile()) {
+            return { ok: false, code: 'forbidden-target' };
+          }
+        } catch (err) {
+          if (!err || err.code !== 'ENOENT') throw err;
+        }
+      }
+      return { ok: true, resolvedTarget };
+    };
+    const preCheck = await verifySaveDirectory();
+    if (!preCheck.ok) {
+      return { status: 'error', code: preCheck.code };
+    }
     const expectedSha256 = createHash('sha256').update(bytes).digest('hex');
-    const candidatePath = path.join(path.dirname(choice.filePath), `.lumina-save-${randomUUID()}.tmp`);
+    const candidatePath = path.join(realTargetDir, `.lumina-save-${randomUUID()}.tmp`);
     const handle = await fileSystem.open(candidatePath, 'wx', 0o600);
     temporaryPath = candidatePath;
     try {
       await handle.writeFile(bytes);
       await handle.sync();
     } finally { await handle.close(); }
-    await fileSystem.rename(temporaryPath, choice.filePath);
+    const postCheck = await verifySaveDirectory();
+    if (!postCheck.ok) {
+      return { status: 'error', code: postCheck.code };
+    }
+    await fileSystem.rename(temporaryPath, postCheck.resolvedTarget);
     temporaryPath = undefined;
     if (typeof onSaved === 'function') {
       try {

@@ -179,24 +179,25 @@ function createNativeSerialBridge({
     if (!isValidOwnerInstanceId(ownerInstanceId)) {
       return { ok: false, error: "invalid_owner" };
     }
-    if (typeof authorizeOwner === "function") {
-      try {
-        const result = await authorizeOwner({
-          event,
-          ownerInstanceId,
-          operation,
-          lease,
-          authContext,
-        });
-        if (result === true || result?.ok === true) {
-          return { ok: true, error: null };
-        }
-        return { ok: false, error: result?.error || "serial_owner_unauthorized" };
-      } catch {
-        return { ok: false, error: "serial_owner_unauthorized" };
-      }
+    if (typeof authorizeOwner !== "function") {
+      // Fail-closed: NEVER allow serial operations without a host-provided owner authorizer.
+      return { ok: false, error: "serial_owner_authorizer_missing" };
     }
-    return { ok: true, error: null };
+    try {
+      const result = await authorizeOwner({
+        event,
+        ownerInstanceId,
+        operation,
+        lease,
+        authContext,
+      });
+      if (result === true || result?.ok === true) {
+        return { ok: true, error: null };
+      }
+      return { ok: false, error: result?.error || "serial_owner_unauthorized" };
+    } catch {
+      return { ok: false, error: "serial_owner_unauthorized" };
+    }
   }
 
   function createWorkerClient(callbacks = {}) {
@@ -347,6 +348,13 @@ function createNativeSerialBridge({
       const endpointKey = normalizeEndpointKey(chosen.path, platform);
       const existing = leasesByEndpoint.get(endpointKey);
       if (existing && !existing.released) {
+        if (existing.faulted) {
+          return {
+            status: "error",
+            error: "port_faulted_worker_stuck",
+            ownerInstanceId: existing.ownerInstanceId,
+          };
+        }
         // Endpoint is still held (including while closing/exiting).
         return {
           status: "busy",
@@ -379,6 +387,7 @@ function createNativeSerialBridge({
         handoffQueue: [],
         handoffBufferedBytes: 0,
         closing: false,
+        faulted: false,
         released: false,
         releasePromise: null,
       };
@@ -435,31 +444,54 @@ function createNativeSerialBridge({
     lease.worker = null;
 
     lease.releasePromise = (async () => {
+      let closeAcked = false;
+      let termResult = { exited: true, faulted: false };
       try {
         if (worker) {
           try {
             if (!worker.stopping && !worker.terminated) {
               await worker.request("close");
+              closeAcked = true;
             }
           } catch {
-            // Worker termination guarantees port release even if close times out.
+            closeAcked = false;
           } finally {
-            await worker.terminate(reason);
+            termResult = await worker.terminate(reason);
           }
         }
       } finally {
-        lease.released = true;
-        if (leasesByEndpoint.get(lease.endpointKey) === lease) {
-          leasesByEndpoint.delete(lease.endpointKey);
+        const portActuallyReleased = !worker || closeAcked || termResult?.exited === true || worker.exited === true;
+        if (portActuallyReleased) {
+          lease.faulted = false;
+          lease.released = true;
+          if (leasesByEndpoint.get(lease.endpointKey) === lease) {
+            leasesByEndpoint.delete(lease.endpointKey);
+          }
+        } else {
+          // Worker ignored close AND did not exit after kill(): hold the endpoint lock
+          // in faulted state until the OS process actually emits `exit`.
+          lease.openState = "faulted";
+          lease.faulted = true;
+          lease.released = false;
+          if (termResult?.exitPromise && typeof termResult.exitPromise.then === "function") {
+            void termResult.exitPromise.then(() => {
+              lease.faulted = false;
+              lease.released = true;
+              if (leasesByEndpoint.get(lease.endpointKey) === lease) {
+                leasesByEndpoint.delete(lease.endpointKey);
+              }
+            });
+          }
         }
         if (notify) {
           emitScopedEvent(lease.webContents, staleHandle, {
             generation: staleGen,
             type: "closed",
-            reason,
+            reason: portActuallyReleased ? reason : "port_faulted_worker_stuck",
           });
         }
       }
+      return { faulted: Boolean(lease.faulted) };
     })();
 
     return lease.releasePromise;
@@ -560,6 +592,25 @@ function createNativeSerialBridge({
   }
 
   /**
+   * Pause live IPC emission on an open lease before handoff so any new bytes
+   * arriving from the worker are buffered in FIFO order in `lease.handoffQueue`
+   * while the renderer drains any in-flight IPC events on the old channel.
+   */
+  async function pauseLease(event, leaseHandle) {
+    const { lease, error } = validateLeaseAccess(event, leaseHandle);
+    if (error) return { status: "error", error };
+    if (lease.openState !== "open" || !lease.worker || lease.worker.terminated || lease.worker.stopping) {
+      return { status: "error", error: "lease_not_open" };
+    }
+    lease.handoffPending = true;
+    return {
+      status: "ok",
+      generation: lease.generation,
+      bufferedCount: lease.handoffQueue.length,
+    };
+  }
+
+  /**
    * Atomically hand off an already-open serial lease from one owner (e.g. probe)
    * to a confirmed enabled plugin instance without closing and reopening the port.
    *
@@ -597,7 +648,17 @@ function createNativeSerialBridge({
       safeTrailing = new Uint8Array(trailingBytes);
     }
 
-    // Atomic ownership transfer: invalidate old handle immediately and buffer data until resumeLease.
+    // Atomic ownership transfer: invalidate old handle immediately and preserve any
+    // bytes already buffered while paused AFTER `safeTrailing` for strict FIFO order.
+    const alreadyBuffered = lease.handoffPending ? lease.handoffQueue : [];
+    let totalBufferedBytes = safeTrailing ? safeTrailing.byteLength : 0;
+    for (const chunk of alreadyBuffered) {
+      totalBufferedBytes += chunk.byteLength;
+    }
+    if (totalBufferedBytes > MAX_HANDOFF_BUFFER_BYTES) {
+      return { status: "error", error: "handoff_buffer_too_large" };
+    }
+
     leasesByHandle.delete(lease.handle);
     generationCounter += 1;
     const nextHandle = createOpaqueHandle();
@@ -605,12 +666,8 @@ function createNativeSerialBridge({
     lease.ownerInstanceId = nextOwnerInstanceId;
     lease.generation = generationCounter;
     lease.handoffPending = true;
-    lease.handoffQueue = [];
-    lease.handoffBufferedBytes = 0;
-    if (safeTrailing) {
-      lease.handoffQueue.push(safeTrailing);
-      lease.handoffBufferedBytes = safeTrailing.byteLength;
-    }
+    lease.handoffQueue = safeTrailing ? [safeTrailing, ...alreadyBuffered] : [...alreadyBuffered];
+    lease.handoffBufferedBytes = totalBufferedBytes;
     leasesByHandle.set(nextHandle, lease);
 
     return {
@@ -649,8 +706,19 @@ function createNativeSerialBridge({
   async function closeLease(event, leaseHandle) {
     const { lease, error } = validateLeaseAccess(event, leaseHandle);
     if (error) return { status: "error", error };
-    await releaseLeaseRecord(lease, "closed_by_owner");
+    const outcome = await releaseLeaseRecord(lease, "closed_by_owner");
+    if (outcome?.faulted) {
+      return { status: "error", error: "port_faulted_worker_stuck" };
+    }
     return { status: "ok" };
+  }
+
+  async function releaseOwnerByHost(ownerInstanceId, reason = "owner_revoked") {
+    const matching = Array.from(leasesByHandle.values()).filter(
+      (lease) => lease.ownerInstanceId === ownerInstanceId,
+    );
+    await Promise.all(matching.map((lease) => releaseLeaseRecord(lease, reason, { notify: true })));
+    return { status: "ok", releasedCount: matching.length };
   }
 
   async function releaseOwner(event, ownerInstanceId) {
@@ -702,6 +770,7 @@ function createNativeSerialBridge({
     ipcMain.handle("workshop-serial-request-lease", requestLease);
     ipcMain.handle("workshop-serial-open", openLease);
     ipcMain.handle("workshop-serial-write", writeLease);
+    ipcMain.handle("workshop-serial-pause-lease", pauseLease);
     ipcMain.handle("workshop-serial-handoff", handoffLease);
     ipcMain.handle("workshop-serial-resume-lease", resumeLease);
     ipcMain.handle("workshop-serial-close", closeLease);
@@ -715,12 +784,90 @@ function createNativeSerialBridge({
     requestLease,
     openLease,
     writeLease,
+    pauseLease,
     handoffLease,
     resumeLease,
     closeLease,
     releaseOwner,
+    releaseOwnerByHost,
     releaseByWebContentsId,
     isNativePathActive: () => availability.status !== "unavailable",
+  };
+}
+
+/**
+ * Host-side serial owner authorization table for Electron main process.
+ * Only allows the host probe owner (for request/release) or actively registered,
+ * verified Workshop v3 plugin instances with granted `serial` capability.
+ */
+function createHostSerialOwnerAuthorizer({
+  probeOwnerId = "host.hardware-probe",
+  verifyPluginOwner = null,
+} = {}) {
+  const registeredOwners = new Map();
+
+  async function registerOwner({ ownerInstanceId, moduleId, version, capabilities = [] }) {
+    if (!isValidOwnerInstanceId(ownerInstanceId) || ownerInstanceId === probeOwnerId) {
+      return { ok: false, error: "invalid_owner" };
+    }
+    if (typeof moduleId !== "string" || !moduleId || typeof version !== "string" || !version) {
+      return { ok: false, error: "invalid_owner_metadata" };
+    }
+    const capSet = new Set(Array.isArray(capabilities) ? capabilities : []);
+    if (!capSet.has("serial")) {
+      return { ok: false, error: "serial_capability_required" };
+    }
+    if (typeof verifyPluginOwner === "function") {
+      const verified = await verifyPluginOwner({ ownerInstanceId, moduleId, version, capabilities: Array.from(capSet) });
+      if (!(verified === true || verified?.ok === true)) {
+        return { ok: false, error: verified?.error || "serial_owner_verification_failed" };
+      }
+    }
+    registeredOwners.set(ownerInstanceId, {
+      moduleId,
+      version,
+      capabilities: capSet,
+      active: true,
+    });
+    return { ok: true, error: null };
+  }
+
+  function revokeOwner(ownerInstanceId) {
+    return registeredOwners.delete(ownerInstanceId);
+  }
+
+  async function authorizeOwner({ ownerInstanceId, operation }) {
+    if (ownerInstanceId === probeOwnerId) {
+      if (operation === "request_lease" || operation === "release_owner") {
+        return { ok: true };
+      }
+      return { ok: false, error: "probe_owner_cannot_receive_handoff" };
+    }
+    const entry = registeredOwners.get(ownerInstanceId);
+    if (!entry || !entry.active || !entry.capabilities.has("serial")) {
+      return { ok: false, error: "serial_owner_unauthorized" };
+    }
+    if (typeof verifyPluginOwner === "function" && (operation === "request_lease" || operation === "handoff")) {
+      const stillValid = await verifyPluginOwner({
+        ownerInstanceId,
+        moduleId: entry.moduleId,
+        version: entry.version,
+        capabilities: Array.from(entry.capabilities),
+      });
+      if (!(stillValid === true || stillValid?.ok === true)) {
+        registeredOwners.delete(ownerInstanceId);
+        return { ok: false, error: stillValid?.error || "serial_owner_revoked" };
+      }
+    }
+    return { ok: true };
+  }
+
+  return {
+    registerOwner,
+    revokeOwner,
+    authorizeOwner,
+    hasOwner: (id) => registeredOwners.has(id),
+    clear: () => registeredOwners.clear(),
   };
 }
 
@@ -733,4 +880,5 @@ module.exports = {
   buildEndpointFingerprint,
   formatSafePortLabel,
   createNativeSerialBridge,
+  createHostSerialOwnerAuthorizer,
 };

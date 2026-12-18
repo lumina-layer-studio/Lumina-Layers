@@ -59,20 +59,26 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.invoke("pick-workshop-image"),
   serial: {
     status: () => ipcRenderer.invoke("workshop-serial-status"),
-    requestLease: (ownerInstanceId, authContext) =>
-      ipcRenderer.invoke("workshop-serial-request-lease", { ownerInstanceId, authContext }),
+    requestProbeLease: () =>
+      ipcRenderer.invoke("workshop-serial-request-lease", { ownerInstanceId: "host.hardware-probe" }),
+    registerPluginOwner: (payload) =>
+      ipcRenderer.invoke("workshop-serial-register-owner", payload),
+    revokePluginOwner: (ownerInstanceId) =>
+      ipcRenderer.invoke("workshop-serial-revoke-owner", ownerInstanceId),
     open: (leaseHandle, options) =>
       ipcRenderer.invoke("workshop-serial-open", leaseHandle, options),
     write: (leaseHandle, bytes) =>
       ipcRenderer.invoke("workshop-serial-write", leaseHandle, bytes),
+    pauseLease: (leaseHandle) =>
+      ipcRenderer.invoke("workshop-serial-pause-lease", leaseHandle),
     handoff: (leaseHandle, payload) =>
       ipcRenderer.invoke("workshop-serial-handoff", leaseHandle, payload),
     resumeLease: (leaseHandle) =>
       ipcRenderer.invoke("workshop-serial-resume-lease", leaseHandle),
     close: (leaseHandle) =>
       ipcRenderer.invoke("workshop-serial-close", leaseHandle),
-    releaseOwner: (ownerInstanceId) =>
-      ipcRenderer.invoke("workshop-serial-release-owner", ownerInstanceId),
+    releaseProbeLeases: () =>
+      ipcRenderer.invoke("workshop-serial-release-owner", "host.hardware-probe"),
     subscribeLease: (leaseHandle, listener) => {
       if (typeof leaseHandle !== "string" || leaseHandle.length < 16 || typeof listener !== "function") {
         return () => {};

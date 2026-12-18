@@ -37,7 +37,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from pydantic import ValidationError
 
 from .errors import WorkshopRegistryError
-from .models import compare_semver
+from .models import compare_semver, semver_sort_key
 from .policy import evaluate_workshop_version_policy
 from .registry_client import (
     _parse_json_object,
@@ -190,10 +190,30 @@ class V3RevocationLedger:
         with _exclusive_file_lock(self._lock_path):
             self._load_unlocked()
 
+    def _has_prior_registry_state_unlocked(self) -> bool:
+        parent = self._path.parent
+        if not parent.exists():
+            return False
+        if (parent / "v3-current.json").exists():
+            return True
+        try:
+            for entry in parent.iterdir():
+                if entry.name.startswith("gen-"):
+                    return True
+        except OSError:
+            return True
+        return False
+
     def _load_unlocked(self) -> None:
         self._corrupted = False
         self._corruption_reason = None
         if not self._path.exists():
+            if self._has_prior_registry_state_unlocked():
+                self._corrupted = True
+                self._corruption_reason = (
+                    "v3 revocation ledger is missing while prior registry state exists"
+                )
+                return
             self._highest_sequence = 0
             self._highest_index_sha256 = None
             self._revoked = {}
@@ -268,6 +288,12 @@ class V3RevocationLedger:
             self._ensure_healthy_unlocked()
             return self._revoked.get(self._key(module_id, version))
 
+    def list_revocations(self) -> dict[str, dict[str, Any]]:
+        with _exclusive_file_lock(self._lock_path):
+            self._load_unlocked()
+            self._ensure_healthy_unlocked()
+            return {k: dict(v) for k, v in self._revoked.items()}
+
     def ingest_signed_index_unlocked(
         self,
         index: RegistryV3Index,
@@ -275,6 +301,8 @@ class V3RevocationLedger:
         index_sha256: str | None = None,
         allow_corrupted_recovery: bool = False,
         recovery_floor_sequence: int = 0,
+        known_floor_sequence: int = 0,
+        historical_revocations: Mapping[str, dict[str, Any]] | None = None,
     ) -> None:
         """Advance watermark monotonically while caller holds the exclusive lock."""
 
@@ -288,16 +316,26 @@ class V3RevocationLedger:
                 raise WorkshopRegistryError(
                     f"v3 ledger recovery requires sequence > {max(1, recovery_floor_sequence)}, got {index.sequence}"
                 )
-            # Explicit trusted higher-generation recovery
+            # Explicit trusted higher-generation recovery MUST preserve historical revocations
+            # unless the recovery snapshot carries an explicit signed restoration entry.
             self._corrupted = False
             self._corruption_reason = None
             self._highest_sequence = index.sequence
             self._highest_index_sha256 = index_sha256
-            self._revoked = {}
+            merged_prior: dict[str, dict[str, Any]] = dict(self._revoked)
+            if historical_revocations:
+                for key, item in historical_revocations.items():
+                    existing = merged_prior.get(key)
+                    if existing is None or int(item.get("revokedAtSequence", 0)) >= int(
+                        existing.get("revokedAtSequence", 0)
+                    ):
+                        merged_prior[key] = dict(item)
+            self._revoked = merged_prior
         else:
-            if index.sequence < self._highest_sequence:
+            effective_watermark = max(self._highest_sequence, known_floor_sequence)
+            if index.sequence < effective_watermark:
                 raise WorkshopRegistryError(
-                    f"v3 index sequence rollback detected ({index.sequence} < {self._highest_sequence})"
+                    f"v3 index sequence rollback detected ({index.sequence} < {effective_watermark})"
                 )
             if (
                 index.sequence == self._highest_sequence
@@ -405,17 +443,101 @@ class WorkshopV3RegistryStore:
         return self._cache_dir / "v3-current.json"
 
     def _read_current_sequence_floor_unlocked(self) -> int:
+        floor = 0
         meta_path = self._current_meta_path()
-        if not meta_path.exists():
-            return 0
-        try:
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            seq = meta.get("sequence", 0)
-            if isinstance(seq, int) and not isinstance(seq, bool) and seq >= 0:
-                return seq
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            return 0
-        return 0
+        if meta_path.exists():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                seq = meta.get("sequence", 0)
+                if isinstance(seq, int) and not isinstance(seq, bool) and seq >= 0:
+                    floor = max(floor, seq)
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                pass
+        if self._cache_dir.exists():
+            try:
+                for entry in self._cache_dir.iterdir():
+                    if not entry.name.startswith("gen-"):
+                        continue
+                    suffix = entry.name[4:]
+                    if suffix.isdigit():
+                        floor = max(floor, int(suffix))
+                    idx_file = entry / "registry-v3.json"
+                    if idx_file.is_file():
+                        try:
+                            raw = json.loads(idx_file.read_text(encoding="utf-8"))
+                            seq = raw.get("sequence", 0)
+                            if isinstance(seq, int) and not isinstance(seq, bool) and seq >= 0:
+                                floor = max(floor, seq)
+                        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                            pass
+            except OSError:
+                pass
+        return floor
+
+    def _reconstruct_historical_revocations_unlocked(self) -> dict[str, dict[str, Any]]:
+        """Replay all verified signed gen-* snapshots in ascending sequence order."""
+
+        if not self._cache_dir.exists():
+            return {}
+        verified_indexes: list[RegistryV3Index] = []
+        for entry in sorted(self._cache_dir.iterdir(), key=lambda p: p.name):
+            if not entry.is_dir() or not entry.name.startswith("gen-"):
+                continue
+            idx_path = entry / "registry-v3.json"
+            sig_path = entry / "registry-v3.sig"
+            if not idx_path.is_file() or not sig_path.is_file():
+                continue
+            try:
+                idx_bytes = idx_path.read_bytes()
+                sig_bytes = sig_path.read_bytes()
+                verify_registry_signature(idx_bytes, sig_bytes, self._keys)
+                verified_indexes.append(parse_v3_index(idx_bytes))
+            except (OSError, WorkshopRegistryError) as exc:
+                raise WorkshopRegistryError(
+                    f"historical v3 generation {entry.name} failed verification during recovery: {exc}"
+                ) from exc
+
+        verified_indexes.sort(key=lambda idx: idx.sequence)
+        reconstructed: dict[str, dict[str, Any]] = {}
+        for idx in verified_indexes:
+            for mod in idx.modules:
+                for ver in mod.versions:
+                    if ver.state == "blocked" and ver.revocation is not None:
+                        key = f"{mod.module_id}@{ver.version}"
+                        existing = reconstructed.get(key)
+                        if existing is None or int(existing.get("revokedAtSequence", 0)) <= idx.sequence:
+                            reconstructed[key] = {
+                                "moduleId": mod.module_id,
+                                "version": ver.version,
+                                "reasonCode": ver.revocation.reason_code,
+                                "severity": ver.revocation.severity,
+                                "revokedAtSequence": idx.sequence,
+                            }
+            for entry in idx.revocations:
+                key = f"{entry.module_id}@{entry.version}"
+                if (
+                    entry.restored_at_sequence is not None
+                    and entry.restored_at_sequence > entry.revoked_at_sequence
+                    and entry.restored_at_sequence <= idx.sequence
+                ):
+                    existing = reconstructed.get(key)
+                    if existing is not None and entry.restored_at_sequence > int(
+                        existing.get("revokedAtSequence", 0)
+                    ):
+                        reconstructed.pop(key, None)
+                else:
+                    existing = reconstructed.get(key)
+                    if existing is None or entry.revoked_at_sequence >= int(
+                        existing.get("revokedAtSequence", 0)
+                    ):
+                        reconstructed[key] = {
+                            "moduleId": entry.module_id,
+                            "version": entry.version,
+                            "reasonCode": entry.reason_code,
+                            "severity": entry.severity,
+                            "revokedAtSequence": entry.revoked_at_sequence,
+                        }
+        return reconstructed
 
     def ingest_signed_snapshot(
         self,
@@ -435,11 +557,18 @@ class WorkshopV3RegistryStore:
         with _exclusive_file_lock(self._lock_path):
             known_floor = self._read_current_sequence_floor_unlocked()
             effective_floor = max(known_floor, recovery_min_sequence or 0)
+            historical_revocations = (
+                self._reconstruct_historical_revocations_unlocked()
+                if allow_corrupted_recovery
+                else None
+            )
             self._ledger.ingest_signed_index_unlocked(
                 index,
                 index_sha256=index_sha256,
                 allow_corrupted_recovery=allow_corrupted_recovery,
                 recovery_floor_sequence=effective_floor,
+                known_floor_sequence=known_floor,
+                historical_revocations=historical_revocations,
             )
 
             now_iso = datetime.now(timezone.utc).isoformat()
@@ -604,11 +733,11 @@ def match_hardware_candidates(
 
     for mod in index.modules:
         inst = installed.get(mod.module_id)
-        inst_is_registry = inst is not None and inst.source == "registry" and inst.intact
+        inst_is_registry = inst is not None and inst.source == "registry"
 
-        # Check whether installed exact version matches, is reviewed, compatible, and unrevoked for recommendation
+        # Check whether installed exact version matches, is intact, reviewed, compatible, and unrevoked for recommendation
         installed_matches = False
-        if inst_is_registry and inst is not None:
+        if inst_is_registry and inst is not None and inst.intact:
             inst_reg_ver = next(
                 (v for v in mod.versions if v.version == inst.version),
                 None,
@@ -689,12 +818,15 @@ def match_hardware_candidates(
         if not eligible_versions:
             continue
 
-        best = max(eligible_versions, key=lambda v: _semver_sort_key(v.version))
+        best = max(eligible_versions, key=lambda v: semver_sort_key(v.version))
         if inst_is_registry and inst is not None:
-            # Never treat a downgrade or same-version as an update
-            if compare_semver(best.version, inst.version) <= 0:
+            cmp_ver = compare_semver(best.version, inst.version)
+            # Never recommend a downgrade (even when the installed copy is damaged/not intact).
+            if cmp_ver < 0:
                 continue
-            update_required = True
+            if cmp_ver == 0 and inst.intact:
+                continue
+            update_required = cmp_ver > 0
         else:
             update_required = False
 
@@ -728,7 +860,56 @@ def match_hardware_candidates(
     return sorted(candidates.values(), key=lambda c: c.module_id)
 
 
-def _semver_sort_key(version: str) -> tuple[int, int, int, str]:
-    core = version.split("-", 1)[0].split("+", 1)[0]
-    parts = [int(p) for p in core.split(".")]
-    return (parts[0], parts[1], parts[2], version)
+def merge_index_with_revocations(
+    index: RegistryV3Index,
+    ledger: V3RevocationLedger,
+) -> dict[str, Any]:
+    """Return a JSON-serializable v3 index dict with active ledger revocations merged in."""
+
+    active_revocations = ledger.list_revocations()
+    payload = index.model_dump(by_alias=True, mode="json")
+    if not active_revocations:
+        return payload
+
+    for mod in payload.get("modules", []):
+        mod_id = mod.get("moduleId")
+        for ver in mod.get("versions", []):
+            ver_str = ver.get("version")
+            key = f"{mod_id}@{ver_str}"
+            rev = active_revocations.get(key)
+            if rev is not None:
+                ver["state"] = "blocked"
+                existing_rev = ver.get("revocation")
+                msg = (
+                    existing_rev.get("message")
+                    if isinstance(existing_rev, dict) and isinstance(existing_rev.get("message"), dict)
+                    else {
+                        "zh-CN": f"该版本已被撤销（{rev.get('reasonCode', 'revoked')}）",
+                        "en-US": f"This version has been revoked ({rev.get('reasonCode', 'revoked')})",
+                    }
+                )
+                ver["revocation"] = {
+                    "reasonCode": rev.get("reasonCode", "revoked"),
+                    "severity": rev.get("severity", "critical"),
+                    "message": msg,
+                }
+
+    existing_keys = {
+        f"{r.get('moduleId')}@{r.get('version')}"
+        for r in payload.get("revocations", [])
+        if isinstance(r, dict) and r.get("restoredAtSequence") is None
+    }
+    rev_list = list(payload.get("revocations", []))
+    for key, rev in sorted(active_revocations.items()):
+        if key not in existing_keys:
+            rev_list.append(
+                {
+                    "moduleId": rev["moduleId"],
+                    "version": rev["version"],
+                    "reasonCode": rev["reasonCode"],
+                    "severity": rev["severity"],
+                    "revokedAtSequence": rev["revokedAtSequence"],
+                }
+            )
+    payload["revocations"] = rev_list
+    return payload

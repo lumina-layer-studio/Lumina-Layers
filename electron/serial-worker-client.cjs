@@ -51,6 +51,8 @@ class SerialWorkerClient {
     this.pendingWrites = 0;
     this.stopping = false;
     this.terminated = false;
+    this.exited = false;
+    this.faulted = false;
     this._exitResolved = false;
     this._exitPromise = new Promise((resolve) => {
       this._resolveExit = () => {
@@ -151,7 +153,9 @@ class SerialWorkerClient {
   }
 
   _handleExit() {
+    this.exited = true;
     this.terminated = true;
+    this.faulted = false;
     this._resolveExit();
     clearTimeout(this._readyTimer);
     if (!this._readySettled) {
@@ -222,7 +226,9 @@ class SerialWorkerClient {
   }
 
   async terminate(reason) {
-    if (this.terminated) return;
+    if (this.exited) {
+      return { exited: true, faulted: false };
+    }
     this.stopping = true;
     clearTimeout(this._readyTimer);
     if (!this._readySettled) {
@@ -235,26 +241,33 @@ class SerialWorkerClient {
       clearTimeout(entry.timer);
       entry.reject(new Error(reason || "serial_worker_exited"));
     }
-    if (!this.terminated) {
+    if (!this.exited) {
       try {
         this.child.kill();
       } catch {
         // Ignore already-dead process.
       }
-      // Wait for actual child process `exit` event before marking terminated.
+      // Wait for actual child process `exit` event. NEVER fabricate `terminated = true`
+      // on timeout; report `faulted: true` so the bridge holds the endpoint lock until
+      // the OS process actually exits.
       let fallbackTimer = null;
+      let timedOut = false;
       await Promise.race([
         this._exitPromise,
         new Promise((resolve) => {
           fallbackTimer = setTimeout(() => {
-            this.terminated = true;
-            this._resolveExit();
+            timedOut = true;
+            this.faulted = true;
             resolve();
           }, this.operationMs);
         }),
       ]);
       if (fallbackTimer) clearTimeout(fallbackTimer);
+      if (timedOut && !this.exited) {
+        return { exited: false, faulted: true, exitPromise: this._exitPromise };
+      }
     }
+    return { exited: true, faulted: false };
   }
 }
 

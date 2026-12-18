@@ -1062,6 +1062,7 @@ async def convert_preview(
     surface_footprint_json: str | None = Form(None, description="JSON surface footprint payload"),
     surface_placement_json: str | None = Form(None, description="JSON surface placement payload"),
     surface_model_transform_json: str | None = Form(None, description="JSON surface model transform payload"),
+    workshop_form_plan: str | None = Form(None, description="Workshop v3 creative form plan JSON"),
     store: SessionStore = Depends(get_session_store),
     registry: FileRegistry = Depends(get_file_registry),
     pool: WorkerPoolManager = Depends(get_worker_pool),
@@ -1106,6 +1107,21 @@ async def convert_preview(
     parsed_replacement_regions = _parse_preview_replacement_regions(
         replacement_regions,
     )
+    parsed_workshop_form_plan: dict[str, object] | None = None
+    if workshop_form_plan is not None and workshop_form_plan.strip():
+        try:
+            loaded_plan = json.loads(workshop_form_plan)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=422,
+                detail="Invalid workshop_form_plan JSON payload.",
+            ) from exc
+        if not isinstance(loaded_plan, dict):
+            raise HTTPException(
+                status_code=422,
+                detail="workshop_form_plan must be a JSON object.",
+            )
+        parsed_workshop_form_plan = loaded_plan
 
     _selected_mats: list[str] | None = None
     independent = None
@@ -1773,7 +1789,13 @@ async def convert_preview(
                     renderer_metadata["enable_smooth_vector_preview"] = bool(
                         enable_smooth_vector_preview
                     )
+                    if parsed_workshop_form_plan is not None:
+                        renderer_metadata["workshop_form_plan"] = parsed_workshop_form_plan
+            if isinstance(cache_data, dict) and parsed_workshop_form_plan is not None:
+                cache_data["workshop_form_plan"] = parsed_workshop_form_plan
             store.put(session_id, "preview_cache", cache_session_value)
+            if parsed_workshop_form_plan is not None:
+                store.put(session_id, "workshop_form_plan", parsed_workshop_form_plan)
             if worker_gradient_groups is not None and worker_gradient_region_id_map is not None:
                 store.put(session_id, "gradient_groups", worker_gradient_groups)
                 store.put(

@@ -22,6 +22,8 @@ import {
 } from "./webSerialAdapter";
 
 const DEFAULT_HANDOFF_HOLD_MS = 15000;
+const DEFAULT_CONFLICT_WINDOW_MS = 25;
+const HOST_PROBE_OWNER_ID = "host.hardware-probe";
 
 function getDesktopSerialBridge(): DesktopSerialIpcBridge | null {
   if (typeof window === "undefined") return null;
@@ -46,9 +48,12 @@ class DesktopSerialLeaseHandle implements SerialLeaseHandle {
   private readonly bridge: DesktopSerialIpcBridge;
   private readonly listeners = new Set<(event: SerialLeaseEvent) => void>();
   private readonly pendingChunks: Uint8Array[] = [];
+  private readonly lateOldChannelChunks: Uint8Array[] = [];
   private pendingBytes = 0;
   private unsubscribeIpc: (() => void) | null = null;
   private needsResume: boolean;
+  private resuming = false;
+  private postResumeLiveQueue: Uint8Array[] = [];
   private open = true;
   private _leaseId: string;
   private _ownerInstanceId: string;
@@ -62,6 +67,7 @@ class DesktopSerialLeaseHandle implements SerialLeaseHandle {
     generation: number,
     displayLabel: string,
     needsResume = false,
+    lateOldChannelChunks: Uint8Array[] = [],
   ) {
     this.bridge = bridge;
     this._leaseId = leaseId;
@@ -69,6 +75,9 @@ class DesktopSerialLeaseHandle implements SerialLeaseHandle {
     this._generation = generation;
     this._displayLabel = displayLabel;
     this.needsResume = needsResume;
+    if (lateOldChannelChunks.length > 0) {
+      this.lateOldChannelChunks.push(...lateOldChannelChunks);
+    }
 
     this.unsubscribeIpc = bridge.subscribeLease(this._leaseId, (payload) => {
       if (payload.type === "data" && payload.data) {
@@ -84,6 +93,10 @@ class DesktopSerialLeaseHandle implements SerialLeaseHandle {
           }
           this.pendingChunks.push(new Uint8Array(bytes));
           this.pendingBytes += bytes.byteLength;
+        } else if (this.resuming && this.lateOldChannelChunks.length > 0) {
+          // Wait until resumeLease flushes main's pre-handoff queue (abc, def) and
+          // lateOldChannelChunks (ghi) before delivering live post-resume chunks (jkl).
+          this.emit({ type: "data", data: bytes });
         } else {
           this.emit({ type: "data", data: bytes });
         }
@@ -174,7 +187,33 @@ class DesktopSerialLeaseHandle implements SerialLeaseHandle {
     }
     if (this.needsResume) {
       this.needsResume = false;
-      void this.bridge.resumeLease(this._leaseId).catch(() => {});
+      this.resuming = true;
+      void this.bridge.resumeLease(this._leaseId)
+        .catch(() => {})
+        .finally(() => {
+          this.resuming = false;
+          if (!this.open) return;
+          if (this.lateOldChannelChunks.length > 0) {
+            const late = this.lateOldChannelChunks.splice(0);
+            for (const chunk of late) {
+              this.emit({ type: "data", data: chunk });
+            }
+          }
+          if (this.postResumeLiveQueue.length > 0) {
+            const live = this.postResumeLiveQueue.splice(0);
+            for (const chunk of live) {
+              this.emit({ type: "data", data: chunk });
+            }
+          }
+        });
+    } else if (this.lateOldChannelChunks.length > 0) {
+      const late = this.lateOldChannelChunks.splice(0);
+      queueMicrotask(() => {
+        if (!this.open) return;
+        for (const chunk of late) {
+          this.emit({ type: "data", data: chunk });
+        }
+      });
     }
     return () => {
       this.listeners.delete(listener);
@@ -186,6 +225,8 @@ class DesktopSerialLeaseHandle implements SerialLeaseHandle {
     this.open = false;
     this.cleanupIpc();
     this.pendingChunks.length = 0;
+    this.lateOldChannelChunks.length = 0;
+    this.postResumeLiveQueue.length = 0;
     this.pendingBytes = 0;
     try {
       await this.bridge.close(this._leaseId);
@@ -196,23 +237,35 @@ class DesktopSerialLeaseHandle implements SerialLeaseHandle {
 
   async handoffTo(nextOwnerInstanceId: string, trailingBytes?: Uint8Array): Promise<SerialLeaseHandle> {
     if (!this.open) throw new Error("lease_not_open");
-    const combinedTrailing = this.pendingChunks.length > 0
-      ? concatChunks([
-          ...(trailingBytes && trailingBytes.byteLength > 0 ? [trailingBytes] : []),
-          ...this.pendingChunks,
-        ])
-      : trailingBytes;
+    // Step 1: Pause emission on the old handle in main process so new worker bytes
+    // buffer in main's handoffQueue while we drain any in-flight IPC events on the old channel.
+    if (typeof this.bridge.pauseLease === "function") {
+      const paused = await this.bridge.pauseLease(this._leaseId);
+      if (paused.status !== "ok") {
+        throw new Error(paused.error || "lease_not_open");
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+
+    // Step 2: Drain all buffered chunks collected before handoff IPC.
+    const preHandoffChunks = this.pendingChunks.splice(0);
+    this.pendingBytes = 0;
+    const combinedTrailing = concatChunks([
+      ...(trailingBytes && trailingBytes.byteLength > 0 ? [trailingBytes] : []),
+      ...preHandoffChunks,
+    ]);
     const res = await this.bridge.handoff(this._leaseId, {
       nextOwnerInstanceId,
-      trailingBytes: combinedTrailing && combinedTrailing.byteLength > 0 ? combinedTrailing : undefined,
+      trailingBytes: combinedTrailing.byteLength > 0 ? combinedTrailing : undefined,
     });
     if (res.status !== "ok" || !res.leaseHandle) {
       throw new Error(res.error || "invalid_lease");
     }
-    // Old handle is now invalid immediately.
+    // Step 3: Preserve any late in-flight chunks that arrived on the old channel
+    // while `await this.bridge.handoff(...)` was pending (never drop them!).
+    const lateOldChannelChunks = this.pendingChunks.splice(0);
     this.open = false;
     this.cleanupIpc();
-    this.pendingChunks.length = 0;
     this.pendingBytes = 0;
     this.listeners.clear();
     // New handle subscribes to the scoped channel first and calls resumeLease() once the new owner subscribes.
@@ -223,6 +276,7 @@ class DesktopSerialLeaseHandle implements SerialLeaseHandle {
       res.generation ?? this._generation + 1,
       res.displayLabel || this._displayLabel,
       true,
+      lateOldChannelChunks,
     );
   }
 }
@@ -263,7 +317,11 @@ export class WorkshopSerialCoordinator {
     const baudRate = options.baudRate ?? HELLO_BAUD_RATE;
     const desktop = getDesktopSerialBridge();
     if (desktop) {
-      const req = await desktop.requestLease(ownerInstanceId);
+      const req = ownerInstanceId === HOST_PROBE_OWNER_ID && typeof desktop.requestProbeLease === "function"
+        ? await desktop.requestProbeLease()
+        : typeof desktop.requestLease === "function"
+          ? await desktop.requestLease(ownerInstanceId)
+          : { status: "error", error: "serial_owner_unauthorized" };
       if (req.status === "cancelled") return { status: "cancelled" };
       if (req.status === "busy") return { status: "error", error: "serial_port_busy" };
       if (req.status !== "leased" || !req.leaseHandle) {
@@ -317,10 +375,12 @@ export class WorkshopSerialCoordinator {
     signal?: AbortSignal;
     timeoutMs?: number;
     handoffHoldMs?: number;
+    conflictWindowMs?: number;
   } = {}): Promise<HelloProbeOutcome> {
-    const probeOwnerId = options.probeOwnerId ?? `probe:${Date.now()}`;
+    const probeOwnerId = options.probeOwnerId ?? HOST_PROBE_OWNER_ID;
     const timeoutMs = options.timeoutMs ?? HELLO_TIMEOUT_MS;
     const handoffHoldMs = options.handoffHoldMs ?? DEFAULT_HANDOFF_HOLD_MS;
+    const conflictWindowMs = options.conflictWindowMs ?? DEFAULT_CONFLICT_WINDOW_MS;
 
     const conn = await this.connectDirect(probeOwnerId, { baudRate: HELLO_BAUD_RATE });
     if (conn.status === "cancelled") return { status: "cancelled" };
@@ -335,16 +395,73 @@ export class WorkshopSerialCoordinator {
     return new Promise<HelloProbeOutcome>((resolve) => {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | null = null;
+      let conflictTimer: ReturnType<typeof setTimeout> | null = null;
       let unsub: (() => void) | null = null;
+      let matchedIdentity: { deviceModel: string; pluginIdHint: string | null } | null = null;
+      const trailingChunks: Uint8Array[] = [];
 
       const finishAndClose = (outcome: HelloProbeOutcome) => {
         if (settled) return;
         settled = true;
         if (timer) clearTimeout(timer);
+        if (conflictTimer) clearTimeout(conflictTimer);
         probeAbort.abort();
         unsub?.();
         options.signal?.removeEventListener("abort", onAbort);
         void lease.close().finally(() => resolve(outcome));
+      };
+
+      const commitIdentified = () => {
+        if (settled || !matchedIdentity) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        if (conflictTimer) clearTimeout(conflictTimer);
+        unsub?.();
+        options.signal?.removeEventListener("abort", onAbort);
+
+        const finalIdentity = matchedIdentity;
+        const initialTrailing = concatChunks(trailingChunks);
+        let handedOff = false;
+        let released = false;
+        const holdTimer = setTimeout(() => {
+          if (!handedOff && !released) {
+            released = true;
+            void lease.close();
+          }
+        }, handoffHoldMs);
+
+        resolve({
+          status: "identified",
+          identity: finalIdentity,
+          displayLabel: lease.displayLabel,
+          handoffTo: async (nextOwnerInstanceId: string) => {
+            if (handedOff || released) {
+              throw new Error("invalid_lease");
+            }
+            let nextHandle: SerialLeaseHandle;
+            if (lease instanceof DesktopSerialLeaseHandle) {
+              nextHandle = await lease.handoffTo(nextOwnerInstanceId, initialTrailing);
+            } else {
+              const webLease = lease as unknown as {
+                handoffTo?: (nextOwner: string, trailing?: Uint8Array) => SerialLeaseHandle;
+              };
+              if (typeof webLease.handoffTo !== "function") {
+                throw new Error("invalid_lease");
+              }
+              nextHandle = webLease.handoffTo(nextOwnerInstanceId, initialTrailing);
+            }
+            // Only mark handed off and clear holdTimer AFTER handoff succeeds!
+            handedOff = true;
+            clearTimeout(holdTimer);
+            return nextHandle;
+          },
+          release: async () => {
+            if (released || handedOff) return;
+            released = true;
+            clearTimeout(holdTimer);
+            await lease.close();
+          },
+        });
       };
 
       const onAbort = () => finishAndClose({ status: "cancelled" });
@@ -357,6 +474,10 @@ export class WorkshopSerialCoordinator {
       unsub = lease.subscribe((ev) => {
         if (settled) return;
         if (ev.type === "closed") {
+          if (matchedIdentity) {
+            commitIdentified();
+            return;
+          }
           finishAndClose({ status: "unidentified", reason: "no_response" });
           return;
         }
@@ -365,58 +486,29 @@ export class WorkshopSerialCoordinator {
           return;
         }
         if (ev.type === "data") {
+          const alreadyMatched = matchedIdentity !== null;
           const step = decoder.feed(ev.data);
           if (step.status === "error") {
             finishAndClose({ status: "unidentified", reason: step.reason });
             return;
           }
           if (step.status === "identified") {
-            settled = true;
-            if (timer) clearTimeout(timer);
-            unsub?.();
-            options.signal?.removeEventListener("abort", onAbort);
-
-            let handedOff = false;
-            let released = false;
-            const holdTimer = setTimeout(() => {
-              if (!handedOff && !released) {
-                released = true;
-                void lease.close();
+            if (!alreadyMatched) {
+              matchedIdentity = step.identity;
+              if (step.trailingBytes.byteLength > 0) {
+                trailingChunks.push(step.trailingBytes);
               }
-            }, handoffHoldMs);
-
-            resolve({
-              status: "identified",
-              identity: step.identity,
-              displayLabel: lease.displayLabel,
-              handoffTo: async (nextOwnerInstanceId: string) => {
-                if (handedOff || released) {
-                  throw new Error("invalid_lease");
-                }
-                let nextHandle: SerialLeaseHandle;
-                if (lease instanceof DesktopSerialLeaseHandle) {
-                  nextHandle = await lease.handoffTo(nextOwnerInstanceId, step.trailingBytes);
-                } else {
-                  const webLease = lease as unknown as {
-                    handoffTo?: (nextOwner: string, trailing?: Uint8Array) => SerialLeaseHandle;
-                  };
-                  if (typeof webLease.handoffTo !== "function") {
-                    throw new Error("invalid_lease");
-                  }
-                  nextHandle = webLease.handoffTo(nextOwnerInstanceId, step.trailingBytes);
-                }
-                // Only mark handed off and clear holdTimer AFTER handoff succeeds!
-                handedOff = true;
-                clearTimeout(holdTimer);
-                return nextHandle;
-              },
-              release: async () => {
-                if (released || handedOff) return;
-                released = true;
-                clearTimeout(holdTimer);
-                await lease.close();
-              },
-            });
+              if (timer) {
+                clearTimeout(timer);
+                timer = null;
+              }
+              // Keep listening briefly to catch cross-chunk conflicting hello_ack frames
+              // before committing and unsubscribing!
+              conflictTimer = setTimeout(commitIdentified, conflictWindowMs);
+            } else if (ev.data.byteLength > 0) {
+              // Non-conflicting trailing business data arriving during conflict window: preserve in order.
+              trailingChunks.push(new Uint8Array(ev.data));
+            }
           }
         }
       });
@@ -441,7 +533,13 @@ export class WorkshopSerialCoordinator {
   async releaseOwner(ownerInstanceId: string): Promise<void> {
     const desktop = getDesktopSerialBridge();
     if (desktop) {
-      await desktop.releaseOwner(ownerInstanceId).catch(() => {});
+      if (ownerInstanceId === HOST_PROBE_OWNER_ID && typeof desktop.releaseProbeLeases === "function") {
+        await desktop.releaseProbeLeases().catch(() => {});
+      } else if (typeof desktop.revokePluginOwner === "function") {
+        await desktop.revokePluginOwner(ownerInstanceId).catch(() => {});
+      } else if (typeof desktop.releaseOwner === "function") {
+        await desktop.releaseOwner(ownerInstanceId).catch(() => {});
+      }
     }
     const controllers = this.activeWebControllers.get(ownerInstanceId);
     if (controllers) {

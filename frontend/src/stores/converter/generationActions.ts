@@ -983,6 +983,20 @@ export function createGenerationActions(
         set({ error: CONVERTER_ERROR_KEYS.batchCustomTemplateUnsupported });
         return;
       }
+      if (state.workshopForm) {
+        const formGuard = evaluateWorkshopFormExportGuard(state.workshopForm);
+        if (!formGuard.allowed) {
+          set({ error: formGuard.message });
+          return;
+        }
+        // P1-10: Batch export does not compute per-image form plans; block explicitly
+        // instead of silently sending a batch request without workshop_form_plan.
+        set({
+          error:
+            "批量生成暂不支持工坊创作形态插件，请切换为「基础平面」或使用单图生成 / Batch export does not support Workshop creative form plugins; switch to Flat Base or use single-image generation.",
+        });
+        return;
+      }
       const batchStartTime =
         typeof performance !== "undefined" ? performance.now() : null;
       const batchFileCount = state.batchFiles.length;
@@ -1002,13 +1016,6 @@ export function createGenerationActions(
       if (autoReliefHeightMap) {
         set({ color_height_map: autoReliefHeightMap, manualColorHeights: state.manualColorHeights ?? state.color_height_map });
         state = _get();
-      }
-      if (state.workshopForm) {
-        const formGuard = evaluateWorkshopFormExportGuard(state.workshopForm);
-        if (!formGuard.allowed) {
-          set({ error: formGuard.message });
-          return;
-        }
       }
       if (state.enable_relief && state.autoHeightMode === "use-heightmap") {
         set({

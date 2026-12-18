@@ -229,6 +229,73 @@ class WorkshopInstaller:
             return False
         return actual_files == expected_files
 
+    def reconcile_legacy_integrity_from_archive(
+        self,
+        module_id: str,
+        version: str,
+        archive_path: Path,
+        *,
+        expected_package_sha256: str | None = None,
+        expected_manifest_sha256: str | None = None,
+    ) -> bool:
+        """Rebuild and persist an integrity baseline for a pre-v3 installed directory from a trusted archive.
+
+        NEVER trusts the existing on-disk directory as a baseline: extracts the trusted
+        archive to an isolated staging directory, verifies its package/manifest digests,
+        computes the expected per-file SHA-256 map, and writes the integrity record ONLY
+        if every single file on disk matches the trusted archive 1-to-1.
+        """
+
+        module_id = self._validate_module_id(module_id)
+        version = self._validate_version(version)
+        installed_root = self.version_path(module_id, version)
+        if not installed_root.is_dir() or installed_root.is_symlink():
+            return False
+
+        try:
+            inspected = inspect_workshop_package(Path(archive_path))
+        except (WorkshopPackageError, OSError):
+            return False
+
+        if inspected.manifest.id != module_id or inspected.manifest.version != version:
+            return False
+        if (
+            expected_package_sha256 is not None
+            and inspected.archive_sha256 != expected_package_sha256
+        ):
+            return False
+        if (
+            expected_manifest_sha256 is not None
+            and inspected.manifest_sha256 != expected_manifest_sha256
+        ):
+            return False
+
+        with self._lock_for(module_id):
+            self.staging_dir.mkdir(parents=True, exist_ok=True)
+            transaction_root = (
+                self.staging_dir
+                / f"reconcile-{module_id}-{version}-{uuid.uuid4().hex}"
+            )
+            staging_payload = transaction_root / "payload"
+            transaction_root.mkdir(parents=True, exist_ok=False)
+            try:
+                extract_inspected_package(inspected, staging_payload)
+                expected_files = self._compute_tree_file_digests(staging_payload)
+                actual_files = self._compute_tree_file_digests(installed_root)
+                if actual_files != expected_files:
+                    return False
+                self._write_integrity_record(
+                    module_id=module_id,
+                    version=version,
+                    inspected=inspected,
+                    extracted_root=staging_payload,
+                )
+                return True
+            except (WorkshopInstallError, WorkshopPackageError, OSError):
+                return False
+            finally:
+                self._remove_tree(transaction_root)
+
     def project_data_path(self, module_id: str) -> Path:
         """Return the host-owned project namespace path for one module.
 

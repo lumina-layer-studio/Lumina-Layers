@@ -6,6 +6,7 @@ const { EventEmitter } = require("node:events");
 
 const {
   createNativeSerialBridge,
+  createHostSerialOwnerAuthorizer,
   normalizeEndpointKey,
   leaseEventChannel,
 } = require("../native-serial-bridge.cjs");
@@ -121,6 +122,7 @@ test("getStatus checks binding availability without triggering port list() and d
 
   const missingBridge = createNativeSerialBridge({
     isTrustedIpcSender: (ev) => isTrustedMainFrameSender(ev, win, TRUSTED_URL),
+    authorizeOwner: () => ({ ok: true }),
     pickPort: async () => null,
     spawnWorker: () => {
       const child = new FakeChildProcess();
@@ -271,6 +273,7 @@ test("holds endpoint lock until worker close ack and process exit complete", asy
 
   const bridge = createNativeSerialBridge({
     isTrustedIpcSender: (ev) => isTrustedMainFrameSender(ev, win, TRUSTED_URL),
+    authorizeOwner: () => ({ ok: true }),
     pickPort: async (_ev, ports) => ports[0].path,
     platform: "win32",
     operationMs: 500,
@@ -334,6 +337,7 @@ test("selected-not-open lease expires after short TTL and rejects changed endpoi
 
   const bridge = createNativeSerialBridge({
     isTrustedIpcSender: (ev) => isTrustedMainFrameSender(ev, win, TRUSTED_URL),
+    authorizeOwner: () => ({ ok: true }),
     pickPort: async (_ev, ports) => ports[0].path,
     selectionTtlMs: 35,
     spawnWorker: () => {
@@ -382,6 +386,7 @@ test("closes late open completion after timeout and reclaims leases on crash or 
 
   const bridge = createNativeSerialBridge({
     isTrustedIpcSender: (ev) => isTrustedMainFrameSender(ev, win, TRUSTED_URL),
+    authorizeOwner: () => ({ ok: true }),
     pickPort: async (_ev, ports) => ports[0].path,
     operationMs: 40,
     spawnWorker: () => {
@@ -431,6 +436,7 @@ test("releaseOwner reclaims leases on plugin hot-reload or disable", async () =>
 
   const bridge = createNativeSerialBridge({
     isTrustedIpcSender: (ev) => isTrustedMainFrameSender(ev, win, TRUSTED_URL),
+    authorizeOwner: () => ({ ok: true }),
     pickPort: async (_ev, ports) => ports[0].path,
     spawnWorker: () => {
       const child = new FakeChildProcess((msg, c) => {
@@ -513,4 +519,209 @@ test("installSerialWorker opens 115200 8N1 without flow control and sanitizes po
   assert.equal(openedOptions.parity, "none");
   assert.equal(openedOptions.rtscts, false);
   assert.equal(openedOptions.lock, true);
+});
+
+test("R3 P1-02: fails closed without authorizeOwner and enforces host serial owner registry", async () => {
+  const { win, event } = makeTrustedWindowAndEvent(41);
+  const spawnWorker = () => {
+    const child = new FakeChildProcess((msg, c) => {
+      if (msg.command === "list") {
+        queueMicrotask(() => c.emit("message", {
+          requestId: msg.requestId,
+          command: "list",
+          ok: true,
+          value: [{ path: "COM1", manufacturer: "Lab" }],
+        }));
+      } else if (msg.command === "open") {
+        queueMicrotask(() => c.emit("message", { requestId: msg.requestId, command: "open", ok: true }));
+      } else if (msg.command === "close") {
+        queueMicrotask(() => c.emit("message", { requestId: msg.requestId, command: "close", ok: true }));
+      }
+    });
+    queueMicrotask(() => child.emit("message", { type: "ready" }));
+    return child;
+  };
+
+  // 1. No authorizeOwner -> strictly fail-closed!
+  const unconfigured = createNativeSerialBridge({
+    isTrustedIpcSender: (ev) => isTrustedMainFrameSender(ev, win, TRUSTED_URL),
+    pickPort: async (_ev, ports) => ports[0].path,
+    spawnWorker,
+  });
+  const deniedNoAuth = await unconfigured.requestLease(event, { ownerInstanceId: "unregistered:1" });
+  assert.equal(deniedNoAuth.status, "error");
+  assert.equal(deniedNoAuth.error, "serial_owner_authorizer_missing");
+
+  // 2. Host authorizer: rejects unregistered owner, allows registered verified owner, rejects after revoke
+  let backendValid = true;
+  const authorizer = createHostSerialOwnerAuthorizer({
+    probeOwnerId: "host.hardware-probe",
+    verifyPluginOwner: async () => (backendValid ? { ok: true } : { ok: false, error: "revoked" }),
+  });
+  const bridge = createNativeSerialBridge({
+    isTrustedIpcSender: (ev) => isTrustedMainFrameSender(ev, win, TRUSTED_URL),
+    authorizeOwner: authorizer.authorizeOwner,
+    pickPort: async (_ev, ports) => ports[0].path,
+    spawnWorker,
+  });
+
+  // Unregistered arbitrary owner MUST be rejected
+  const deniedUnknown = await bridge.requestLease(event, { ownerInstanceId: "rogue:1" });
+  assert.equal(deniedUnknown.status, "error");
+  assert.equal(deniedUnknown.error, "serial_owner_unauthorized");
+
+  // Host probe can acquire lease, but cannot hand off to unregistered plugin
+  const probeLease = await bridge.requestLease(event, { ownerInstanceId: "host.hardware-probe" });
+  assert.equal(probeLease.status, "leased");
+  assert.equal((await bridge.openLease(event, probeLease.leaseHandle)).status, "ok");
+
+  const deniedHandoff = await bridge.handoffLease(event, probeLease.leaseHandle, {
+    nextOwnerInstanceId: "registry:lab.meter@1.0.0#g1",
+  });
+  assert.equal(deniedHandoff.status, "error");
+  assert.equal(deniedHandoff.error, "serial_owner_unauthorized");
+
+  // Registering verified plugin with serial capability enables handoff
+  const reg = await authorizer.registerOwner({
+    ownerInstanceId: "registry:lab.meter@1.0.0#g1",
+    moduleId: "lab.meter",
+    version: "1.0.0",
+    capabilities: ["serial"],
+  });
+  assert.equal(reg.ok, true);
+
+  const okHandoff = await bridge.handoffLease(event, probeLease.leaseHandle, {
+    nextOwnerInstanceId: "registry:lab.meter@1.0.0#g1",
+  });
+  assert.equal(okHandoff.status, "ok");
+
+  // Revoking owner rejects future requests
+  authorizer.revokeOwner("registry:lab.meter@1.0.0#g1");
+  await bridge.releaseOwnerByHost("registry:lab.meter@1.0.0#g1", "owner_revoked");
+  const deniedAfterRevoke = await bridge.requestLease(event, {
+    ownerInstanceId: "registry:lab.meter@1.0.0#g1",
+  });
+  assert.equal(deniedAfterRevoke.status, "error");
+  assert.equal(deniedAfterRevoke.error, "serial_owner_unauthorized");
+  await bridge.dispose();
+});
+
+test("R3 P1-03: stuck worker ignoring close and kill holds faulted lock until real exit", async () => {
+  const { win, event } = makeTrustedWindowAndEvent(42);
+  let stuckWorkerChild = null;
+  let spawnCount = 0;
+
+  const bridge = createNativeSerialBridge({
+    isTrustedIpcSender: (ev) => isTrustedMainFrameSender(ev, win, TRUSTED_URL),
+    authorizeOwner: () => ({ ok: true }),
+    pickPort: async (_ev, ports) => ports[0].path,
+    platform: "win32",
+    operationMs: 40,
+    spawnWorker: () => {
+      spawnCount += 1;
+      const isOpenWorker = spawnCount === 2;
+      const child = new FakeChildProcess(
+        (msg, c) => {
+          if (msg.command === "list") {
+            queueMicrotask(() => c.emit("message", {
+              requestId: msg.requestId,
+              command: "list",
+              ok: true,
+              value: [{ path: "COM1", manufacturer: "Lab" }],
+            }));
+          } else if (msg.command === "open") {
+            queueMicrotask(() => c.emit("message", { requestId: msg.requestId, command: "open", ok: true }));
+          } else if (msg.command === "close") {
+            // Intentionally NEVER reply to close!
+          }
+        },
+        { autoEmitExit: !isOpenWorker },
+      );
+      if (isOpenWorker) stuckWorkerChild = child;
+      queueMicrotask(() => child.emit("message", { type: "ready" }));
+      return child;
+    },
+  });
+
+  const leased = await bridge.requestLease(event, { ownerInstanceId: "plugin:stuck" });
+  assert.equal(leased.status, "leased");
+  assert.equal((await bridge.openLease(event, leased.leaseHandle)).status, "ok");
+
+  // Close times out AND kill() does NOT emit exit -> MUST report faulted, NOT release COM1!
+  const closeRes = await bridge.closeLease(event, leased.leaseHandle);
+  assert.equal(closeRes.status, "error");
+  assert.equal(closeRes.error, "port_faulted_worker_stuck");
+
+  // Attempting to lease COM1 again while worker hasn't exited MUST fail with port_faulted_worker_stuck!
+  const blockedAgain = await bridge.requestLease(event, { ownerInstanceId: "plugin:next" });
+  assert.equal(blockedAgain.status, "error");
+  assert.equal(blockedAgain.error, "port_faulted_worker_stuck");
+
+  // Once the OS process actually emits `exit`, COM1 lock releases cleanly!
+  stuckWorkerChild.emit("exit", 1);
+  await new Promise((r) => setTimeout(r, 15));
+  const afterRealExit = await bridge.requestLease(event, { ownerInstanceId: "plugin:next" });
+  assert.equal(afterRealExit.status, "leased");
+  await bridge.dispose();
+});
+
+test("R3 P1-04: pauseLease + handoffLease + resumeLease preserves abc->def->ghi->jkl with zero loss", async () => {
+  const { wc, win, event } = makeTrustedWindowAndEvent(43);
+  let openChild = null;
+  const bridge = createNativeSerialBridge({
+    isTrustedIpcSender: (ev) => isTrustedMainFrameSender(ev, win, TRUSTED_URL),
+    authorizeOwner: () => ({ ok: true }),
+    pickPort: async (_ev, ports) => ports[0].path,
+    spawnWorker: () => {
+      const child = new FakeChildProcess((msg, c) => {
+        if (msg.command === "list") {
+          queueMicrotask(() => c.emit("message", {
+            requestId: msg.requestId,
+            command: "list",
+            ok: true,
+            value: [{ path: "/dev/ttyUSB9", manufacturer: "Lab" }],
+          }));
+        } else if (msg.command === "open") {
+          openChild = c;
+          queueMicrotask(() => c.emit("message", { requestId: msg.requestId, command: "open", ok: true }));
+        } else if (msg.command === "close") {
+          queueMicrotask(() => c.emit("message", { requestId: msg.requestId, command: "close", ok: true }));
+        }
+      });
+      queueMicrotask(() => child.emit("message", { type: "ready" }));
+      return child;
+    },
+  });
+
+  const leased = await bridge.requestLease(event, { ownerInstanceId: "host.hardware-probe" });
+  assert.equal((await bridge.openLease(event, leased.leaseHandle)).status, "ok");
+
+  // Pause old channel first -> worker emits `ghi` while paused -> buffered in main!
+  const paused = await bridge.pauseLease(event, leased.leaseHandle);
+  assert.equal(paused.status, "ok");
+  openChild.emit("message", { type: "data", data: Buffer.from("ghi") });
+
+  // Handoff with trailing `abcdef` -> main preserves `[abcdef, ghi]` in exact FIFO order!
+  const handoff = await bridge.handoffLease(event, leased.leaseHandle, {
+    nextOwnerInstanceId: "registry:lab.meter@1.0.0#g1",
+    trailingBytes: new Uint8Array(Buffer.from("abcdef")),
+  });
+  assert.equal(handoff.status, "ok");
+
+  const nextChannel = leaseEventChannel(handoff.leaseHandle);
+  const received = [];
+  const prevSend = wc.send.bind(wc);
+  wc.send = (ch, payload) => {
+    prevSend(ch, payload);
+    if (ch === nextChannel && payload.type === "data") {
+      received.push(Buffer.from(payload.data).toString("utf8"));
+    }
+  };
+
+  const resumed = await bridge.resumeLease(event, handoff.leaseHandle);
+  assert.equal(resumed.status, "ok");
+  openChild.emit("message", { type: "data", data: Buffer.from("jkl") });
+
+  assert.equal(received.join(""), "abcdefghijkl");
+  await bridge.dispose();
 });

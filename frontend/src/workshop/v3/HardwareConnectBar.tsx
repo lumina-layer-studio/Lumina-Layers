@@ -53,7 +53,15 @@ interface InstalledV3SnapshotDto {
   manifest_sha256: string;
 }
 
-interface V3CatalogResponseDto {
+interface EffectiveRevocationDto {
+  moduleId: string;
+  version: string;
+  reasonCode: string;
+  severity: string;
+  revokedAtSequence?: number;
+}
+
+export interface V3CatalogResponseDto {
   verified: boolean;
   last_verified_at: string | null;
   host_native_api: string;
@@ -63,18 +71,143 @@ interface V3CatalogResponseDto {
     sequence: number;
     modules: CatalogV3Module[];
   } | null;
+  effective_revocations?: Record<string, EffectiveRevocationDto>;
   installed: Record<string, InstalledV3SnapshotDto>;
 }
 
 const SUPPORTED_CAPS = new Set(["serial", "materials", "optical", "ui", "storage", "workflow/1"]);
 
-function compareSemver(a: string, b: string): number {
-  const pa = a.split("-")[0].split(".").map((n) => Number.parseInt(n, 10));
-  const pb = b.split("-")[0].split(".").map((n) => Number.parseInt(n, 10));
+function parseSemverParts(raw: string): {
+  core: [number, number, number];
+  prerelease: string[];
+} {
+  const withoutBuild = raw.split("+", 1)[0];
+  const dashIdx = withoutBuild.indexOf("-");
+  const coreStr = dashIdx >= 0 ? withoutBuild.slice(0, dashIdx) : withoutBuild;
+  const preStr = dashIdx >= 0 ? withoutBuild.slice(dashIdx + 1) : "";
+  const nums = coreStr.split(".").map((n) => Number.parseInt(n, 10));
+  return {
+    core: [nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0],
+    prerelease: preStr ? preStr.split(".") : [],
+  };
+}
+
+/**
+ * Strict SemVer 2.0.0 precedence comparison (aligned with Python core.workshop.models.compare_semver).
+ * Release versions (e.g. 1.0.0) are strictly greater than pre-release versions (e.g. 1.0.0-rc.1).
+ */
+export function compareSemver(a: string, b: string): number {
+  const pa = parseSemverParts(a);
+  const pb = parseSemverParts(b);
   for (let i = 0; i < 3; i += 1) {
-    if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (pa.core[i] !== pb.core[i]) return pa.core[i] - pb.core[i];
+  }
+  const aHasPre = pa.prerelease.length > 0;
+  const bHasPre = pb.prerelease.length > 0;
+  if (!aHasPre && !bHasPre) return 0;
+  if (!aHasPre && bHasPre) return 1;
+  if (aHasPre && !bHasPre) return -1;
+
+  const len = Math.max(pa.prerelease.length, pb.prerelease.length);
+  for (let i = 0; i < len; i += 1) {
+    const ai = pa.prerelease[i];
+    const bi = pb.prerelease[i];
+    if (ai === undefined) return -1;
+    if (bi === undefined) return 1;
+    if (ai === bi) continue;
+    const aNum = /^\d+$/.test(ai);
+    const bNum = /^\d+$/.test(bi);
+    if (aNum && bNum) {
+      const diff = Number.parseInt(ai, 10) - Number.parseInt(bi, 10);
+      if (diff !== 0) return diff;
+    } else if (aNum && !bNum) {
+      return -1;
+    } else if (!aNum && bNum) {
+      return 1;
+    } else {
+      return ai < bi ? -1 : 1;
+    }
   }
   return 0;
+}
+
+export interface LiveHandoffVerificationResult {
+  ok: boolean;
+  reason?: string;
+}
+
+/**
+ * Live server-side re-verification right before handing off a serial lease to a plugin.
+ * Verifies exact enabled version, package/manifest SHA-256 digests, integrity, and effective revocations.
+ */
+export async function verifyV3ModuleBeforeHandoff(
+  moduleId: string,
+  expectedVersion: string,
+  activeInstanceVersion?: string | null,
+  fetchImpl: typeof fetch = fetch,
+): Promise<LiveHandoffVerificationResult> {
+  const resp = await fetchImpl("/api/workshop/v1/v3/catalog", { method: "GET" });
+  if (!resp.ok) {
+    return { ok: false, reason: `catalog_unavailable_${resp.status}` };
+  }
+  const catalog = (await resp.json()) as V3CatalogResponseDto;
+  const inst = catalog.installed?.[moduleId];
+  if (!inst) {
+    return { ok: false, reason: "module_not_installed" };
+  }
+  if (!inst.enabled) {
+    return { ok: false, reason: "module_not_enabled" };
+  }
+  if (!inst.intact) {
+    return { ok: false, reason: "module_integrity_failed" };
+  }
+  if (inst.version !== expectedVersion) {
+    return { ok: false, reason: "module_version_mismatch" };
+  }
+  if (activeInstanceVersion && activeInstanceVersion !== inst.version) {
+    return { ok: false, reason: "active_instance_version_stale" };
+  }
+  const revKey = `${moduleId}@${inst.version}`;
+  const ledgerRev = catalog.effective_revocations?.[revKey];
+  if (ledgerRev) {
+    const policy = evaluateWorkshopVersionPolicy({
+      state: "blocked",
+      revocationReasonCode: ledgerRev.reasonCode,
+      revocationSeverity: ledgerRev.severity,
+      operation: "run_existing",
+      installedIntact: inst.intact,
+    });
+    if (!policy.allowed) {
+      return { ok: false, reason: `module_revoked_${ledgerRev.reasonCode}` };
+    }
+  }
+  if (inst.source === "registry") {
+    if (!catalog.verified || !catalog.index) {
+      return { ok: false, reason: "catalog_unverified" };
+    }
+    const mod = catalog.index.modules.find((m) => m.moduleId === moduleId);
+    const regVer = mod?.versions.find((v) => v.version === inst.version);
+    if (!regVer) {
+      return { ok: false, reason: "version_not_in_verified_catalog" };
+    }
+    if (
+      regVer.sha256 !== inst.package_sha256
+      || regVer.manifestSha256 !== inst.manifest_sha256
+    ) {
+      return { ok: false, reason: "module_digest_mismatch" };
+    }
+    const policy = evaluateWorkshopVersionPolicy({
+      state: regVer.state,
+      revocationReasonCode: regVer.revocation?.reasonCode ?? null,
+      revocationSeverity: regVer.revocation?.severity ?? null,
+      operation: "run_existing",
+      installedIntact: inst.intact,
+    });
+    if (!policy.allowed) {
+      return { ok: false, reason: "module_blocked_by_policy" };
+    }
+  }
+  return { ok: true };
 }
 
 function versionInRange(hostVersion: string, range: { min: string; maxExclusive?: string | null }): boolean {
@@ -113,14 +246,15 @@ export function matchHardwareCandidatesLocally(
   const hostNativeApi = catalog.host_native_api || "1.0.0";
   const hostLuminaVersion = catalog.host_lumina_version || "2.0.1";
   const installed = catalog.installed ?? {};
+  const effectiveRevocations = catalog.effective_revocations ?? {};
   const candidates: HardwareMatchCandidateDto[] = [];
 
   for (const mod of catalog.index.modules ?? []) {
     const inst = installed[mod.moduleId];
-    const instIsRegistry = Boolean(inst && inst.source === "registry" && inst.intact);
+    const instIsRegistry = Boolean(inst && inst.source === "registry");
     let matchedInstalled = false;
 
-    if (instIsRegistry && inst) {
+    if (instIsRegistry && inst && inst.intact) {
       const regVer = mod.versions.find((v) => v.version === inst.version);
       if (
         regVer
@@ -133,10 +267,14 @@ export function matchHardwareCandidatesLocally(
         && hasHardwareReviewScope(regVer.reviewScope)
         && (regVer.requiredCapabilities ?? []).every((c) => SUPPORTED_CAPS.has(c))
       ) {
+        const ledgerRev = effectiveRevocations[`${mod.moduleId}@${inst.version}`];
+        const effState = ledgerRev ? "blocked" : regVer.state;
+        const effReason = ledgerRev?.reasonCode ?? regVer.revocation?.reasonCode ?? null;
+        const effSeverity = ledgerRev?.severity ?? regVer.revocation?.severity ?? null;
         const policy = evaluateWorkshopVersionPolicy({
-          state: regVer.state,
-          revocationReasonCode: regVer.revocation?.reasonCode ?? null,
-          revocationSeverity: regVer.revocation?.severity ?? null,
+          state: effState,
+          revocationReasonCode: effReason,
+          revocationSeverity: effSeverity,
           operation: "auto_recommend",
           installedIntact: inst.intact,
         });
@@ -171,6 +309,8 @@ export function matchHardwareCandidatesLocally(
       if (!versionInRange(hostLuminaVersion, ver.luminaVersion)) return false;
       if (!hasHardwareReviewScope(ver.reviewScope)) return false;
       if (!(ver.requiredCapabilities ?? []).every((c) => SUPPORTED_CAPS.has(c))) return false;
+      const ledgerRev = effectiveRevocations[`${mod.moduleId}@${ver.version}`];
+      if (ledgerRev) return false;
       const policy = evaluateWorkshopVersionPolicy({
         state: ver.state,
         revocationReasonCode: ver.revocation?.reasonCode ?? null,
@@ -187,8 +327,11 @@ export function matchHardwareCandidatesLocally(
 
     let updateRequired = false;
     if (instIsRegistry && inst) {
-      if (compareSemver(best.version, inst.version) <= 0) continue;
-      updateRequired = true;
+      const cmp = compareSemver(best.version, inst.version);
+      // Never recommend a downgrade (even when installed copy is damaged/intact=false).
+      if (cmp < 0) continue;
+      if (cmp === 0 && inst.intact) continue;
+      updateRequired = cmp > 0;
     }
 
     const action: HardwareMatchCandidateDto["action"] = !online
@@ -236,13 +379,18 @@ function candidateActionLabel(
   }
 }
 
+export interface CandidateSelectionResult {
+  clearProbe?: boolean;
+  message?: string;
+}
+
 interface HardwareConnectBarProps {
   language: "zh" | "en";
-  onDirectConnect?: () => void;
+  onDirectConnect?: () => Promise<void> | void;
   onSelectCandidate?: (
     candidate: HardwareMatchCandidateDto,
     probe: Extract<HelloProbeOutcome, { status: "identified" }>,
-  ) => Promise<void> | void;
+  ) => Promise<CandidateSelectionResult | void> | CandidateSelectionResult | void;
 }
 
 export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
@@ -434,7 +582,28 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
           <div className="grid gap-2 sm:grid-cols-2">
             {candidates.map((item) => {
               const handleSelect = () => {
-                void onSelectCandidate?.(item, probeResult);
+                if (!onSelectCandidate) return;
+                void Promise.resolve(onSelectCandidate(item, probeResult))
+                  .then((res) => {
+                    if (!res || res.clearProbe !== false) {
+                      setProbeResult(null);
+                      setCandidates([]);
+                    }
+                    if (res?.message) {
+                      setStatusMessage(res.message);
+                    }
+                  })
+                  .catch((err: unknown) => {
+                    setProbeResult(null);
+                    setCandidates([]);
+                    setStatusMessage(
+                      err instanceof Error
+                        ? err.message
+                        : isZh
+                          ? "插件连接或校验失败，已中止串口移交。"
+                          : "Plugin verification or handoff failed; serial lease aborted.",
+                    );
+                  });
               };
               return (
                 <div

@@ -1,4 +1,5 @@
 import { generatedSceneInputsChanged } from "./document";
+import { evaluateWorkshopFormExportGuard } from "../../workshop/v3/workflowBridge";
 import { create, type StateCreator } from "zustand";
 import { invalidatePreviewRequest } from "../previewRequestCoordinator";
 import { boundProjectResources, captureProjectSettings, resolveConverterSettings, withCurrentConverterCatalogs } from "./project";
@@ -8234,6 +8235,15 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       if (state.largeFormatEnabled && state.modelSurfaceEnabled) {
         set({ error: CONVERTER_ERROR_KEYS.largeFormatModelSurfaceConflict });
         return null;
+      }
+
+      // P1-10: Block missing Workshop creative-form plugin BEFORE firing any preview request.
+      if (state.workshopForm) {
+        const formGuard = evaluateWorkshopFormExportGuard(state.workshopForm);
+        if (!formGuard.allowed) {
+          set({ error: formGuard.message });
+          return null;
+        }
       }
 
       // 步骤 1：如果没有 sessionId，先执行预览

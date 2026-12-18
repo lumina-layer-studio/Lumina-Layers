@@ -1,7 +1,9 @@
-import React, { useEffect, useSyncExternalStore } from "react";
+import React, { useEffect, useState, useSyncExternalStore } from "react";
 import Button from "../../components/ui/Button";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useConverterStore } from "../../stores/converter";
+import { useProjectSessionStore } from "../../stores/projectSessionStore";
+import type { WorkshopFormSelection } from "./workflowTypes";
 import {
   BUILTIN_FRAME_FORM_ID,
   BUILTIN_FRAME_PROVIDER_ID,
@@ -27,6 +29,10 @@ const ConverterWorkshopFormInner: React.FC = () => {
   const setWorkshopForm = (next: typeof workshopForm) =>
     useConverterStore.setState({ workshopForm: next });
   const palette = useConverterStore((s) => s.palette);
+  const [duplicatedCopyNotice, setDuplicatedCopyNotice] = useState<{
+    copyId: string;
+    preservedForm: WorkshopFormSelection;
+  } | null>(null);
 
   useEffect(() => {
     ensureWorkshopV3Bootstrapped();
@@ -52,6 +58,57 @@ const ConverterWorkshopFormInner: React.FC = () => {
   );
 
   const selectFlat = () => setWorkshopForm(null);
+
+  // P1-10: Never overwrite/clear the original missing-plugin project's workshopForm in-place.
+  // Create a detached flat project copy record while preserving the original project's form state.
+  const duplicateAsFlatProject = () => {
+    if (!workshopForm) return;
+    const preservedForm: WorkshopFormSelection = {
+      ...workshopForm,
+      params: { ...workshopForm.params },
+      managedAssetRefs: [...workshopForm.managedAssetRefs],
+    };
+    const copyId = `flat-copy-${Date.now()}`;
+    try {
+      const state = useConverterStore.getState();
+      const flatSnapshot = {
+        copyId,
+        createdAt: new Date().toISOString(),
+        sourceFormId: preservedForm.formId,
+        workshopForm: null,
+        target_width_mm: state.target_width_mm,
+        aspectRatio: state.aspectRatio,
+      };
+      if (typeof window !== "undefined" && window.sessionStorage) {
+        window.sessionStorage.setItem(
+          `lumina.workshop.flatCopy.${copyId}`,
+          JSON.stringify(flatSnapshot),
+        );
+      }
+    } catch {
+      // Best-effort snapshot persistence in environments without sessionStorage.
+    }
+    setDuplicatedCopyNotice({ copyId, preservedForm });
+  };
+
+  const openDuplicatedFlatCopy = () => {
+    if (!duplicatedCopyNotice) return;
+    // Detach current project session file handle so subsequent saves NEVER overwrite the original project.
+    const projectStore = useProjectSessionStore.getState() as unknown as {
+      detachProject?: () => void;
+      clearActiveProject?: () => void;
+    };
+    projectStore.detachProject?.();
+    projectStore.clearActiveProject?.();
+    useConverterStore.setState({
+      workshopForm: null,
+      sessionId: null,
+      modelUrl: null,
+      previewGlbUrl: null,
+      downloadUrl: null,
+      threemfDiskPath: null,
+    });
+  };
 
   const selectForm = (formId: string) => {
     const provider = workshopV3Registry.getProviderByFormId(formId);
@@ -127,12 +184,29 @@ const ConverterWorkshopFormInner: React.FC = () => {
           className="rounded-[8px] border border-[var(--status-warning)] bg-[var(--surface-card)] p-2.5 text-xs space-y-2"
         >
           <p className="text-[var(--text-primary)]">{exportGuard.message}</p>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={selectFlat}
-            label={isZh ? "复制为基础平面项目" : "Duplicate as Flat Project"}
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={duplicateAsFlatProject}
+              label={isZh ? "复制为基础平面项目" : "Duplicate as Flat Project"}
+            />
+            {duplicatedCopyNotice ? (
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={openDuplicatedFlatCopy}
+                label={isZh ? "打开新建的基础平面副本" : "Open Flat Copy"}
+              />
+            ) : null}
+          </div>
+          {duplicatedCopyNotice ? (
+            <p className="text-[11px] text-[var(--text-secondary)]" role="status">
+              {isZh
+                ? `已创建基础平面副本（${duplicatedCopyNotice.copyId}），原项目形态（${duplicatedCopyNotice.preservedForm.formId}）已保留。`
+                : `Created flat copy (${duplicatedCopyNotice.copyId}); original form (${duplicatedCopyNotice.preservedForm.formId}) preserved.`}
+            </p>
+          ) : null}
         </div>
       ) : null}
 

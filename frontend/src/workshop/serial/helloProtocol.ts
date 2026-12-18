@@ -276,7 +276,13 @@ export class HelloStreamDecoder {
         this.lineBuffer = [];
         const result = parseHelloResponseLine(lineBytes, this.expectedChallenge);
         if (result.status === "invalid") {
-          return { status: "error", reason: "invalid_protocol" };
+          // Once a valid hello_ack has already been matched, non-hello business data
+          // (including binary payloads) MUST NOT be misclassified as invalid_protocol;
+          // only conflicting hello_ack frames should abort the probe.
+          if (this.matchedIdentity === null) {
+            return { status: "error", reason: "invalid_protocol" };
+          }
+          continue;
         }
         if (result.status === "matched") {
           if (this.matchedIdentity === null) {

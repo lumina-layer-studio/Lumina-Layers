@@ -18,6 +18,7 @@ export type SerialErrorCode =
   | "serial_data_overflow"
   | "invalid_lease"
   | "lease_not_open"
+  | "port_faulted_worker_stuck"
   | "untrusted_sender"
   | "unknown_error";
 
@@ -78,7 +79,7 @@ export type HelloProbeOutcome =
 
 export interface DesktopSerialIpcBridge {
   status: () => Promise<{ status: string; error?: string | null; activeLeaseCount?: number }>;
-  requestLease: (ownerInstanceId: string) => Promise<{
+  requestProbeLease?: () => Promise<{
     status: string;
     leaseHandle?: string;
     ownerInstanceId?: string;
@@ -86,8 +87,24 @@ export interface DesktopSerialIpcBridge {
     displayLabel?: string;
     error?: string;
   }>;
+  requestLease?: (ownerInstanceId: string) => Promise<{
+    status: string;
+    leaseHandle?: string;
+    ownerInstanceId?: string;
+    generation?: number;
+    displayLabel?: string;
+    error?: string;
+  }>;
+  registerPluginOwner?: (payload: {
+    ownerInstanceId: string;
+    moduleId: string;
+    version: string;
+    capabilities: string[];
+  }) => Promise<{ ok: boolean; error?: string | null }>;
+  revokePluginOwner?: (ownerInstanceId: string) => Promise<{ ok: boolean; error?: string | null }>;
   open: (leaseHandle: string, options?: { baudRate?: number }) => Promise<{ status: string; error?: string }>;
   write: (leaseHandle: string, bytes: Uint8Array) => Promise<{ status: string; error?: string }>;
+  pauseLease?: (leaseHandle: string) => Promise<{ status: string; generation?: number; bufferedCount?: number; error?: string }>;
   handoff: (
     leaseHandle: string,
     payload: { nextOwnerInstanceId: string; trailingBytes?: Uint8Array; authContext?: Record<string, unknown> },
@@ -101,7 +118,8 @@ export interface DesktopSerialIpcBridge {
   }>;
   resumeLease: (leaseHandle: string) => Promise<{ status: string; flushedCount?: number; error?: string }>;
   close: (leaseHandle: string) => Promise<{ status: string; error?: string }>;
-  releaseOwner: (ownerInstanceId: string) => Promise<{ status: string; releasedCount?: number; error?: string }>;
+  releaseProbeLeases?: () => Promise<{ status: string; releasedCount?: number; error?: string }>;
+  releaseOwner?: (ownerInstanceId: string) => Promise<{ status: string; releasedCount?: number; error?: string }>;
   subscribeLease: (
     leaseHandle: string,
     listener: (payload: {

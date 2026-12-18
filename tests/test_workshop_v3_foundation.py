@@ -477,7 +477,13 @@ def test_p1_06_and_p1_08_v3_asset_route_integrity_and_rollback_checks(
 
     client = TestClient(create_app())
 
-    # v3 asset route serves valid v3 module JS
+    # Production mode (LUMINA_WORKSHOP_LOCAL_DEV unset): unsigned local v3 package MUST be blocked (403)
+    monkeypatch.delenv("LUMINA_WORKSHOP_LOCAL_DEV", raising=False)
+    blocked_local = client.get("/api/workshop/v1/v3/modules/lab.v3mod/1.0.0/assets/index.js")
+    assert blocked_local.status_code == 403
+
+    # Explicit local dev mode allows local v3 package JS
+    monkeypatch.setenv("LUMINA_WORKSHOP_LOCAL_DEV", "1")
     ok_res = client.get("/api/workshop/v1/v3/modules/lab.v3mod/1.0.0/assets/index.js")
     assert ok_res.status_code == 200
     assert "export const ok = 1;" in ok_res.text
@@ -704,3 +710,481 @@ def test_p1_11_real_png_and_translucent_svg_end_to_end_3mf_and_glb_56x40x2_8(tmp
             valid_slot_names=["White", "Red"],
             bed_bounds_mm=(30.0, 30.0),
         )
+
+
+# ---------------------------------------------------------------------------
+# 8. R3 Regressions: P0-01, P1-06, P1-07, P1-08, P1-11 (Real HTTP E2E)
+# ---------------------------------------------------------------------------
+
+def test_r3_p0_01_missing_ledger_floor_recovery_and_catalog_merged_revocations(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import api.routers.workshop as workshop_router
+
+    priv = Ed25519PrivateKey.generate()
+    pub = priv.public_key()
+    data_dir = tmp_path / "ws-p0"
+    monkeypatch.setenv("LUMINA_WORKSHOP_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("LUMINA_WORKSHOP_LOCAL_DEV", "0")
+
+    class _FakeRegClient:
+        _keys = {"k1": pub}
+
+    monkeypatch.setattr(workshop_router, "get_workshop_registry_client", lambda: _FakeRegClient())
+
+    # Scenario A: 14(critical) -> delete v3-revocations.json -> 10 MUST be rejected (corrupted/503)
+    store = workshop_router._get_v3_registry_store()
+    idx14, sig14 = _sign_index(
+        priv,
+        "k1",
+        _sample_v3_index(
+            14,
+            modules=[
+                _sample_v3_module(
+                    "lab.meter",
+                    "1.0.0",
+                    device_models=["lab.box-v1"],
+                    state="blocked",
+                    revocation={
+                        "reasonCode": "malware",
+                        "severity": "critical",
+                        "message": {"zh-CN": "严重撤销", "en-US": "Critical"},
+                    },
+                )
+            ],
+        ),
+    )
+    store.ingest_signed_snapshot(index_bytes=idx14, signature_bytes=sig14)
+    ledger_path = data_dir / "v3-registry" / "v3-revocations.json"
+    assert ledger_path.is_file()
+    ledger_path.unlink()  # Delete ledger while keeping v3-current.json + gen-14!
+
+    reloaded = workshop_router._get_v3_registry_store()
+    assert reloaded.ledger.corrupted is True
+
+    client = TestClient(create_app())
+    assert client.get("/api/workshop/v1/v3/catalog").status_code == 503
+
+    idx10, sig10 = _sign_index(
+        priv,
+        "k1",
+        _sample_v3_index(
+            10,
+            modules=[_sample_v3_module("lab.meter", "1.0.0", device_models=["lab.box-v1"], state="active")],
+        ),
+    )
+    with pytest.raises(WorkshopRegistryError):
+        reloaded.ingest_signed_snapshot(index_bytes=idx10, signature_bytes=sig10)
+
+    # Explicit recovery at seq 15 WITHOUT signed restoration entry MUST preserve seq-14 critical revocation!
+    idx15_no_restore, sig15_no_restore = _sign_index(
+        priv,
+        "k1",
+        _sample_v3_index(
+            15,
+            modules=[_sample_v3_module("lab.meter", "1.0.0", device_models=["lab.box-v1"], state="active")],
+        ),
+    )
+    reloaded.ingest_signed_snapshot(
+        index_bytes=idx15_no_restore,
+        signature_bytes=sig15_no_restore,
+        allow_corrupted_recovery=True,
+    )
+    assert reloaded.ledger.corrupted is False
+    assert reloaded.ledger.is_revoked("lab.meter", "1.0.0") is not None
+
+    # Scenario B: 11(critical) -> 12(active without restoration entry): GET /v3/catalog MUST merge effective revocation!
+    cat_resp = client.get("/api/workshop/v1/v3/catalog")
+    assert cat_resp.status_code == 200
+    cat_json = cat_resp.json()
+    assert "lab.meter@1.0.0" in cat_json["effective_revocations"]
+    ver_obj = cat_json["index"]["modules"][0]["versions"][0]
+    assert ver_obj["state"] == "blocked"
+    assert ver_obj["revocation"]["reasonCode"] == "malware"
+
+
+def test_r3_p1_06_cold_start_snapshot_ingest_and_install_registry_v3(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import shutil
+    import api.routers.workshop as workshop_router
+    from core.workshop.package_validator import inspect_workshop_package
+
+    priv = Ed25519PrivateKey.generate()
+    pub = priv.public_key()
+    data_dir = tmp_path / "ws-p1-06"
+    monkeypatch.setenv("LUMINA_WORKSHOP_DATA_DIR", str(data_dir))
+    monkeypatch.delenv("LUMINA_WORKSHOP_LOCAL_DEV", raising=False)
+
+    pkg_path = _build_v3_package(
+        tmp_path,
+        module_id="lab.v3only",
+        version="1.0.0",
+        entry_code="export function activate() { return 'v3-signed'; }",
+        device_models=["lab.sensor-v1"],
+    )
+    inspected = inspect_workshop_package(pkg_path)
+
+    idx_bytes, sig_bytes = _sign_index(
+        priv,
+        "k1",
+        _sample_v3_index(
+            1,
+            modules=[
+                _sample_v3_module(
+                    "lab.v3only",
+                    "1.0.0",
+                    device_models=["lab.sensor-v1"],
+                    sha256=inspected.archive_sha256,
+                    manifest_sha256=inspected.manifest_sha256,
+                )
+            ],
+        ),
+    )
+    seed_idx = tmp_path / "registry-v3.json"
+    seed_sig = tmp_path / "registry-v3.sig"
+    seed_idx.write_bytes(idx_bytes)
+    seed_sig.write_bytes(sig_bytes)
+    monkeypatch.setenv("LUMINA_WORKSHOP_V3_SNAPSHOT_PATH", str(seed_idx))
+    monkeypatch.setenv("LUMINA_WORKSHOP_V3_SIGNATURE_PATH", str(seed_sig))
+
+    class _EmptyV1Client:
+        _keys = {"k1": pub}
+
+        def refresh(self):
+            raise AssertionError("v1 catalog should not be queried for verified v3 module")
+
+    monkeypatch.setattr(workshop_router, "get_workshop_registry_client", lambda: _EmptyV1Client())
+    monkeypatch.setattr(
+        workshop_router,
+        "_download_registry_package_with_retry",
+        lambda candidate, **kwargs: Path(
+            shutil.copy2(pkg_path, tmp_path / f"dl-{candidate.version}.lumina-workshop")
+        ),
+    )
+
+    client = TestClient(create_app())
+    # Cold start automatically ingests signed v3 snapshot -> verified=True!
+    cat = client.get("/api/workshop/v1/v3/catalog")
+    assert cat.status_code == 200
+    assert cat.json()["verified"] is True
+
+    # POST /install/registry installs the v3-only module without falling back to v1!
+    inst_resp = client.post(
+        "/api/workshop/v1/install/registry",
+        json={"module_id": "lab.v3only", "version": "1.0.0"},
+    )
+    assert inst_resp.status_code == 200
+    act_resp = client.post(
+        "/api/workshop/v1/modules/lab.v3only/activate",
+        json={"version": "1.0.0"},
+    )
+    assert act_resp.status_code == 200
+
+    # Production mode allows verified registry v3 package to serve JS (200)!
+    js_resp = client.get("/api/workshop/v1/v3/modules/lab.v3only/1.0.0/assets/index.js")
+    assert js_resp.status_code == 200
+    assert "v3-signed" in js_resp.text
+
+
+def test_r3_p1_07_intact_false_no_downgrade_and_strict_semver_precedence(tmp_path: Path) -> None:
+    priv = Ed25519PrivateKey.generate()
+    store = WorkshopV3RegistryStore(keys={"k1": priv.public_key()}, cache_dir=tmp_path)
+
+    # Catalog has 1.0.0-rc.1 listed BEFORE 1.0.0 -> must strictly select 1.0.0!
+    mod_rc = _sample_v3_module("lab.semver", "1.0.0-rc.1", device_models=["lab.m1"])
+    mod_rel = _sample_v3_module("lab.semver", "1.0.0", device_models=["lab.m1"])
+    mod_rc["versions"].append(mod_rel["versions"][0])
+
+    idx, sig = _sign_index(
+        priv,
+        "k1",
+        _sample_v3_index(
+            1,
+            modules=[
+                mod_rc,
+                _sample_v3_module("lab.downgrade", "1.0.0", device_models=["lab.m1"]),
+            ],
+        ),
+    )
+    loaded = store.ingest_signed_snapshot(index_bytes=idx, signature_bytes=sig)
+
+    # Installed 2.0.0 with intact=False when catalog only has 1.0.0 -> MUST NOT recommend downgrade!
+    installed = {
+        "lab.downgrade": InstalledV3Snapshot(
+            module_id="lab.downgrade",
+            version="2.0.0",
+            source="registry",
+            enabled=True,
+            intact=False,
+            package_sha256="a" * 64,
+            manifest_sha256="b" * 64,
+            hardware_models=("lab.m1",),
+        ),
+    }
+    candidates = match_hardware_candidates(
+        device_model="lab.m1",
+        index=loaded.index,
+        installed=installed,
+        ledger=store.ledger,
+        online=True,
+    )
+    assert [c.module_id for c in candidates] == ["lab.semver"]
+    assert candidates[0].version == "1.0.0"
+
+
+def test_r3_p1_08_legacy_v1_v2_upgrade_reconcile_200_and_tampered_409(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import api.routers.workshop as workshop_router
+    from core.workshop.models import RegistryIndex, RegistryRefreshResult
+    from core.workshop.package_validator import inspect_workshop_package
+
+    data_dir = tmp_path / "ws-legacy"
+    monkeypatch.setenv("LUMINA_WORKSHOP_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("LUMINA_WORKSHOP_DESKTOP_TOKEN", "test-desktop-token")
+
+    pkg_path = _build_v1_package(tmp_path, module_id="legacy.probe", version="1.0.1")
+    inspected = inspect_workshop_package(pkg_path)
+
+    installer = WorkshopInstaller(data_dir=data_dir)
+    installer.install_candidate(
+        pkg_path,
+        source="registry",
+        source_repository="https://github.com/example/legacy.probe",
+        official=False,
+    )
+    installer.activate("legacy.probe", "1.0.1")
+
+    # Simulate pre-v3 (f6491c6c7) upgrade: delete integrity record!
+    integrity_file = installer._integrity_record_path("legacy.probe", "1.0.1")
+    assert integrity_file.is_file()
+    integrity_file.unlink()
+    assert installer.get_version_integrity_record("legacy.probe", "1.0.1") is None
+
+    # Provide trusted Registry + trusted archive dir
+    trusted_dir = tmp_path / "trusted-archives"
+    trusted_dir.mkdir()
+    (trusted_dir / "legacy.probe-1.0.1.lumina-workshop").write_bytes(pkg_path.read_bytes())
+    monkeypatch.setenv("LUMINA_WORKSHOP_TRUSTED_ARCHIVES_DIR", str(trusted_dir))
+
+    reg_index = RegistryIndex.model_validate(
+        {
+            "schemaVersion": 1,
+            "generatedAt": datetime.now(timezone.utc).isoformat(),
+            "modules": [
+                {
+                    "moduleId": "legacy.probe",
+                    "repository": "https://github.com/example/legacy.probe",
+                    "official": False,
+                    "publisher": "Test Lab",
+                    "name": {"zh-CN": "Legacy", "en-US": "Legacy"},
+                    "description": {"zh-CN": "Legacy", "en-US": "Legacy"},
+                    "versions": [
+                        {
+                            "version": "1.0.1",
+                            "releaseTag": "v1.0.1",
+                            "assetName": "legacy.probe-1.0.1.lumina-workshop",
+                            "downloadUrl": "https://github.com/example/legacy.probe/releases/download/v1.0.1/legacy.probe-1.0.1.lumina-workshop",
+                            "assetBytes": pkg_path.stat().st_size,
+                            "sha256": inspected.archive_sha256,
+                            "manifestSha256": inspected.manifest_sha256,
+                            "workshopApi": {"min": "1.0.0", "maxExclusive": "2.0.0"},
+                            "luminaVersion": {"min": "2.0.0"},
+                            "permissions": [],
+                            "state": "active",
+                            "revocation": None,
+                        }
+                    ],
+                }
+            ],
+        }
+    )
+
+    class _TrustedRegClient:
+        _keys = {}
+
+        def refresh(self) -> RegistryRefreshResult:
+            return RegistryRefreshResult(source="cache", verified=True, index=reg_index)
+
+    monkeypatch.setattr(workshop_router, "get_workshop_registry_client", lambda: _TrustedRegClient())
+
+    client = TestClient(create_app())
+    headers = {"X-Lumina-Workshop-Desktop-Token": "test-desktop-token"}
+    # Unmodified legacy install reconciles from trusted archive -> 200 with CSP!
+    res_ok = client.get(
+        "/api/workshop/v1/modules/legacy.probe/1.0.1/runtime",
+        headers=headers,
+    )
+    assert res_ok.status_code == 200
+    assert "Content-Security-Policy" in res_ok.headers
+    assert installer.get_version_integrity_record("legacy.probe", "1.0.1") is not None
+
+    # Tampered legacy install (even if integrity record is deleted again) MUST return 409!
+    integrity_file.unlink()
+    (installer.version_path("legacy.probe", "1.0.1") / "ui" / "index.html").write_text(
+        "TAMPERED",
+        encoding="utf-8",
+    )
+    res_tampered = client.get(
+        "/api/workshop/v1/modules/legacy.probe/1.0.1/runtime",
+        headers=headers,
+    )
+    assert res_tampered.status_code == 409
+
+
+def test_r3_p1_11_real_http_preview_and_generate_png_and_svg_frame_56x40x2_8(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+    import xml.etree.ElementTree as ET
+    from concurrent.futures import Future
+    from api.dependencies import get_file_registry, get_session_store, get_worker_pool
+    from api.routers.converter.async_glb import _load_glb_scene_mm, get_glb_status
+    from utils.lut_manager import LUTManager
+
+    lut_path = str(Path("tests/fixtures/lut_regression/bambulab_pla_basic_rybw.npy").resolve())
+    assert Path(lut_path).is_file()
+
+    plan = _picture_frame_plan(art_w=40.0, art_h=24.0, border=8.0, hole_dia=4.0, slot_idx=1)
+
+    png_path = tmp_path / "red_80x48.png"
+    Image.new("RGBA", (80, 48), (220, 30, 30, 255)).save(png_path)
+
+    svg_path = tmp_path / "red_80x48.svg"
+    svg_path.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="48" viewBox="0 0 80 48">'
+        '<rect x="0" y="0" width="80" height="48" fill="#dc1e1e" fill-opacity="0.5"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+
+    class _SyncPool:
+        async def submit_timed(self, fn, *args, **kwargs):
+            res = fn(*args, **kwargs)
+            return (res, {"queue_wait_ms": 0.0, "worker_ms": 0.0})
+
+    app = create_app()
+    sync_pool = _SyncPool()
+    app.dependency_overrides[get_worker_pool] = lambda: sync_pool
+    monkeypatch.setattr(
+        LUTManager,
+        "resolve_source_selection",
+        staticmethod(lambda **kwargs: (lut_path, "bambulab_pla_basic_rybw")),
+    )
+    monkeypatch.setattr(
+        LUTManager,
+        "get_lut_path",
+        staticmethod(lambda _name: lut_path),
+    )
+
+    client = TestClient(app)
+    store = app.dependency_overrides.get(get_session_store, get_session_store)()
+    registry = app.dependency_overrides.get(get_file_registry, get_file_registry)()
+
+    def _assert_hole_at_z(scene: trimesh.Scene, z_val: float, label: str) -> None:
+        combined = trimesh.util.concatenate(list(scene.geometry.values()))
+        sec = combined.section(plane_origin=[0.0, 0.0, z_val], plane_normal=[0.0, 0.0, 1.0])
+        assert sec is not None, f"{label}: no cross-section at z={z_val}"
+        planar, _ = sec.to_2D()
+        hole_found = False
+        for loop in planar.discrete:
+            pts = np.asarray(loop, dtype=np.float64)
+            if len(pts) < 8:
+                continue
+            span_x = float(pts[:, 0].max() - pts[:, 0].min())
+            span_y = float(pts[:, 1].max() - pts[:, 1].min())
+            if abs(span_x - 4.0) < 0.35 and abs(span_y - 4.0) < 0.35:
+                hole_found = True
+                break
+        assert hole_found, f"{label}: 4mm hanging hole contour not found at z={z_val}"
+
+    for label, file_path, mime, modeling_mode in (
+        ("PNG", png_path, "image/png", "pixel"),
+        ("SVG", svg_path, "image/svg+xml", "vector"),
+    ):
+        with file_path.open("rb") as fh:
+            prev_resp = client.post(
+                "/api/convert/preview",
+                files={"image": (file_path.name, fh, mime)},
+                data={
+                    "lut_name": "bambulab_pla_basic_rybw",
+                    "target_width_mm": "40.0",
+                    "color_mode": "4-Color (RYBW)",
+                    "modeling_mode": modeling_mode,
+                    "workshop_form_plan": json.dumps(plan),
+                },
+            )
+        assert prev_resp.status_code == 200, f"{label} preview failed: {prev_resp.text}"
+        prev_body = prev_resp.json()
+        session_id = prev_body["session_id"]
+
+        glb_url = prev_body.get("preview_glb_url")
+        for _ in range(100):
+            sess = store.get(session_id) or {}
+            st = get_glb_status(sess.get("preview_cache") or {}, session_id, registry)
+            if st["status"] == "ready" and st["glb_url"]:
+                glb_url = st["glb_url"]
+                break
+            time.sleep(0.05)
+        assert glb_url, f"{label}: preview GLB never became ready"
+        glb_dl = client.get(glb_url)
+        assert glb_dl.status_code == 200
+        glb_path = tmp_path / f"{label}_preview.glb"
+        glb_path.write_bytes(glb_dl.content)
+
+        glb_scene = _load_glb_scene_mm(str(glb_path))
+        assert np.allclose(glb_scene.extents, [56.0, 40.0, 2.8], atol=0.35), (
+            f"{label} preview GLB extents={glb_scene.extents}"
+        )
+        _assert_hole_at_z(glb_scene, 0.8, f"{label} preview GLB")
+        _assert_hole_at_z(glb_scene, 2.2, f"{label} preview GLB")
+
+        gen_resp = client.post(
+            "/api/convert/generate",
+            json={
+                "session_id": session_id,
+                "params": {
+                    "lut_name": "bambulab_pla_basic_rybw",
+                    "target_width_mm": 40.0,
+                    "spacer_thick": 1.2,
+                    "structure_mode": "Single-sided",
+                    "color_mode": "4-Color (RYBW)",
+                    "modeling_mode": modeling_mode,
+                    "face_orientation": "up",
+                    "add_loop": False,
+                    "workshop_form_plan": plan,
+                },
+            },
+        )
+        assert gen_resp.status_code == 200, f"{label} generate failed: {gen_resp.text}"
+        gen_body = gen_resp.json()
+        dl_url = gen_body["download_url"]
+        mf_dl = client.get(dl_url)
+        assert mf_dl.status_code == 200
+        mf_path = tmp_path / f"{label}_output.3mf"
+        mf_path.write_bytes(mf_dl.content)
+
+        mf_scene = trimesh.load(str(mf_path), file_type="3mf")
+        if not isinstance(mf_scene, trimesh.Scene):
+            mf_scene = trimesh.Scene(mf_scene)
+        assert np.allclose(mf_scene.extents, [56.0, 40.0, 2.8], atol=0.35), (
+            f"{label} 3MF extents={mf_scene.extents}"
+        )
+        _assert_hole_at_z(mf_scene, 0.8, f"{label} 3MF")
+        _assert_hole_at_z(mf_scene, 2.2, f"{label} 3MF")
+
+        with zipfile.ZipFile(mf_path, "r") as zf:
+            model_settings_xml = zf.read("Metadata/model_settings.config").decode("utf-8")
+        root = ET.fromstring(model_settings_xml)
+        red_extruder = None
+        for part in root.findall(".//part"):
+            metas = {m.attrib.get("key"): m.attrib.get("value") for m in part.findall("metadata")}
+            if metas.get("name") == "Red":
+                red_extruder = metas.get("extruder")
+                break
+        assert red_extruder == "2", f"{label} 3MF Red extruder={red_extruder}, expected 2"

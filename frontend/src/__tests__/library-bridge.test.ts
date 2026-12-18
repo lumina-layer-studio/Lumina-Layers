@@ -1,0 +1,172 @@
+import { describe, expect, it, vi, beforeEach } from "vitest";
+import apiClient from "../api/client";
+import {
+  archiveToLibrary,
+  getLibraryStatus,
+  listLibraryWorks,
+  reopenLibraryAssetInSlicer,
+} from "../api/library";
+import {
+  attachLauncherImageImportBridge,
+  type NativeImageImportPayload,
+  type NativeLibraryBridge,
+} from "../project/launcherBridge";
+
+vi.mock("../api/client", () => ({
+  default: {
+    get: vi.fn(),
+    post: vi.fn(),
+  },
+}));
+
+const samplePayload: NativeImageImportPayload = {
+  requestId: "req-1234",
+  mode: "flat",
+  workId: "work-cat-1",
+  nonce: "nonce-12345678",
+  filename: "cat.png",
+  mimeType: "image/png",
+  format: "png",
+  sha256: "a".repeat(64),
+  bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+};
+
+function createMockBridge() {
+  let listener: ((payload: NativeImageImportPayload) => void) | null = null;
+  const bridge: NativeLibraryBridge = {
+    ready: vi.fn().mockResolvedValue({ managed: true, libraryRoot: "/tmp/lib/v1" }),
+    progress: vi.fn().mockResolvedValue(true),
+    complete: vi.fn().mockResolvedValue(true),
+    onImageImport: vi.fn((fn) => {
+      listener = fn;
+      return () => {
+        listener = null;
+      };
+    }),
+  };
+  return {
+    bridge,
+    emit: (payload: NativeImageImportPayload) => listener?.(payload),
+  };
+}
+
+describe("library bridge API client", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("calls explicit archiveToLibrary endpoint with metadata", async () => {
+    vi.mocked(apiClient.post).mockResolvedValueOnce({
+      data: { status: "success", message: "已保存到本地作品库", delivery: { op_id: "op-1" } },
+    });
+    const res = await archiveToLibrary({
+      download_url: "/api/files/abc",
+      title: "Cat Keychain",
+      mode: "flat",
+      work_id: "work-1",
+    });
+    expect(apiClient.post).toHaveBeenCalledWith("/library/deliveries/archive", {
+      download_url: "/api/files/abc",
+      title: "Cat Keychain",
+      mode: "flat",
+      work_id: "work-1",
+    });
+    expect(res.status).toBe("success");
+    expect(res.delivery?.op_id).toBe("op-1");
+  });
+
+  it("fetches library status, paginated works, and slicer reopen", async () => {
+    vi.mocked(apiClient.get)
+      .mockResolvedValueOnce({ data: { enabled: true, works_count: 2 } })
+      .mockResolvedValueOnce({ data: { items: [], has_more: false, next_cursor: null } });
+    vi.mocked(apiClient.post).mockResolvedValueOnce({
+      data: { status: "success", message: "launched" },
+    });
+
+    const status = await getLibraryStatus();
+    expect(status.enabled).toBe(true);
+
+    const works = await listLibraryWorks({ limit: 24 });
+    expect(works.has_more).toBe(false);
+
+    const reopen = await reopenLibraryAssetInSlicer({
+      asset_id: "asset-1",
+      slicer_id: "bambu_studio",
+    });
+    expect(reopen.status).toBe("success");
+    expect(apiClient.post).toHaveBeenCalledWith("/library/slicer/reopen", {
+      asset_id: "asset-1",
+      slicer_id: "bambu_studio",
+    });
+  });
+});
+
+describe("attachLauncherImageImportBridge", () => {
+  it("degrades cleanly to a no-op in pure browser / standalone mode", () => {
+    const dispose = attachLauncherImageImportBridge(
+      { openDraftFromImage: vi.fn() },
+      null
+    );
+    expect(typeof dispose).toBe("function");
+    expect(() => dispose()).not.toThrow();
+  });
+
+  it("completes with opened only after draft creation succeeds and preserves workId", async () => {
+    const { bridge, emit } = createMockBridge();
+    const openDraftFromImage = vi.fn().mockResolvedValue({ workId: "work-cat-1" });
+
+    const dispose = attachLauncherImageImportBridge({ openDraftFromImage }, bridge);
+    expect(bridge.ready).toHaveBeenCalledTimes(1);
+
+    emit(samplePayload);
+    await vi.waitFor(() => {
+      expect(bridge.complete).toHaveBeenCalledWith("req-1234", "opened", {
+        workId: "work-cat-1",
+      });
+    });
+    expect(bridge.progress).toHaveBeenCalledWith("req-1234", "opening");
+    expect(openDraftFromImage).toHaveBeenCalledWith(samplePayload);
+    dispose();
+  });
+
+  it("prompts on unsaved changes and cancels without overwriting canvas when user declines", async () => {
+    const { bridge, emit } = createMockBridge();
+    const openDraftFromImage = vi.fn();
+
+    const dispose = attachLauncherImageImportBridge(
+      {
+        hasUnsavedChanges: () => true,
+        confirmDiscardUnsaved: vi.fn().mockResolvedValue(false),
+        openDraftFromImage,
+      },
+      bridge
+    );
+
+    emit(samplePayload);
+    await vi.waitFor(() => {
+      expect(bridge.complete).toHaveBeenCalledWith("req-1234", "cancelled", {
+        workId: "work-cat-1",
+        code: "user_cancelled_unsaved",
+      });
+    });
+    expect(bridge.progress).toHaveBeenCalledWith("req-1234", "awaiting-user");
+    expect(openDraftFromImage).not.toHaveBeenCalled();
+    dispose();
+  });
+
+  it("reports failed receipt if draft initialization throws", async () => {
+    const { bridge, emit } = createMockBridge();
+    const openDraftFromImage = vi.fn().mockRejectedValue(new Error("decode error"));
+
+    const dispose = attachLauncherImageImportBridge({ openDraftFromImage }, bridge);
+    emit(samplePayload);
+    await vi.waitFor(() => {
+      expect(bridge.complete).toHaveBeenCalledWith("req-1234", "failed", {
+        workId: "work-cat-1",
+        code: "draft_init_failed",
+        error: "decode error",
+      });
+    });
+    dispose();
+  });
+});

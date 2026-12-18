@@ -113,6 +113,7 @@ from core.workshop import WorkshopError
 from core.errors import CoreError
 from core.material_dynamic_solver import DynamicMaterialCandidateError, DynamicMaterialSolverError
 from core.workshop.errors import WorkshopBackendError
+from api.routers.library import router as library_router
 from api.routers.projects import router as projects_router
 
 log = get_logger(__name__)
@@ -500,6 +501,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             },
         )
 
+    try:
+        from api.dependencies import get_library_store
+        store = get_library_store()
+        if store is not None:
+            await asyncio.to_thread(store.reconcile_pending)
+    except Exception as exc:
+        log.warning(
+            "Local library startup reconciliation skipped",
+            extra={
+                "event": "library_startup_reconcile_failed",
+                "error_type": type(exc).__name__,
+                "error_message": str(exc),
+            },
+        )
+
     async def _cleanup_loop() -> None:
         """Periodically clean up expired sessions and their registered files.
         定期清理过期会话及其注册文件。
@@ -725,6 +741,7 @@ def create_app() -> FastAPI:
         )
 
     app.include_router(converter_router)
+    app.include_router(library_router)
     app.include_router(projects_router)
     app.include_router(extractor_router)
     app.include_router(feedback_router)

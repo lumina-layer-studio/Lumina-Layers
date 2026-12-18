@@ -2,11 +2,13 @@ import os
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Iterator, Optional, Tuple
 
 from api.file_paths import physical_file_key
 from config import MATERIALS_DIR, TEMP_DIR
+from core.library.paths import is_protected_library_path
 
 
 def _write_all(fd: int, data: bytes) -> None:
@@ -294,6 +296,27 @@ class FileRegistry:
         with self._lock:
             return {path for path in candidates if self._path_key(path) in self._path_references}
 
+    @contextmanager
+    def read_lease(self, path: str) -> Iterator[None]:
+        """Hold a transient read lease on *path* so concurrent cleanups defer unlinking."""
+        key = self._path_key(path)
+        with self._path_lock(key), self._lock:
+            self._path_references[key] = self._path_references.get(key, 0) + 1
+        try:
+            yield
+        finally:
+            pending_to_unlink: set[str] | None = None
+            with self._path_lock(key):
+                with self._lock:
+                    count = self._path_references.get(key, 0)
+                    if count <= 1:
+                        self._path_references.pop(key, None)
+                        pending_to_unlink = self._pending_unlinks.pop(key, None)
+                    else:
+                        self._path_references[key] = count - 1
+                if pending_to_unlink:
+                    self._unlink_registered_names(pending_to_unlink, key)
+
     def _cleanup_entries(
         self, file_ids: list[str], expire_failed_session_bound: bool = False, expired_only: bool = False,
     ) -> int:
@@ -328,6 +351,8 @@ class FileRegistry:
 
     def _should_delete_path(self, path: str) -> bool:
         try:
+            if is_protected_library_path(path):
+                return False
             # Unlink removes the directory entry itself, including when it is a symlink.
             name = Path(path).absolute()
             entry = name.parent.resolve() / name.name

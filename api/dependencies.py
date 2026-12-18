@@ -28,6 +28,8 @@ from api.file_registry import FileRegistry
 from api.session_store import SessionStore
 from api.worker_pool import WorkerPoolManager
 from config import WorkerPoolConfig
+from core.library.paths import is_library_disabled, resolve_library_root
+from core.library.store import LibraryStore
 
 
 _VALID_BACKENDS: tuple[str, ...] = ("memory", "postgres")
@@ -150,6 +152,26 @@ def get_file_registry() -> FileRegistry:
     FastAPI 依赖注入: 返回全局 FileRegistry 单例.
     """
     return file_registry
+
+
+_library_store_lock = __import__("threading").Lock()
+_library_store_cache: tuple[str, LibraryStore] | None = None
+
+
+def get_library_store() -> LibraryStore | None:
+    """FastAPI dependency: return the local LibraryStore or None when disabled.
+    FastAPI 依赖注入：返回本地作品库实例；当显式禁用时返回 None。
+    """
+    global _library_store_cache
+    if is_library_disabled():
+        return None
+    root = str(resolve_library_root())
+    with _library_store_lock:
+        if _library_store_cache is not None and _library_store_cache[0] == root:
+            return _library_store_cache[1]
+        store = LibraryStore(root)
+        _library_store_cache = (root, store)
+        return store
 
 
 def get_worker_pool() -> WorkerPoolManager:

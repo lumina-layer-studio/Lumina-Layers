@@ -51,7 +51,7 @@ function hasSvgEnvelope(bytes) {
   return /<\/svg>\s*$/.test(decoder.decode(bytes.subarray(-1024)));
 }
 
-async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveDialog, defaultDirectory = '', fileSystem = fs }) {
+async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveDialog, defaultDirectory = '', fileSystem = fs, onSaved = null }) {
   if (!isTrustedMainFrameSender(event, window, trustedUrl)) {
     return { status: 'error', code: 'denied' };
   }
@@ -88,6 +88,19 @@ async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveD
     } finally { await handle.close(); }
     await fileSystem.rename(temporaryPath, choice.filePath);
     temporaryPath = undefined;
+    if (typeof onSaved === 'function') {
+      try {
+        await onSaved({
+          filePath: choice.filePath,
+          purpose,
+          filename,
+          format: format.extension,
+          bytesLength: bytes.byteLength,
+        });
+      } catch (_) {
+        // Never fail or roll back a completed user save if library indexing fails.
+      }
+    }
     return { status: 'saved' };
   } catch (_) {
     return { status: 'error', code: 'write-failed' };

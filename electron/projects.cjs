@@ -12,7 +12,16 @@ function projectOpenFromArgv(argv) {
   if (!projectPath) return null;
   const idIndex = argv.indexOf('--project-request-id');
   const requestId = idIndex >= 0 ? argv[idIndex + 1] : undefined;
-  return requestId === undefined ? { projectPath } : { projectPath, requestId };
+  const rkIndex = argv.indexOf('--target-runtime-key');
+  const targetRuntimeKey = rkIndex >= 0 ? argv[rkIndex + 1] : undefined;
+  const iidIndex = argv.indexOf('--target-instance-id');
+  const targetInstanceId = iidIndex >= 0 ? argv[iidIndex + 1] : undefined;
+  return {
+    projectPath,
+    ...(requestId !== undefined ? { requestId } : {}),
+    ...(targetRuntimeKey ? { targetRuntimeKey } : {}),
+    ...(targetInstanceId ? { targetInstanceId } : {}),
+  };
 }
 
 async function atomicWrite(target, bytes, fileSystem = fs.promises) {
@@ -49,7 +58,7 @@ async function readProjectDigest(target) {
   return hash.digest('hex');
 }
 
-function createProjectsHost({ app, ipcMain, dialog, shell, getWindow, getTrustedUrl, env = process.env }) {
+function createProjectsHost({ app, ipcMain, dialog, shell, getWindow, getTrustedUrl, getInstanceId = null, onExternalSaved = null, env = process.env }) {
   const broker = new ProjectOpenBroker();
   let entries = null;
   let catalogLoad = null;
@@ -158,6 +167,33 @@ function createProjectsHost({ app, ipcMain, dialog, shell, getWindow, getTrusted
   }
   function enqueueProject(open) {
     if (!open) return;
+    const currentRuntimeKey = managed ? env.LUMINA_MANAGED_RUNTIME_KEY : null;
+    const currentInstanceId = typeof getInstanceId === 'function' ? getInstanceId() : null;
+    const runtimeMismatch = Boolean(
+      open.targetRuntimeKey && (!currentRuntimeKey || open.targetRuntimeKey !== currentRuntimeKey),
+    );
+    const instanceMismatch = Boolean(
+      open.targetInstanceId && (!currentInstanceId || open.targetInstanceId !== currentInstanceId),
+    );
+    if (runtimeMismatch || instanceMismatch) {
+      if (managed && open.requestId) {
+        const receipt = Buffer.from(JSON.stringify({
+          protocol: 1,
+          requestId: open.requestId,
+          state: 'failed',
+          code: 'target_instance_mismatch',
+          runtimeKey: currentRuntimeKey,
+          instanceId: currentInstanceId,
+        }));
+        receiptQueue = receiptQueue.catch(() => {}).then(async () => {
+          const directory = path.join(projectRoot(), 'open-requests');
+          await fs.promises.mkdir(directory, { recursive: true });
+          await atomicWrite(path.join(directory, `${open.requestId}.json`), receipt);
+        });
+        void receiptQueue.catch(() => {});
+      }
+      return;
+    }
     void request(open.projectPath, open.requestId).catch(error => {
       getWindow()?.webContents.send('project-open', { state: 'failed', error: error.message });
     });
@@ -222,6 +258,18 @@ function createProjectsHost({ app, ipcMain, dialog, shell, getWindow, getTrusted
       releaseBytes(requestId, filePath);
       const entry = await remember(filePath, metadata);
       savedProjectDigests.set(entry.fileEntryId, digest);
+      if (typeof onExternalSaved === 'function') {
+        void Promise.resolve(onExternalSaved({
+          externalPath: entry.path,
+          via: 'project_open',
+          title: entry.name,
+          projectId: entry.projectId,
+          revisionId: entry.revisionId,
+          expectedSha256: digest,
+          formatHint: 'lumina',
+          kind: 'project',
+        })).catch(() => {});
+      }
       return entry;
     }
     if (accepted) releaseBytes(requestId);
@@ -254,7 +302,20 @@ function createProjectsHost({ app, ipcMain, dialog, shell, getWindow, getTrusted
     await atomicWrite(target, contents);
     if (bundle) return { state: 'saved', entry: null };
     const saved = await remember(target, metadata);
-    savedProjectDigests.set(saved.fileEntryId, projectDigest(contents));
+    const digest = projectDigest(contents);
+    savedProjectDigests.set(saved.fileEntryId, digest);
+    if (typeof onExternalSaved === 'function') {
+      void Promise.resolve(onExternalSaved({
+        externalPath: saved.path,
+        via: 'project_save',
+        title: saved.name,
+        projectId: saved.projectId,
+        revisionId: saved.revisionId,
+        expectedSha256: digest,
+        formatHint: 'lumina',
+        kind: 'project',
+      })).catch(() => {});
+    }
     return { state: 'saved', entry: saved };
   }
   handle('projects-save', payload => {

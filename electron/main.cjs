@@ -30,6 +30,11 @@ const { chooseDownloadPath, saveGeneratedFile } = require("./generated-file-save
 const { createApplicationMenu } = require("./application-menu.cjs");
 const { createProjectsHost, projectOpenFromArgv } = require("./projects.cjs");
 const {
+  createLauncherBridgeHost,
+  createLibrarySessionToken,
+  parseImageImportFromArgv,
+} = require("./launcher-bridge.cjs");
+const {
   createGeneratedFileDirectoryState,
   pickGeneratedFileDirectory,
   setGeneratedFileDirectory,
@@ -99,6 +104,7 @@ const ROOT_DIR = path.join(__dirname, "..");
 const IS_WIN = process.platform === "win32";
 const IS_MAC = process.platform === "darwin";
 const workshopSessionToken = createWorkshopSessionToken();
+const librarySessionToken = createLibrarySessionToken();
 let workshopSafeMode = false;
 
 bypassDesktopLoopback(app.commandLine);
@@ -387,6 +393,8 @@ function backendRuntimeEnv() {
       "workshop",
     ),
     LUMINA_WORKSHOP_DESKTOP_TOKEN: workshopSessionToken,
+    LUMINA_LIBRARY_ROOT: launcherBridge.libraryRoot,
+    LUMINA_LIBRARY_DESKTOP_TOKEN: librarySessionToken,
     LUMINA_API_HOST: "127.0.0.1",
     LUMINA_API_PORT: String(backendEndpoint.port),
     LUMINA_DESKTOP_INSTANCE_ID: backendEndpoint.instanceId,
@@ -402,13 +410,19 @@ function backendRuntimeEnv() {
 
 // Chromium can move switches ahead of their values in the second-instance argv.
 const launchProject = projectOpenFromArgv(process.argv);
-const gotLock = app.requestSingleInstanceLock({ projectOpen: launchProject });
+const launchImageImport = parseImageImportFromArgv(process.argv);
+const gotLock = app.requestSingleInstanceLock({
+  projectOpen: launchProject,
+  imageImport: launchImageImport,
+});
 if (!gotLock) {
   app.quit();
 } else {
   app.on("second-instance", (_event, argv, _cwd, data) => {
     if (data?.projectOpen === undefined) projectsHost.enqueueArgv(argv);
     else projectsHost.enqueueProject(data.projectOpen);
+    if (data?.imageImport === undefined) void launcherBridge.enqueueArgv(argv);
+    else if (data.imageImport) void launcherBridge.processImageImportRequest(data.imageImport);
     if (win) {
       if (win.isMinimized()) win.restore();
       win.focus();
@@ -430,8 +444,30 @@ let splashController = null;
 let isQuitting = false;
 let quitConfirmationPending = false;
 let trustedMainFrameUrl = null;
-const projectsHost = createProjectsHost({ app, ipcMain, dialog, shell, getWindow: () => win, getTrustedUrl: () => trustedMainFrameUrl });
-if (gotLock) projectsHost.enqueueProject(launchProject);
+const launcherBridge = createLauncherBridgeHost({
+  app,
+  ipcMain,
+  getWindow: () => win,
+  getTrustedUrl: () => trustedMainFrameUrl,
+  getBackendOrigin: () => backendEndpoint?.origin ?? null,
+  getInstanceId: () => backendEndpoint?.instanceId ?? null,
+  librarySessionToken,
+  fetchImpl: (...args) => electronNet.fetch(...args),
+});
+const projectsHost = createProjectsHost({
+  app,
+  ipcMain,
+  dialog,
+  shell,
+  getWindow: () => win,
+  getTrustedUrl: () => trustedMainFrameUrl,
+  getInstanceId: () => backendEndpoint?.instanceId ?? null,
+  onExternalSaved: (payload) => launcherBridge.indexExternalSave(payload),
+});
+if (gotLock) {
+  projectsHost.enqueueProject(launchProject);
+  if (launchImageImport) void launcherBridge.processImageImportRequest(launchImageImport);
+}
 
 async function confirmQuit() {
   if (isQuitting || quitConfirmationPending) return;
@@ -708,6 +744,24 @@ function createWindow() {
     });
     if (savePath) {
       item.setSavePath(savePath);
+      const downloadUrl = item.getURL();
+      const suggestedFilename = item.getFilename();
+      const isTrustedAppDownload = Boolean(
+        (backendEndpoint?.origin && downloadUrl.startsWith(`${backendEndpoint.origin}/`)) ||
+        downloadUrl.startsWith(`${FRONTEND_URL}/`) ||
+        downloadUrl.startsWith(`blob:${FRONTEND_URL}/`),
+      );
+      if (isTrustedAppDownload) {
+        item.once("done", (_doneEvent, state) => {
+          if (state !== "completed") return;
+          const finalPath = item.getSavePath() || savePath;
+          void launcherBridge.indexExternalSave({
+            externalPath: finalPath,
+            via: "electron_download",
+            title: path.basename(suggestedFilename || finalPath, path.extname(suggestedFilename || finalPath)),
+          }).catch(() => {});
+        });
+      }
     } else {
       event.preventDefault();
     }
@@ -919,6 +973,12 @@ ipcMain.handle("save-generated-file", (event, payload) => saveGeneratedFile({
   payload,
   showSaveDialog: (owner, options) => dialog.showSaveDialog(owner, options),
   defaultDirectory: generatedFileDirectory.get(),
+  onSaved: ({ filePath, purpose, format }) => launcherBridge.indexExternalSave({
+    externalPath: filePath,
+    via: "native_save",
+    formatHint: format,
+    kind: purpose === "svg" ? "image" : "attachment",
+  }),
 }));
 
 ipcMain.handle("set-generated-file-directory", (event, directory) =>
@@ -1023,6 +1083,7 @@ app.on("before-quit", (event) => {
 
 app.on("will-quit", () => {
   killAllChildren();
+  void launcherBridge.removeInstanceLiveness();
   void communityVault?.close();
 });
 
@@ -1121,6 +1182,9 @@ app.whenReady().then(async () => {
     commitBackendEndpoint({
       portFile: path.join(app.getPath("userData"), "backend-port.json"),
       endpoint: backendEndpoint,
+    });
+    await launcherBridge.publishInstanceLiveness().catch((error) => {
+      logErr(`Library instance liveness publish failed: ${error.message}`);
     });
   } catch (err) {
     const failureCode = ["startup_backend_timeout", "startup_backend_exited"].includes(err.message)

@@ -493,6 +493,9 @@ def _raise_image_preview_preparation_error(
     raise to_http_exception(exc, "preview") from exc
 
 
+from core.library.paths import is_protected_library_path
+
+
 def cleanup_output_dir(output_dir: str) -> tuple[int, int]:
     """Scan *output_dir* and its ``temp/`` / ``models/`` subdirectories,
     deleting transient files.
@@ -522,7 +525,7 @@ def cleanup_output_dir(output_dir: str) -> tuple[int, int]:
     for entry in os.scandir(output_dir):
         if not entry.is_file():
             continue
-        if entry.name in PROTECTED_FILES:
+        if entry.name in PROTECTED_FILES or is_protected_library_path(entry.path):
             continue
         _, ext = os.path.splitext(entry.name)
         if ext.lower() not in CLEANABLE_EXTENSIONS:

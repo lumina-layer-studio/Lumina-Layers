@@ -37,7 +37,13 @@ describe("TutorialHost", () => {
   beforeEach(() => {
     localStorage.clear();
     resetDomainRegistryForTests({ keepLoaders: true });
-    useTutorialStore.setState({ phase: "idle", stepIndex: 0, trigger: "auto", startedAtMs: null });
+    useTutorialStore.setState({
+      phase: "idle",
+      stepIndex: 0,
+      trigger: "auto",
+      startedAtMs: null,
+      autoOfferAbortedOnLoadError: false,
+    });
   });
 
   afterEach(() => {

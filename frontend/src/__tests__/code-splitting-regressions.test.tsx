@@ -495,13 +495,13 @@ describe("P2-7: WidgetPanel skips placeholder height writeback and measures once
 
 describe("R4 P2-1: Single Escape on first-run announcement never skips mandatory tutorial welcome", () => {
   afterEach(() => {
-    useTutorialStore.setState({ phase: "idle", stepIndex: 0, trigger: "auto", startedAtMs: null });
+    useTutorialStore.setState({ phase: "idle", stepIndex: 0, trigger: "auto", startedAtMs: null, autoOfferAbortedOnLoadError: false });
     window.localStorage.clear();
   });
 
   it("closes AnnouncementDialog on single Escape while preserving TutorialWelcomeDialog, and keeps AboutDialog Escape cancel working", async () => {
     window.localStorage.clear();
-    useTutorialStore.setState({ phase: "idle", stepIndex: 0, trigger: "auto", startedAtMs: null });
+    useTutorialStore.setState({ phase: "idle", stepIndex: 0, trigger: "auto", startedAtMs: null, autoOfferAbortedOnLoadError: false });
 
     const deferredSettingsTools = createDeferred<Record<string, unknown>>();
     registerDomainLoaders({
@@ -586,12 +586,12 @@ describe("R4 P2-1: Single Escape on first-run announcement never skips mandatory
 
 describe("R4 P2-2: Manual tutorial suppresses late-arriving announcement (zero dual modal)", () => {
   afterEach(() => {
-    useTutorialStore.setState({ phase: "idle", stepIndex: 0, trigger: "auto", startedAtMs: null });
+    useTutorialStore.setState({ phase: "idle", stepIndex: 0, trigger: "auto", startedAtMs: null, autoOfferAbortedOnLoadError: false });
     window.localStorage.clear();
   });
 
   it("never renders AnnouncementDialog while a manual tutorial is active and shows it only after tutorial returns to idle", async () => {
-    useTutorialStore.setState({ phase: "idle", stepIndex: 0, trigger: "auto", startedAtMs: null });
+    useTutorialStore.setState({ phase: "idle", stepIndex: 0, trigger: "auto", startedAtMs: null, autoOfferAbortedOnLoadError: false });
 
     function SerialModalHarness() {
       const tutorialActive = useTutorialStore((s) => s.phase !== "idle");

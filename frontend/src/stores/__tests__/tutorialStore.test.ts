@@ -36,6 +36,7 @@ describe("tutorialStore", () => {
       stepIndex: 0,
       trigger: "auto",
       startedAtMs: null,
+      autoOfferAbortedOnLoadError: false,
     });
     useWidgetStore.setState({
       widgets: freshLayout(),
@@ -364,6 +365,50 @@ describe("tutorialStore", () => {
     useTutorialStore.getState().startTour("auto");
     expect(useTutorialStore.getState()).toMatchObject({
       phase: "touring",
+      trigger: "auto",
+    });
+  });
+
+  it("suppresses repeated auto-offer in the current session after abortOnLoadError without persisting completion, and resets on manual start, retry, or reload", async () => {
+    useTutorialStore.getState().offerFirstRun();
+    expect(useTutorialStore.getState().phase).toBe("welcome");
+
+    useTutorialStore.getState().abortOnLoadError();
+    expect(useTutorialStore.getState()).toMatchObject({
+      phase: "idle",
+      autoOfferAbortedOnLoadError: true,
+    });
+    expect(readTutorialProgress()).toBeNull();
+
+    // Re-calling offerFirstRun in the same session short-circuits instead of looping.
+    useTutorialStore.getState().offerFirstRun();
+    expect(useTutorialStore.getState().phase).toBe("idle");
+    expect(eventsNamed("lumina_tutorial_offered")).toHaveLength(1);
+
+    // Explicit retry clears the session guard.
+    useTutorialStore.getState().clearAutoOfferAbortedOnLoadError();
+    expect(useTutorialStore.getState().autoOfferAbortedOnLoadError).toBe(false);
+
+    // Abort again, then explicitly launching manual tour clears the guard and runs normally.
+    useTutorialStore.getState().offerFirstRun();
+    useTutorialStore.getState().abortOnLoadError();
+    expect(useTutorialStore.getState().autoOfferAbortedOnLoadError).toBe(true);
+
+    useTutorialStore.getState().startTour("manual");
+    expect(useTutorialStore.getState()).toMatchObject({
+      phase: "touring",
+      trigger: "manual",
+      autoOfferAbortedOnLoadError: false,
+    });
+    expect(readTutorialProgress()).toBeNull();
+
+    // Next session (fresh module reload) still qualifies for first-run auto-offer.
+    vi.resetModules();
+    const reloadedTutorial = (await import("../tutorialStore")).useTutorialStore;
+    expect(reloadedTutorial.getState().autoOfferAbortedOnLoadError).toBe(false);
+    reloadedTutorial.getState().offerFirstRun();
+    expect(reloadedTutorial.getState()).toMatchObject({
+      phase: "welcome",
       trigger: "auto",
     });
   });

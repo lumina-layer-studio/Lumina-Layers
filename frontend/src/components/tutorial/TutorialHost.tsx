@@ -25,6 +25,9 @@ export function TutorialHost({ canAutoOffer }: TutorialHostProps) {
   const startTour = useTutorialStore((s) => s.startTour);
   const skip = useTutorialStore((s) => s.skip);
   const abortOnLoadError = useTutorialStore((s) => s.abortOnLoadError);
+  const clearAutoOfferAbortedOnLoadError = useTutorialStore(
+    (s) => s.clearAutoOfferAbortedOnLoadError,
+  );
   const recoverInterruptedTour = useTutorialStore((s) => s.recoverInterruptedTour);
 
   // A reload mid-tour leaves the tour's page and panel changes persisted;
@@ -50,6 +53,7 @@ export function TutorialHost({ canAutoOffer }: TutorialHostProps) {
         dismissLabel={t("tutorial_exit_restore")}
         dismissOnEscape={trigger !== "auto"}
         dismissibleWhilePending={trigger !== "auto"}
+        onRetry={clearAutoOfferAbortedOnLoadError}
         onDismiss={abortOnLoadError}
       >
         <LazyTutorialTour />
@@ -74,6 +78,7 @@ export function TutorialHost({ canAutoOffer }: TutorialHostProps) {
       dismissLabel={t("tutorial_exit_restore")}
       dismissOnEscape={trigger !== "auto"}
       dismissibleWhilePending={trigger !== "auto"}
+      onRetry={clearAutoOfferAbortedOnLoadError}
       onDismiss={abortOnLoadError}
     >
       <LazyTutorialWelcomeDialog

@@ -169,7 +169,7 @@ import {
 import { ANNOUNCEMENT_STORAGE_KEY } from "../hooks/useAnnouncement";
 import { translations } from "../i18n/translations";
 import { useTutorialStore } from "../stores/tutorialStore";
-import { writeTutorialProgress } from "../utils/tutorialProgress";
+import { readTutorialProgress, writeTutorialProgress } from "../utils/tutorialProgress";
 import AnnouncementDialog from "../components/ui/AnnouncementDialog";
 import MaterialPickerDialog from "../components/ui/MaterialPickerDialog";
 
@@ -192,6 +192,7 @@ describe("Real App startup modal serialization & mandatory welcome inertness", (
       stepIndex: 0,
       trigger: "auto",
       startedAtMs: null,
+      autoOfferAbortedOnLoadError: false,
     });
   });
 
@@ -204,6 +205,7 @@ describe("Real App startup modal serialization & mandatory welcome inertness", (
       stepIndex: 0,
       trigger: "auto",
       startedAtMs: null,
+      autoOfferAbortedOnLoadError: false,
     });
     vi.restoreAllMocks();
   });
@@ -434,5 +436,69 @@ describe("Real App startup modal serialization & mandatory welcome inertness", (
       phase: "welcome",
       trigger: "auto",
     });
+  });
+
+  it("exits first-run settingsTools 503 error dialog on a single click without auto-reopening, releases header/main inert, writes no fake completion, and still allows manual launch from header menu", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    localStorage.setItem(
+      ANNOUNCEMENT_STORAGE_KEY,
+      JSON.stringify({
+        version: LATEST_ANNOUNCEMENT_VERSION,
+        dismissedAt: "2026-12-19T00:00:00+08:00",
+      }),
+    );
+
+    let settingsToolsAttempts = 0;
+    registerDomainLoaders({
+      settingsTools: () => {
+        settingsToolsAttempts += 1;
+        return Promise.reject(new Error("503 Service Unavailable: settingsTools"));
+      },
+    });
+
+    render(<App />);
+
+    // First-run auto-offer hits persistent 503 and shows the error dialog while header/main are inert.
+    expect(await screen.findByTestId("lazy-overlay-error")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(translations.tutorial_load_failed.zh);
+    const header = document.querySelector("header");
+    const main = document.querySelector("main");
+    expect(header?.hasAttribute("inert")).toBe(true);
+    expect(main?.hasAttribute("inert")).toBe(true);
+    const attemptsBeforeExit = settingsToolsAttempts;
+    expect(attemptsBeforeExit).toBeGreaterThanOrEqual(1);
+
+    // Click "退出引导" once -> error dialog disappears and MUST NOT auto-reopen.
+    fireEvent.click(screen.getByRole("button", { name: translations.tutorial_exit_restore.zh }));
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByTestId("lazy-overlay-error")).not.toBeInTheDocument();
+    expect(document.querySelectorAll('[aria-modal="true"]').length).toBe(0);
+    expect(settingsToolsAttempts).toBe(attemptsBeforeExit);
+    expect(useTutorialStore.getState()).toMatchObject({
+      phase: "idle",
+      autoOfferAbortedOnLoadError: true,
+    });
+    expect(header?.hasAttribute("inert")).toBe(false);
+    expect(main?.hasAttribute("inert")).toBe(false);
+    expect(readTutorialProgress()).toBeNull();
+
+    // Manually launching the tutorial from the header menu clears the session guard and triggers a fresh load.
+    fireEvent.click(screen.getByTestId("header-menu-button"));
+    const manualLauncher = await screen.findByTestId("tutorial-launcher-button");
+    fireEvent.click(manualLauncher);
+
+    expect(await screen.findByTestId("lazy-overlay-error")).toBeInTheDocument();
+    expect(settingsToolsAttempts).toBeGreaterThan(attemptsBeforeExit);
+    expect(useTutorialStore.getState()).toMatchObject({
+      phase: "touring",
+      trigger: "manual",
+      autoOfferAbortedOnLoadError: false,
+    });
+    expect(readTutorialProgress()).toBeNull();
   });
 });

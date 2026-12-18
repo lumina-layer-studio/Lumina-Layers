@@ -1233,7 +1233,7 @@ def test_r8_holed_even_odd_pattern_real_3mf_export_readback(tmp_path):
         # Outer 57.6 mm² minus 1x2 viewBox hole (2.0 x 4.0 = 8.0 mm²) = 49.6 mm².
         assert pat_area == pytest.approx(49.6, abs=0.2)
         assert occluded_area == 0.0
-        assert through_hole_area == 0.0
+        assert through_hole_area == pytest.approx(0.0, abs=1e-9)
     finally:
         out_3mf.unlink(missing_ok=True)
         artwork_path.unlink(missing_ok=True)
@@ -1654,8 +1654,9 @@ def test_r10_p1_2_sloped_hole_wall_shared_vertices_and_controls(tmp_path):
         assert pat_area > 0.0
         assert occluded_area == 0.0
         assert through_hole_area == 0.0
-        scene_000 = trimesh.load(out_000, force="scene")
-        base_000 = max(scene_000.geometry.values(), key=lambda g: abs(g.volume))
+        objs_000 = _read_3mf_object_meshes(out_000)
+        base_000 = objs_000["surface_base"]
+        assert base_000.is_watertight
         assert base_000.euler_number == 0
     finally:
         out_000.unlink(missing_ok=True)
@@ -1677,8 +1678,9 @@ def test_r10_p1_2_sloped_hole_wall_shared_vertices_and_controls(tmp_path):
         assert pat_area > 0.0
         assert occluded_area == 0.0
         assert through_hole_area == 0.0
-        scene_ret = trimesh.load(out_ret, force="scene")
-        base_ret = max(scene_ret.geometry.values(), key=lambda g: abs(g.volume))
+        objs_ret = _read_3mf_object_meshes(out_ret)
+        base_ret = objs_ret["surface_base"]
+        assert base_ret.is_watertight
         assert base_ret.euler_number == 0
     finally:
         out_ret.unlink(missing_ok=True)

@@ -701,7 +701,7 @@ def _precompute_projected_triangles_2d(
 
 @dataclass(frozen=True)
 class _GridIndex2D:
-    """Compact CSR 2D uniform-grid spatial index for O(1) point-to-triangle queries."""
+    """Compact CSR 2D uniform-grid spatial index for fast local point-to-triangle queries."""
 
     x0: float
     y0: float
@@ -1356,15 +1356,18 @@ def _deduplicate_sample_coords(
     return sample_coords
 
 
-def _resolve_same_shell_face_mask(
-    trace_mesh: trimesh.Trimesh,
-    surface_face_mask: np.ndarray | None,
-    *,
+def _resolve_rebuilt_selected_face_mask(
     tu: np.ndarray,
     tv: np.ndarray,
     tw: np.ndarray,
+    tri_min_u: np.ndarray,
+    tri_max_u: np.ndarray,
+    tri_min_v: np.ndarray,
+    tri_max_v: np.ndarray,
+    tri_min_w: np.ndarray,
+    tri_max_w: np.ndarray,
     tri_nw: np.ndarray,
-    sample_coords: list[tuple[float, float]],
+    target_bounds: tuple[float, float, float, float],
     projected_orig_tris: tuple[
         np.ndarray,
         np.ndarray,
@@ -1379,78 +1382,136 @@ def _resolve_same_shell_face_mask(
     ]
     | None,
     orig_grid: _GridIndex2D | None,
-    tri_grid: _GridIndex2D,
-) -> np.ndarray | None:
-    """Classify which faces of ``trace_mesh`` share a connected shell with the selected surface."""
+) -> np.ndarray:
+    """Identify rebuilt triangles in ``trace_mesh`` that lie directly on the original selected surface.
+
+    Used only when ``surface_face_mask`` is unavailable (e.g. after Manifold3D boolean union
+    re-triangulates an intersecting multi-shell group). Every non-selected triangle on the
+    same shell (such as a spatially separated cantilever hovering above the surface) remains
+    unmasked and is checked against the strict outward cutter clearance tolerance.
+    """
 
     face_count = len(tu)
-    if face_count == 0 or len(trace_mesh.faces) != face_count:
-        return None
-    analysis = analyze_closed_shells(trace_mesh)
-    components = analysis.components
-    if len(components) <= 1:
-        return np.ones(face_count, dtype=bool)
+    matched = np.zeros(face_count, dtype=bool)
+    if face_count == 0:
+        return matched
 
-    same_shell = np.zeros(face_count, dtype=bool)
-    if surface_face_mask is not None:
-        for comp in components:
-            if np.any(surface_face_mask[comp]):
-                same_shell[comp] = True
-        return same_shell if np.any(same_shell) else None
+    height_tol = 2e-4
+    min_normal_dot = float(np.cos(np.deg2rad(0.5)))
+    b_min_x, b_min_y, b_max_x, b_max_y = target_bounds
 
-    # Fallback when face provenance was lost (e.g. boolean unioned group or legacy footprint):
-    # identify shell component(s) that supply the coplanar upward entry at interior sample points.
-    face_to_comp = np.full(face_count, -1, dtype=np.int64)
-    for comp_id, comp in enumerate(components):
-        face_to_comp[comp] = comp_id
-    matched_comps: set[int] = set()
-    for su, sv in sample_coords[:32]:
-        w_surf = _lookup_surface_height_at_uv(
-            projected_orig_tris, su, sv, orig_grid=orig_grid
+    if projected_orig_tris is None:
+        return (
+            (tri_nw > 0.5)
+            & (tri_min_w >= -height_tol)
+            & (tri_max_w <= height_tol)
         )
-        cand = tri_grid.query_point(su, sv)
-        if cand.size == 0:
+
+    v0u, v0v, e1u, e1v, e2u, e2v, inv_denom, h0, h1, h2 = projected_orig_tris
+    min_w_surf = float(min(np.min(h0), np.min(h1), np.min(h2)))
+    max_w_surf = float(max(np.max(h0), np.max(h1), np.max(h2)))
+
+    cand_mask = (
+        (tri_nw > 0.5)
+        & (tri_max_w >= min_w_surf - height_tol)
+        & (tri_min_w <= max_w_surf + height_tol)
+        & (tri_max_u >= b_min_x - 1e-6)
+        & (tri_min_u <= b_max_x + 1e-6)
+        & (tri_max_v >= b_min_y - 1e-6)
+        & (tri_min_v <= b_max_y + 1e-6)
+    )
+    cand_indices = np.flatnonzero(cand_mask)
+    if cand_indices.size == 0:
+        return matched
+
+    # Unit normals of original selected triangles in orthonormal (u, v, w) coordinates.
+    orig_dh1 = h1 - h0
+    orig_dh2 = h2 - h0
+    onx = e1v * orig_dh2 - orig_dh1 * e2v
+    ony = orig_dh1 * e2u - e1u * orig_dh2
+    onz = e1u * e2v - e1v * e2u
+    on_len = np.sqrt(onx * onx + ony * ony + onz * onz)
+    valid_on = on_len > 1e-12
+    safe_on_len = np.where(valid_on, on_len, 1.0)
+    onx = np.where(valid_on, onx / safe_on_len, 0.0)
+    ony = np.where(valid_on, ony / safe_on_len, 0.0)
+    onz = np.where(valid_on, onz / safe_on_len, 0.0)
+    all_orig_indices = np.arange(len(v0u), dtype=np.int64)
+
+    for idx in cand_indices:
+        u0, u1, u2 = float(tu[idx, 0]), float(tu[idx, 1]), float(tu[idx, 2])
+        v0, v1, v2 = float(tv[idx, 0]), float(tv[idx, 1]), float(tv[idx, 2])
+        w0, w1, w2 = float(tw[idx, 0]), float(tw[idx, 1]), float(tw[idx, 2])
+
+        ce1u, ce1v, ce1w = u1 - u0, v1 - v0, w1 - w0
+        ce2u, ce2v, ce2w = u2 - u0, v2 - v0, w2 - w0
+        cnx = ce1v * ce2w - ce1w * ce2v
+        cny = ce1w * ce2u - ce1u * ce2w
+        cnz = ce1u * ce2v - ce1v * ce2u
+        cn_len = math.sqrt(cnx * cnx + cny * cny + cnz * cnz)
+        if cn_len <= 1e-12:
             continue
-        up_cand = cand[tri_nw[cand] > 0.5]
-        if up_cand.size == 0:
-            continue
-        u0 = tu[up_cand, 0]
-        v0 = tv[up_cand, 0]
-        e1u = tu[up_cand, 1] - u0
-        e1v = tv[up_cand, 1] - v0
-        e2u = tu[up_cand, 2] - u0
-        e2v = tv[up_cand, 2] - v0
-        denom = e1u * e2v - e1v * e2u
-        valid = np.abs(denom) > 1e-12
-        if not np.any(valid):
-            continue
-        up_cand = up_cand[valid]
-        inv_d = 1.0 / denom[valid]
-        du = su - u0[valid]
-        dv = sv - v0[valid]
-        alpha = (du * e2v[valid] - dv * e2u[valid]) * inv_d
-        beta = (e1u[valid] * dv - e1v[valid] * du) * inv_d
-        inside = (alpha >= -1e-6) & (beta >= -1e-6) & (alpha + beta <= 1.0 + 1e-6)
-        if not np.any(inside):
-            continue
-        hit_faces = up_cand[inside]
-        a = alpha[inside]
-        b = beta[inside]
-        hit_w = (
-            (1.0 - a - b) * tw[hit_faces, 0]
-            + a * tw[hit_faces, 1]
-            + b * tw[hit_faces, 2]
+        cnx /= cn_len
+        cny /= cn_len
+        cnz /= cn_len
+
+        cu = (u0 + u1 + u2) / 3.0
+        cv = (v0 + v1 + v2) / 3.0
+        cw = (w0 + w1 + w2) / 3.0
+        samples = (
+            (cu, cv, cw),
+            (0.9 * u0 + 0.1 * cu, 0.9 * v0 + 0.1 * cv, 0.9 * w0 + 0.1 * cw),
+            (0.9 * u1 + 0.1 * cu, 0.9 * v1 + 0.1 * cv, 0.9 * w1 + 0.1 * cw),
+            (0.9 * u2 + 0.1 * cu, 0.9 * v2 + 0.1 * cv, 0.9 * w2 + 0.1 * cw),
         )
-        coplanar = np.abs(hit_w - w_surf) <= 1e-4
-        for f_idx in hit_faces[coplanar]:
-            cid = int(face_to_comp[int(f_idx)])
-            if cid >= 0:
-                matched_comps.add(cid)
-    if not matched_comps:
-        return None
-    for cid in matched_comps:
-        same_shell[components[cid]] = True
-    return same_shell
+
+        all_match = True
+        for pu, pv, pw in samples:
+            if (
+                orig_grid is not None
+                and b_min_x <= pu <= b_max_x
+                and b_min_y <= pv <= b_max_y
+            ):
+                orig_cands = orig_grid.query_point(pu, pv)
+            else:
+                orig_cands = all_orig_indices
+            if orig_cands.size == 0:
+                all_match = False
+                break
+            du = pu - v0u[orig_cands]
+            dv = pv - v0v[orig_cands]
+            alpha = (
+                du * e2v[orig_cands] - dv * e2u[orig_cands]
+            ) * inv_denom[orig_cands]
+            beta = (
+                e1u[orig_cands] * dv - e1v[orig_cands] * du
+            ) * inv_denom[orig_cands]
+            inside = (
+                (alpha >= -1e-6)
+                & (beta >= -1e-6)
+                & (alpha + beta <= 1.0 + 1e-6)
+            )
+            if not np.any(inside):
+                all_match = False
+                break
+            hit_idx = orig_cands[inside]
+            a = alpha[inside]
+            b = beta[inside]
+            hit_h = (
+                (1.0 - a - b) * h0[hit_idx]
+                + a * h1[hit_idx]
+                + b * h2[hit_idx]
+            )
+            dots = cnx * onx[hit_idx] + cny * ony[hit_idx] + cnz * onz[hit_idx]
+            if not np.any(
+                (np.abs(hit_h - pw) <= height_tol) & (dots >= min_normal_dot)
+            ):
+                all_match = False
+                break
+        if all_match:
+            matched[idx] = True
+
+    return matched
 
 
 def _check_cutter_outward_interference(
@@ -1464,8 +1525,7 @@ def _check_cutter_outward_interference(
     tri_min_w: np.ndarray,
     tri_max_w: np.ndarray,
     polygon: BaseGeometry,
-    surface_face_mask: np.ndarray | None,
-    same_shell_face_mask: np.ndarray | None,
+    selected_face_mask: np.ndarray | None,
     projected_orig_tris: tuple[
         np.ndarray,
         np.ndarray,
@@ -1486,8 +1546,8 @@ def _check_cutter_outward_interference(
 
     if len(tu) == 0:
         return
-    same_shell_eps = 2e-3
-    foreign_shell_eps = 1e-5
+    tri_tol = 1e-5
+    min_inter_area = 1e-9
     w_top = float(cutter_outward_reach_mm) + 1e-5
     if projected_orig_tris is not None:
         min_w_surf = float(
@@ -1500,23 +1560,18 @@ def _check_cutter_outward_interference(
     else:
         min_w_surf = 0.0
 
-    tol_per_tri = (
-        np.where(same_shell_face_mask, same_shell_eps, foreign_shell_eps)
-        if same_shell_face_mask is not None
-        else np.full(len(tu), same_shell_eps, dtype=np.float64)
-    )
     p_min_x, p_min_y, p_max_x, p_max_y = polygon.bounds
 
     cand_mask = (
-        (tri_max_w > min_w_surf + tol_per_tri)
+        (tri_max_w > min_w_surf + tri_tol)
         & (tri_min_w < w_top)
         & (tri_max_u >= p_min_x - 1e-6)
         & (tri_min_u <= p_max_x + 1e-6)
         & (tri_max_v >= p_min_y - 1e-6)
         & (tri_min_v <= p_max_y + 1e-6)
     )
-    if surface_face_mask is not None:
-        cand_mask &= ~surface_face_mask
+    if selected_face_mask is not None:
+        cand_mask &= ~selected_face_mask
     cand_indices = np.flatnonzero(cand_mask)
     if cand_indices.size == 0:
         return
@@ -1528,10 +1583,6 @@ def _check_cutter_outward_interference(
     boundary_guard = None
 
     for idx in cand_indices:
-        tri_tol = float(tol_per_tri[idx])
-        is_foreign = (same_shell_face_mask is not None) and (
-            not bool(same_shell_face_mask[idx])
-        )
         u0, u1, u2 = float(tu[idx, 0]), float(tu[idx, 1]), float(tu[idx, 2])
         v0, v1, v2 = float(tv[idx, 0]), float(tv[idx, 1]), float(tv[idx, 2])
         w0, w1, w2 = float(tw[idx, 0]), float(tw[idx, 1]), float(tw[idx, 2])
@@ -1569,7 +1620,6 @@ def _check_cutter_outward_interference(
                 if prepared_polygon.covers(slice_poly)
                 else slice_poly.intersection(polygon)
             )
-            min_inter_area = 1e-9 if is_foreign else 1e-7
             if inter.is_empty or inter.area <= min_inter_area:
                 continue
             inv_denom = 1.0 / denom
@@ -1666,7 +1716,7 @@ def _exact_min_back_wall_depth_mm(
     tri_nw: np.ndarray,
     polygon: BaseGeometry,
     surface_face_mask: np.ndarray | None,
-    boundary_sidewall_mask: np.ndarray | None,
+    skip_non_back_to_surface_mask: np.ndarray | None,
     projected_orig_tris: tuple[
         np.ndarray,
         np.ndarray,
@@ -1719,8 +1769,8 @@ def _exact_min_back_wall_depth_mm(
     )
     if surface_face_mask is not None:
         cand_mask &= ~surface_face_mask
-    if boundary_sidewall_mask is not None:
-        cand_mask &= ~(boundary_sidewall_mask & (tri_nw >= -0.01))
+    if skip_non_back_to_surface_mask is not None:
+        cand_mask &= ~skip_non_back_to_surface_mask
     cand_indices = np.flatnonzero(cand_mask)
     if cand_indices.size == 0:
         return min_depth
@@ -1913,11 +1963,22 @@ def _available_surface_depth_mm(
     use_face_mask = bool(mapped_face_indices)
     projected_orig_tris = None
     orig_grid: _GridIndex2D | None = None
+    orig_surface_mean_normal: np.ndarray | None = None
     cutter_outward_reach_mm = _cutter_epsilon_mm(pocket_depth_mm)
     if has_valid_orig_faces:
         orig_tris = vertices[
             np.asarray(base_mesh.faces, dtype=np.int64)[list(mapped_face_indices)]
         ]
+        orig_cross = np.cross(
+            orig_tris[:, 1] - orig_tris[:, 0],
+            orig_tris[:, 2] - orig_tris[:, 0],
+        )
+        orig_cross_norms = np.linalg.norm(orig_cross, axis=1)
+        if np.any(orig_cross_norms > 1e-12):
+            mean_n = np.sum(orig_cross[orig_cross_norms > 1e-12], axis=0)
+            mean_n_len = float(np.linalg.norm(mean_n))
+            if mean_n_len > 1e-12:
+                orig_surface_mean_normal = mean_n / mean_n_len
         projected_orig_tris = _precompute_projected_triangles_2d(
             orig_tris, origin, normal, u_axis, v_axis
         )
@@ -2081,17 +2142,24 @@ def _available_surface_depth_mm(
         tri_nw = np.zeros(len(triangles), dtype=np.float64)
         valid_n = cross_norms > 1e-12
         tri_nw[valid_n] = (cross_edges[valid_n] @ normal) / cross_norms[valid_n]
-        same_shell_face_mask = _resolve_same_shell_face_mask(
-            trace_mesh,
-            surface_face_mask,
-            tu=tu,
-            tv=tv,
-            tw=tw,
-            tri_nw=tri_nw,
-            sample_coords=sample_coords,
-            projected_orig_tris=projected_orig_tris,
-            orig_grid=orig_grid,
-            tri_grid=tri_grid,
+        effective_selected_mask = (
+            surface_face_mask
+            if surface_face_mask is not None
+            else _resolve_rebuilt_selected_face_mask(
+                tu,
+                tv,
+                tw,
+                tri_min_u,
+                tri_max_u,
+                tri_min_v,
+                tri_max_v,
+                tri_min_w,
+                tri_max_w,
+                tri_nw,
+                target_bounds,
+                projected_orig_tris,
+                orig_grid,
+            )
         )
 
         _check_cutter_outward_interference(
@@ -2105,22 +2173,19 @@ def _available_surface_depth_mm(
             tri_min_w,
             tri_max_w,
             target_polygon,
-            surface_face_mask,
-            same_shell_face_mask,
+            effective_selected_mask,
             projected_orig_tris,
             orig_grid,
             cutter_outward_reach_mm,
         )
-        boundary_sidewall_mask = None
-        if (
-            surface_face_mask is not None
-            and len(trace_mesh.faces) == len(triangles)
-            and len(trace_mesh.vertices) > 0
-        ):
-            t_faces = np.asarray(trace_mesh.faces, dtype=np.int64)
-            selected_vert_mask = np.zeros(len(trace_mesh.vertices), dtype=bool)
-            selected_vert_mask[t_faces[surface_face_mask]] = True
-            boundary_sidewall_mask = np.any(selected_vert_mask[t_faces], axis=1)
+
+        skip_non_back_to_surface_mask = None
+        if polygon is None and orig_surface_mean_normal is not None:
+            tri_nw_orig = np.zeros(len(triangles), dtype=np.float64)
+            tri_nw_orig[valid_n] = (
+                cross_edges[valid_n] @ orig_surface_mean_normal
+            ) / cross_norms[valid_n]
+            skip_non_back_to_surface_mask = tri_nw_orig >= -1e-7
 
         exact_min_depth = _exact_min_back_wall_depth_mm(
             tu,
@@ -2134,8 +2199,8 @@ def _available_surface_depth_mm(
             tri_max_w,
             tri_nw,
             target_polygon,
-            surface_face_mask,
-            boundary_sidewall_mask,
+            effective_selected_mask,
+            skip_non_back_to_surface_mask,
             projected_orig_tris,
             orig_grid,
             ray_min_depth,

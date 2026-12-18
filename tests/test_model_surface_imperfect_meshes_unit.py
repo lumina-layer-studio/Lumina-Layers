@@ -2811,3 +2811,225 @@ def test_r9_p1_3_dispersed_1600_blocks_49152_faces_thickness_performance():
             pocket_depth_mm=0.4,
             polygon=dispersed,
         )
+
+
+def test_r10_p1_1_same_shell_near_clearance_thin_cantilever_and_controls(tmp_path):
+    """R10 P1-1: Same-shell 0.0005 mm clearance thin cantilever is rejected (concat & pre-unioned),
+    foreign-shell control is rejected, and outside-pattern control passes without truncating the beam.
+    """
+    from pathlib import Path
+    import zipfile
+
+    svg_path = tmp_path / "offset_r10_beam.svg"
+    svg_path.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
+        '<path d="M4 0.5H6V7.7H4Z" fill="#ff0000"/></svg>',
+        encoding="utf-8",
+    )
+
+    lo = trimesh.creation.box(extents=(20.0, 20.0, 2.0))
+    hi = trimesh.creation.box(extents=(20.0, 20.0, 2.0)).apply_translation((15.0, 0.0, 0.25))
+    beam = trimesh.creation.box(extents=(10.0, 0.8, 0.001)).apply_translation((1.0, 4.6, 1.001))
+
+    lo_top_faces = np.flatnonzero(
+        (lo.face_normals[:, 2] > 0.99)
+        & (np.abs(lo.triangles_center[:, 2] - 1.0) < 1e-4)
+    )
+    lo_face_index = int(lo_top_faces[0])
+
+    # 1a) Same-shell concatenated (Manifold union happens during validation/assembly) -> reject
+    concat_stl = tmp_path / "r10_beam_same_shell_concat.stl"
+    trimesh.util.concatenate([lo, hi, beam]).export(concat_stl)
+    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
+        _run_r8_overlay_export(
+            stl_path=concat_stl,
+            svg_path=svg_path,
+            face_index=lo_face_index,
+            pocket_depth_mm=0.4,
+        )
+
+    # 1b) Same-shell pre-unioned via Manifold into a single watertight solid -> reject
+    unioned = trimesh.boolean.union([lo, hi, beam], engine="manifold")
+    unioned_top_faces = np.flatnonzero(
+        (unioned.face_normals[:, 2] > 0.99)
+        & (np.abs(unioned.triangles_center[:, 2] - 1.0) < 1e-4)
+        & (unioned.triangles_center[:, 0] < 4.9)
+    )
+    assert len(unioned_top_faces) > 0
+    unioned_stl = tmp_path / "r10_beam_same_shell_unioned.stl"
+    unioned.export(unioned_stl)
+    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
+        _run_r8_overlay_export(
+            stl_path=unioned_stl,
+            svg_path=svg_path,
+            face_index=int(unioned_top_faces[0]),
+            pocket_depth_mm=0.4,
+        )
+
+    # 2) Foreign-shell control (right end retracted to x=4 so beam is independent of hi) -> reject
+    foreign_beam = trimesh.creation.box(extents=(8.0, 0.8, 0.001)).apply_translation(
+        (0.0, 4.6, 1.001)
+    )
+    foreign_stl = tmp_path / "r10_beam_foreign.stl"
+    trimesh.util.concatenate([lo, hi, foreign_beam]).export(foreign_stl)
+    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
+        _run_r8_overlay_export(
+            stl_path=foreign_stl,
+            svg_path=svg_path,
+            face_index=lo_face_index,
+            pocket_depth_mm=0.4,
+        )
+
+    # 3) Outside-pattern control (beam moved to y=-7.0) -> pass, beam not truncated
+    outside_beam = trimesh.creation.box(extents=(10.0, 0.8, 0.001)).apply_translation(
+        (1.0, -7.0, 1.001)
+    )
+    outside_stl = tmp_path / "r10_beam_outside.stl"
+    trimesh.util.concatenate([lo, hi, outside_beam]).export(outside_stl)
+    result, artwork_path = _run_r8_overlay_export(
+        stl_path=outside_stl,
+        svg_path=svg_path,
+        face_index=lo_face_index,
+        pocket_depth_mm=0.4,
+    )
+    out_3mf = Path(result["threemf_path"])
+    try:
+        assert out_3mf.exists()
+        assert zipfile.is_zipfile(out_3mf)
+        pat_area, occluded_area, through_hole_area = _measure_3mf_occlusion_and_perforation(
+            out_3mf
+        )
+        assert pat_area > 0.0
+        assert occluded_area == 0.0
+        assert through_hole_area == 0.0
+
+        loaded_scene = trimesh.load(out_3mf, force="scene")
+        base_meshes = [
+            geom
+            for name, geom in loaded_scene.geometry.items()
+            if "surface_base" in name.lower() or "base" in name.lower()
+        ]
+        if not base_meshes:
+            base_meshes = [max(loaded_scene.geometry.values(), key=lambda g: abs(g.volume))]
+        base_out = trimesh.util.concatenate(base_meshes)
+        # In print-down coordinates, the beam sits in the thin slab just below z = -0.7505
+        # and its exposed overhang must span the full 9.0 mm (from x=10 to x=19), not truncated to 15.5.
+        beam_verts = base_out.vertices[
+            (base_out.vertices[:, 2] >= -0.752) & (base_out.vertices[:, 2] <= -0.7503)
+        ]
+        assert len(beam_verts) > 0
+        beam_x_span = float(beam_verts[:, 0].max() - beam_verts[:, 0].min())
+        assert beam_x_span >= 8.99
+    finally:
+        out_3mf.unlink(missing_ok=True)
+        artwork_path.unlink(missing_ok=True)
+
+
+def test_r10_p1_2_sloped_hole_wall_shared_vertices_and_controls(tmp_path):
+    """R10 P1-2: Downward-flaring rectangular through-hole walls sharing vertices with the
+    selected surface are checked analytically without any -0.01 slope cutoff.
+    """
+    from pathlib import Path
+    import zipfile
+    from core.model_surface.validation import MODEL_SURFACE_INSUFFICIENT_THICKNESS
+
+    def _make_sloped_hole(slope: float) -> tuple[trimesh.Trimesh, int]:
+        plug = trimesh.creation.box(extents=(1.0, 6.0, 4.0)).apply_translation((0.7, 2.0, 0.0))
+        verts = plug.vertices.copy()
+        verts[:, 0] += slope * (1.0 - verts[:, 2]) * np.sign(verts[:, 0] - 0.7)
+        plug = trimesh.Trimesh(vertices=verts, faces=plug.faces.copy(), process=False)
+        mesh = trimesh.boolean.difference(
+            [trimesh.creation.box(extents=(20.0, 20.0, 2.0)), plug],
+            engine="manifold",
+        )
+        top_faces = np.flatnonzero(
+            (mesh.face_normals[:, 2] > 0.99)
+            & (np.abs(mesh.triangles_center[:, 2] - 1.0) < 1e-4)
+        )
+        return mesh, int(top_faces[0])
+
+    svg_close = tmp_path / "sloped_hole_close.svg"
+    svg_close.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
+        '<path d="M4 0.5H5.0995V7.7H4Z" fill="#ff0000"/></svg>',
+        encoding="utf-8",
+    )
+    svg_retracted = tmp_path / "sloped_hole_retracted.svg"
+    svg_retracted.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
+        '<path d="M4 0.5H5.095V7.7H4Z" fill="#ff0000"/></svg>',
+        encoding="utf-8",
+    )
+
+    # 1) s=0.008 (nw ≈ -0.008) with close path -> must reject (available ≈ 0.1282 < 0.42)
+    mesh_008, top_008 = _make_sloped_hole(0.008)
+    stl_008 = tmp_path / "sloped_hole_008.stl"
+    mesh_008.export(stl_008)
+    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_INSUFFICIENT_THICKNESS):
+        _run_r8_overlay_export(
+            stl_path=stl_008,
+            svg_path=svg_close,
+            face_index=top_008,
+            pocket_depth_mm=0.4,
+        )
+
+    # 2) s=0.012 (nw ≈ -0.012) with close path -> must reject (available ≈ 0.0854 < 0.42)
+    mesh_012, top_012 = _make_sloped_hole(0.012)
+    stl_012 = tmp_path / "sloped_hole_012.stl"
+    mesh_012.export(stl_012)
+    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_INSUFFICIENT_THICKNESS):
+        _run_r8_overlay_export(
+            stl_path=stl_012,
+            svg_path=svg_close,
+            face_index=top_012,
+            pocket_depth_mm=0.4,
+        )
+
+    # 3a) s=0.0 (vertical hole wall) with close path -> must pass, 0 perforation, euler_number == 0
+    mesh_000, top_000 = _make_sloped_hole(0.0)
+    stl_000 = tmp_path / "sloped_hole_000.stl"
+    mesh_000.export(stl_000)
+    res_000, art_000 = _run_r8_overlay_export(
+        stl_path=stl_000,
+        svg_path=svg_close,
+        face_index=top_000,
+        pocket_depth_mm=0.4,
+    )
+    out_000 = Path(res_000["threemf_path"])
+    try:
+        assert out_000.exists() and zipfile.is_zipfile(out_000)
+        pat_area, occluded_area, through_hole_area = _measure_3mf_occlusion_and_perforation(
+            out_000
+        )
+        assert pat_area > 0.0
+        assert occluded_area == 0.0
+        assert through_hole_area == 0.0
+        scene_000 = trimesh.load(out_000, force="scene")
+        base_000 = max(scene_000.geometry.values(), key=lambda g: abs(g.volume))
+        assert base_000.euler_number == 0
+    finally:
+        out_000.unlink(missing_ok=True)
+        art_000.unlink(missing_ok=True)
+
+    # 3b) s=0.008 with retracted path H5.095 -> must pass, 0 perforation, euler_number == 0
+    res_ret, art_ret = _run_r8_overlay_export(
+        stl_path=stl_008,
+        svg_path=svg_retracted,
+        face_index=top_008,
+        pocket_depth_mm=0.4,
+    )
+    out_ret = Path(res_ret["threemf_path"])
+    try:
+        assert out_ret.exists() and zipfile.is_zipfile(out_ret)
+        pat_area, occluded_area, through_hole_area = _measure_3mf_occlusion_and_perforation(
+            out_ret
+        )
+        assert pat_area > 0.0
+        assert occluded_area == 0.0
+        assert through_hole_area == 0.0
+        scene_ret = trimesh.load(out_ret, force="scene")
+        base_ret = max(scene_ret.geometry.values(), key=lambda g: abs(g.volume))
+        assert base_ret.euler_number == 0
+    finally:
+        out_ret.unlink(missing_ok=True)
+        art_ret.unlink(missing_ok=True)

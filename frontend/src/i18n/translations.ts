@@ -9633,6 +9633,14 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "经你确认后导入耗材到耗材库",
     en: "Import materials into the material library after you confirm",
   },
+  "workshop.manager.permission.stack-result.read": {
+    zh: "读取主工作区已提交的叠色预览结果",
+    en: "Read the committed stack preview from the main workspace",
+  },
+  "workshop.manager.permission.file.download": {
+    zh: "将模块本地生成的文件保存到你的设备（3MF/ZIP/HTML/PNG/SVG/JSON，单次最多 64 MiB）",
+    en: "Save files the module generated locally to your device (3MF/ZIP/HTML/PNG/SVG/JSON, up to 64 MiB each)",
+  },
   "workshop.materialImport.title": {
     zh: "导入耗材",
     en: "Import material",

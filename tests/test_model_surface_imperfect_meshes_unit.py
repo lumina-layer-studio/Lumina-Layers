@@ -1984,3 +1984,236 @@ def test_r6_p1_2_large_icosphere_candidate_recompute_digest_budget_and_invalidat
     second_analysis = cleanup_mod.analyze_closed_shells(mut_mesh)
     assert second_analysis.status == "ok"
     assert second_analysis.any_needs_union
+
+
+def test_r7_p1_1_convex_ridge_edge_crossing_zero_3mf_occlusion(tmp_path):
+    """R7 P1-1: 0.12 mm convex ridge crossing pattern edge exports 0.0 mm² occluded 3MF area."""
+    import json
+    from pathlib import Path
+
+    import shapely.geometry as sg
+    import shapely.ops as so
+    from fastapi.testclient import TestClient
+
+    from api.app import app
+    from api.dependencies import get_file_registry
+    from api.routers.converter.model_surface import resolve_surface_preview_config
+    from api.workers.converter_workers import worker_generate_model_surface_overlay
+    from config import ModelingMode as CoreModelingMode
+    from core.model_surface.assembly import (
+        _available_surface_depth_mm,
+        _cutter_outward_reach_mm,
+        _max_selected_surface_protrusion_mm,
+    )
+    from core.model_surface.serialization import surface_footprint_from_payload
+
+    # Build the exact Astra R6 convex ridge mesh: lower 20x20x2 plate subdivided twice
+    # with y=0 top vertices raised by +0.12 mm, overlapped on the right 5 mm by upper plate.
+    lo = trimesh.creation.box(extents=(20.0, 20.0, 2.0)).subdivide().subdivide()
+    p = lo.vertices.copy()
+    p[(p[:, 2] == 1.0) & (p[:, 1] == 0.0), 2] += 0.12
+    lo = trimesh.Trimesh(vertices=p, faces=lo.faces.copy(), process=False)
+    hi = trimesh.creation.box(extents=(20.0, 20.0, 2.0)).apply_translation(
+        (15.0, 0.0, 0.25)
+    )
+    stl_path = tmp_path / "ridge.stl"
+    trimesh.util.concatenate([lo, hi]).export(stl_path)
+
+    client = TestClient(app)
+    with stl_path.open("rb") as fh:
+        up = client.post(
+            "/api/convert/model-surface/upload",
+            files={"model": ("ridge.stl", fh, "application/octet-stream")},
+        )
+    assert up.status_code == 200, up.text
+    model_id = up.json()["model_file_id"]
+
+    sel_face = client.post(
+        "/api/convert/model-surface/select",
+        json={"model_file_id": model_id, "hit": {"face_index": 65}},
+    )
+    assert sel_face.status_code == 200, sel_face.text
+    sel_cand = client.post(
+        "/api/convert/model-surface/select",
+        json={"model_file_id": model_id, "hit": {"candidate_id": "surface-65"}},
+    )
+    assert sel_cand.status_code == 200, sel_cand.text
+
+    sel_body = sel_face.json()
+    assert sel_body["selection"]["area_mm2"] == pytest.approx(
+        sel_cand.json()["selection"]["area_mm2"], abs=1e-4
+    )
+    fp = surface_footprint_from_payload(sel_body["footprint"])
+    assert len(fp.face_indices) == 32
+    assert fp.area_mm2 == pytest.approx(300.0, abs=1e-2)
+
+    loaded = load_model_surface_mesh(stl_path)
+    depth = _available_surface_depth_mm(loaded.mesh, fp)
+    assert depth == pytest.approx(2.0, abs=1e-3)
+
+    # Analytical protrusion on the offset rectangle whose vertices & 5x5 grid miss the y=0 ridge
+    # (ridge vertices are at local u=-2.5 and u=+2.5, outside u in [-2.0, 2.0]) must still
+    # capture the exact ridge height via triangle-edge x polygon-edge intersection.
+    fp_poly = sg.Polygon(fp.outer, holes=list(fp.holes))
+    full_protrusion = _max_selected_surface_protrusion_mm(loaded.mesh, fp, fp_poly)
+    assert full_protrusion == pytest.approx(1.12 - fp.frame.origin[2], abs=1e-6)
+    offset_rect = sg.box(-2.0, -9.0, 2.0, 5.4)
+    offset_protrusion = _max_selected_surface_protrusion_mm(loaded.mesh, fp, offset_rect)
+    assert offset_protrusion == pytest.approx(full_protrusion, abs=1e-6)
+    assert _cutter_outward_reach_mm(
+        loaded.mesh, fp, offset_rect, pocket_depth_mm=0.4
+    ) == pytest.approx(full_protrusion + 0.02, abs=1e-6)
+
+    # Hole-boundary intersection: a polygon with an interior hole whose boundary crosses the ridge
+    # must also resolve the exact ridge peak on the hole boundary.
+    ring_with_hole = sg.Polygon(
+        shell=[(-2.0, -4.0), (2.0, -4.0), (2.0, 4.0), (-2.0, 4.0), (-2.0, -4.0)],
+        holes=[[(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0)]],
+    )
+    assert _max_selected_surface_protrusion_mm(
+        loaded.mesh, fp, ring_with_hole
+    ) == pytest.approx(full_protrusion, abs=1e-6)
+
+    lut_path = (
+        Path(__file__).resolve().parents[1]
+        / "tests/fixtures/lut_regression/赛纳&8色PLA-红-黄-蓝-品红-青-白-绿-黑.npy"
+    )
+    registry = get_file_registry()
+    placement_json = json.dumps(
+        {
+            "mode": "edge_to_edge",
+            "offset_x_mm": 0.0,
+            "offset_y_mm": 0.0,
+            "scale": 1.0,
+            "rotation_deg": 0.0,
+            "inset_mm": 0.0,
+        }
+    )
+
+    cases = (
+        ("offset", "M4 0.5H6V7.7H4Z"),
+        ("centered", "M4 1.4H6V8.6H4Z"),
+    )
+    for label, svg_path_d in cases:
+        svg_path = tmp_path / f"ridge_{label}.svg"
+        svg_path.write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
+            f'<path d="{svg_path_d}" fill="#ff0000"/></svg>',
+            encoding="utf-8",
+        )
+        preview_cfg = resolve_surface_preview_config(
+            registry=registry,
+            model_file_id=model_id,
+            selection_json=json.dumps(sel_body["selection"]),
+            footprint_json=json.dumps(sel_body["footprint"]),
+            placement_json=placement_json,
+            source_path=str(svg_path),
+        )
+        assert preview_cfg is not None
+
+        result = worker_generate_model_surface_overlay(
+            preview_cfg["surface_artwork_path"],
+            str(lut_path),
+            {
+                "surface_model_path": preview_cfg["surface_model_path"],
+                "surface_footprint": preview_cfg["surface_footprint"],
+                "surface_model_transform": preview_cfg["surface_model_transform"],
+                "surface_pocket_depth_mm": 0.4,
+                "converter_params": {
+                    "target_width_mm": preview_cfg["target_width_mm"],
+                    "spacer_thick": 1.2,
+                    "structure_mode": "Single-sided",
+                    "color_mode": "8-Color Max",
+                    "modeling_mode": CoreModelingMode.VECTOR,
+                    "material_source": "lut",
+                    "color_layers": 7,
+                    "layer_height_mm": 0.08,
+                    "backing_color_id": 0,
+                    "separate_backing": False,
+                    "add_loop": False,
+                    "enable_relief": False,
+                    "enable_cloisonne": False,
+                    "enable_coating": False,
+                    "enable_outline": False,
+                    "center_on_bed": False,
+                },
+                "printer_id": "flashforge-ad5x",
+                "slicer": "FlashStudio",
+                "nozzle_size": "0.4",
+                "face_orientation": "down",
+            },
+        )
+        out_3mf = Path(result["threemf_path"])
+        try:
+            assert out_3mf.exists()
+            exported = _read_3mf_object_meshes(out_3mf)
+            base_meshes = [
+                m for name, m in exported.items() if "base" in name.lower()
+            ]
+            color_meshes = [
+                m for name, m in exported.items() if "base" not in name.lower()
+            ]
+            assert len(base_meshes) == 1, f"{label}: unexpected base meshes {list(exported)}"
+            assert len(color_meshes) >= 1, f"{label}: missing color meshes {list(exported)}"
+
+            base_m = base_meshes[0]
+            pat_front_z = min(float(m.bounds[0, 2]) for m in color_meshes)
+            pat_xy = so.unary_union(
+                [
+                    sg.Polygon(t[:, :2])
+                    for m in color_meshes
+                    for t in m.triangles
+                    if sg.Polygon(t[:, :2]).area > 1e-9
+                ]
+            )
+            # Expected pattern area: (2/10 * 20) * (7.2/10 * 20) = 4.0 * 14.4 = 57.6 mm².
+            assert pat_xy.area == pytest.approx(57.6, abs=0.2), (
+                f"{label}: pattern area={pat_xy.area}"
+            )
+
+            # Clip base triangles at pat_front_z: any triangle with at least one vertex
+            # strictly in front of pat_front_z - 1e-4 is clipped to z <= pat_front_z.
+            front_polys = []
+            for tri in base_m.triangles:
+                zs = tri[:, 2]
+                if float(np.min(zs)) >= pat_front_z - 1e-4:
+                    continue
+                if float(np.max(zs)) <= pat_front_z:
+                    poly = sg.Polygon(tri[:, :2])
+                    if poly.area > 1e-9:
+                        front_polys.append(poly)
+                    continue
+                # Sutherland-Hodgman clip against z <= pat_front_z
+                clipped_pts: list[tuple[float, float]] = []
+                for i in range(3):
+                    a = tri[i]
+                    b = tri[(i + 1) % 3]
+                    a_in = float(a[2]) <= pat_front_z
+                    b_in = float(b[2]) <= pat_front_z
+                    if a_in:
+                        clipped_pts.append((float(a[0]), float(a[1])))
+                    if a_in != b_in:
+                        t_param = (pat_front_z - float(a[2])) / (float(b[2]) - float(a[2]))
+                        clipped_pts.append(
+                            (
+                                float(a[0]) + t_param * (float(b[0]) - float(a[0])),
+                                float(a[1]) + t_param * (float(b[1]) - float(a[1])),
+                            )
+                        )
+                if len(clipped_pts) >= 3:
+                    poly = sg.Polygon(clipped_pts)
+                    if poly.is_valid and poly.area > 1e-9:
+                        front_polys.append(poly)
+
+            occluded_area = (
+                float(pat_xy.intersection(so.unary_union(front_polys)).area)
+                if front_polys
+                else 0.0
+            )
+            assert occluded_area == 0.0, (
+                f"{label}: expected 0.0 mm² occluded area, got {occluded_area}"
+            )
+        finally:
+            out_3mf.unlink(missing_ok=True)
+            artwork_file = Path(preview_cfg["surface_artwork_path"])
+            artwork_file.unlink(missing_ok=True)

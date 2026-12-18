@@ -9,6 +9,7 @@ import shapely.affinity as sa
 import shapely.geometry as sg
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
+from shapely.prepared import prep
 import trimesh
 
 from core.layered_coordinate_domain import (
@@ -133,7 +134,11 @@ def build_embedded_overlay_scene(
     printable_scene = prepared_pattern.scene
     result_scene = trimesh.Scene()
     embed_depth_mm = _pattern_depth_mm(printable_scene)
-    available_depth_mm = _available_surface_depth_mm(base_mesh, footprint)
+    available_depth_mm = _available_surface_depth_mm(
+        base_mesh,
+        footprint,
+        pocket_depth_mm=embed_depth_mm,
+    )
     if embed_depth_mm > available_depth_mm + 1e-6:
         raise ModelSurfaceError(
             f"{MODEL_SURFACE_INSUFFICIENT_THICKNESS}: "
@@ -342,13 +347,13 @@ def _cut_surface_polygon_pocket(
         polygon,
         empty_error="Selected surface footprint is empty.",
     )
-    epsilon = min(0.02, max(0.002, pocket_depth_mm * 0.05))
-    protrusion_mm = _max_selected_surface_protrusion_mm(
+    epsilon = _cutter_epsilon_mm(pocket_depth_mm)
+    top_extension = _cutter_outward_reach_mm(
         base_mesh,
         footprint,
         polygon,
+        pocket_depth_mm=pocket_depth_mm,
     )
-    top_extension = epsilon + protrusion_mm
     prepared_base_mesh = prepare_model_surface_mesh_for_boolean(
         base_mesh,
         _take_ownership=True,
@@ -711,13 +716,66 @@ def _lookup_original_surface_height_2d(
     return None, "no_entry"
 
 
+_CUTTER_MAX_EPSILON_MM = 0.02
+
+
+def _cutter_epsilon_mm(pocket_depth_mm: float | None = None) -> float:
+    if pocket_depth_mm is None:
+        return _CUTTER_MAX_EPSILON_MM
+    return min(_CUTTER_MAX_EPSILON_MM, max(0.002, float(pocket_depth_mm) * 0.05))
+
+
+def _cutter_outward_reach_mm(
+    base_mesh: trimesh.Trimesh,
+    footprint: SurfaceFootprint,
+    polygon: BaseGeometry,
+    *,
+    pocket_depth_mm: float | None = None,
+) -> float:
+    """Return the verified outward cutter reach above the fitted plane over ``polygon``."""
+
+    return (
+        _max_selected_surface_protrusion_mm(base_mesh, footprint, polygon)
+        + _cutter_epsilon_mm(pocket_depth_mm)
+    )
+
+
+def _iter_geometry_coords_2d(geometry: BaseGeometry) -> list[tuple[float, float]]:
+    """Collect all 2D vertex coordinates from any Shapely geometry (outer, holes, lines, points)."""
+
+    if geometry is None or geometry.is_empty:
+        return []
+    if isinstance(geometry, sg.Point):
+        return [(float(geometry.x), float(geometry.y))]
+    if isinstance(geometry, (sg.LineString, sg.LinearRing)):
+        return [(float(coord[0]), float(coord[1])) for coord in geometry.coords]
+    if isinstance(geometry, sg.Polygon):
+        coords = [(float(coord[0]), float(coord[1])) for coord in geometry.exterior.coords]
+        for ring in geometry.interiors:
+            coords.extend((float(coord[0]), float(coord[1])) for coord in ring.coords)
+        return coords
+    if hasattr(geometry, "geoms"):
+        coords: list[tuple[float, float]] = []
+        for child in geometry.geoms:
+            coords.extend(_iter_geometry_coords_2d(child))
+        return coords
+    return []
+
+
 def _max_selected_surface_protrusion_mm(
     base_mesh: trimesh.Trimesh,
     footprint: SurfaceFootprint,
     polygon: BaseGeometry,
 ) -> float:
-    """Return max outward height of the selected original faces over ``polygon``."""
+    """Return exact analytical max outward height of the selected faces over ``polygon``.
 
+    Height is an affine function on each projected triangle, so the maximum over
+    ``triangle ∩ polygon`` (including exterior rings, hole rings, and triangle-edge
+    intersections with polygon edges) is attained at the intersection vertices.
+    """
+
+    if polygon is None or polygon.is_empty:
+        return 0.0
     if not footprint.face_indices or len(base_mesh.faces) == 0:
         return 0.0
     if any(
@@ -746,43 +804,80 @@ def _max_selected_surface_protrusion_mm(
     if not np.isfinite(global_max) or global_max <= 1e-6:
         return 0.0
 
+    if not polygon.is_valid:
+        polygon = polygon.buffer(0)
+    if polygon.is_empty:
+        return 0.0
+
     projected = _precompute_projected_triangles_2d(
         orig_tris, origin, normal, u_axis, v_axis
     )
     if projected is None:
         return 0.0
 
-    max_h = 0.0
-    delta_verts = orig_tris.reshape((-1, 3)) - origin
-    vu = delta_verts @ u_axis
-    vv = delta_verts @ v_axis
-    vh = delta_verts @ normal
-    buffered = polygon.buffer(1e-4)
-    for x_val, y_val, h_val in zip(vu, vv, vh, strict=True):
-        if float(h_val) > max_h and buffered.contains(sg.Point(float(x_val), float(y_val))):
-            max_h = float(h_val)
+    v0u, v0v, e1u, e1v, e2u, e2v, inv_denom, h0, h1, h2 = projected
+    v1u = v0u + e1u
+    v1v = v0v + e1v
+    v2u = v0u + e2u
+    v2v = v0v + e2v
+    tri_max_h = np.maximum(np.maximum(h0, h1), h2)
+    tri_min_h = np.minimum(np.minimum(h0, h1), h2)
 
-    for poly in _iter_polygon_components(polygon):
-        coords = list(poly.exterior.coords)
-        for ring in poly.interiors:
-            coords.extend(ring.coords)
-        for x_val, y_val in coords:
-            h_val, status = _lookup_original_surface_height_2d(
-                projected, float(x_val), float(y_val)
+    p_min_x, p_min_y, p_max_x, p_max_y = polygon.bounds
+    tri_min_u = np.minimum(np.minimum(v0u, v1u), v2u)
+    tri_max_u = np.maximum(np.maximum(v0u, v1u), v2u)
+    tri_min_v = np.minimum(np.minimum(v0v, v1v), v2v)
+    tri_max_v = np.maximum(np.maximum(v0v, v1v), v2v)
+    cand_mask = (
+        (tri_max_h > 1e-6)
+        & (tri_max_u >= p_min_x - 1e-7)
+        & (tri_min_u <= p_max_x + 1e-7)
+        & (tri_max_v >= p_min_y - 1e-7)
+        & (tri_min_v <= p_max_y + 1e-7)
+    )
+    cand_indices = np.flatnonzero(cand_mask)
+    if cand_indices.size == 0:
+        return 0.0
+
+    # Branch-and-bound in descending order of triangle max height.
+    order = cand_indices[np.argsort(-tri_max_h[cand_indices])]
+    prepared_polygon = prep(polygon)
+    max_h = 0.0
+    for idx in order:
+        t_max = float(tri_max_h[idx])
+        if t_max <= max_h + 1e-12:
+            break
+        tri_poly = sg.Polygon(
+            (
+                (float(v0u[idx]), float(v0v[idx])),
+                (float(v1u[idx]), float(v1v[idx])),
+                (float(v2u[idx]), float(v2v[idx])),
             )
-            if status == "hit" and h_val is not None and h_val > max_h:
-                max_h = h_val
-        p_min_x, p_min_y, p_max_x, p_max_y = poly.bounds
-        for x_val in np.linspace(p_min_x, p_max_x, num=5):
-            for y_val in np.linspace(p_min_y, p_max_y, num=5):
-                pt = sg.Point(float(x_val), float(y_val))
-                if not buffered.contains(pt):
-                    continue
-                h_val, status = _lookup_original_surface_height_2d(
-                    projected, float(x_val), float(y_val)
-                )
-                if status == "hit" and h_val is not None and h_val > max_h:
-                    max_h = h_val
+        )
+        if tri_poly.is_empty or not prepared_polygon.intersects(tri_poly):
+            continue
+        if prepared_polygon.covers(tri_poly):
+            max_h = t_max
+            break
+        inter = tri_poly.intersection(polygon)
+        coords = _iter_geometry_coords_2d(inter)
+        if not coords:
+            continue
+        pts = np.asarray(coords, dtype=np.float64)
+        du = pts[:, 0] - float(v0u[idx])
+        dv = pts[:, 1] - float(v0v[idx])
+        inv_d = float(inv_denom[idx])
+        alpha = (du * float(e2v[idx]) - dv * float(e2u[idx])) * inv_d
+        beta = (float(e1u[idx]) * dv - float(e1v[idx]) * du) * inv_d
+        heights = (
+            (1.0 - alpha - beta) * float(h0[idx])
+            + alpha * float(h1[idx])
+            + beta * float(h2[idx])
+        )
+        local_max = float(np.max(heights))
+        local_max = min(max(local_max, float(tri_min_h[idx])), t_max)
+        if local_max > max_h:
+            max_h = local_max
 
     return min(max(0.0, max_h), max(0.0, global_max))
 
@@ -790,6 +885,8 @@ def _max_selected_surface_protrusion_mm(
 def _available_surface_depth_mm(
     base_mesh: trimesh.Trimesh,
     footprint: SurfaceFootprint,
+    *,
+    pocket_depth_mm: float | None = None,
 ) -> float:
     vertices = np.asarray(base_mesh.vertices, dtype=np.float64)
     normal = np.asarray(footprint.frame.normal, dtype=np.float64)
@@ -831,7 +928,7 @@ def _available_surface_depth_mm(
     )
     use_face_mask = bool(mapped_face_indices)
     projected_orig_tris = None
-    cutter_outward_reach_mm = 0.02
+    cutter_outward_reach_mm = _cutter_epsilon_mm(pocket_depth_mm)
     if has_valid_orig_faces:
         orig_tris = vertices[
             np.asarray(base_mesh.faces, dtype=np.int64)[list(mapped_face_indices)]
@@ -839,8 +936,11 @@ def _available_surface_depth_mm(
         projected_orig_tris = _precompute_projected_triangles_2d(
             orig_tris, origin, normal, u_axis, v_axis
         )
-        cutter_outward_reach_mm = (
-            _max_selected_surface_protrusion_mm(base_mesh, footprint, polygon) + 0.02
+        cutter_outward_reach_mm = _cutter_outward_reach_mm(
+            base_mesh,
+            footprint,
+            polygon,
+            pocket_depth_mm=pocket_depth_mm,
         )
 
     if len(base_mesh.faces) > 0 and base_mesh.is_watertight:

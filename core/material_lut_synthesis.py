@@ -15,12 +15,20 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import re
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import numpy as np
 
 from config import MATERIALS_DIR
+from core.lumina_3mf_metadata import (
+    MAX_LABEL_LENGTH,
+    MaterialExportIdentity,
+    StageAOpticalProfile,
+    normalize_nfc,
+)
 
 # Re-export solver symbols so existing imports keep working
 from core.material_color_solver import (  # noqa: F401
@@ -234,6 +242,145 @@ def validate_stage_a_solver_parameters(
     return E, k, C0_white
 
 
+_PACKAGE_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_CONTENT_HASH_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+def _extract_optional_non_negative_triple(raw_value: Any) -> tuple[float, float, float] | None:
+    """Return a 3-tuple of finite non-negative floats (unbounded above) or None."""
+    if not isinstance(raw_value, (list, tuple)) or len(raw_value) != 3:
+        return None
+    out: list[float] = []
+    for item in raw_value:
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            return None
+        num = float(item)
+        if not math.isfinite(num) or num < 0.0:
+            return None
+        out.append(num)
+    return (out[0], out[1], out[2])
+
+
+def _extract_optional_black_c0(stage_a: Any) -> tuple[float, float, float] | None:
+    """Extract real black substrate C0 from Stage A JSON; never fabricate [0, 0, 0]."""
+    if not isinstance(stage_a, dict):
+        return None
+    raw_black: Any = None
+    parameters = stage_a.get("parameters")
+    if isinstance(parameters, dict):
+        substrates = parameters.get("substrates")
+        if isinstance(substrates, list):
+            for substrate in substrates:
+                if (
+                    isinstance(substrate, dict)
+                    and substrate.get("substrate_id") == "black"
+                ):
+                    raw_black = substrate.get("C0")
+                    break
+    if raw_black is None:
+        fitted_substrates = stage_a.get("fitted_substrates")
+        if isinstance(fitted_substrates, dict):
+            black_fitted = fitted_substrates.get("black")
+            if isinstance(black_fitted, dict):
+                raw_black = black_fitted.get("C0")
+    return _extract_optional_non_negative_triple(raw_black)
+
+
+def _resolve_material_export_identity(
+    *,
+    root: Path,
+    material_dir: Path,
+    directory_name: str,
+    material_name: str,
+    archive: dict[str, Any],
+    stage_a: Any,
+    e_vec: np.ndarray,
+    k_vec: np.ndarray,
+    white_c0: np.ndarray,
+) -> MaterialExportIdentity:
+    """Capture real revision identity and shareable Stage A snapshot at load time.
+
+    Never fabricates ``material_id`` from directory names, display names,
+    ``filament_ids``, or estimated materials, and never fabricates ``black_c0``.
+    """
+    from core.single_stage import material_files, material_package, material_sync
+
+    content_hash = material_package._local_material_content_hash(material_dir, archive)
+    if content_hash is not None and not _CONTENT_HASH_RE.fullmatch(content_hash):
+        content_hash = None
+
+    material_id: str | None = None
+    revision_id: str | None = None
+    package_sha256: str | None = None
+    is_public_catalog = False
+
+    # 1. Check unambiguous installed sync identity matching live directory + content_hash.
+    if content_hash is not None:
+        try:
+            normalized_dir = material_files._normalize_relative_directory_name(directory_name)
+        except ValueError:
+            normalized_dir = None
+        if normalized_dir is not None:
+            sync_index = material_sync._load_material_sync_index(root)
+            installed = sync_index.get("installed")
+            if isinstance(installed, dict):
+                matches: list[tuple[str, str, str | None, bool]] = []
+                for candidate_id, raw_entry in installed.items():
+                    if not isinstance(raw_entry, dict):
+                        continue
+                    sig = material_sync._material_sync_signature(raw_entry)
+                    if sig != (normalized_dir, content_hash):
+                        continue
+                    cand_mid = str(candidate_id or "").strip()
+                    cand_rev = str(raw_entry.get("revision_id") or "").strip()
+                    if not cand_mid or not cand_rev:
+                        continue
+                    raw_pkg_sha = str(raw_entry.get("package_sha256") or "").strip().lower()
+                    cand_pkg_sha = raw_pkg_sha if _PACKAGE_SHA256_RE.fullmatch(raw_pkg_sha) else None
+                    cand_public = material_sync.catalog_material_source(raw_entry) is not None
+                    matches.append((cand_mid, cand_rev, cand_pkg_sha, cand_public))
+                if len(matches) == 1:
+                    material_id, revision_id, package_sha256, is_public_catalog = matches[0]
+
+    # 2. Fall back to explicit material_id / revision_id stored directly in material.json.
+    if material_id is None or revision_id is None:
+        raw_mid = str(archive.get("material_id") or "").strip()
+        raw_rev = str(archive.get("revision_id") or "").strip()
+        if raw_mid and raw_rev:
+            material_id = raw_mid
+            revision_id = raw_rev
+            raw_pkg_sha = str(archive.get("package_sha256") or "").strip().lower()
+            if package_sha256 is None and _PACKAGE_SHA256_RE.fullmatch(raw_pkg_sha):
+                package_sha256 = raw_pkg_sha
+
+    black_c0 = _extract_optional_black_c0(stage_a)
+    profile: StageAOpticalProfile | None = None
+    if black_c0 is not None:
+        profile = StageAOpticalProfile(
+            E=(float(e_vec[0]), float(e_vec[1]), float(e_vec[2])),
+            k_per_mm=(float(k_vec[0]), float(k_vec[1]), float(k_vec[2])),
+            white_c0=(float(white_c0[0]), float(white_c0[1]), float(white_c0[2])),
+            black_c0=black_c0,
+        )
+
+    explicit_share = bool(
+        archive.get("allow_3mf_profile_export") is True
+        or archive.get("public") is True
+    )
+    normalized_label = normalize_nfc(material_name).strip()[:MAX_LABEL_LENGTH] or None
+
+    return MaterialExportIdentity(
+        material_id=material_id,
+        revision_id=revision_id,
+        content_hash=content_hash,
+        package_sha256=package_sha256,
+        profile=profile,
+        display_label=normalized_label,
+        allow_profile_export=bool(is_public_catalog or explicit_share),
+        source_slot_key=directory_name,
+    )
+
+
 def load_material_params(
     directory_name: str,
     *,
@@ -304,6 +451,18 @@ def load_material_params(
     else:
         estimated_rgb = _linear_to_srgb_uint8(E.reshape(1, 3))[0]
 
+    export_identity = _resolve_material_export_identity(
+        root=root,
+        material_dir=material_dir,
+        directory_name=directory_name,
+        material_name=material_name,
+        archive=archive,
+        stage_a=stage_a,
+        e_vec=E,
+        k_vec=k,
+        white_c0=C0_white,
+    )
+
     return MaterialParams(
         name=material_name,
         directory_name=directory_name,
@@ -316,6 +475,7 @@ def load_material_params(
             if isinstance(archive.get("material_type"), str)
             else None
         ),
+        export_identity=export_identity,
     )
 
 
@@ -375,6 +535,18 @@ def build_material_slot_names(materials: list[MaterialParams]) -> list[str]:
         List of material names. (耗材名列表)
     """
     return [m.name for m in materials]
+
+
+def build_material_export_identities(
+    slot_names: list[str],
+    materials: list[MaterialParams],
+) -> tuple[tuple[str, MaterialExportIdentity], ...]:
+    """Build ordered (slot_name, export_identity) pairs captured at material selection."""
+    pairs: list[tuple[str, MaterialExportIdentity]] = []
+    for name, material in zip(slot_names, materials):
+        if material.export_identity is not None:
+            pairs.append((name, material.export_identity))
+    return tuple(pairs)
 
 
 def build_material_preview_colors(

@@ -20,7 +20,7 @@ import zipfile
 import json
 import copy
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, List, Dict, Mapping, Optional, cast
+from typing import TYPE_CHECKING, Any, List, Dict, Mapping, Optional, Sequence, cast
 import numpy as np
 from PIL import Image
 from fatcat_metadata_neroued import (
@@ -35,6 +35,18 @@ if TYPE_CHECKING:
 from api.structured_logging import get_logger
 from core.errors import CoatingLayerHeightError, ExternalSpoolSelectionError
 from core.export_materials import resolve_preview_color_for_slot as _resolve_preview_color_for_slot_name
+from core.lumina_3mf_metadata import (
+    LUMINA_MATERIALS_INTERNAL_PATH,
+    LUMINA_MATERIALS_MEDIA_TYPE,
+    LUMINA_MATERIALS_PART_PATH,
+    MaterialExportIdentity,
+    MaterialIdentityConflictError,
+    NativeSlotFields,
+    SlotMetadata,
+    build_lumina_materials_v2_bytes,
+    normalize_hex_colour,
+    normalize_nfc,
+)
 from core.mesh_export_parts import (
     MeshExportPartRange,
     get_mesh_export_part_ranges,
@@ -1058,6 +1070,10 @@ class Slicer3MFWriter:
         backing_planes_mm: tuple[float, ...] = (),
         metadata_date: date | None = None,
         metadata_title: str | None = None,
+        material_export_identities: Mapping[str, MaterialExportIdentity] | Sequence[tuple[str, MaterialExportIdentity]] | None = None,
+        embed_lumina_materials_metadata: bool = True,
+        include_private_material_profiles: bool = False,
+        lumina_materials_mode: str = "planar_single_plate",
     ):
         """Initialize a writer for an exact native target or saved user project.
         初始化使用精确原生目标或已保存用户项目的 3MF 写入器。
@@ -1125,6 +1141,23 @@ class Slicer3MFWriter:
         self._material_types = dict(material_types or {})
         self.external_spool_material = external_spool_material
         self._native_filament_profiles = dict(native_filament_profiles or {})
+        self._material_export_identities: dict[str, MaterialExportIdentity] = {}
+        self.embed_lumina_materials_metadata = bool(embed_lumina_materials_metadata)
+        self.include_private_material_profiles = bool(include_private_material_profiles)
+        self.lumina_materials_mode = str(lumina_materials_mode or "planar_single_plate")
+        if material_export_identities is not None:
+            pairs = (
+                material_export_identities.items()
+                if isinstance(material_export_identities, Mapping)
+                else material_export_identities
+            )
+            for mat_name, mat_identity in pairs:
+                if mat_identity is not None:
+                    _register_material_identity(
+                        self._material_export_identities,
+                        str(mat_name),
+                        mat_identity,
+                    )
         self.device_profile_id = str(device_profile_id or "").strip() or None
         self.build_plate_id = str(build_plate_id or "").strip() or None
         (
@@ -1210,6 +1243,13 @@ class Slicer3MFWriter:
 
         metadata = getattr(mesh, "metadata", {}) or {}
         material_name = str(metadata.get("bambu_material_name") or name)
+        mesh_identity = metadata.get("lumina_material_identity")
+        if isinstance(mesh_identity, MaterialExportIdentity):
+            _register_material_identity(
+                self._material_export_identities,
+                material_name,
+                mesh_identity,
+            )
         self.objects.extend(
             _expand_mesh_export_entries(
                 mesh=mesh,
@@ -1484,6 +1524,11 @@ class Slicer3MFWriter:
                     ensure_ascii=False,
                 ),
             )
+        self._maybe_attach_lumina_materials_metadata(
+            model_metadata=model_metadata,
+            project_settings=project.settings,
+            material_palette=material_palette,
+        )
         root_model = model_metadata.get("root_model")
         if not isinstance(root_model, dict):
             raise RuntimeError(
@@ -1505,6 +1550,79 @@ class Slicer3MFWriter:
             },
         )
         return self.output_path
+
+    def _maybe_attach_lumina_materials_metadata(
+        self,
+        *,
+        model_metadata: dict[str, Any],
+        project_settings: Mapping[str, Any],
+        material_palette: list[tuple[str, tuple[int, int, int]]],
+    ) -> None:
+        """Build and attach Metadata/lumina_materials.json v2 for single-plate planar exports."""
+        if (
+            not self.embed_lumina_materials_metadata
+            or self.enable_relief
+            or not self._material_export_identities
+        ):
+            return
+
+        slot_count = _determine_native_slot_count(project_settings)
+        if slot_count <= 0:
+            return
+
+        slot_entries: list[SlotMetadata] = []
+        for slot_index_0based, (material_name, _rgb) in enumerate(material_palette):
+            if slot_index_0based >= slot_count:
+                break
+            identity = self._material_export_identities.get(material_name)
+            if identity is None:
+                continue
+            native = _extract_native_slot_fields(project_settings, slot_index_0based)
+            if native.is_empty():
+                continue
+            ref = identity.to_material_ref()
+            profile = (
+                identity.profile
+                if identity.profile is not None
+                and (identity.allow_profile_export or self.include_private_material_profiles)
+                else None
+            )
+            if ref is None and profile is None:
+                continue
+            slot_entries.append(
+                SlotMetadata(
+                    slot_1based=slot_index_0based + 1,
+                    role="physical",
+                    native=native,
+                    ref=ref,
+                    profile=profile,
+                    label=identity.display_label,
+                )
+            )
+
+        if not slot_entries:
+            return
+
+        build_result = build_lumina_materials_v2_bytes(
+            mode=self.lumina_materials_mode,
+            slot_count=slot_count,
+            slots=slot_entries,
+        )
+        if build_result.payload_bytes is None:
+            log.debug(
+                "Omitted Metadata/lumina_materials.json",
+                extra={
+                    "event": "bambu_3mf_lumina_materials_omitted",
+                    "path": self.output_path,
+                    "reason": str(build_result.omitted_reason or "unknown"),
+                },
+            )
+            return
+
+        _attach_lumina_materials_metadata_part(
+            model_metadata,
+            build_result.payload_bytes.decode("utf-8"),
+        )
 
     @staticmethod
     def _create_document_builder() -> n3mf.DocumentBuilder:
@@ -2245,6 +2363,97 @@ def _attach_coating_alignment_metadata_part(
         content_types.append({"extension": "json", "media_type": "application/json"})
 
 
+def _register_material_identity(
+    registry: dict[str, MaterialExportIdentity],
+    material_name: str,
+    identity: MaterialExportIdentity,
+) -> None:
+    """Register one material identity per exported name and reject conflicting revisions."""
+    existing = registry.get(material_name)
+    if existing is None:
+        registry[material_name] = identity
+        return
+    same_identity = existing.identity_fingerprint() == identity.identity_fingerprint()
+    same_profile = existing.profile == identity.profile
+    same_source = (
+        existing.source_slot_key is None
+        or identity.source_slot_key is None
+        or existing.source_slot_key == identity.source_slot_key
+    )
+    if not same_identity or (not same_source and not same_profile):
+        raise MaterialIdentityConflictError(
+            f"Conflicting material revisions share exported slot name {material_name!r}: "
+            f"{existing.identity_fingerprint()} vs {identity.identity_fingerprint()}"
+        )
+
+
+def _determine_native_slot_count(project_settings: Mapping[str, Any]) -> int:
+    """Return the final native slot count from finalized project_settings arrays."""
+    count = 0
+    for key in ("filament_colour", "filament_type", "filament_settings_id", "filament_ids"):
+        raw_array = project_settings.get(key)
+        if isinstance(raw_array, list):
+            count = max(count, len(raw_array))
+    return count
+
+
+def _extract_native_slot_fields(
+    project_settings: Mapping[str, Any],
+    slot_index_0based: int,
+) -> NativeSlotFields:
+    """Copy all populated native fields for one 0-based slot from finalized project_settings."""
+    def _clean_text(key: str) -> str | None:
+        raw_array = project_settings.get(key)
+        if not isinstance(raw_array, list) or slot_index_0based >= len(raw_array):
+            return None
+        raw_val = raw_array[slot_index_0based]
+        if not isinstance(raw_val, str):
+            return None
+        cleaned = normalize_nfc(raw_val).strip()
+        return cleaned if cleaned else None
+
+    raw_colour = _clean_text("filament_colour")
+    normalized_colour = normalize_hex_colour(raw_colour) if raw_colour is not None else None
+    return NativeSlotFields(
+        filament_type=_clean_text("filament_type"),
+        filament_settings_id=_clean_text("filament_settings_id"),
+        filament_ids=_clean_text("filament_ids"),
+        filament_colour=normalized_colour,
+    )
+
+
+def _attach_lumina_materials_metadata_part(
+    model_metadata: dict[str, Any],
+    content: str,
+) -> None:
+    """Attach Metadata/lumina_materials.json once and ensure valid .json content type."""
+    parts = model_metadata.setdefault("parts", [])
+    if any(
+        isinstance(part, Mapping)
+        and str(part.get("path") or "").lstrip("/").lower() == LUMINA_MATERIALS_PART_PATH.lower()
+        for part in parts
+    ):
+        raise ValueError(f"Duplicate 3MF metadata part: {LUMINA_MATERIALS_PART_PATH}")
+
+    parts.append({
+        "path": LUMINA_MATERIALS_INTERNAL_PATH,
+        "media_type": LUMINA_MATERIALS_MEDIA_TYPE,
+        "content": content,
+    })
+
+    content_types = model_metadata.setdefault("content_types", [])
+    for item in content_types:
+        if isinstance(item, Mapping) and str(item.get("extension") or "").lower() == "json":
+            existing_media_type = str(item.get("media_type") or "").strip().lower()
+            if existing_media_type != LUMINA_MATERIALS_MEDIA_TYPE:
+                raise ValueError(
+                    "Conflicting [Content_Types].xml registration for .json: "
+                    f"expected {LUMINA_MATERIALS_MEDIA_TYPE!r}, got {item.get('media_type')!r}"
+                )
+            return
+    content_types.append({"extension": "json", "media_type": LUMINA_MATERIALS_MEDIA_TYPE})
+
+
 def _extract_coating_alignment_entries(raw: object) -> list[dict[str, Any]]:
     if not isinstance(raw, Mapping):
         return []
@@ -2484,6 +2693,10 @@ def export_scene_with_slicer_metadata(
     external_spool_material: str | None = None,
     coating_height_mm: float = 0.0,
     backing_planes_mm: tuple[float, ...] = (),
+    material_export_identities: Mapping[str, MaterialExportIdentity] | Sequence[tuple[str, MaterialExportIdentity]] | None = None,
+    embed_lumina_materials_metadata: bool = True,
+    include_private_material_profiles: bool = False,
+    lumina_materials_mode: str = "planar_single_plate",
 ):
     """Export a Trimesh scene as the selected slicer's native 3MF project.
     将 Trimesh 场景导出为所选切片软件的原生 3MF 工程。
@@ -2639,6 +2852,10 @@ def export_scene_with_slicer_metadata(
         color_height_mm=float(color_height_mm),
         face_orientation=face_orientation,
         backing_infill_density_percent=backing_infill_density_percent,
+        material_export_identities=material_export_identities,
+        embed_lumina_materials_metadata=bool(embed_lumina_materials_metadata and not enable_relief),
+        include_private_material_profiles=include_private_material_profiles,
+        lumina_materials_mode=lumina_materials_mode,
     )
     if resolved_project_slot_names:
         writer._set_project_palette(resolved_project_slot_names, preview_colors, source_slot_indices)

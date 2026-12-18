@@ -28,6 +28,7 @@ from config import ModelingMode
 from core.material_cache import ALLOWED_GRID_RESOLUTIONS, DEFAULT_GRID_RESOLUTION
 from core.material_lut_provider import load_materials
 from core.material_lut_synthesis import (
+    build_material_export_identities,
     build_material_preview_colors,
     build_material_slot_names,
     infer_material_archive_base_channel_idx,
@@ -229,6 +230,7 @@ def _apply_material_archive_branch(
         name: material.material_type
         for name, material in zip(slot_names, materials)
     }
+    ctx["material_export_identities"] = build_material_export_identities(slot_names, materials)
     ctx["preview_colors"] = preview_colors
     ctx["color_layers"] = material_layer_count
     ctx["layer_height_mm"] = material_layer_height

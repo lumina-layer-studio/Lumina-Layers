@@ -219,6 +219,11 @@ def run(ctx: dict) -> dict:
             backing_output="separate_project" if plan.split_backing else "same_project",
             external_spool_material=ctx.get("external_spool_material"),
             native_filament_profiles=ctx.get("native_filament_profiles"),
+            **(
+                {"material_export_identities": ctx["material_export_identities"]}
+                if ctx.get("material_export_identities")
+                else {}
+            ),
             settings=print_settings,
             color_mode=color_mode,
             printer_id=ctx.get("printer_id", "bambu-h2d"),

@@ -2454,6 +2454,11 @@ def _run_vector_branch(ctx: dict) -> dict:
             backing_output="separate_project" if plan.split_backing else "same_project",
             external_spool_material=ctx.get("external_spool_material"),
             native_filament_profiles=ctx.get("native_filament_profiles"),
+            **(
+                {"material_export_identities": ctx["material_export_identities"]}
+                if ctx.get("material_export_identities")
+                else {}
+            ),
             enable_base_layer_height_modifier=plan.backing.layer_modifier,
             enable_wipe_tower_auto_placement=bool(
                 ctx.get("enable_wipe_tower_auto_placement", True)

@@ -1,0 +1,83 @@
+"""Single-source pure-Python protocol module for Lumina 3MF v2 material metadata."""
+
+from __future__ import annotations
+
+from .codec import (
+    build_lumina_materials_v2_bytes,
+    parse_lumina_materials_bytes,
+    read_lumina_materials_from_3mf_bytes,
+)
+from .optics import (
+    StackEvaluationResult,
+    StageALayer,
+    evaluate_stage_a_stack,
+    linear_to_display_rgb,
+)
+from .schema import (
+    LUMINA_MATERIALS_V2_JSON_SCHEMA,
+    normalize_hex_colour,
+    normalize_nfc,
+    parse_strict_json_bytes,
+    serialize_v2_document_dict,
+    validate_v2_document_dict,
+)
+from .types import (
+    LINEAR_SRGB_SPACE,
+    LUMINA_MATERIALS_INTERNAL_PATH,
+    LUMINA_MATERIALS_MAX_BYTES,
+    LUMINA_MATERIALS_MEDIA_TYPE,
+    LUMINA_MATERIALS_PART_PATH,
+    LUMINA_MATERIALS_SCHEMA,
+    LUMINA_MATERIALS_SCHEMA_VERSION,
+    MAX_ID_LENGTH,
+    MAX_LABEL_LENGTH,
+    MAX_SLOTS,
+    STAGE_A_MODEL_ID,
+    BuildResult,
+    LuminaMaterialsDocument,
+    MaterialExportIdentity,
+    MaterialIdentityConflictError,
+    MaterialRef,
+    NativeSlotFields,
+    ParsedMaterialsResult,
+    SlotMetadata,
+    StageAOpticalProfile,
+    ValidationError,
+)
+
+__all__ = [
+    "BuildResult",
+    "LINEAR_SRGB_SPACE",
+    "LUMINA_MATERIALS_INTERNAL_PATH",
+    "LUMINA_MATERIALS_MAX_BYTES",
+    "LUMINA_MATERIALS_MEDIA_TYPE",
+    "LUMINA_MATERIALS_PART_PATH",
+    "LUMINA_MATERIALS_SCHEMA",
+    "LUMINA_MATERIALS_SCHEMA_VERSION",
+    "LUMINA_MATERIALS_V2_JSON_SCHEMA",
+    "LuminaMaterialsDocument",
+    "MAX_ID_LENGTH",
+    "MAX_LABEL_LENGTH",
+    "MAX_SLOTS",
+    "MaterialExportIdentity",
+    "MaterialIdentityConflictError",
+    "MaterialRef",
+    "NativeSlotFields",
+    "ParsedMaterialsResult",
+    "STAGE_A_MODEL_ID",
+    "SlotMetadata",
+    "StackEvaluationResult",
+    "StageALayer",
+    "StageAOpticalProfile",
+    "ValidationError",
+    "build_lumina_materials_v2_bytes",
+    "evaluate_stage_a_stack",
+    "linear_to_display_rgb",
+    "normalize_hex_colour",
+    "normalize_nfc",
+    "parse_lumina_materials_bytes",
+    "parse_strict_json_bytes",
+    "read_lumina_materials_from_3mf_bytes",
+    "serialize_v2_document_dict",
+    "validate_v2_document_dict",
+]

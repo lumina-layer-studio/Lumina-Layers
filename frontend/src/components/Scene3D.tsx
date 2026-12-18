@@ -968,6 +968,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
     setSceneAttempt((attempt) => attempt + 1);
   };
   const [surfaceSelectorAttempt, setSurfaceSelectorAttempt] = useState(0);
+  const [surfaceSelectorDismissed, setSurfaceSelectorDismissed] = useState(false);
   const [surfaceSelectorError, setSurfaceSelectorError] = useState<{
     kind: "load" | "render";
     stale: boolean;
@@ -984,6 +985,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   }, []);
   const retrySurfaceSelector = useCallback(() => {
     retryDomain("modelSurface3d");
+    setSurfaceSelectorDismissed(false);
     setSurfaceSelectorError(null);
     setSurfaceSelectorAttempt((attempt) => attempt + 1);
   }, []);
@@ -991,7 +993,6 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
     window.location.reload();
   }, []);
   const modelSurfaceEnabled = useConverterStore((s) => s.modelSurfaceEnabled);
-  const setModelSurfaceEnabled = useConverterStore((s) => s.setModelSurfaceEnabled);
   const modelSurfaceFile = useConverterStore((s) => s.modelSurfaceFile);
   const modelSurfacePreviewUrl = useConverterStore((s) => s.modelSurfacePreviewUrl);
   const modelSurfaceSelectionId = useConverterStore((s) => s.modelSurfaceSelectionId);
@@ -1091,8 +1092,12 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const selectedFridgeMagnetId = useConverterStore((s) => s.selectedFridgeMagnetId);
   const selectFridgeMagnet = useConverterStore((s) => s.selectFridgeMagnet);
   const updateFridgeMagnetCenter = useConverterStore((s) => s.updateFridgeMagnetCenter);
+  useEffect(() => {
+    setSurfaceSelectorDismissed(false);
+  }, [modelSurfaceEnabled, modelSurfacePreviewUrl, modelSurfaceFile, modelSurfaceModelFileId]);
   const showModelSurfaceSelector =
     modelSurfaceEnabled &&
+    !surfaceSelectorDismissed &&
     Boolean(modelSurfacePreviewUrl) &&
     Boolean(modelSurfaceFile) &&
     batchPreviewItems.length === 0;
@@ -1949,8 +1954,8 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
             label={t("common_close")}
             onClick={() => {
               setSurfaceSelectorError(null);
+              setSurfaceSelectorDismissed(true);
               resetFailedDomain("modelSurface3d");
-              setModelSurfaceEnabled(false);
             }}
           />
         </div>

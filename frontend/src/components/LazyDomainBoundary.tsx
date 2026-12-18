@@ -10,15 +10,18 @@ import {
   type DomainId,
 } from "../domains/loaderRegistry";
 import { useDialogFocusTrap } from "../hooks/useDialogFocusTrap";
+import { useTopModalEscape } from "../hooks/useTopModalEscape";
 import Button from "./ui/Button";
 
 export type LazyBoundaryVariant = "panel" | "widget" | "overlay" | "canvas3d";
+export type LazyOverlayModalOwner = "startup-announcement";
 
 interface OverlayPendingShellProps {
   delayMs?: number;
   dismissLabel: string;
   dismissOnEscape?: boolean;
   dismissibleWhilePending?: boolean;
+  modalOwner?: LazyOverlayModalOwner;
   onDismiss?: () => void;
   fallback?: ReactNode;
 }
@@ -35,12 +38,15 @@ function OverlayPendingShell({
   dismissLabel,
   dismissOnEscape = true,
   dismissibleWhilePending = true,
+  modalOwner,
   onDismiss,
   fallback,
 }: OverlayPendingShellProps) {
   const { t } = useI18n();
+  const containerRef = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(Boolean(fallback));
   const pendingDismiss = dismissibleWhilePending ? onDismiss : undefined;
+  const shouldRenderShell = !dismissibleWhilePending || visible || Boolean(fallback);
 
   useEffect(() => {
     if (fallback) {
@@ -51,65 +57,72 @@ function OverlayPendingShell({
     return () => window.clearTimeout(timer);
   }, [delayMs, fallback]);
 
-  useEffect(() => {
-    if (!pendingDismiss || !dismissOnEscape) return;
-    const mountedAt = typeof performance !== "undefined" ? performance.now() : 0;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-      if (typeof event.timeStamp === "number" && event.timeStamp > 0 && event.timeStamp < mountedAt) {
-        return;
-      }
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
+  useDialogFocusTrap(containerRef, shouldRenderShell, {
+    initialFocus: (container) =>
+      container.querySelector<HTMLElement>("button:not([disabled])") ?? container,
+  });
+
+  useTopModalEscape(
+    Boolean(pendingDismiss && dismissOnEscape) || !dismissibleWhilePending,
+    () => {
+      if (pendingDismiss && dismissOnEscape) {
         pendingDismiss();
       }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [pendingDismiss, dismissOnEscape]);
+    },
+    { priority: !dismissibleWhilePending ? 80 : 50 },
+  );
 
-  if (!visible && !fallback) {
+  if (!shouldRenderShell) {
     return null;
   }
 
+  const showCard = visible || Boolean(fallback);
+
   return (
     <div
-      role="status"
-      aria-live="polite"
+      ref={containerRef}
+      role={dismissibleWhilePending ? "status" : "dialog"}
+      aria-modal={!dismissibleWhilePending ? "true" : undefined}
+      aria-live={dismissibleWhilePending ? "polite" : undefined}
+      aria-busy="true"
+      aria-label={!dismissibleWhilePending ? t("common_loading") : undefined}
+      tabIndex={-1}
       data-lazy-placeholder="true"
       data-testid="lazy-overlay-pending"
-      className="fixed inset-0 z-[70] flex items-center justify-center backdrop-blur-[1px]"
+      data-startup-announcement={modalOwner === "startup-announcement" ? "true" : undefined}
+      className="fixed inset-0 z-[70] flex items-center justify-center backdrop-blur-[1px] focus:outline-none"
     >
-      <div
-        className="flex items-center gap-3 rounded-xl border px-4 py-3 text-sm shadow-lg"
-        style={{
-          background: "var(--surface-panel-strong)",
-          borderColor: "var(--surface-outline)",
-          color: "var(--surface-text-muted)",
-        }}
-      >
-        {fallback ? (
-          fallback
-        ) : (
-          <>
-            <span
-              aria-hidden="true"
-              className="h-4 w-4 animate-spin rounded-full border-2 border-blue-500/30 border-t-blue-500"
+      {showCard && (
+        <div
+          className="flex items-center gap-3 rounded-xl border px-4 py-3 text-sm shadow-lg"
+          style={{
+            background: "var(--surface-panel-strong)",
+            borderColor: "var(--surface-outline)",
+            color: "var(--surface-text-muted)",
+          }}
+        >
+          {fallback ? (
+            fallback
+          ) : (
+            <>
+              <span
+                aria-hidden="true"
+                className="h-4 w-4 animate-spin rounded-full border-2 border-blue-500/30 border-t-blue-500"
+              />
+              <span>{t("common_loading")}</span>
+            </>
+          )}
+          {pendingDismiss && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              label={dismissLabel}
+              onClick={pendingDismiss}
             />
-            <span>{t("common_loading")}</span>
-          </>
-        )}
-        {pendingDismiss && (
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            label={dismissLabel}
-            onClick={pendingDismiss}
-          />
-        )}
-      </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -185,6 +198,7 @@ export interface OverlayErrorShellProps {
   reloadLabel: string;
   dismissLabel: string;
   dismissOnEscape?: boolean;
+  modalOwner?: LazyOverlayModalOwner;
   showReload: boolean;
   onRetry: () => void;
   onReload: () => void;
@@ -198,6 +212,7 @@ export function OverlayErrorShell({
   reloadLabel,
   dismissLabel,
   dismissOnEscape = true,
+  modalOwner,
   showReload,
   onRetry,
   onReload,
@@ -210,23 +225,15 @@ export function OverlayErrorShell({
       container.querySelector<HTMLElement>("button:not([disabled])") ?? container,
   });
 
-  useEffect(() => {
-    if (!onDismiss || !dismissOnEscape) return;
-    const mountedAt = typeof performance !== "undefined" ? performance.now() : 0;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-      if (typeof event.timeStamp === "number" && event.timeStamp > 0 && event.timeStamp < mountedAt) {
-        return;
-      }
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
+  useTopModalEscape(
+    Boolean(onDismiss && dismissOnEscape) || !dismissOnEscape,
+    () => {
+      if (onDismiss && dismissOnEscape) {
         onDismiss();
       }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onDismiss, dismissOnEscape]);
+    },
+    { priority: 90 },
+  );
 
   return (
     <div
@@ -238,6 +245,7 @@ export function OverlayErrorShell({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
+        data-startup-announcement={modalOwner === "startup-announcement" ? "true" : undefined}
         tabIndex={-1}
         className="w-full max-w-sm rounded-2xl border p-5 text-center shadow-2xl focus:outline-none"
         style={{
@@ -299,6 +307,7 @@ interface ErrorBoundaryInnerProps {
   reloadLabel: string;
   dismissLabel: string;
   dismissOnEscape?: boolean;
+  modalOwner?: LazyOverlayModalOwner;
   onDismiss?: () => void;
   onRetry?: () => void;
   onError?: (error: Error) => void;
@@ -505,6 +514,7 @@ class LazyErrorBoundaryInner extends Component<
             reloadLabel={this.props.reloadLabel}
             dismissLabel={this.props.dismissLabel}
             dismissOnEscape={this.props.dismissOnEscape}
+            modalOwner={this.props.modalOwner}
             showReload={showReload}
             onRetry={this.handleRetry}
             onReload={this.handleReload}
@@ -604,6 +614,7 @@ export interface LazyDomainBoundaryProps {
    * overlays so only actual load failures (`OverlayErrorShell`) expose `onDismiss`.
    */
   dismissibleWhilePending?: boolean;
+  modalOwner?: LazyOverlayModalOwner;
   onRetry?: () => void;
   onError?: (error: Error) => void;
 }
@@ -621,6 +632,7 @@ export function LazyDomainBoundary({
   dismissLabel,
   dismissOnEscape = true,
   dismissibleWhilePending = true,
+  modalOwner,
   onRetry,
   onError,
 }: LazyDomainBoundaryProps) {
@@ -633,6 +645,7 @@ export function LazyDomainBoundary({
         dismissLabel={resolvedDismissLabel}
         dismissOnEscape={dismissOnEscape}
         dismissibleWhilePending={dismissibleWhilePending}
+        modalOwner={modalOwner}
         fallback={fallback}
       />
     ) : (
@@ -652,6 +665,7 @@ export function LazyDomainBoundary({
       reloadLabel={t("lazy_domain_reload_app")}
       dismissLabel={resolvedDismissLabel}
       dismissOnEscape={dismissOnEscape}
+      modalOwner={modalOwner}
       onDismiss={onDismiss}
       onRetry={onRetry}
       onError={onError}

@@ -249,6 +249,11 @@ vi.mock("@react-three/fiber", () => ({
 }));
 
 // Must import Scene3D after mocks are set up
+import {
+  registerDomainLoaders,
+  resetDomainRegistryForTests,
+} from "../domains/loaderRegistry";
+import { DEFAULT_DOMAIN_LOADERS } from "../domains/defaultLoaders";
 import Scene3D from "../components/Scene3D";
 import { computePreviewCameraOrbitConfig, computeScaledPreviewBounds } from "../utils/previewSpace";
 
@@ -1692,6 +1697,49 @@ beforeEach(() => {
 
       expect(window.__luminaCameraDebug).toBeUndefined();
       expect(debugRef).toBeTypeOf("function");
+    });
+  });
+
+  describe("modelSurface3d load failure close decoupling", () => {
+    it("dismisses the surface selector error overlay without calling setModelSurfaceEnabled(false) or resetting preview and color remaps", async () => {
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+      resetDomainRegistryForTests({ keepLoaders: true });
+      registerDomainLoaders({
+        modelSurface3d: () =>
+          Promise.reject(new Error("ChunkLoadError: failed to fetch modelSurface3d")) as never,
+      });
+
+      const modelFile = new File(["solid cube\nendsolid cube"], "cube.stl", {
+        type: "model/stl",
+      });
+      useConverterStore.setState({
+        modelSurfaceEnabled: true,
+        modelSurfaceFile: modelFile,
+        modelSurfacePreviewUrl: "blob:cube-preview",
+        sessionId: "session-preserve-preview",
+        previewGlbUrl: "/api/files/preserved-preview.glb",
+        colorRemapMap: { "#ff0000": "#00ff00" },
+      });
+
+      try {
+        render(<Scene3D />);
+
+        const errorBanner = await screen.findByTestId("model-surface-selector-error");
+        expect(errorBanner).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole("button", { name: "common_close" }));
+
+        expect(screen.queryByTestId("model-surface-selector-error")).not.toBeInTheDocument();
+        const state = useConverterStore.getState();
+        expect(state.modelSurfaceEnabled).toBe(true);
+        expect(state.sessionId).toBe("session-preserve-preview");
+        expect(state.previewGlbUrl).toBe("/api/files/preserved-preview.glb");
+        expect(state.colorRemapMap).toEqual({ "#ff0000": "#00ff00" });
+      } finally {
+        resetDomainRegistryForTests();
+        registerDomainLoaders(DEFAULT_DOMAIN_LOADERS);
+        consoleError.mockRestore();
+      }
     });
   });
 });

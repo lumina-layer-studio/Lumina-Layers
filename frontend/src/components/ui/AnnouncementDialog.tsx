@@ -1,9 +1,9 @@
 import CloseButton from "./CloseButton";
-import { useEffect } from "react";
 import type { JSX } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "../../i18n/context";
 import type { AnnouncementEntry, LocalizedText } from "../../data/announcements";
+import { useTopModalEscape } from "../../hooks/useTopModalEscape";
 import Button from "./Button";
 
 export interface AnnouncementDialogProps {
@@ -29,25 +29,7 @@ export default function AnnouncementDialog({
   const { t, lang } = useI18n();
   const localize = (text: LocalizedText): string => (lang === "en" ? text.en : text.zh);
 
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
-        onClose();
-      }
-    };
-
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [open, onClose]);
+  useTopModalEscape(open, onClose, { priority: 100 });
 
   const resolvedEntries: AnnouncementEntry[] =
     entries && entries.length > 0 ? entries : entry ? [entry] : [];
@@ -70,6 +52,7 @@ export default function AnnouncementDialog({
       <div
         role="dialog"
         aria-modal="true"
+        data-startup-announcement="true"
         aria-label={t("announcement_title")}
         className="relative mx-4 flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border shadow-2xl"
         style={{

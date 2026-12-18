@@ -25,6 +25,7 @@ import type { LocalLutVersion } from "../../api/types";
 import { LazyDomainBoundary } from "../LazyDomainBoundary";
 import { LazyResourceCatalogPanel, prefetchTab } from "../lazyDomains";
 import { useCloudSearchFocusHandoff } from "../../hooks/useCloudSearchFocusHandoff";
+import { useTopModalEscape } from "../../hooks/useTopModalEscape";
 import ResourceLibraryEmpty from "./ResourceLibraryEmpty";
 import TransientBanner from "./TransientBanner";
 import { useWidgetStore } from "../../stores/widgetStore";
@@ -221,21 +222,22 @@ export default function LutPickerDialog({
     [beginCloudFocusHandoff],
   );
 
-  // Keyboard: Escape → cancel; Tab → trap focus inside dialog
+  // Keyboard: Escape → cancel (top-most modal only); Tab → trap focus inside dialog
+  useTopModalEscape(open, () => {
+    if (document.querySelector("[data-resource-dialog]")) return false;
+    if (cloudOpen) {
+      setCatalogSource(null);
+      window.setTimeout(() => searchRef.current?.focus(), 0);
+    } else {
+      onCancel();
+    }
+  });
 
   useEffect(() => {
     if (!open) return undefined;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (document.querySelector("[data-resource-dialog]")) return;
-      if (e.key === "Escape") {
-        e.preventDefault();
-        if (cloudOpen) {
-          setCatalogSource(null);
-          window.setTimeout(() => searchRef.current?.focus(), 0);
-        } else onCancel();
-        return;
-      }
       if (e.key !== "Tab") return;
       const container = dialogRef.current;
       if (!container) return;

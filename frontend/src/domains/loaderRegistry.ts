@@ -272,24 +272,28 @@ export function loadDomain<K extends DomainId>(
 
   const tracked = promise.then(
     (mod) => {
-      if (rec.inFlight === tracked) {
+      const isCurrent = records.get(domainId) === rec && rec.generation === generationAtStart;
+      if (isCurrent && rec.inFlight === tracked) {
         rec.inFlight = null;
         rec.inFlightHasConsumer = false;
       }
-      rec.resolved = mod;
-      rec.status = "loaded";
-      rec.error = null;
-      rec.staleAssetLikely = false;
-      publishSnapshot(domainId, rec);
+      if (isCurrent) {
+        rec.resolved = mod;
+        rec.status = "loaded";
+        rec.error = null;
+        rec.staleAssetLikely = false;
+        publishSnapshot(domainId, rec);
+      }
       return mod;
     },
     (err) => {
+      const isCurrent = records.get(domainId) === rec && rec.generation === generationAtStart;
       const hadConsumer = rec.inFlightHasConsumer;
-      if (rec.inFlight === tracked) {
+      if (isCurrent && rec.inFlight === tracked) {
         rec.inFlight = null;
         rec.inFlightHasConsumer = false;
       }
-      if (rec.generation === generationAtStart) {
+      if (isCurrent) {
         if (hadConsumer) {
           rec.status = "error";
           rec.error = err;

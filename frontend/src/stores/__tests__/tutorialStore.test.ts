@@ -341,5 +341,31 @@ describe("tutorialStore", () => {
 
     expect(localStorage.getItem(TUTORIAL_WORKSPACE_STORAGE_KEY)).toBeNull();
   });
+
+  it("blocks manual startTour from overwriting an active mandatory first-run welcome", () => {
+    useTutorialStore.getState().offerFirstRun();
+    expect(useTutorialStore.getState()).toMatchObject({
+      phase: "welcome",
+      trigger: "auto",
+    });
+
+    // Attempting to enter manual tour must NOT downgrade trigger to "manual"
+    // or allow a single-Escape bypass.
+    useTutorialStore.getState().startTour("manual");
+    expect(useTutorialStore.getState()).toMatchObject({
+      phase: "welcome",
+      trigger: "auto",
+    });
+
+    useTutorialStore.getState().skip("escape");
+    expect(useTutorialStore.getState().phase).toBe("welcome");
+
+    // Starting the tour via the auto welcome CTA still transitions normally.
+    useTutorialStore.getState().startTour("auto");
+    expect(useTutorialStore.getState()).toMatchObject({
+      phase: "touring",
+      trigger: "auto",
+    });
+  });
 });
 

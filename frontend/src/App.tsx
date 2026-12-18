@@ -15,6 +15,7 @@ import { useReproMode } from "./hooks/useReproMode";
 import { useWorkspaceMode } from "./hooks/useWorkspaceMode";
 import { useHeaderNavFit } from "./hooks/useHeaderNavFit";
 import { useDocumentThemeClass } from "./hooks/useDocumentThemeClass";
+import { useModalOpen } from "./hooks/useModalOpen";
 import { useOutsideInteraction } from "./hooks/useOutsideInteraction";
 import { useSharedSettingsPersistence } from "./hooks/useSharedSettingsPersistence";
 import { useConversionPreferences } from "./hooks/useConversionPreferences";
@@ -352,9 +353,30 @@ function AppContent({ connected, feedbackUploadEnabled }: {
     (s) => s.cancelNativeMaterialSelection,
   );
   const tutorialActive = useTutorialStore((s) => s.phase !== "idle");
+  const mandatoryWelcomeActive = useTutorialStore(
+    (s) => s.phase === "welcome" && s.trigger === "auto",
+  );
+  const backgroundInert = infoOpen || mandatoryWelcomeActive;
+  const otherModalOpen = useModalOpen(true, {
+    excludeSelector: '[data-startup-announcement="true"]',
+  });
+  const activeModalBlocksStartup =
+    infoOpen ||
+    bugReportOpen ||
+    tutorialActive ||
+    extractorColorcheckerOpen ||
+    nativeMaterialSelectionOpen ||
+    otherModalOpen;
   const announcementPending = announcement.status === "checking" || announcement.status === "error";
-  const announcementOpen = !infoOpen && !reproMode.enabled && !tutorialActive && announcement.status === "ready" && announcement.visible;
-  const announcementLoadErrorOpen = !infoOpen && !reproMode.enabled && !tutorialActive && announcement.status === "error";
+  const announcementOpen =
+    !activeModalBlocksStartup &&
+    !reproMode.enabled &&
+    announcement.status === "ready" &&
+    announcement.visible;
+  const announcementLoadErrorOpen =
+    !activeModalBlocksStartup &&
+    !reproMode.enabled &&
+    announcement.status === "error";
   const extractorColorcheckerFullIds = useExtractorStore(
     useShallow((s) => [
       s.colorchecker_phase === "done" ? s.calibratedFullFileId : null,
@@ -441,8 +463,8 @@ function AppContent({ connected, feedbackUploadEnabled }: {
     <div className="flex h-screen flex-col overflow-hidden bg-slate-200 text-slate-900 dark:bg-slate-950 dark:text-white">
       <header
         ref={headerRef}
-        inert={infoOpen}
-        aria-hidden={infoOpen || undefined}
+        inert={backgroundInert}
+        aria-hidden={backgroundInert || undefined}
         style={electronAPI?.platform === "darwin" ? {
           paddingLeft: "calc(env(titlebar-area-x, 80px) + 12px)",
         } : electronAPI?.platform === "win32" ? {
@@ -519,7 +541,7 @@ function AppContent({ connected, feedbackUploadEnabled }: {
           </AlignedNavStrip>
         </div>
       </header>
-      {!reproMode.enabled && <div inert={infoOpen} aria-hidden={infoOpen || undefined} className="shrink-0">
+      {!reproMode.enabled && <div inert={backgroundInert} aria-hidden={backgroundInert || undefined} className="shrink-0">
         <ProjectWorkspace className={headerPaddingXClass} style={
           headerNavAlignment === "left"
             ? { paddingLeft: headerNavFit.primaryTabsInsetPx }
@@ -527,7 +549,7 @@ function AppContent({ connected, feedbackUploadEnabled }: {
         }>{subTabNavigation}</ProjectWorkspace>
       </div>}
 
-      <main inert={infoOpen || projectOpening} aria-hidden={infoOpen || undefined} aria-busy={projectOpening || undefined}
+      <main inert={backgroundInert || projectOpening} aria-hidden={backgroundInert || undefined} aria-busy={projectOpening || undefined}
         style={{ visibility: infoOpen ? "hidden" : undefined }}
         className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">
         {reproMode.enabled && hasSubTabs(activeTab) && (
@@ -630,6 +652,7 @@ function AppContent({ connected, feedbackUploadEnabled }: {
           retryLabel={t("resources_retry")}
           reloadLabel={t("lazy_domain_reload_app")}
           dismissLabel={t("common_close")}
+          modalOwner="startup-announcement"
           showReload
           onRetry={announcement.retry}
           onReload={() => window.location.reload()}
@@ -641,6 +664,7 @@ function AppContent({ connected, feedbackUploadEnabled }: {
           domain="announcementDialog"
           resetKey="announcement"
           variant="overlay"
+          modalOwner="startup-announcement"
           onDismiss={announcement.close}
           dismissLabel={t("common_close")}
         >
@@ -686,7 +710,7 @@ function AppContent({ connected, feedbackUploadEnabled }: {
       {/* Beginner tutorial: offered once after the release announcement is
           gone, and never during bug-report reproduction sessions. */}
       <TutorialHost
-        canAutoOffer={!infoOpen && !reproMode.enabled && !announcementPending && !announcement.visible}
+        canAutoOffer={!activeModalBlocksStartup && !reproMode.enabled && !announcementPending && !announcement.visible}
       />
       {/* Extractor ColorChecker calibration popup. Mounted at the app root so
           it appears regardless of whether the extractor is opened as the

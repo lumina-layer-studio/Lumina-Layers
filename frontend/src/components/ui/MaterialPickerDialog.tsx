@@ -41,6 +41,7 @@ import type { ResourceSource } from "../../api/resources";
 import { LazyDomainBoundary } from "../LazyDomainBoundary";
 import { LazyResourceCatalogPanel, prefetchTab } from "../lazyDomains";
 import { useCloudSearchFocusHandoff } from "../../hooks/useCloudSearchFocusHandoff";
+import { useTopModalEscape } from "../../hooks/useTopModalEscape";
 import ResourceLibraryEmpty from "./ResourceLibraryEmpty";
 import TransientBanner from "./TransientBanner";
 import { useWidgetStore } from "../../stores/widgetStore";
@@ -320,26 +321,26 @@ export default function MaterialPickerDialog({
     return () => window.clearTimeout(focusTimer);
   }, [showMixedConfirmation]);
 
+  useTopModalEscape(open, () => {
+    if (document.querySelector("[data-resource-dialog]")) return false;
+    if (showMixedConfirmation) {
+      afterConfirmRef.current = undefined;
+      setShowMixedConfirmation(false);
+    } else if (cloudOpen) {
+      setCatalogSource(null);
+      window.setTimeout(() => searchInputRef.current?.focus(), 0);
+    } else if (presetsOpen) {
+      returnFromPresets();
+    } else {
+      onCancel();
+    }
+  });
+
   useEffect(() => {
     if (!open) return undefined;
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (document.querySelector("[data-resource-dialog]")) return;
-      if (event.key === "Escape") {
-        event.preventDefault();
-        if (showMixedConfirmation) {
-          afterConfirmRef.current = undefined;
-          setShowMixedConfirmation(false);
-        } else if (cloudOpen) {
-          setCatalogSource(null);
-          window.setTimeout(() => searchInputRef.current?.focus(), 0);
-        } else if (presetsOpen) {
-          returnFromPresets();
-        } else {
-          onCancel();
-        }
-        return;
-      }
       if (event.key !== "Tab") return;
 
       const activeContainer = showMixedConfirmation
@@ -371,7 +372,7 @@ export default function MaterialPickerDialog({
 
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [onCancel, open, showMixedConfirmation, cloudOpen, presetsOpen]);
+  }, [open, showMixedConfirmation]);
 
   const stagedSet = useMemo(() => new Set(staged), [staged]);
   const groups = useMemo(

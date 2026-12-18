@@ -4,9 +4,11 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createDomainLazy,
+  getDomainSnapshot,
   loadDomain,
   registerDomainLoaders,
   resetDomainRegistryForTests,
+  retryDomain,
 } from "../domains/loaderRegistry";
 import { DEFAULT_DOMAIN_LOADERS } from "../domains/defaultLoaders";
 import { LazyDomainBoundary } from "../components/LazyDomainBoundary";
@@ -730,5 +732,80 @@ describe("R4 P2-2: Manual tutorial suppresses late-arriving announcement (zero d
     } finally {
       consoleErrorSpy.mockRestore();
     }
+  });
+});
+
+describe("R5 P2-3: loaderRegistry generation guard drops stale out-of-order settlements", () => {
+  it("ignores stale generation A resolve when generation B is still loading and resolves with generation B", async () => {
+    const deferredA = createDeferred<{ version: string }>();
+    const deferredB = createDeferred<{ version: string }>();
+    let call = 0;
+
+    registerDomainLoaders({
+      workshop: () => {
+        call += 1;
+        return (call === 1 ? deferredA.promise : deferredB.promise) as never;
+      },
+    });
+
+    const pA = loadDomain("workshop");
+    expect(getDomainSnapshot("workshop")).toMatchObject({
+      status: "loading",
+      generation: 0,
+    });
+
+    // Retry bumps generation to 1 and starts generation B.
+    retryDomain("workshop");
+    const pB = loadDomain("workshop");
+    expect(getDomainSnapshot("workshop")).toMatchObject({
+      status: "loading",
+      generation: 1,
+    });
+
+    // Stale Promise A resolves FIRST -> MUST be discarded so generation B stays loading!
+    deferredA.resolve({ version: "stale-A" });
+    await pA;
+    expect(getDomainSnapshot("workshop")).toMatchObject({
+      status: "loading",
+      generation: 1,
+    });
+
+    // Generation B resolves -> registry commits B, not A.
+    deferredB.resolve({ version: "fresh-B" });
+    await pB;
+    expect(getDomainSnapshot("workshop")).toMatchObject({
+      status: "loaded",
+      generation: 1,
+    });
+    const cached = await loadDomain("workshop");
+    expect(cached).toEqual({ version: "fresh-B" });
+  });
+
+  it("preserves generation B error when stale generation A resolves first and B rejects", async () => {
+    const deferredA = createDeferred<{ version: string }>();
+    const deferredB = createDeferred<{ version: string }>();
+    let call = 0;
+
+    registerDomainLoaders({
+      workshop: () => {
+        call += 1;
+        return (call === 1 ? deferredA.promise : deferredB.promise) as never;
+      },
+    });
+
+    const pA = loadDomain("workshop");
+    retryDomain("workshop");
+    const pB = loadDomain("workshop");
+
+    deferredA.resolve({ version: "stale-A" });
+    await pA;
+    expect(getDomainSnapshot("workshop").status).toBe("loading");
+
+    deferredB.reject(new Error("503 generation B"));
+    await expect(pB).rejects.toThrow("503 generation B");
+    expect(getDomainSnapshot("workshop")).toMatchObject({
+      status: "error",
+      generation: 1,
+    });
   });
 });

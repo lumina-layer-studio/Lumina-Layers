@@ -266,7 +266,13 @@ export const useTutorialStore = create<TutorialState>()((set, get) => {
     },
 
     startTour: (trigger) => {
-      if (get().phase === "touring") {
+      const current = get();
+      if (current.phase === "touring") {
+        return;
+      }
+      // Never allow a manual tour entry to overwrite an active mandatory first-run
+      // welcome, which would downgrade trigger to "manual" and permit single-Escape bypass.
+      if (current.phase === "welcome" && current.trigger === "auto" && trigger === "manual") {
         return;
       }
       captureWorkspace();

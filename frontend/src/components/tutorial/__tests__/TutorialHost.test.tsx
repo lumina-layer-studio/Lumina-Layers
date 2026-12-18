@@ -42,27 +42,27 @@ describe("TutorialHost", () => {
     expect(localStorage.getItem(TUTORIAL_WORKSPACE_STORAGE_KEY)).toBeNull();
   });
 
-  it("waits until other dialogs are gone before offering", () => {
+  it("waits until other dialogs are gone before offering", async () => {
     const { rerender } = render(<TutorialHost canAutoOffer={false} />);
     expect(screen.queryByTestId("tutorial-welcome-dialog")).not.toBeInTheDocument();
 
     rerender(<TutorialHost canAutoOffer />);
-    expect(screen.getByTestId("tutorial-welcome-dialog")).toBeInTheDocument();
+    expect(await screen.findByTestId("tutorial-welcome-dialog")).toBeInTheDocument();
   });
 
-  it("starts the tour from the welcome dialog", () => {
+  it("starts the tour from the welcome dialog", async () => {
     render(<TutorialHost canAutoOffer />);
 
-    fireEvent.click(screen.getByText(zh("tutorial_welcome_start")));
+    fireEvent.click(await screen.findByText(zh("tutorial_welcome_start")));
 
     expect(useTutorialStore.getState()).toMatchObject({ phase: "touring", trigger: "auto" });
-    expect(screen.getByTestId("tutorial-tour-stub")).toBeInTheDocument();
+    expect(await screen.findByTestId("tutorial-tour-stub")).toBeInTheDocument();
   });
 
-  it("hides skip and close controls and ignores backdrop clicks on first run", () => {
+  it("hides skip and close controls and ignores backdrop clicks on first run", async () => {
     render(<TutorialHost canAutoOffer />);
 
-    expect(screen.getByTestId("tutorial-welcome-dialog")).toBeInTheDocument();
+    expect(await screen.findByTestId("tutorial-welcome-dialog")).toBeInTheDocument();
     expect(screen.queryByText(zh("tutorial_welcome_skip"))).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: zh("tutorial_welcome_close") })).not.toBeInTheDocument();
 
@@ -73,9 +73,10 @@ describe("TutorialHost", () => {
     expect(readTutorialProgress()).toBeNull();
   });
 
-  it("ignores 1-4 Escape presses, held repeats, timeouts, and interrupted sequences without hints", () => {
-    vi.useFakeTimers();
+  it("ignores 1-4 Escape presses, held repeats, timeouts, and interrupted sequences without hints", async () => {
     render(<TutorialHost canAutoOffer />);
+    await screen.findByTestId("tutorial-welcome-dialog");
+    vi.useFakeTimers();
 
     // 1-4 independent Escape presses do not close and do not reveal any skip hint.
     for (let i = 0; i < 4; i += 1) {
@@ -109,9 +110,10 @@ describe("TutorialHost", () => {
     expect(screen.getByTestId("tutorial-welcome-dialog")).toBeInTheDocument();
   });
 
-  it("closes mandatory welcome on 5 consecutive Escape presses and persists completion", () => {
-    vi.useFakeTimers();
+  it("closes mandatory welcome on 5 consecutive Escape presses and persists completion", async () => {
     const first = render(<TutorialHost canAutoOffer />);
+    await screen.findByTestId("tutorial-welcome-dialog");
+    vi.useFakeTimers();
 
     for (let i = 0; i < 5; i += 1) {
       fireEvent.keyDown(window, { key: "Escape" });
@@ -128,13 +130,13 @@ describe("TutorialHost", () => {
     expect(screen.queryByTestId("tutorial-welcome-dialog")).not.toBeInTheDocument();
   });
 
-  it("focuses Start and keeps Tab inside the welcome dialog", () => {
+  it("focuses Start and keeps Tab inside the welcome dialog", async () => {
     const outside = document.createElement("button");
     outside.textContent = "background";
     document.body.appendChild(outside);
     render(<TutorialHost canAutoOffer />);
 
-    const start = screen.getByText(zh("tutorial_welcome_start")).closest("button");
+    const start = (await screen.findByText(zh("tutorial_welcome_start"))).closest("button");
     expect(start).toHaveFocus();
 
     outside.focus();
@@ -148,9 +150,9 @@ describe("TutorialHost", () => {
     outside.remove();
   });
 
-  it("lets the welcome text scroll so the actions stay reachable", () => {
+  it("lets the welcome text scroll so the actions stay reachable", async () => {
     render(<TutorialHost canAutoOffer />);
-    expect(screen.getByTestId("tutorial-welcome-dialog")).toHaveClass("max-h-[calc(100dvh-32px)]");
+    expect(await screen.findByTestId("tutorial-welcome-dialog")).toHaveClass("max-h-[calc(100dvh-32px)]");
     const body = screen.getByTestId("tutorial-welcome-body");
     expect(body).toHaveClass("overflow-y-auto", "min-h-0");
     expect(body.contains(screen.getByText(zh("tutorial_welcome_start")))).toBe(false);

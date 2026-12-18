@@ -21,7 +21,8 @@ import { createPortal } from "react-dom";
 import Button from "./Button";
 import type { ResourceSource } from "../../api/resources";
 import type { LocalLutVersion } from "../../api/types";
-import ResourceCatalogPanel from "../ResourceCatalogPanel";
+import { LazyDomainBoundary } from "../LazyDomainBoundary";
+import { LazyResourceCatalogPanel } from "../lazyDomains";
 import ResourceLibraryEmpty from "./ResourceLibraryEmpty";
 import TransientBanner from "./TransientBanner";
 import { useWidgetStore } from "../../stores/widgetStore";
@@ -342,11 +343,11 @@ export default function LutPickerDialog({
           </div>
         </div>
 
-        {cloudOpen ? <div className="min-h-0 flex-1"><ResourceCatalogPanel kind="luts" initialSource={catalogSource ?? "cloud"} initialPersonalFilter={personalFilter} initialQuery={query} onQueryChange={setQuery} onInstalled={async () => {
+        {cloudOpen ? <div className="min-h-0 flex-1"><LazyDomainBoundary resetKey="lut-picker-cloud" variant="panel"><LazyResourceCatalogPanel kind="luts" initialSource={catalogSource ?? "cloud"} initialPersonalFilter={personalFilter} initialQuery={query} onQueryChange={setQuery} onInstalled={async () => {
           if (onInstalled) await onInstalled();
           else onRefresh();
           setSuccess(t("resources_installed_pick"));
-        }} /></div> : <>
+        }} /></LazyDomainBoundary></div> : <>
         <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
           {/* Brand sidebar */}
           <aside

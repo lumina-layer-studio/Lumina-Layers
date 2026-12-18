@@ -37,7 +37,8 @@ import Button from "./Button";
 import MaterialSelectionPresets from "./MaterialSelectionPresets";
 import Dropdown from "./Dropdown";
 import type { ResourceSource } from "../../api/resources";
-import ResourceCatalogPanel from "../ResourceCatalogPanel";
+import { LazyDomainBoundary } from "../LazyDomainBoundary";
+import { LazyResourceCatalogPanel, prefetchTab } from "../lazyDomains";
 import ResourceLibraryEmpty from "./ResourceLibraryEmpty";
 import TransientBanner from "./TransientBanner";
 import { useWidgetStore } from "../../stores/widgetStore";
@@ -294,9 +295,34 @@ export default function MaterialPickerDialog({
   };
 
   useEffect(() => {
+    if (open) prefetchTab("material-cloud-sync");
+  }, [open]);
+
+  useEffect(() => {
     if (!cloudOpen) return;
-    const timer = window.setTimeout(() => dialogRef.current?.querySelector<HTMLInputElement>('input[type="search"]')?.focus(), 0);
-    return () => window.clearTimeout(timer);
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const focusSearch = () => {
+      const input = dialog.querySelector<HTMLInputElement>('input[type="search"]');
+      if (!input) return false;
+      input.focus();
+      return true;
+    };
+    let observer: MutationObserver | null = null;
+    const timer = window.setTimeout(() => {
+      if (focusSearch() || typeof MutationObserver === "undefined") return;
+      observer = new MutationObserver(() => {
+        if (focusSearch()) {
+          observer?.disconnect();
+          observer = null;
+        }
+      });
+      observer.observe(dialog, { childList: true, subtree: true });
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      observer?.disconnect();
+    };
   }, [cloudOpen]);
 
   useEffect(() => {
@@ -820,10 +846,10 @@ export default function MaterialPickerDialog({
             </div>
           </header>
 
-          {cloudOpen ? <div className="min-h-0"><ResourceCatalogPanel kind="materials" initialSource={catalogSource ?? "cloud"} initialPersonalFilter={typeFilter === "favorites" ? "saved" : "all"} initialQuery={query} onQueryChange={setQuery} onInstalled={() => {
+          {cloudOpen ? <div className="min-h-0"><LazyDomainBoundary resetKey="material-picker-cloud" variant="panel"><LazyResourceCatalogPanel kind="materials" initialSource={catalogSource ?? "cloud"} initialPersonalFilter={typeFilter === "favorites" ? "saved" : "all"} initialQuery={query} onQueryChange={setQuery} onInstalled={() => {
             onRetry?.();
             setResourceSuccess(t("resources_installed_pick"));
-          }} /></div> : <>
+          }} /></LazyDomainBoundary></div> : <>
           {!presetsOpen && <div className="border-b border-slate-200/80 px-4 py-3 dark:border-slate-700/80 sm:px-6">
             <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
               <div

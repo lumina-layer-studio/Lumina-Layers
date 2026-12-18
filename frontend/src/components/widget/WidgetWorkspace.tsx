@@ -8,7 +8,7 @@
  * 在拖拽结束时计算吸附，并管理 z-index 分层以与 Three.js 共存。
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   DndContext,
   DragOverlay,
@@ -29,22 +29,54 @@ import { computeSnap, computeStackPositions, resolveResponsiveWidgetWidth, resol
 import { WidgetPanel } from './WidgetPanel';
 import { SnapGuides } from './SnapGuides';
 import BasicSettingsWidgetContent from './BasicSettingsWidgetContent';
-import ModelSurfaceSettingsWidgetContent from './ModelSurfaceSettingsWidgetContent';
 import AdvancedSettingsWidgetContent from './AdvancedSettingsWidgetContent';
-import ReliefSettingsWidgetContent from './ReliefSettingsWidgetContent';
-import OutlineSettingsWidgetContent from './OutlineSettingsWidgetContent';
-import CloisonneSettingsWidgetContent from './CloisonneSettingsWidgetContent';
-import CoatingSettingsWidgetContent from './CoatingSettingsWidgetContent';
-import KeychainLoopWidgetContent from './KeychainLoopWidgetContent';
-import FridgeMagnetSettingsWidgetContent from './FridgeMagnetSettingsWidgetContent';
-import PuzzleSettingsWidgetContent from './PuzzleSettingsWidgetContent';
 import ActionBarWidgetContent from './ActionBarWidgetContent';
-import CalibrationWidgetContent from './CalibrationWidgetContent';
-import ExtractorWidgetContent from './ExtractorWidgetContent';
-import LutManagerWidgetContent from './LutManagerWidgetContent';
-import FiveColorWidgetContent from './FiveColorWidgetContent';
-import Color2DOverlay from './Color2DOverlay';
+import { LazyDomainBoundary } from '../LazyDomainBoundary';
 import { ConverterDropIntentBanner, useConverterDropRouting } from '../../hooks/useConverterDropRouting';
+
+const loadConverterAdvanced = () => import('../../domains/converterAdvanced');
+const loadCalibrationDomain = () => import('../../domains/calibration');
+const loadLutDomain = () => import('../../domains/lut');
+
+const ModelSurfaceSettingsWidgetContent = lazy(() =>
+  loadConverterAdvanced().then((m) => ({ default: m.ModelSurfaceSettingsWidgetContent })),
+);
+const ReliefSettingsWidgetContent = lazy(() =>
+  loadConverterAdvanced().then((m) => ({ default: m.ReliefSettingsWidgetContent })),
+);
+const OutlineSettingsWidgetContent = lazy(() =>
+  loadConverterAdvanced().then((m) => ({ default: m.OutlineSettingsWidgetContent })),
+);
+const CloisonneSettingsWidgetContent = lazy(() =>
+  loadConverterAdvanced().then((m) => ({ default: m.CloisonneSettingsWidgetContent })),
+);
+const CoatingSettingsWidgetContent = lazy(() =>
+  loadConverterAdvanced().then((m) => ({ default: m.CoatingSettingsWidgetContent })),
+);
+const KeychainLoopWidgetContent = lazy(() =>
+  loadConverterAdvanced().then((m) => ({ default: m.KeychainLoopWidgetContent })),
+);
+const FridgeMagnetSettingsWidgetContent = lazy(() =>
+  loadConverterAdvanced().then((m) => ({ default: m.FridgeMagnetSettingsWidgetContent })),
+);
+const PuzzleSettingsWidgetContent = lazy(() =>
+  loadConverterAdvanced().then((m) => ({ default: m.PuzzleSettingsWidgetContent })),
+);
+const CalibrationWidgetContent = lazy(() =>
+  loadCalibrationDomain().then((m) => ({ default: m.CalibrationWidgetContent })),
+);
+const ExtractorWidgetContent = lazy(() =>
+  loadCalibrationDomain().then((m) => ({ default: m.ExtractorWidgetContent })),
+);
+const LutManagerWidgetContent = lazy(() =>
+  loadLutDomain().then((m) => ({ default: m.LutManagerWidgetContent })),
+);
+const FiveColorWidgetContent = lazy(() =>
+  loadLutDomain().then((m) => ({ default: m.FiveColorWidgetContent })),
+);
+const Color2DOverlay = lazy(() =>
+  loadConverterAdvanced().then((m) => ({ default: m.Color2DOverlay })),
+);
 import { useConverterDataInit } from '../../hooks/useConverterDataInit';
 import { useWorkspaceMode } from '../../hooks/useWorkspaceMode';
 import { useI18n } from '../../i18n/context';
@@ -589,7 +621,11 @@ export function WidgetWorkspace({ children }: WidgetWorkspaceProps) {
 
           {/* 2D Color Overlay — z-[45], above docks, covers 3D scene */}
           <AnimatePresence>
-            {color2DOverlayOpen && <Color2DOverlay />}
+            {color2DOverlayOpen && (
+              <LazyDomainBoundary variant="overlay">
+                <Color2DOverlay />
+              </LazyDomainBoundary>
+            )}
           </AnimatePresence>
 
           {/* Snap Guides — z-20 */}
@@ -629,7 +665,9 @@ export function WidgetWorkspace({ children }: WidgetWorkspaceProps) {
                     dockOffsetX={0}
                     width={widgetWidth}
                   >
-                    <ContentComponent />
+                    <LazyDomainBoundary resetKey={config.id} variant="widget">
+                      <ContentComponent />
+                    </LazyDomainBoundary>
                   </WidgetPanel>
                 );
               })}
@@ -663,7 +701,9 @@ export function WidgetWorkspace({ children }: WidgetWorkspaceProps) {
                     dockOffsetX={rightDockOffset}
                     width={widgetWidth}
                   >
-                    <ContentComponent />
+                    <LazyDomainBoundary resetKey={config.id} variant="widget">
+                      <ContentComponent />
+                    </LazyDomainBoundary>
                   </WidgetPanel>
                 );
               })}

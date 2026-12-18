@@ -151,13 +151,13 @@ describe("LegacyLutSelector", () => {
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
     expect(confirm).toHaveBeenCalledWith(["stable/path"]);
   });
-  it("keeps selected LUTs staged when returning from the public library", () => {
+  it("keeps selected LUTs staged when returning from the public library", async () => {
     renderSelector();
     fireEvent.click(screen.getByTestId("lut-picker-trigger"));
     fireEvent.click(screen.getByRole("checkbox", { name: /B 4C/ }));
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "4C" } });
     fireEvent.click(screen.getByRole("button", { name: "去公开库查找" }));
-    expect(screen.getByRole("searchbox")).toHaveValue("4C");
+    expect(await screen.findByRole("searchbox")).toHaveValue("4C");
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "4" } });
     fireEvent.click(screen.getByRole("button", { name: "返回本地选择" }));
     expect(screen.getByRole("searchbox")).toHaveValue("4");

@@ -11,6 +11,7 @@ import type { TabId, ConverterSubTabId } from '../../types/widget';
 import { resolvePrimaryTab } from './TabNavBar';
 import { useWidgetStore } from '../../stores/widgetStore';
 import { motion } from 'framer-motion';
+import { prefetchConverterSubTab, prefetchTab } from '../lazyDomains';
 import NavTabStrip from './NavTabStrip';
 import {
   NAV_TAB_INDICATOR_CLASS,
@@ -193,6 +194,7 @@ export default function SubTabBar({ activeTab, onTabChange, compact = false }: S
               isActive={id === activeConverterSubTab}
               indicatorLayoutId="active-converter-sub-tab-indicator"
               compact={compact}
+              onPrefetch={() => prefetchConverterSubTab(id)}
               onSelect={() => setActiveConverterSubTab(id)}
             />
           ))
@@ -205,6 +207,7 @@ export default function SubTabBar({ activeTab, onTabChange, compact = false }: S
               isActive={id === activeTab}
               indicatorLayoutId="active-secondary-tab-indicator"
               compact={compact}
+              onPrefetch={() => prefetchTab(id)}
               onSelect={() => onTabChange(id)}
             />
           ))}
@@ -219,6 +222,7 @@ interface SubTabButtonProps {
   isActive: boolean;
   indicatorLayoutId: string;
   compact: boolean;
+  onPrefetch?: () => void;
   onSelect: () => void;
 }
 
@@ -229,6 +233,7 @@ function SubTabButton({
   isActive,
   indicatorLayoutId,
   compact,
+  onPrefetch,
   onSelect,
 }: SubTabButtonProps) {
   return (
@@ -237,6 +242,8 @@ function SubTabButton({
       aria-label={label}
       aria-selected={isActive}
       data-testid={testId}
+      onMouseEnter={onPrefetch}
+      onFocus={onPrefetch}
       onClick={onSelect}
       className={secondaryNavTabClass(isActive, compact)}
       style={{ WebkitTapHighlightColor: 'transparent' }}

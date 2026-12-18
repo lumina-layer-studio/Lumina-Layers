@@ -19,14 +19,9 @@ import { useDocumentThemeClass } from "./hooks/useDocumentThemeClass";
 import { useOutsideInteraction } from "./hooks/useOutsideInteraction";
 import { useSharedSettingsPersistence } from "./hooks/useSharedSettingsPersistence";
 import { useConversionPreferences } from "./hooks/useConversionPreferences";
-import Scene3D from "./components/Scene3D";
-import ExtractorCanvas from "./components/ExtractorCanvas";
 import LoadingSpinner from "./components/LoadingSpinner";
-import AnnouncementDialog from "./components/ui/AnnouncementDialog";
-import NativeMaterialSelectionDialog from "./components/ui/NativeMaterialSelectionDialog";
 import { I18nProvider, useI18n } from "./i18n/context";
 import { IssueFeedbackDialog } from "./components/IssueFeedback";
-import { BugReportModal } from "./components/BugReportModal";
 import { ErrorTicketPrompt } from "./components/ErrorTicketPrompt";
 import { buildErrorTicketDescription } from "./utils/errorTicketDescription";
 import { useErrorTicketPromptCapture } from "./hooks/useErrorTicketPromptCapture";
@@ -50,23 +45,32 @@ import {
   subTabsCenterShift,
 } from "./components/widget/headerNavLayout";
 import { useSettingsStore } from "./stores/settingsStore";
-import CalibrationPanel from "./components/CalibrationPanel";
-import ExtractorPanel from "./components/ExtractorPanel";
-import ColorcheckerConfirmDialogExtractor from "./components/ColorcheckerConfirmDialog";
-import GradientCardGeneratePanel from "./components/GradientCardGeneratePanel";
-import GradientCardExtractPanel from "./components/GradientCardExtractPanel";
-import ResourceCatalogPanel from "./components/ResourceCatalogPanel";
-import MaterialLibraryPanel from "./components/MaterialLibraryPanel";
-import MaterialRecipeQueryPanel from "./components/MaterialRecipeQueryPanel";
-import MaterialGamutPanel from "./components/materialWorkbench/MaterialGamutPanel";
-import MaterialCachePanel from "./components/materialWorkbench/MaterialCachePanel";
-import LutLibraryPanel from "./components/LutLibraryPanel";
-import LutComparePanel from "./components/LutComparePanel";
-import LutManagerPanel from "./components/LutManagerPanel";
-import FiveColorQueryPanel from "./components/FiveColorQueryPanel";
-import SettingsPanel from "./components/SettingsPanel";
-import VectorizerPanel from "./components/VectorizerPanel";
-import WorkshopPanel from "./workshop/WorkshopPanel";
+import { LazyDomainBoundary } from "./components/LazyDomainBoundary";
+import {
+  LazyAnnouncementDialog,
+  LazyBugReportModal,
+  LazyCalibrationPanel,
+  LazyColorcheckerConfirmDialogExtractor,
+  LazyExtractorCanvas,
+  LazyExtractorPanel,
+  LazyFiveColorQueryPanel,
+  LazyGradientCardExtractPanel,
+  LazyGradientCardGeneratePanel,
+  LazyLutComparePanel,
+  LazyLutDetailsPanel,
+  LazyLutLibraryPanel,
+  LazyLutManagerPanel,
+  LazyMaterialCachePanel,
+  LazyMaterialGamutPanel,
+  LazyMaterialLibraryPanel,
+  LazyMaterialRecipeQueryPanel,
+  LazyNativeMaterialSelectionDialog,
+  LazyResourceCatalogPanel,
+  LazyScene3D,
+  LazySettingsPanel,
+  LazyVectorizerPanel,
+  LazyWorkshopPanel,
+} from "./components/lazyDomains";
 import { useWorkshopProjectRuntime } from "./project/workshopRuntime";
 import { useSingleStageStore } from "./stores/singleStageStore";
 import { useExtractorStore } from "./stores/extractorStore";
@@ -80,8 +84,6 @@ import {
 import {
   HEADER_MENU_PANEL_CLASS,
 } from "./components/ui/headerControls";
-
-import LutDetailsPanel from "./components/LutDetailsPanel";
 
 const HEALTH_RECHECK_MS = 5_000;
 const AboutDialog = lazy(() => import("./credits/AboutDialog"));
@@ -363,6 +365,16 @@ function AppContent({ connected, feedbackUploadEnabled }: {
     // Ignore completion from an earlier entry interrupted by another click.
     setDeferredConverterEntry((current) => current === deferredConverterEntry ? null : current);
   }, [deferredConverterEntry]);
+  const extractorColorcheckerOpen = useExtractorStore(
+    (s) =>
+      s.colorchecker_enabled &&
+      s.imageFile !== null &&
+      (s.colorchecker_phase === "calibrating" || s.colorchecker_phase === "confirming"),
+  );
+  const nativeMaterialSelectionOpen = useConverterStore(
+    (s) => s.nativeMaterialSelection !== null,
+  );
+  const announcementOpen = !infoOpen && announcementReady && announcement.visible;
   const extractorColorcheckerFullIds = useExtractorStore(
     useShallow((s) => [
       s.colorchecker_phase === "done" ? s.calibratedFullFileId : null,
@@ -570,60 +582,78 @@ function AppContent({ connected, feedbackUploadEnabled }: {
                 }
               >
                 <Suspense fallback={<LoadingSpinner />}>
-                  <Scene3D deferInitialization={deferredConverterEntry !== null} suspended={infoOpen} />
+                  <LazyScene3D deferInitialization={deferredConverterEntry !== null} suspended={infoOpen} />
                 </Suspense>
               </SceneErrorBoundary>
             </WidgetWorkspace>
           </div>
         )}
 
-        {activeTab === 'calibration' && <CalibrationPanel />}
-        {activeTab === 'gradient-card-generate' && <GradientCardGeneratePanel />}
-        {activeTab === 'gradient-card-extract' && <GradientCardExtractPanel />}
-        {activeTab === 'material-library' && <MaterialLibraryPanel />}
-        {activeTab === 'material-cloud-sync' && <ResourceCatalogPanel kind="materials" hideSourceBar={!reproMode.enabled} />}
-        {activeTab === 'material-recipe' && <MaterialRecipeQueryPanel />}
-        {activeTab === 'material-gamut' && <MaterialGamutPanel />}
-        {activeTab === 'material-cache' && <MaterialCachePanel />}
+        {activeTab !== 'converter' && activeTab !== 'workshop' && (
+          <LazyDomainBoundary resetKey={activeTab} variant="panel">
+            {activeTab === 'calibration' && <LazyCalibrationPanel />}
+            {activeTab === 'gradient-card-generate' && <LazyGradientCardGeneratePanel />}
+            {activeTab === 'gradient-card-extract' && <LazyGradientCardExtractPanel />}
+            {activeTab === 'material-library' && <LazyMaterialLibraryPanel />}
+            {activeTab === 'material-cloud-sync' && <LazyResourceCatalogPanel kind="materials" hideSourceBar={!reproMode.enabled} />}
+            {activeTab === 'material-recipe' && <LazyMaterialRecipeQueryPanel />}
+            {activeTab === 'material-gamut' && <LazyMaterialGamutPanel />}
+            {activeTab === 'material-cache' && <LazyMaterialCachePanel />}
 
-        {activeTab === 'extractor' && (
-          <div className="flex h-full min-h-0 flex-col xl:flex-row">
-            <ExtractorPanel />
-            <div className="relative min-h-[min(54vh,40rem)] flex-1 overflow-hidden border-t border-slate-200/70 dark:border-slate-800/80 xl:min-h-0 xl:border-l xl:border-t-0">
-              <ExtractorCanvas />
-            </div>
+            {activeTab === 'extractor' && (
+              <div className="flex h-full min-h-0 flex-col xl:flex-row">
+                <LazyExtractorPanel />
+                <div className="relative min-h-[min(54vh,40rem)] flex-1 overflow-hidden border-t border-slate-200/70 dark:border-slate-800/80 xl:min-h-0 xl:border-l xl:border-t-0">
+                  <LazyExtractorCanvas />
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'lut-library' && <LazyLutLibraryPanel />}
+            {activeTab === 'lut-manager' && <LazyLutManagerPanel />}
+            {activeTab === 'lut-cloud-sync' && <LazyResourceCatalogPanel kind="luts" hideSourceBar={!reproMode.enabled} />}
+            {activeTab === 'lut-details' && <LazyLutDetailsPanel />}
+            {activeTab === 'lut-compare' && <LazyLutComparePanel />}
+            {activeTab === 'five-color' && (
+              <div className="flex h-full min-h-0">
+                <LazyFiveColorQueryPanel />
+              </div>
+            )}
+            {activeTab === 'vectorizer' && <LazyVectorizerPanel />}
+            {activeTab === 'settings' && <LazySettingsPanel />}
+          </LazyDomainBoundary>
+        )}
+        {(workshopMounted || activeTab === "workshop") && (
+          <div className={activeTab === "workshop" ? "h-full min-h-0" : "hidden"}>
+            <LazyDomainBoundary resetKey="workshop" variant="panel">
+              <LazyWorkshopPanel />
+            </LazyDomainBoundary>
           </div>
         )}
-
-        {activeTab === 'lut-library' && <LutLibraryPanel />}
-        {activeTab === 'lut-manager' && <LutManagerPanel />}
-        {activeTab === 'lut-cloud-sync' && <ResourceCatalogPanel kind="luts" hideSourceBar={!reproMode.enabled} />}
-        {activeTab === 'lut-details' && <LutDetailsPanel />}
-        {activeTab === 'lut-compare' && <LutComparePanel />}
-        {activeTab === 'five-color' && (
-          <div className="flex h-full min-h-0">
-            <FiveColorQueryPanel />
-          </div>
-        )}
-        {activeTab === 'vectorizer' && <VectorizerPanel />}
-        {(workshopMounted || activeTab === "workshop") && <div className={activeTab === "workshop" ? "h-full min-h-0" : "hidden"}><WorkshopPanel /></div>}
-        {activeTab === 'settings' && <SettingsPanel />}
         </div>
       </main>
       {infoPage && <Suspense fallback={<LoadingSpinner />}><AboutDialog page={infoPage} onNavigate={setInfoPage} onClose={closeAbout} /></Suspense>}
-      <AnnouncementDialog
-        open={!infoOpen && announcementReady && announcement.visible}
-        entries={announcement.entries}
-        entry={announcement.entry}
-        onClose={announcement.close}
-        onDismissVersion={announcement.dismissThisVersion}
-      />
+      {announcementOpen && (
+        <LazyDomainBoundary variant="overlay">
+          <LazyAnnouncementDialog
+            open={announcementOpen}
+            entries={announcement.entries}
+            entry={announcement.entry}
+            onClose={announcement.close}
+            onDismissVersion={announcement.dismissThisVersion}
+          />
+        </LazyDomainBoundary>
+      )}
       {feedbackUploadEnabled ? (
-        <BugReportModal
-          open={bugReportOpen}
-          onClose={closeBugReport}
-          presetDescription={bugReportPreset}
-        />
+        bugReportOpen && (
+          <LazyDomainBoundary variant="overlay">
+            <LazyBugReportModal
+              open={bugReportOpen}
+              onClose={closeBugReport}
+              presetDescription={bugReportPreset}
+            />
+          </LazyDomainBoundary>
+        )
       ) : bugReportOpen && <IssueFeedbackDialog onClose={closeBugReport} />}
       {/* Ask whether to file a ticket after an unexpected error; hidden while
           the report form is open and during bug-report reproduction runs. */}
@@ -650,8 +680,16 @@ function AppContent({ connected, feedbackUploadEnabled }: {
       {/* 提取器 ColorChecker 校色弹窗：挂载在应用根部，无论提取器是以整页标签
           还是可停靠 widget 形式打开都能弹出；其显隐由提取器 store 的
           colorchecker 阶段自行控制。 */}
-      <ColorcheckerConfirmDialogExtractor />
-      <NativeMaterialSelectionDialog />
+      {extractorColorcheckerOpen && (
+        <LazyDomainBoundary variant="overlay">
+          <LazyColorcheckerConfirmDialogExtractor />
+        </LazyDomainBoundary>
+      )}
+      {nativeMaterialSelectionOpen && (
+        <LazyDomainBoundary variant="overlay">
+          <LazyNativeMaterialSelectionDialog />
+        </LazyDomainBoundary>
+      )}
     </div>
   );
 }

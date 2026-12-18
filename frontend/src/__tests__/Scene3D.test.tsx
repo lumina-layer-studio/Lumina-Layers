@@ -1220,7 +1220,7 @@ beforeEach(() => {
   });
 
   describe("model surface overlay staging", () => {
-    it("shows a blocking loading animation while the uploaded model is analyzed", () => {
+    it("shows a blocking loading animation while the uploaded model is analyzed", async () => {
       const modelFile = new File(["solid"], "plate.stl");
       useConverterStore.setState({
         modelSurfaceEnabled: true,
@@ -1235,10 +1235,11 @@ beforeEach(() => {
       expect(overlay).toHaveAttribute("role", "status");
       expect(overlay).toHaveAttribute("aria-label", "model_surface_loading_analysis");
       expect(overlay.querySelector(".rgb-loader-ring")).not.toBeNull();
+      await screen.findByTestId("mock-model-surface-selector");
       expect(capturedModelSurfaceSelectorProps?.selecting).toBe(true);
     });
 
-    it("renders the interactive surface selector before preview generation", () => {
+    it("renders the interactive surface selector before preview generation", async () => {
       const modelFile = new File(["solid"], "plate.stl");
       const imageFile = new File(["art"], "art.png", { type: "image/png" });
 
@@ -1257,7 +1258,7 @@ beforeEach(() => {
 
       render(<Scene3D />);
 
-      expect(screen.getByTestId("mock-model-surface-selector")).toBeInTheDocument();
+      expect(await screen.findByTestId("mock-model-surface-selector")).toBeInTheDocument();
       expect(capturedModelSurfaceSelectorProps).toMatchObject({
         file: modelFile,
         artworkAsset: { kind: "source-image", url: "blob:art" },
@@ -1285,7 +1286,7 @@ beforeEach(() => {
       expect(capturedInteractiveViewerProps).toBeNull();
     });
 
-    it("uses the clean processed preview for model-surface artwork", () => {
+    it("uses the clean processed preview for model-surface artwork", async () => {
       const modelFile = new File(["solid"], "plate.stl");
       useConverterStore.setState({
         modelSurfaceEnabled: true,
@@ -1301,6 +1302,7 @@ beforeEach(() => {
       } as never);
 
       render(<Scene3D />);
+      await screen.findByTestId("mock-model-surface-selector");
 
       expect(capturedModelSurfaceSelectorProps?.artworkAsset).toMatchObject({
         kind: "surface-uv",
@@ -1315,7 +1317,7 @@ beforeEach(() => {
       });
     });
 
-    it("reuses the scene bed platform while model surface rotate controls are active", () => {
+    it("reuses the scene bed platform while model surface rotate controls are active", async () => {
       const modelFile = new File(["solid"], "plate.stl");
 
       useConverterStore.setState({
@@ -1327,6 +1329,7 @@ beforeEach(() => {
       } as never);
 
       render(<Scene3D />);
+      await screen.findByTestId("mock-model-surface-selector");
 
       expect(screen.getByTestId("mock-bed-platform")).toBeInTheDocument();
       expect(screen.getAllByTestId("mock-bed-platform")).toHaveLength(1);
@@ -1348,7 +1351,7 @@ beforeEach(() => {
       });
     });
 
-    it("keeps the model surface editor visible after preview so the covered model remains inspectable", () => {
+    it("keeps the model surface editor visible after preview so the covered model remains inspectable", async () => {
       const modelFile = new File(["solid"], "plate.stl");
       useConverterStore.setState({
         modelSurfaceEnabled: true,
@@ -1361,7 +1364,7 @@ beforeEach(() => {
 
       render(<Scene3D />);
 
-      expect(screen.getByTestId("mock-model-surface-selector")).toBeInTheDocument();
+      expect(await screen.findByTestId("mock-model-surface-selector")).toBeInTheDocument();
       expect(capturedModelSurfaceSelectorProps).toMatchObject({
         file: modelFile,
         artworkAsset: { kind: "source-image", url: "blob:art" },
@@ -1370,7 +1373,7 @@ beforeEach(() => {
       expect(capturedInteractiveViewerProps).toBeNull();
     });
 
-    it("keeps the realtime model-surface editor ahead of a generated GLB", () => {
+    it("keeps the realtime model-surface editor ahead of a generated GLB", async () => {
       const modelFile = new File(["solid"], "plate.stl");
       useConverterStore.setState({
         modelSurfaceEnabled: true,
@@ -1384,7 +1387,7 @@ beforeEach(() => {
 
       render(<Scene3D />);
 
-      expect(screen.getByTestId("mock-model-surface-selector")).toBeInTheDocument();
+      expect(await screen.findByTestId("mock-model-surface-selector")).toBeInTheDocument();
       expect(capturedModelSurfaceSelectorProps).toMatchObject({
         file: modelFile,
         artworkAsset: { kind: "source-image", url: "blob:art" },

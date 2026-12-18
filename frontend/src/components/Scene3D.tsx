@@ -3,6 +3,7 @@ import PreviewOrbitControls from "./ui/PreviewOrbitControls";
 import { saveGeneratedFile } from "../utils/saveGeneratedFile";
 import {
   Suspense,
+  lazy,
   useRef,
   useState,
   useEffect,
@@ -34,7 +35,9 @@ import FridgeMagnet3D from "./FridgeMagnet3D";
 import LargeFormatTileOverlay3D from "./LargeFormatTileOverlay3D";
 import { computePuzzleOverlayPlacement } from "./puzzleOverlay3DUtils";
 import { resolveLargeFormatTotalHeightMm } from "../utils/largeFormatTileLayout";
-import ModelSurfaceSelector3D from "./ModelSurfaceSelector3D";
+const ModelSurfaceSelector3D = lazy(() =>
+  import("../domains/modelSurface3d").then((m) => ({ default: m.ModelSurfaceSelector3D })),
+);
 import { resolveModelSurfaceArtworkAsset } from "./modelSurface/artworkAsset";
 import { useConverterStore } from "../stores/converter";
 import { materialBackingSlot } from "../stores/converter/sources";
@@ -1659,26 +1662,28 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
           onReadyChange={setBedReady}
         />
         {showModelSurfaceSelector && modelSurfacePreviewUrl && modelSurfaceFile ? (
-          <ModelSurfaceSelector3D
-            file={modelSurfaceFile}
-            artworkAsset={modelSurfaceArtworkAsset}
-            footprint={modelSurfaceFootprint}
-            surfaceCandidates={modelSurfaceCandidates}
-            placement={modelSurfacePlacement}
-            modelRotation={modelSurfaceModelRotation}
-            selectionId={modelSurfaceSelectionId}
-            bedGridVisible={modelSurfaceBedGridVisible}
-            selectionReady={Boolean(modelSurfaceSelectionId)}
-            selecting={modelSurfaceLoading || modelSurfaceSelecting}
-            onSelectFace={(faceIndex, candidateId) => {
-              void selectModelSurfaceFace(faceIndex, candidateId);
-            }}
-            onUpdatePlacement={updateModelSurfacePlacement}
-            onUpdateModelRotation={updateModelSurfaceModelRotation}
-            onFitArtwork={fitModelSurfaceArtwork}
-            onBedGridVisibleChange={setModelSurfaceBedGridVisible}
-            onReadyChange={handleModelReadyChange}
-          />
+          <Suspense fallback={null}>
+            <ModelSurfaceSelector3D
+              file={modelSurfaceFile}
+              artworkAsset={modelSurfaceArtworkAsset}
+              footprint={modelSurfaceFootprint}
+              surfaceCandidates={modelSurfaceCandidates}
+              placement={modelSurfacePlacement}
+              modelRotation={modelSurfaceModelRotation}
+              selectionId={modelSurfaceSelectionId}
+              bedGridVisible={modelSurfaceBedGridVisible}
+              selectionReady={Boolean(modelSurfaceSelectionId)}
+              selecting={modelSurfaceLoading || modelSurfaceSelecting}
+              onSelectFace={(faceIndex, candidateId) => {
+                void selectModelSurfaceFace(faceIndex, candidateId);
+              }}
+              onUpdatePlacement={updateModelSurfacePlacement}
+              onUpdateModelRotation={updateModelSurfaceModelRotation}
+              onFitArtwork={fitModelSurfaceArtwork}
+              onBedGridVisibleChange={setModelSurfaceBedGridVisible}
+              onReadyChange={handleModelReadyChange}
+            />
+          </Suspense>
         ) : batchPreviewItems.length > 0 ? (
           <Suspense fallback={null}>
             <BatchPreviewModels

@@ -1,7 +1,13 @@
-import { useEffect } from "react";
+import { Suspense, lazy, useEffect } from "react";
 import { useTutorialStore } from "../../stores/tutorialStore";
-import TutorialTour from "./TutorialTour";
-import TutorialWelcomeDialog from "./TutorialWelcomeDialog";
+
+const loadSettingsTools = () => import("../../domains/settingsTools");
+const TutorialTour = lazy(() =>
+  loadSettingsTools().then((m) => ({ default: m.TutorialTour })),
+);
+const TutorialWelcomeDialog = lazy(() =>
+  loadSettingsTools().then((m) => ({ default: m.TutorialWelcomeDialog })),
+);
 
 interface TutorialHostProps {
   /**
@@ -38,16 +44,30 @@ export function TutorialHost({ canAutoOffer }: TutorialHostProps) {
   }, [canAutoOffer, offerFirstRun]);
 
   if (phase === "touring") {
-    return <TutorialTour />;
+    return (
+      <Suspense fallback={null}>
+        <TutorialTour />
+      </Suspense>
+    );
   }
 
+  if (phase !== "welcome") {
+    return null;
+  }
+
+  const handleStart = () => startTour("auto");
+  const handleSkip = () => skip("welcome");
+  const handleEscapeSequenceSkip = () => skip("escape_sequence");
+
   return (
-    <TutorialWelcomeDialog
-      open={phase === "welcome"}
-      mandatory={trigger === "auto"}
-      onStart={() => startTour("auto")}
-      onSkip={() => skip("welcome")}
-      onEscapeSequenceSkip={() => skip("escape_sequence")}
-    />
+    <Suspense fallback={null}>
+      <TutorialWelcomeDialog
+        open
+        mandatory={trigger === "auto"}
+        onStart={handleStart}
+        onSkip={handleSkip}
+        onEscapeSequenceSkip={handleEscapeSequenceSkip}
+      />
+    </Suspense>
   );
 }

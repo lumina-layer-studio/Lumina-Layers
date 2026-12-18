@@ -19,16 +19,21 @@ export default defineConfig({
     copyPublicDir: false,
     rollupOptions: {
       output: {
+        experimentalMinChunkSize: 10_000,
         manualChunks(id) {
           if (id.includes("/node_modules/")) {
             if (/\/node_modules\/(react|react-dom|scheduler|zustand)\//.test(id)) return "vendor-react"
             if (/\/node_modules\/(three[^/]*|@react-three|@pmndrs)\//.test(id)) return "vendor-three"
             if (/\/node_modules\/(@radix-ui|@floating-ui|@dnd-kit|@heroicons|framer-motion|motion-[^/]+|react-cropper|cropperjs)\//.test(id)) return "vendor-ui"
             if (/\/node_modules\/(fflate|read-excel-file|qrcode|recharts|d3-[^/]+)\//.test(id)) return "vendor-compute"
+            return undefined
           }
           // Keep the shared static dependencies of lazy dialogs out of the entry.
           if (/\/src\/(i18n\/context|integrations\/electron|hooks\/useDialogFocusTrap|components\/ui\/(Button|CloseButton|Switch))\.tsx?$/.test(id))
             return "dialog-shared"
+          // Pure release-notes data: isolate from app shell so UI edits never bust its hash.
+          if (/\/src\/data\/announcements\.ts$/.test(id))
+            return "announcements-data"
         },
       },
     },

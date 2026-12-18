@@ -1308,7 +1308,7 @@ def _deduplicate_sample_coords(
         buckets.setdefault((gx, gy), []).append((x, y))
         sample_coords.append((x, y))
 
-    for component in _iter_polygon_components(target_polygon):
+    for component in polygon_components(target_polygon):
         rep_point = component.representative_point()
         _try_add(float(rep_point.x), float(rep_point.y))
 

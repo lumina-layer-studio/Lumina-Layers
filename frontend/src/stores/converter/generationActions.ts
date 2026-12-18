@@ -293,6 +293,8 @@ export function createGenerationActions(
       batchResult: null,
       threemfDiskPath: null,
       downloadUrl: null,
+      downloadFormat: null,
+      generateWarnings: [],
       generatePerformanceTiming: null,
       puzzleWarnings: [],
       puzzleResolvedRows: null,

@@ -2261,7 +2261,6 @@ def merge_coating_alignment_metadata_payloads(
 ) -> str | None:
     """Combine coating alignment conflict metadata across merged source 3MFs."""
     entries: list[dict[str, Any]] = []
-    seen_warnings: set[str] = set()
     for raw_item in raw_payloads:
         try:
             text = raw_item.decode("utf-8") if isinstance(raw_item, (bytes, bytearray)) else str(raw_item)
@@ -2269,10 +2268,8 @@ def merge_coating_alignment_metadata_payloads(
         except (UnicodeDecodeError, ValueError):
             continue
         for entry in _extract_coating_alignment_entries(parsed):
-            warning = _format_coating_alignment_entry_warning(entry)
-            if warning is None or warning in seen_warnings:
+            if _format_coating_alignment_entry_warning(entry) is None:
                 continue
-            seen_warnings.add(warning)
             entries.append(entry)
     if not entries:
         return None
@@ -2417,23 +2414,31 @@ def read_export_warnings(threemf_path: str | os.PathLike[str]) -> list[str]:
             if isinstance(settings, dict) and has_machine_layer_minimum(settings, slicer_id=slicer):
                 warnings.append(ANYCUBIC_FINE_LAYER_NOTICE)
         if COATING_ALIGNMENT_METADATA_PATH in members:
-            warnings.extend(
-                read_coating_alignment_warnings(
-                    package.read(COATING_ALIGNMENT_METADATA_PATH).decode("utf-8")
-                )
-            )
+            try:
+                coating_payload = package.read(COATING_ALIGNMENT_METADATA_PATH).decode("utf-8")
+            except UnicodeDecodeError:
+                coating_payload = None
+            if coating_payload:
+                warnings.extend(read_coating_alignment_warnings(coating_payload))
         return warnings
 
+    warnings: list[str] = []
     try:
         with zipfile.ZipFile(os.fspath(threemf_path), "r") as package:
-            warnings = package_warnings(package)
+            try:
+                warnings.extend(package_warnings(package))
+            except (zipfile.BadZipFile, KeyError, UnicodeDecodeError, ValueError):
+                pass
             # Independent plate downloads carry complete native 3MF projects.
             # Surface warnings from each project through the same API contract.
             for name in package.namelist():
                 if name.lower().endswith(".3mf"):
-                    with zipfile.ZipFile(io.BytesIO(package.read(name))) as project:
-                        warnings.extend(package_warnings(project))
-    except (OSError, zipfile.BadZipFile, KeyError, UnicodeDecodeError, ValueError):
+                    try:
+                        with zipfile.ZipFile(io.BytesIO(package.read(name))) as project:
+                            warnings.extend(package_warnings(project))
+                    except (OSError, zipfile.BadZipFile, KeyError, UnicodeDecodeError, ValueError):
+                        continue
+    except (OSError, zipfile.BadZipFile):
         return []
     return list(dict.fromkeys(warnings))
 

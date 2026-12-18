@@ -38,7 +38,9 @@ import { LazyModelSurfaceSelector3D } from "./lazyDomains";
 import {
   getDomainSnapshot,
   isLikelyStaleChunkError,
+  resetFailedDomain,
   retryDomain,
+  subscribeDomain,
 } from "../domains/loaderRegistry";
 import { resolveModelSurfaceArtworkAsset } from "./modelSurface/artworkAsset";
 import { useConverterStore } from "../stores/converter";
@@ -969,6 +971,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const [surfaceSelectorError, setSurfaceSelectorError] = useState<{
     kind: "load" | "render";
     stale: boolean;
+    generation: number;
   } | null>(null);
   const handleSurfaceSelectorError = useCallback((error: Error) => {
     const snap = getDomainSnapshot("modelSurface3d");
@@ -976,6 +979,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
     setSurfaceSelectorError({
       kind: isLoad ? "load" : "render",
       stale: isLikelyStaleChunkError(error) || snap.staleAssetLikely,
+      generation: snap.generation,
     });
   }, []);
   const retrySurfaceSelector = useCallback(() => {
@@ -987,6 +991,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
     window.location.reload();
   }, []);
   const modelSurfaceEnabled = useConverterStore((s) => s.modelSurfaceEnabled);
+  const setModelSurfaceEnabled = useConverterStore((s) => s.setModelSurfaceEnabled);
   const modelSurfaceFile = useConverterStore((s) => s.modelSurfaceFile);
   const modelSurfacePreviewUrl = useConverterStore((s) => s.modelSurfacePreviewUrl);
   const modelSurfaceSelectionId = useConverterStore((s) => s.modelSurfaceSelectionId);
@@ -1091,6 +1096,26 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
     Boolean(modelSurfacePreviewUrl) &&
     Boolean(modelSurfaceFile) &&
     batchPreviewItems.length === 0;
+
+  // Sync cross-boundary recovery for modelSurface3d and reset failed state when leaving the mode.
+  useEffect(() => {
+    if (!showModelSurfaceSelector) {
+      setSurfaceSelectorError(null);
+      resetFailedDomain("modelSurface3d");
+      return;
+    }
+    return subscribeDomain("modelSurface3d", () => {
+      const snap = getDomainSnapshot("modelSurface3d");
+      setSurfaceSelectorError((prev) => {
+        if (!prev || prev.kind !== "load") return prev;
+        if (snap.status === "loaded" || snap.generation > prev.generation) {
+          setSurfaceSelectorAttempt((attempt) => attempt + 1);
+          return null;
+        }
+        return prev;
+      });
+    });
+  }, [showModelSurfaceSelector]);
   const modelSurfaceArtworkAsset = useMemo(
     () =>
       resolveModelSurfaceArtworkAsset({
@@ -1888,7 +1913,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
         <div
           role="alert"
           data-testid="model-surface-selector-error"
-          className="absolute inset-x-0 top-14 z-40 mx-auto flex w-fit max-w-md flex-wrap items-center justify-center gap-2 rounded-xl border border-slate-200/80 px-4 py-2.5 text-xs shadow-lg dark:border-slate-700/80"
+          className="absolute inset-x-0 top-14 z-[60] mx-auto flex w-fit max-w-md flex-wrap items-center justify-center gap-2 rounded-xl border border-slate-200/80 px-4 py-2.5 text-xs shadow-lg dark:border-slate-700/80"
           style={{
             background: "var(--surface-panel-strong)",
             color: "var(--surface-text-muted)",
@@ -1917,6 +1942,17 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
               onClick={reloadApp}
             />
           )}
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            label={t("common_close")}
+            onClick={() => {
+              setSurfaceSelectorError(null);
+              resetFailedDomain("modelSurface3d");
+              setModelSurfaceEnabled(false);
+            }}
+          />
         </div>
       )}
       {visibleSnapshot && (

@@ -11,6 +11,7 @@ import { LibraryBrandLogo, LibraryCardIdentity } from "./LibraryDetails";
 import { resourceColorMode } from "../../utils/resourcePresentation";
 import CalibrationThumbnail from "./CalibrationThumbnail";
 import {
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -208,7 +209,17 @@ export default function LutPickerDialog({
     if (open) prefetchTab("lut-cloud-sync");
   }, [open]);
 
-  const handleCloudSearchInputReady = useCloudSearchFocusHandoff(open && cloudOpen, dialogRef);
+  const {
+    beginHandoff: beginCloudFocusHandoff,
+    onSearchInputReady: handleCloudSearchInputReady,
+  } = useCloudSearchFocusHandoff(open && cloudOpen, dialogRef);
+  const openCloudCatalog = useCallback(
+    (source: ResourceSource) => {
+      beginCloudFocusHandoff(document.activeElement);
+      setCatalogSource(source);
+    },
+    [beginCloudFocusHandoff],
+  );
 
   // Keyboard: Escape → cancel; Tab → trap focus inside dialog
 
@@ -465,7 +476,7 @@ export default function LutPickerDialog({
                   {labels.loadingHint}
                 </p>
               ) : brands.length === 0 ? (
-                !loadError && <ResourceLibraryEmpty kind="luts" onBrowse={setCatalogSource} onImport={onUploadClick} importing={uploading}
+                !loadError && <ResourceLibraryEmpty kind="luts" onBrowse={openCloudCatalog} onImport={onUploadClick} importing={uploading}
                   onCalibrate={calibrate} />
               ) : !selectedBrand && !searchingCatalog ? (
                 <p className="flex min-h-32 items-center justify-center text-center text-sm text-slate-500 dark:text-slate-400">
@@ -565,7 +576,7 @@ export default function LutPickerDialog({
             </span>
           </p>
           <div className="flex flex-wrap items-center gap-2">
-            {brands.length > 0 && <Button label={t(personalFilter === "saved" ? "community_saved_browse" : "resources_browse_public")} disabled={uploading} onClick={() => setCatalogSource("cloud")} />}
+            {brands.length > 0 && <Button label={t(personalFilter === "saved" ? "community_saved_browse" : "resources_browse_public")} disabled={uploading} onClick={() => openCloudCatalog("cloud")} />}
             <Button
               label={labels.deselectAll}
               onClick={() => setStaged([])}

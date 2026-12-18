@@ -44,7 +44,7 @@ import {
   subTabsCenterShift,
 } from "./components/widget/headerNavLayout";
 import { useSettingsStore } from "./stores/settingsStore";
-import { LazyDomainBoundary } from "./components/LazyDomainBoundary";
+import { LazyDomainBoundary, OverlayErrorShell } from "./components/LazyDomainBoundary";
 import {
   LazyAboutDialog,
   LazyAnnouncementDialog,
@@ -277,7 +277,6 @@ function AppContent({ connected, feedbackUploadEnabled }: {
     ? "px-3 sm:px-4"
     : "px-3 sm:px-4 lg:px-6";
 
-  const [announcementReady, setAnnouncementReady] = useState(false);
   const workshopMounted = useWorkshopProjectRuntime((state) => state.mounted);
   const [bugReportOpen, setBugReportOpen] = useState(false);
   const [infoPage, setInfoPage] = useState<"about" | "credits" | null>(null);
@@ -351,7 +350,9 @@ function AppContent({ connected, feedbackUploadEnabled }: {
   const cancelNativeMaterialSelection = useConverterStore(
     (s) => s.cancelNativeMaterialSelection,
   );
-  const announcementOpen = !infoOpen && announcementReady && announcement.visible;
+  const announcementPending = announcement.status === "checking" || announcement.status === "error";
+  const announcementOpen = !infoOpen && !reproMode.enabled && announcement.status === "ready" && announcement.visible;
+  const announcementLoadErrorOpen = !infoOpen && !reproMode.enabled && announcement.status === "error";
   const extractorColorcheckerFullIds = useExtractorStore(
     useShallow((s) => [
       s.colorchecker_phase === "done" ? s.calibratedFullFileId : null,
@@ -424,11 +425,6 @@ function AppContent({ connected, feedbackUploadEnabled }: {
       workspace_mode: workspace.mode,
     });
   }, [activeTab, activeConverterSubTab, workspace.mode]);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => setAnnouncementReady(true), 600);
-    return () => window.clearTimeout(timer);
-  }, []);
 
   const subTabNavigation = hasSubTabs(activeTab) && (
     <AlignedNavStrip
@@ -601,7 +597,12 @@ function AppContent({ connected, feedbackUploadEnabled }: {
         )}
         {(workshopMounted || activeTab === "workshop") && (
           <div className={activeTab === "workshop" ? "h-full min-h-0" : "hidden"}>
-            <LazyDomainBoundary domain="workshop" resetKey="workshop" variant="panel">
+            <LazyDomainBoundary
+              domain="workshop"
+              active={activeTab === "workshop"}
+              resetKey="workshop"
+              variant="panel"
+            >
               <LazyWorkshopPanel />
             </LazyDomainBoundary>
           </div>
@@ -619,6 +620,19 @@ function AppContent({ connected, feedbackUploadEnabled }: {
         >
           <LazyAboutDialog page={infoPage} onNavigate={setInfoPage} onClose={closeAbout} />
         </LazyDomainBoundary>
+      )}
+      {announcementLoadErrorOpen && (
+        <OverlayErrorShell
+          errorLabel={t("resource_feedback_load_failed")}
+          staleHintLabel={t("lazy_domain_stale_hint")}
+          retryLabel={t("resources_retry")}
+          reloadLabel={t("lazy_domain_reload_app")}
+          dismissLabel={t("common_close")}
+          showReload
+          onRetry={announcement.retry}
+          onReload={() => window.location.reload()}
+          onDismiss={announcement.close}
+        />
       )}
       {announcementOpen && (
         <LazyDomainBoundary
@@ -670,7 +684,7 @@ function AppContent({ connected, feedbackUploadEnabled }: {
       {/* Beginner tutorial: offered once after the release announcement is
           gone, and never during bug-report reproduction sessions. */}
       <TutorialHost
-        canAutoOffer={!infoOpen && announcementReady && !announcement.visible && !reproMode.enabled}
+        canAutoOffer={!infoOpen && !reproMode.enabled && !announcementPending && !announcement.visible}
       />
       {/* Extractor ColorChecker calibration popup. Mounted at the app root so
           it appears regardless of whether the extractor is opened as the

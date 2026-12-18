@@ -1,8 +1,23 @@
 import "@testing-library/jest-dom";
 import { vi } from "vitest";
-import { translations } from "./i18n/translations";
+import { registerDomainTranslations, translations } from "./i18n/translations";
+import { workshopTranslations } from "./i18n/domains/workshop";
+import { calibrationTranslations } from "./i18n/domains/calibration";
+import { lutTranslations } from "./i18n/domains/lut";
+import { materialsTranslations } from "./i18n/domains/materials";
+import { settingsToolsTranslations } from "./i18n/domains/settingsTools";
+import { converterAdvancedTranslations } from "./i18n/domains/converterAdvanced";
+import { cloudCatalogTranslations } from "./i18n/domains/cloudCatalog";
 import { registerDomainLoaders } from "./domains/loaderRegistry";
 import { DEFAULT_DOMAIN_LOADERS } from "./domains/defaultLoaders";
+
+registerDomainTranslations(workshopTranslations);
+registerDomainTranslations(calibrationTranslations);
+registerDomainTranslations(lutTranslations);
+registerDomainTranslations(materialsTranslations);
+registerDomainTranslations(settingsToolsTranslations);
+registerDomainTranslations(converterAdvancedTranslations);
+registerDomainTranslations(cloudCatalogTranslations);
 
 registerDomainLoaders(DEFAULT_DOMAIN_LOADERS);
 

@@ -1,11 +1,20 @@
-import { useContext, useMemo } from "react";
+import { useContext, useMemo, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
-import { translations } from "./translations";
+import {
+  getTranslationVersion,
+  subscribeTranslations,
+  translations,
+} from "./translations";
 import { useSettingsStore } from "../stores/settingsStore";
 import { I18nContext, type I18nContextValue } from "./value";
 
 export function I18nProvider({ children }: { children: ReactNode }) {
   const language = useSettingsStore((s) => s.language);
+  const version = useSyncExternalStore(
+    subscribeTranslations,
+    getTranslationVersion,
+    getTranslationVersion,
+  );
 
   const value = useMemo<I18nContextValue>(
     () => ({
@@ -16,7 +25,9 @@ export function I18nProvider({ children }: { children: ReactNode }) {
       },
       lang: language,
     }),
-    [language]
+    // Re-publish context value whenever a lazy domain registers its translations.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [language, version],
   );
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;

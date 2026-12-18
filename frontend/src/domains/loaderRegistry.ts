@@ -191,6 +191,11 @@ export function useDomainState(domainId: DomainId): DomainStateSnapshot {
   );
 }
 
+export function isDomainLoading(domainId: DomainId): boolean {
+  const rec = records.get(domainId);
+  return Boolean(rec && rec.status === "loading" && rec.inFlightHasConsumer);
+}
+
 export function isAnyDomainLoading(): boolean {
   for (const rec of records.values()) {
     if (rec.status === "loading" && rec.inFlightHasConsumer) {
@@ -314,11 +319,14 @@ export function prefetchDomain(domainId: DomainId): void {
 
 export function retryDomain(domainId: DomainId): void {
   const rec = getRecord(domainId);
+  // Never bump generation for an already-loaded domain so healthy sibling
+  // consumers keep their mounted component instances and form drafts intact.
+  if (rec.status === "loaded" && rec.resolved !== undefined) {
+    return;
+  }
   rec.inFlight = null;
   rec.inFlightHasConsumer = false;
-  if (rec.status !== "loaded") {
-    rec.resolved = undefined;
-  }
+  rec.resolved = undefined;
   rec.status = "idle";
   rec.error = null;
   rec.generation += 1;

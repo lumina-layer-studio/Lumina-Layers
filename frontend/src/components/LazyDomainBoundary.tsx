@@ -1,4 +1,4 @@
-import { Component, Suspense, useEffect, useRef, useState } from "react";
+import { Component, Suspense, useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useI18n } from "../i18n/context";
 import {
@@ -6,6 +6,7 @@ import {
   isLikelyStaleChunkError,
   resetFailedDomain,
   retryDomain,
+  subscribeDomain,
   type DomainId,
 } from "../domains/loaderRegistry";
 import { useDialogFocusTrap } from "../hooks/useDialogFocusTrap";
@@ -13,29 +14,38 @@ import Button from "./ui/Button";
 
 export type LazyBoundaryVariant = "panel" | "widget" | "overlay" | "canvas3d";
 
-interface DelayedFallbackProps {
-  variant: LazyBoundaryVariant;
+interface OverlayPendingShellProps {
   delayMs?: number;
+  dismissLabel: string;
   onDismiss?: () => void;
+  fallback?: ReactNode;
 }
 
 /**
- * Theme-aware, layout-stable Suspense fallback.
- * Delays visual indicator slightly so local / prefetched chunks transition
- * without any flash or white-screen flicker.
- * For overlays, also listens to Escape while suspended so users are never trapped.
+ * Persistent waiting shell for overlay lazy domains.
+ * Always owns Escape-to-dismiss and a visible cancel action independent of any
+ * custom `fallback`, so users are never trapped while an overlay chunk hangs.
  */
-function DelayedFallback({ variant, delayMs = 150, onDismiss }: DelayedFallbackProps) {
+function OverlayPendingShell({
+  delayMs = 150,
+  dismissLabel,
+  onDismiss,
+  fallback,
+}: OverlayPendingShellProps) {
   const { t } = useI18n();
-  const [visible, setVisible] = useState(false);
+  const [visible, setVisible] = useState(Boolean(fallback));
 
   useEffect(() => {
+    if (fallback) {
+      setVisible(true);
+      return;
+    }
     const timer = window.setTimeout(() => setVisible(true), delayMs);
     return () => window.clearTimeout(timer);
-  }, [delayMs]);
+  }, [delayMs, fallback]);
 
   useEffect(() => {
-    if (variant !== "overlay" || !onDismiss) return;
+    if (!onDismiss) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -44,36 +54,71 @@ function DelayedFallback({ variant, delayMs = 150, onDismiss }: DelayedFallbackP
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [variant, onDismiss]);
+  }, [onDismiss]);
 
-  if (variant === "overlay") {
-    if (!visible) {
-      return null;
-    }
-    return (
-      <div
-        role="status"
-        aria-live="polite"
-        data-lazy-placeholder="true"
-        className="fixed inset-0 z-[70] flex items-center justify-center backdrop-blur-[1px]"
-      >
-        <div
-          className="flex items-center gap-2.5 rounded-xl border px-4 py-3 text-sm shadow-lg"
-          style={{
-            background: "var(--surface-panel-strong)",
-            borderColor: "var(--surface-outline)",
-            color: "var(--surface-text-muted)",
-          }}
-        >
-          <span
-            aria-hidden="true"
-            className="h-4 w-4 animate-spin rounded-full border-2 border-blue-500/30 border-t-blue-500"
-          />
-          <span>{t("common_loading")}</span>
-        </div>
-      </div>
-    );
+  if (!visible && !fallback) {
+    return null;
   }
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      data-lazy-placeholder="true"
+      data-testid="lazy-overlay-pending"
+      className="fixed inset-0 z-[70] flex items-center justify-center backdrop-blur-[1px]"
+    >
+      <div
+        className="flex items-center gap-3 rounded-xl border px-4 py-3 text-sm shadow-lg"
+        style={{
+          background: "var(--surface-panel-strong)",
+          borderColor: "var(--surface-outline)",
+          color: "var(--surface-text-muted)",
+        }}
+      >
+        {fallback ? (
+          fallback
+        ) : (
+          <>
+            <span
+              aria-hidden="true"
+              className="h-4 w-4 animate-spin rounded-full border-2 border-blue-500/30 border-t-blue-500"
+            />
+            <span>{t("common_loading")}</span>
+          </>
+        )}
+        {onDismiss && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            label={dismissLabel}
+            onClick={onDismiss}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+interface DelayedFallbackProps {
+  variant: Exclude<LazyBoundaryVariant, "overlay">;
+  delayMs?: number;
+}
+
+/**
+ * Theme-aware, layout-stable Suspense fallback.
+ * Delays visual indicator slightly so local / prefetched chunks transition
+ * without any flash or white-screen flicker.
+ */
+function DelayedFallback({ variant, delayMs = 150 }: DelayedFallbackProps) {
+  const { t } = useI18n();
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setVisible(true), delayMs);
+    return () => window.clearTimeout(timer);
+  }, [delayMs]);
 
   if (variant === "widget") {
     return (
@@ -120,7 +165,7 @@ function DelayedFallback({ variant, delayMs = 150, onDismiss }: DelayedFallbackP
   );
 }
 
-interface OverlayErrorShellProps {
+export interface OverlayErrorShellProps {
   errorLabel: string;
   staleHintLabel: string;
   retryLabel: string;
@@ -132,7 +177,7 @@ interface OverlayErrorShellProps {
   onDismiss?: () => void;
 }
 
-function OverlayErrorShell({
+export function OverlayErrorShell({
   errorLabel,
   staleHintLabel,
   retryLabel,
@@ -144,7 +189,11 @@ function OverlayErrorShell({
   onDismiss,
 }: OverlayErrorShellProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
-  useDialogFocusTrap(dialogRef, true);
+  const titleId = useId();
+  useDialogFocusTrap(dialogRef, true, {
+    initialFocus: (container) =>
+      container.querySelector<HTMLElement>("button:not([disabled])") ?? container,
+  });
 
   useEffect(() => {
     if (!onDismiss) return;
@@ -167,14 +216,16 @@ function OverlayErrorShell({
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        className="w-full max-w-sm rounded-2xl border p-5 text-center shadow-2xl"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className="w-full max-w-sm rounded-2xl border p-5 text-center shadow-2xl focus:outline-none"
         style={{
           background: "var(--surface-panel-strong)",
           borderColor: "var(--surface-outline)",
         }}
       >
         <div role="alert" className="space-y-2">
-          <p className="text-sm font-medium text-[var(--surface-text-strong)]">
+          <p id={titleId} className="text-sm font-medium text-[var(--surface-text-strong)]">
             {errorLabel}
           </p>
           {showReload && (
@@ -217,6 +268,7 @@ function OverlayErrorShell({
 
 interface ErrorBoundaryInnerProps {
   domain?: DomainId;
+  active?: boolean;
   resetKey?: string | number | null;
   variant: LazyBoundaryVariant;
   errorLabel: string;
@@ -234,6 +286,8 @@ interface ErrorBoundaryInnerProps {
 interface ErrorBoundaryInnerState {
   hasError: boolean;
   caughtError: Error | null;
+  caughtIsLoadError: boolean;
+  caughtDomainGeneration: number;
   retryCount: number;
 }
 
@@ -241,9 +295,23 @@ class LazyErrorBoundaryInner extends Component<
   ErrorBoundaryInnerProps,
   ErrorBoundaryInnerState
 > {
+  private unsubscribeDomain: (() => void) | null = null;
+  // Synchronous instance flags prevent races between getDerivedStateFromError,
+  // componentDidMount (resetFailedDomain), and componentDidCatch setState batching.
+  private caughtIsLoadErrorFlag = false;
+  private caughtDomainGenerationFlag = 0;
+
   constructor(props: ErrorBoundaryInnerProps) {
     super(props);
-    this.state = { hasError: false, caughtError: null, retryCount: 0 };
+    const initialGen = props.domain ? getDomainSnapshot(props.domain).generation : 0;
+    this.caughtDomainGenerationFlag = initialGen;
+    this.state = {
+      hasError: false,
+      caughtError: null,
+      caughtIsLoadError: false,
+      caughtDomainGeneration: initialGen,
+      retryCount: 0,
+    };
   }
 
   static getDerivedStateFromError(error: Error): Partial<ErrorBoundaryInnerState> {
@@ -251,11 +319,62 @@ class LazyErrorBoundaryInner extends Component<
   }
 
   componentDidCatch(error: Error) {
+    const domainSnap = this.props.domain ? getDomainSnapshot(this.props.domain) : null;
+    const isLoadError =
+      this.caughtIsLoadErrorFlag ||
+      domainSnap?.status === "error" ||
+      isLikelyStaleChunkError(error);
+    const generation = domainSnap?.generation ?? this.caughtDomainGenerationFlag;
+    this.caughtIsLoadErrorFlag = isLoadError;
+    this.caughtDomainGenerationFlag = generation;
+    this.setState({
+      caughtIsLoadError: isLoadError,
+      caughtDomainGeneration: generation,
+    });
     this.props.onError?.(error);
   }
 
+  private attachDomainSubscription(domain?: DomainId) {
+    this.unsubscribeDomain?.();
+    this.unsubscribeDomain = null;
+    if (!domain) return;
+    this.unsubscribeDomain = subscribeDomain(domain, () => {
+      if (!this.state.hasError) return;
+      const snap = getDomainSnapshot(domain);
+      const isLoadError =
+        this.caughtIsLoadErrorFlag ||
+        this.state.caughtIsLoadError ||
+        isLikelyStaleChunkError(this.state.caughtError);
+      if (!isLoadError) return;
+      const caughtGen = Math.min(
+        this.caughtDomainGenerationFlag,
+        this.state.caughtDomainGeneration,
+      );
+      if (snap.status === "loaded" || snap.generation > caughtGen) {
+        this.caughtIsLoadErrorFlag = false;
+        this.caughtDomainGenerationFlag = snap.generation;
+        this.setState((prev) => ({
+          hasError: false,
+          caughtError: null,
+          caughtIsLoadError: false,
+          caughtDomainGeneration: snap.generation,
+          retryCount: prev.retryCount + 1,
+        }));
+      }
+    });
+  }
+
   componentDidMount() {
+    this.attachDomainSubscription(this.props.domain);
     if (this.props.domain) {
+      const snap = getDomainSnapshot(this.props.domain);
+      if (
+        this.state.hasError &&
+        (snap.status === "error" || isLikelyStaleChunkError(this.state.caughtError))
+      ) {
+        this.caughtIsLoadErrorFlag = true;
+        this.caughtDomainGenerationFlag = snap.generation;
+      }
       resetFailedDomain(this.props.domain);
     }
   }
@@ -263,33 +382,72 @@ class LazyErrorBoundaryInner extends Component<
   componentDidUpdate(prevProps: ErrorBoundaryInnerProps) {
     const resetChanged = prevProps.resetKey !== this.props.resetKey;
     const domainChanged = prevProps.domain !== this.props.domain;
+    const becameActive = prevProps.active === false && this.props.active === true;
+
+    if (domainChanged) {
+      this.attachDomainSubscription(this.props.domain);
+    }
+
     if (resetChanged || domainChanged) {
-      if (this.state.hasError && prevProps.domain) {
+      if (
+        this.state.hasError &&
+        prevProps.domain &&
+        (this.caughtIsLoadErrorFlag || this.state.caughtIsLoadError)
+      ) {
         resetFailedDomain(prevProps.domain);
       }
       if (this.props.domain) {
         resetFailedDomain(this.props.domain);
       }
       if (this.state.hasError) {
-        this.setState({ hasError: false, caughtError: null });
+        this.caughtIsLoadErrorFlag = false;
+        this.setState({
+          hasError: false,
+          caughtError: null,
+          caughtIsLoadError: false,
+        });
       }
+    } else if (
+      becameActive &&
+      this.state.hasError &&
+      (this.caughtIsLoadErrorFlag || this.state.caughtIsLoadError)
+    ) {
+      this.handleRetry();
     }
   }
 
   componentWillUnmount() {
-    if (this.state.hasError && this.props.domain) {
+    this.unsubscribeDomain?.();
+    this.unsubscribeDomain = null;
+    if (
+      this.state.hasError &&
+      (this.caughtIsLoadErrorFlag || this.state.caughtIsLoadError) &&
+      this.props.domain
+    ) {
       resetFailedDomain(this.props.domain);
     }
   }
 
   handleRetry = () => {
-    if (this.props.domain) {
+    const isLoadError =
+      this.caughtIsLoadErrorFlag ||
+      this.state.caughtIsLoadError ||
+      (this.props.domain ? getDomainSnapshot(this.props.domain).status === "error" : false) ||
+      isLikelyStaleChunkError(this.state.caughtError);
+    if (this.props.domain && isLoadError) {
       retryDomain(this.props.domain);
     }
+    this.caughtIsLoadErrorFlag = false;
+    const nextGen = this.props.domain
+      ? getDomainSnapshot(this.props.domain).generation
+      : this.caughtDomainGenerationFlag;
+    this.caughtDomainGenerationFlag = nextGen;
     this.props.onRetry?.();
     this.setState((prev) => ({
       hasError: false,
       caughtError: null,
+      caughtIsLoadError: false,
+      caughtDomainGeneration: nextGen,
       retryCount: prev.retryCount + 1,
     }));
   };
@@ -304,6 +462,7 @@ class LazyErrorBoundaryInner extends Component<
         ? getDomainSnapshot(this.props.domain)
         : null;
       const isLoadFailure =
+        this.state.caughtIsLoadError ||
         domainSnap?.status === "error" ||
         isLikelyStaleChunkError(this.state.caughtError);
       const effectiveErrorLabel =
@@ -339,7 +498,7 @@ class LazyErrorBoundaryInner extends Component<
             : "flex h-full min-h-0 w-full flex-col items-center justify-center gap-3 p-6 text-center";
 
       return (
-        <div role="alert" className={containerClass}>
+        <div role="alert" data-lazy-placeholder="true" className={containerClass}>
           <p className="text-sm text-[var(--surface-text-muted)]">
             {effectiveErrorLabel}
           </p>
@@ -397,6 +556,12 @@ class LazyErrorBoundaryInner extends Component<
 export interface LazyDomainBoundaryProps {
   children: ReactNode;
   domain?: DomainId;
+  /**
+   * Optional visibility flag for always-mounted panels (e.g. Workshop).
+   * Returning from `false` to `true` after a load failure triggers a fresh retry
+   * without remounting healthy instances.
+   */
+  active?: boolean;
   resetKey?: string | number | null;
   variant?: LazyBoundaryVariant;
   fallback?: ReactNode;
@@ -411,6 +576,7 @@ export interface LazyDomainBoundaryProps {
 export function LazyDomainBoundary({
   children,
   domain,
+  active,
   resetKey,
   variant = "panel",
   fallback,
@@ -422,9 +588,22 @@ export function LazyDomainBoundary({
   onError,
 }: LazyDomainBoundaryProps) {
   const { t } = useI18n();
+  const resolvedDismissLabel = dismissLabel ?? t("common_close");
+  const suspenseFallback =
+    variant === "overlay" ? (
+      <OverlayPendingShell
+        onDismiss={onDismiss}
+        dismissLabel={resolvedDismissLabel}
+        fallback={fallback}
+      />
+    ) : (
+      fallback ?? <DelayedFallback variant={variant} />
+    );
+
   return (
     <LazyErrorBoundaryInner
       domain={domain}
+      active={active}
       resetKey={resetKey}
       variant={variant}
       errorLabel={errorLabel ?? t("resource_feedback_load_failed")}
@@ -432,12 +611,12 @@ export function LazyDomainBoundary({
       staleHintLabel={t("lazy_domain_stale_hint")}
       retryLabel={t("resources_retry")}
       reloadLabel={t("lazy_domain_reload_app")}
-      dismissLabel={dismissLabel ?? t("common_close")}
+      dismissLabel={resolvedDismissLabel}
       onDismiss={onDismiss}
       onRetry={onRetry}
       onError={onError}
     >
-      <Suspense fallback={fallback ?? <DelayedFallback variant={variant} onDismiss={onDismiss} />}>
+      <Suspense fallback={suspenseFallback}>
         {children}
       </Suspense>
     </LazyErrorBoundaryInner>

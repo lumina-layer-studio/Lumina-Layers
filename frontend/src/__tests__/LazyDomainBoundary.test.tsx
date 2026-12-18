@@ -366,4 +366,295 @@ describe("LazyDomainBoundary & domain loader registry", () => {
 
     expect(status).toHaveTextContent(translations.common_loading.zh);
   });
+
+  it("recovers ALL sibling independent boundaries of the same domain on a single retry", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let attempts = 0;
+
+    registerDomainLoaders({
+      converterAdvanced: () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return Promise.reject(new Error("503 converterAdvanced"));
+        }
+        return Promise.resolve({
+          ReliefSettingsWidgetContent: () => <div data-testid="adv-1">Relief</div>,
+          OutlineSettingsWidgetContent: () => <div data-testid="adv-2">Outline</div>,
+          CoatingSettingsWidgetContent: () => <div data-testid="adv-3">Coating</div>,
+        } as never);
+      },
+    });
+
+    const Lazy1 = createDomainLazy("converterAdvanced", "Sibling1", (m) => m.ReliefSettingsWidgetContent);
+    const Lazy2 = createDomainLazy("converterAdvanced", "Sibling2", (m) => m.OutlineSettingsWidgetContent);
+    const Lazy3 = createDomainLazy("converterAdvanced", "Sibling3", (m) => m.CoatingSettingsWidgetContent);
+
+    renderWithI18n(
+      <>
+        <LazyDomainBoundary domain="converterAdvanced" resetKey="w1" variant="widget">
+          <Lazy1 />
+        </LazyDomainBoundary>
+        <LazyDomainBoundary domain="converterAdvanced" resetKey="w2" variant="widget">
+          <Lazy2 />
+        </LazyDomainBoundary>
+        <LazyDomainBoundary domain="converterAdvanced" resetKey="w3" variant="widget">
+          <Lazy3 />
+        </LazyDomainBoundary>
+      </>,
+    );
+
+    const alerts = await screen.findAllByRole("alert");
+    expect(alerts).toHaveLength(3);
+    expect(attempts).toBe(1);
+
+    // Clicking Retry on ONLY the first boundary recovers all 3 siblings in one request.
+    const retryButtons = screen.getAllByRole("button", { name: translations.resources_retry.zh });
+    fireEvent.click(retryButtons[0]);
+
+    expect(await screen.findByTestId("adv-1")).toBeInTheDocument();
+    expect(await screen.findByTestId("adv-2")).toBeInTheDocument();
+    expect(await screen.findByTestId("adv-3")).toBeInTheDocument();
+    expect(screen.queryAllByRole("alert")).toHaveLength(0);
+    expect(attempts).toBe(2);
+  });
+
+  it("recovers when a domain rejects AFTER its consumer unmounted and then remounts later", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let attempts = 0;
+    let rejectFirst!: (err: Error) => void;
+
+    registerDomainLoaders({
+      lut: () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return new Promise((_res, rej) => {
+            rejectFirst = rej;
+          }) as never;
+        }
+        return Promise.resolve({
+          LutLibraryPanel: () => <div data-testid="lut-late-reject-ok">LUT Recovered</div>,
+        } as never);
+      },
+    });
+
+    const LazyLut = createDomainLazy("lut", "LateRejectLut", (m) => m.LutLibraryPanel);
+
+    const { rerender } = renderWithI18n(
+      <LazyDomainBoundary domain="lut" resetKey="lut-library">
+        <LazyLut />
+      </LazyDomainBoundary>,
+    );
+    expect(attempts).toBe(1);
+
+    // Leave LUT BEFORE the first promise rejects.
+    rerender(
+      <I18nProvider>
+        <div data-testid="away">Away</div>
+      </I18nProvider>,
+    );
+
+    // Reject while unmounted.
+    await act(async () => {
+      rejectFirst(new Error("late 503"));
+      await Promise.resolve();
+    });
+
+    // Return to LUT -> must automatically issue a fresh attempt and succeed.
+    rerender(
+      <I18nProvider>
+        <LazyDomainBoundary domain="lut" resetKey="lut-library">
+          <LazyLut />
+        </LazyDomainBoundary>
+      </I18nProvider>,
+    );
+
+    expect(await screen.findByTestId("lut-late-reject-ok")).toBeInTheDocument();
+    expect(attempts).toBe(2);
+  });
+
+  it("auto-retries an always-mounted hidden domain when active flips back to true after a load error, without remounting healthy consumers", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let attempts = 0;
+
+    registerDomainLoaders({
+      workshop: () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return Promise.reject(new Error("503 workshop"));
+        }
+        return Promise.resolve({
+          WorkshopPanel: function DraftWorkshop() {
+            const [draft, setDraft] = useState("initial");
+            return (
+              <input
+                aria-label="workshop-draft"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+              />
+            );
+          },
+        } as never);
+      },
+    });
+
+    const LazyWs = createDomainLazy("workshop", "ActiveToggleWs", (m) => m.WorkshopPanel);
+
+    const { rerender } = renderWithI18n(
+      <LazyDomainBoundary domain="workshop" active resetKey="workshop">
+        <LazyWs />
+      </LazyDomainBoundary>,
+    );
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(attempts).toBe(1);
+
+    // Hide Workshop (switch to converter), then return to Workshop -> auto-retries.
+    rerender(
+      <I18nProvider>
+        <LazyDomainBoundary domain="workshop" active={false} resetKey="workshop">
+          <LazyWs />
+        </LazyDomainBoundary>
+      </I18nProvider>,
+    );
+    rerender(
+      <I18nProvider>
+        <LazyDomainBoundary domain="workshop" active resetKey="workshop">
+          <LazyWs />
+        </LazyDomainBoundary>
+      </I18nProvider>,
+    );
+
+    const input = await screen.findByLabelText("workshop-draft");
+    expect(attempts).toBe(2);
+    fireEvent.change(input, { target: { value: "unsaved-work" } });
+
+    // Toggling active while healthy MUST preserve the draft without remounting.
+    rerender(
+      <I18nProvider>
+        <LazyDomainBoundary domain="workshop" active={false} resetKey="workshop">
+          <LazyWs />
+        </LazyDomainBoundary>
+      </I18nProvider>,
+    );
+    rerender(
+      <I18nProvider>
+        <LazyDomainBoundary domain="workshop" active resetKey="workshop">
+          <LazyWs />
+        </LazyDomainBoundary>
+      </I18nProvider>,
+    );
+    expect(screen.getByLabelText("workshop-draft")).toHaveValue("unsaved-work");
+    expect(attempts).toBe(2);
+  });
+
+  it("isolates synchronous render errors locally without resetting a healthy sibling consumer's form draft", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let shouldCrash = true;
+
+    registerDomainLoaders({
+      converterAdvanced: () =>
+        Promise.resolve({
+          ReliefSettingsWidgetContent: function HealthyConsumer() {
+            const [text, setText] = useState("my-draft");
+            return (
+              <input
+                aria-label="healthy-draft"
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+              />
+            );
+          },
+          OutlineSettingsWidgetContent: function CrashingConsumer() {
+            if (shouldCrash) {
+              throw new Error("local sync render crash");
+            }
+            return <div data-testid="local-recovered">Local OK</div>;
+          },
+        } as never),
+    });
+
+    const LazyHealthy = createDomainLazy("converterAdvanced", "HealthyDraft", (m) => m.ReliefSettingsWidgetContent);
+    const LazyCrash = createDomainLazy("converterAdvanced", "CrashingSibling", (m) => m.OutlineSettingsWidgetContent);
+
+    renderWithI18n(
+      <>
+        <LazyDomainBoundary domain="converterAdvanced" resetKey="healthy" variant="widget">
+          <LazyHealthy />
+        </LazyDomainBoundary>
+        <LazyDomainBoundary domain="converterAdvanced" resetKey="crashing" variant="widget">
+          <LazyCrash />
+        </LazyDomainBoundary>
+      </>,
+    );
+
+    const healthyInput = await screen.findByLabelText("healthy-draft");
+    fireEvent.change(healthyInput, { target: { value: "edited-draft" } });
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+
+    shouldCrash = false;
+    fireEvent.click(screen.getByRole("button", { name: translations.resources_retry.zh }));
+
+    expect(await screen.findByTestId("local-recovered")).toBeInTheDocument();
+    // Healthy sibling kept its exact instance and edited form draft!
+    expect(screen.getByLabelText("healthy-draft")).toHaveValue("edited-draft");
+  });
+
+  it("keeps Escape and visible Cancel working in overlay pending state even with a custom fallback", () => {
+    const onDismiss = vi.fn();
+    const pending = new Promise<never>(() => {});
+    function SuspendingAbout(): null {
+      throw pending;
+    }
+
+    renderWithI18n(
+      <LazyDomainBoundary
+        domain="aboutDialog"
+        variant="overlay"
+        onDismiss={onDismiss}
+        dismissLabel="关闭"
+        fallback={<div data-testid="custom-spinner">Custom Spinner</div>}
+      >
+        <SuspendingAbout />
+      </LazyDomainBoundary>,
+    );
+
+    expect(screen.getByTestId("custom-spinner")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "关闭" })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    expect(onDismiss).toHaveBeenCalledTimes(2);
+  });
+
+  it("gives overlay error dialogs an accessible name and moves initial focus to Retry", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const trigger = document.createElement("button");
+    document.body.appendChild(trigger);
+    trigger.focus();
+
+    registerDomainLoaders({
+      settingsTools: () => Promise.reject(new Error("overlay failed")),
+    });
+    const LazyOverlay = createDomainLazy("settingsTools", "A11yOverlay", (m) => m.BugReportModal);
+
+    renderWithI18n(
+      <LazyDomainBoundary
+        domain="settingsTools"
+        resetKey="a11y-overlay"
+        variant="overlay"
+        errorLabel="加载失败提示"
+        onDismiss={vi.fn()}
+      >
+        <LazyOverlay open onClose={vi.fn()} />
+      </LazyDomainBoundary>,
+    );
+
+    const dialog = await screen.findByRole("dialog", { name: "加载失败提示" });
+    expect(dialog).toBeInTheDocument();
+    const retryBtn = screen.getByRole("button", { name: translations.resources_retry.zh });
+    expect(retryBtn).toHaveFocus();
+    trigger.remove();
+  });
 });

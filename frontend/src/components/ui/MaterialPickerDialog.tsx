@@ -11,6 +11,7 @@ import {
 } from "@heroicons/react/24/outline";
 import { StarIcon } from "@heroicons/react/24/solid";
 import {
+  useCallback,
   useEffect,
   useId,
   useImperativeHandle,
@@ -299,7 +300,17 @@ export default function MaterialPickerDialog({
     if (open) prefetchTab("material-cloud-sync");
   }, [open]);
 
-  const handleCloudSearchInputReady = useCloudSearchFocusHandoff(open && cloudOpen, dialogRef);
+  const {
+    beginHandoff: beginCloudFocusHandoff,
+    onSearchInputReady: handleCloudSearchInputReady,
+  } = useCloudSearchFocusHandoff(open && cloudOpen, dialogRef);
+  const openCloudCatalog = useCallback(
+    (source: ResourceSource) => {
+      beginCloudFocusHandoff(document.activeElement);
+      setCatalogSource(source);
+    },
+    [beginCloudFocusHandoff],
+  );
 
   useEffect(() => {
     if (!showMixedConfirmation) return undefined;
@@ -815,7 +826,7 @@ export default function MaterialPickerDialog({
             <div className="col-span-2 row-start-2 flex min-w-0 flex-wrap items-center gap-2 sm:col-span-1 sm:col-start-2 sm:row-start-1">
               {!cloudOpen && materials.length > 0 && <Button label={t("resources_calibrate")} onClick={calibrate} />}
               {cloudOpen ? <Button label={t("resources_back_to_picker")} onClick={returnToLocal} />
-                : materials.length > 0 && <Button label={t("resources_browse_public")} onClick={() => setCatalogSource("cloud")} />}
+                : materials.length > 0 && <Button label={t("resources_browse_public")} onClick={() => openCloudCatalog("cloud")} />}
             </div>
             <div className="col-start-2 row-start-1 sm:col-start-3">
               <CloseButton label={t("basic_material_picker_close")} onClick={onCancel} />
@@ -1060,12 +1071,12 @@ export default function MaterialPickerDialog({
                     )}
                   </div>
                 ) : showEmpty ? (
-                  <ResourceLibraryEmpty kind="materials" onBrowse={setCatalogSource} onImport={importResources}
+                  <ResourceLibraryEmpty kind="materials" onBrowse={openCloudCatalog} onImport={importResources}
                     onCalibrate={calibrate} />
                 ) : showEmptyFavorites ? (
                   <div className="flex min-h-48 flex-col items-center justify-center gap-3 text-center text-sm text-slate-500 dark:text-slate-400">
                     {t("basic_material_picker_empty_favorites")}
-                    <Button label={t("community_saved_browse")} onClick={() => setCatalogSource("cloud")} />
+                    <Button label={t("community_saved_browse")} onClick={() => openCloudCatalog("cloud")} />
                   </div>
                 ) : showNoMatch ? (
                   <div
@@ -1074,7 +1085,7 @@ export default function MaterialPickerDialog({
                   >
                     <p>{t("basic_material_picker_no_match")}</p>
                     <div className="flex flex-wrap justify-center gap-2">
-                      <Button label={t("resources_browse_materials")} onClick={() => setCatalogSource("cloud")} />
+                      <Button label={t("resources_browse_materials")} onClick={() => openCloudCatalog("cloud")} />
                       <Button label={t("material_guide_create_missing")} onClick={calibrate} />
                     </div>
                   </div>

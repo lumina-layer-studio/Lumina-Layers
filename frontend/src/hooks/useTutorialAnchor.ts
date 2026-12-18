@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { TutorialRect } from "../components/tutorial/tutorialPlacement";
-import { isAnyDomainLoading } from "../domains/loaderRegistry";
+import { isAnyDomainLoading, isDomainLoading, type DomainId } from "../domains/loaderRegistry";
 
 export type TutorialAnchorStatus = "searching" | "found" | "missing";
 
@@ -11,6 +11,9 @@ export interface TutorialAnchorState {
 
 /** How long to wait for a panel to mount/expand before giving up. 等待面板挂载/展开的上限。 */
 export const TUTORIAL_ANCHOR_TIMEOUT_MS = 800;
+
+/** Upper bound for waiting on a pending target domain chunk before falling back to centered card. */
+export const TUTORIAL_ANCHOR_MAX_DOMAIN_WAIT_MS = 10_000;
 
 function findVisibleRect(
   anchors: readonly string[],
@@ -78,6 +81,7 @@ function sameRect(a: TutorialRect | null, b: TutorialRect | null): boolean {
  */
 export function useTutorialAnchor(
   anchor: string | readonly string[] | null,
+  targetDomain?: DomainId | null,
 ): TutorialAnchorState {
   const anchors: readonly string[] =
     anchor === null ? [] : typeof anchor === "string" ? [anchor] : anchor;
@@ -97,11 +101,22 @@ export function useTutorialAnchor(
     }
 
     setState({ status: "searching", rect: null });
-    let settledAt = performance.now();
+    const startedAt = performance.now();
+    let settledAt = startedAt;
     let scrolled = false;
     let lastStatus: TutorialAnchorStatus = "searching";
     let lastRect: TutorialRect | null = null;
     let frame = 0;
+
+    const isTargetDomainLoading = () => {
+      if (targetDomain === undefined) {
+        return isAnyDomainLoading();
+      }
+      if (targetDomain === null) {
+        return false;
+      }
+      return isDomainLoading(targetDomain);
+    };
 
     const tick = () => {
       const now = performance.now();
@@ -111,9 +126,11 @@ export function useTutorialAnchor(
         found.element.scrollIntoView?.({ block: "nearest", inline: "nearest" });
       }
 
-      // While a lazy business-domain chunk is actively loading, keep waiting
-      // in "searching" instead of prematurely falling back to "missing".
-      const domainLoading = isAnyDomainLoading();
+      // Only wait for the target step's own lazy domain (never unrelated domains
+      // such as announcementsData), and bound the wait so a hung request still
+      // falls back to a centered dismissible card.
+      const domainLoading =
+        isTargetDomainLoading() && now - startedAt < TUTORIAL_ANCHOR_MAX_DOMAIN_WAIT_MS;
       if (domainLoading && !found && lastStatus !== "found") {
         settledAt = now;
       }
@@ -137,7 +154,7 @@ export function useTutorialAnchor(
 
     frame = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(frame);
-  }, [anchorKey]);
+  }, [anchorKey, targetDomain]);
 
   return state;
 }

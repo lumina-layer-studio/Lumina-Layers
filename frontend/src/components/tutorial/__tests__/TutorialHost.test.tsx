@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../../analytics/umami", () => ({ trackLuminaEvent: vi.fn() }));
 vi.mock("../TutorialTour", () => ({
@@ -14,6 +14,7 @@ import {
   TUTORIAL_WORKSPACE_STORAGE_KEY,
 } from "../../../utils/tutorialProgress";
 import {
+  loadDomain,
   registerDomainLoaders,
   resetDomainRegistryForTests,
 } from "../../../domains/loaderRegistry";
@@ -26,6 +27,13 @@ import { TutorialHost } from "../TutorialHost";
 const zh = (key: string) => translations[key].zh;
 
 describe("TutorialHost", () => {
+  beforeAll(async () => {
+    // Pre-warm the settingsTools module transform cache once so the first
+    // lazy mount does not pay a >1s cold Vite transform tax inside findByTestId.
+    await loadDomain("settingsTools");
+    resetDomainRegistryForTests({ keepLoaders: true });
+  });
+
   beforeEach(() => {
     localStorage.clear();
     resetDomainRegistryForTests({ keepLoaders: true });

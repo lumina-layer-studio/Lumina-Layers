@@ -37,6 +37,11 @@ export default defineConfig({
           // Pure release-notes data: isolate from app shell so UI edits never bust its hash.
           if (/\/src\/data\/announcements\.ts$/.test(id))
             return "announcements-data"
+          // Domain-exclusive i18n dictionaries: each becomes its own small chunk so copy edits
+          // only invalidate that single domain's i18n chunk + thin entry + HTML.
+          const domainI18nMatch = id.match(/\/src\/i18n\/domains\/([A-Za-z0-9_-]+)\.ts$/)
+          if (domainI18nMatch)
+            return `i18n-${domainI18nMatch[1]}`
         },
       },
     },
@@ -55,6 +60,9 @@ export default defineConfig({
       )
       const entryFiles = new Set(chunks.filter((c) => c.isEntry).map((c) => c.fileName))
       const appShellChunk = chunks.find((c) => c.name === "bootstrapApp")
+      if (!appShellChunk) {
+        this.error('Required app shell chunk "bootstrapApp" is missing from the production bundle')
+      }
       const isolatedChunkNames = new Set([
         "AboutDialog",
         "announcements-data",
@@ -67,7 +75,22 @@ export default defineConfig({
         "cloudCatalog",
         "workshop",
         "settingsTools",
+        "i18n-workshop",
+        "i18n-calibration",
+        "i18n-lut",
+        "i18n-materials",
+        "i18n-settingsTools",
+        "i18n-converterAdvanced",
+        "i18n-cloudCatalog",
       ])
+      const presentChunkNames = new Set(chunks.map((c) => c.name))
+      for (const requiredName of isolatedChunkNames) {
+        if (!presentChunkNames.has(requiredName)) {
+          this.error(
+            `Required isolated chunk "${requiredName}" is missing from the production bundle`,
+          )
+        }
+      }
 
       const collectStaticImports = (startFile: string): Set<string> => {
         const visited = new Set<string>()

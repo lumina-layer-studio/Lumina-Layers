@@ -1,6 +1,8 @@
 import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  createDomainLazy,
   loadDomain,
   registerDomainLoaders,
   resetDomainRegistryForTests,
@@ -172,6 +174,96 @@ describe("P2-5: Unified cold-load focus handoff for LUT and Material pickers", (
     fireEvent.keyDown(document, { key: "Escape" });
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
+
+  it("focuses cloud searchbox on cold userEvent click AND on hot re-entry in MaterialPickerDialog even when the trigger button DOM node is reused", async () => {
+    const user = userEvent.setup();
+    const deferred = createDeferred<ReturnType<typeof mockLutCatalog>>();
+    registerDomainLoaders({
+      cloudCatalog: () => deferred.promise as never,
+    });
+
+    render(
+      <MaterialPickerDialog
+        open
+        loading={false}
+        materials={[
+          {
+            filename: "bambu-pla-basic.json",
+            material_name: "Bambu PLA Basic",
+            brand: "Bambu",
+            material_type: "PLA",
+            color_mode: "4-Color",
+            color_count: 4,
+            colors: ["#ffffff"],
+          } as never,
+        ]}
+        initialSelected={["bambu-pla-basic.json"]}
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    // Cold click using real userEvent (focuses trigger button, which React reuses as "Back to picker").
+    await user.click(screen.getByRole("button", { name: translations.resources_browse_public.zh }));
+    await act(async () => {
+      deferred.resolve(mockLutCatalog());
+      await deferred.promise;
+    });
+
+    const firstSearch = await screen.findByRole("searchbox", { name: "cloud-search" });
+    expect(firstSearch).toHaveFocus();
+
+    // Return to local, then re-enter already-loaded cloud catalog (hot remount).
+    await user.click(screen.getByRole("button", { name: translations.resources_back_to_picker.zh }));
+    await user.click(screen.getByRole("button", { name: translations.resources_browse_public.zh }));
+
+    const secondSearch = await screen.findByRole("searchbox", { name: "cloud-search" });
+    expect(secondSearch).toHaveFocus();
+  });
+
+  it("focuses cloud searchbox on hot re-entry in LutPickerDialog", async () => {
+    const user = userEvent.setup();
+    registerDomainLoaders({
+      cloudCatalog: () => Promise.resolve(mockLutCatalog()) as never,
+    });
+
+    render(
+      <LutPickerDialog
+        open
+        brands={[{ value: "bambu", label: "Bambu" }]}
+        lutOptions={[{ value: "Bambu Basic", label: "Bambu Basic", brand: "bambu", group: "4-Color" }]}
+        selectedBrand="bambu"
+        initialSelectedLuts={["Bambu Basic"]}
+        onBrandChange={vi.fn()}
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+        onUploadClick={vi.fn()}
+        onRefresh={vi.fn()}
+        labels={{
+          title: "LUT",
+          brandLabel: "Brand",
+          allGroups: "All",
+          upload: "Upload",
+          noBrandHint: "No brand",
+          noMatchHint: "No match",
+          loadingHint: "Loading",
+          searchPlaceholder: "Search local",
+          selectedCount: "Selected",
+          deselectAll: "Clear",
+          confirm: "Confirm",
+          cancel: "Cancel",
+          refreshTooltip: "Refresh",
+        }}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: translations.resources_browse_public.zh }));
+    expect(await screen.findByRole("searchbox", { name: "cloud-search" })).toHaveFocus();
+
+    await user.click(screen.getByRole("button", { name: translations.resources_back_to_picker.zh }));
+    await user.click(screen.getByRole("button", { name: translations.resources_browse_public.zh }));
+    expect(await screen.findByRole("searchbox", { name: "cloud-search" })).toHaveFocus();
+  });
 });
 
 describe("P2-6: Tutorial anchor detection distinguishes pending chunk from truly missing", () => {
@@ -221,6 +313,40 @@ describe("P2-6: Tutorial anchor detection distinguishes pending chunk from truly
 
     // 500ms more (total 900ms after settle) -> now truly missing
     flushFrame(500);
+    expect(result.current.status).toBe("missing");
+  });
+
+  it("does not let an unrelated pending domain (e.g. announcementsData) block a step targeting settingsTools", () => {
+    let nowMs = 0;
+    const rafCallbacks: FrameRequestCallback[] = [];
+    vi.spyOn(performance, "now").mockImplementation(() => nowMs);
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+
+    const flushFrame = (advanceMs: number) => {
+      nowMs += advanceMs;
+      const pending = rafCallbacks.splice(0);
+      act(() => {
+        for (const cb of pending) cb(nowMs);
+      });
+    };
+
+    const unrelatedDeferred = createDeferred<Record<string, never>>();
+    registerDomainLoaders({
+      announcementsData: () => unrelatedDeferred.promise as never,
+    });
+    void loadDomain("announcementsData");
+
+    const { result } = renderHook(() =>
+      useTutorialAnchor("device-settings", "settingsTools"),
+    );
+    expect(result.current.status).toBe("searching");
+
+    // 900ms later, announcementsData is STILL pending, but settingsTools is NOT -> must be missing!
+    flushFrame(900);
     expect(result.current.status).toBe("missing");
   });
 });
@@ -279,6 +405,79 @@ describe("P2-7: WidgetPanel skips placeholder height writeback and measures once
         </LazyDomainBoundary>
       </WidgetPanel>,
     );
+
+    await waitFor(() => {
+      expect(useWidgetStore.getState().widgets["model-surface-settings"].expandedHeight).toBe(
+        COLLAPSED_HEIGHT + 325,
+      );
+    });
+  });
+
+  it("also skips expandedHeight writeback while widget error placeholder is mounted, then updates after retry succeeds", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    useWidgetStore.setState((state) => ({
+      ...state,
+      widgets: {
+        ...state.widgets,
+        "model-surface-settings": {
+          ...state.widgets["model-surface-settings"],
+          visible: true,
+          collapsed: false,
+          expandedHeight: 400,
+        },
+      },
+    }));
+
+    let attempts = 0;
+    registerDomainLoaders({
+      converterAdvanced: () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return Promise.reject(new Error("503 widget error"));
+        }
+        return Promise.resolve({
+          ModelSurfaceSettingsWidgetContent: () => (
+            <div data-testid="widget-real-after-error">Loaded</div>
+          ),
+        } as never);
+      },
+    });
+    const LazyWidget = createDomainLazy(
+      "converterAdvanced",
+      "ErrorHeightWidget",
+      (m) => m.ModelSurfaceSettingsWidgetContent,
+    );
+
+    const scrollHeightSpy = vi
+      .spyOn(HTMLElement.prototype, "scrollHeight", "get")
+      .mockReturnValue(102);
+
+    render(
+      <WidgetPanel
+        widgetId="model-surface-settings"
+        titleKey="widget_model_surface"
+        dockOffsetX={0}
+        width={300}
+      >
+        <LazyDomainBoundary
+          domain="converterAdvanced"
+          resetKey="model-surface-settings"
+          variant="widget"
+        >
+          <LazyWidget />
+        </LazyDomainBoundary>
+      </WidgetPanel>,
+    );
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    // Wait past debounce window -> error placeholder MUST NOT overwrite 400 with 102 + 40!
+    await new Promise((res) => setTimeout(res, 150));
+    expect(useWidgetStore.getState().widgets["model-surface-settings"].expandedHeight).toBe(400);
+
+    // Retry and resolve real content with height 325
+    scrollHeightSpy.mockReturnValue(325);
+    fireEvent.click(screen.getByRole("button", { name: translations.resources_retry.zh }));
+    expect(await screen.findByTestId("widget-real-after-error")).toBeInTheDocument();
 
     await waitFor(() => {
       expect(useWidgetStore.getState().widgets["model-surface-settings"].expandedHeight).toBe(

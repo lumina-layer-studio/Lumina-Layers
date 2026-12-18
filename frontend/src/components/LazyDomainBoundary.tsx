@@ -18,25 +18,29 @@ interface OverlayPendingShellProps {
   delayMs?: number;
   dismissLabel: string;
   dismissOnEscape?: boolean;
+  dismissibleWhilePending?: boolean;
   onDismiss?: () => void;
   fallback?: ReactNode;
 }
 
 /**
  * Persistent waiting shell for overlay lazy domains.
- * Always owns Escape-to-dismiss (unless `dismissOnEscape` is false for mandatory
- * first-run flows) and a visible cancel action independent of any custom
- * `fallback`, so users are never trapped while an overlay chunk hangs.
+ * Owns Escape-to-dismiss and a visible cancel action when `dismissibleWhilePending`
+ * is true (default), while allowing mandatory first-run flows to keep the waiting
+ * overlay non-dismissible until the target dialog mounts (or fails into the
+ * recoverable `OverlayErrorShell`).
  */
 function OverlayPendingShell({
   delayMs = 150,
   dismissLabel,
   dismissOnEscape = true,
+  dismissibleWhilePending = true,
   onDismiss,
   fallback,
 }: OverlayPendingShellProps) {
   const { t } = useI18n();
   const [visible, setVisible] = useState(Boolean(fallback));
+  const pendingDismiss = dismissibleWhilePending ? onDismiss : undefined;
 
   useEffect(() => {
     if (fallback) {
@@ -48,7 +52,7 @@ function OverlayPendingShell({
   }, [delayMs, fallback]);
 
   useEffect(() => {
-    if (!onDismiss || !dismissOnEscape) return;
+    if (!pendingDismiss || !dismissOnEscape) return;
     const mountedAt = typeof performance !== "undefined" ? performance.now() : 0;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -58,12 +62,12 @@ function OverlayPendingShell({
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        onDismiss();
+        pendingDismiss();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onDismiss, dismissOnEscape]);
+  }, [pendingDismiss, dismissOnEscape]);
 
   if (!visible && !fallback) {
     return null;
@@ -96,13 +100,13 @@ function OverlayPendingShell({
             <span>{t("common_loading")}</span>
           </>
         )}
-        {onDismiss && (
+        {pendingDismiss && (
           <Button
             type="button"
             variant="secondary"
             size="sm"
             label={dismissLabel}
-            onClick={onDismiss}
+            onClick={pendingDismiss}
           />
         )}
       </div>
@@ -594,6 +598,12 @@ export interface LazyDomainBoundaryProps {
    * beginner tutorial welcome dialog) that must never be skipped by a single Escape.
    */
   dismissOnEscape?: boolean;
+  /**
+   * Whether the overlay waiting shell renders a dismiss action while chunks are
+   * still loading. Defaults to `true`. Set to `false` for mandatory first-run
+   * overlays so only actual load failures (`OverlayErrorShell`) expose `onDismiss`.
+   */
+  dismissibleWhilePending?: boolean;
   onRetry?: () => void;
   onError?: (error: Error) => void;
 }
@@ -610,6 +620,7 @@ export function LazyDomainBoundary({
   onDismiss,
   dismissLabel,
   dismissOnEscape = true,
+  dismissibleWhilePending = true,
   onRetry,
   onError,
 }: LazyDomainBoundaryProps) {
@@ -621,6 +632,7 @@ export function LazyDomainBoundary({
         onDismiss={onDismiss}
         dismissLabel={resolvedDismissLabel}
         dismissOnEscape={dismissOnEscape}
+        dismissibleWhilePending={dismissibleWhilePending}
         fallback={fallback}
       />
     ) : (

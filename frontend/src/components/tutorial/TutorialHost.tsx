@@ -49,6 +49,7 @@ export function TutorialHost({ canAutoOffer }: TutorialHostProps) {
         errorLabel={t("tutorial_load_failed")}
         dismissLabel={t("tutorial_exit_restore")}
         dismissOnEscape={trigger !== "auto"}
+        dismissibleWhilePending={trigger !== "auto"}
         onDismiss={abortOnLoadError}
       >
         <LazyTutorialTour />
@@ -72,6 +73,7 @@ export function TutorialHost({ canAutoOffer }: TutorialHostProps) {
       errorLabel={t("tutorial_load_failed")}
       dismissLabel={t("tutorial_exit_restore")}
       dismissOnEscape={trigger !== "auto"}
+      dismissibleWhilePending={trigger !== "auto"}
       onDismiss={abortOnLoadError}
     >
       <LazyTutorialWelcomeDialog

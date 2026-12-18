@@ -249,4 +249,24 @@ describe("Core-only & partial-domain i18n isolation regressions", () => {
       unmount();
     }
   });
+
+  it("verifies DEFAULT_DOMAIN_LOADERS actually register each domain dictionary into runtime translations", async () => {
+    const sampleKeysByLoader = [
+      ["calibration", Object.keys(calibrationTranslations)[0]],
+      ["cloudCatalog", Object.keys(cloudCatalogTranslations)[0]],
+      ["converterAdvanced", Object.keys(converterAdvancedTranslations)[0]],
+      ["lut", Object.keys(lutTranslations)[0]],
+      ["materials", Object.keys(materialsTranslations)[0]],
+      ["settingsTools", Object.keys(settingsToolsTranslations)[0]],
+      ["workshop", Object.keys(workshopTranslations)[0]],
+    ] as const;
+
+    const { translations } = await import("../i18n/translations");
+    for (const [domain, sampleKey] of sampleKeysByLoader) {
+      resetToCoreTranslationsForTesting();
+      expect(translations[sampleKey]).toBeUndefined();
+      await loadDomain(domain);
+      expect(translations[sampleKey]).toBeDefined();
+    }
+  });
 });

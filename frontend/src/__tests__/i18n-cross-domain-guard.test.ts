@@ -7,6 +7,100 @@ import ts from "typescript";
 const SRC_ROOT = path.resolve(__dirname, "..");
 const DOMAINS_I18N_DIR = path.join(SRC_ROOT, "i18n/domains");
 
+const EXPECTED_DOMAIN_DICTS = [
+  "calibration",
+  "cloudCatalog",
+  "converterAdvanced",
+  "lut",
+  "materials",
+  "settingsTools",
+  "workshop",
+] as const;
+
+const EXPECTED_DOMAIN_LOADERS = [
+  "aboutDialog",
+  "announcementDialog",
+  "announcementsData",
+  "calibration",
+  "cloudCatalog",
+  "converter3d",
+  "converterAdvanced",
+  "lut",
+  "materials",
+  "modelSurface3d",
+  "settingsTools",
+  "workshop",
+] as const;
+
+/**
+ * Explicit allowlist for dynamic `+` concatenation inside `t(...)` / `tRuntime(...)`
+ * calls (`relativeFile:expressionText`). Keep empty whenever possible by writing
+ * full literal keys so static cross-domain guards can verify every translation key.
+ */
+const ALLOWED_DYNAMIC_CONCAT_CALLS = new Set<string>();
+
+function analyzeSourceForCrossDomainViolations(
+  filePath: string,
+  sourceText: string,
+  rootName: string,
+  loadedDicts: ReadonlySet<string>,
+  domainDictKeys: ReadonlyMap<string, string>,
+): string[] {
+  const relFile = path.relative(SRC_ROOT, filePath);
+  const sf = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true);
+  const violations: string[] = [];
+
+  const checkTemplatePrefix = (head: string, minLen: number) => {
+    if (head.length < minLen) return;
+    for (const [key, owner] of domainDictKeys.entries()) {
+      if (key.startsWith(head) && !loadedDicts.has(owner)) {
+        violations.push(
+          `[${rootName}] ${relFile} template \`${head}...\` matches "${key}" owned by lazy dict "${owner}"`,
+        );
+        break;
+      }
+    }
+  };
+
+  const visit = (node: ts.Node) => {
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      const owner = domainDictKeys.get(node.text);
+      if (owner && !loadedDicts.has(owner)) {
+        violations.push(
+          `[${rootName}] ${relFile} references "${node.text}" owned by lazy dict "${owner}"`,
+        );
+      }
+    } else if (ts.isTemplateExpression(node)) {
+      if (node.head.text.length >= 4 && /[_.-]$/.test(node.head.text)) {
+        checkTemplatePrefix(node.head.text, 4);
+      }
+    } else if (ts.isCallExpression(node)) {
+      const fnName = ts.isIdentifier(node.expression) ? node.expression.text : null;
+      if ((fnName === "t" || fnName === "tRuntime") && node.arguments.length >= 1) {
+        const arg0 = node.arguments[0];
+        if (ts.isTemplateExpression(arg0) && !/[_.-]$/.test(arg0.head.text)) {
+          checkTemplatePrefix(arg0.head.text, 3);
+        } else if (
+          ts.isBinaryExpression(arg0) &&
+          arg0.operatorToken.kind === ts.SyntaxKind.PlusToken
+        ) {
+          const exprText = arg0.getText(sf).replace(/\s+/g, " ");
+          const allowKey = `${relFile}:${exprText}`;
+          if (!ALLOWED_DYNAMIC_CONCAT_CALLS.has(allowKey)) {
+            violations.push(
+              `[${rootName}] ${relFile} uses dynamic '+' concatenation in ${fnName}(${exprText}); write full literal keys or explicitly allowlist "${allowKey}"`,
+            );
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sf);
+  return violations;
+}
+
 function resolveRelativeModule(fromFile: string, specifier: string): string | null {
   if (!specifier.startsWith(".")) return null;
   const base = path.resolve(path.dirname(fromFile), specifier);
@@ -192,7 +286,16 @@ describe("Static cross-domain i18n dictionary guard", () => {
   }
 
   it("keeps core and all 7 domain dictionaries strictly disjoint with zero duplicates", () => {
+    expect([...dictByDomain.keys()].sort()).toEqual([...EXPECTED_DOMAIN_DICTS]);
+
     const coreKeys = collectDictionaryKeysFromFile(path.join(SRC_ROOT, "i18n/translations.ts"));
+    const projectKeys = collectDictionaryKeysFromFile(path.join(SRC_ROOT, "i18n/projects.ts"));
+    const splashJson = JSON.parse(
+      fs.readFileSync(path.resolve(SRC_ROOT, "../../electron/splash-text.json"), "utf8"),
+    ) as Record<string, unknown>;
+    for (const key of projectKeys) coreKeys.add(key);
+    for (const key of Object.keys(splashJson)) coreKeys.add(key);
+
     const seenAcrossDomains = new Map<string, string>();
     const duplicates: string[] = [];
 
@@ -214,7 +317,7 @@ describe("Static cross-domain i18n dictionary guard", () => {
 
   it("ensures zero cross-domain i18n key references across Core and every lazy domain static closure", () => {
     const domainLoaders = parseDefaultDomainLoaders();
-    expect(domainLoaders.size).toBeGreaterThanOrEqual(11);
+    expect([...domainLoaders.keys()].sort()).toEqual([...EXPECTED_DOMAIN_LOADERS]);
 
     const roots: Array<{ name: string; entryFile: string; loadedDicts: Set<string> }> = [
       {
@@ -238,46 +341,42 @@ describe("Static cross-domain i18n dictionary guard", () => {
       for (const file of closure) {
         if (!file.endsWith(".ts") && !file.endsWith(".tsx")) continue;
         if (file.includes(`${path.sep}i18n${path.sep}domains${path.sep}`)) continue;
-        const relFile = path.relative(SRC_ROOT, file);
-        const sf = ts.createSourceFile(
-          file,
-          fs.readFileSync(file, "utf8"),
-          ts.ScriptTarget.Latest,
-          true,
+        violations.push(
+          ...analyzeSourceForCrossDomainViolations(
+            file,
+            fs.readFileSync(file, "utf8"),
+            root.name,
+            root.loadedDicts,
+            domainDictKeys,
+          ),
         );
-
-        const visit = (node: ts.Node) => {
-          if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
-            const owner = domainDictKeys.get(node.text);
-            if (owner && !root.loadedDicts.has(owner)) {
-              violations.push(
-                `[${root.name}] ${relFile} references "${node.text}" owned by lazy dict "${owner}"`,
-              );
-            }
-          } else if (ts.isCallExpression(node)) {
-            const fnName = ts.isIdentifier(node.expression) ? node.expression.text : null;
-            if ((fnName === "t" || fnName === "tRuntime") && node.arguments.length >= 1) {
-              const arg0 = node.arguments[0];
-              if (ts.isTemplateExpression(arg0) && arg0.head.text.length >= 3) {
-                const head = arg0.head.text;
-                for (const [key, owner] of domainDictKeys.entries()) {
-                  if (key.startsWith(head) && !root.loadedDicts.has(owner)) {
-                    violations.push(
-                      `[${root.name}] ${relFile} template \`${head}...\` matches "${key}" owned by lazy dict "${owner}"`,
-                    );
-                    break;
-                  }
-                }
-              }
-            }
-          }
-          ts.forEachChild(node, visit);
-        };
-
-        visit(sf);
       }
     }
 
     expect(violations).toEqual([]);
+  });
+
+  it("catches variable-assigned template prefixes and dynamic '+' key concatenations", () => {
+    const fakeFile = path.join(SRC_ROOT, "components/FakeProbe.tsx");
+    const sampleSource = [
+      `export function Probe({ t, suffix, flag }: { t: (k: string) => string; suffix: string; flag: boolean }) {`,
+      `  const indirectTemplateKey = \`lut_details_lab_\${suffix}\`;`,
+      `  const prefix = "workshop.backend.downloadEta";`,
+      `  return t(indirectTemplateKey) + t(prefix + (flag ? "Seconds" : "Minutes"));`,
+      `}`,
+    ].join("\n");
+
+    const violations = analyzeSourceForCrossDomainViolations(
+      fakeFile,
+      sampleSource,
+      "core",
+      new Set<string>(),
+      domainDictKeys,
+    );
+
+    expect(violations).toHaveLength(2);
+    expect(violations[0]).toContain("lut_details_lab_");
+    expect(violations[0]).toContain('lazy dict "lut"');
+    expect(violations[1]).toContain("dynamic '+' concatenation");
   });
 });

@@ -669,4 +669,66 @@ describe("R4 P2-2: Manual tutorial suppresses late-arriving announcement (zero d
       observer.disconnect();
     }
   });
+
+  it("keeps mandatory first-run welcome pending overlay non-dismissible while preserving error recovery", async () => {
+    const onDismiss = vi.fn();
+    const pending = new Promise<never>(() => {});
+    function SuspendingWelcome(): null {
+      throw pending;
+    }
+    function FailingWelcome(): null {
+      throw new Error("ChunkLoadError: failed to fetch settingsTools");
+    }
+
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { rerender } = render(
+        <LazyDomainBoundary
+          domain="settingsTools"
+          resetKey="tutorial-welcome"
+          variant="overlay"
+          errorLabel="tutorial_load_failed"
+          dismissLabel="tutorial_exit_restore"
+          dismissOnEscape={false}
+          dismissibleWhilePending={false}
+          onDismiss={onDismiss}
+          fallback={<span>loading-welcome</span>}
+        >
+          <SuspendingWelcome />
+        </LazyDomainBoundary>,
+      );
+
+      const pendingOverlay = screen.getByTestId("lazy-overlay-pending");
+      expect(pendingOverlay).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "tutorial_exit_restore" })).not.toBeInTheDocument();
+
+      // Clicking the backdrop or pressing Escape must NOT dismiss the mandatory pending overlay.
+      fireEvent.click(pendingOverlay);
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(onDismiss).not.toHaveBeenCalled();
+
+      // If the chunk actually fails to load, the error shell MUST still expose the recoverable exit action.
+      rerender(
+        <LazyDomainBoundary
+          domain="settingsTools"
+          resetKey="tutorial-welcome-failed"
+          variant="overlay"
+          errorLabel="tutorial_load_failed"
+          dismissLabel="tutorial_exit_restore"
+          dismissOnEscape={false}
+          dismissibleWhilePending={false}
+          onDismiss={onDismiss}
+          fallback={<span>loading-welcome</span>}
+        >
+          <FailingWelcome />
+        </LazyDomainBoundary>,
+      );
+
+      const exitButton = await screen.findByRole("button", { name: "tutorial_exit_restore" });
+      fireEvent.click(exitButton);
+      expect(onDismiss).toHaveBeenCalledTimes(1);
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
 });

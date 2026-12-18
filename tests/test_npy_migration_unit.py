@@ -133,7 +133,9 @@ class TestBackwardCompatibleLoading:
 
     def test_load_npy_grid_shape(self):
         """加载 3D shape 的 .npy 文件（如 32x32x3 网格），验证正确返回。"""
-        rgb_grid = np.random.randint(0, 256, size=(32, 32, 3), dtype=np.uint8)
+        yy, xx = np.indices((32, 32))
+        # Asymmetric grid: red follows columns, green follows rows, blue is fixed.
+        rgb_grid = np.stack([xx * 255 // 31, yy * 255 // 31, np.full_like(xx, 128)], axis=-1).astype(np.uint8)
 
         with tempfile.NamedTemporaryFile(suffix=".npy", delete=False) as f:
             tmp_path = f.name
@@ -142,7 +144,7 @@ class TestBackwardCompatibleLoading:
         try:
             loaded_rgb, stacks, metadata = LUTManager.load_lut_with_metadata(tmp_path)
             # .npy 加载返回原始 shape
-            assert loaded_rgb.shape == (32, 32, 3)
+            np.testing.assert_array_equal(loaded_rgb, rgb_grid)
             assert stacks is None
         finally:
             os.unlink(tmp_path)
@@ -246,7 +248,9 @@ class TestUploadNpyAutoConvert:
             LUTManager.LUT_PRESET_DIR = tmp_dir
 
             # 创建临时 .npy 文件
-            rgb = np.random.randint(0, 256, size=(16, 3), dtype=np.uint8)
+            rgb = (np.arange(16 * 3).reshape(16, 3) * 17 % 256).astype(np.uint8)
+            rgb[0] = [0, 0, 0]
+            rgb[-1] = [255, 255, 255]
             npy_path = os.path.join(tmp_dir, "uploaded_lut.npy")
             np.save(npy_path, rgb)
 

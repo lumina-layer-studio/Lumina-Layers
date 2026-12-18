@@ -19,6 +19,9 @@ FRIDGE_MAGNET_SHELL_THICKNESS_MM = 0.4
 
 _LAYER_HEIGHT_GRID_MM = 0.02
 MAX_LAYER_HEIGHT_NOZZLE_RATIO = 0.7
+MIN_COATING_HEIGHT_MM = 0.04
+MAX_COATING_HEIGHT_MM = 0.20
+COATING_HEIGHT_STEP_MM = 0.02
 
 
 def compatible_backing_layer_height_mm(
@@ -220,8 +223,9 @@ def resolve_coating_height_mm(value: object) -> float:
         height = float(PrinterConfig.LAYER_HEIGHT)
     if not math.isfinite(height) or height <= 0:
         height = float(PrinterConfig.LAYER_HEIGHT)
-    ticks = math.floor(min(0.12, max(0.04, height)) * 50 + 0.5)
-    return ticks / 50
+    clamped = min(MAX_COATING_HEIGHT_MM, max(MIN_COATING_HEIGHT_MM, height))
+    ticks = math.floor(clamped / COATING_HEIGHT_STEP_MM + 0.5)
+    return round(ticks * COATING_HEIGHT_STEP_MM, 10)
 
 
 def magnet_layer_counts(thickness_mm: float, layer_height_mm: float) -> tuple[int, int]:

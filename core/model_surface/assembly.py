@@ -22,6 +22,7 @@ from core.manifold_compat import (
     remove_degenerate_triangles,
 )
 from core.model_surface.cleanup import analyze_closed_shells
+from core.model_surface.footprint import polygon_components, valid_polygonal_area
 from core.model_surface.types import (
     MODEL_SURFACE_FATAL_ERRORS,
     ModelSurfaceError,
@@ -424,7 +425,7 @@ def _build_polygon_prism(
 
     if not np.isfinite(height_mm) or height_mm <= 0.0:
         raise ModelSurfaceError("Pocket depth must be positive.")
-    components = _iter_polygon_components(polygon)
+    components = polygon_components(polygon)
     contours = []
     for component in components:
         for ring in (component.exterior, *component.interiors):
@@ -510,6 +511,10 @@ def _pattern_footprint_in_surface_coordinates(
             float(min_y) - scale_y * logical_min_y,
         ),
     )
+    mapped = _coerce_polygonal_geometry(
+        mapped,
+        empty_error="Overlay pattern printable footprint is empty.",
+    )
     surface_polygon = sg.Polygon(
         footprint.outer,
         holes=list(footprint.holes),
@@ -535,26 +540,8 @@ def _coerce_polygonal_geometry(
     *,
     empty_error: str,
 ) -> BaseGeometry:
-    if geometry is None:
-        raise ModelSurfaceError(empty_error)
-    candidate = geometry
     try:
-        if not candidate.is_valid:
-            candidate = candidate.buffer(0)
-    except MODEL_SURFACE_FATAL_ERRORS:
-        raise
-    except Exception as exc:
-        raise ModelSurfaceError(empty_error) from exc
-
-    components = _iter_polygon_components(candidate)
-    if not components:
-        raise ModelSurfaceError(empty_error)
-    try:
-        polygonal = (
-            components[0]
-            if len(components) == 1
-            else unary_union(components)
-        )
+        polygonal = valid_polygonal_area(geometry)
     except MODEL_SURFACE_FATAL_ERRORS:
         raise
     except Exception as exc:
@@ -567,21 +554,6 @@ def _coerce_polygonal_geometry(
     ):
         raise ModelSurfaceError(empty_error)
     return polygonal
-
-
-def _iter_polygon_components(
-    geometry: BaseGeometry,
-) -> list[sg.Polygon]:
-    if geometry is None or geometry.is_empty:
-        return []
-    if isinstance(geometry, sg.Polygon):
-        return [geometry] if geometry.area > 0.0 else []
-    if isinstance(geometry, (sg.MultiPolygon, sg.GeometryCollection)):
-        components: list[sg.Polygon] = []
-        for child in geometry.geoms:
-            components.extend(_iter_polygon_components(child))
-        return components
-    return []
 
 
 def _pattern_to_surface_transform(

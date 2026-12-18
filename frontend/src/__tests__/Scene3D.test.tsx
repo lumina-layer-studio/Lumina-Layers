@@ -249,6 +249,11 @@ vi.mock("@react-three/fiber", () => ({
 }));
 
 // Must import Scene3D after mocks are set up
+import {
+  registerDomainLoaders,
+  resetDomainRegistryForTests,
+} from "../domains/loaderRegistry";
+import { DEFAULT_DOMAIN_LOADERS } from "../domains/defaultLoaders";
 import Scene3D from "../components/Scene3D";
 import { computePreviewCameraOrbitConfig, computeScaledPreviewBounds } from "../utils/previewSpace";
 
@@ -1220,7 +1225,7 @@ beforeEach(() => {
   });
 
   describe("model surface overlay staging", () => {
-    it("shows a blocking loading animation while the uploaded model is analyzed", () => {
+    it("shows a blocking loading animation while the uploaded model is analyzed", async () => {
       const modelFile = new File(["solid"], "plate.stl");
       useConverterStore.setState({
         modelSurfaceEnabled: true,
@@ -1235,10 +1240,11 @@ beforeEach(() => {
       expect(overlay).toHaveAttribute("role", "status");
       expect(overlay).toHaveAttribute("aria-label", "model_surface_loading_analysis");
       expect(overlay.querySelector(".rgb-loader-ring")).not.toBeNull();
+      await screen.findByTestId("mock-model-surface-selector");
       expect(capturedModelSurfaceSelectorProps?.selecting).toBe(true);
     });
 
-    it("renders the interactive surface selector before preview generation", () => {
+    it("renders the interactive surface selector before preview generation", async () => {
       const modelFile = new File(["solid"], "plate.stl");
       const imageFile = new File(["art"], "art.png", { type: "image/png" });
 
@@ -1257,7 +1263,7 @@ beforeEach(() => {
 
       render(<Scene3D />);
 
-      expect(screen.getByTestId("mock-model-surface-selector")).toBeInTheDocument();
+      expect(await screen.findByTestId("mock-model-surface-selector")).toBeInTheDocument();
       expect(capturedModelSurfaceSelectorProps).toMatchObject({
         file: modelFile,
         artworkAsset: { kind: "source-image", url: "blob:art" },
@@ -1285,7 +1291,7 @@ beforeEach(() => {
       expect(capturedInteractiveViewerProps).toBeNull();
     });
 
-    it("uses the clean processed preview for model-surface artwork", () => {
+    it("uses the clean processed preview for model-surface artwork", async () => {
       const modelFile = new File(["solid"], "plate.stl");
       useConverterStore.setState({
         modelSurfaceEnabled: true,
@@ -1301,6 +1307,7 @@ beforeEach(() => {
       } as never);
 
       render(<Scene3D />);
+      await screen.findByTestId("mock-model-surface-selector");
 
       expect(capturedModelSurfaceSelectorProps?.artworkAsset).toMatchObject({
         kind: "surface-uv",
@@ -1315,7 +1322,7 @@ beforeEach(() => {
       });
     });
 
-    it("reuses the scene bed platform while model surface rotate controls are active", () => {
+    it("reuses the scene bed platform while model surface rotate controls are active", async () => {
       const modelFile = new File(["solid"], "plate.stl");
 
       useConverterStore.setState({
@@ -1327,6 +1334,7 @@ beforeEach(() => {
       } as never);
 
       render(<Scene3D />);
+      await screen.findByTestId("mock-model-surface-selector");
 
       expect(screen.getByTestId("mock-bed-platform")).toBeInTheDocument();
       expect(screen.getAllByTestId("mock-bed-platform")).toHaveLength(1);
@@ -1348,7 +1356,7 @@ beforeEach(() => {
       });
     });
 
-    it("keeps the model surface editor visible after preview so the covered model remains inspectable", () => {
+    it("keeps the model surface editor visible after preview so the covered model remains inspectable", async () => {
       const modelFile = new File(["solid"], "plate.stl");
       useConverterStore.setState({
         modelSurfaceEnabled: true,
@@ -1361,7 +1369,7 @@ beforeEach(() => {
 
       render(<Scene3D />);
 
-      expect(screen.getByTestId("mock-model-surface-selector")).toBeInTheDocument();
+      expect(await screen.findByTestId("mock-model-surface-selector")).toBeInTheDocument();
       expect(capturedModelSurfaceSelectorProps).toMatchObject({
         file: modelFile,
         artworkAsset: { kind: "source-image", url: "blob:art" },
@@ -1370,7 +1378,7 @@ beforeEach(() => {
       expect(capturedInteractiveViewerProps).toBeNull();
     });
 
-    it("keeps the realtime model-surface editor ahead of a generated GLB", () => {
+    it("keeps the realtime model-surface editor ahead of a generated GLB", async () => {
       const modelFile = new File(["solid"], "plate.stl");
       useConverterStore.setState({
         modelSurfaceEnabled: true,
@@ -1384,7 +1392,7 @@ beforeEach(() => {
 
       render(<Scene3D />);
 
-      expect(screen.getByTestId("mock-model-surface-selector")).toBeInTheDocument();
+      expect(await screen.findByTestId("mock-model-surface-selector")).toBeInTheDocument();
       expect(capturedModelSurfaceSelectorProps).toMatchObject({
         file: modelFile,
         artworkAsset: { kind: "source-image", url: "blob:art" },
@@ -1689,6 +1697,49 @@ beforeEach(() => {
 
       expect(window.__luminaCameraDebug).toBeUndefined();
       expect(debugRef).toBeTypeOf("function");
+    });
+  });
+
+  describe("modelSurface3d load failure close decoupling", () => {
+    it("dismisses the surface selector error overlay without calling setModelSurfaceEnabled(false) or resetting preview and color remaps", async () => {
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+      resetDomainRegistryForTests({ keepLoaders: true });
+      registerDomainLoaders({
+        modelSurface3d: () =>
+          Promise.reject(new Error("ChunkLoadError: failed to fetch modelSurface3d")) as never,
+      });
+
+      const modelFile = new File(["solid cube\nendsolid cube"], "cube.stl", {
+        type: "model/stl",
+      });
+      useConverterStore.setState({
+        modelSurfaceEnabled: true,
+        modelSurfaceFile: modelFile,
+        modelSurfacePreviewUrl: "blob:cube-preview",
+        sessionId: "session-preserve-preview",
+        previewGlbUrl: "/api/files/preserved-preview.glb",
+        colorRemapMap: { "#ff0000": "#00ff00" },
+      });
+
+      try {
+        render(<Scene3D />);
+
+        const errorBanner = await screen.findByTestId("model-surface-selector-error");
+        expect(errorBanner).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole("button", { name: "common_close" }));
+
+        expect(screen.queryByTestId("model-surface-selector-error")).not.toBeInTheDocument();
+        const state = useConverterStore.getState();
+        expect(state.modelSurfaceEnabled).toBe(true);
+        expect(state.sessionId).toBe("session-preserve-preview");
+        expect(state.previewGlbUrl).toBe("/api/files/preserved-preview.glb");
+        expect(state.colorRemapMap).toEqual({ "#ff0000": "#00ff00" });
+      } finally {
+        resetDomainRegistryForTests();
+        registerDomainLoaders(DEFAULT_DOMAIN_LOADERS);
+        consoleError.mockRestore();
+      }
     });
   });
 });

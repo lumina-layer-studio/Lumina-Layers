@@ -1,8 +1,9 @@
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
 import type { JSX } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "../../i18n/context";
 import { useDialogFocusTrap } from "../../hooks/useDialogFocusTrap";
+import { useTopModalEscape } from "../../hooks/useTopModalEscape";
 import Button from "../ui/Button";
 import CloseButton from "../ui/CloseButton";
 
@@ -31,17 +32,7 @@ export default function MaterialLayerUnlockDialog({
   const dialogRef = useRef<HTMLDivElement>(null);
   useDialogFocusTrap(dialogRef, open);
 
-  useEffect(() => {
-    if (!open) return undefined;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onCancel();
-      }
-    };
-    document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [open, onCancel]);
+  useTopModalEscape(open, onCancel);
 
   if (!open) return null;
 

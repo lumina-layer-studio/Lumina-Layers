@@ -1,7 +1,8 @@
 import { useEffect } from "react";
+import { useI18n } from "../../i18n/context";
 import { useTutorialStore } from "../../stores/tutorialStore";
-import TutorialTour from "./TutorialTour";
-import TutorialWelcomeDialog from "./TutorialWelcomeDialog";
+import { LazyDomainBoundary } from "../LazyDomainBoundary";
+import { LazyTutorialTour, LazyTutorialWelcomeDialog } from "../lazyDomains";
 
 interface TutorialHostProps {
   /**
@@ -17,11 +18,16 @@ interface TutorialHostProps {
  * 挂载新手引导，并在首次启动时自动弹出一次。
  */
 export function TutorialHost({ canAutoOffer }: TutorialHostProps) {
+  const { t } = useI18n();
   const phase = useTutorialStore((s) => s.phase);
   const trigger = useTutorialStore((s) => s.trigger);
   const offerFirstRun = useTutorialStore((s) => s.offerFirstRun);
   const startTour = useTutorialStore((s) => s.startTour);
   const skip = useTutorialStore((s) => s.skip);
+  const abortOnLoadError = useTutorialStore((s) => s.abortOnLoadError);
+  const clearAutoOfferAbortedOnLoadError = useTutorialStore(
+    (s) => s.clearAutoOfferAbortedOnLoadError,
+  );
   const recoverInterruptedTour = useTutorialStore((s) => s.recoverInterruptedTour);
 
   // A reload mid-tour leaves the tour's page and panel changes persisted;
@@ -38,16 +44,50 @@ export function TutorialHost({ canAutoOffer }: TutorialHostProps) {
   }, [canAutoOffer, offerFirstRun]);
 
   if (phase === "touring") {
-    return <TutorialTour />;
+    return (
+      <LazyDomainBoundary
+        domain="settingsTools"
+        resetKey="tutorial-touring"
+        variant="overlay"
+        errorLabel={t("tutorial_load_failed")}
+        dismissLabel={t("tutorial_exit_restore")}
+        dismissOnEscape={trigger !== "auto"}
+        dismissibleWhilePending={trigger !== "auto"}
+        onRetry={clearAutoOfferAbortedOnLoadError}
+        onDismiss={abortOnLoadError}
+      >
+        <LazyTutorialTour />
+      </LazyDomainBoundary>
+    );
   }
 
+  if (phase !== "welcome") {
+    return null;
+  }
+
+  const handleStart = () => startTour("auto");
+  const handleSkip = () => skip("welcome");
+  const handleEscapeSequenceSkip = () => skip("escape_sequence");
+
   return (
-    <TutorialWelcomeDialog
-      open={phase === "welcome"}
-      mandatory={trigger === "auto"}
-      onStart={() => startTour("auto")}
-      onSkip={() => skip("welcome")}
-      onEscapeSequenceSkip={() => skip("escape_sequence")}
-    />
+    <LazyDomainBoundary
+      domain="settingsTools"
+      resetKey="tutorial-welcome"
+      variant="overlay"
+      errorLabel={t("tutorial_load_failed")}
+      dismissLabel={t("tutorial_exit_restore")}
+      dismissOnEscape={trigger !== "auto"}
+      dismissibleWhilePending={trigger !== "auto"}
+      onRetry={clearAutoOfferAbortedOnLoadError}
+      onDismiss={abortOnLoadError}
+    >
+      <LazyTutorialWelcomeDialog
+        open
+        mandatory={trigger === "auto"}
+        onStart={handleStart}
+        onSkip={handleSkip}
+        onEscapeSequenceSkip={handleEscapeSequenceSkip}
+      />
+    </LazyDomainBoundary>
   );
 }

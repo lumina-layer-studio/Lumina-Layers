@@ -113,8 +113,12 @@ def test_clamp_boundary_invariant(
 # ============================================================================
 
 def _make_test_png(width: int = 100, height: int = 80) -> io.BytesIO:
-    """Create a small RGB PNG image in memory."""
-    arr = np.random.randint(0, 256, (height, width, 3), dtype=np.uint8)
+    """Create a small RGB PNG whose red/green channels encode column/row."""
+    yy, xx = np.indices((height, width))
+    arr = np.stack(
+        [xx * 255 // (width - 1), yy * 255 // (height - 1), np.full_like(xx, 128)],
+        axis=-1,
+    ).astype(np.uint8)
     img = Image.fromarray(arr, mode="RGB")
     buf = io.BytesIO()
     img.save(buf, format="PNG")

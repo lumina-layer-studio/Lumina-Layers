@@ -9,11 +9,13 @@ Validates:
 from __future__ import annotations
 
 import numpy as np
+import pytest
 from fastapi.testclient import TestClient
 
 from api.app import app
 from api.dependencies import get_session_store, get_file_registry
 from api.file_registry import FileRegistry
+from api.routers.converter import replace as replace_router
 from api.session_store import SessionStore
 from api.selection_state import persist_selection_mask
 from api.visible_region_cache import build_visible_region_component_cache
@@ -90,9 +92,9 @@ class TestRegionReplaceNoNameError:
     **Validates: Requirements 1.1, 1.2**
     """
 
-    def test_region_replace_returns_200(self) -> None:
-        """Endpoint returns HTTP 200 without NameError.
-        端点返回 HTTP 200，不抛出 NameError。
+    def test_region_replace_returns_undoable_png_preview_without_glb(self) -> None:
+        """Endpoint returns 200, a downloadable PNG preview and no GLB URL.
+        端点返回 200、可下载的 PNG 预览，且 preview_glb_url 为 null。
         """
         sid = _create_session_with_region()
         response = client.post(
@@ -102,50 +104,30 @@ class TestRegionReplaceNoNameError:
                 "replacement_color": "#0000ff",
             },
         )
-        assert response.status_code == 200
-
-    def test_region_replace_preview_glb_url_is_none(self) -> None:
-        """Response preview_glb_url is null (None in JSON).
-        响应中 preview_glb_url 为 null。
-        """
-        sid = _create_session_with_region()
-        response = client.post(
-            "/api/convert/region-replace",
-            json={
-                "session_id": sid,
-                "replacement_color": "#0000ff",
-            },
-        )
+        assert response.status_code == 200, response.text
         body = response.json()
         assert body["preview_glb_url"] is None
-
-    def test_region_replace_returns_preview_url(self) -> None:
-        """Response contains a valid preview_url.
-        响应包含有效的 preview_url。
-        """
-        sid = _create_session_with_region()
-        response = client.post(
-            "/api/convert/region-replace",
-            json={
-                "session_id": sid,
-                "replacement_color": "#0000ff",
-            },
-        )
-        body = response.json()
         assert body["preview_url"].startswith("/api/files/")
+        assert body["can_undo"] is True
+        assert body["can_redo"] is False
+
+        preview = client.get(body["preview_url"])
+        assert preview.status_code == 200
+        assert preview.content.startswith(b"\x89PNG\r\n\x1a\n")
 
     def test_region_replace_updates_matched_rgb(self) -> None:
         """Region replacement modifies cache matched_rgb within the mask.
         区域替换修改了掩码范围内的 cache matched_rgb。
         """
         sid = _create_session_with_region()
-        client.post(
+        response = client.post(
             "/api/convert/region-replace",
             json={
                 "session_id": sid,
                 "replacement_color": "#0000ff",
             },
         )
+        assert response.status_code == 200, response.text
         data = _test_store.get(sid)
         cache = data["preview_cache"]
         matched = cache["matched_rgb"]
@@ -223,6 +205,11 @@ class TestResetReplacementsRestoresOriginal:
     **Validates: Requirements 4.3, 4.4**
     """
 
+    @pytest.fixture(autouse=True)
+    def _disable_async_glb(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Prevent background GLB tasks from racing the immediate reset call."""
+        monkeypatch.setattr(replace_router, "schedule_glb_build", lambda *args, **kwargs: None)
+
     def test_reset_restores_matched_rgb(self) -> None:
         """After region-replace + reset, matched_rgb equals original.
         执行 region-replace 后再 reset，matched_rgb 恢复为原始值。
@@ -276,7 +263,7 @@ class TestResetReplacementsRestoresOriginal:
         sid = _create_session_with_region()
 
         # Add a replacement via replace-color
-        client.post(
+        replace_resp = client.post(
             "/api/convert/replace-color",
             json={
                 "session_id": sid,
@@ -284,14 +271,16 @@ class TestResetReplacementsRestoresOriginal:
                 "replacement_color": "#0000ff",
             },
         )
+        assert replace_resp.status_code == 200, replace_resp.text
         data = _test_store.get(sid)
         assert len(data["replacement_regions"]) > 0
 
         # Reset
-        client.post(
+        reset_resp = client.post(
             "/api/convert/reset-replacements",
             json={"session_id": sid},
         )
+        assert reset_resp.status_code == 200, reset_resp.text
         data = _test_store.get(sid)
         assert data["replacement_regions"] == []
 
@@ -302,7 +291,7 @@ class TestResetReplacementsRestoresOriginal:
         sid = _create_session_with_region()
 
         # Add a replacement to create history
-        client.post(
+        replace_resp = client.post(
             "/api/convert/replace-color",
             json={
                 "session_id": sid,
@@ -310,6 +299,7 @@ class TestResetReplacementsRestoresOriginal:
                 "replacement_color": "#0000ff",
             },
         )
+        assert replace_resp.status_code == 200, replace_resp.text
         data = _test_store.get(sid)
         # The unified replacement history lives in undo/redo checkpoint stacks,
         # not a legacy linear "replacement_history" field. The undo stack must
@@ -317,10 +307,11 @@ class TestResetReplacementsRestoresOriginal:
         assert len(data.get("replacement_undo_stack", [])) > 0
 
         # Reset
-        client.post(
+        reset_resp = client.post(
             "/api/convert/reset-replacements",
             json={"session_id": sid},
         )
+        assert reset_resp.status_code == 200, reset_resp.text
         data = _test_store.get(sid)
         # Reset itself is checkpointed, so the undo stack is still non-empty —
         # "clear replacements" is a reversible content action, not a wipe.

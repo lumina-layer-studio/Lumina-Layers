@@ -544,11 +544,40 @@ def system_capacity_capacity(available_bytes: int | None):
     )
 
 
+@pytest.mark.parametrize(
+    "limit, expected_source, expected_limit, expected_available",
+    [
+        ("2048", "cgroup_v2", 2048, 1536),
+        ("max", "unrestricted", None, 4096),
+        (None, "unknown", None, 4096),
+    ],
+)
 def test_owned_memory_report_names_the_container_source(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    limit: str | None,
+    expected_source: str,
+    expected_limit: int | None,
+    expected_available: int,
 ) -> None:
     from core import vector_mesh_memory
 
+    system_capacity = _capacity_module()
+    cgroup_path, mountinfo_path, mount_point = _write_cgroup_v2_probe(
+        tmp_path, process_cgroup="0::/workload.scope\n"
+    )
+    _write_cgroup_memory_level(mount_point, "", limit="max", current="1024")
+    _write_cgroup_memory_level(mount_point, "workload.scope", limit=limit, current="512")
+    monkeypatch.setattr(
+        system_capacity,
+        "get_effective_memory_capacity",
+        lambda: _discover_from_probe(
+            system_capacity,
+            cgroup_path=cgroup_path,
+            mountinfo_path=mountinfo_path,
+            host_available=4096,
+        ),
+    )
     monkeypatch.setattr(
         vector_mesh_memory,
         "get_process_rss_bytes",
@@ -560,8 +589,10 @@ def test_owned_memory_report_names_the_container_source(
     report = vector_mesh_memory.get_owned_memory_report()
     assert report["self_rss_bytes"] == 100 * 1024**2
     assert report["owned_group_rss_bytes"] == 700 * 1024**2
-    assert report["container_source"] in {"cgroup_v2", "unrestricted"}
-    assert "container_limit_bytes" in report
+    assert report["container_source"] == expected_source
+    assert report["container_limit_bytes"] == expected_limit
+    assert report["container_current_bytes"] == 512
+    assert report["effective_available_bytes"] == expected_available
 
 
 # ---------------------------------------------------------------------------

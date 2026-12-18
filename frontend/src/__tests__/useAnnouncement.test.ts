@@ -1,7 +1,13 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ANNOUNCEMENTS } from "../data/announcements";
 import type { AnnouncementEntry } from "../data/announcements";
+import { LATEST_ANNOUNCEMENT_VERSION } from "../data/announcementMeta";
+import { DEFAULT_DOMAIN_LOADERS } from "../domains/defaultLoaders";
+import {
+  registerDomainLoaders,
+  resetDomainRegistryForTests,
+} from "../domains/loaderRegistry";
 import {
   ANNOUNCEMENT_HISTORY_LIMIT,
   ANNOUNCEMENT_STORAGE_KEY,
@@ -11,6 +17,13 @@ import {
 
 beforeEach(() => {
   localStorage.clear();
+  resetDomainRegistryForTests({ keepLoaders: true });
+});
+
+afterEach(() => {
+  resetDomainRegistryForTests();
+  registerDomainLoaders(DEFAULT_DOMAIN_LOADERS);
+  vi.restoreAllMocks();
 });
 
 function makeEntry(version: string): AnnouncementEntry {
@@ -281,7 +294,15 @@ describe("useAnnouncement", () => {
     expect(result.current.entry?.version).toBe(ANNOUNCEMENTS[0].version);
   });
 
-  it("case-2 已 dismiss 当前版本", async () => {
+  it("keeps startup announcementMeta version in sync with ANNOUNCEMENTS[0]", () => {
+    expect(LATEST_ANNOUNCEMENT_VERSION).toBe(ANNOUNCEMENTS[0].version);
+  });
+
+  it("case-2 已 dismiss 当前版本时不拉取历史公告数据块", () => {
+    const loaderSpy = vi.fn(() => Promise.resolve({ ANNOUNCEMENTS }));
+    registerDomainLoaders({
+      announcementsData: loaderSpy as never,
+    });
     localStorage.setItem(
       ANNOUNCEMENT_STORAGE_KEY,
       JSON.stringify({
@@ -292,11 +313,50 @@ describe("useAnnouncement", () => {
 
     const { result } = renderHook(() => useAnnouncement());
 
-    await waitFor(() => {
-      expect(result.current.entry?.version).toBe(ANNOUNCEMENTS[0].version);
+    expect(result.current.status).toBe("ready");
+    expect(result.current.visible).toBe(false);
+    expect(result.current.version).toBe(LATEST_ANNOUNCEMENT_VERSION);
+    expect(loaderSpy).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes pending checking state from ready and supports retry on load failure", async () => {
+    let attempts = 0;
+    let resolvePending!: (mod: { ANNOUNCEMENTS: typeof ANNOUNCEMENTS }) => void;
+    registerDomainLoaders({
+      announcementsData: () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return Promise.reject(new Error("503 announcements-data"));
+        }
+        return new Promise((res) => {
+          resolvePending = res;
+        }) as never;
+      },
     });
 
+    const { result } = renderHook(() => useAnnouncement());
+    expect(result.current.status).toBe("checking");
     expect(result.current.visible).toBe(false);
+
+    await waitFor(() => {
+      expect(result.current.status).toBe("error");
+    });
+    expect(result.current.visible).toBe(false);
+
+    act(() => {
+      result.current.retry();
+    });
+    expect(result.current.status).toBe("checking");
+
+    await act(async () => {
+      resolvePending({ ANNOUNCEMENTS });
+    });
+
+    await waitFor(() => {
+      expect(result.current.status).toBe("ready");
+      expect(result.current.visible).toBe(true);
+    });
+    expect(attempts).toBe(2);
   });
 
   it("case-3 已 dismiss 旧版本", async () => {

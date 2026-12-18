@@ -14,6 +14,8 @@ from hypothesis import given, settings, assume
 from hypothesis import strategies as st
 from pydantic import BaseModel, ValidationError
 
+from core.print_layers import MAX_COATING_HEIGHT_MM, MIN_COATING_HEIGHT_MM
+
 from api.schemas import (
     # Enums
     CalibrationColorMode,
@@ -165,7 +167,13 @@ def st_convert_generate_request(draw: st.DrawFn) -> ConvertGenerateRequest:
         nozzle_size=str(draw(st.sampled_from(nozzles))),
         wire_height_mm=draw(st.floats(min_value=0.04, max_value=1.0, allow_nan=False)),
         enable_coating=draw(st.booleans()),
-        coating_height_mm=draw(st.floats(min_value=0.04, max_value=0.12, allow_nan=False)),
+        coating_height_mm=draw(
+            st.floats(
+                min_value=MIN_COATING_HEIGHT_MM,
+                max_value=MAX_COATING_HEIGHT_MM,
+                allow_nan=False,
+            )
+        ),
         replacement_regions=draw(
             st.none()
             | st.lists(
@@ -312,7 +320,7 @@ CONSTRAINED_FIELDS: List[Tuple[Type[BaseModel], str, float, float]] = [
     (ConvertGenerateRequest, "outline_width", 0.5, 10.0),
     (ConvertGenerateRequest, "wire_width_mm", 0.2, 1.2),
     (ConvertGenerateRequest, "wire_height_mm", 0.04, 1.0),
-    (ConvertGenerateRequest, "coating_height_mm", 0.04, 0.12),
+    (ConvertGenerateRequest, "coating_height_mm", MIN_COATING_HEIGHT_MM, MAX_COATING_HEIGHT_MM),
     (ColorMergePreviewRequest, "merge_threshold", 0.1, 5.0),
     (ColorMergePreviewRequest, "merge_max_distance", 5, 50),
     (ExtractorExtractRequest, "zoom", 0.8, 1.2),

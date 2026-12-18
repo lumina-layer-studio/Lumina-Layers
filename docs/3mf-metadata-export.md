@@ -538,7 +538,7 @@ Bambu-family slicer IDs (see `frontend/src/utils/settingsOptionIds.ts`):
   falls back to safe defaults
 - `tests/test_puzzle_3mf_unit.py` — combined puzzle preserves source-local
   `Metadata/layer_config_ranges.xml` with remapped object indexes
-- `tests/test_converter_generate_unit.py::TestConverterEntryAcceptsBaseLayerModifierKwarg`
+- `tests/test_converter_generate_route_unit.py::TestConverterEntryAcceptsBaseLayerModifierKwarg`
   — signature contract (prevents API↔worker kwargs drift)
 - `tests/test_bambu_3mf_writer_unit.py` — writer-level kwargs plumbing
 - `tests/test_backing_infill_contract_unit.py` — 10 mm boundary, canonical

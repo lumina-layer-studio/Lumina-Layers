@@ -1,3 +1,4 @@
+import { normalizeCoatingHeightMm } from "../../constants/coating";
 import { generatedSceneInputsChanged } from "./document";
 import { create, type StateCreator } from "zustand";
 import { invalidatePreviewRequest } from "../previewRequestCoordinator";
@@ -4386,7 +4387,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
     }),
     setCoatingHeightMm: documentCommand((height: number) => {
       invalidateGeneratedArtifacts({ preservePreviews: true });
-      set({ coating_height_mm: clampValue(height, 0.04, 0.12),
+      set({ coating_height_mm: normalizeCoatingHeightMm(height),
         threemfDiskPath: null, downloadUrl: null });
     }),
 
@@ -7878,9 +7879,14 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       const valid = files.filter((f) => isValidImageType(f.type, f.name));
       if (valid.length === 0) return;
       restoreConversionDefaultsForNewSource();
+      _cancelPreviewWork();
+      invalidateGeneratedArtifacts();
       set((state) => ({
         batchFiles: [...state.batchFiles, ...valid],
         workshopSource: null,
+        hasManualPreview: false,
+        previewAutoRefreshPending: false,
+        previewRequestRevision: state.previewRequestRevision + 1,
       }));
     }),
 
@@ -7888,6 +7894,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       const state = _get();
       const remaining = state.batchFiles.filter((_, i) => i !== index);
       _cancelPreviewWork();
+      invalidateGeneratedArtifacts();
       const nextPreviewRevision = state.previewRequestRevision + 1;
 
       if (remaining.length === 1) {
@@ -7964,22 +7971,16 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           imagePreviewUrl: null,
           aspectRatio: null,
           workshopSource: null,
-          previewImageUrl: null,
           originalPreviewUrl: null,
-          previewBaseImageUrl: null,
           sessionId: null,
-          previewGlbUrl: null,
           isLoading: false,
           previewPerformanceTiming: null,
-          generatePerformanceTiming: null,
-          batchPreviewItems: [],
           ...EMPTY_LUT_MATCH_STATE,
           selectedColor: null,
           selectedColors: new Set<string>(),
           regionData: null,
           selectedRegions: [],
           batchMode: false,
-          batchResult: null,
           hasManualPreview: false,
           previewAutoRefreshPending: false,
           previewRequestRevision: nextPreviewRevision,
@@ -7989,7 +7990,6 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         set({
           batchFiles: remaining,
           workshopSource: null,
-          batchResult: null,
           hasManualPreview: false,
           previewAutoRefreshPending: false,
           previewRequestRevision: nextPreviewRevision,
@@ -8000,22 +8000,14 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
     clearBatchFiles: documentCommand(() => {
       const state = _get();
       _cancelPreviewWork();
+      invalidateGeneratedArtifacts();
       set({
         batchFiles: [],
         workshopSource: null,
-        batchResult: null,
         ...EMPTY_LUT_MATCH_STATE,
         puzzleEnabled: false,
-        threemfDiskPath: null,
-        downloadUrl: null,
-        batchPreviewItems: [],
-        modelUrl: null,
-        previewGlbUrl: null,
         previewPerformanceTiming: null,
-        generatePerformanceTiming: null,
         previewWarnings: [],
-        largeFormatWarnings: [],
-        largeFormatFailedTiles: [],
         hasManualPreview: false,
         previewAutoRefreshPending: false,
         previewRequestRevision: state.previewRequestRevision + 1,
@@ -8032,6 +8024,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
 
       const state = _get();
       _cancelPreviewWork();
+      invalidateGeneratedArtifacts();
       const inBatchMode = state.batchFiles.length > 0;
       const selectedFiles = [
         ...state.batchFiles,
@@ -8051,7 +8044,6 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           workshopSource: null,
           modeling_mode: compatibleModelingMode,
           batchMode: true,
-          batchResult: null,
           hasManualPreview: false,
           previewAutoRefreshPending: false,
           previewRequestRevision: state.previewRequestRevision + 1,
@@ -8087,6 +8079,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
             batchPreviewItems: [],
             threemfDiskPath: null,
             downloadUrl: null,
+            generateWarnings: [],
             previewWarnings: [],
             largeFormatWarnings: [],
             largeFormatFailedTiles: [],
@@ -8125,6 +8118,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
             batchPreviewItems: [],
             threemfDiskPath: null,
             downloadUrl: null,
+            generateWarnings: [],
             previewWarnings: [],
             largeFormatWarnings: [],
             largeFormatFailedTiles: [],
@@ -8193,6 +8187,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           batchPreviewItems: [],
           threemfDiskPath: null,
           downloadUrl: null,
+          generateWarnings: [],
           previewWarnings: [],
           largeFormatWarnings: [],
           largeFormatFailedTiles: [],
@@ -8242,6 +8237,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         batchPreviewItems: [],
         threemfDiskPath: null,
         downloadUrl: null,
+        generateWarnings: [],
         previewWarnings: [],
         largeFormatWarnings: [],
         largeFormatFailedTiles: [],

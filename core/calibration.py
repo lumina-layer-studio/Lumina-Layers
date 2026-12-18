@@ -792,21 +792,33 @@ def _save_8color_recipe_json(
     return json_path
 
 
-def _generate_8color_board_artifacts(
+def build_8color_board_matrix(
     stacks: np.ndarray,
     page_index: int,
-    total_pages: int,
     block_size_mm: float,
     gap_mm: float,
     backing_thickness_mm: Optional[float],
-    calibration_type: str,
-    export_variant: str,
-    printer_id: str = DEFAULT_PRINTER_ID,
-    slicer: str = DEFAULT_SLICER_ID,
-    nozzle_size: Optional[str | float] = None,
-    device_profile_id: Optional[str] = None,
-    build_plate_id: Optional[str] = None,
-):
+    export_variant: str = "selected",
+) -> np.ndarray:
+    """Build the ``(layers, rows, cols)`` material-ID voxel grid of one 8-color page.
+    构建 8 色校准板单页的体素材料矩阵 ``(层, 行, 列)``。
+
+    Args:
+        stacks: Recipes for this page, one 5-layer stack per data cell.
+            (本页配方，每个数据格一个 5 层叠色)
+        page_index: Zero-based page index; selects the page-ID corner marker.
+            (从 0 开始的页码，决定页标角块)
+        block_size_mm: Colour block edge length in mm. (色块边长，单位 mm)
+        gap_mm: Gap between blocks in mm. (色块间距，单位 mm)
+        backing_thickness_mm: Backing thickness, ``None`` for the default.
+            (底板厚度，``None`` 使用默认值)
+        export_variant: ``"selected"`` or ``"full"`` page layout.
+            (``"selected"`` 或 ``"full"`` 页面布局)
+
+    Returns:
+        Integer material IDs; layers 0-4 are colour layers, the rest backing (0).
+        (整数材料 ID；0-4 层为色层，其余为底板 0)
+    """
     page_layout = resolve_extraction_page_layout(
         "8-Color Max",
         page=f"Page {page_index + 1}",
@@ -835,6 +847,33 @@ def _generate_8color_board_artifacts(
         px = c * (px_blk + px_gap)
         for z in range(5):
             full_matrix[z, py : py + px_blk, px : px + px_blk] = mid
+    return full_matrix
+
+
+def _generate_8color_board_artifacts(
+    stacks: np.ndarray,
+    page_index: int,
+    total_pages: int,
+    block_size_mm: float,
+    gap_mm: float,
+    backing_thickness_mm: Optional[float],
+    calibration_type: str,
+    export_variant: str,
+    printer_id: str = DEFAULT_PRINTER_ID,
+    slicer: str = DEFAULT_SLICER_ID,
+    nozzle_size: Optional[str | float] = None,
+    device_profile_id: Optional[str] = None,
+    build_plate_id: Optional[str] = None,
+) -> tuple[str, str, list]:
+    full_matrix = build_8color_board_matrix(
+        stacks=stacks,
+        page_index=page_index,
+        block_size_mm=block_size_mm,
+        gap_mm=gap_mm,
+        backing_thickness_mm=backing_thickness_mm,
+        export_variant=export_variant,
+    )
+    v_w = full_matrix.shape[2]
     scene = _get_trimesh().Scene()
     conf = ColorSystem.EIGHT_COLOR
     for mid in range(8):
@@ -1645,24 +1684,25 @@ def generate_5color_extended_board(
         )
 
 
-def _generate_5color_base_page(
-    block_size_mm,
-    gap_mm,
-    preview_colors,
-    slot_names,
+def build_5color_base_page_matrix(
+    block_size_mm: float,
+    gap_mm: float,
     backing_thickness_mm: Optional[float] = None,
-    printer_id: str = DEFAULT_PRINTER_ID,
-    slicer: str = DEFAULT_SLICER_ID,
-    nozzle_size: Optional[str | float] = None,
-    device_profile_id: Optional[str] = None,
-    build_plate_id: Optional[str] = None,
-):
-    """Generate Page 1: Base 1024 colors (5-layer RYBW combinations)."""
-    _log.info(
-        "Generating 5-color extended base page",
-        extra={"event": "five_color_extended_base_page_generation_started", "color_count": 1024, "layer_count": 5},
-    )
+) -> np.ndarray:
+    """Build the voxel material grid of 5-Color Extended Page 1 (1024 base colours).
+    构建 5 色扩展第 1 页（1024 基础色）的体素材料矩阵。
 
+    Args:
+        block_size_mm: Colour block edge length in mm. (色块边长，单位 mm)
+        gap_mm: Gap between blocks in mm. (色块间距，单位 mm)
+        backing_thickness_mm: Backing thickness, ``None`` for the default.
+            (底板厚度，``None`` 使用默认值)
+
+    Returns:
+        ``(layers, rows, cols)`` integer material IDs in Face-Down order: Z=0 is
+        the viewing surface, layers 0-4 are colour layers, the rest White backing.
+        (Face-Down 顺序的整数材料 ID：Z=0 为观赏面，0-4 层为色层，其余为白色底板)
+    """
     page_layout = resolve_extraction_page_layout(
         "5-Color Extended",
         2468,
@@ -1672,9 +1712,6 @@ def _generate_5color_base_page(
     total_dim = page_layout.physical_rows
     block_w = float(block_size_mm)
     gap = float(gap_mm)
-    margin = 5.0
-
-    board_w = margin * 2 + total_dim * block_w + (total_dim - 1) * gap
 
     pixels_per_block = max(1, int(block_w / PrinterConfig.NOZZLE_WIDTH))
     pixels_gap = max(1, int(gap / PrinterConfig.NOZZLE_WIDTH))
@@ -1725,6 +1762,37 @@ def _generate_5color_base_page(
         py = r * (pixels_per_block + pixels_gap)
         for z in range(color_layers):
             full_matrix[z, py : py + pixels_per_block, px : px + pixels_per_block] = mat_id
+
+    return full_matrix
+
+
+def _generate_5color_base_page(
+    block_size_mm: float,
+    gap_mm: float,
+    preview_colors: dict[int, list[int]],
+    slot_names: list[str],
+    backing_thickness_mm: Optional[float] = None,
+    printer_id: str = DEFAULT_PRINTER_ID,
+    slicer: str = DEFAULT_SLICER_ID,
+    nozzle_size: Optional[str | float] = None,
+    device_profile_id: Optional[str] = None,
+    build_plate_id: Optional[str] = None,
+) -> tuple[str, list, str]:
+    """Generate Page 1: Base 1024 colors (5-layer RYBW combinations)."""
+    _log.info(
+        "Generating 5-color extended base page",
+        extra={"event": "five_color_extended_base_page_generation_started", "color_count": 1024, "layer_count": 5},
+    )
+
+    total_dim = resolve_extraction_page_layout("5-Color Extended", 2468, page="Page 1").physical_rows
+    block_w = float(block_size_mm)
+    gap = float(gap_mm)
+    margin = 5.0
+
+    board_w = margin * 2 + total_dim * block_w + (total_dim - 1) * gap
+
+    full_matrix = build_5color_base_page_matrix(block_size_mm, gap_mm, backing_thickness_mm)
+    voxel_h, voxel_w = full_matrix.shape[1:]
 
     # Generate 3MF
     scene = _get_trimesh().Scene()

@@ -26,8 +26,18 @@ export interface V3PluginModuleExports {
   dispose?(): Promise<void> | void;
 }
 
+export interface ActivateV3Options {
+  moduleLoader?: (url: string) => Promise<V3PluginModuleExports>;
+  grantedOptionalCapabilities?: readonly string[];
+  apiBaseUrl?: string;
+  fetchImpl?: typeof fetch;
+  onNotify?: (level: "info" | "success" | "warning" | "error", message: string) => void;
+  cacheBustToken?: string;
+}
+
 interface ActivePluginInstance {
   readonly instanceKey: string;
+  readonly generation: number;
   readonly manifest: V3PluginManifest;
   readonly exports: V3PluginModuleExports;
   readonly managedHost: ManagedV3HostApi;
@@ -74,16 +84,20 @@ export function isNativeApiCompatible(
 
 /**
  * Desandboxed Workshop v3 native ES module runtime.
- * - Two-layer lifecycle: `activate(host, signal)` owns connections/state;
- *   `mount(slot, container, toolbar)` renders views and can unmount/remount on tab switches
- *   without dropping serial leases or background state.
- * - Idempotent `dispose()` revokes registrations & permissions first, aborts tasks,
- *   calls plugin `dispose()`, and releases leases & object URLs.
+ * - Per-module serialized activate/dispose queue with monotonic generation guards
+ *   (prevents concurrent activate() races and leaked dispose()).
+ * - Never auto-grants `optionalCapabilities`.
+ * - Strict teardown order: revoke registrations & capability permissions FIRST,
+ *   then abort tasks & close resources & unmount views, then run plugin `dispose()`.
+ * - Verifies `serial` capability & lease owner match before attaching a serial lease.
  */
 export class WorkshopV3Runtime {
   private generation = 0;
   private readonly instances = new Map<string, ActivePluginInstance>();
+  private readonly moduleGenerations = new Map<string, number>();
+  private readonly opQueues = new Map<string, Promise<void>>();
   private readonly builtinModules = new Map<string, V3PluginModuleExports>();
+  private readonly localDevFingerprints = new Map<string, string>();
   private workflowSnapshotProvider: (() => WorkflowSnapshot) | null = null;
   private workflowSnapshotSubscriber: ((listener: (snapshot: WorkflowSnapshot) => void) => () => void) | null = null;
 
@@ -105,12 +119,35 @@ export class WorkshopV3Runtime {
     return { instanceKey: inst.instanceKey, manifest: inst.manifest };
   }
 
+  listActiveInstances(): Array<{ instanceKey: string; manifest: V3PluginManifest }> {
+    const list: Array<{ instanceKey: string; manifest: V3PluginManifest }> = [];
+    for (const inst of this.instances.values()) {
+      if (!inst.disposed) {
+        list.push({ instanceKey: inst.instanceKey, manifest: inst.manifest });
+      }
+    }
+    return list;
+  }
+
+  private enqueueModuleOp<T>(moduleId: string, task: () => Promise<T>): Promise<T> {
+    const prev = this.opQueues.get(moduleId) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(task);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.opQueues.set(moduleId, tail);
+    void tail.finally(() => {
+      if (this.opQueues.get(moduleId) === tail) {
+        this.opQueues.delete(moduleId);
+      }
+    });
+    return run;
+  }
+
   async activate(
     manifest: V3PluginManifest,
-    options: {
-      moduleLoader?: (url: string) => Promise<V3PluginModuleExports>;
-      onNotify?: (level: "info" | "success" | "warning" | "error", message: string) => void;
-    } = {},
+    options: ActivateV3Options = {},
   ): Promise<string> {
     if (manifest.manifestVersion !== 3) {
       throw new Error(`Unsupported manifestVersion for v3 runtime: ${manifest.manifestVersion}`);
@@ -127,54 +164,101 @@ export class WorkshopV3Runtime {
       throw new Error(`Unsupported required capabilities: ${unknown.join(", ")}`);
     }
 
-    // If an older instance of this module is active (e.g. hot-reload or version change), dispose it cleanly first.
-    if (this.instances.has(manifest.id)) {
-      await this.dispose(manifest.id);
-    }
+    const declaredOptional = new Set(manifest.optionalCapabilities ?? []);
+    const approvedOptional = (options.grantedOptionalCapabilities ?? []).filter(
+      (cap) => declaredOptional.has(cap) && SUPPORTED_CAPABILITIES.has(cap),
+    );
 
-    this.generation += 1;
-    const instanceKey = `${manifest.source}:${manifest.id}@${manifest.version}#g${this.generation}`;
+    return this.enqueueModuleOp(manifest.id, async () => {
+      await this.disposeImmediate(manifest.id);
 
-    const exports = await this.loadModuleExports(manifest, options.moduleLoader);
-    if (typeof exports.activate !== "function") {
-      throw new Error(`Workshop v3 module ${manifest.id} does not export activate(host, signal)`);
-    }
+      this.generation += 1;
+      const myGen = this.generation;
+      this.moduleGenerations.set(manifest.id, myGen);
+      const instanceKey = `${manifest.source}:${manifest.id}@${manifest.version}#g${myGen}`;
 
-    const granted = new Set<string>([
-      ...required,
-      ...(manifest.optionalCapabilities ?? []).filter((cap) => SUPPORTED_CAPABILITIES.has(cap)),
-    ]);
+      const exports = await this.loadModuleExports(
+        manifest,
+        options.moduleLoader,
+        options.cacheBustToken,
+      );
+      if (this.moduleGenerations.get(manifest.id) !== myGen) {
+        throw new Error(`Workshop v3 activation superseded for ${manifest.id}`);
+      }
+      if (typeof exports.activate !== "function") {
+        throw new Error(`Workshop v3 module ${manifest.id} does not export activate(host, signal)`);
+      }
 
-    const abortController = new AbortController();
-    const managedHost = createV3HostApi({
-      instanceKey,
-      moduleId: manifest.id,
-      version: manifest.version,
-      grantedCapabilities: granted,
-      getWorkflowSnapshot: this.workflowSnapshotProvider ?? undefined,
-      subscribeWorkflowSnapshot: this.workflowSnapshotSubscriber ?? undefined,
-      onNotify: options.onNotify,
+      // Only grant declared required capabilities + explicitly user-approved optional capabilities.
+      const granted = new Set<string>([...required, ...approvedOptional]);
+
+      const abortController = new AbortController();
+      const managedHost = createV3HostApi({
+        instanceKey,
+        moduleId: manifest.id,
+        version: manifest.version,
+        grantedCapabilities: granted,
+        apiBaseUrl: options.apiBaseUrl,
+        fetchImpl: options.fetchImpl,
+        getWorkflowSnapshot: this.workflowSnapshotProvider ?? undefined,
+        subscribeWorkflowSnapshot: this.workflowSnapshotSubscriber ?? undefined,
+        onNotify: options.onNotify,
+      });
+
+      const instance: ActivePluginInstance = {
+        instanceKey,
+        generation: myGen,
+        manifest,
+        exports,
+        managedHost,
+        abortController,
+        activeMounts: new Map(),
+        disposed: false,
+      };
+      this.instances.set(manifest.id, instance);
+
+      try {
+        await exports.activate(managedHost.api, abortController.signal);
+      } catch (err) {
+        await this.disposeInstance(instance);
+        throw err;
+      }
+
+      if (this.moduleGenerations.get(manifest.id) !== myGen || instance.disposed) {
+        await this.disposeInstance(instance);
+        throw new Error(`Workshop v3 activation superseded for ${manifest.id}`);
+      }
+
+      return instanceKey;
     });
+  }
 
-    const instance: ActivePluginInstance = {
-      instanceKey,
-      manifest,
-      exports,
-      managedHost,
-      abortController,
-      activeMounts: new Map(),
-      disposed: false,
-    };
-    this.instances.set(manifest.id, instance);
-
-    try {
-      await exports.activate(managedHost.api, abortController.signal);
-    } catch (err) {
-      await this.dispose(manifest.id);
-      throw err;
+  /**
+   * Poll the local-dev directory fingerprint endpoint and reload ONLY when files on disk changed.
+   */
+  async checkLocalDevReload(
+    manifest: V3PluginManifest,
+    options: ActivateV3Options = {},
+  ): Promise<boolean> {
+    if (manifest.source !== "local-dev") return false;
+    const devId = manifest.localDevId || manifest.id;
+    const apiBase = (options.apiBaseUrl ?? "/api/workshop/v1").replace(/\/+$/, "");
+    const doFetch = options.fetchImpl ?? fetch;
+    const resp = await doFetch(
+      `${apiBase}/v3/local-dev/${encodeURIComponent(devId)}/version`,
+      { method: "GET" },
+    );
+    if (!resp.ok) return false;
+    const payload = (await resp.json()) as { fingerprint?: string };
+    const nextFp = payload.fingerprint;
+    if (!nextFp) return false;
+    const prevFp = this.localDevFingerprints.get(devId);
+    if (prevFp === nextFp && this.getActiveInstance(manifest.id) !== null) {
+      return false;
     }
-
-    return instanceKey;
+    this.localDevFingerprints.set(devId, nextFp);
+    await this.activate(manifest, { ...options, cacheBustToken: nextFp });
+    return true;
   }
 
   mount(
@@ -205,32 +289,40 @@ export class WorkshopV3Runtime {
   async attachSerialLease(moduleId: string, lease: SerialLeaseHandle): Promise<void> {
     const inst = this.instances.get(moduleId);
     if (!inst || inst.disposed) {
-      await lease.close();
+      await lease.close().catch(() => {});
       throw new Error(`Workshop v3 plugin ${moduleId} is not active`);
+    }
+    if (!inst.managedHost.hasCapability("serial")) {
+      await lease.close().catch(() => {});
+      throw new Error(`Capability "serial" not granted to ${moduleId}`);
+    }
+    if (lease.ownerInstanceId !== inst.instanceKey) {
+      await lease.close().catch(() => {});
+      throw new Error(`Serial lease owner mismatch for ${moduleId}`);
     }
     inst.managedHost.adoptSerialLease(lease);
     await inst.exports.onSerialLease?.(lease);
   }
 
-  /**
-   * Idempotent teardown: revokes registrations & permissions first, aborts tasks,
-   * unmounts any live views, calls plugin `dispose()`, and releases serial leases & URLs.
-   */
-  async dispose(moduleId: string): Promise<void> {
-    const inst = this.instances.get(moduleId);
-    if (!inst || inst.disposed) return;
+  private async disposeInstance(inst: ActivePluginInstance): Promise<void> {
+    if (inst.disposed) return;
     inst.disposed = true;
-    this.instances.delete(moduleId);
+    if (this.instances.get(inst.manifest.id) === inst) {
+      this.instances.delete(inst.manifest.id);
+    }
 
-    // Unmount all views first
+    // 1. Revoke registrations & capability permissions FIRST (synchronous!)
+    inst.managedHost.revokePermissionsAndRegistrations();
+
+    // 2. Abort background tasks, unmount views, and close leases / object URLs
+    inst.abortController.abort();
     for (const unmount of Array.from(inst.activeMounts.values())) {
       unmount();
     }
     inst.activeMounts.clear();
+    await inst.managedHost.closeResources();
 
-    // Revoke registrations & permissions, abort tasks, then run plugin dispose
-    inst.abortController.abort();
-    await inst.managedHost.revokeAndCleanup();
+    // 3. Run plugin dispose() idempotently
     try {
       await inst.exports.dispose?.();
     } catch {
@@ -238,14 +330,30 @@ export class WorkshopV3Runtime {
     }
   }
 
+  private async disposeImmediate(moduleId: string): Promise<void> {
+    const inst = this.instances.get(moduleId);
+    if (!inst) return;
+    await this.disposeInstance(inst);
+  }
+
+  async dispose(moduleId: string): Promise<void> {
+    this.generation += 1;
+    this.moduleGenerations.set(moduleId, this.generation);
+    return this.enqueueModuleOp(moduleId, () => this.disposeImmediate(moduleId));
+  }
+
   async disposeAll(): Promise<void> {
-    const ids = Array.from(this.instances.keys());
-    await Promise.all(ids.map((id) => this.dispose(id)));
+    const ids = new Set<string>([
+      ...Array.from(this.instances.keys()),
+      ...Array.from(this.opQueues.keys()),
+    ]);
+    await Promise.all(Array.from(ids, (id) => this.dispose(id)));
   }
 
   private async loadModuleExports(
     manifest: V3PluginManifest,
     customLoader?: (url: string) => Promise<V3PluginModuleExports>,
+    cacheBustToken?: string,
   ): Promise<V3PluginModuleExports> {
     if (manifest.source === "builtin") {
       const builtin = this.builtinModules.get(manifest.id);
@@ -254,9 +362,10 @@ export class WorkshopV3Runtime {
     }
 
     const entryPath = manifest.entry.replace(/^\/+/, "");
+    const bust = cacheBustToken ? `?v=${encodeURIComponent(cacheBustToken)}` : `?t=${Date.now()}`;
     const url =
       manifest.source === "local-dev"
-        ? `/api/workshop/v1/v3/local-dev/${encodeURIComponent(manifest.localDevId || manifest.id)}/assets/${entryPath}?t=${Date.now()}`
+        ? `/api/workshop/v1/v3/local-dev/${encodeURIComponent(manifest.localDevId || manifest.id)}/assets/${entryPath}${bust}`
         : `/api/workshop/v1/v3/modules/${encodeURIComponent(manifest.id)}/${encodeURIComponent(manifest.version)}/assets/${entryPath}`;
 
     if (customLoader) {

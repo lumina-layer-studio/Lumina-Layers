@@ -292,6 +292,7 @@ def _try_build_analytic_vector_glb(
         getattr(source.svg_coordinate_domain, "source_units_per_unit", 1.0),
         render_inputs, cache.get("target_width_mm"),
         PrinterConfig.NOZZLE_WIDTH, PrinterConfig.LAYER_HEIGHT,
+        cache.get("workshop_form_plan"),
     )
 
     def build() -> str | None:
@@ -303,6 +304,8 @@ def _try_build_analytic_vector_glb(
             return None
         check_task_cancelled()
         path = export_vector_quick_preview_glb(parts, output_path=output_path)
+        if path and cache.get("workshop_form_plan") is not None:
+            _attach_workshop_form_to_glb(path, cache)
         if path:
             cache["color_contours"] = extract_color_contours(
                 render_inputs["matched_rgb"], render_inputs["mask_solid"],
@@ -371,11 +374,43 @@ def _build_preview_glb(
         cache.get("backing_mask"), cache.get("target_width_mm"), cache.get("glb_max_meshes"),
         material_inputs, PrinterConfig.NOZZLE_WIDTH, PrinterConfig.LAYER_HEIGHT,
         _resolve_kernel_choice(),
+        cache.get("workshop_form_plan"),
     )
+    def _build_segmented() -> str:
+        built = generate_segmented_glb(cache, output_path=output_path)
+        if built and cache.get("workshop_form_plan") is not None:
+            _attach_workshop_form_to_glb(built, cache)
+        return built
+
     path = _RECENT_MESH.render(
-        key, cache, output_path, lambda: generate_segmented_glb(cache, output_path=output_path),
+        key, cache, output_path, _build_segmented,
     )
     return _GlbBuildResult(path, "segmented", fallback_reason)
+
+
+def _attach_workshop_form_to_glb(glb_path: str, cache: dict) -> None:
+    """Apply a frozen Workshop v3 creative form plan onto a preview GLB so preview matches 3MF."""
+    import trimesh
+    from core.pipeline.workshop_form_assembly import (
+        assemble_workshop_form_scene,
+        export_workshop_form_preview_glb,
+    )
+
+    loaded = trimesh.load(glb_path, file_type="glb")
+    scene = loaded if isinstance(loaded, trimesh.Scene) else trimesh.Scene(loaded)
+    slot_names = list(cache.get("slot_names") or cache.get("valid_slot_names") or ["White", "Red", "Yellow", "Blue"])
+    temp_ctx = {"workshop_form_plan": cache.get("workshop_form_plan")}
+    assemble_workshop_form_scene(
+        scene,
+        temp_ctx,
+        valid_slot_names=slot_names,
+        preview_colors=cache.get("preview_colors"),
+    )
+    export_workshop_form_preview_glb(
+        scene,
+        glb_path,
+        preview_colors=cache.get("preview_colors"),
+    )
 
 
 # Module-level executor shared by every session. ``max_workers=2`` keeps the

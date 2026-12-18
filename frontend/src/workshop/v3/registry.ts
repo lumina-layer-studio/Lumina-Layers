@@ -1,4 +1,4 @@
-import type { WorkflowProvider } from "./workflowTypes";
+import type { WorkflowProvider, WorkshopFormSelection } from "./workflowTypes";
 
 export type V3ContributionSlot =
   | "workspace.tab"
@@ -145,6 +145,23 @@ export class WorkshopV3ContributionRegistry {
   getProviderByFormId(formId: string): RegisteredWorkflowProvider | null {
     const matches = Array.from(this.providers.values())
       .filter((item) => item.provider.formId === formId)
+      .sort((a, b) => a.qualifiedId.localeCompare(b.qualifiedId));
+    return matches[0] ?? null;
+  }
+
+  /**
+   * Strict match verifying formId, providerId, providerVersion, and paramsSchemaVersion.
+   * Never silently substitutes an incompatible provider or version.
+   */
+  getMatchingProvider(selection: WorkshopFormSelection): RegisteredWorkflowProvider | null {
+    const matches = Array.from(this.providers.values())
+      .filter(
+        (item) =>
+          item.provider.formId === selection.formId
+          && (item.provider.id === selection.providerId || item.qualifiedId === selection.providerId)
+          && item.provider.version === selection.providerVersion
+          && item.provider.schemaVersion === selection.schemaVersion,
+      )
       .sort((a, b) => a.qualifiedId.localeCompare(b.qualifiedId));
     return matches[0] ?? null;
   }

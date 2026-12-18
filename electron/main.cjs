@@ -1066,7 +1066,7 @@ async function pickNativeSerialPort(_event, ports, signal) {
 }
 
 nativeSerialBridge = createNativeSerialBridge({
-  isTrustedIpcSender: (event) => isTrustedMainFrameSender(event, win, isAllowedWorkshopIpcSender),
+  isTrustedIpcSender: (event) => isTrustedMainFrameSender(event, win, trustedMainFrameUrl),
   pickPort: pickNativeSerialPort,
   spawnWorker: () => utilityProcess.fork(path.join(__dirname, "serial-worker.cjs")),
 });

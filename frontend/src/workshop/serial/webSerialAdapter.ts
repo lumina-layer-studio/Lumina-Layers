@@ -1,5 +1,7 @@
 import type { SerialErrorCode, SerialLeaseEvent, SerialLeaseHandle } from "./types";
-import { HELLO_BAUD_RATE } from "./helloProtocol";
+import { HELLO_BAUD_RATE, MAX_HELLO_TOTAL_BYTES } from "./helloProtocol";
+
+const CLOSE_WRITE_DRAIN_MS = 200;
 
 interface WebSerialPortLike {
   open(options: {
@@ -57,29 +59,48 @@ export interface ManagedWebSerialLease extends SerialLeaseHandle {
 }
 
 /**
- * Manages one exclusively opened Web Serial port with a single reader loop,
- * clean `cancel reader -> unlock -> close` teardown, and atomic ownership handoff.
+ * Manages one exclusively opened Web Serial port with:
+ * - A single bounded receive queue that preserves bytes arriving while no listener is attached
+ *   (e.g., during handoff confirmation), delivering them in FIFO order on new owner subscribe;
+ * - Abortable writer teardown so a stalled write NEVER hangs past the 3s probe timeout;
+ * - Clean `cancel reader -> abort writer -> unlock -> close` teardown;
+ * - Atomic ownership handoff with owner-change notification.
  */
 export class WebSerialLeaseController {
   private readonly port: WebSerialPortLike;
   private readonly displayLabel: string;
+  private readonly onOwnerChanged?: (prevOwner: string, nextOwner: string, controller: WebSerialLeaseController) => void;
   private ownerInstanceId: string;
   private generation: number;
   private leaseId: string;
   private open = false;
   private closing = false;
   private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  private activeWriter: WritableStreamDefaultWriter<Uint8Array> | null = null;
   private readLoopPromise: Promise<void> | null = null;
   private writeQueue: Promise<void> = Promise.resolve();
   private listeners = new Set<(event: SerialLeaseEvent) => void>();
-  private pendingTrailing: Uint8Array[] = [];
+  private receiveQueue: Uint8Array[] = [];
+  private receiveQueueBytes = 0;
 
-  constructor(port: WebSerialPortLike, ownerInstanceId: string, generation: number) {
+  constructor(
+    port: WebSerialPortLike,
+    ownerInstanceId: string,
+    generation: number,
+    options: {
+      onOwnerChanged?: (prevOwner: string, nextOwner: string, controller: WebSerialLeaseController) => void;
+    } = {},
+  ) {
     this.port = port;
     this.displayLabel = formatWebSerialLabel(port);
     this.ownerInstanceId = ownerInstanceId;
     this.generation = generation;
+    this.onOwnerChanged = options.onOwnerChanged;
     this.leaseId = `web-${generation}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+
+  getOwnerInstanceId(): string {
+    return this.ownerInstanceId;
   }
 
   async openPort(baudRate: number = HELLO_BAUD_RATE): Promise<void> {
@@ -95,6 +116,23 @@ export class WebSerialLeaseController {
     this.startReadLoop();
   }
 
+  private enqueueReceiveChunk(chunk: Uint8Array, prepend = false): boolean {
+    if (chunk.byteLength === 0) return true;
+    if (this.receiveQueueBytes + chunk.byteLength > MAX_HELLO_TOTAL_BYTES) {
+      this.emit({ type: "error", error: "serial_data_overflow" });
+      void this.closePort("serial_data_overflow");
+      return false;
+    }
+    const copy = new Uint8Array(chunk);
+    if (prepend) {
+      this.receiveQueue.unshift(copy);
+    } else {
+      this.receiveQueue.push(copy);
+    }
+    this.receiveQueueBytes += copy.byteLength;
+    return true;
+  }
+
   private startReadLoop(): void {
     const readable = this.port.readable;
     if (!readable) return;
@@ -106,7 +144,13 @@ export class WebSerialLeaseController {
           const { value, done } = await reader.read();
           if (done) break;
           if (value && value.byteLength > 0) {
-            this.emit({ type: "data", data: new Uint8Array(value) });
+            const bytes = new Uint8Array(value);
+            if (this.listeners.size === 0) {
+              // Preserve arriving bytes in bounded queue during handoff/confirmation window.
+              this.enqueueReceiveChunk(bytes, false);
+            } else {
+              this.emit({ type: "data", data: bytes });
+            }
           }
         }
       } catch (err) {
@@ -160,29 +204,64 @@ export class WebSerialLeaseController {
       get isOpen() {
         return handle.leaseId === boundLeaseId && !thisClosing() && isStillOpen();
       },
-      write: async (bytes: Uint8Array) => {
+      write: async (bytes: Uint8Array, signal?: AbortSignal) => {
         assertCurrent();
+        if (signal?.aborted) {
+          throw new Error("serial_operation_timeout");
+        }
         const copy = new Uint8Array(bytes);
-        this.writeQueue = this.writeQueue.then(async () => {
+        const writeTask = this.writeQueue.catch(() => {}).then(async () => {
           assertCurrent();
+          if (signal?.aborted) {
+            throw new Error("serial_operation_timeout");
+          }
           const writable = this.port.writable;
           if (!writable) throw new Error("serial_write_failed");
           const writer = writable.getWriter();
+          this.activeWriter = writer;
+
+          let abortListener: (() => void) | null = null;
           try {
-            await writer.write(copy);
+            if (signal) {
+              await new Promise<void>((resolve, reject) => {
+                abortListener = () => {
+                  void writer.abort("serial_operation_timeout").catch(() => {});
+                  reject(new Error("serial_operation_timeout"));
+                };
+                signal.addEventListener("abort", abortListener, { once: true });
+                writer.write(copy).then(
+                  () => resolve(),
+                  (err) => reject(err),
+                );
+              });
+            } else {
+              await writer.write(copy);
+            }
           } finally {
-            writer.releaseLock();
+            if (signal && abortListener) {
+              signal.removeEventListener("abort", abortListener);
+            }
+            if (this.activeWriter === writer) {
+              this.activeWriter = null;
+            }
+            try {
+              writer.releaseLock();
+            } catch {
+              // Writer may already be released/aborted.
+            }
           }
         });
-        return this.writeQueue;
+        this.writeQueue = writeTask.catch(() => {});
+        return writeTask;
       },
       subscribe: (listener) => {
         assertCurrent();
         this.listeners.add(listener);
-        if (this.pendingTrailing.length > 0) {
-          const queued = this.pendingTrailing.splice(0);
+        if (this.receiveQueue.length > 0) {
+          const queued = this.receiveQueue.splice(0);
+          this.receiveQueueBytes = 0;
           queueMicrotask(() => {
-            if (this.leaseId !== boundLeaseId || !this.open) return;
+            if (this.leaseId !== boundLeaseId || !this.open || this.closing) return;
             for (const bytes of queued) {
               this.emit({ type: "data", data: bytes });
             }
@@ -198,16 +277,17 @@ export class WebSerialLeaseController {
       },
       handoffTo: (nextOwnerInstanceId: string, trailingBytes?: Uint8Array) => {
         assertCurrent();
-        // Atomic ownership transfer: clear previous owner listeners, advance generation & leaseId.
+        const prevOwner = this.ownerInstanceId;
         this.listeners.clear();
         this.ownerInstanceId = nextOwnerInstanceId;
         this.generation += 1;
         this.leaseId = `web-${this.generation}-${Math.random().toString(36).slice(2, 10)}`;
-        const nextHandle = this.createHandle();
         if (trailingBytes && trailingBytes.byteLength > 0) {
-          this.pendingTrailing.push(new Uint8Array(trailingBytes));
+          // Prepend ACK trailingBytes BEFORE any subsequent bytes that arrived during confirmation.
+          this.enqueueReceiveChunk(trailingBytes, true);
         }
-        return nextHandle;
+        this.onOwnerChanged?.(prevOwner, nextOwnerInstanceId, this);
+        return this.createHandle();
       },
     };
 
@@ -220,6 +300,8 @@ export class WebSerialLeaseController {
     if (this.closing) return;
     this.closing = true;
     this.open = false;
+    this.receiveQueue = [];
+    this.receiveQueueBytes = 0;
 
     if (this.reader) {
       try {
@@ -228,16 +310,36 @@ export class WebSerialLeaseController {
         // Ignore cancel failure during disconnect.
       }
     }
+    if (this.activeWriter) {
+      const writer = this.activeWriter;
+      this.activeWriter = null;
+      try {
+        await writer.abort(reason);
+      } catch {
+        // Ignore abort error on stalled stream.
+      }
+      try {
+        writer.releaseLock();
+      } catch {
+        // Already unlocked.
+      }
+    }
     if (this.readLoopPromise) {
       try {
-        await this.readLoopPromise;
+        await Promise.race([
+          this.readLoopPromise,
+          new Promise<void>((resolve) => setTimeout(resolve, CLOSE_WRITE_DRAIN_MS)),
+        ]);
       } catch {
         // Already handled inside readLoop.
       }
       this.readLoopPromise = null;
     }
     try {
-      await this.writeQueue;
+      await Promise.race([
+        this.writeQueue,
+        new Promise<void>((resolve) => setTimeout(resolve, CLOSE_WRITE_DRAIN_MS)),
+      ]);
     } catch {
       // Ignore pending write failure on close.
     }

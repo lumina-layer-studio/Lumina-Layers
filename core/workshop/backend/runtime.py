@@ -425,14 +425,18 @@ class WorkshopBackendRuntime:
             context=context,
             recorded_level=record.authorization.review_level if record.authorization else None,
         )
+        installed_intact = self._installer_factory().verify_version_integrity(
+            record.module_id,
+            record.version,
+        )
         decision = registry_version_policy(
             context,
             record.module_id,
             record.version,
             operation="run_existing",
-            installed_intact=True,
+            installed_intact=installed_intact,
         )
-        blocked = state.source == "registry" and not decision.allowed
+        blocked = (state.source == "registry" and not decision.allowed) or not installed_intact
         return level, blocked
 
     def _inheritable_authorization(

@@ -218,6 +218,7 @@ export type ConvertGenerateRequest = ConvertPreviewRequest & {
   external_spool_material?: string;
   enable_base_layer_height_modifier?: boolean;
   enable_wipe_tower_auto_placement?: boolean;
+  workshop_form_plan?: Record<string, unknown> | null;
   use_cached_matched_rgb?: boolean;
   /** Exact committed visible-content revision used for generation. */
   editor_content_revision?: number;
@@ -2203,6 +2204,7 @@ export interface BatchConvertParams {
   external_spool_material?: string;
   enable_base_layer_height_modifier?: boolean;
   enable_wipe_tower_auto_placement?: boolean;
+  workshop_form_plan?: Record<string, unknown> | null;
 }
 
 // ========== Five-Color Query Models ==========

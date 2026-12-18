@@ -59,22 +59,28 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.invoke("pick-workshop-image"),
   serial: {
     status: () => ipcRenderer.invoke("workshop-serial-status"),
-    requestLease: (ownerInstanceId) =>
-      ipcRenderer.invoke("workshop-serial-request-lease", { ownerInstanceId }),
+    requestLease: (ownerInstanceId, authContext) =>
+      ipcRenderer.invoke("workshop-serial-request-lease", { ownerInstanceId, authContext }),
     open: (leaseHandle, options) =>
       ipcRenderer.invoke("workshop-serial-open", leaseHandle, options),
     write: (leaseHandle, bytes) =>
       ipcRenderer.invoke("workshop-serial-write", leaseHandle, bytes),
     handoff: (leaseHandle, payload) =>
       ipcRenderer.invoke("workshop-serial-handoff", leaseHandle, payload),
+    resumeLease: (leaseHandle) =>
+      ipcRenderer.invoke("workshop-serial-resume-lease", leaseHandle),
     close: (leaseHandle) =>
       ipcRenderer.invoke("workshop-serial-close", leaseHandle),
     releaseOwner: (ownerInstanceId) =>
       ipcRenderer.invoke("workshop-serial-release-owner", ownerInstanceId),
-    onEvent: (listener) => {
+    subscribeLease: (leaseHandle, listener) => {
+      if (typeof leaseHandle !== "string" || leaseHandle.length < 16 || typeof listener !== "function") {
+        return () => {};
+      }
+      const channel = `workshop-serial-lease:${leaseHandle}`;
       const forward = (_event, payload) => listener(payload);
-      ipcRenderer.on("workshop-serial-event", forward);
-      return () => ipcRenderer.removeListener("workshop-serial-event", forward);
+      ipcRenderer.on(channel, forward);
+      return () => ipcRenderer.removeListener(channel, forward);
     },
   },
 });

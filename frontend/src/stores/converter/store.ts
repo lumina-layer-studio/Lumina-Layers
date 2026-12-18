@@ -7688,7 +7688,6 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           imagePreviewUrl: newPreviewUrl,
           ...buildImageAspectRatioState({ ...currentState, aspectRatio: null }, ratio),
           workshopSource: null,
-  workshopForm: null,
           ...buildPreviewSessionResetState(currentState),
           cropModalOpen: false,
           previewAutoRefreshPending: resolveConverterSourceSelection(currentState).isReady,

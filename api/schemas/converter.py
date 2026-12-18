@@ -495,6 +495,10 @@ class CloisonneOptions(SvgHoleCompensationOptions):
 
 class ConvertGenerateRequest(LutSourceSelection, CloisonneOptions):
     project_revision_file_id: str | None = Field(None, max_length=128, description="Explicit frozen project revision to embed in the final output")
+    workshop_form_plan: dict[str, object] | None = Field(
+        None,
+        description="Optional frozen Workshop v3 creative-form pure-data generation plan",
+    )
     """Request model for generating a final 3MF model.
     生成最终 3MF 模型的请求模型。
 

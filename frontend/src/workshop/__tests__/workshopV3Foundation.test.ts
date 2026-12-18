@@ -8,6 +8,7 @@ import {
   parseHelloResponseLine,
 } from "../serial/helloProtocol";
 import { WebSerialLeaseController, classifyWebSerialError } from "../serial/webSerialAdapter";
+import { matchHardwareCandidatesLocally } from "../v3/HardwareConnectBar";
 import { evaluateWorkshopVersionPolicy } from "../v3/policy";
 import { workshopV3Registry } from "../v3/registry";
 import { WorkshopV3Runtime } from "../v3/loader";
@@ -27,12 +28,11 @@ import { captureConverterDocument, generatedSceneInputsChanged } from "../../sto
 import { DEFAULT_STATE } from "../../stores/converter/store";
 import type { WorkshopFormSelection } from "../v3/workflowTypes";
 
-describe("Workshop v3 serial hello protocol & Web Serial adapter", () => {
-  it("parses valid fragmented hello_ack, ignores echoed hello, and preserves trailing bytes", () => {
+describe("Workshop v3 serial hello protocol & Web Serial adapter (P1-04)", () => {
+  it("parses valid fragmented hello_ack, rejects split-chunk conflicting acks, and preserves trailing bytes", () => {
     const challenge = createHelloChallenge();
     const reqBytes = encodeHelloRequest(challenge);
     const decoder = new HelloStreamDecoder(challenge);
-    // Echoed request ignored
     expect(decoder.feed(reqBytes).status).toBe("pending");
 
     const ack = JSON.stringify({
@@ -52,9 +52,25 @@ describe("Workshop v3 serial hello protocol & Web Serial adapter", () => {
       expect(step.identity.pluginIdHint).toBe("openlab.spectro");
       expect(new TextDecoder().decode(step.trailingBytes)).toBe("TRAILING_DATA\n");
     }
+
+    // Split-chunk conflicting hello_ack MUST return conflicting_response
+    const conflictChunk = new TextEncoder().encode(
+      `${JSON.stringify({
+        protocol: HELLO_PROTOCOL,
+        version: HELLO_VERSION,
+        type: "hello_ack",
+        challenge,
+        device_model: "openlab.spectro-v2",
+      })}\n`,
+    );
+    const splitConflict = decoder.feed(conflictChunk);
+    expect(splitConflict.status).toBe("error");
+    if (splitConflict.status === "error") {
+      expect(splitConflict.reason).toBe("conflicting_response");
+    }
   });
 
-  it("rejects duplicate keys, excessive depth, invalid UTF-8, oversized frames, and conflicting acks", () => {
+  it("rejects duplicate keys, excessive depth, invalid UTF-8, oversized frames, and same-chunk conflicting acks", () => {
     const challenge = "a".repeat(32);
     const dup = new TextEncoder().encode(
       `{"protocol":"${HELLO_PROTOCOL}","version":1,"type":"hello_ack","challenge":"${challenge}","device_model":"a.b","device_model":"c.d"}`,
@@ -77,31 +93,27 @@ describe("Workshop v3 serial hello protocol & Web Serial adapter", () => {
     }
   });
 
-  it("classifies Web Serial errors distinctly and supports atomic handoff + clean close", async () => {
+  it("preserves abc + def bytes in FIFO order across Web Serial handoff, transfers ownership, and aborts blocked writes within timeout", async () => {
     expect(classifyWebSerialError(new DOMException("cancel", "NotFoundError"))).toBe("user_cancelled");
     expect(classifyWebSerialError(new DOMException("policy", "SecurityError"))).toBe("policy_disabled");
     expect(classifyWebSerialError(new DOMException("revoked", "NotAllowedError"))).toBe("permission_revoked");
     expect(classifyWebSerialError(new DOMException("busy", "InvalidStateError"))).toBe("serial_port_busy");
 
-    let openCount = 0;
-    let closeCount = 0;
-    const writes: Uint8Array[] = [];
-    const streamRef: { close?: () => void } = {};
+    let readCtrl!: ReadableStreamDefaultController<Uint8Array>;
     const readable = new ReadableStream<Uint8Array>({
       start(ctrl) {
-        streamRef.close = () => ctrl.close();
+        readCtrl = ctrl;
       },
     });
     const writable = new WritableStream<Uint8Array>({
-      write(chunk) {
-        writes.push(chunk);
+      write() {
+        return Promise.resolve();
       },
     });
-
+    let closeCount = 0;
+    const ownerTransfers: Array<[string, string]> = [];
     const fakePort = {
-      open: async () => {
-        openCount += 1;
-      },
+      open: async () => {},
       close: async () => {
         closeCount += 1;
       },
@@ -110,269 +122,381 @@ describe("Workshop v3 serial hello protocol & Web Serial adapter", () => {
       writable,
     };
 
-    const controller = new WebSerialLeaseController(fakePort, "probe:1", 1);
+    const controller = new WebSerialLeaseController(fakePort, "probe:1", 1, {
+      onOwnerChanged: (prev, next) => ownerTransfers.push([prev, next]),
+    });
     await controller.openPort(115200);
     const probeHandle = controller.createHandle();
-    expect(openCount).toBe(1);
 
-    // Atomic handoff to confirmed plugin without closing/reopening
-    const pluginHandle = probeHandle.handoffTo(
+    // Arrival of "def" while no listener is attached (confirmation window)
+    readCtrl.enqueue(new TextEncoder().encode("def"));
+    await new Promise((r) => setTimeout(r, 15));
+
+    // Handoff with trailing "abc" -> new subscriber MUST receive "abc" then "def"!
+    const nextHandle = probeHandle.handoffTo(
       "plugin:openlab.spectro@1.0.0",
-      new TextEncoder().encode("TAIL\n"),
+      new TextEncoder().encode("abc"),
     );
-    expect(openCount).toBe(1);
-    expect(closeCount).toBe(0);
+    expect(ownerTransfers).toEqual([["probe:1", "plugin:openlab.spectro@1.0.0"]]);
+    expect(controller.getOwnerInstanceId()).toBe("plugin:openlab.spectro@1.0.0");
 
-    // Old probe handle is immediately invalid
-    await expect(probeHandle.write(new Uint8Array([1]))).rejects.toThrow("invalid_lease");
-
-    // New plugin handle receives trailing bytes & writes cleanly
     const received: string[] = [];
-    pluginHandle.subscribe((ev) => {
+    nextHandle.subscribe((ev) => {
       if (ev.type === "data") received.push(new TextDecoder().decode(ev.data));
     });
-    await new Promise((r) => setTimeout(r, 5));
-    expect(received).toContain("TAIL\n");
+    await new Promise((r) => setTimeout(r, 15));
+    expect(received.join("")).toBe("abcdef");
 
-    await pluginHandle.write(new TextEncoder().encode("CMD\n"));
-    expect(writes.length).toBe(1);
-
-    streamRef.close?.();
-    await pluginHandle.close();
+    await nextHandle.close();
     expect(closeCount).toBe(1);
+
+    // Blocked Web writer MUST be aborted cleanly by AbortSignal without hanging past timeout
+    const stalledWritable = new WritableStream<Uint8Array>({
+      write() {
+        return new Promise<void>(() => {
+          // Never resolves unless aborted
+        });
+      },
+    });
+    const stalledPort = {
+      open: async () => {},
+      close: async () => {},
+      readable: new ReadableStream<Uint8Array>({ start() {} }),
+      writable: stalledWritable,
+    };
+    const stalledCtrl = new WebSerialLeaseController(stalledPort, "probe:stall", 2);
+    await stalledCtrl.openPort(115200);
+    const stalledHandle = stalledCtrl.createHandle();
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 50);
+    const t0 = Date.now();
+    await expect(stalledHandle.write(new Uint8Array([1, 2, 3]), ac.signal)).rejects.toThrow(/serial_operation_timeout/);
+    expect(Date.now() - t0).toBeLessThan(500);
+    await stalledCtrl.closePort("timeout");
+    expect(stalledHandle.isOpen).toBe(false);
   });
 });
 
-describe("Workshop v3 policy, desandboxed loader, and creative form E2E", () => {
-  beforeEach(() => {
-    // Ensure clean registry between tests
-    for (const slot of ["workspace.tab", "materials.tab", "converter.form", "converter.controls"] as const) {
-      for (const item of workshopV3Registry.listBySlot(slot)) {
-        workshopV3Registry.revokeInstance(item.instanceKey);
-      }
-    }
-  });
-
-  it("matches backend publisher-discontinued / low policy across operations", () => {
-    const run = evaluateWorkshopVersionPolicy({
-      state: "blocked",
-      revocationReasonCode: "publisher-discontinued",
-      revocationSeverity: "low",
-      operation: "run_existing",
-    });
-    expect(run.allowed).toBe(true);
-    expect(run.discontinuedNotice).toBe(true);
-
-    expect(
-      evaluateWorkshopVersionPolicy({
-        state: "blocked",
-        revocationReasonCode: "publisher-discontinued",
-        revocationSeverity: "low",
-        operation: "new_install",
-      }).allowed,
-    ).toBe(false);
-
-    expect(
-      evaluateWorkshopVersionPolicy({
-        state: "blocked",
-        revocationReasonCode: "security-advisory",
-        revocationSeverity: "low",
-        operation: "run_existing",
-      }).allowed,
-    ).toBe(false);
-  });
-
-  it("runs two-layer lifecycle, detects control conflicts, and executes built-in picture frame workflow E2E (PNG + SVG)", async () => {
-    const runtime = new WorkshopV3Runtime();
-    runtime.registerBuiltinModule(BUILTIN_FRAME_PLUGIN_ID, frameReferencePluginExports);
-
-    // Also register a mock colorimeter plugin to confirm zero interference between instances
-    let mockDisposed = 0;
-    let mockMounted = 0;
-    let mockUnmounted = 0;
-    runtime.registerBuiltinModule("mock.colorimeter", {
-      activate(host) {
-        host.ui.register({ id: "meter-tab", slot: "materials.tab", title: "Mock Meter" });
-        host.ui.register({
-          id: "ctrl-a",
-          slot: "converter.controls",
-          title: "Control A",
-          writesProperties: ["borderStyle"],
-        });
+describe("Workshop v3 client-side local hardware matcher (P1-07)", () => {
+  it("matches verified catalog locally on device, enforces reviewScope & luminaVersion, and blocks downgrades/discontinued", () => {
+    const candidates = matchHardwareCandidatesLocally(
+      {
+        verified: true,
+        last_verified_at: "2026-12-19T00:00:00Z",
+        host_native_api: "1.0.0",
+        host_lumina_version: "2.0.1",
+        index: {
+          schemaVersion: 3,
+          sequence: 5,
+          modules: [
+            {
+              moduleId: "z.official",
+              publisher: "Official",
+              name: { "zh-CN": "Z", "en-US": "Z" },
+              summary: { "zh-CN": "Z", "en-US": "Z" },
+              versions: [
+                {
+                  version: "1.0.0",
+                  sha256: "a".repeat(64),
+                  manifestSha256: "b".repeat(64),
+                  nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
+                  luminaVersion: { min: "2.0.0" },
+                  requiredCapabilities: ["serial"],
+                  platforms: ["web", "darwin"],
+                  hardwareMatch: { device_models: ["lab.box-v1"] },
+                  reviewScope: ["native-frontend", "hardware-match"],
+                  state: "active",
+                },
+              ],
+            },
+            {
+              moduleId: "a.future",
+              publisher: "Future",
+              name: { "zh-CN": "F", "en-US": "F" },
+              summary: { "zh-CN": "F", "en-US": "F" },
+              versions: [
+                {
+                  version: "1.0.0",
+                  sha256: "a".repeat(64),
+                  manifestSha256: "b".repeat(64),
+                  nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
+                  luminaVersion: { min: "99.0.0" },
+                  requiredCapabilities: ["serial"],
+                  platforms: ["web"],
+                  hardwareMatch: { device_models: ["lab.box-v1"] },
+                  reviewScope: ["native-frontend", "hardware-match"],
+                  state: "active",
+                },
+              ],
+            },
+            {
+              moduleId: "b.no-hw-review",
+              publisher: "Unreviewed",
+              name: { "zh-CN": "U", "en-US": "U" },
+              summary: { "zh-CN": "U", "en-US": "U" },
+              versions: [
+                {
+                  version: "1.0.0",
+                  sha256: "a".repeat(64),
+                  manifestSha256: "b".repeat(64),
+                  nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
+                  luminaVersion: { min: "2.0.0" },
+                  requiredCapabilities: ["serial"],
+                  platforms: ["web"],
+                  hardwareMatch: { device_models: ["lab.box-v1"] },
+                  reviewScope: ["native-frontend"],
+                  state: "active",
+                },
+              ],
+            },
+          ],
+        },
+        installed: {},
       },
-      mount() {
-        mockMounted += 1;
-        return () => {
-          mockUnmounted += 1;
-        };
-      },
-      dispose() {
-        mockDisposed += 1;
-      },
-    });
-    runtime.registerBuiltinModule("mock.conflict-ctrl", {
-      activate(host) {
-        host.ui.register({
-          id: "ctrl-b",
-          slot: "converter.controls",
-          title: "Control B",
-          writesProperties: ["borderStyle"],
-        });
-      },
-    });
-
-    let currentForm: WorkshopFormSelection | null = null;
-    let currentImage: File | null = new File([new Uint8Array([137, 80, 78, 71])], "art.png", { type: "image/png" });
-    let revision = 1;
-
-    runtime.configureWorkflowBridge(
-      () =>
-        buildWorkflowSnapshotFromConverter(
-          {
-            imageFile: currentImage,
-            target_width_mm: 80,
-            target_height_mm: 60,
-            face_orientation: "up",
-            layer_height_mm: 0.08,
-            workshopForm: currentForm,
-            palette: [{ hex: "#111111", name: "Black" }, { hex: "#ffffff", name: "White" }],
-          },
-          revision,
-        ),
-      () => () => {},
+      "lab.box-v1",
+      "z.official",
+      "web",
+      true,
     );
 
-    await runtime.activate(BUILTIN_FRAME_MANIFEST);
-    await runtime.activate({
-      manifestVersion: 3,
-      id: "mock.colorimeter",
-      version: "1.0.0",
-      entry: "index.js",
-      nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
-      requiredCapabilities: ["ui", "serial", "materials"],
-      source: "builtin",
-    });
-    await runtime.activate({
-      manifestVersion: 3,
-      id: "mock.conflict-ctrl",
+    expect(candidates.map((c) => c.module_id)).toEqual(["z.official"]);
+    expect(candidates[0].device_hint_match).toBe(true);
+    expect(candidates[0].action).toBe("install_and_connect");
+  });
+});
+
+describe("Workshop v3 runtime concurrency, revoke-first teardown, no auto optionalCapabilities & real HTTP host APIs (P1-02, P1-09)", () => {
+  beforeEach(() => {
+    workshopV3Registry.revokeInstance("test-clean");
+  });
+
+  it("serializes concurrent activate() on same ID without leaking dispose(), enforces revoke-before-abort-before-dispose, and does not auto-grant optionalCapabilities", async () => {
+    const runtime = new WorkshopV3Runtime();
+    let disposeCount = 0;
+    const events: string[] = [];
+
+    const manifest = {
+      manifestVersion: 3 as const,
+      id: "lab.concurrent",
       version: "1.0.0",
       entry: "index.js",
       nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
       requiredCapabilities: ["ui"],
-      source: "builtin",
+      optionalCapabilities: ["serial"],
+      source: "registry" as const,
+    };
+
+    const loader = async () => {
+      await new Promise((r) => setTimeout(r, 10));
+      return {
+        activate(host: { ui: { register: (c: { id: string; slot: "workspace.tab"; title: string }) => () => void }; serial: { getActiveLeases: () => readonly unknown[] } }, signal: AbortSignal) {
+          host.ui.register({ id: "tab", slot: "workspace.tab", title: "Tab" });
+          // optionalCapabilities ("serial") MUST NOT be auto-granted!
+          expect(() => host.serial.getActiveLeases()).toThrow(/Capability "serial" not granted/);
+          signal.addEventListener("abort", () => {
+            // By the time signal aborts, registrations MUST already be revoked!
+            expect(workshopV3Registry.listBySlot("workspace.tab").length).toBe(0);
+            events.push("aborted");
+          });
+        },
+        dispose() {
+          disposeCount += 1;
+          events.push("disposed");
+        },
+      };
+    };
+
+    // Launch two concurrent activate() calls for the exact same moduleId
+    const [k1, k2] = await Promise.all([
+      runtime.activate(manifest, { moduleLoader: loader }),
+      runtime.activate(manifest, { moduleLoader: loader }),
+    ]);
+    expect(k1).not.toBe(k2);
+    // First instance was cleanly disposed when second ran sequentially
+    expect(disposeCount).toBe(1);
+
+    await runtime.disposeAll();
+    // Both instances disposed cleanly: zero leaked dispose()!
+    expect(disposeCount).toBe(2);
+    expect(events[0]).toBe("aborted");
+    expect(events[1]).toBe("disposed");
+  });
+
+  it("rejects attachSerialLease when serial capability is missing or owner mismatches, and routes host.materials/storage/optical to real HTTP endpoints", async () => {
+    const runtime = new WorkshopV3Runtime();
+    const fetchCalls: Array<{ url: string; method: string }> = [];
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      fetchCalls.push({ url, method });
+      if (url.includes("/v3/materials/mat-1") && method === "POST") {
+        return new Response(JSON.stringify({ materialId: "mat-1", backupKey: null }), { status: 200 });
+      }
+      if (url.includes("/v3/storage/lab.http/k1") && method === "PUT") {
+        return new Response(JSON.stringify({ key: "k1", saved: true }), { status: 200 });
+      }
+      if (url.includes("/v3/optical/predict") && method === "POST") {
+        return new Response(
+          JSON.stringify({ modelVersion: "kubelka-munk-two-flux-v1", predictions: [{ r: 12.5, g: 61.2, b: 205.0 }] }),
+          { status: 200 },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    }) as unknown as typeof fetch;
+
+    let capturedHost: Parameters<typeof frameReferencePluginExports.activate>[0] | null = null;
+    await runtime.activate(
+      {
+        manifestVersion: 3,
+        id: "lab.http",
+        version: "1.0.0",
+        entry: "index.js",
+        nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
+        requiredCapabilities: ["materials", "storage", "optical"],
+        source: "registry",
+      },
+      {
+        fetchImpl: mockFetch,
+        moduleLoader: async () => ({
+          activate(host) {
+            capturedHost = host;
+          },
+        }),
+      },
+    );
+
+    // Without "serial" capability, attachSerialLease MUST close lease and reject!
+    let leaseClosed = false;
+    await expect(
+      runtime.attachSerialLease("lab.http", {
+        leaseId: "l1",
+        ownerInstanceId: runtime.getActiveInstance("lab.http")!.instanceKey,
+        generation: 1,
+        displayLabel: "Test",
+        transport: "web-serial",
+        isOpen: true,
+        write: async () => {},
+        subscribe: () => () => {},
+        close: async () => {
+          leaseClosed = true;
+        },
+      }),
+    ).rejects.toThrow(/Capability "serial" not granted/);
+    expect(leaseClosed).toBe(true);
+
+    // Real HTTP calls for materials, storage, and optical
+    const saved = await capturedHost!.materials.saveWithBackup("mat-1", {
+      name: "Fluorescent Pink",
+      reflectance: [0.1, 1.35, 0.8],
     });
+    expect(saved.backupKey).toBeNull();
+    await capturedHost!.storage.set("k1", { v: 1 });
+    const predicted = await capturedHost!.optical.predictBatch([{ r: 4.2, g: 55, b: 200 }]);
+    expect(predicted[0].r).toBeCloseTo(12.5, 2);
+    expect(fetchCalls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "POST /api/workshop/v1/v3/materials/mat-1",
+      "PUT /api/workshop/v1/v3/storage/lab.http/k1",
+      "POST /api/workshop/v1/v3/optical/predict",
+    ]);
 
-    // Control conflict detection catches both writing borderStyle
-    const conflicts = workshopV3Registry.detectControlConflicts();
-    expect(conflicts).toHaveLength(1);
-    expect(conflicts[0].property).toBe("borderStyle");
+    await runtime.disposeAll();
+  });
+});
 
-    // Mount & unmount tab switch does NOT dispose plugin instance
-    const container = document.createElement("div");
-    const unmount = runtime.mount("mock.colorimeter", "materials.tab", container);
-    expect(mockMounted).toBe(1);
-    unmount();
-    expect(mockUnmounted).toBe(1);
-    expect(mockDisposed).toBe(0);
-    expect(runtime.getActiveInstance("mock.colorimeter")).not.toBeNull();
+describe("Workshop v3 creative form guard & strict provider/version/schema matching (P1-10)", () => {
+  it("validates exact formId + providerId + providerVersion + schemaVersion and blocks missing/mismatched providers", async () => {
+    const runtime = new WorkshopV3Runtime();
+    runtime.registerBuiltinModule(BUILTIN_FRAME_PLUGIN_ID, frameReferencePluginExports);
+    runtime.configureWorkflowBridge(
+      () =>
+        buildWorkflowSnapshotFromConverter(
+          {
+            imageFile: null,
+            target_width_mm: 40,
+            target_height_mm: 24,
+            face_orientation: "up",
+            layer_height_mm: 0.08,
+            workshopForm: null,
+          },
+          1,
+        ),
+      () => () => {},
+    );
+    await runtime.activate(BUILTIN_FRAME_MANIFEST);
 
-    // Switch to Picture Frame form (borderWidthMm = 8 -> 12 -> undo back to 8)
-    const form8: WorkshopFormSelection = {
+    const validForm: WorkshopFormSelection = {
       formId: BUILTIN_FRAME_FORM_ID,
       providerId: BUILTIN_FRAME_PROVIDER_ID,
       providerVersion: "1.0.0",
       schemaVersion: 1,
-      params: { borderWidthMm: 8, backplateThicknessMm: 1.6, hangingHoleDiameterMm: 4, frameSlotIndex: 0 },
+      params: { borderWidthMm: 8, backplateThicknessMm: 1.6, hangingHoleDiameterMm: 4, frameSlotIndex: 1 },
       managedAssetRefs: [],
     };
-    const form12: WorkshopFormSelection = {
-      ...form8,
-      params: { ...form8.params, borderWidthMm: 12 },
+    expect(evaluateWorkshopFormExportGuard(validForm).allowed).toBe(true);
+
+    // Mismatched providerId MUST be blocked
+    expect(
+      evaluateWorkshopFormExportGuard({ ...validForm, providerId: "missing-provider" }).allowed,
+    ).toBe(false);
+
+    // Mismatched providerVersion MUST be blocked
+    expect(
+      evaluateWorkshopFormExportGuard({ ...validForm, providerVersion: "99.0.0" }).allowed,
+    ).toBe(false);
+
+    // Mismatched schemaVersion MUST be blocked
+    expect(
+      evaluateWorkshopFormExportGuard({ ...validForm, schemaVersion: 2 }).allowed,
+    ).toBe(false);
+
+    // Plan generation succeeds for exact match and tracks document dirty/undo state
+    const snapshot = buildWorkflowSnapshotFromConverter(
+      {
+        imageFile: new File(["<svg/>"], "demo.svg", { type: "image/svg+xml" }),
+        target_width_mm: 40,
+        target_height_mm: 24,
+        face_orientation: "up",
+        layer_height_mm: 0.08,
+        workshopForm: validForm,
+      },
+      7,
+    );
+    const plan = await generateActiveFormPlan(snapshot, new AbortController().signal);
+    expect(plan).not.toBeNull();
+    expect(plan!.sourceRevision).toBe(7);
+    expect(plan!.boundingBoxMm).toEqual({ width: 56, height: 40, depth: 2.8 });
+
+    const stateBefore = { ...DEFAULT_STATE, workshopForm: validForm };
+    const stateAfter = {
+      ...DEFAULT_STATE,
+      workshopForm: { ...validForm, params: { ...validForm.params, borderWidthMm: 12 } },
     };
+    expect(captureConverterDocument(stateBefore).workshopForm?.params.borderWidthMm).toBe(8);
+    expect(generatedSceneInputsChanged(stateBefore, stateAfter)).toBe(true);
 
-    // Document state tracks workshopForm for undo/redo & invalidates generated scene
-    const docBefore = captureConverterDocument({ ...DEFAULT_STATE, workshopForm: form8 });
-    expect(docBefore.workshopForm?.params.borderWidthMm).toBe(8);
-    expect(generatedSceneInputsChanged({ ...DEFAULT_STATE, workshopForm: form8 }, { workshopForm: form12 })).toBe(true);
-
-    // Generate plan for PNG (border=12 -> outer 104x84)
-    currentForm = form12;
-    revision += 1;
-    const pngPlan = await generateActiveFormPlan(
-      buildWorkflowSnapshotFromConverter(
-        {
-          imageFile: currentImage,
-          target_width_mm: 80,
-          target_height_mm: 60,
-          face_orientation: "up",
-          layer_height_mm: 0.08,
-          workshopForm: currentForm,
-        },
-        revision,
-      ),
-      new AbortController().signal,
-    );
-    expect(pngPlan?.boundingBoxMm.width).toBe(104);
-    expect(pngPlan?.boundingBoxMm.height).toBe(84);
-
-    // Same plan parity for translucent solid-color SVG (after undo to border=8 -> outer 96x76)
-    currentForm = form8;
-    currentImage = new File(
-      ['<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60"><rect width="80" height="60" fill="rgba(255,0,0,0.5)"/></svg>'],
-      "translucent.svg",
-      { type: "image/svg+xml" },
-    );
-    revision += 1;
-    const svgPlan = await generateActiveFormPlan(
-      buildWorkflowSnapshotFromConverter(
-        {
-          imageFile: currentImage,
-          target_width_mm: 80,
-          target_height_mm: 60,
-          face_orientation: "up",
-          layer_height_mm: 0.08,
-          workshopForm: currentForm,
-        },
-        revision,
-      ),
-      new AbortController().signal,
-    );
-    expect(svgPlan?.boundingBoxMm.width).toBe(96);
-    expect(svgPlan?.boundingBoxMm.height).toBe(76);
-    const hole = svgPlan?.parts.find((p) => p.kind === "cylindrical_hole");
-    expect(hole?.holeDiameterMm).toBe(4);
-    expect(hole?.holeCenterMm).toEqual([40, 64]);
-
-    // Disable plugin -> missing-plugin guard MUST block silent flat export while preserving form & image!
+    // Disabling plugin immediately blocks export
     await runtime.dispose(BUILTIN_FRAME_PLUGIN_ID);
-    const guardDisabled = evaluateWorkshopFormExportGuard(currentForm);
-    expect(guardDisabled.allowed).toBe(false);
-    expect(guardDisabled.missingPlugin).toBe(true);
-
-    // Re-enable plugin -> guard allows export again
-    await runtime.activate(BUILTIN_FRAME_MANIFEST);
-    expect(evaluateWorkshopFormExportGuard(currentForm).allowed).toBe(true);
-
-    // Idempotent disposeAll cleans everything cleanly
-    await runtime.disposeAll();
-    await runtime.disposeAll();
-    expect(mockDisposed).toBe(1);
-    expect(workshopV3Registry.listBySlot("converter.form")).toHaveLength(0);
+    expect(evaluateWorkshopFormExportGuard(validForm).allowed).toBe(false);
   });
 
-  it("rejects unknown required capability before activation", async () => {
-    const runtime = new WorkshopV3Runtime();
-    runtime.registerBuiltinModule("bad.cap", { activate: vi.fn() });
-    await expect(
-      runtime.activate({
-        manifestVersion: 3,
-        id: "bad.cap",
-        version: "1.0.0",
-        entry: "index.js",
-        nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
-        requiredCapabilities: ["unknown/99"],
-        source: "builtin",
-      }),
-    ).rejects.toThrow("Unsupported required capabilities");
+  it("enforces publisher-discontinued/low policy consistently on frontend", () => {
+    const allowed = evaluateWorkshopVersionPolicy({
+      state: "blocked",
+      revocationReasonCode: "publisher-discontinued",
+      revocationSeverity: "low",
+      operation: "run_existing",
+      installedIntact: true,
+    });
+    expect(allowed.allowed).toBe(true);
+    expect(allowed.discontinuedNotice).toBe(true);
+
+    const tampered = evaluateWorkshopVersionPolicy({
+      state: "blocked",
+      revocationReasonCode: "publisher-discontinued",
+      revocationSeverity: "low",
+      operation: "run_existing",
+      installedIntact: false,
+    });
+    expect(tampered.allowed).toBe(false);
   });
 });

@@ -1,0 +1,215 @@
+import React, { useEffect, useSyncExternalStore } from "react";
+import Button from "../../components/ui/Button";
+import { useSettingsStore } from "../../stores/settingsStore";
+import { useConverterStore } from "../../stores/converter";
+import {
+  BUILTIN_FRAME_FORM_ID,
+  BUILTIN_FRAME_PROVIDER_ID,
+  DEFAULT_FRAME_PARAMS,
+} from "./builtin/frameReferencePlugin";
+import { ensureWorkshopV3Bootstrapped } from "./bootstrap";
+import { workshopV3Registry } from "./registry";
+import { V3PluginErrorBoundary } from "./V3PluginErrorBoundary";
+import { evaluateWorkshopFormExportGuard } from "./workflowBridge";
+
+let registrySnapshotVersion = 0;
+const subscribeRegistry = (cb: () => void) =>
+  workshopV3Registry.subscribe(() => {
+    registrySnapshotVersion += 1;
+    cb();
+  });
+const getRegistrySnapshot = () => registrySnapshotVersion;
+
+const ConverterWorkshopFormInner: React.FC = () => {
+  const language = useSettingsStore((s) => s.language);
+  const isZh = language === "zh";
+  const workshopForm = useConverterStore((s) => s.workshopForm);
+  const setWorkshopForm = (next: typeof workshopForm) =>
+    useConverterStore.setState({ workshopForm: next });
+  const palette = useConverterStore((s) => s.palette);
+
+  useEffect(() => {
+    ensureWorkshopV3Bootstrapped();
+  }, []);
+
+  useSyncExternalStore(subscribeRegistry, getRegistrySnapshot, getRegistrySnapshot);
+
+  const formContributions = workshopV3Registry.listBySlot("converter.form");
+  const controlContributions = workshopV3Registry.listBySlot("converter.controls");
+  const controlConflicts = workshopV3Registry.detectControlConflicts();
+  const exportGuard = evaluateWorkshopFormExportGuard(workshopForm);
+
+  const isFrameActive = workshopForm?.formId === BUILTIN_FRAME_FORM_ID;
+  const borderWidthMm = Number(workshopForm?.params.borderWidthMm ?? DEFAULT_FRAME_PARAMS.borderWidthMm);
+  const backplateThicknessMm = Number(
+    workshopForm?.params.backplateThicknessMm ?? DEFAULT_FRAME_PARAMS.backplateThicknessMm,
+  );
+  const hangingHoleDiameterMm = Number(
+    workshopForm?.params.hangingHoleDiameterMm ?? DEFAULT_FRAME_PARAMS.hangingHoleDiameterMm,
+  );
+  const frameSlotIndex = Number(
+    workshopForm?.params.frameSlotIndex ?? DEFAULT_FRAME_PARAMS.frameSlotIndex,
+  );
+
+  const selectFlat = () => setWorkshopForm(null);
+
+  const selectForm = (formId: string) => {
+    const provider = workshopV3Registry.getProviderByFormId(formId);
+    if (!provider) return;
+    setWorkshopForm({
+      formId: provider.provider.formId,
+      providerId: provider.provider.id,
+      providerVersion: provider.provider.version,
+      schemaVersion: provider.provider.schemaVersion,
+      params: { ...provider.provider.defaultParams },
+      managedAssetRefs: [],
+    });
+  };
+
+  const updateFrameParam = (key: string, value: number) => {
+    if (!workshopForm) return;
+    setWorkshopForm({
+      ...workshopForm,
+      params: { ...workshopForm.params, [key]: value },
+    });
+  };
+
+  const handleBorderChange = (e: React.ChangeEvent<HTMLInputElement>) =>
+    updateFrameParam("borderWidthMm", Number(e.target.value));
+  const handleBackplateChange = (e: React.ChangeEvent<HTMLInputElement>) =>
+    updateFrameParam("backplateThicknessMm", Number(e.target.value));
+  const handleHoleChange = (e: React.ChangeEvent<HTMLInputElement>) =>
+    updateFrameParam("hangingHoleDiameterMm", Number(e.target.value));
+  const handleSlotChange = (e: React.ChangeEvent<HTMLInputElement>) =>
+    updateFrameParam("frameSlotIndex", Number(e.target.value));
+
+  return (
+    <section
+      aria-label={isZh ? "工坊创作形态" : "Workshop Creative Form"}
+      className="mt-3 rounded-[10px] border border-[var(--surface-card-outline)] bg-[var(--surface-well)] p-3 space-y-2.5"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-[var(--text-primary)]">
+          {isZh ? "创作形态（工坊 v3）" : "Creative Form (Workshop v3)"}
+        </span>
+        <span className="text-[11px] text-[var(--text-secondary)]">
+          {workshopForm
+            ? workshopForm.formId
+            : isZh ? "基础平面" : "Flat Base"}
+        </span>
+      </div>
+
+      <div className="flex flex-wrap gap-1.5">
+        <Button
+          variant={!workshopForm ? "primary" : "secondary"}
+          size="sm"
+          onClick={selectFlat}
+          label={isZh ? "基础平面" : "Flat Base"}
+        />
+        {formContributions.map((item) => {
+          const active = workshopForm?.formId === item.qualifiedId;
+          const handlePickForm = () => selectForm(item.qualifiedId);
+          return (
+            <Button
+              key={item.qualifiedId}
+              variant={active ? "primary" : "secondary"}
+              size="sm"
+              onClick={handlePickForm}
+              label={item.title}
+            />
+          );
+        })}
+      </div>
+
+      {!exportGuard.allowed ? (
+        <div
+          role="alert"
+          className="rounded-[8px] border border-[var(--status-warning)] bg-[var(--surface-card)] p-2.5 text-xs space-y-2"
+        >
+          <p className="text-[var(--text-primary)]">{exportGuard.message}</p>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={selectFlat}
+            label={isZh ? "复制为基础平面项目" : "Duplicate as Flat Project"}
+          />
+        </div>
+      ) : null}
+
+      {isFrameActive && workshopForm?.providerId === BUILTIN_FRAME_PROVIDER_ID ? (
+        <div className="grid grid-cols-2 gap-2 text-xs">
+          <label className="flex flex-col gap-1 text-[var(--text-secondary)]">
+            <span>{isZh ? "边宽 (mm)" : "Border (mm)"}</span>
+            <input
+              type="number"
+              min={2}
+              max={30}
+              step={1}
+              value={borderWidthMm}
+              onChange={handleBorderChange}
+              className="rounded border border-[var(--surface-card-outline)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--text-primary)]"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-[var(--text-secondary)]">
+            <span>{isZh ? "背板厚度 (mm)" : "Backplate (mm)"}</span>
+            <input
+              type="number"
+              min={0.8}
+              max={5}
+              step={0.2}
+              value={backplateThicknessMm}
+              onChange={handleBackplateChange}
+              className="rounded border border-[var(--surface-card-outline)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--text-primary)]"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-[var(--text-secondary)]">
+            <span>{isZh ? "挂孔直径 (mm)" : "Hole Dia (mm)"}</span>
+            <input
+              type="number"
+              min={0}
+              max={10}
+              step={0.5}
+              value={hangingHoleDiameterMm}
+              onChange={handleHoleChange}
+              className="rounded border border-[var(--surface-card-outline)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--text-primary)]"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-[var(--text-secondary)]">
+            <span>{isZh ? "画框槽位" : "Frame Slot"}</span>
+            <input
+              type="number"
+              min={0}
+              max={Math.max(0, (palette?.length || 4) - 1)}
+              step={1}
+              value={frameSlotIndex}
+              onChange={handleSlotChange}
+              className="rounded border border-[var(--surface-card-outline)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--text-primary)]"
+            />
+          </label>
+        </div>
+      ) : null}
+
+      {controlContributions.length > 0 ? (
+        <div className="text-[11px] text-[var(--text-secondary)]">
+          {isZh
+            ? `已注册附加控件：${controlContributions.map((c) => c.title).join("、")}`
+            : `Controls: ${controlContributions.map((c) => c.title).join(", ")}`}
+        </div>
+      ) : null}
+
+      {controlConflicts.length > 0 ? (
+        <div role="alert" className="text-[11px] text-[var(--status-warning)]">
+          {isZh
+            ? `附加控件属性冲突：${controlConflicts.map((c) => c.property).join(", ")}`
+            : `Control property conflicts: ${controlConflicts.map((c) => c.property).join(", ")}`}
+        </div>
+      ) : null}
+    </section>
+  );
+};
+
+export const ConverterWorkshopFormSection: React.FC = () => (
+  <V3PluginErrorBoundary pluginId="workshop-v3-forms">
+    <ConverterWorkshopFormInner />
+  </V3PluginErrorBoundary>
+);

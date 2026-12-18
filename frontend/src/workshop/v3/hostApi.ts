@@ -6,6 +6,7 @@ import type { WorkflowProvider, WorkflowSnapshot } from "./workflowTypes";
 
 export interface MaterialBackupRecord {
   readonly materialId: string;
+  readonly backupKey: string;
   readonly savedAt: string;
   readonly data: Record<string, unknown>;
 }
@@ -18,13 +19,16 @@ export interface V3HostSerialApi {
 
 export interface V3HostMaterialsApi {
   list(): Promise<readonly Record<string, unknown>[]>;
-  saveWithBackup(materialId: string, payload: Record<string, unknown>): Promise<{ backupKey: string }>;
-  listBackups(materialId: string): readonly MaterialBackupRecord[];
+  saveWithBackup(materialId: string, payload: Record<string, unknown>): Promise<{ backupKey: string | null }>;
+  listBackups(materialId: string): Promise<readonly MaterialBackupRecord[]>;
 }
 
 export interface V3HostOpticalApi {
   getModelVersion(): string;
-  predictBatch(inputs: readonly { r: number; g: number; b: number }[]): Promise<readonly { r: number; g: number; b: number }[]>;
+  predictBatch(
+    inputs: readonly { r: number; g: number; b: number }[],
+    options?: { thicknessMm?: number },
+  ): Promise<readonly { r: number; g: number; b: number }[]>;
 }
 
 export interface V3HostUiApi {
@@ -33,9 +37,9 @@ export interface V3HostUiApi {
 }
 
 export interface V3HostStorageApi {
-  get<T = unknown>(key: string): T | null;
-  set(key: string, value: unknown): void;
-  delete(key: string): void;
+  get<T = unknown>(key: string): Promise<T | null>;
+  set(key: string, value: unknown): Promise<void>;
+  delete(key: string): Promise<void>;
 }
 
 export interface V3HostWorkflowApi {
@@ -63,6 +67,8 @@ export interface CreateV3HostApiOptions {
   moduleId: string;
   version: string;
   grantedCapabilities: ReadonlySet<string>;
+  apiBaseUrl?: string;
+  fetchImpl?: typeof fetch;
   getWorkflowSnapshot?: () => WorkflowSnapshot;
   subscribeWorkflowSnapshot?: (listener: (snapshot: WorkflowSnapshot) => void) => () => void;
   onNotify?: (level: "info" | "success" | "warning" | "error", message: string) => void;
@@ -70,7 +76,10 @@ export interface CreateV3HostApiOptions {
 
 export interface ManagedV3HostApi {
   api: V3PluginHostApi;
+  hasCapability(capability: string): boolean;
   adoptSerialLease(lease: SerialLeaseHandle): void;
+  revokePermissionsAndRegistrations(): void;
+  closeResources(): Promise<void>;
   revokeAndCleanup(): Promise<void>;
 }
 
@@ -89,20 +98,21 @@ function validateMaterialPayload(payload: Record<string, unknown>): void {
       if (typeof val !== "number" || !Number.isFinite(val) || val < 0) {
         throw new Error("Material reflectance entries must be finite non-negative numbers");
       }
-      // Note: values > 1.0 (fluorescence) are explicitly preserved and NEVER clamped!
+      // Values > 1.0 (fluorescence) are explicitly preserved and NEVER clamped.
     }
   }
 }
 
 export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostApi {
   const { instanceKey, moduleId, version, grantedCapabilities } = options;
+  const apiBase = (options.apiBaseUrl ?? "/api/workshop/v1").replace(/\/+$/, "");
+  const doFetch = options.fetchImpl ?? (typeof fetch === "function" ? fetch.bind(globalThis) : null);
+
   let revoked = false;
+  let opticalModelVersion = "kubelka-munk-two-flux-v1";
   const activeLeases = new Set<SerialLeaseHandle>();
   const objectUrls = new Set<string>();
   const unsubscribers = new Set<() => void>();
-  const storageMap = new Map<string, string>();
-  const materialStore = new Map<string, Record<string, unknown>>();
-  const historyStore = new Map<string, MaterialBackupRecord[]>();
 
   const assertActive = (requiredCapability?: string) => {
     if (revoked) {
@@ -113,12 +123,24 @@ export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostA
     }
   };
 
+  const requireFetch = (): typeof fetch => {
+    if (!doFetch) {
+      throw new Error("Host persistence/optical HTTP transport is unavailable");
+    }
+    return doFetch;
+  };
+
   const serialApi: V3HostSerialApi = {
     async connectDirect(connectOptions) {
       assertActive("serial");
       const res = await workshopSerialCoordinator.connectDirect(instanceKey, connectOptions);
       if (res.status !== "connected") {
         throw new Error(res.status === "cancelled" ? "user_cancelled" : res.error);
+      }
+      // Re-check revocation & ownership AFTER async port selection resolves!
+      if (revoked || !grantedCapabilities.has("serial") || res.lease.ownerInstanceId !== instanceKey) {
+        await res.lease.close().catch(() => {});
+        throw new Error(`Workshop v3 host API revoked for ${instanceKey}`);
       }
       activeLeases.add(res.lease);
       return res.lease;
@@ -138,7 +160,12 @@ export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostA
   const materialsApi: V3HostMaterialsApi = {
     async list() {
       assertActive("materials");
-      return Array.from(materialStore.values()).map((item) => ({ ...item }));
+      const resp = await requireFetch()(`${apiBase}/v3/materials`, { method: "GET" });
+      if (!resp.ok) {
+        throw new Error(`Failed to list materials (${resp.status})`);
+      }
+      const data = (await resp.json()) as { materials?: Record<string, unknown>[] };
+      return Array.isArray(data.materials) ? data.materials : [];
     },
     async saveWithBackup(materialId, payload) {
       assertActive("materials");
@@ -146,35 +173,66 @@ export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostA
         throw new Error("Invalid materialId");
       }
       validateMaterialPayload(payload);
-      const existing = materialStore.get(materialId);
-      const timestamp = new Date().toISOString();
-      const backupKey = `.history/${materialId}/${timestamp}.json`;
-      if (existing) {
-        const list = historyStore.get(materialId) ?? [];
-        list.push({ materialId, savedAt: timestamp, data: structuredClone(existing) });
-        historyStore.set(materialId, list);
+      const resp = await requireFetch()(
+        `${apiBase}/v3/materials/${encodeURIComponent(materialId)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        },
+      );
+      if (!resp.ok) {
+        throw new Error(`Failed to save material ${materialId} (${resp.status})`);
       }
-      materialStore.set(materialId, structuredClone(payload));
-      return { backupKey };
+      const data = (await resp.json()) as { backupKey?: string | null };
+      return { backupKey: data.backupKey ?? null };
     },
-    listBackups(materialId) {
+    async listBackups(materialId) {
       assertActive("materials");
-      return historyStore.get(materialId) ?? [];
+      if (!/^[a-zA-Z0-9._-]{1,96}$/.test(materialId)) {
+        throw new Error("Invalid materialId");
+      }
+      const resp = await requireFetch()(
+        `${apiBase}/v3/materials/${encodeURIComponent(materialId)}/backups`,
+        { method: "GET" },
+      );
+      if (!resp.ok) {
+        throw new Error(`Failed to list material backups (${resp.status})`);
+      }
+      const data = (await resp.json()) as { backups?: MaterialBackupRecord[] };
+      return Array.isArray(data.backups) ? data.backups : [];
     },
   };
 
   const opticalApi: V3HostOpticalApi = {
     getModelVersion() {
       assertActive("optical");
-      return "kubelka-munk-v1";
+      return opticalModelVersion;
     },
-    async predictBatch(inputs) {
+    async predictBatch(inputs, predictOptions) {
       assertActive("optical");
-      return inputs.map((rgb) => ({
-        r: Math.max(0, Math.min(255, Math.round(rgb.r))),
-        g: Math.max(0, Math.min(255, Math.round(rgb.g))),
-        b: Math.max(0, Math.min(255, Math.round(rgb.b))),
-      }));
+      const resp = await requireFetch()(`${apiBase}/v3/optical/predict`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          inputs,
+          thicknessMm: predictOptions?.thicknessMm ?? 0.4,
+        }),
+      });
+      if (!resp.ok) {
+        throw new Error(`Optical prediction failed (${resp.status})`);
+      }
+      const data = (await resp.json()) as {
+        modelVersion?: string;
+        predictions?: { r: number; g: number; b: number }[];
+      };
+      if (typeof data.modelVersion === "string" && data.modelVersion) {
+        opticalModelVersion = data.modelVersion;
+      }
+      if (!Array.isArray(data.predictions)) {
+        throw new Error("Invalid optical prediction response");
+      }
+      return data.predictions;
     },
   };
 
@@ -200,19 +258,41 @@ export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostA
   };
 
   const storageApi: V3HostStorageApi = {
-    get<T = unknown>(key: string): T | null {
+    async get<T = unknown>(key: string): Promise<T | null> {
       assertActive("storage");
-      const raw = storageMap.get(key);
-      if (raw === undefined) return null;
-      return JSON.parse(raw) as T;
+      const resp = await requireFetch()(
+        `${apiBase}/v3/storage/${encodeURIComponent(moduleId)}/${encodeURIComponent(key)}`,
+        { method: "GET" },
+      );
+      if (!resp.ok) {
+        throw new Error(`Storage read failed (${resp.status})`);
+      }
+      const data = (await resp.json()) as { value?: T | null };
+      return data.value === undefined ? null : (data.value as T | null);
     },
-    set(key: string, value: unknown) {
+    async set(key: string, value: unknown): Promise<void> {
       assertActive("storage");
-      storageMap.set(key, JSON.stringify(value));
+      const resp = await requireFetch()(
+        `${apiBase}/v3/storage/${encodeURIComponent(moduleId)}/${encodeURIComponent(key)}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ value }),
+        },
+      );
+      if (!resp.ok) {
+        throw new Error(`Storage write failed (${resp.status})`);
+      }
     },
-    delete(key: string) {
+    async delete(key: string): Promise<void> {
       assertActive("storage");
-      storageMap.delete(key);
+      const resp = await requireFetch()(
+        `${apiBase}/v3/storage/${encodeURIComponent(moduleId)}/${encodeURIComponent(key)}`,
+        { method: "DELETE" },
+      );
+      if (!resp.ok) {
+        throw new Error(`Storage delete failed (${resp.status})`);
+      }
     },
   };
 
@@ -274,44 +354,59 @@ export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostA
     },
   });
 
+  const revokePermissionsAndRegistrations = () => {
+    if (revoked) return;
+    revoked = true;
+    workshopV3Registry.revokeInstance(instanceKey);
+    for (const unsub of Array.from(unsubscribers)) {
+      try {
+        unsub();
+      } catch {
+        // Best-effort cleanup.
+      }
+    }
+    unsubscribers.clear();
+  };
+
+  const closeResources = async () => {
+    const leases = Array.from(activeLeases);
+    activeLeases.clear();
+    await Promise.all(leases.map((lease) => lease.close().catch(() => {})));
+    await workshopSerialCoordinator.releaseOwner(instanceKey);
+
+    for (const url of Array.from(objectUrls)) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Ignore already revoked URLs.
+      }
+    }
+    objectUrls.clear();
+  };
+
   return {
     api,
+    hasCapability(capability: string): boolean {
+      return !revoked && grantedCapabilities.has(capability);
+    },
     adoptSerialLease(lease: SerialLeaseHandle) {
-      if (revoked) {
+      if (revoked || !grantedCapabilities.has("serial") || lease.ownerInstanceId !== instanceKey) {
         void lease.close();
-        throw new Error(`Cannot adopt lease into revoked instance ${instanceKey}`);
+        throw new Error(
+          !grantedCapabilities.has("serial")
+            ? `Capability "serial" not granted to ${moduleId}`
+            : lease.ownerInstanceId !== instanceKey
+              ? `Serial lease owner mismatch for ${instanceKey}`
+              : `Cannot adopt lease into revoked instance ${instanceKey}`,
+        );
       }
       activeLeases.add(lease);
     },
+    revokePermissionsAndRegistrations,
+    closeResources,
     async revokeAndCleanup() {
-      if (revoked) return;
-      revoked = true;
-      // 1. Revoke all UI & workflow registrations and permissions FIRST
-      workshopV3Registry.revokeInstance(instanceKey);
-      for (const unsub of Array.from(unsubscribers)) {
-        try {
-          unsub();
-        } catch {
-          // Best-effort cleanup.
-        }
-      }
-      unsubscribers.clear();
-
-      // 2. Release all serial leases owned by this instance
-      const leases = Array.from(activeLeases);
-      activeLeases.clear();
-      await Promise.all(leases.map((lease) => lease.close().catch(() => {})));
-      await workshopSerialCoordinator.releaseOwner(instanceKey);
-
-      // 3. Revoke any Object URLs created by this instance
-      for (const url of Array.from(objectUrls)) {
-        try {
-          URL.revokeObjectURL(url);
-        } catch {
-          // Ignore already revoked URLs.
-        }
-      }
-      objectUrls.clear();
+      revokePermissionsAndRegistrations();
+      await closeResources();
     },
   };
 }

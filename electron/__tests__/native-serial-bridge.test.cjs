@@ -7,14 +7,18 @@ const { EventEmitter } = require("node:events");
 const {
   createNativeSerialBridge,
   normalizeEndpointKey,
-  SERIAL_EVENT_CHANNEL,
+  leaseEventChannel,
 } = require("../native-serial-bridge.cjs");
+const { isTrustedMainFrameSender } = require("../generated-file-directory.cjs");
 const { installSerialWorker } = require("../serial-worker.cjs");
 
+const TRUSTED_URL = "http://127.0.0.1:4174/";
+
 class FakeChildProcess extends EventEmitter {
-  constructor(handler) {
+  constructor(handler, { autoEmitExit = true } = {}) {
     super();
     this.handler = handler;
+    this.autoEmitExit = autoEmitExit;
     this.killed = false;
     this.messages = [];
   }
@@ -29,15 +33,17 @@ class FakeChildProcess extends EventEmitter {
   kill() {
     if (this.killed) return;
     this.killed = true;
-    queueMicrotask(() => this.emit("exit", 0));
+    if (this.autoEmitExit) {
+      queueMicrotask(() => this.emit("exit", 0));
+    }
   }
 }
 
 class FakeWebContents extends EventEmitter {
-  constructor(id = 1, url = "http://127.0.0.1:4174/") {
+  constructor(id = 1, url = TRUSTED_URL) {
     super();
     this.id = id;
-    this._url = url;
+    this.mainFrame = { url };
     this.sent = [];
     this.destroyed = false;
   }
@@ -51,10 +57,32 @@ class FakeWebContents extends EventEmitter {
   }
 }
 
-function makeEvent(webContents, url = "http://127.0.0.1:4174/") {
-  const frame = { url };
-  return { sender: webContents, senderFrame: frame };
+function makeTrustedWindowAndEvent(id = 1, url = TRUSTED_URL) {
+  const wc = new FakeWebContents(id, url);
+  const win = { webContents: wc };
+  const event = { sender: wc, senderFrame: wc.mainFrame };
+  return { wc, win, event };
 }
+
+test("real isTrustedMainFrameSender accepts exact mainFrame + URL and rejects subframes or wrong URLs", () => {
+  const { wc, win, event } = makeTrustedWindowAndEvent(1, TRUSTED_URL);
+  assert.equal(isTrustedMainFrameSender(event, win, TRUSTED_URL), true);
+
+  // Subframe of same webContents MUST be rejected
+  const subframeEvent = { sender: wc, senderFrame: { url: TRUSTED_URL } };
+  assert.equal(isTrustedMainFrameSender(subframeEvent, win, TRUSTED_URL), false);
+
+  // Wrong URL on mainFrame MUST be rejected
+  const badUrlWc = new FakeWebContents(2, "http://127.0.0.1:4174/evil");
+  assert.equal(
+    isTrustedMainFrameSender(
+      { sender: badUrlWc, senderFrame: badUrlWc.mainFrame },
+      { webContents: badUrlWc },
+      TRUSTED_URL,
+    ),
+    false,
+  );
+});
 
 test("normalizeEndpointKey deduplicates macOS tty/cu aliases and Windows COM prefixes", () => {
   assert.equal(
@@ -67,11 +95,32 @@ test("normalizeEndpointKey deduplicates macOS tty/cu aliases and Windows COM pre
   );
 });
 
-test("gracefully degrades when native serialport binding is missing", async () => {
-  const wc = new FakeWebContents(1);
-  const event = makeEvent(wc);
-  const bridge = createNativeSerialBridge({
-    isTrustedIpcSender: () => true,
+test("getStatus checks binding availability without triggering port list() and degrades cleanly when missing", async () => {
+  const { win, event } = makeTrustedWindowAndEvent(1);
+  let listCount = 0;
+
+  const readyBridge = createNativeSerialBridge({
+    isTrustedIpcSender: (ev) => isTrustedMainFrameSender(ev, win, TRUSTED_URL),
+    pickPort: async () => null,
+    spawnWorker: () => {
+      const child = new FakeChildProcess((msg, c) => {
+        if (msg.command === "list") {
+          listCount += 1;
+          queueMicrotask(() => c.emit("message", { requestId: msg.requestId, command: "list", ok: true, value: [] }));
+        }
+      });
+      queueMicrotask(() => child.emit("message", { type: "ready" }));
+      return child;
+    },
+  });
+
+  const okStatus = await readyBridge.getStatus(event);
+  assert.equal(okStatus.status, "ready");
+  assert.equal(listCount, 0, "getStatus must NOT trigger port enumeration list()");
+  await readyBridge.dispose();
+
+  const missingBridge = createNativeSerialBridge({
+    isTrustedIpcSender: (ev) => isTrustedMainFrameSender(ev, win, TRUSTED_URL),
     pickPort: async () => null,
     spawnWorker: () => {
       const child = new FakeChildProcess();
@@ -80,27 +129,28 @@ test("gracefully degrades when native serialport binding is missing", async () =
     },
   });
 
-  const status = await bridge.getStatus(event);
+  const status = await missingBridge.getStatus(event);
   assert.equal(status.status, "unavailable");
   assert.equal(status.error, "serial_binding_missing");
-  assert.equal(bridge.isNativePathActive(), false);
+  assert.equal(missingBridge.isNativePathActive(), false);
 
-  const req = await bridge.requestLease(event, { ownerInstanceId: "probe:1" });
+  const req = await missingBridge.requestLease(event, { ownerInstanceId: "probe:1" });
   assert.equal(req.status, "error");
   assert.equal(req.error, "serial_binding_missing");
-  await bridge.dispose();
+  await missingBridge.dispose();
 });
 
-test("enforces exclusive endpoint lease, rejects untrusted senders, and supports atomic fast-handoff without reopen", async () => {
-  const wc = new FakeWebContents(10);
-  const event = makeEvent(wc);
+test("enforces real mainFrame IPC check, scoped lease channels, owner auth, and buffered zero-loss handoff", async () => {
+  const { wc, win, event } = makeTrustedWindowAndEvent(10);
   let openCount = 0;
   let closeCount = 0;
   const writtenChunks = [];
   let activePortChild = null;
+  const allowedOwners = new Set(["probe:session-1", "plugin:example.reader@1.0.0#g1"]);
 
   const bridge = createNativeSerialBridge({
-    isTrustedIpcSender: (ev) => ev.sender === wc,
+    isTrustedIpcSender: (ev) => isTrustedMainFrameSender(ev, win, TRUSTED_URL),
+    authorizeOwner: ({ ownerInstanceId }) => allowedOwners.has(ownerInstanceId),
     pickPort: async (_ev, ports) => ports[0].path,
     platform: "darwin",
     spawnWorker: () => {
@@ -131,30 +181,41 @@ test("enforces exclusive endpoint lease, rejects untrusted senders, and supports
     },
   });
 
-  // Untrusted sender rejected
-  const badEvent = makeEvent(new FakeWebContents(99));
-  const denied = await bridge.requestLease(badEvent, { ownerInstanceId: "probe:1" });
-  assert.equal(denied.status, "error");
-  assert.equal(denied.error, "untrusted_sender");
+  // Subframe & foreign window rejected by real isTrustedMainFrameSender
+  const subframeEvent = { sender: wc, senderFrame: { url: TRUSTED_URL } };
+  assert.equal((await bridge.getStatus(subframeEvent)).error, "untrusted_sender");
+  const foreign = makeTrustedWindowAndEvent(99);
+  assert.equal((await bridge.requestLease(foreign.event, { ownerInstanceId: "probe:session-1" })).error, "untrusted_sender");
+
+  // Unauthorized self-reported owner rejected
+  const unauth = await bridge.requestLease(event, { ownerInstanceId: "plugin:spoofed" });
+  assert.equal(unauth.status, "error");
+  assert.equal(unauth.error, "serial_owner_unauthorized");
 
   // Acquire lease for probe
   const leased = await bridge.requestLease(event, { ownerInstanceId: "probe:session-1" });
   assert.equal(leased.status, "leased");
   assert.ok(leased.leaseHandle.length >= 24);
 
-  // Second request on same endpoint before open must NOT overwrite selected-but-unopened lease
-  const busyAttempt = await bridge.requestLease(event, { ownerInstanceId: "plugin:other" });
+  // Second request on same endpoint before open returns busy
+  const busyAttempt = await bridge.requestLease(event, { ownerInstanceId: "plugin:example.reader@1.0.0#g1" });
   assert.equal(busyAttempt.status, "busy");
   assert.equal(busyAttempt.error, "serial_port_busy");
-  assert.equal(busyAttempt.ownerInstanceId, "probe:session-1");
 
   // Open once
   const opened = await bridge.openLease(event, leased.leaseHandle, { baudRate: 115200 });
   assert.equal(opened.status, "ok");
   assert.equal(openCount, 1);
 
-  // Atomic fast-handoff to confirmed enabled plugin without closing/reopening
-  const trailing = new TextEncoder().encode("{\"extra\":1}\n");
+  // Unauthorized handoff target rejected
+  const badHandoff = await bridge.handoffLease(event, leased.leaseHandle, {
+    nextOwnerInstanceId: "plugin:unconfirmed",
+  });
+  assert.equal(badHandoff.status, "error");
+  assert.equal(badHandoff.error, "serial_owner_unauthorized");
+
+  // Atomic fast-handoff buffers trailingBytes + bytes arriving BEFORE resumeLease
+  const trailing = new TextEncoder().encode("abc");
   const handed = await bridge.handoffLease(event, leased.leaseHandle, {
     nextOwnerInstanceId: "plugin:example.reader@1.0.0#g1",
     trailingBytes: trailing,
@@ -163,6 +224,29 @@ test("enforces exclusive endpoint lease, rejects untrusted senders, and supports
   assert.notEqual(handed.leaseHandle, leased.leaseHandle);
   assert.equal(openCount, 1);
   assert.equal(closeCount, 0);
+
+  // Nothing emitted yet before new owner subscribes and calls resumeLease
+  const scopedChannel = leaseEventChannel(handed.leaseHandle);
+  assert.equal(wc.sent.filter((item) => item.channel === scopedChannel).length, 0);
+
+  // Incoming worker bytes during handoff window are buffered in order
+  activePortChild.emit("message", { type: "data", data: new TextEncoder().encode("def") });
+
+  // New owner subscribes and calls resumeLease -> receives "abc" then "def" on scoped channel ONLY
+  const resumed = await bridge.resumeLease(event, handed.leaseHandle);
+  assert.equal(resumed.status, "ok");
+  assert.equal(resumed.flushedCount, 2);
+
+  const scopedData = wc.sent
+    .filter((item) => item.channel === scopedChannel && item.payload.type === "data")
+    .map((item) => Buffer.from(item.payload.data).toString("utf8"));
+  assert.deepEqual(scopedData, ["abc", "def"]);
+
+  // Event payload MUST NOT leak leaseHandle or ownerInstanceId
+  for (const item of wc.sent) {
+    assert.equal("leaseHandle" in item.payload, false);
+    assert.equal("ownerInstanceId" in item.payload, false);
+  }
 
   // Old probe handle is immediately invalid
   const staleWrite = await bridge.writeLease(event, leased.leaseHandle, new Uint8Array([65]));
@@ -174,36 +258,130 @@ test("enforces exclusive endpoint lease, rejects untrusted senders, and supports
   assert.equal(okWrite.status, "ok");
   assert.deepEqual(writtenChunks, ["PING\n"]);
 
-  // Trailing bytes were forwarded to the new owner handle
-  const trailingEvent = wc.sent.find(
-    (item) => item.channel === SERIAL_EVENT_CHANNEL && item.payload.leaseHandle === handed.leaseHandle && item.payload.type === "data",
-  );
-  assert.ok(trailingEvent);
-  assert.equal(Buffer.from(trailingEvent.payload.data).toString("utf8"), "{\"extra\":1}\n");
-
-  // Incoming worker data routes to new owner handle
-  activePortChild.emit("message", { type: "data", data: new TextEncoder().encode("PONG\n") });
-  const pongEvent = wc.sent.find(
-    (item) => item.payload.type === "data" && Buffer.from(item.payload.data).toString("utf8") === "PONG\n",
-  );
-  assert.ok(pongEvent);
-  assert.equal(pongEvent.payload.ownerInstanceId, "plugin:example.reader@1.0.0#g1");
-
-  // Close releases lease cleanly
   const closed = await bridge.closeLease(event, handed.leaseHandle);
   assert.equal(closed.status, "ok");
   assert.equal(closeCount, 1);
   await bridge.dispose();
 });
 
+test("holds endpoint lock until worker close ack and process exit complete", async () => {
+  const { win, event } = makeTrustedWindowAndEvent(15);
+  let resolveDelayedClose = null;
+  let openWorkerChild = null;
+
+  const bridge = createNativeSerialBridge({
+    isTrustedIpcSender: (ev) => isTrustedMainFrameSender(ev, win, TRUSTED_URL),
+    pickPort: async (_ev, ports) => ports[0].path,
+    platform: "win32",
+    operationMs: 500,
+    spawnWorker: () => {
+      const child = new FakeChildProcess((msg, c) => {
+        if (msg.command === "list") {
+          queueMicrotask(() => c.emit("message", {
+            requestId: msg.requestId,
+            command: "list",
+            ok: true,
+            value: [{ path: "COM1", manufacturer: "Lab", vendorId: "1111", productId: "2222" }],
+          }));
+        } else if (msg.command === "open") {
+          openWorkerChild = c;
+          c.autoEmitExit = false;
+          queueMicrotask(() => c.emit("message", { requestId: msg.requestId, command: "open", ok: true }));
+        } else if (msg.command === "close") {
+          resolveDelayedClose = () => {
+            c.emit("message", { requestId: msg.requestId, command: "close", ok: true });
+          };
+        }
+      });
+      queueMicrotask(() => child.emit("message", { type: "ready" }));
+      return child;
+    },
+  });
+
+  const leased = await bridge.requestLease(event, { ownerInstanceId: "plugin:a" });
+  assert.equal(leased.status, "leased");
+  assert.equal((await bridge.openLease(event, leased.leaseHandle)).status, "ok");
+
+  // Start closing (close ack has NOT returned yet)
+  const closePromise = bridge.closeLease(event, leased.leaseHandle);
+  await new Promise((r) => setTimeout(r, 15));
+
+  // Second request on COM1 while close is still pending MUST return busy
+  const duringClose = await bridge.requestLease(event, { ownerInstanceId: "plugin:b" });
+  assert.equal(duringClose.status, "busy");
+  assert.equal(duringClose.error, "serial_port_busy");
+
+  // Now worker acknowledges close, but child process has NOT emitted `exit` yet
+  resolveDelayedClose();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(openWorkerChild.killed, true);
+
+  const beforeExit = await bridge.requestLease(event, { ownerInstanceId: "plugin:b" });
+  assert.equal(beforeExit.status, "busy");
+
+  // Emit `exit` -> closePromise resolves and endpoint lock is finally released
+  openWorkerChild.emit("exit", 0);
+  assert.equal((await closePromise).status, "ok");
+
+  const afterExit = await bridge.requestLease(event, { ownerInstanceId: "plugin:b" });
+  assert.equal(afterExit.status, "leased");
+  await bridge.dispose();
+});
+
+test("selected-not-open lease expires after short TTL and rejects changed endpoint fingerprint", async () => {
+  const { win, event } = makeTrustedWindowAndEvent(16);
+  let currentProductId = "1111";
+
+  const bridge = createNativeSerialBridge({
+    isTrustedIpcSender: (ev) => isTrustedMainFrameSender(ev, win, TRUSTED_URL),
+    pickPort: async (_ev, ports) => ports[0].path,
+    selectionTtlMs: 35,
+    spawnWorker: () => {
+      const child = new FakeChildProcess((msg, c) => {
+        if (msg.command === "list") {
+          queueMicrotask(() => c.emit("message", {
+            requestId: msg.requestId,
+            command: "list",
+            ok: true,
+            value: [{ path: "/dev/cu.meter", manufacturer: "Lab", vendorId: "aaaa", productId: currentProductId }],
+          }));
+        } else if (msg.command === "open") {
+          queueMicrotask(() => c.emit("message", { requestId: msg.requestId, command: "open", ok: true }));
+        } else if (msg.command === "close") {
+          queueMicrotask(() => c.emit("message", { requestId: msg.requestId, command: "close", ok: true }));
+        }
+      });
+      queueMicrotask(() => child.emit("message", { type: "ready" }));
+      return child;
+    },
+  });
+
+  // 1. TTL expiration
+  const leased1 = await bridge.requestLease(event, { ownerInstanceId: "probe:ttl" });
+  assert.equal(leased1.status, "leased");
+  await new Promise((r) => setTimeout(r, 55));
+  const openExpired = await bridge.openLease(event, leased1.leaseHandle);
+  assert.equal(openExpired.status, "error");
+  assert.ok(openExpired.error === "invalid_lease" || openExpired.error === "lease_selection_expired");
+
+  // 2. Device swapped on same path before open -> rejected
+  const leased2 = await bridge.requestLease(event, { ownerInstanceId: "probe:swap" });
+  assert.equal(leased2.status, "leased");
+  currentProductId = "9999";
+  const openSwapped = await bridge.openLease(event, leased2.leaseHandle);
+  assert.equal(openSwapped.status, "error");
+  assert.equal(openSwapped.error, "serial_endpoint_changed");
+
+  await bridge.dispose();
+});
+
 test("closes late open completion after timeout and reclaims leases on crash or navigation", async () => {
-  const wc = new FakeWebContents(20);
-  const event = makeEvent(wc);
+  const { wc, win, event } = makeTrustedWindowAndEvent(20);
   let openChild = null;
   let openRequestId = null;
 
   const bridge = createNativeSerialBridge({
-    isTrustedIpcSender: () => true,
+    isTrustedIpcSender: (ev) => isTrustedMainFrameSender(ev, win, TRUSTED_URL),
     pickPort: async (_ev, ports) => ports[0].path,
     operationMs: 40,
     spawnWorker: () => {
@@ -216,7 +394,6 @@ test("closes late open completion after timeout and reclaims leases on crash or 
             value: [{ path: "/dev/ttyUSB0", manufacturer: "Generic" }],
           }));
         } else if (msg.command === "open") {
-          // Stall open past operationMs to simulate late open completion.
           openChild = c;
           openRequestId = msg.requestId;
         }
@@ -233,12 +410,10 @@ test("closes late open completion after timeout and reclaims leases on crash or 
   assert.equal(openRes.status, "error");
   assert.equal(openRes.error, "serial_operation_timeout");
 
-  // Worker must have been sent a best-effort close and killed.
   assert.ok(openChild.messages.some((m) => m.command === "close"));
   assert.equal(openChild.killed, true);
   assert.ok(openRequestId !== null);
 
-  // Navigation reclaims any newly leased ports for that webContents
   const leased2 = await bridge.requestLease(event, { ownerInstanceId: "plugin:nav-test" });
   assert.equal(leased2.status, "leased");
   wc.emit("did-navigate");
@@ -251,12 +426,11 @@ test("closes late open completion after timeout and reclaims leases on crash or 
 });
 
 test("releaseOwner reclaims leases on plugin hot-reload or disable", async () => {
-  const wc = new FakeWebContents(30);
-  const event = makeEvent(wc);
+  const { win, event } = makeTrustedWindowAndEvent(30);
   let closeCalled = 0;
 
   const bridge = createNativeSerialBridge({
-    isTrustedIpcSender: () => true,
+    isTrustedIpcSender: (ev) => isTrustedMainFrameSender(ev, win, TRUSTED_URL),
     pickPort: async (_ev, ports) => ports[0].path,
     spawnWorker: () => {
       const child = new FakeChildProcess((msg, c) => {

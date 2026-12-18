@@ -51,6 +51,14 @@ class SerialWorkerClient {
     this.pendingWrites = 0;
     this.stopping = false;
     this.terminated = false;
+    this._exitResolved = false;
+    this._exitPromise = new Promise((resolve) => {
+      this._resolveExit = () => {
+        if (this._exitResolved) return;
+        this._exitResolved = true;
+        resolve();
+      };
+    });
     this.readyPromise = new Promise((resolve, reject) => {
       this._resolveReady = resolve;
       this._rejectReady = reject;
@@ -144,6 +152,7 @@ class SerialWorkerClient {
 
   _handleExit() {
     this.terminated = true;
+    this._resolveExit();
     clearTimeout(this._readyTimer);
     if (!this._readySettled) {
       this._settleReady(false, new Error("serial_worker_exited"));
@@ -213,7 +222,7 @@ class SerialWorkerClient {
   }
 
   async terminate(reason) {
-    if (this.stopping && this.terminated) return;
+    if (this.terminated) return;
     this.stopping = true;
     clearTimeout(this._readyTimer);
     if (!this._readySettled) {
@@ -232,7 +241,19 @@ class SerialWorkerClient {
       } catch {
         // Ignore already-dead process.
       }
-      this.terminated = true;
+      // Wait for actual child process `exit` event before marking terminated.
+      let fallbackTimer = null;
+      await Promise.race([
+        this._exitPromise,
+        new Promise((resolve) => {
+          fallbackTimer = setTimeout(() => {
+            this.terminated = true;
+            this._resolveExit();
+            resolve();
+          }, this.operationMs);
+        }),
+      ]);
+      if (fallbackTimer) clearTimeout(fallbackTimer);
     }
   }
 }

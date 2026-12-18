@@ -33,7 +33,7 @@ export interface SerialLeaseHandle {
   readonly displayLabel: string;
   readonly transport: SerialTransportKind;
   readonly isOpen: boolean;
-  write(bytes: Uint8Array): Promise<void>;
+  write(bytes: Uint8Array, signal?: AbortSignal): Promise<void>;
   subscribe(listener: (event: SerialLeaseEvent) => void): () => void;
   close(): Promise<void>;
 }
@@ -90,7 +90,7 @@ export interface DesktopSerialIpcBridge {
   write: (leaseHandle: string, bytes: Uint8Array) => Promise<{ status: string; error?: string }>;
   handoff: (
     leaseHandle: string,
-    payload: { nextOwnerInstanceId: string; trailingBytes?: Uint8Array },
+    payload: { nextOwnerInstanceId: string; trailingBytes?: Uint8Array; authContext?: Record<string, unknown> },
   ) => Promise<{
     status: string;
     leaseHandle?: string;
@@ -99,12 +99,12 @@ export interface DesktopSerialIpcBridge {
     displayLabel?: string;
     error?: string;
   }>;
+  resumeLease: (leaseHandle: string) => Promise<{ status: string; flushedCount?: number; error?: string }>;
   close: (leaseHandle: string) => Promise<{ status: string; error?: string }>;
   releaseOwner: (ownerInstanceId: string) => Promise<{ status: string; releasedCount?: number; error?: string }>;
-  onEvent: (
+  subscribeLease: (
+    leaseHandle: string,
     listener: (payload: {
-      leaseHandle: string;
-      ownerInstanceId: string;
       generation: number;
       type: "data" | "closed" | "error";
       data?: Uint8Array;

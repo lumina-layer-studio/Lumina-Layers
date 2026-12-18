@@ -27,6 +27,10 @@ from .serial_hello import DEVICE_MODEL_PATTERN
 WORKSHOP_V3_MANIFEST_VERSION = 3
 WORKSHOP_V3_SCHEMA_VERSION = 3
 HOST_NATIVE_API_VERSION = "1.0.0"
+REQUIRED_V3_REVIEW_SCOPE = "native-frontend"
+REQUIRED_HARDWARE_MATCH_REVIEW_SCOPES: frozenset[str] = frozenset(
+    {"native-frontend", "hardware-match"}
+)
 
 MAX_HARDWARE_MATCH_MODELS = 16
 SUPPORTED_V3_CAPABILITIES: frozenset[str] = frozenset(
@@ -184,7 +188,7 @@ class RegistryV3Version(ExtensibleV3Model):
     )
     platforms: tuple[str, ...] = Field(default=("darwin", "win32", "linux", "web"), max_length=8)
     hardware_match: HardwareMatchDeclaration | None = Field(default=None, alias="hardwareMatch")
-    review_scope: tuple[str, ...] = Field(default=("native-frontend",), alias="reviewScope", max_length=8)
+    review_scope: tuple[str, ...] = Field(default=(), alias="reviewScope", max_length=8)
     state: Literal["active", "deprecated", "blocked"]
     revocation: RegistryRevocation | None = None
 

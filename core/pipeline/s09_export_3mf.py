@@ -92,17 +92,22 @@ def run(ctx: dict) -> dict:
     """
     scene = ctx["scene"]
     plan = resolve_export_plan(ctx)
+    valid_slot_names = list(ctx["valid_slot_names"])
+    slot_names = list(ctx.get("slot_names", valid_slot_names))
+    preview_colors = ctx["preview_colors"]
     if ctx.get("workshop_form_plan") is not None:
+        _printer_profile = get_printer_profile(ctx.get("printer_id", "bambu-h2d"))
         assemble_workshop_form_scene(
             scene,
             ctx,
-            valid_slot_names=ctx["valid_slot_names"],
+            valid_slot_names=slot_names,
+            export_slot_names=valid_slot_names,
+            preview_colors=preview_colors,
+            bed_bounds_mm=(float(_printer_profile.bed_width), float(_printer_profile.bed_depth)),
         )
+        ctx["valid_slot_names"] = valid_slot_names
     if ctx.get("add_loop"):
         validate_keychain_export(scene, separate_backing=plan.split_backing)
-    valid_slot_names = ctx["valid_slot_names"]
-    slot_names = ctx.get("slot_names", valid_slot_names)
-    preview_colors = ctx["preview_colors"]
     color_mode = ctx["color_mode"]
     image_path = ctx["image_path"]
     modeling_mode = ctx["modeling_mode"]

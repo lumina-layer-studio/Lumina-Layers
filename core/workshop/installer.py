@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import errno
+import hashlib
+import json
 import os
 import shutil
 import threading
 import uuid
 from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from .errors import WorkshopInstallError, WorkshopPackageError
 from .install_store import InstalledModuleState, InstallStateStore
@@ -75,12 +77,14 @@ class WorkshopInstaller:
         self.modules_dir = self.data_dir / "modules"
         self.staging_dir = self.data_dir / "staging"
         self.projects_dir = self.data_dir / "projects"
+        self.integrity_dir = self.data_dir / "integrity"
         self.state_path = self.data_dir / "install-state.json"
         for directory in (
             self.data_dir,
             self.modules_dir,
             self.staging_dir,
             self.projects_dir,
+            self.integrity_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)
         self._store = InstallStateStore(self.state_path)
@@ -138,6 +142,92 @@ class WorkshopInstaller:
         """
 
         return self.module_path(module_id) / self._validate_version(version)
+
+    def _integrity_record_path(self, module_id: str, version: str) -> Path:
+        safe_id = self._validate_module_id(module_id)
+        safe_ver = self._validate_version(version)
+        return self.integrity_dir / f"{safe_id}@{safe_ver}.json"
+
+    @staticmethod
+    def _compute_tree_file_digests(root: Path) -> dict[str, str]:
+        digests: dict[str, str] = {}
+        resolved_root = root.resolve()
+        for path in sorted(resolved_root.rglob("*")):
+            if path.is_symlink():
+                raise WorkshopInstallError("symlink detected inside installed module")
+            if path.is_file():
+                rel = path.relative_to(resolved_root).as_posix()
+                hasher = hashlib.sha256()
+                with path.open("rb") as handle:
+                    while chunk := handle.read(65536):
+                        hasher.update(chunk)
+                digests[rel] = hasher.hexdigest()
+        return digests
+
+    def _write_integrity_record(
+        self,
+        *,
+        module_id: str,
+        version: str,
+        inspected: InspectedWorkshopPackage,
+        extracted_root: Path,
+    ) -> None:
+        files = self._compute_tree_file_digests(extracted_root)
+        record = {
+            "moduleId": module_id,
+            "version": version,
+            "manifestVersion": int(getattr(inspected.manifest, "manifest_version", 1)),
+            "packageSha256": inspected.archive_sha256,
+            "manifestSha256": inspected.manifest_sha256,
+            "files": files,
+        }
+        record_path = self._integrity_record_path(module_id, version)
+        record_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = record_path.with_suffix(f".{uuid.uuid4().hex}.tmp")
+        try:
+            payload = json.dumps(record, sort_keys=True, indent=2).encode("utf-8")
+            with tmp.open("wb") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, record_path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+
+    def get_version_integrity_record(
+        self,
+        module_id: str,
+        version: str,
+    ) -> dict[str, Any] | None:
+        record_path = self._integrity_record_path(module_id, version)
+        if not record_path.is_file():
+            return None
+        try:
+            raw = json.loads(record_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            return None
+        if not isinstance(raw, dict) or not isinstance(raw.get("files"), dict):
+            return None
+        return raw
+
+    def verify_version_integrity(self, module_id: str, version: str) -> bool:
+        """Recompute and verify all installed files against the recorded signed package digests."""
+
+        record = self.get_version_integrity_record(module_id, version)
+        if record is None:
+            return False
+        expected_files = record.get("files")
+        if not isinstance(expected_files, dict) or not expected_files:
+            return False
+        root = self.version_path(module_id, version)
+        if not root.is_dir() or root.is_symlink():
+            return False
+        try:
+            actual_files = self._compute_tree_file_digests(root)
+        except (OSError, WorkshopInstallError):
+            return False
+        return actual_files == expected_files
 
     def project_data_path(self, module_id: str) -> Path:
         """Return the host-owned project namespace path for one module.
@@ -310,6 +400,12 @@ class WorkshopInstaller:
             try:
                 extract_inspected_package(inspected, staging_payload)
                 self._after_extract(inspected, staging_payload)
+                self._write_integrity_record(
+                    module_id=module_id,
+                    version=version,
+                    inspected=inspected,
+                    extracted_root=staging_payload,
+                )
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if (
                     staging_payload.stat().st_dev
@@ -426,6 +522,10 @@ class WorkshopInstaller:
             ):
                 raise WorkshopInstallError(
                     "Workshop module has no rollback version"
+                )
+            if not self.verify_version_integrity(module_id, previous):
+                raise WorkshopInstallError(
+                    "Workshop rollback version failed file integrity verification"
                 )
             retained = {
                 value

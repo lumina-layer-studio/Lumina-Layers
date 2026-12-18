@@ -761,13 +761,22 @@ class RegistryRefreshResult(StrictFrozenModel):
 
 class InspectedWorkshopPackage(StrictFrozenModel):
     archive_path: Path
-    manifest: WorkshopManifestV1 | WorkshopManifestV2
+    manifest: Any
     entry_html: str
     compressed_bytes: int = Field(ge=0)
     unpacked_bytes: int = Field(ge=0)
     archive_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     member_names: tuple[str, ...]
+
+    @field_validator("manifest")
+    @classmethod
+    def valid_manifest_instance(cls, value: Any) -> Any:
+        if isinstance(value, (WorkshopManifestV1, WorkshopManifestV2)):
+            return value
+        if getattr(value, "manifest_version", None) == 3 and hasattr(value, "id") and hasattr(value, "version"):
+            return value
+        raise ValueError("unsupported workshop manifest instance")
 
 
 class PackageInspectionSummary(StrictFrozenModel):

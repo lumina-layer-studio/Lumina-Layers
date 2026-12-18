@@ -12,7 +12,7 @@ export interface ConverterWorkflowStateView {
   face_orientation: "down" | "up";
   layer_height_mm: number;
   workshopForm: WorkshopFormSelection | null;
-  palette?: Array<{ hex?: string; name?: string }>;
+  palette?: Array<{ id?: string; hex?: string; name?: string }>;
 }
 
 export type WorkshopFormExportGuardResult =
@@ -28,8 +28,8 @@ export type WorkshopFormExportGuardResult =
 
 /**
  * Prevent silent flat export when a project references a Workshop v3 creative form
- * whose plugin/provider is currently missing or disabled.
- * User must either re-enable/install the plugin OR explicitly duplicate/convert to a flat base project.
+ * whose exact plugin/provider, version, or parameter schema is currently missing or disabled.
+ * User must either re-enable/install the matching plugin OR explicitly duplicate/convert to a flat base project.
  */
 export function evaluateWorkshopFormExportGuard(
   activeForm: WorkshopFormSelection | null,
@@ -37,7 +37,7 @@ export function evaluateWorkshopFormExportGuard(
   if (!activeForm) {
     return { allowed: true, missingPlugin: false };
   }
-  const provider = workshopV3Registry.getProviderByFormId(activeForm.formId);
+  const provider = workshopV3Registry.getMatchingProvider(activeForm);
   if (!provider) {
     return {
       allowed: false,
@@ -45,7 +45,7 @@ export function evaluateWorkshopFormExportGuard(
       formId: activeForm.formId,
       providerId: activeForm.providerId,
       providerVersion: activeForm.providerVersion,
-      message: `Creative form "${activeForm.formId}" requires plugin provider "${activeForm.providerId}@${activeForm.providerVersion}". Re-enable the plugin or duplicate as a flat project before exporting.`,
+      message: `Creative form "${activeForm.formId}" requires provider "${activeForm.providerId}@${activeForm.providerVersion}" (schema v${activeForm.schemaVersion}). Re-enable the plugin or duplicate as a flat project before exporting.`,
     };
   }
   return { allowed: true, missingPlugin: false };
@@ -71,9 +71,9 @@ export function buildWorkflowSnapshotFromConverter(
 
   const paletteSlots = (state.palette ?? []).map((entry, idx) => ({
     slotIndex: idx,
-    materialId: `slot-${idx}`,
+    materialId: entry.id || `material-slot-${idx}`,
     name: entry.name || `Slot ${idx + 1}`,
-    hexColor: entry.hex || "#ffffff",
+    hexColor: entry.hex || "",
   }));
 
   return Object.freeze({
@@ -85,7 +85,7 @@ export function buildWorkflowSnapshotFromConverter(
     faceOrientation: state.face_orientation === "up" ? "up" : "down",
     layerHeightMm: Number.isFinite(state.layer_height_mm) ? state.layer_height_mm : 0.08,
     paletteSlots: Object.freeze(paletteSlots),
-    opticalModelVersion: options.opticalModelVersion ?? "kubelka-munk-v1",
+    opticalModelVersion: options.opticalModelVersion ?? "kubelka-munk-two-flux-v1",
     printerBedMm: Object.freeze(options.printerBedMm ?? { width: 256, height: 256 }),
     activeForm: state.workshopForm ? structuredClone(state.workshopForm) : null,
   });
@@ -101,6 +101,22 @@ export async function generateActiveFormPlan(
   if (!guard.allowed) {
     throw new Error(guard.message);
   }
-  const registered = workshopV3Registry.getProviderByFormId(activeForm.formId)!;
-  return registered.provider.generatePlan(snapshot, activeForm.params, signal);
+  const registered = workshopV3Registry.getMatchingProvider(activeForm);
+  if (!registered) {
+    throw new Error(
+      `No matching provider for form "${activeForm.formId}" (${activeForm.providerId}@${activeForm.providerVersion})`,
+    );
+  }
+  const plan = await registered.provider.generatePlan(snapshot, activeForm.params, signal);
+  if (
+    plan.formId !== activeForm.formId
+    || plan.providerId !== activeForm.providerId
+    || plan.providerVersion !== activeForm.providerVersion
+    || plan.sourceRevision !== snapshot.revision
+  ) {
+    throw new Error(
+      `Generated form plan metadata mismatch for "${activeForm.formId}" at revision ${snapshot.revision}`,
+    );
+  }
+  return plan;
 }

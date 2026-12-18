@@ -27,6 +27,7 @@ import { reconcileDirectoryNames } from "../../utils/materialDirectoryMigration"
 import UnifiedUploader from "../ui/UnifiedUploader";
 import Button from "../ui/Button";
 import ConversionPresets from "./ConversionPresets";
+import { ConverterWorkshopFormSection } from "../../workshop/v3/ConverterWorkshopFormSection";
 import Checkbox from "../ui/Checkbox";
 import Dropdown from "../ui/Dropdown";
 import Slider from "../ui/Slider";
@@ -1813,6 +1814,10 @@ export default function BasicSettings() {
           onChange={(v) => setModelingMode(v as ModelingMode)}
           disabledValues={disabledModelingModes}
         />
+      </Block>
+
+      <Block>
+        <ConverterWorkshopFormSection />
       </Block>
 
       <ImportConfirmDialog

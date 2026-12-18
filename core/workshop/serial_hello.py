@@ -112,7 +112,8 @@ def parse_hello_response_line(
 
     if parsed.get("protocol") != HELLO_PROTOCOL:
         return None
-    if parsed.get("version") != HELLO_VERSION:
+    version = parsed.get("version")
+    if isinstance(version, bool) or version != HELLO_VERSION:
         raise HelloProtocolError("invalid_protocol", "unsupported hello version")
     msg_type = parsed.get("type")
     if msg_type == "hello":
@@ -159,6 +160,7 @@ class HelloStreamDecoder:
         self._max_total_bytes = max_total_bytes
         self._total_bytes = 0
         self._buffer = bytearray()
+        self._matched: HelloIdentity | None = None
 
     def feed(self, chunk: bytes) -> HelloParseOutcome:
         if not chunk:
@@ -167,8 +169,8 @@ class HelloStreamDecoder:
         if self._total_bytes > self._max_total_bytes:
             return HelloParseOutcome(status="error", error_code="budget_exceeded")
 
-        matched: HelloIdentity | None = None
         trailing_offset = -1
+        matched_in_chunk = False
 
         for idx, byte in enumerate(chunk):
             if byte == 0x0A:
@@ -179,10 +181,11 @@ class HelloStreamDecoder:
                 except HelloProtocolError as exc:
                     return HelloParseOutcome(status="error", error_code=exc.code)
                 if identity is not None:
-                    if matched is None:
-                        matched = identity
+                    if self._matched is None:
+                        self._matched = identity
                         trailing_offset = idx + 1
-                    elif matched != identity:
+                        matched_in_chunk = True
+                    elif self._matched != identity:
                         return HelloParseOutcome(
                             status="error",
                             error_code="conflicting_response",
@@ -195,11 +198,15 @@ class HelloStreamDecoder:
                         error_code="budget_exceeded",
                     )
 
-        if matched is not None:
-            trailing = chunk[trailing_offset:] if 0 <= trailing_offset < len(chunk) else b""
+        if self._matched is not None:
+            trailing = (
+                chunk[trailing_offset:]
+                if matched_in_chunk and 0 <= trailing_offset < len(chunk)
+                else b""
+            )
             return HelloParseOutcome(
                 status="identified",
-                identity=matched,
+                identity=self._matched,
                 trailing_bytes=trailing,
             )
         return HelloParseOutcome(status="pending")

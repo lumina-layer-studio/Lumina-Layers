@@ -8,12 +8,17 @@ const {
   normalizeSerialWorkerError,
 } = require("./serial-worker-client.cjs");
 
-const SERIAL_EVENT_CHANNEL = "workshop-serial-event";
+const LEASE_EVENT_CHANNEL_PREFIX = "workshop-serial-lease:";
 const MAX_HANDOFF_BUFFER_BYTES = 8192;
+const DEFAULT_SELECTION_TTL_MS = 30_000;
 const OWNER_ID_PATTERN = /^[a-zA-Z0-9._:@/#-]{1,128}$/;
 
 function createOpaqueHandle() {
   return randomBytes(24).toString("base64url");
+}
+
+function leaseEventChannel(leaseHandle) {
+  return `${LEASE_EVENT_CHANNEL_PREFIX}${leaseHandle}`;
 }
 
 function normalizeEndpointKey(rawPath, platform = process.platform) {
@@ -28,6 +33,18 @@ function normalizeEndpointKey(rawPath, platform = process.platform) {
     return trimmed.replace(/^\/dev\/(?:tty|cu)\./, "/dev/serial-alias.");
   }
   return trimmed;
+}
+
+function buildEndpointFingerprint(portInfo, platform = process.platform) {
+  if (!portInfo || typeof portInfo !== "object") return "";
+  return JSON.stringify([
+    normalizeEndpointKey(portInfo.path, platform),
+    portInfo.vendorId ?? "",
+    portInfo.productId ?? "",
+    portInfo.manufacturer ?? "",
+    portInfo.friendlyName ?? "",
+    portInfo.serialNumber ?? "",
+  ]);
 }
 
 function formatSafePortLabel(portInfo) {
@@ -50,21 +67,29 @@ function isValidOwnerInstanceId(value) {
  *
  * Security & ownership invariants:
  * - Zero fixed VID/PID filtering, zero automatic reopen by path, zero private boot parsing.
- * - Leases are bound to (endpointKey, webContents, senderFrame, frameUrl, ownerInstanceId, generation).
- * - Every IPC call validates trusted sender + exact frame + unguessable opaque lease handle.
- * - Supports atomic fast-handoff from probe owner to confirmed plugin owner without closing/reopening.
- * - Missing native `serialport` binding degrades gracefully without breaking non-serial features.
+ * - No global broadcast channel: events are routed exclusively to the per-lease unguessable
+ *   channel `workshop-serial-lease:<handle>` without leaking `leaseHandle` in event payloads.
+ * - Leases are bound to (endpointKey, endpointFingerprint, webContents, senderFrame, frameUrl,
+ *   ownerInstanceId, generation) and host-verified authorization.
+ * - Endpoint lock is retained across `close` and worker `exit` — never released early.
+ * - Selected-but-unopened leases carry a short TTL and endpoint fingerprint check before open.
+ * - Supports atomic fast-handoff with bounded byte buffering until the new owner calls
+ *   `resumeLease(nextHandle)` after subscribing, guaranteeing zero dropped bytes.
+ * - `getStatus` only probes binding availability (never triggers port enumeration `list()`).
  */
 function createNativeSerialBridge({
   isTrustedIpcSender,
   pickPort,
   spawnWorker,
+  authorizeOwner = null,
   operationMs = DEFAULT_OPERATION_MS,
+  selectionTtlMs = DEFAULT_SELECTION_TTL_MS,
+  verifyEndpointBeforeOpen = true,
   platform = process.platform,
 }) {
   /** @type {Map<string, any>} leaseHandle -> leaseRecord */
   const leasesByHandle = new Map();
-  /** @type {Map<string, any>} endpointKey -> leaseRecord */
+  /** @type {Map<string, any>} endpointKey -> leaseRecord (held until close + exit complete) */
   const leasesByEndpoint = new Map();
   /** @type {Map<number, { webContents: any, detach: () => void }>} */
   const watchedSenders = new Map();
@@ -73,19 +98,42 @@ function createNativeSerialBridge({
   let generationCounter = 0;
   let availability = { status: "uninitialized", error: null };
 
-  function emitLeaseEvent(lease, eventPayload) {
-    if (!lease || lease.released) return;
-    if (lease.webContents?.isDestroyed?.()) return;
+  function clearSelectionTimer(lease) {
+    if (lease?.selectionTimer) {
+      clearTimeout(lease.selectionTimer);
+      lease.selectionTimer = null;
+    }
+  }
+
+  function emitScopedEvent(webContents, handle, eventPayload) {
+    if (!handle || !webContents || webContents.isDestroyed?.()) return;
     try {
-      lease.webContents.send(SERIAL_EVENT_CHANNEL, {
-        leaseHandle: lease.handle,
-        ownerInstanceId: lease.ownerInstanceId,
-        generation: lease.generation,
-        ...eventPayload,
-      });
+      webContents.send(leaseEventChannel(handle), eventPayload);
     } catch {
       // Renderer may be gone; cleanup handlers reclaim the lease.
     }
+  }
+
+  function emitLeaseEvent(lease, eventPayload) {
+    if (!lease || lease.released || lease.closing) return;
+    if (lease.handoffPending && eventPayload.type === "data") {
+      // Buffer arriving bytes while waiting for the new owner to subscribe & resume.
+      const chunk = eventPayload.data instanceof Uint8Array
+        ? new Uint8Array(eventPayload.data)
+        : null;
+      if (!chunk || chunk.byteLength === 0) return;
+      if (lease.handoffBufferedBytes + chunk.byteLength > MAX_HANDOFF_BUFFER_BYTES) {
+        void releaseLeaseRecord(lease, "serial_data_overflow", { notify: true });
+        return;
+      }
+      lease.handoffQueue.push(chunk);
+      lease.handoffBufferedBytes += chunk.byteLength;
+      return;
+    }
+    emitScopedEvent(lease.webContents, lease.handle, {
+      generation: lease.generation,
+      ...eventPayload,
+    });
   }
 
   function watchSender(webContents) {
@@ -114,7 +162,7 @@ function createNativeSerialBridge({
       return { lease: null, error: "invalid_lease" };
     }
     const lease = leasesByHandle.get(leaseHandle);
-    if (!lease || lease.released) {
+    if (!lease || lease.released || lease.closing) {
       return { lease: null, error: "invalid_lease" };
     }
     if (
@@ -127,6 +175,30 @@ function createNativeSerialBridge({
     return { lease, error: null };
   }
 
+  async function checkOwnerAuthorized({ event, ownerInstanceId, operation, lease = null, authContext = null }) {
+    if (!isValidOwnerInstanceId(ownerInstanceId)) {
+      return { ok: false, error: "invalid_owner" };
+    }
+    if (typeof authorizeOwner === "function") {
+      try {
+        const result = await authorizeOwner({
+          event,
+          ownerInstanceId,
+          operation,
+          lease,
+          authContext,
+        });
+        if (result === true || result?.ok === true) {
+          return { ok: true, error: null };
+        }
+        return { ok: false, error: result?.error || "serial_owner_unauthorized" };
+      } catch {
+        return { ok: false, error: "serial_owner_unauthorized" };
+      }
+    }
+    return { ok: true, error: null };
+  }
+
   function createWorkerClient(callbacks = {}) {
     const child = spawnWorker();
     return new SerialWorkerClient({
@@ -136,14 +208,35 @@ function createNativeSerialBridge({
     });
   }
 
-  async function probeAvailabilityAndList() {
+  /**
+   * Check native `serialport` binding availability WITHOUT triggering port enumeration (`list()`).
+   */
+  async function probeAvailabilityOnly() {
+    let client;
+    try {
+      client = createWorkerClient();
+      await client.waitReady();
+      availability = { status: "ready", error: null };
+      await client.terminate("probe_done");
+      return { ok: true, error: null };
+    } catch (error) {
+      const code = normalizeSerialWorkerError(error, "serial_worker_failed");
+      if (code === "serial_binding_missing") {
+        availability = { status: "unavailable", error: "serial_binding_missing" };
+      }
+      await client?.terminate(code);
+      return { ok: false, error: code };
+    }
+  }
+
+  async function listPorts() {
     let client;
     try {
       client = createWorkerClient();
       await client.waitReady();
       const ports = await client.request("list");
       availability = { status: "ready", error: null };
-      await client.terminate();
+      await client.terminate("list_done");
       return { ok: true, ports: Array.isArray(ports) ? ports : [] };
     } catch (error) {
       const code = normalizeSerialWorkerError(error, "serial_list_failed");
@@ -160,7 +253,7 @@ function createNativeSerialBridge({
       return { status: "error", error: "untrusted_sender" };
     }
     if (availability.status === "uninitialized") {
-      const check = await probeAvailabilityAndList();
+      const check = await probeAvailabilityOnly();
       if (!check.ok && check.error === "serial_binding_missing") {
         return {
           status: "unavailable",
@@ -183,12 +276,18 @@ function createNativeSerialBridge({
     };
   }
 
-  async function requestLease(event, { ownerInstanceId } = {}) {
+  async function requestLease(event, { ownerInstanceId, authContext } = {}) {
     if (!isTrustedIpcSender(event)) {
       return { status: "error", error: "untrusted_sender" };
     }
-    if (!isValidOwnerInstanceId(ownerInstanceId)) {
-      return { status: "error", error: "invalid_owner" };
+    const auth = await checkOwnerAuthorized({
+      event,
+      ownerInstanceId,
+      operation: "request_lease",
+      authContext,
+    });
+    if (!auth.ok) {
+      return { status: "error", error: auth.error };
     }
     if (selectionInFlight) {
       return { status: "error", error: "selection_in_progress" };
@@ -201,7 +300,7 @@ function createNativeSerialBridge({
     watchSender(event.sender);
 
     try {
-      const listed = await probeAvailabilityAndList();
+      const listed = await listPorts();
       if (!listed.ok) {
         return { status: "error", error: listed.error };
       }
@@ -248,7 +347,7 @@ function createNativeSerialBridge({
       const endpointKey = normalizeEndpointKey(chosen.path, platform);
       const existing = leasesByEndpoint.get(endpointKey);
       if (existing && !existing.released) {
-        // Never overwrite an active or selected-but-unopened lease on the same endpoint.
+        // Endpoint is still held (including while closing/exiting).
         return {
           status: "busy",
           error: "serial_port_busy",
@@ -258,9 +357,11 @@ function createNativeSerialBridge({
 
       generationCounter += 1;
       const handle = createOpaqueHandle();
+      const now = Date.now();
       const lease = {
         handle,
         endpointKey,
+        endpointFingerprint: buildEndpointFingerprint(chosen, platform),
         path: chosen.path,
         displayLabel: formatSafePortLabel(chosen),
         webContents: event.sender,
@@ -271,8 +372,24 @@ function createNativeSerialBridge({
         generation: generationCounter,
         worker: null,
         openState: "idle", // "idle" | "opening" | "open" | "closing"
+        selectedAt: now,
+        expiresAt: now + selectionTtlMs,
+        selectionTimer: null,
+        handoffPending: false,
+        handoffQueue: [],
+        handoffBufferedBytes: 0,
+        closing: false,
         released: false,
+        releasePromise: null,
       };
+
+      lease.selectionTimer = setTimeout(() => {
+        if (lease.openState === "idle" && !lease.closing && !lease.released) {
+          void releaseLeaseRecord(lease, "selection_expired", { notify: true });
+        }
+      }, selectionTtlMs);
+      lease.selectionTimer.unref?.();
+
       leasesByHandle.set(handle, lease);
       leasesByEndpoint.set(endpointKey, lease);
 
@@ -282,6 +399,7 @@ function createNativeSerialBridge({
         ownerInstanceId,
         generation: lease.generation,
         displayLabel: lease.displayLabel,
+        expiresAt: lease.expiresAt,
       };
     } catch (error) {
       return {
@@ -297,31 +415,54 @@ function createNativeSerialBridge({
 
   async function releaseLeaseRecord(lease, reason = "closed", { notify = false } = {}) {
     if (!lease || lease.released) return;
-    lease.released = true;
-    leasesByHandle.delete(lease.handle);
-    if (leasesByEndpoint.get(lease.endpointKey) === lease) {
-      leasesByEndpoint.delete(lease.endpointKey);
+    if (lease.releasePromise) {
+      return lease.releasePromise;
     }
+
+    lease.closing = true;
+    clearSelectionTimer(lease);
+    const staleHandle = lease.handle;
+    const staleGen = lease.generation;
+    leasesByHandle.delete(lease.handle);
+    // CRITICAL: Do NOT delete leasesByEndpoint here! Keep the endpoint lock until
+    // close acknowledges and worker exits so no concurrent open can race on COM/tty.
+    lease.openState = "closing";
+    lease.handoffPending = false;
+    lease.handoffQueue = [];
+    lease.handoffBufferedBytes = 0;
 
     const worker = lease.worker;
     lease.worker = null;
-    lease.openState = "closing";
 
-    if (worker) {
+    lease.releasePromise = (async () => {
       try {
-        if (!worker.stopping && !worker.terminated) {
-          await worker.request("close");
+        if (worker) {
+          try {
+            if (!worker.stopping && !worker.terminated) {
+              await worker.request("close");
+            }
+          } catch {
+            // Worker termination guarantees port release even if close times out.
+          } finally {
+            await worker.terminate(reason);
+          }
         }
-      } catch {
-        // Worker termination guarantees port release even if close times out.
       } finally {
-        await worker.terminate(reason);
+        lease.released = true;
+        if (leasesByEndpoint.get(lease.endpointKey) === lease) {
+          leasesByEndpoint.delete(lease.endpointKey);
+        }
+        if (notify) {
+          emitScopedEvent(lease.webContents, staleHandle, {
+            generation: staleGen,
+            type: "closed",
+            reason,
+          });
+        }
       }
-    }
+    })();
 
-    if (notify) {
-      emitLeaseEvent(lease, { type: "closed", reason });
-    }
+    return lease.releasePromise;
   }
 
   async function openLease(event, leaseHandle, options = {}) {
@@ -330,7 +471,12 @@ function createNativeSerialBridge({
     if (lease.openState === "open" || lease.openState === "opening") {
       return { status: "error", error: "lease_already_open" };
     }
+    if (Date.now() > lease.expiresAt) {
+      await releaseLeaseRecord(lease, "selection_expired");
+      return { status: "error", error: "lease_selection_expired" };
+    }
 
+    clearSelectionTimer(lease);
     lease.openState = "opening";
     const baudRate = Number.isInteger(options?.baudRate) && options.baudRate > 0 ? options.baudRate : 115200;
 
@@ -341,54 +487,42 @@ function createNativeSerialBridge({
           emitLeaseEvent(lease, { type: "data", data: bytes });
         },
         onClosed: () => {
-          if (!lease.released) {
-            const staleHandle = lease.handle;
-            const staleOwner = lease.ownerInstanceId;
-            const staleGen = lease.generation;
-            void releaseLeaseRecord(lease, "port_closed").then(() => {
-              if (!lease.webContents?.isDestroyed?.()) {
-                try {
-                  lease.webContents.send(SERIAL_EVENT_CHANNEL, {
-                    leaseHandle: staleHandle,
-                    ownerInstanceId: staleOwner,
-                    generation: staleGen,
-                    type: "closed",
-                    reason: "port_closed",
-                  });
-                } catch {
-                  // Ignore if renderer vanished.
-                }
-              }
-            });
+          if (!lease.closing && !lease.released) {
+            void releaseLeaseRecord(lease, "port_closed", { notify: true });
           }
         },
         onError: (code) => {
-          if (!lease.released) {
+          if (!lease.closing && !lease.released) {
             const staleHandle = lease.handle;
-            const staleOwner = lease.ownerInstanceId;
             const staleGen = lease.generation;
             void releaseLeaseRecord(lease, code).then(() => {
-              if (!lease.webContents?.isDestroyed?.()) {
-                try {
-                  lease.webContents.send(SERIAL_EVENT_CHANNEL, {
-                    leaseHandle: staleHandle,
-                    ownerInstanceId: staleOwner,
-                    generation: staleGen,
-                    type: "error",
-                    error: code,
-                  });
-                } catch {
-                  // Ignore if renderer vanished.
-                }
-              }
+              emitScopedEvent(lease.webContents, staleHandle, {
+                generation: staleGen,
+                type: "error",
+                error: code,
+              });
             });
           }
         },
       });
       lease.worker = worker;
+
+      // Verify the selected endpoint still refers to the same physical device before opening.
+      if (verifyEndpointBeforeOpen) {
+        const currentPorts = await worker.request("list");
+        if (Array.isArray(currentPorts) && currentPorts.length > 0) {
+          const match = currentPorts.find(
+            (item) => normalizeEndpointKey(item.path, platform) === lease.endpointKey,
+          );
+          if (!match || buildEndpointFingerprint(match, platform) !== lease.endpointFingerprint) {
+            await releaseLeaseRecord(lease, "serial_endpoint_changed");
+            return { status: "error", error: "serial_endpoint_changed" };
+          }
+        }
+      }
+
       await worker.request("open", { path: lease.path, baudRate });
-      if (lease.released) {
-        // Late open completed after the lease was cancelled/released -> immediately close.
+      if (lease.closing || lease.released) {
         try {
           await worker.request("close");
         } catch {
@@ -428,13 +562,28 @@ function createNativeSerialBridge({
   /**
    * Atomically hand off an already-open serial lease from one owner (e.g. probe)
    * to a confirmed enabled plugin instance without closing and reopening the port.
-   * Immediately invalidates the previous lease handle and advances the generation.
+   *
+   * Buffers `trailingBytes` and any bytes arriving during the handoff window until
+   * the new owner subscribes to `workshop-serial-lease:<nextHandle>` and invokes
+   * `resumeLease(nextHandle)`, guaranteeing strict in-order zero-loss delivery.
    */
-  async function handoffLease(event, leaseHandle, { nextOwnerInstanceId, trailingBytes } = {}) {
+  async function handoffLease(
+    event,
+    leaseHandle,
+    { nextOwnerInstanceId, trailingBytes, authContext } = {},
+  ) {
     const { lease, error } = validateLeaseAccess(event, leaseHandle);
     if (error) return { status: "error", error };
-    if (!isValidOwnerInstanceId(nextOwnerInstanceId)) {
-      return { status: "error", error: "invalid_owner" };
+
+    const auth = await checkOwnerAuthorized({
+      event,
+      ownerInstanceId: nextOwnerInstanceId,
+      operation: "handoff",
+      lease,
+      authContext,
+    });
+    if (!auth.ok) {
+      return { status: "error", error: auth.error };
     }
     if (lease.openState !== "open" || !lease.worker || lease.worker.terminated || lease.worker.stopping) {
       return { status: "error", error: "lease_not_open" };
@@ -448,18 +597,21 @@ function createNativeSerialBridge({
       safeTrailing = new Uint8Array(trailingBytes);
     }
 
-    // Atomic ownership transfer: invalidate old handle immediately and re-key the same open worker.
+    // Atomic ownership transfer: invalidate old handle immediately and buffer data until resumeLease.
     leasesByHandle.delete(lease.handle);
     generationCounter += 1;
     const nextHandle = createOpaqueHandle();
     lease.handle = nextHandle;
     lease.ownerInstanceId = nextOwnerInstanceId;
     lease.generation = generationCounter;
-    leasesByHandle.set(nextHandle, lease);
-
+    lease.handoffPending = true;
+    lease.handoffQueue = [];
+    lease.handoffBufferedBytes = 0;
     if (safeTrailing) {
-      emitLeaseEvent(lease, { type: "data", data: safeTrailing });
+      lease.handoffQueue.push(safeTrailing);
+      lease.handoffBufferedBytes = safeTrailing.byteLength;
     }
+    leasesByHandle.set(nextHandle, lease);
 
     return {
       status: "ok",
@@ -468,6 +620,30 @@ function createNativeSerialBridge({
       generation: lease.generation,
       displayLabel: lease.displayLabel,
     };
+  }
+
+  /**
+   * Called by the new owner AFTER subscribing to `workshop-serial-lease:<leaseHandle>`
+   * to flush any buffered handoff/trailing bytes in FIFO order and resume live streaming.
+   */
+  async function resumeLease(event, leaseHandle) {
+    const { lease, error } = validateLeaseAccess(event, leaseHandle);
+    if (error) return { status: "error", error };
+    if (!lease.handoffPending) {
+      return { status: "ok", flushedCount: 0 };
+    }
+    const queued = lease.handoffQueue;
+    lease.handoffQueue = [];
+    lease.handoffBufferedBytes = 0;
+    lease.handoffPending = false;
+    for (const chunk of queued) {
+      emitScopedEvent(lease.webContents, lease.handle, {
+        generation: lease.generation,
+        type: "data",
+        data: chunk,
+      });
+    }
+    return { status: "ok", flushedCount: queued.length };
   }
 
   async function closeLease(event, leaseHandle) {
@@ -481,8 +657,13 @@ function createNativeSerialBridge({
     if (!isTrustedIpcSender(event)) {
       return { status: "error", error: "untrusted_sender" };
     }
-    if (!isValidOwnerInstanceId(ownerInstanceId)) {
-      return { status: "error", error: "invalid_owner" };
+    const auth = await checkOwnerAuthorized({
+      event,
+      ownerInstanceId,
+      operation: "release_owner",
+    });
+    if (!auth.ok) {
+      return { status: "error", error: auth.error };
     }
     const matching = Array.from(leasesByHandle.values()).filter(
       (lease) => lease.webContents === event.sender && lease.ownerInstanceId === ownerInstanceId,
@@ -496,8 +677,8 @@ function createNativeSerialBridge({
       selectionInFlight.abort();
       selectionInFlight = null;
     }
-    const matching = Array.from(leasesByHandle.values()).filter(
-      (lease) => lease.webContentsId === webContentsId,
+    const matching = Array.from(leasesByEndpoint.values()).filter(
+      (lease) => lease.webContentsId === webContentsId && !lease.released,
     );
     await Promise.all(matching.map((lease) => releaseLeaseRecord(lease, reason)));
     const watcher = watchedSenders.get(webContentsId);
@@ -509,7 +690,7 @@ function createNativeSerialBridge({
       selectionInFlight.abort();
       selectionInFlight = null;
     }
-    const all = Array.from(leasesByHandle.values());
+    const all = Array.from(leasesByEndpoint.values()).filter((lease) => !lease.released);
     await Promise.all(all.map((lease) => releaseLeaseRecord(lease, "bridge_disposed")));
     for (const watcher of Array.from(watchedSenders.values())) {
       watcher.detach();
@@ -522,6 +703,7 @@ function createNativeSerialBridge({
     ipcMain.handle("workshop-serial-open", openLease);
     ipcMain.handle("workshop-serial-write", writeLease);
     ipcMain.handle("workshop-serial-handoff", handoffLease);
+    ipcMain.handle("workshop-serial-resume-lease", resumeLease);
     ipcMain.handle("workshop-serial-close", closeLease);
     ipcMain.handle("workshop-serial-release-owner", releaseOwner);
   }
@@ -534,6 +716,7 @@ function createNativeSerialBridge({
     openLease,
     writeLease,
     handoffLease,
+    resumeLease,
     closeLease,
     releaseOwner,
     releaseByWebContentsId,
@@ -542,9 +725,12 @@ function createNativeSerialBridge({
 }
 
 module.exports = {
-  SERIAL_EVENT_CHANNEL,
+  LEASE_EVENT_CHANNEL_PREFIX,
+  leaseEventChannel,
   MAX_HANDOFF_BUFFER_BYTES,
+  DEFAULT_SELECTION_TTL_MS,
   normalizeEndpointKey,
+  buildEndpointFingerprint,
   formatSafePortLabel,
   createNativeSerialBridge,
 };

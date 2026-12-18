@@ -42,6 +42,14 @@ import { StorageOverview } from "./backend/StorageOverview";
 import { UninstallReportDialog } from "./backend/UninstallReportDialog";
 import { DownloadProgressDetails } from "./DownloadProgressDetails";
 import { evaluateWorkshopVersionPolicy } from "./v3/policy";
+import {
+  HardwareConnectBar,
+  type HardwareMatchCandidateDto,
+} from "./v3/HardwareConnectBar";
+import { V3PluginErrorBoundary } from "./v3/V3PluginErrorBoundary";
+import { ensureWorkshopV3Bootstrapped } from "./v3/bootstrap";
+import { workshopV3Runtime } from "./v3/loader";
+import type { HelloProbeOutcome } from "./serial/types";
 import Button from "../components/ui/Button";
 import { retainWorkshopProject } from "../project/workshopRuntime";
 import CloseButton from "../components/ui/CloseButton";
@@ -235,12 +243,16 @@ function moduleAuditStatus(
         .find((item) => item.module_id === module.module_id)
         ?.versions.find((item) => item.version === version)
     : undefined;
+  const installedIntact = module.integrity_verified !== false;
+  if (!installedIntact) {
+    return "blocked";
+  }
   const policy = evaluateWorkshopVersionPolicy({
     state: catalogVersion?.state,
     revocationReasonCode: catalogVersion?.revocation?.reason_code,
     revocationSeverity: catalogVersion?.revocation?.severity,
     operation: "run_existing",
-    installedIntact: true,
+    installedIntact,
   });
   if (!policy.allowed) {
     return "blocked";
@@ -291,13 +303,17 @@ function canOpenModule(
   const catalogVersion = catalogModule?.versions.find(
     (candidate) => candidate.version === version,
   );
+  const installedIntact = module.integrity_verified !== false;
+  if (!installedIntact) {
+    return false;
+  }
   if (module.source === "registry") {
     const policy = evaluateWorkshopVersionPolicy({
       state: catalogVersion?.state,
       revocationReasonCode: catalogVersion?.revocation?.reason_code,
       revocationSeverity: catalogVersion?.revocation?.severity,
       operation: "run_existing",
-      installedIntact: true,
+      installedIntact,
     });
     if (!policy.allowed) {
       return false;
@@ -608,6 +624,41 @@ export function WorkshopPanel({
   FrameComponent = WorkshopFrame,
 }: WorkshopPanelProps) {
   const { t } = useI18n();
+  useEffect(() => {
+    ensureWorkshopV3Bootstrapped();
+  }, []);
+
+  const handleSelectHardwareCandidate = useCallback(
+    async (
+      candidate: HardwareMatchCandidateDto,
+      probe: Extract<HelloProbeOutcome, { status: "identified" }>,
+    ) => {
+      if (candidate.action === "install_and_connect" || candidate.action === "update_and_connect") {
+        await probe.release();
+        await api.installRegistry(candidate.module_id, candidate.version);
+        return;
+      }
+      if (candidate.action === "enable_and_connect") {
+        await api.setModuleEnabled(candidate.module_id, true);
+      }
+      let active = workshopV3Runtime.getActiveInstance(candidate.module_id);
+      if (!active) {
+        const instanceKey = await workshopV3Runtime.activate({
+          manifestVersion: 3,
+          id: candidate.module_id,
+          version: candidate.version,
+          entry: "index.js",
+          nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
+          requiredCapabilities: candidate.required_capabilities,
+          source: "registry",
+        });
+        active = { instanceKey, manifest: workshopV3Runtime.getActiveInstance(candidate.module_id)!.manifest };
+      }
+      const lease = await probe.handoffTo(active.instanceKey);
+      await workshopV3Runtime.attachSerialLease(candidate.module_id, lease);
+    },
+    [api],
+  );
   const language = useSettingsStore((state) => state.language);
   const lang = language;
   const theme = useSettingsStore((state) => state.theme);
@@ -1548,6 +1599,13 @@ export function WorkshopPanel({
           title={t("workshop.title")}
           description={t("workshop.manager.description")}
         />
+
+        <V3PluginErrorBoundary pluginId="workshop-v3-hardware">
+          <HardwareConnectBar
+            language={language === "zh" ? "zh" : "en"}
+            onSelectCandidate={handleSelectHardwareCandidate}
+          />
+        </V3PluginErrorBoundary>
 
         <nav
           aria-label={t("workshop.manager.navigation")}

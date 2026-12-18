@@ -1,4 +1,9 @@
 import { generatedSceneInputsChanged } from "./document";
+import {
+  buildWorkflowSnapshotFromConverter,
+  evaluateWorkshopFormExportGuard,
+  generateActiveFormPlan,
+} from "../../workshop/v3/workflowBridge";
 import { trackLuminaEvent } from "../../analytics/umami";
 import { freezeGenerationProject } from "../../project/generationExport";
 import { useProjectSessionStore } from "../projectSessionStore";
@@ -602,6 +607,15 @@ export function createGenerationActions(
         return null;
       }
 
+      // Workshop v3 creative form guard: hard-block export if plugin/provider is missing or incompatible.
+      if (state.workshopForm) {
+        const formGuard = evaluateWorkshopFormExportGuard(state.workshopForm);
+        if (!formGuard.allowed) {
+          set({ error: formGuard.message });
+          return null;
+        }
+      }
+
       const generateSettings = resolveConverterSettings(state, useSettingsStore.getState());
       const generateIdentity = captureGeneratedArtifactIdentity(
         generateSettings.deviceProfileId,
@@ -691,6 +705,29 @@ export function createGenerationActions(
           return null;
         }
         const baseParams: ConvertGenerateRequest = buildGenerateParams(state, generateSettings, sourceParams, mergedReplacements, editor.confirmedEditorRevision(sessionId));
+        if (state.workshopForm) {
+          const snapshot = buildWorkflowSnapshotFromConverter(
+            {
+              imageFile: state.imageFile,
+              target_width_mm: state.target_width_mm,
+              target_height_mm: state.aspectRatio
+                ? state.target_width_mm / state.aspectRatio
+                : state.target_width_mm,
+              face_orientation: state.face_orientation === "up" ? "up" : "down",
+              layer_height_mm: state.layer_height_mm ?? 0.08,
+              workshopForm: state.workshopForm,
+              palette: (state.palette ?? []).map((entry, idx) => ({
+                hex: entry.matched_hex || entry.quantized_hex || "",
+                name: `Slot ${idx + 1}`,
+              })),
+            },
+            Math.max(1, Number.parseInt(String(state.source_version || "1"), 10) || 1),
+          );
+          const plan = await generateActiveFormPlan(snapshot, new AbortController().signal);
+          if (plan) {
+            baseParams.workshop_form_plan = plan as unknown as Record<string, unknown>;
+          }
+        }
         const colorMode = baseParams.color_mode;
         const projectSequence = useProjectSessionStore.getState().changeSequence;
         preparedParams = baseParams;
@@ -965,6 +1002,13 @@ export function createGenerationActions(
       if (autoReliefHeightMap) {
         set({ color_height_map: autoReliefHeightMap, manualColorHeights: state.manualColorHeights ?? state.color_height_map });
         state = _get();
+      }
+      if (state.workshopForm) {
+        const formGuard = evaluateWorkshopFormExportGuard(state.workshopForm);
+        if (!formGuard.allowed) {
+          set({ error: formGuard.message });
+          return;
+        }
       }
       if (state.enable_relief && state.autoHeightMode === "use-heightmap") {
         set({

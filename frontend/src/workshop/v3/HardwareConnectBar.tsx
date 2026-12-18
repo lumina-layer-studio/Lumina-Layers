@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import Button from "../../components/ui/Button";
 import { workshopSerialCoordinator } from "../serial/serialBridge";
 import type { HelloProbeOutcome, SerialErrorCode, SerialTransportKind } from "../serial/types";
+import { evaluateWorkshopVersionPolicy } from "./policy";
 
 export interface HardwareMatchCandidateDto {
   module_id: string;
@@ -18,6 +19,221 @@ export interface HardwareMatchCandidateDto {
   device_hint_match: boolean;
   action: "connect" | "enable_and_connect" | "update_and_connect" | "install_and_connect" | "offline_install_later";
   last_verified_at: string | null;
+}
+
+interface CatalogV3Version {
+  version: string;
+  sha256: string;
+  manifestSha256: string;
+  nativeApi: { min: string; maxExclusive: string };
+  luminaVersion: { min: string; maxExclusive?: string | null };
+  requiredCapabilities?: string[];
+  platforms?: string[];
+  hardwareMatch?: { device_models?: string[] } | null;
+  reviewScope?: string[];
+  state: "active" | "deprecated" | "blocked";
+  revocation?: { reasonCode?: string; severity?: string } | null;
+}
+
+interface CatalogV3Module {
+  moduleId: string;
+  publisher: string;
+  name: { "zh-CN": string; "en-US": string };
+  summary: { "zh-CN": string; "en-US": string };
+  versions: CatalogV3Version[];
+}
+
+interface InstalledV3SnapshotDto {
+  module_id: string;
+  version: string;
+  source: string;
+  enabled: boolean;
+  intact: boolean;
+  package_sha256: string;
+  manifest_sha256: string;
+}
+
+interface V3CatalogResponseDto {
+  verified: boolean;
+  last_verified_at: string | null;
+  host_native_api: string;
+  host_lumina_version: string;
+  index: {
+    schemaVersion: number;
+    sequence: number;
+    modules: CatalogV3Module[];
+  } | null;
+  installed: Record<string, InstalledV3SnapshotDto>;
+}
+
+const SUPPORTED_CAPS = new Set(["serial", "materials", "optical", "ui", "storage", "workflow/1"]);
+
+function compareSemver(a: string, b: string): number {
+  const pa = a.split("-")[0].split(".").map((n) => Number.parseInt(n, 10));
+  const pb = b.split("-")[0].split(".").map((n) => Number.parseInt(n, 10));
+  for (let i = 0; i < 3; i += 1) {
+    if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) - (pb[i] ?? 0);
+  }
+  return 0;
+}
+
+function versionInRange(hostVersion: string, range: { min: string; maxExclusive?: string | null }): boolean {
+  if (compareSemver(hostVersion, range.min) < 0) return false;
+  if (range.maxExclusive && compareSemver(hostVersion, range.maxExclusive) >= 0) return false;
+  return true;
+}
+
+function hasHardwareReviewScope(scope?: string[]): boolean {
+  if (!Array.isArray(scope)) return false;
+  return scope.includes("native-frontend") && scope.includes("hardware-match");
+}
+
+function detectClientPlatform(): "darwin" | "win32" | "linux" | "web" {
+  if (typeof window === "undefined") return "web";
+  const hasElectron = Boolean((window as unknown as { electronAPI?: unknown }).electronAPI);
+  if (!hasElectron) return "web";
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent.toLowerCase() : "";
+  if (ua.includes("win")) return "win32";
+  if (ua.includes("linux")) return "linux";
+  return "darwin";
+}
+
+/**
+ * Pure client-side local hardware matcher against a generic verified v3 catalog.
+ * Ensures device_model and plugin_id_hint NEVER leave the user's device over the network.
+ */
+export function matchHardwareCandidatesLocally(
+  catalog: V3CatalogResponseDto,
+  deviceModel: string,
+  pluginIdHint: string | null,
+  platform: "darwin" | "win32" | "linux" | "web",
+  online: boolean,
+): HardwareMatchCandidateDto[] {
+  if (!catalog.verified || !catalog.index) return [];
+  const hostNativeApi = catalog.host_native_api || "1.0.0";
+  const hostLuminaVersion = catalog.host_lumina_version || "2.0.1";
+  const installed = catalog.installed ?? {};
+  const candidates: HardwareMatchCandidateDto[] = [];
+
+  for (const mod of catalog.index.modules ?? []) {
+    const inst = installed[mod.moduleId];
+    const instIsRegistry = Boolean(inst && inst.source === "registry" && inst.intact);
+    let matchedInstalled = false;
+
+    if (instIsRegistry && inst) {
+      const regVer = mod.versions.find((v) => v.version === inst.version);
+      if (
+        regVer
+        && regVer.sha256 === inst.package_sha256
+        && regVer.manifestSha256 === inst.manifest_sha256
+        && regVer.hardwareMatch?.device_models?.includes(deviceModel)
+        && (regVer.platforms ?? []).includes(platform)
+        && versionInRange(hostNativeApi, regVer.nativeApi)
+        && versionInRange(hostLuminaVersion, regVer.luminaVersion)
+        && hasHardwareReviewScope(regVer.reviewScope)
+        && (regVer.requiredCapabilities ?? []).every((c) => SUPPORTED_CAPS.has(c))
+      ) {
+        const policy = evaluateWorkshopVersionPolicy({
+          state: regVer.state,
+          revocationReasonCode: regVer.revocation?.reasonCode ?? null,
+          revocationSeverity: regVer.revocation?.severity ?? null,
+          operation: "auto_recommend",
+          installedIntact: inst.intact,
+        });
+        if (policy.allowed) {
+          matchedInstalled = true;
+          candidates.push({
+            module_id: mod.moduleId,
+            publisher: mod.publisher,
+            name: mod.name,
+            summary: mod.summary,
+            version: inst.version,
+            installed: true,
+            installed_version: inst.version,
+            enabled: inst.enabled,
+            update_required: false,
+            same_context_code_warning: true,
+            required_capabilities: regVer.requiredCapabilities ?? [],
+            device_hint_match: pluginIdHint === mod.moduleId,
+            action: inst.enabled ? "connect" : "enable_and_connect",
+            last_verified_at: catalog.last_verified_at,
+          });
+        }
+      }
+    }
+
+    if (matchedInstalled) continue;
+
+    const eligible = mod.versions.filter((ver) => {
+      if (!ver.hardwareMatch?.device_models?.includes(deviceModel)) return false;
+      if (!(ver.platforms ?? []).includes(platform)) return false;
+      if (!versionInRange(hostNativeApi, ver.nativeApi)) return false;
+      if (!versionInRange(hostLuminaVersion, ver.luminaVersion)) return false;
+      if (!hasHardwareReviewScope(ver.reviewScope)) return false;
+      if (!(ver.requiredCapabilities ?? []).every((c) => SUPPORTED_CAPS.has(c))) return false;
+      const policy = evaluateWorkshopVersionPolicy({
+        state: ver.state,
+        revocationReasonCode: ver.revocation?.reasonCode ?? null,
+        revocationSeverity: ver.revocation?.severity ?? null,
+        operation: "auto_recommend",
+        installedIntact: true,
+      });
+      return policy.allowed;
+    });
+
+    if (eligible.length === 0) continue;
+    eligible.sort((a, b) => compareSemver(b.version, a.version));
+    const best = eligible[0];
+
+    let updateRequired = false;
+    if (instIsRegistry && inst) {
+      if (compareSemver(best.version, inst.version) <= 0) continue;
+      updateRequired = true;
+    }
+
+    const action: HardwareMatchCandidateDto["action"] = !online
+      ? "offline_install_later"
+      : updateRequired
+        ? "update_and_connect"
+        : "install_and_connect";
+
+    candidates.push({
+      module_id: mod.moduleId,
+      publisher: mod.publisher,
+      name: mod.name,
+      summary: mod.summary,
+      version: best.version,
+      installed: instIsRegistry,
+      installed_version: instIsRegistry && inst ? inst.version : null,
+      enabled: instIsRegistry && inst ? inst.enabled : false,
+      update_required: updateRequired,
+      same_context_code_warning: true,
+      required_capabilities: best.requiredCapabilities ?? [],
+      device_hint_match: pluginIdHint === mod.moduleId,
+      action,
+      last_verified_at: catalog.last_verified_at,
+    });
+  }
+
+  return candidates.sort((a, b) => a.module_id.localeCompare(b.module_id));
+}
+
+function candidateActionLabel(
+  action: HardwareMatchCandidateDto["action"],
+  isZh: boolean,
+): string {
+  switch (action) {
+    case "connect":
+      return isZh ? "直接连接" : "Connect";
+    case "enable_and_connect":
+      return isZh ? "启用并连接" : "Enable & Connect";
+    case "update_and_connect":
+      return isZh ? "更新后连接" : "Update & Connect";
+    case "offline_install_later":
+      return isZh ? "联网后安装" : "Install when online";
+    default:
+      return isZh ? "安装并连接" : "Install & Connect";
+  }
 }
 
 interface HardwareConnectBarProps {
@@ -55,17 +271,31 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
     };
   }, []);
 
+  const handleReleaseCurrent = useCallback(async () => {
+    if (!probeResult) return;
+    await probeResult.release();
+    setProbeResult(null);
+    setCandidates([]);
+    setStatusMessage(isZh ? "已释放当前识别会话。" : "Released current identification session.");
+  }, [isZh, probeResult]);
+
   const handleIdentify = useCallback(async () => {
     if (probing) return;
     if (probeResult) {
-      await probeResult.release();
-      setProbeResult(null);
+      // Do NOT await release() before requestPort() on Web Serial (would lose transient user activation).
+      // Ask user to end the active session explicitly first.
+      setStatusMessage(
+        isZh
+          ? "请先点击「结束当前连接」后再重新选择串口。"
+          : "Please end the current session before selecting a new serial port.",
+      );
+      return;
     }
     setProbing(true);
     setCandidates([]);
     setStatusMessage(null);
     try {
-      // IMPORTANT: invoke serial port selection directly in the user click gesture
+      // Invoke serial port selection directly in the user click gesture
       // without awaiting any catalog network request first!
       const outcome = await workshopSerialCoordinator.identifyHardwareOnDemand();
       if (outcome.status === "cancelled") {
@@ -90,29 +320,29 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
       }
 
       setProbeResult(outcome);
-      const response = await fetch("/api/workshop/v1/v3/hardware-match", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          device_model: outcome.identity.deviceModel,
-          plugin_id_hint: outcome.identity.pluginIdHint,
-        }),
-      });
+      // Download generic verified v3 catalog and match device_model locally on device
+      // (NEVER transmit device_model or plugin_id_hint to a remote endpoint).
+      const response = await fetch("/api/workshop/v1/v3/catalog", { method: "GET" });
       if (!response.ok) {
         setStatusMessage(
           isZh
-            ? `已识别型号 ${outcome.identity.deviceModel}，但暂无法读取本地匹配索引。`
-            : `Identified ${outcome.identity.deviceModel}, but the local match index is unavailable.`,
+            ? `已识别型号 ${outcome.identity.deviceModel}，但暂无法读取本地签名目录。`
+            : `Identified ${outcome.identity.deviceModel}, but the verified catalog is unavailable.`,
         );
         return;
       }
-      const data = (await response.json()) as {
-        candidates?: HardwareMatchCandidateDto[];
-        last_verified_at?: string | null;
-      };
-      const list = Array.isArray(data.candidates) ? data.candidates : [];
+      const catalog = (await response.json()) as V3CatalogResponseDto;
+      const platform = detectClientPlatform();
+      const online = typeof navigator === "undefined" ? true : navigator.onLine !== false;
+      const list = matchHardwareCandidatesLocally(
+        catalog,
+        outcome.identity.deviceModel,
+        outcome.identity.pluginIdHint,
+        platform,
+        online,
+      );
       setCandidates(list);
-      setLastVerifiedAt(data.last_verified_at ?? null);
+      setLastVerifiedAt(catalog.last_verified_at ?? null);
       if (list.length === 0) {
         await outcome.release();
         setProbeResult(null);
@@ -136,6 +366,10 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
         ? "当前环境不支持串口访问（需要安全上下文与 Web Serial 或桌面端）。"
         : "Serial access is unavailable in this environment.";
 
+  const identifyLabel = probing
+    ? isZh ? "正在识别…" : "Identifying…"
+    : isZh ? "连接 / 识别测色硬件" : "Connect / Identify Colorimeter";
+
   return (
     <section
       aria-label={isZh ? "测色硬件连接" : "Colorimeter Hardware Connection"}
@@ -150,20 +384,20 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
               : "Select only an idle colorimeter. Do not select an active printer, programmer, or console."}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {probeResult ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => void handleReleaseCurrent()}
+              label={isZh ? "结束当前连接" : "End Current Session"}
+            />
+          ) : null}
           <Button
             variant="primary"
             size="sm"
-            disabled={transport === "unavailable" || probing}
+            disabled={transport === "unavailable" || probing || Boolean(probeResult)}
             onClick={() => void handleIdentify()}
-            label={
-              probing
-                ? isZh
-                  ? "正在识别…"
-                  : "Identifying…"
-                : isZh
-                  ? "连接 / 识别测色硬件"
-                  : "Connect / Identify Colorimeter"
-            }
+            label={identifyLabel}
           />
           {onDirectConnect ? (
             <Button
@@ -198,52 +432,47 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
             ) : null}
           </div>
           <div className="grid gap-2 sm:grid-cols-2">
-            {candidates.map((item) => (
-              <div
-                key={item.module_id}
-                className="rounded-[10px] border border-[var(--surface-card-outline)] bg-[var(--surface-card)] p-3"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-sm font-semibold text-[var(--text-primary)]">
-                      {isZh ? item.name["zh-CN"] : item.name["en-US"]}
+            {candidates.map((item) => {
+              const handleSelect = () => {
+                void onSelectCandidate?.(item, probeResult);
+              };
+              return (
+                <div
+                  key={item.module_id}
+                  className="rounded-[10px] border border-[var(--surface-card-outline)] bg-[var(--surface-card)] p-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-semibold text-[var(--text-primary)]">
+                        {isZh ? item.name["zh-CN"] : item.name["en-US"]}
+                      </div>
+                      <div className="text-xs text-[var(--text-secondary)]">
+                        {item.publisher} · v{item.version}
+                      </div>
                     </div>
-                    <div className="text-xs text-[var(--text-secondary)]">
-                      {item.publisher} · v{item.version}
-                    </div>
+                    {item.device_hint_match ? (
+                      <span className="rounded px-1.5 py-0.5 text-[11px] bg-[var(--surface-well)] text-[var(--text-secondary)]">
+                        {isZh ? "设备标注" : "Device hint"}
+                      </span>
+                    ) : null}
                   </div>
-                  {item.device_hint_match ? (
-                    <span className="rounded px-1.5 py-0.5 text-[11px] bg-[var(--surface-well)] text-[var(--text-secondary)]">
-                      {isZh ? "设备标注" : "Device hint"}
-                    </span>
-                  ) : null}
+                  <p className="mt-1.5 text-xs text-[var(--text-secondary)]">
+                    {isZh
+                      ? "该插件在同上下文运行本地代码，安装/连接前请确认发布者与版本。"
+                      : "This plugin runs native same-context code. Verify publisher and version before connecting."}
+                  </p>
+                  <div className="mt-2 flex items-center justify-end gap-2">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={item.action === "offline_install_later"}
+                      onClick={handleSelect}
+                      label={candidateActionLabel(item.action, isZh)}
+                    />
+                  </div>
                 </div>
-                <p className="mt-1.5 text-xs text-[var(--text-secondary)]">
-                  {isZh
-                    ? "该插件在同上下文运行本地代码，安装/连接前请确认发布者与版本。"
-                    : "This plugin runs native same-context code. Verify publisher and version before connecting."}
-                </p>
-                <div className="mt-2 flex items-center justify-end gap-2">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    disabled={item.action === "offline_install_later"}
-                    onClick={() => void onSelectCandidate?.(item, probeResult)}
-                    label={
-                      item.action === "connect"
-                        ? isZh ? "直接连接" : "Connect"
-                        : item.action === "enable_and_connect"
-                          ? isZh ? "启用并连接" : "Enable & Connect"
-                          : item.action === "update_and_connect"
-                            ? isZh ? "更新后连接" : "Update & Connect"
-                            : item.action === "offline_install_later"
-                              ? isZh ? "联网后安装" : "Install when online"
-                              : isZh ? "安装并连接" : "Install & Connect"
-                    }
-                  />
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       ) : null}

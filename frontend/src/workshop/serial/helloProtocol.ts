@@ -248,6 +248,7 @@ export class HelloStreamDecoder {
   private readonly maxTotalBytes: number;
   private totalBytes = 0;
   private lineBuffer: number[] = [];
+  private matchedIdentity: HelloIdentity | null = null;
 
   constructor(
     expectedChallenge: string,
@@ -265,8 +266,8 @@ export class HelloStreamDecoder {
       return { status: "error", reason: "budget_exceeded" };
     }
 
-    let matchedIdentity: HelloIdentity | null = null;
     let trailingStartOffset = -1;
+    let matchedInThisChunk = false;
 
     for (let i = 0; i < chunk.byteLength; i += 1) {
       const byte = chunk[i];
@@ -278,12 +279,13 @@ export class HelloStreamDecoder {
           return { status: "error", reason: "invalid_protocol" };
         }
         if (result.status === "matched") {
-          if (matchedIdentity === null) {
-            matchedIdentity = result.identity;
+          if (this.matchedIdentity === null) {
+            this.matchedIdentity = result.identity;
             trailingStartOffset = i + 1;
+            matchedInThisChunk = true;
           } else if (
-            matchedIdentity.deviceModel !== result.identity.deviceModel
-            || matchedIdentity.pluginIdHint !== result.identity.pluginIdHint
+            this.matchedIdentity.deviceModel !== result.identity.deviceModel
+            || this.matchedIdentity.pluginIdHint !== result.identity.pluginIdHint
           ) {
             return { status: "error", reason: "conflicting_response" };
           }
@@ -296,13 +298,13 @@ export class HelloStreamDecoder {
       }
     }
 
-    if (matchedIdentity !== null) {
-      const trailing = trailingStartOffset >= 0 && trailingStartOffset < chunk.byteLength
+    if (this.matchedIdentity !== null) {
+      const trailing = matchedInThisChunk && trailingStartOffset >= 0 && trailingStartOffset < chunk.byteLength
         ? chunk.slice(trailingStartOffset)
         : new Uint8Array(0);
       return {
         status: "identified",
-        identity: matchedIdentity,
+        identity: this.matchedIdentity,
         trailingBytes: trailing,
       };
     }

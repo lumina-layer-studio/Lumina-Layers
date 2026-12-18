@@ -7,6 +7,7 @@ import { newestEditorContentRevision } from "./editorRevision";
 import { externalSpoolMaterial, scopedNativeFilamentProfiles } from "./nativeMaterialSelection";
 import {
   buildConversionSourceParams,
+  effectiveCoatingEnabled,
   clampAbsoluteReliefHeightMap,
   resolveEffectiveConverterSpec,
   type EffectiveConverterSpec,
@@ -55,7 +56,7 @@ function buildOutputParams(
     separate_backing: state.separate_backing,
     backing_output: spec.separateProject ? "separate_project" as const : "same_project" as const,
     enable_relief: spec.relief,
-    enable_coating: state.enable_coating && !state.modelSurfaceEnabled,
+    enable_coating: effectiveCoatingEnabled(state),
     coating_height_mm: normalizeCoatingHeightMm(state.coating_height_mm),
     printer_id: settings.printerModel,
     slicer: settings.slicerSoftware,

@@ -3,9 +3,42 @@ from __future__ import annotations
 import numpy as np
 import shapely.geometry as sg
 import shapely.ops as so
+from shapely.geometry.base import BaseGeometry
+from shapely.validation import make_valid
 import trimesh
 
 from core.model_surface.types import ModelSurfaceError, PlaneFrame, SurfaceFootprint
+
+
+def valid_polygonal_area(geometry: BaseGeometry | None) -> sg.Polygon | sg.MultiPolygon | None:
+    """Keep printable faces, including both lobes of a self-crossing ring."""
+    if geometry is None or geometry.is_empty:
+        return None
+    # A self-crossing ring can have zero signed area before repair.
+    if not geometry.is_valid:
+        geometry = make_valid(geometry)
+    if isinstance(geometry, (sg.Polygon, sg.MultiPolygon)):
+        return geometry if geometry.area > 0 else None
+    # Repairs can return nested collections containing collapsed lines or points.
+    polygons = polygon_components(geometry)
+    if not polygons:
+        return None
+    return polygons[0] if len(polygons) == 1 else so.unary_union(polygons)
+
+
+def polygon_components(
+    geometry: BaseGeometry,
+) -> list[sg.Polygon]:
+    if geometry is None or geometry.is_empty:
+        return []
+    if isinstance(geometry, sg.Polygon):
+        return [geometry] if geometry.area > 0.0 else []
+    if isinstance(geometry, (sg.MultiPolygon, sg.GeometryCollection)):
+        components: list[sg.Polygon] = []
+        for child in geometry.geoms:
+            components.extend(polygon_components(child))
+        return components
+    return []
 
 
 def build_surface_footprint(

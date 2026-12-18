@@ -46,6 +46,7 @@ import { buildPuzzlePreviewParams, normalizeStoreResourceUrl } from "./previewAr
 import { buildBatchParams, buildGenerateParams, buildMissingAutoReliefHeightMap } from "./requests";
 import {
   buildConversionSourceParams,
+  effectiveCoatingEnabled,
   effectiveConverterColorMode,
   exportsSeparateBackingProject,
   resolveConverterSourceSelection,
@@ -177,7 +178,7 @@ export function generationOutputIdentity(state: ConverterState): string {
 function generationSourceIdentity(state: ConverterState): string {
   return JSON.stringify([
     buildConversionSourceParams(state), effectiveConverterColorMode(state),
-    state.enable_coating && !state.modelSurfaceEnabled,
+    effectiveCoatingEnabled(state),
     state.enable_cloisonne && [state.cloisonne_wire_source, state.cloisonne_fill_mode,
       state.cloisonne_enamel_mode, state.cloisonne_wire_profile, state.wire_width_mm, state.wire_height_mm],
   ]);

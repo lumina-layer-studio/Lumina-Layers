@@ -347,14 +347,20 @@ export async function openDraftFromImage(payload: NativeImageImportPayload): Pro
 
     suppressed = true;
     try {
+      const adapters = projectAdapterRegistry.all();
+      const converterAdapter = adapters.find((adapter) => adapter.kind === "converter");
+      const otherAdapters = adapters.filter((adapter) => adapter.kind !== "converter");
       converterDocumentHistory.replaceRuntime(() => {
-        for (const adapter of projectAdapterRegistry.all()) adapter.reset?.();
+        converterAdapter?.reset?.();
         const converter = useConverterStore.getState();
         converter.setImageFile(file);
         if (typeof converter.setEnableCloisonne === "function") {
           converter.setEnableCloisonne(payload.mode === "cloisonne");
         }
       });
+      // Defer destructive reset of other workspaces until converter image load succeeds,
+      // so a failed setImageFile leaves vectorize/other workspace state completely intact.
+      for (const adapter of otherAdapters) adapter.reset?.();
       useProjectSessionStore.getState().reset();
       establishDocumentBaseline();
       touched.clear();

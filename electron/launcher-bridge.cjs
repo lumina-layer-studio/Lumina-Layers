@@ -429,6 +429,7 @@ function createLauncherBridgeHost({
   const delivered = new Set();
   const pendingWrites = new Set();
   const urgentFlushers = new Map();
+  const recentWriteFailures = new Map();
   let reservedBytes = 0;
   let expiryTimer = null;
   let rendererReady = false;
@@ -852,6 +853,10 @@ function createLauncherBridgeHost({
     urgentFlushers.set(run, urgentFlush);
     try {
       return await run;
+    } catch (reason) {
+      const err = reason instanceof Error ? reason : new Error(String(reason));
+      recentWriteFailures.set(run, err);
+      throw err;
     } finally {
       pendingWrites.delete(run);
       urgentFlushers.delete(run);
@@ -1245,17 +1250,28 @@ function createLauncherBridgeHost({
     sessionNonce,
     startedAt,
     getLibraryId: () => readLibraryIdSync(libraryRoot, { dirIdentities: libraryDirIdentities, env }),
-    hasPendingWrites: () => pendingWrites.size > 0,
+    hasPendingWrites: () => pendingWrites.size > 0 || recentWriteFailures.size > 0,
     trackPendingWrite: (promise, { onUrgentFlush } = {}) => {
       if (!promise || typeof promise.finally !== 'function') return promise;
       pendingWrites.add(promise);
       if (typeof onUrgentFlush === 'function') {
         urgentFlushers.set(promise, onUrgentFlush);
       }
-      return promise.finally(() => {
-        pendingWrites.delete(promise);
-        urgentFlushers.delete(promise);
-      });
+      // Attach a handled rejection listener so fast-failing background jobs never trigger
+      // UnhandledPromiseRejection, while still recording the failure for flushPendingWrites().
+      promise.then(
+        () => {
+          pendingWrites.delete(promise);
+          urgentFlushers.delete(promise);
+        },
+        (reason) => {
+          const err = reason instanceof Error ? reason : new Error(String(reason));
+          pendingWrites.delete(promise);
+          urgentFlushers.delete(promise);
+          recentWriteFailures.set(promise, err);
+        },
+      );
+      return promise;
     },
     writePendingExternalRecord,
     isForbiddenSaveTarget,
@@ -1268,16 +1284,40 @@ function createLauncherBridgeHost({
     flushReceipts: () => receiptQueue,
     flushPendingWrites: async ({ timeoutMs = null, onError = null } = {}) => {
       const failures = [];
+      const seenErrors = new Set();
+      const recordFailure = (reason, prefix = 'Pending write flush failed:') => {
+        const err = reason instanceof Error ? reason : new Error(String(reason));
+        if (seenErrors.has(err)) return;
+        seenErrors.add(err);
+        failures.push(err);
+        if (typeof onError === 'function') onError(err);
+        else console.error('[launcher-bridge]', prefix, err.message);
+      };
+      const drainRecentFailures = () => {
+        if (recentWriteFailures.size === 0) return;
+        for (const err of recentWriteFailures.values()) {
+          recordFailure(err, 'Pending write failed:');
+        }
+        recentWriteFailures.clear();
+      };
+      drainRecentFailures();
       let timedOut = false;
       if (typeof timeoutMs === 'number' && timeoutMs > 0) {
         const fastBudget = Math.max(100, Math.min(timeoutMs - 1000, Math.floor(timeoutMs * 0.65)));
-        await Promise.race([
+        const initialSettled = await Promise.race([
           Promise.allSettled([...pendingWrites]),
           new Promise((resolve) => setTimeout(() => {
             timedOut = true;
-            resolve();
+            resolve(null);
           }, fastBudget)),
         ]);
+        if (Array.isArray(initialSettled)) {
+          for (const outcome of initialSettled) {
+            if (outcome.status === 'rejected') {
+              recordFailure(outcome.reason);
+            }
+          }
+        }
         if (timedOut && urgentFlushers.size > 0) {
           const flushTasks = [...urgentFlushers.values()].map((fn) => Promise.resolve().then(() => fn()));
           let urgentTimedOut = false;
@@ -1289,17 +1329,11 @@ function createLauncherBridgeHost({
             }, Math.max(200, timeoutMs - fastBudget))),
           ]);
           if (urgentTimedOut || !Array.isArray(settled)) {
-            const err = new Error('Urgent pending write flush timed out before quit');
-            failures.push(err);
-            if (typeof onError === 'function') onError(err);
-            else console.error('[launcher-bridge]', err.message);
+            recordFailure(new Error('Urgent pending write flush timed out before quit'), 'Urgent pending write flush timed out:');
           } else {
             for (const outcome of settled) {
               if (outcome.status === 'rejected') {
-                const err = outcome.reason instanceof Error ? outcome.reason : new Error(String(outcome.reason));
-                failures.push(err);
-                if (typeof onError === 'function') onError(err);
-                else console.error('[launcher-bridge] Urgent pending write flush failed:', err.message);
+                recordFailure(outcome.reason, 'Urgent pending write flush failed:');
               }
             }
           }
@@ -1308,17 +1342,14 @@ function createLauncherBridgeHost({
         const settled = await Promise.allSettled([...pendingWrites]);
         for (const outcome of settled) {
           if (outcome.status === 'rejected') {
-            const err = outcome.reason instanceof Error ? outcome.reason : new Error(String(outcome.reason));
-            failures.push(err);
-            if (typeof onError === 'function') onError(err);
+            recordFailure(outcome.reason);
           }
         }
       }
       await receiptQueue.catch((err) => {
-        const normalizedErr = err instanceof Error ? err : new Error(String(err));
-        failures.push(normalizedErr);
-        if (typeof onError === 'function') onError(normalizedErr);
+        recordFailure(err, 'Receipt queue flush failed:');
       });
+      drainRecentFailures();
       return {
         ok: failures.length === 0,
         timedOut,

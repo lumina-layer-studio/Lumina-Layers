@@ -184,7 +184,7 @@ test('R6 P0-1: new file save refuses symlink swap to protected directory and pre
   assert.equal(await fs.readFile(path.join(protectedDir, 'a.svg'), 'utf8'), 'KEEP');
 });
 
-test('R6 P0-1: explicit overwrite binds destination handle and never overwrites protected dir on symlink swap', async t => {
+test('R6 P0-1: explicit overwrite stages temp file and never overwrites protected dir on symlink swap', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lumina-r6-overwrite-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const userDir = path.join(root, 'user');
@@ -201,12 +201,13 @@ test('R6 P0-1: explicit overwrite binds destination handle and never overwrites 
   const wrappedFs = {
     ...fs,
     open: async (filePath, flags, mode) => {
-      if (!swapped && path.basename(filePath) === 'a.svg') {
+      const fh = await fs.open(filePath, flags, mode);
+      if (!swapped && path.basename(filePath).startsWith('.lumina-save-')) {
         swapped = true;
         await fs.rename(userDir, backupDir);
         await fs.symlink(protectedDir, userDir);
       }
-      return fs.open(filePath, flags, mode);
+      return fh;
     },
   };
   const result = await saveGeneratedFile(setup({
@@ -218,6 +219,66 @@ test('R6 P0-1: explicit overwrite binds destination handle and never overwrites 
   assert.equal(result.status, 'error');
   assert.equal(result.code, 'forbidden-target');
   assert.equal(await fs.readFile(path.join(protectedDir, 'a.svg'), 'utf8'), 'KEEP');
+});
+
+test('R7 P0-1a: overwrite write failure (ENOSPC) preserves existing OLD target byte-for-byte', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lumina-r7-enospc-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const target = path.join(root, 'a.svg');
+  const oldContent = '<svg xmlns="http://www.w3.org/2000/svg"><text>OLD</text></svg>';
+  await fs.writeFile(target, oldContent, 'utf8');
+
+  const wrappedFs = {
+    ...fs,
+    open: async (filePath, flags, mode) => {
+      const fh = await fs.open(filePath, flags, mode);
+      const origWriteFile = fh.writeFile.bind(fh);
+      fh.writeFile = async () => {
+        const err = new Error('no space left on device');
+        err.code = 'ENOSPC';
+        throw err;
+      };
+      fh._origWriteFile = origWriteFile;
+      return fh;
+    },
+  };
+  const result = await saveGeneratedFile(setup({
+    payload: { purpose: 'svg', filename: 'a.svg', bytes: Buffer.from('<svg>NEW</svg>') },
+    showSaveDialog: async () => ({ canceled: false, filePath: target }),
+    fileSystem: wrappedFs,
+  }));
+  assert.deepEqual(result, { status: 'error', code: 'write-failed' });
+  assert.equal(await fs.readFile(target, 'utf8'), oldContent);
+});
+
+test('R7 P0-1b: overwriting a hard link to an archived library SVG never mutates the library original inode', async t => {
+  const { createHash } = require('node:crypto');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lumina-r7-hardlink-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const libraryDir = path.join(root, 'library', 'objects');
+  const userDir = path.join(root, 'user');
+  await fs.mkdir(libraryDir, { recursive: true });
+  await fs.mkdir(userDir, { recursive: true });
+
+  const archivedSvg = path.join(libraryDir, 'archived.svg');
+  const origBytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>');
+  const origSha = createHash('sha256').update(origBytes).digest('hex');
+  await fs.writeFile(archivedSvg, origBytes);
+
+  const externalHardLink = path.join(userDir, 'a.svg');
+  await fs.link(archivedSvg, externalHardLink);
+
+  const newBytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg>');
+  const result = await saveGeneratedFile(setup({
+    payload: { purpose: 'svg', filename: 'a.svg', bytes: newBytes },
+    showSaveDialog: async () => ({ canceled: false, filePath: externalHardLink }),
+    isForbiddenSaveTarget: (p) => path.resolve(p).startsWith(path.resolve(libraryDir)),
+  }));
+  assert.deepEqual(result, { status: 'saved' });
+  assert.equal(await fs.readFile(externalHardLink, 'utf8'), newBytes.toString('utf8'));
+  const archivedAfter = await fs.readFile(archivedSvg);
+  assert.equal(createHash('sha256').update(archivedAfter).digest('hex'), origSha);
+  assert.equal(archivedAfter.toString('utf8'), origBytes.toString('utf8'));
 });
 
 test('R6 P0-1: failed publish cleanup never deletes a same-named sentinel in a replaced ordinary directory', async t => {

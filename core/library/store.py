@@ -861,6 +861,11 @@ class LibraryStore:
             raise LibraryCorruptedError(
                 f"Invalid enabled flag in library.json ({data.get('enabled')!r}); refusing to overwrite"
             )
+        raw_protocol = data.get("protocol")
+        if not isinstance(raw_protocol, str) or raw_protocol != LIBRARY_PROTOCOL:
+            raise LibraryCorruptedError(
+                f"Invalid protocol in library.json ({raw_protocol!r}); refusing to overwrite"
+            )
         raw_id = data.get("libraryId")
         try:
             library_id = validate_single_segment_uuid(str(raw_id or ""), field_name="libraryId")
@@ -939,7 +944,7 @@ class LibraryStore:
                 raise LibraryCorruptedError(
                     f"Corrupted library.json at {self.meta_path}; refusing to overwrite"
                 ) from exc
-            library_id, _, _, _ = self._parse_library_meta_dict(data, require_writable=True)
+            library_id, _, _, _ = self._parse_library_meta_dict(data, require_writable=False)
             return library_id
 
         db_library_id = self._read_existing_db_library_id()
@@ -1073,17 +1078,31 @@ class LibraryStore:
             if root_fd is not None:
                 os.close(root_fd)
 
-    @staticmethod
-    def _parse_sqlite_version_int(raw_val: Any, *, key: str) -> int:
+    _STRICT_VERSION_INT_RE = re.compile(r"^[0-9]{1,9}$")
+    _REQUIRED_SQLITE_META_KEYS = (
+        "library_id",
+        "schema_version",
+        "min_reader_version",
+        "min_writer_version",
+    )
+
+    @classmethod
+    def _parse_sqlite_version_int(cls, raw_val: Any, *, key: str) -> int:
         if isinstance(raw_val, bool):
             raise LibraryCorruptedError(f"Invalid SQLite library_meta {key} ({raw_val!r})")
         if isinstance(raw_val, int):
             parsed = raw_val
-        elif isinstance(raw_val, str) and raw_val.strip().isdigit():
-            parsed = int(raw_val.strip())
+        elif isinstance(raw_val, str):
+            stripped = raw_val.strip()
+            if not cls._STRICT_VERSION_INT_RE.fullmatch(stripped):
+                raise LibraryCorruptedError(f"Invalid SQLite library_meta {key} ({raw_val!r})")
+            try:
+                parsed = int(stripped)
+            except ValueError as exc:
+                raise LibraryCorruptedError(f"Invalid SQLite library_meta {key} ({raw_val!r})") from exc
         else:
             raise LibraryCorruptedError(f"Invalid SQLite library_meta {key} ({raw_val!r})")
-        if parsed < 1:
+        if parsed < 1 or parsed > 999_999_999:
             raise LibraryCorruptedError(f"Invalid SQLite library_meta {key} ({raw_val!r})")
         return parsed
 
@@ -1093,19 +1112,23 @@ class LibraryStore:
         *,
         require_writable: bool = False,
         expected_library_id: str | None = None,
+        allow_uninitialized: bool = False,
     ) -> None:
         try:
             uv_row = conn.execute("PRAGMA user_version;").fetchone()
         except sqlite3.DatabaseError as exc:
             raise LibraryCorruptedError(f"Failed to read SQLite user_version: {exc}") from exc
-        if uv_row is not None:
-            uv_val = uv_row[0]
-            if isinstance(uv_val, bool) or not isinstance(uv_val, int):
-                raise LibraryCorruptedError(f"Invalid SQLite user_version ({uv_val!r})")
-            if require_writable and uv_val > SUPPORTED_WRITER_VERSION:
-                raise LibraryVersionIncompatibleError(
-                    f"Database user_version={uv_val} exceeds supported v{SUPPORTED_WRITER_VERSION}"
-                )
+        if uv_row is None:
+            raise LibraryCorruptedError("Missing SQLite user_version")
+        uv_val = uv_row[0]
+        if isinstance(uv_val, bool) or not isinstance(uv_val, int):
+            raise LibraryCorruptedError(f"Invalid SQLite user_version ({uv_val!r})")
+        if uv_val < 0 or (not allow_uninitialized and uv_val < 1):
+            raise LibraryCorruptedError(f"Invalid SQLite user_version ({uv_val!r})")
+        if require_writable and uv_val > SUPPORTED_WRITER_VERSION:
+            raise LibraryVersionIncompatibleError(
+                f"Database user_version={uv_val} exceeds supported v{SUPPORTED_WRITER_VERSION}"
+            )
         try:
             rows = conn.execute(
                 """
@@ -1118,6 +1141,13 @@ class LibraryStore:
                 raise LibraryCorruptedError(f"Missing SQLite library_meta table: {exc}") from exc
             raise
         meta = {str(r["key"]): r["value"] for r in rows}
+
+        if not allow_uninitialized:
+            missing_keys = [k for k in self._REQUIRED_SQLITE_META_KEYS if k not in meta]
+            if missing_keys:
+                raise LibraryCorruptedError(
+                    f"Missing required SQLite library_meta key(s): {', '.join(missing_keys)}"
+                )
 
         if "library_id" in meta:
             try:
@@ -1219,8 +1249,44 @@ class LibraryStore:
             self._write_lock.release()
 
     def _init_database_locked(self) -> None:
+        is_existing_db = False
+        try:
+            st = self.db_path.lstat()
+            if stat.S_ISREG(st.st_mode) and st.st_size > 0:
+                is_existing_db = True
+        except FileNotFoundError:
+            is_existing_db = False
+
+        if is_existing_db:
+            conn = self._connect(_BUSY_TIMEOUT_MS, allow_create=False)
+            try:
+                self._validate_sqlite_meta_conn(
+                    conn,
+                    require_writable=False,
+                    expected_library_id=self.library_id,
+                    allow_uninitialized=False,
+                )
+                try:
+                    self.validate_live_metadata(require_writable=True)
+                    self._validate_sqlite_meta_conn(
+                        conn,
+                        require_writable=True,
+                        expected_library_id=self.library_id,
+                        allow_uninitialized=False,
+                    )
+                except LibraryVersionIncompatibleError:
+                    # Reader-compatible, writer-incompatible existing library: stay in read-only mode
+                    # on cold start (matching cached-store behavior) and let write endpoints return 409.
+                    return
+            finally:
+                conn.close()
+
         def _setup(conn: sqlite3.Connection) -> None:
             current_uv = conn.execute("PRAGMA user_version;").fetchone()[0]
+            if isinstance(current_uv, bool) or not isinstance(current_uv, int):
+                raise LibraryCorruptedError(f"Invalid SQLite user_version ({current_uv!r})")
+            if current_uv < 0 or (is_existing_db and current_uv < 1):
+                raise LibraryCorruptedError(f"Invalid SQLite user_version ({current_uv!r})")
             if current_uv > SUPPORTED_WRITER_VERSION:
                 raise LibraryVersionIncompatibleError(
                     f"Database user_version={current_uv} exceeds supported v{SUPPORTED_WRITER_VERSION}"
@@ -1229,13 +1295,23 @@ class LibraryStore:
                 cleaned = stmt.strip()
                 if cleaned:
                     conn.execute(cleaned)
-            self._assert_writer_version_conn(conn)
-            self._assert_reader_version_conn(conn)
+            self._validate_sqlite_meta_conn(
+                conn,
+                require_writable=True,
+                expected_library_id=self.library_id,
+                allow_uninitialized=not is_existing_db,
+            )
+            self._validate_sqlite_meta_conn(
+                conn,
+                require_writable=False,
+                expected_library_id=self.library_id,
+                allow_uninitialized=not is_existing_db,
+            )
             existing_id_row = conn.execute(
                 "SELECT value FROM library_meta WHERE key = 'library_id'"
             ).fetchone()
             if existing_id_row is not None and str(existing_id_row["value"]).lower() != self.library_id.lower():
-                raise LibraryError(
+                raise LibraryCorruptedError(
                     f"Library identity mismatch: library.json={self.library_id}, sqlite={existing_id_row['value']}"
                 )
             conn.execute(
@@ -1902,6 +1978,8 @@ class LibraryStore:
                 prior_reserved_sha = self._find_reserved_object_for_op(resolved_op_id)
 
                 reuse_existing_staging = False
+                frozen_expected_sha: str | None = None
+                frozen_expected_bytes: int | None = None
                 sha256 = ""
                 byte_size = 0
 
@@ -1939,6 +2017,9 @@ class LibraryStore:
                                 )
                             if not explicit_work_id:
                                 resolved_work_id = prior_work_id.strip().lower()
+                        raw_prior_bytes = prior_pending.get("bytes")
+                        if isinstance(raw_prior_bytes, int) and not isinstance(raw_prior_bytes, bool) and raw_prior_bytes >= 0:
+                            frozen_expected_bytes = raw_prior_bytes
 
                     prior_sha_raw = (prior_pending or {}).get("expectedSha256") or prior_reserved_sha
                     prior_sha: str | None = None
@@ -1952,7 +2033,10 @@ class LibraryStore:
                             ) from None
 
                     if prior_sha is not None:
-                        if incoming_sha != prior_sha:
+                        frozen_expected_sha = prior_sha
+                        if incoming_sha != prior_sha or (
+                            frozen_expected_bytes is not None and incoming_size != frozen_expected_bytes
+                        ):
                             # NEVER overwrite prior pending or delete staging A when retrying with B!
                             raise LibraryObjectConflictError(
                                 f"op_id {resolved_op_id} already has an incomplete operation for different content bytes"
@@ -2045,7 +2129,8 @@ class LibraryStore:
                         "summary": summary or {},
                         "createdAt": now,
                     }
-                    self._write_pending_record(resolved_op_id, pending_payload)
+                    if frozen_expected_sha is None:
+                        self._write_pending_record(resolved_op_id, pending_payload)
 
                     candidate_name = f".stage-{resolved_op_id}.{uuid.uuid4().hex[:8]}.tmp"
                     try:
@@ -2056,6 +2141,16 @@ class LibraryStore:
                             root=self.root,
                             dest_identity=staging_dir_id,
                         )
+                        # P0-2: If this op_id already had a frozen digest A (re-staging after missing staging),
+                        # verify the copied candidate matches A byte-for-byte BEFORE publishing or touching pending!
+                        if frozen_expected_sha is not None:
+                            if sha256 != frozen_expected_sha or (
+                                frozen_expected_bytes is not None and byte_size != frozen_expected_bytes
+                            ):
+                                raise LibraryObjectConflictError(
+                                    f"op_id {resolved_op_id} source content changed during re-staging "
+                                    f"(expected {frozen_expected_sha[:12]}, got {sha256[:12]})"
+                                )
                         safe_replace_in_dirs(
                             self.staging_dir,
                             candidate_name,
@@ -2546,6 +2641,20 @@ class LibraryStore:
                         raise LibraryObjectConflictError(
                             f"op_id {resolved_op_id} already has a pending external record for different content bytes"
                         )
+                else:
+                    # P1-5: Digest-less external pending intent -> verify sourceIdentity on the
+                    # EXACT same open file descriptor used for hashing & registration (zero TOCTOU),
+                    # covering both reconciliation recovery and active same-opId retries!
+                    prior_source_identity = prior_pending.get("sourceIdentity")
+                    if isinstance(prior_source_identity, dict):
+                        if not self._verify_external_source_identity_fd(
+                            ext_fh.fileno(),
+                            ext_st,
+                            prior_source_identity,
+                        ):
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} external source identity does not match pending intent"
+                            )
 
             self._write_pending_record(
                 resolved_op_id,
@@ -3218,43 +3327,36 @@ class LibraryStore:
                         stats["unrecoverable_pending"] += 1
                     continue
 
-                # External pending recovery
+                # External pending recovery (P1-5: sourceIdentity is verified inside record_external_delivery
+                # on the exact same open file descriptor used for hashing & registration — zero TOCTOU!)
                 if isinstance(source_path_str, str) and os.path.isfile(source_path_str):
-                    ext_identity_ok = True
-                    source_identity = raw.get("sourceIdentity")
-                    if expected_sha is None and isinstance(source_identity, dict):
-                        ext_identity_ok = self._verify_external_source_identity(
-                            Path(source_path_str),
-                            source_identity,
+                    try:
+                        self.record_external_delivery(
+                            source_path_str,
+                            via=via,
+                            op_id=op_id,
+                            title=raw.get("title"),
+                            mode=raw.get("mode"),
+                            work_id=raw.get("workId"),
+                            task_id=raw.get("taskId"),
+                            project_id=raw.get("projectId"),
+                            revision_id=raw.get("revisionId"),
+                            base_revision_id=raw.get("baseRevisionId"),
+                            dirty_draft=bool(raw.get("dirtyDraft", False)),
+                            expected_sha256=expected_sha,
+                            format_hint=raw.get("format"),
+                            kind=raw.get("kind"),
+                            source=str(raw.get("source") or "lumina"),
+                            summary=raw.get("summary") if isinstance(raw.get("summary"), dict) else None,
+                            _already_claimed=True,
                         )
-                    if ext_identity_ok:
-                        try:
-                            self.record_external_delivery(
-                                source_path_str,
-                                via=via,
-                                op_id=op_id,
-                                title=raw.get("title"),
-                                mode=raw.get("mode"),
-                                work_id=raw.get("workId"),
-                                task_id=raw.get("taskId"),
-                                project_id=raw.get("projectId"),
-                                revision_id=raw.get("revisionId"),
-                                base_revision_id=raw.get("baseRevisionId"),
-                                dirty_draft=bool(raw.get("dirtyDraft", False)),
-                                expected_sha256=expected_sha,
-                                format_hint=raw.get("format"),
-                                kind=raw.get("kind"),
-                                source=str(raw.get("source") or "lumina"),
-                                summary=raw.get("summary") if isinstance(raw.get("summary"), dict) else None,
-                                _already_claimed=True,
-                            )
-                            stats["reconciled_deliveries"] += 1
-                            continue
-                        except (LibraryTransientConflictError, LibraryVersionIncompatibleError, sqlite3.OperationalError):
-                            stats["deferred_transient"] += 1
-                            continue
-                        except Exception:
-                            pass
+                        stats["reconciled_deliveries"] += 1
+                        continue
+                    except (LibraryTransientConflictError, LibraryVersionIncompatibleError, sqlite3.OperationalError):
+                        stats["deferred_transient"] += 1
+                        continue
+                    except Exception:
+                        pass
 
                 self._quarantine_file(pending_file, f"unrecoverable_ext_{op_id}")
                 stats["unrecoverable_pending"] += 1
@@ -3275,9 +3377,25 @@ class LibraryStore:
             if not entry_name.endswith(".tmp"):
                 continue
             stem = entry_name[:-4]
-            try:
-                tmp_op_id = validate_single_segment_uuid(stem)
-            except ValueError:
+            # P1-1: Recognize active `.stage-<opId>.<hex>.tmp` and `.recover-<opId>.<hex>.tmp`
+            # candidates and ALWAYS acquire the owning op lock before deleting!
+            tmp_op_id: str | None = None
+            is_prefixed_candidate = False
+            if stem.startswith(".stage-") or stem.startswith(".recover-"):
+                is_prefixed_candidate = True
+                prefix_len = len(".stage-") if stem.startswith(".stage-") else len(".recover-")
+                op_part = stem[prefix_len:].split(".", 1)[0]
+                try:
+                    tmp_op_id = validate_single_segment_uuid(op_part)
+                except ValueError:
+                    tmp_op_id = None
+            else:
+                try:
+                    tmp_op_id = validate_single_segment_uuid(stem)
+                except ValueError:
+                    tmp_op_id = None
+
+            if tmp_op_id is None:
                 try:
                     if safe_unlink_in_dir(
                         self.staging_dir,
@@ -3292,16 +3410,17 @@ class LibraryStore:
                 continue
             if tmp_op_id in active_ops:
                 continue
-            try:
-                safe_lstat_in_dir(
-                    self.pending_dir,
-                    f"{tmp_op_id}.json",
-                    root=self.root,
-                    expected_identity=pending_dir_id,
-                )
-                continue  # Pending JSON exists -> owned by pending record
-            except FileNotFoundError:
-                pass
+            if not is_prefixed_candidate:
+                try:
+                    safe_lstat_in_dir(
+                        self.pending_dir,
+                        f"{tmp_op_id}.json",
+                        root=self.root,
+                        expected_identity=pending_dir_id,
+                    )
+                    continue  # Pending JSON exists -> owned by pending record
+                except FileNotFoundError:
+                    pass
             with self._claim_op(tmp_op_id, blocking=False) as claimed:
                 if not claimed:
                     active_ops.add(tmp_op_id)
@@ -3450,12 +3569,12 @@ class LibraryStore:
         return stats
 
     @staticmethod
-    def _verify_external_source_identity(source_path: Path, source_identity: dict[str, Any]) -> bool:
-        """Verify an external pending file against its captured stat + head sample identity."""
-        try:
-            fd, st = open_verified_regular_file(source_path)
-        except (OSError, ValueError):
-            return False
+    def _verify_external_source_identity_fd(
+        fd: int,
+        st: os.stat_result,
+        source_identity: dict[str, Any],
+    ) -> bool:
+        """Verify an already-open external file fd against its captured stat + head sample identity."""
         try:
             exp_size = source_identity.get("size")
             if isinstance(exp_size, int) and st.st_size != exp_size:
@@ -3473,7 +3592,15 @@ class LibraryStore:
             if isinstance(exp_head_sha, str) and exp_head_sha:
                 sample_bytes = source_identity.get("headSampleBytes")
                 sample_len = int(sample_bytes) if isinstance(sample_bytes, int) and sample_bytes >= 0 else min(st.st_size, 64 * 1024)
-                buf = os.pread(fd, sample_len, 0) if hasattr(os, "pread") else os.read(fd, sample_len)
+                if hasattr(os, "pread"):
+                    buf = os.pread(fd, sample_len, 0)
+                else:
+                    prev_pos = os.lseek(fd, 0, os.SEEK_CUR)
+                    try:
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        buf = os.read(fd, sample_len)
+                    finally:
+                        os.lseek(fd, prev_pos, os.SEEK_SET)
                 if len(buf) != sample_len:
                     return False
                 if hashlib.sha256(buf).hexdigest().lower() != exp_head_sha.lower():
@@ -3481,6 +3608,16 @@ class LibraryStore:
             return True
         except (OSError, ValueError):
             return False
+
+    @classmethod
+    def _verify_external_source_identity(cls, source_path: Path, source_identity: dict[str, Any]) -> bool:
+        """Verify an external pending file against its captured stat + head sample identity."""
+        try:
+            fd, st = open_verified_regular_file(source_path)
+        except (OSError, ValueError):
+            return False
+        try:
+            return cls._verify_external_source_identity_fd(fd, st, source_identity)
         finally:
             os.close(fd)
 

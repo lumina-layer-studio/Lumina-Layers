@@ -540,11 +540,14 @@ def reopen_library_asset_in_slicer(
         if claim_outcome in {"in_progress", "dispatch_unknown"}:
             return JSONResponse(
                 status_code=409,
-                content=SlicerLaunchResponse(
-                    status="error",
-                    message="该重开请求正在执行或上次状态未知，已阻止重复启动。",
-                    library_delivery=delivery_payload,
-                ).model_dump(),
+                content={
+                    **SlicerLaunchResponse(
+                        status="error",
+                        message="该重开请求正在执行或上次状态未知，已阻止重复启动。",
+                        library_delivery=delivery_payload,
+                    ).model_dump(),
+                    "code": "library_object_conflict",
+                },
             )
 
     slicers, slicer_available = resolve_available_slicers(request.slicer_id, request.slicer_path)
@@ -660,11 +663,14 @@ def reopen_library_asset_in_slicer(
         delivery_payload = _safe_update_dispatch_state(store, reopen_delivery, "launch_failed", request.slicer_id)
         return JSONResponse(
             status_code=409,
-            content=SlicerLaunchResponse(
-                status="error",
-                message="切片器隔离副本在启动前发生变更，已中止启动。",
-                library_delivery=delivery_payload,
-            ).model_dump(),
+            content={
+                **SlicerLaunchResponse(
+                    status="error",
+                    message="切片器隔离副本在启动前发生变更，已中止启动。",
+                    library_delivery=delivery_payload,
+                ).model_dump(),
+                "code": "library_object_conflict",
+            },
         )
 
     try:

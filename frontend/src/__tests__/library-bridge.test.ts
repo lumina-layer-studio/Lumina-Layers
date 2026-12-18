@@ -470,4 +470,55 @@ describe("attachLauncherImageImportBridge", () => {
     useConverterStore.setState({ downloadUrl: null, threemfDiskPath: null });
     expect(useConverterStore.getState().generatedArtifactSource).toBeNull();
   });
+
+  it("R7 P1-4: failed openDraftFromImage preserves other workspaces (e.g. vectorizerStore imageFile and num_colors)", async () => {
+    const { useConverterStore } = await import("../stores/converter");
+    const { useVectorizerStore } = await import("../stores/vectorizerStore");
+    const { useProjectUi, openDraftFromImage } = await import("../project/controller");
+
+    const validPngBytes = new Uint8Array([
+      137, 80, 78, 71, 13, 10, 26, 10,
+      0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137,
+      0, 0, 0, 10, 73, 68, 65, 84, 120, 156, 99, 0, 1, 0, 0, 5, 0, 1, 13, 10, 45, 180,
+      0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ]);
+    const catFile = new File([validPngBytes], "cat.png", { type: "image/png" });
+    const otherFile = new File([validPngBytes], "other.png", { type: "image/png" });
+
+    useConverterStore.setState({ imageFile: catFile, enable_cloisonne: true });
+    useVectorizerStore.setState({
+      imageFile: otherFile,
+      params: { ...useVectorizerStore.getState().params, num_colors: 7 },
+    });
+    useProjectUi.setState({
+      name: "cat",
+      activeWorkId: "550e8400-e29b-41d4-a716-446655440000",
+    });
+
+    const origSetImageFile = useConverterStore.getState().setImageFile;
+    useConverterStore.setState({
+      setImageFile: () => {
+        throw new Error("injected setImageFile failure");
+      },
+    });
+    try {
+      await expect(
+        openDraftFromImage({
+          ...samplePayload,
+          bytes: validPngBytes,
+          requestId: "req-r7-p1-4-fail",
+          filename: "next.png",
+          workId: "880e8400-e29b-41d4-a716-446655440000",
+        }),
+      ).rejects.toThrow("injected setImageFile failure");
+
+      // Converter AND other workspaces (vectorizer) MUST remain completely intact on failure
+      expect(useConverterStore.getState().imageFile?.name).toBe("cat.png");
+      expect(useConverterStore.getState().enable_cloisonne).toBe(true);
+      expect(useVectorizerStore.getState().imageFile?.name).toBe("other.png");
+      expect(useVectorizerStore.getState().params.num_colors).toBe(7);
+    } finally {
+      useConverterStore.setState({ setImageFile: origSetImageFile });
+    }
+  });
 });

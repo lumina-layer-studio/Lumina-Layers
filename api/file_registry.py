@@ -346,8 +346,15 @@ class FileRegistry:
                         return True  # A different file has already taken this name.
 
                 # P0-3: Isolate pending unlinks inside a same-volume 0700 private trash subdirectory
-                # bound by trash_fd so another process sharing the parent directory cannot swap the
-                # random unlink name between rename and unlink.
+                # bound by trash_fd (O_DIRECTORY | O_NOFOLLOW + uid/device/0700 verification).
+                # Security contract & POSIX single-UID boundary:
+                # - Protects against concurrent parent-directory writers (renaming/replacing files in
+                #   the shared parent dir, pre-placing a same-named file in the parent dir, or planting
+                #   a symlink at `.lumina-registry-trash`) and isolates cross-OS-user writers via 0700.
+                # - POSIX provides no atomic `unlink-if-inode-matches` syscall; therefore, a malicious
+                #   or out-of-protocol process running under the SAME OS UID with direct write access
+                #   inside the private 0700 trash directory lies outside the single-UID OS boundary
+                #   (same boundary as managed object commit and slicer handoff).
                 trash_dir_name = ".lumina-registry-trash"
                 trash_fd: int | None = None
                 try:

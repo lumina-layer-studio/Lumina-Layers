@@ -279,56 +279,23 @@ async function safeAtomicWrite(
   const realTarget = path.join(realDir, filename);
   await assertTargetNotSymlink(realTarget);
 
-  if (!allowOverwrite) {
-    // P0-1: Direct exclusive creation (O_CREAT | O_EXCL | O_NOFOLLOW) avoids creating a
-    // temp file and eliminates the post-link temp-unlink path race completely.
-    const exclFlags =
-      fs.constants.O_CREAT |
-      fs.constants.O_EXCL |
-      fs.constants.O_WRONLY |
-      (fs.constants.O_NOFOLLOW || 0);
-    let handle;
-    let created = false;
-    let fileIdentity = null;
-    try {
-      handle = await fs.promises.open(realTarget, exclFlags, 0o600);
-      created = true;
-      fileIdentity = statIdentity(await handle.stat());
-      await handle.writeFile(bytes);
-      await handle.sync();
-      await handle.close();
-      handle = null;
-
-      await ensureSafeDirectory(dirPath, { trustedRoot, dirIdentities, create: false, env });
-      const dstStat = await fs.promises.lstat(realTarget);
-      if (dstStat.isSymbolicLink() || !dstStat.isFile() || statIdentity(dstStat) !== fileIdentity) {
-        throw new Error(`Destination identity mismatch after exclusive create: ${realTarget}`);
-      }
-      created = false;
-      return;
-    } finally {
-      if (handle) await handle.close();
-      if (created) {
-        await safeRemoveFile(realTarget, {
-          trustedRoot,
-          dirIdentities,
-          expectedFileIdentity: fileIdentity,
-          env,
-        }).catch(() => {});
-      }
-    }
-  }
-
   const entropy = randomBytes(16).toString('hex');
   const tmpName = tempPrefix
     ? `.${tempPrefix}.${entropy}.tmp`
     : `.${filename}.${entropy}.tmp`;
   const temporary = path.join(realDir, tmpName);
+  const exclFlags =
+    fs.constants.O_CREAT |
+    fs.constants.O_EXCL |
+    fs.constants.O_WRONLY |
+    (fs.constants.O_NOFOLLOW || 0);
   let handle;
   let created = false;
   let tmpIdentity = null;
   try {
-    handle = await fs.promises.open(temporary, 'wx', 0o600);
+    // P1-2: Always write and fsync into a dot-prefixed temp file first so readers scanning
+    // final filenames (e.g. pending <opId>.json) never observe a 0-byte or partial record.
+    handle = await fs.promises.open(temporary, exclFlags, 0o600);
     created = true;
     tmpIdentity = statIdentity(await handle.stat());
     await handle.writeFile(bytes);
@@ -340,9 +307,28 @@ async function safeAtomicWrite(
     await ensureSafeDirectory(dirPath, { trustedRoot, dirIdentities, create: false, env });
     const tmpStat = await fs.promises.lstat(temporary);
     if (tmpStat.isSymbolicLink() || !tmpStat.isFile() || statIdentity(tmpStat) !== tmpIdentity) {
-      throw new Error(`Temporary file identity changed before rename: ${temporary}`);
+      throw new Error(`Temporary file identity changed before publish: ${temporary}`);
     }
     await assertTargetNotSymlink(realTarget);
+    if (!allowOverwrite) {
+      // Non-overwriting atomic publish: fails with EEXIST if target already exists,
+      // and makes the complete, fsynced payload visible in one atomic directory-entry link.
+      await fs.promises.link(temporary, realTarget);
+      await ensureSafeDirectory(dirPath, { trustedRoot, dirIdentities, create: false, env });
+      const dstStat = await fs.promises.lstat(realTarget);
+      if (dstStat.isSymbolicLink() || !dstStat.isFile() || statIdentity(dstStat) !== tmpIdentity) {
+        throw new Error(`Destination identity mismatch after link: ${realTarget}`);
+      }
+      // Best-effort verified cleanup of the dot-prefixed temp link
+      await safeRemoveFile(path.join(dirPath, tmpName), {
+        trustedRoot,
+        dirIdentities,
+        expectedFileIdentity: tmpIdentity,
+        env,
+      }).catch(() => {});
+      created = false;
+      return;
+    }
     await fs.promises.rename(temporary, realTarget);
     created = false;
     await ensureSafeDirectory(dirPath, { trustedRoot, dirIdentities, create: false, env });
@@ -353,7 +339,7 @@ async function safeAtomicWrite(
   } finally {
     if (handle) await handle.close();
     if (created) {
-      await safeRemoveFile(temporary, {
+      await safeRemoveFile(path.join(dirPath, tmpName), {
         trustedRoot,
         dirIdentities,
         expectedFileIdentity: tmpIdentity,

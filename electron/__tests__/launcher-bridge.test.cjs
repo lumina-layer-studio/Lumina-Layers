@@ -1115,19 +1115,37 @@ test('R6 P1-8: flushPendingWrites reports urgent persistence failure instead of 
   }
 });
 
-test('R6 P0-1: safeAtomicWrite with allowOverwrite=false uses direct O_EXCL without temp-file unlink', async () => {
+test('R7 P1-2: safeAtomicWrite with allowOverwrite=false stages dot-prefixed temp before atomic link and rejects EEXIST', async () => {
   const { safeAtomicWrite } = require('../safe-fs.cjs');
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-r6-safefs-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-r7-safefs-'));
   try {
     const targetDir = path.join(tmp, 'pending');
     fs.mkdirSync(targetDir, { recursive: true });
     const targetPath = path.join(targetDir, 'op1.json');
-    await safeAtomicWrite(targetPath, Buffer.from('{"ok":true}'), {
-      trustedRoot: tmp,
-      allowOverwrite: false,
-    });
+    const origOpen = fs.promises.open;
+    let sawTargetBeforeWrite = false;
+    let sawDotTempOpen = false;
+    fs.promises.open = async (p, flags, mode) => {
+      if (path.dirname(p) === fs.realpathSync(targetDir)) {
+        if (path.basename(p).startsWith('.')) {
+          sawDotTempOpen = true;
+          sawTargetBeforeWrite = fs.existsSync(targetPath);
+        }
+      }
+      return origOpen.call(fs.promises, p, flags, mode);
+    };
+    try {
+      await safeAtomicWrite(targetPath, Buffer.from('{"ok":true}'), {
+        trustedRoot: tmp,
+        allowOverwrite: false,
+      });
+    } finally {
+      fs.promises.open = origOpen;
+    }
+    assert.equal(sawDotTempOpen, true, 'must write to a dot-prefixed temp file first');
+    assert.equal(sawTargetBeforeWrite, false, 'final .json must not exist before content is written and synced');
     assert.equal(fs.readFileSync(targetPath, 'utf8'), '{"ok":true}');
-    // Must reject overwriting pre-existing target with EEXIST
+    // Must reject overwriting pre-existing target with EEXIST and leave no stray temp files
     await assert.rejects(
       () => safeAtomicWrite(targetPath, Buffer.from('{"ok":false}'), {
         trustedRoot: tmp,
@@ -1136,6 +1154,67 @@ test('R6 P0-1: safeAtomicWrite with allowOverwrite=false uses direct O_EXCL with
       (err) => err && err.code === 'EEXIST',
     );
     assert.equal(fs.readFileSync(targetPath, 'utf8'), '{"ok":true}');
+    assert.deepEqual(fs.readdirSync(targetDir), ['op1.json']);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('R7 P1-6: fast-failing indexExternalSave before quit is reported by flushPendingWrites({ timeoutMs }) and never swallowed', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-r7-fast-fail-'));
+  try {
+    const libV1 = path.join(tmp, 'library', 'v1');
+    fs.mkdirSync(libV1, { recursive: true });
+    // Occupy pending path with a regular file so fallback pending write fails immediately
+    fs.writeFileSync(path.join(libV1, 'pending'), 'BLOCKER');
+    const host = createLauncherBridgeHost({
+      app: { getPath: () => tmp },
+      ipcMain: { handle: () => {} },
+      getWindow: () => null,
+      getTrustedUrl: () => null,
+      getBackendOrigin: () => 'http://127.0.0.1:1',
+      fetchImpl: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+      env: { LUMINA_LIBRARY_ROOT: libV1 },
+    });
+    const externalSaved = path.join(tmp, 'model.3mf');
+    fs.writeFileSync(externalSaved, 'MODEL-DATA');
+
+    const indexJob = (async () => {
+      await host.indexExternalSave({
+        externalPath: externalSaved,
+        via: 'electron_download',
+        opId: '990e8400-e29b-41d4-a716-446655440077',
+        title: 'fast-fail-download',
+      });
+    })();
+    host.trackPendingWrite(indexJob, {
+      onUrgentFlush: async () => {
+        await host.writePendingExternalRecord({
+          externalPath: externalSaved,
+          via: 'electron_download',
+          opId: '990e8400-e29b-41d4-a716-446655440077',
+          title: 'fast-fail-download',
+        });
+      },
+    });
+    // Wait 10ms so fast failure settles before flushPendingWrites (simulating 4ms quit)
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(host.hasPendingWrites(), true, 'hasPendingWrites must remain true until failures are flushed');
+    const errors = [];
+    const result = await host.flushPendingWrites({
+      timeoutMs: 5500,
+      onError: (err) => errors.push(err),
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.timedOut, false);
+    assert.ok(result.failures.length >= 1, 'failures must expose the fast-fail error');
+    assert.ok(errors.length >= 1, 'onError callback must be invoked');
+
+    // Also verify main.cjs no longer swallows indexJob rejections with an empty .catch(() => {})
+    const mainSource = fs.readFileSync(path.join(__dirname, '..', 'main.cjs'), 'utf8');
+    assert.doesNotMatch(mainSource, /launcherBridge\.indexExternalSave[\s\S]{0,200}\.catch\(\(\)\s*=>\s*\{\}\)/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

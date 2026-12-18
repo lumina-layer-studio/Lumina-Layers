@@ -839,11 +839,16 @@ function createWindow() {
             }
             if (indexedOrPersisted) return;
             indexedOrPersisted = true;
-            await launcherBridge.indexExternalSave({
-              ...basePayload,
-              ...(expectedSha256 ? { expectedSha256 } : {}),
-            });
-          })().catch(() => {});
+            try {
+              await launcherBridge.indexExternalSave({
+                ...basePayload,
+                ...(expectedSha256 ? { expectedSha256 } : {}),
+              });
+            } catch (err) {
+              logErr(`Download library indexing/pending persistence failed for ${downloadOpId}: ${err?.message || err}`);
+              throw err;
+            }
+          })();
           launcherBridge.trackPendingWrite(indexJob, {
             onUrgentFlush: async () => {
               if (indexedOrPersisted) return;

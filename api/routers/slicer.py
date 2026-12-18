@@ -534,20 +534,26 @@ def launch_slicer_endpoint(
             if claim_outcome == "in_progress":
                 return JSONResponse(
                     status_code=409,
-                    content=SlicerLaunchResponse(
-                        status="error",
-                        message="该交付正在启动切片软件，请勿重复提交。",
-                        library_delivery=delivery_payload,
-                    ).model_dump(),
+                    content={
+                        **SlicerLaunchResponse(
+                            status="error",
+                            message="该交付正在启动切片软件，请勿重复提交。",
+                            library_delivery=delivery_payload,
+                        ).model_dump(),
+                        "code": "library_object_conflict",
+                    },
                 )
             if claim_outcome == "dispatch_unknown":
                 return JSONResponse(
                     status_code=409,
-                    content=SlicerLaunchResponse(
-                        status="error",
-                        message="上次启动切片软件的结果未知，已阻止自动重复启动。",
-                        library_delivery=delivery_payload,
-                    ).model_dump(),
+                    content={
+                        **SlicerLaunchResponse(
+                            status="error",
+                            message="上次启动切片软件的结果未知，已阻止自动重复启动。",
+                            library_delivery=delivery_payload,
+                        ).model_dump(),
+                        "code": "library_object_conflict",
+                    },
                 )
 
         # Get fresh slicer list (even if slicer is missing, canonical original is already saved!)
@@ -628,11 +634,14 @@ def launch_slicer_endpoint(
             )
             return JSONResponse(
                 status_code=409,
-                content=SlicerLaunchResponse(
-                    status="error",
-                    message=SLICER_LAUNCH_COPY_FAILED_MESSAGE,
-                    library_delivery=delivery_payload,
-                ).model_dump(),
+                content={
+                    **SlicerLaunchResponse(
+                        status="error",
+                        message=SLICER_LAUNCH_COPY_FAILED_MESSAGE,
+                        library_delivery=delivery_payload,
+                    ).model_dump(),
+                    "code": "library_object_conflict",
+                },
             )
 
     # Attempt external slicer launch (decoupled from subsequent DB status update)

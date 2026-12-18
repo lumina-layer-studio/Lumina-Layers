@@ -400,6 +400,23 @@ def test_schema_version_incompatible_refuses_write_without_overwriting(tmp_path:
     finally:
         conn.close()
 
+    # Cold start with min_writer_version=99 (min_reader_version=1) stays read-compatible without overwriting DB,
+    # matching cached-store behavior, while refusing all writes with LibraryVersionIncompatibleError.
+    ro_store = LibraryStore(lib_root, cache_root=tmp_path / "cache", forbidden_roots=(tmp_path / "output",))
+    assert ro_store.list_works()["items"] == []
+    with pytest.raises(LibraryVersionIncompatibleError):
+        ro_store.reconcile_pending()
+
+    conn = sqlite3.connect(str(store.db_path))
+    try:
+        row = conn.execute("SELECT value FROM library_meta WHERE key = 'min_writer_version'").fetchone()
+        assert row is not None and row[0] == "99"
+        conn.execute("UPDATE library_meta SET value = '99' WHERE key = 'min_reader_version'")
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Cold start with min_reader_version=99 fails closed immediately.
     with pytest.raises(LibraryVersionIncompatibleError):
         LibraryStore(lib_root, cache_root=tmp_path / "cache", forbidden_roots=(tmp_path / "output",))
 

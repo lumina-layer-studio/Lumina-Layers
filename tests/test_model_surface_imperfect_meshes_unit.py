@@ -2587,3 +2587,227 @@ def test_r8_holed_even_odd_pattern_real_3mf_export_readback(tmp_path):
     finally:
         out_3mf.unlink(missing_ok=True)
         artwork_path.unlink(missing_ok=True)
+
+
+def test_r9_p1_1_foreign_shell_near_clearance_and_thin_sheet_rejected(tmp_path):
+    """R9 P1-1: Independent shells at 0.001/0.003 mm clearance and 0.001 mm thin sheet are rejected."""
+
+    svg_path = tmp_path / "offset_p1_1.svg"
+    svg_path.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
+        '<path d="M4 0.5H6V7.7H4Z" fill="#ff0000"/></svg>',
+        encoding="utf-8",
+    )
+    plate = trimesh.creation.box(extents=(20.0, 20.0, 2.0))
+    top_faces = np.flatnonzero(
+        (plate.face_normals[:, 2] > 0.99)
+        & (np.abs(plate.triangles_center[:, 2] - 1.0) < 1e-4)
+    )
+    top_face_index = int(top_faces[0])
+
+    # 1) 0.001 mm clearance independent shell at (0.7, 4.6, 1.251)
+    shell_001 = trimesh.creation.box(extents=(0.8, 0.8, 0.5)).apply_translation(
+        (0.7, 4.6, 1.251)
+    )
+    stl_001 = tmp_path / "foreign_gap_001.stl"
+    trimesh.util.concatenate([plate, shell_001]).export(stl_001)
+    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
+        _run_r8_overlay_export(
+            stl_path=stl_001,
+            svg_path=svg_path,
+            face_index=top_face_index,
+            pocket_depth_mm=0.4,
+        )
+
+    # 2) 0.003 mm clearance independent shell at (0.7, 4.6, 1.253)
+    shell_003 = trimesh.creation.box(extents=(0.8, 0.8, 0.5)).apply_translation(
+        (0.7, 4.6, 1.253)
+    )
+    stl_003 = tmp_path / "foreign_gap_003.stl"
+    trimesh.util.concatenate([plate, shell_003]).export(stl_003)
+    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
+        _run_r8_overlay_export(
+            stl_path=stl_003,
+            svg_path=svg_path,
+            face_index=top_face_index,
+            pocket_depth_mm=0.4,
+        )
+
+    # 3) 2x5x0.001 thin sheet at (0, 2, 1.001)
+    thin_sheet = trimesh.creation.box(extents=(2.0, 5.0, 0.001)).apply_translation(
+        (0.0, 2.0, 1.001)
+    )
+    stl_thin = tmp_path / "foreign_thin_sheet.stl"
+    trimesh.util.concatenate([plate, thin_sheet]).export(stl_thin)
+    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
+        _run_r8_overlay_export(
+            stl_path=stl_thin,
+            svg_path=svg_path,
+            face_index=top_face_index,
+            pocket_depth_mm=0.4,
+        )
+
+
+def test_r9_p1_2_steep_v_groove_blind_slot_threshold_pairs_and_3mf_readback(tmp_path):
+    """R9 P1-2: Steep V-groove blind slots below -0.01 normal threshold are caught without perforating 3MF."""
+    from pathlib import Path
+    from core.model_surface.validation import MODEL_SURFACE_INSUFFICIENT_THICKNESS
+
+    svg_path = tmp_path / "offset_v_slot.svg"
+    svg_path.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
+        '<path d="M4 0.5H6V7.7H4Z" fill="#ff0000"/></svg>',
+        encoding="utf-8",
+    )
+
+    # Pair 1: 20x20x2 plate with V-slot w=0.016 (nw ≈ -0.008889) and w=0.024 (nw ≈ -0.013332),
+    # both leaving 0.30 mm top wall (< 0.42 mm required) -> both must reject.
+    for half_w in (0.016, 0.024):
+        pts = [
+            [0.7 + dx, y, z]
+            for y in (-4.0, 8.0)
+            for dx, z in ((-half_w, -1.1), (half_w, -1.1), (0.0, 0.7))
+        ]
+        slot_mesh = trimesh.boolean.difference(
+            [
+                trimesh.creation.box(extents=(20.0, 20.0, 2.0)),
+                trimesh.convex.convex_hull(np.array(pts)),
+            ],
+            engine="manifold",
+        )
+        top_faces = np.flatnonzero(
+            (slot_mesh.face_normals[:, 2] > 0.99)
+            & (np.abs(slot_mesh.triangles_center[:, 2] - 1.0) < 1e-4)
+        )
+        stl_slot = tmp_path / f"v_slot_w_{half_w}.stl"
+        slot_mesh.export(stl_slot)
+        with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_INSUFFICIENT_THICKNESS):
+            _run_r8_overlay_export(
+                stl_path=stl_slot,
+                svg_path=svg_path,
+                face_index=int(top_faces[0]),
+                pocket_depth_mm=0.4,
+            )
+
+    # Pair 2: Scaled 20x20x60 box centered at (0, 0, -29), w=0.5, bottom z=-60:
+    # 0.30 mm remaining top wall must reject; 0.43 mm remaining top wall must pass with 0.0 perforation.
+    box60 = trimesh.creation.box(extents=(20.0, 20.0, 60.0)).apply_translation(
+        (0.0, 0.0, -29.0)
+    )
+    pts_030 = [
+        [0.7 + dx, y, z]
+        for y in (-4.0, 8.0)
+        for dx, z in ((-0.5, -60.0), (0.5, -60.0), (0.0, 0.70))
+    ]
+    mesh_030 = trimesh.boolean.difference(
+        [box60, trimesh.convex.convex_hull(np.array(pts_030))],
+        engine="manifold",
+    )
+    top_030 = np.flatnonzero(
+        (mesh_030.face_normals[:, 2] > 0.99)
+        & (np.abs(mesh_030.triangles_center[:, 2] - 1.0) < 1e-4)
+    )
+    stl_60_030 = tmp_path / "v_slot_60_rem030.stl"
+    mesh_030.export(stl_60_030)
+    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_INSUFFICIENT_THICKNESS):
+        _run_r8_overlay_export(
+            stl_path=stl_60_030,
+            svg_path=svg_path,
+            face_index=int(top_030[0]),
+            pocket_depth_mm=0.4,
+        )
+
+    pts_043 = [
+        [0.7 + dx, y, z]
+        for y in (-4.0, 8.0)
+        for dx, z in ((-0.5, -60.0), (0.5, -60.0), (0.0, 0.57))
+    ]
+    mesh_043 = trimesh.boolean.difference(
+        [box60, trimesh.convex.convex_hull(np.array(pts_043))],
+        engine="manifold",
+    )
+    top_043 = np.flatnonzero(
+        (mesh_043.face_normals[:, 2] > 0.99)
+        & (np.abs(mesh_043.triangles_center[:, 2] - 1.0) < 1e-4)
+    )
+    stl_60_043 = tmp_path / "v_slot_60_rem043.stl"
+    mesh_043.export(stl_60_043)
+    result, artwork_path = _run_r8_overlay_export(
+        stl_path=stl_60_043,
+        svg_path=svg_path,
+        face_index=int(top_043[0]),
+        pocket_depth_mm=0.4,
+    )
+    out_3mf = Path(result["threemf_path"])
+    try:
+        assert out_3mf.exists()
+        pat_area, occluded_area, through_hole_area = _measure_3mf_occlusion_and_perforation(
+            out_3mf
+        )
+        assert pat_area == pytest.approx(57.6, abs=0.2)
+        assert occluded_area == 0.0
+        assert through_hole_area == 0.0
+    finally:
+        out_3mf.unlink(missing_ok=True)
+        artwork_path.unlink(missing_ok=True)
+
+
+def test_r9_p1_3_dispersed_1600_blocks_49152_faces_thickness_performance():
+    """R9 P1-3: 1,600 dispersed pattern blocks on a 49,152-face plate stay fast and safe."""
+    import time
+    import shapely.geometry as sg
+    from core.model_surface.assembly import _available_surface_depth_mm
+
+    sub_plate = trimesh.creation.box(extents=(20.0, 20.0, 2.0))
+    for _ in range(6):
+        sub_plate = sub_plate.subdivide()
+    assert len(sub_plate.faces) == 49152
+
+    top_faces = tuple(
+        int(i)
+        for i in np.flatnonzero(
+            (sub_plate.face_normals[:, 2] > 0.99)
+            & (np.abs(sub_plate.triangles_center[:, 2] - 1.0) < 1e-4)
+        )
+    )
+    footprint = build_surface_footprint(sub_plate, top_faces)
+
+    step = 20.0 / 40.0
+    half = step * 0.3
+    squares = [
+        sg.box(
+            -10.0 + (ix + 0.5) * step - half,
+            -10.0 + (iy + 0.5) * step - half,
+            -10.0 + (ix + 0.5) * step + half,
+            -10.0 + (iy + 0.5) * step + half,
+        )
+        for ix in range(40)
+        for iy in range(40)
+    ]
+    dispersed = sg.MultiPolygon(squares)
+
+    t0 = time.perf_counter()
+    depth = _available_surface_depth_mm(
+        sub_plate,
+        footprint,
+        pocket_depth_mm=0.4,
+        polygon=dispersed,
+    )
+    elapsed = time.perf_counter() - t0
+    assert depth == pytest.approx(2.0, abs=1e-4)
+    assert elapsed < 1.0
+
+    # Verify per-component safety check is preserved: a tiny foreign shell over one block is rejected.
+    target_cx = -10.0 + (37 + 0.5) * step
+    target_cy = -10.0 + (29 + 0.5) * step
+    intruder = trimesh.creation.box(extents=(0.2, 0.2, 0.5)).apply_translation(
+        (target_cx, target_cy, 1.251)
+    )
+    combined = trimesh.util.concatenate([sub_plate, intruder])
+    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
+        _available_surface_depth_mm(
+            combined,
+            footprint,
+            pocket_depth_mm=0.4,
+            polygon=dispersed,
+        )

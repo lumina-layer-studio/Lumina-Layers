@@ -7,6 +7,7 @@ import {
   validateCustomSlicerPath as apiValidateCustomSlicerPath,
 } from "../api/slicer";
 import { useProjectSessionStore } from "./projectSessionStore";
+import { readConverterArtifactSource } from "./generatedArtifactInvalidation";
 import { useSettingsStore } from "./settingsStore";
 import { useProjectUi } from "../project/controller";
 import {
@@ -362,9 +363,14 @@ export const useSlicerStore = create<SlicerState & SlicerActions>(
             ? settingsState.customSlicerPath
             : undefined;
         const source = artifactSource.trim();
-        // P1-9: Always read provenance frozen when this generated artifact landed;
-        // never re-attribute an older artifact to a later saved revision or session!
-        const provenance = state.freezeArtifactProvenance(source, context);
+        // P1-9: Always prefer provenance frozen directly on converter state when this artifact
+        // landed (immune to SlicerSelector unmount and 64-entry LRU eviction); fall back to
+        // slicerStore cache only for non-converter sources.
+        const storeFrozen = readConverterArtifactSource();
+        const provenance =
+          storeFrozen && storeFrozen.artifactSource === source
+            ? storeFrozen
+            : state.freezeArtifactProvenance(source, context);
         const resolvedTitle = provenance.title;
         const resolvedWorkId = provenance.workId;
         const projectId = provenance.projectId;

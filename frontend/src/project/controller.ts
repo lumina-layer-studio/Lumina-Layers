@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { flushDocumentGesture } from "../stores/converter/documentGestures";
 import { useConverterStore, converterDocumentHistory } from "../stores/converter";
 import { useProjectSessionStore, type ProjectSavePoint } from "../stores/projectSessionStore";
+import { registerProjectUiProvenanceReader } from "../stores/generatedArtifactInvalidation";
 import { useWidgetStore } from "../stores/widgetStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { captureProjectSettings } from "../stores/converter/project";
@@ -34,6 +35,10 @@ export const useProjectUi = create<{
   centerOpen: boolean; name: string; entry: ProjectFileEntry | null; entries: ProjectFileEntry[]; recoveries: RecoveryRecord[];
   notice: string | null; recoveryError: string | null; limited: string[]; draftId: string; activeWorkId: string | null;
 }>(() => ({ centerOpen: false, name: "Untitled", entry: null, entries: [], recoveries: [], notice: null, recoveryError: null, limited: [], draftId: newProjectIdentity(), activeWorkId: null }));
+registerProjectUiProvenanceReader(() => {
+  const ui = useProjectUi.getState();
+  return { activeWorkId: ui.activeWorkId, name: ui.name };
+});
 const touched = new Set<string>();
 const coordinator = createOpenRequestCoordinator();
 let suppressed = false;
@@ -333,26 +338,27 @@ export async function openDraftFromImage(payload: NativeImageImportPayload): Pro
     };
     const prevTab = useWidgetStore.getState().activeTab;
     const prevTouched = new Set(touched);
-    const prevSession = useProjectSessionStore.getState();
-    const prevSessionSnapshot = prevSession.snapshot;
-    const prevSavedRevisionId = prevSession.savedRevisionId;
-    const prevDirty = prevSession.dirty;
-    // P1-5: Snapshot full converter canvas & history state before clearing so a failed import restores everything
+    const prevSessionState = { ...useProjectSessionStore.getState() };
+    // P1-5: Snapshot full converter canvas & closure history state before touching anything.
+    // Delay clearing history/session until setImageFile succeeds so any failure leaves
+    // past/future undo stack, dirty flag, revisionId, and canvas 100% intact.
     const prevConverterState = { ...useConverterStore.getState() };
-    const prevConverterHistory = { ...converterDocumentHistory.store.getState() };
+    const prevHistorySnapshot = converterDocumentHistory.captureSnapshot();
 
     suppressed = true;
     try {
-      for (const adapter of projectAdapterRegistry.all()) adapter.reset?.();
+      converterDocumentHistory.replaceRuntime(() => {
+        for (const adapter of projectAdapterRegistry.all()) adapter.reset?.();
+        const converter = useConverterStore.getState();
+        converter.setImageFile(file);
+        if (typeof converter.setEnableCloisonne === "function") {
+          converter.setEnableCloisonne(payload.mode === "cloisonne");
+        }
+      });
       useProjectSessionStore.getState().reset();
       establishDocumentBaseline();
       touched.clear();
       touched.add("converter");
-      const converter = useConverterStore.getState();
-      converter.setImageFile(file);
-      if (typeof converter.setEnableCloisonne === "function") {
-        converter.setEnableCloisonne(payload.mode === "cloisonne");
-      }
       useProjectUi.setState({
         name: baseName,
         draftId: newProjectIdentity(),
@@ -363,20 +369,18 @@ export async function openDraftFromImage(payload: NativeImageImportPayload): Pro
       });
       useWidgetStore.getState().setActiveTab("converter");
     } catch (error) {
-      // P1-5: Complete rollback of canvas, mode switches, history, session, and UI if setImageFile throws!
-      const currentConverter = useConverterStore.getState();
-      if (typeof currentConverter.commitProjectRestore === "function") {
-        currentConverter.commitProjectRestore(prevConverterState);
-      } else {
-        useConverterStore.setState(prevConverterState);
-      }
-      converterDocumentHistory.store.setState(prevConverterHistory);
-      if (prevSessionSnapshot) {
-        useProjectSessionStore.getState().activate(prevSessionSnapshot, {
-          savedRevisionId: prevSavedRevisionId,
-          dirty: prevDirty,
-        });
-      }
+      // P1-5: Complete rollback of canvas, mode switches, real undo/redo closure stack,
+      // full session state (including unsaved drafts with snapshot === null), and UI!
+      converterDocumentHistory.replaceRuntime(() => {
+        const currentConverter = useConverterStore.getState();
+        if (typeof currentConverter.commitProjectRestore === "function") {
+          currentConverter.commitProjectRestore(prevConverterState);
+        } else {
+          useConverterStore.setState(prevConverterState);
+        }
+      });
+      converterDocumentHistory.restoreSnapshot(prevHistorySnapshot);
+      useProjectSessionStore.setState(prevSessionState);
       touched.clear();
       for (const item of prevTouched) touched.add(item);
       useProjectUi.setState(prevUiSnapshot);

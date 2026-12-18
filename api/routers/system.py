@@ -448,16 +448,22 @@ def _first_existing_registry_thumbnail(*candidates: object) -> str:
     return ""
 
 
+def _is_slicer_working_copy_path(path: str) -> bool:
+    """Return True if *path* sits inside the dedicated slicer working-copy directory."""
+    parts = Path(os.path.abspath(path)).parts
+    return "slicer_working_copies" in parts
+
+
 def _purge_subdir(subdir: str, file_registry: FileRegistry | None = None) -> tuple[int, int]:
     """Delete unreferenced, unprotected files in *subdir*, return ``(count, bytes)``."""
     count = 0
     freed = 0
-    if not os.path.isdir(subdir):
+    if not os.path.isdir(subdir) or _is_slicer_working_copy_path(subdir):
         return count, freed
     for entry in os.scandir(subdir):
         if not entry.is_file():
             continue
-        if is_protected_library_path(entry.path):
+        if is_protected_library_path(entry.path) or _is_slicer_working_copy_path(entry.path):
             continue
         try:
             size = entry.stat().st_size

@@ -25,16 +25,32 @@ from api.schemas.slicer import (
     SlicerLaunchResponse,
 )
 from api.structured_logging import get_logger
-from config import OUTPUT_DIR, TEMP_DIR
+from config import OUTPUT_DIR, SLICER_WORKING_COPY_DIR, TEMP_DIR
 from core.library.metadata import verify_3mf_archive
 from core.library.store import (
     DeliveryRecordResult,
     LibraryBoundaryError,
+    LibraryCorruptedError,
+    LibraryDisabledError,
     LibraryObjectConflictError,
     LibraryStore,
     LibraryVersionIncompatibleError,
     _sanitize_stem,
 )
+
+_DEFAULT_TEMP_DIR = TEMP_DIR
+_DEFAULT_SLICER_WORKING_COPY_DIR = SLICER_WORKING_COPY_DIR
+
+
+def _resolve_slicer_working_copy_dir() -> str:
+    if SLICER_WORKING_COPY_DIR != _DEFAULT_SLICER_WORKING_COPY_DIR:
+        target = SLICER_WORKING_COPY_DIR
+    elif TEMP_DIR != _DEFAULT_TEMP_DIR:
+        target = os.path.join(TEMP_DIR, "slicer_working_copies")
+    else:
+        target = SLICER_WORKING_COPY_DIR
+    os.makedirs(target, exist_ok=True)
+    return target
 from core.slicer import (
     DetectedSlicer,
     detect_installed_slicers,
@@ -196,11 +212,12 @@ def _create_launch_copy(
     When the local library is explicitly disabled, copies from *file_path* while forcing
     the verified `.3mf` extension (never taking the extension from *display_name*).
     """
+    working_copy_dir = _resolve_slicer_working_copy_dir()
     if library_store is not None and asset_id is not None:
         launch_copy_path = str(
             library_store.create_isolated_slicer_copy(
                 asset_id,
-                target_dir=TEMP_DIR,
+                target_dir=working_copy_dir,
                 display_name=display_name,
                 allowed_formats=("3mf",),
                 allowed_kinds=("model",),
@@ -215,7 +232,7 @@ def _create_launch_copy(
         fd, launch_copy_path = tempfile.mkstemp(
             prefix=f"{stem}_launch_",
             suffix=forced_ext,
-            dir=TEMP_DIR,
+            dir=working_copy_dir,
         )
         os.close(fd)
         try:
@@ -440,13 +457,49 @@ def launch_slicer_endpoint(
                     dispatch_state="saved",
                 )
                 delivery_payload = delivery.to_dict()
-            except (LibraryObjectConflictError, LibraryVersionIncompatibleError) as exc:
+            except LibraryVersionIncompatibleError as exc:
                 return JSONResponse(
                     status_code=409,
-                    content=SlicerLaunchResponse(
-                        status="error",
-                        message=str(exc),
-                    ).model_dump(),
+                    content={
+                        **SlicerLaunchResponse(
+                            status="error",
+                            message=str(exc),
+                        ).model_dump(),
+                        "code": "library_version_incompatible",
+                    },
+                )
+            except LibraryObjectConflictError as exc:
+                return JSONResponse(
+                    status_code=409,
+                    content={
+                        **SlicerLaunchResponse(
+                            status="error",
+                            message=str(exc),
+                        ).model_dump(),
+                        "code": "library_object_conflict",
+                    },
+                )
+            except LibraryDisabledError as exc:
+                return JSONResponse(
+                    status_code=503,
+                    content={
+                        **SlicerLaunchResponse(
+                            status="error",
+                            message=str(exc),
+                        ).model_dump(),
+                        "code": "library_disabled",
+                    },
+                )
+            except LibraryCorruptedError as exc:
+                return JSONResponse(
+                    status_code=503,
+                    content={
+                        **SlicerLaunchResponse(
+                            status="error",
+                            message=str(exc),
+                        ).model_dump(),
+                        "code": "library_corrupted",
+                    },
                 )
             except Exception as exc:
                 _log_slicer_launch_copy_failed(

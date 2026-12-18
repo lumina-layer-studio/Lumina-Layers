@@ -30,6 +30,7 @@ const { chooseDownloadPath, saveGeneratedFile } = require("./generated-file-save
 const { createApplicationMenu } = require("./application-menu.cjs");
 const { createProjectsHost, projectOpenFromArgv } = require("./projects.cjs");
 const {
+  captureSourceFileIdentitySync,
   createLauncherBridgeHost,
   createLibrarySessionToken,
   parseImageImportFromArgv,
@@ -415,14 +416,19 @@ const gotLock = app.requestSingleInstanceLock({
   projectOpen: launchProject,
   imageImport: launchImageImport,
 });
+let instanceLivenessReady = false;
 if (!gotLock) {
   app.quit();
 } else {
   app.on("second-instance", (_event, argv, _cwd, data) => {
-    if (data?.projectOpen === undefined) void projectsHost.enqueueArgv(argv, { isColdStart: false });
-    else void projectsHost.enqueueProject(data.projectOpen, { isColdStart: false });
-    if (data?.imageImport === undefined) void launcherBridge.enqueueArgv(argv, { isColdStart: false });
-    else if (data.imageImport) void launcherBridge.processImageImportRequest(data.imageImport, { isColdStart: false });
+    if (!instanceLivenessReady) {
+      logErr("Refusing second-instance launcher handoff because instance liveness is unavailable (fail-closed)");
+    } else {
+      if (data?.projectOpen === undefined) void projectsHost.enqueueArgv(argv, { isColdStart: false });
+      else void projectsHost.enqueueProject(data.projectOpen, { isColdStart: false });
+      if (data?.imageImport === undefined) void launcherBridge.enqueueArgv(argv, { isColdStart: false });
+      else if (data.imageImport) void launcherBridge.processImageImportRequest(data.imageImport, { isColdStart: false });
+    }
     if (win) {
       if (win.isMinimized()) win.restore();
       win.focus();
@@ -792,11 +798,13 @@ function createWindow() {
             path.extname(suggestedFilename || finalPath),
           );
           let indexedOrPersisted = false;
+          const sourceIdentity = captureSourceFileIdentitySync(finalPath);
           const basePayload = {
             externalPath: finalPath,
             via: "electron_download",
             opId: downloadOpId,
             title: downloadTitle,
+            ...(sourceIdentity ? { sourceIdentity } : {}),
             ...(downloadFileId ? { summary: { downloadFileId } } : {}),
           };
           // Freeze content identity immediately upon download completion via single-fd streaming SHA-256
@@ -840,7 +848,12 @@ function createWindow() {
             onUrgentFlush: async () => {
               if (indexedOrPersisted) return;
               indexedOrPersisted = true;
-              await launcherBridge.writePendingExternalRecord(basePayload).catch(() => {});
+              try {
+                await launcherBridge.writePendingExternalRecord(basePayload);
+              } catch (err) {
+                logErr(`Urgent pending download record persistence failed for ${downloadOpId}: ${err?.message || err}`);
+                throw err;
+              }
             },
           });
         });
@@ -1169,9 +1182,22 @@ app.on("before-quit", (event) => {
   if (!pendingWritesFlushedOnQuit && launcherBridge.hasPendingWrites()) {
     event.preventDefault();
     pendingWritesFlushedOnQuit = true;
-    void launcherBridge.flushPendingWrites({ timeoutMs: 5500 }).finally(() => {
-      app.quit();
-    });
+    void launcherBridge
+      .flushPendingWrites({
+        timeoutMs: 5500,
+        onError: (err) => logErr(`Pending library write flush error before quit: ${err?.message || err}`),
+      })
+      .then((result) => {
+        if (result && !result.ok) {
+          logErr(`Pending library write flush completed with ${result.failures.length} failure(s) before quit`);
+        }
+      })
+      .catch((err) => {
+        logErr(`Pending library write flush failed before quit: ${err?.message || err}`);
+      })
+      .finally(() => {
+        app.quit();
+      });
   }
 });
 
@@ -1277,14 +1303,14 @@ app.whenReady().then(async () => {
       portFile: path.join(app.getPath("userData"), "backend-port.json"),
       endpoint: backendEndpoint,
     });
-    let livenessOk = true;
     try {
       await launcherBridge.publishInstanceLiveness();
+      instanceLivenessReady = true;
     } catch (error) {
-      livenessOk = false;
+      instanceLivenessReady = false;
       logErr(`Library instance liveness publish failed (fail-closed): ${error.message}`);
     }
-    if (livenessOk) {
+    if (instanceLivenessReady) {
       if (launchProject) {
         void projectsHost.enqueueProject(launchProject, { isColdStart: true });
       }

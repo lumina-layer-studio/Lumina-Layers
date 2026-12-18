@@ -279,6 +279,46 @@ async function safeAtomicWrite(
   const realTarget = path.join(realDir, filename);
   await assertTargetNotSymlink(realTarget);
 
+  if (!allowOverwrite) {
+    // P0-1: Direct exclusive creation (O_CREAT | O_EXCL | O_NOFOLLOW) avoids creating a
+    // temp file and eliminates the post-link temp-unlink path race completely.
+    const exclFlags =
+      fs.constants.O_CREAT |
+      fs.constants.O_EXCL |
+      fs.constants.O_WRONLY |
+      (fs.constants.O_NOFOLLOW || 0);
+    let handle;
+    let created = false;
+    let fileIdentity = null;
+    try {
+      handle = await fs.promises.open(realTarget, exclFlags, 0o600);
+      created = true;
+      fileIdentity = statIdentity(await handle.stat());
+      await handle.writeFile(bytes);
+      await handle.sync();
+      await handle.close();
+      handle = null;
+
+      await ensureSafeDirectory(dirPath, { trustedRoot, dirIdentities, create: false, env });
+      const dstStat = await fs.promises.lstat(realTarget);
+      if (dstStat.isSymbolicLink() || !dstStat.isFile() || statIdentity(dstStat) !== fileIdentity) {
+        throw new Error(`Destination identity mismatch after exclusive create: ${realTarget}`);
+      }
+      created = false;
+      return;
+    } finally {
+      if (handle) await handle.close();
+      if (created) {
+        await safeRemoveFile(realTarget, {
+          trustedRoot,
+          dirIdentities,
+          expectedFileIdentity: fileIdentity,
+          env,
+        }).catch(() => {});
+      }
+    }
+  }
+
   const entropy = randomBytes(16).toString('hex');
   const tmpName = tempPrefix
     ? `.${tempPrefix}.${entropy}.tmp`
@@ -303,21 +343,8 @@ async function safeAtomicWrite(
       throw new Error(`Temporary file identity changed before rename: ${temporary}`);
     }
     await assertTargetNotSymlink(realTarget);
-    if (!allowOverwrite) {
-      // P0-1: Use non-overwriting atomic link + identity-checked temp unlink so a symlinked
-      // parent swap can NEVER overwrite a pre-existing target or outside sentinel!
-      await fs.promises.link(temporary, realTarget);
-      await safeRemoveFile(temporary, {
-        trustedRoot,
-        dirIdentities,
-        expectedFileIdentity: tmpIdentity,
-        env,
-      }).catch(() => {});
-      created = false;
-    } else {
-      await fs.promises.rename(temporary, realTarget);
-      created = false;
-    }
+    await fs.promises.rename(temporary, realTarget);
+    created = false;
     await ensureSafeDirectory(dirPath, { trustedRoot, dirIdentities, create: false, env });
     const dstStat = await fs.promises.lstat(realTarget);
     if (dstStat.isSymbolicLink() || !dstStat.isFile() || statIdentity(dstStat) !== tmpIdentity) {

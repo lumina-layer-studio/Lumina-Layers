@@ -1766,3 +1766,420 @@ def test_r5_p1_8_large_sparse_file_over_512mib_indexes_and_reconciles_end_to_end
     assert rec_delivery is not None
     assert rec_delivery.sha256 == expected_sha
     assert rec_delivery.bytes == sparse_size
+
+
+def test_r6_p0_2_active_retry_reuses_sole_intact_staging_a_even_if_source_overwritten(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P0-2A: Active retry on a digest-less pending crash site must reuse verified staging A directly,
+    never deleting sole intact staging A and re-reading source if source is overwritten to B."""
+    lib_root = tmp_path / "lib" / "v1"
+    store = LibraryStore(lib_root, cache_root=tmp_path / "cache")
+
+    src_a = tmp_path / "model.3mf"
+    bytes_a = _make_3mf_bytes("A" * 512)
+    bytes_b = _make_3mf_bytes("B" * 512)
+    assert len(bytes_a) == len(bytes_b)
+    src_a.write_bytes(bytes_a)
+    orig_st = src_a.stat()
+    sha_a = hashlib.sha256(bytes_a).hexdigest()
+
+    op_id = str(uuid.uuid4())
+    # Simulate crash right after staging A was written and before second pending JSON (with expectedSha256) was written
+    (store.staging_dir / f"{op_id}.tmp").write_bytes(bytes_a)
+    (store.pending_dir / f"{op_id}.json").write_text(
+        json.dumps(
+            {
+                "protocol": 1,
+                "opId": op_id,
+                "ownership": "managed",
+                "via": "archive",
+                "sourcePath": str(src_a),
+                "sourceName": "model.3mf",
+                "sourceFileId": f"{orig_st.st_dev}:{orig_st.st_ino}",
+                "sourceSize": orig_st.st_size,
+                "sourceMtimeNs": orig_st.st_mtime_ns,
+                "format": "3mf",
+                "ext": ".3mf",
+                "kind": "model",
+                "title": "model",
+                "mode": "flat",
+                "workId": str(uuid.uuid4()),
+                "createdAt": "2026-12-19T00:00:00.000Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Intercept _write_pending_record (called when persisting frozen expectedSha256) to overwrite source with B
+    # and restore original mtime_ns; active retry MUST still publish A from reused staging_tmp!
+    orig_write_pending = store._write_pending_record
+    tampered = {"done": False}
+
+    def _tamper_source_during_retry(rec_op_id: str, payload: dict[str, object]) -> None:
+        orig_write_pending(rec_op_id, payload)
+        if not tampered["done"]:
+            tampered["done"] = True
+            with open(src_a, "r+b") as fh:
+                fh.seek(0)
+                fh.write(bytes_b)
+                fh.flush()
+            os.utime(src_a, ns=(orig_st.st_atime_ns, orig_st.st_mtime_ns))
+
+    monkeypatch.setattr(store, "_write_pending_record", _tamper_source_during_retry)
+
+    res = store.record_managed_delivery(src_a, via="archive", op_id=op_id)
+    assert res.sha256 == sha_a
+    obj_path = store.root / f"objects/{sha_a[:2]}/{sha_a}.3mf"
+    assert obj_path.read_bytes() == bytes_a
+
+
+def test_r6_p0_2_stale_reservation_refuses_ready_when_disk_object_swapped(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P0-2B: Stale reservation recovery must bind verified_st inside the write lock and refuse
+    to mark object ready if the canonical file on disk is swapped between verification and commit."""
+    lib_root = tmp_path / "lib" / "v1"
+    store = LibraryStore(lib_root, cache_root=tmp_path / "cache")
+
+    bytes_a = _make_3mf_bytes("A" * 512)
+    bytes_b = _make_3mf_bytes("B" * 512)
+    sha_a = hashlib.sha256(bytes_a).hexdigest()
+    relpath = f"objects/{sha_a[:2]}/{sha_a}.3mf"
+    obj_path = store.root / relpath
+    obj_path.parent.mkdir(parents=True, exist_ok=True)
+    obj_path.write_bytes(bytes_a)
+
+    dead_owner = str(uuid.uuid4())
+    conn = store._connect()
+    try:
+        conn.execute(
+            """
+            INSERT INTO object(sha256, relpath, bytes, state, owner_op_id, created_at, updated_at)
+            VALUES (?, ?, ?, 'publishing', ?, '2026-12-19T00:00:00Z', '2026-12-19T00:00:00Z')
+            """,
+            (sha_a, relpath, len(bytes_a), dead_owner),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    orig_verify = store._verify_existing_object_on_disk
+
+    def _swap_after_verify(rp: str, sha: str, exp_bytes: int | None):
+        ok, st = orig_verify(rp, sha, exp_bytes)
+        # Atomically replace canonical object A with B (new inode) right after verification!
+        replacement = obj_path.parent / "swap_b.tmp"
+        replacement.write_bytes(bytes_b)
+        os.replace(replacement, obj_path)
+        return ok, st
+
+    monkeypatch.setattr(store, "_verify_existing_object_on_disk", _swap_after_verify)
+
+    stats = store.reconcile_pending()
+    assert stats["cleared_stale_reservations"] == 0
+
+    conn = store._connect()
+    try:
+        row = conn.execute("SELECT state FROM object WHERE sha256 = ?", (sha_a,)).fetchone()
+        assert row is not None
+        assert row["state"] == "publishing"
+    finally:
+        conn.close()
+
+
+def test_r6_p0_3_file_registry_private_0700_trash_and_poisoned_trash_guard(tmp_path: Path) -> None:
+    """P0-3: FileRegistry isolates deferred unlinks in a same-volume 0700 .lumina-registry-trash/
+    subdirectory and refuses blind unlink when .lumina-registry-trash is poisoned/symlinked."""
+    reg = FileRegistry()
+    target = tmp_path / "lease_a.3mf"
+    target.write_bytes(b"PAYLOAD_A")
+    fid = reg.register_path(session_id="s1", path=str(target), filename="lease_a.3mf")
+    assert reg.clear_all() == 1
+    assert not target.exists()
+    trash_dir = tmp_path / ".lumina-registry-trash"
+    assert trash_dir.is_dir()
+    assert (trash_dir.stat().st_mode & 0o777) == 0o700
+
+    # Poison .lumina-registry-trash by replacing it with a symlink -> must NOT blind-unlink target_b!
+    import shutil
+    shutil.rmtree(trash_dir)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    os.symlink(outside, trash_dir)
+
+    target_b = tmp_path / "lease_b.3mf"
+    target_b.write_bytes(b"PAYLOAD_B")
+    reg.register_path(session_id="s2", path=str(target_b), filename="lease_b.3mf")
+    assert reg._delete_path_with_key(str(target_b), reg._path_key(str(target_b))) is False
+    assert target_b.exists()
+    assert target_b.read_bytes() == b"PAYLOAD_B"
+
+
+def test_r6_p1_3_slicer_working_copy_survives_cross_restart_cache_cleanup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1-3: Slicer working copies are stored in output/slicer_working_copies/ so ordinary
+    perform_cache_cleanup after a process restart (fresh memory FileRegistry) never deletes them."""
+    import api.routers.slicer as slicer_router
+    from api.routers.system import perform_cache_cleanup
+    from api.session_store import SessionStore
+
+    output_dir = tmp_path / "output"
+    temp_dir = output_dir / "temp"
+    working_dir = output_dir / "slicer_working_copies"
+    temp_dir.mkdir(parents=True)
+    working_dir.mkdir(parents=True)
+
+    monkeypatch.setattr(slicer_router, "TEMP_DIR", str(temp_dir))
+    monkeypatch.setattr(slicer_router, "SLICER_WORKING_COPY_DIR", str(working_dir))
+
+    src_3mf = tmp_path / "model.3mf"
+    src_3mf.write_bytes(_make_3mf_bytes("COPY-TEST"))
+
+    # Process 1 creates and registers a slicer working copy
+    reg_proc1 = FileRegistry()
+    copy_path = Path(slicer_router._create_launch_copy(str(src_3mf), reg_proc1, display_name="demo"))
+    assert copy_path.exists()
+    assert copy_path.parent == working_dir
+
+    # Ordinary temp file in output/temp SHOULD still be cleaned
+    stale_temp = temp_dir / "stale.tmp"
+    stale_temp.write_bytes(b"stale")
+
+    # Process 2 starts fresh with an empty in-memory FileRegistry and runs ordinary cache cleanup
+    reg_proc2 = FileRegistry()
+    sess_proc2 = SessionStore()
+    result = perform_cache_cleanup(reg_proc2, sess_proc2, str(output_dir))
+    assert result.output_files_cleaned == 1
+    assert not stale_temp.exists()
+    assert copy_path.exists(), "slicer_working_copy must survive cross-restart cache cleanup!"
+
+
+def test_r6_p1_4_p1_7_sqlite_metadata_corrupted_503_and_version_409_code_across_all_8_routes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1-4/P1-7: Live SQLite metadata corruption ('oops', library_id mismatch) returns 503
+    library_corrupted (zero 500s / zero stale 200s); min_reader_version=99 & min_writer_version=99
+    return structured 409 with explicit 'code' across all 8 bridge endpoints."""
+    import sqlite3
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import api.dependencies as deps
+    import api.routers.library as library_router_mod
+    import api.routers.slicer as slicer_router_mod
+    from core.slicer import DetectedSlicer
+
+    lib_root = tmp_path / "lib" / "v1"
+    temp_dir = tmp_path / "temp"
+    temp_dir.mkdir()
+    src_3mf = tmp_path / "model.3mf"
+    src_3mf.write_bytes(_make_3mf_bytes("MATRIX-3MF"))
+    ext_file = tmp_path / "ext.3mf"
+    ext_file.write_bytes(_make_3mf_bytes("EXT-3MF"))
+
+    monkeypatch.setenv("LUMINA_LIBRARY_ROOT", str(lib_root))
+    monkeypatch.setenv("LUMINA_LIBRARY_DESKTOP_TOKEN", "r6-matrix-tok")
+    monkeypatch.setattr(deps, "_library_store_cache", None)
+    monkeypatch.setattr(slicer_router_mod, "OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setattr(slicer_router_mod, "TEMP_DIR", str(temp_dir))
+    monkeypatch.setattr(library_router_mod, "TEMP_DIR", str(temp_dir))
+    monkeypatch.setattr(
+        slicer_router_mod,
+        "detect_installed_slicers",
+        lambda: [DetectedSlicer(id="bambu_studio", display_name="Bambu", exe_path="/bin/true")],
+    )
+    monkeypatch.setattr(
+        library_router_mod,
+        "resolve_available_slicers",
+        lambda _id, _p: ([DetectedSlicer(id="bambu_studio", display_name="Bambu", exe_path="/bin/true")], True),
+    )
+    monkeypatch.setattr(slicer_router_mod, "launch_slicer", lambda *a, **kw: (True, "ok"))
+    monkeypatch.setattr(library_router_mod, "launch_slicer", lambda *a, **kw: (True, "ok"))
+
+    app = FastAPI()
+    app.include_router(library_router_mod.router)
+    app.include_router(slicer_router_mod.router)
+    reg = FileRegistry()
+    app.dependency_overrides[deps.get_file_registry] = lambda: reg
+    client = TestClient(app, raise_server_exceptions=False)
+    headers = {"Origin": "http://127.0.0.1:4174", "X-Lumina-Library-Token": "r6-matrix-tok"}
+
+    # Warm cache and archive one valid 3MF
+    assert client.get("/api/library/status", headers=headers).status_code == 200
+    arch = client.post("/api/library/deliveries/archive", json={"file_path": str(src_3mf)}, headers=headers)
+    assert arch.status_code == 200
+    asset_id = arch.json()["delivery"]["asset_id"]
+
+    db_path = lib_root / "index.sqlite3"
+
+    def _set_meta(key: str, value: str) -> None:
+        c = sqlite3.connect(str(db_path))
+        try:
+            c.execute("UPDATE library_meta SET value = ? WHERE key = ?", (value, key))
+            c.commit()
+        finally:
+            c.close()
+
+    def _get_meta(key: str) -> str:
+        c = sqlite3.connect(str(db_path))
+        try:
+            return str(c.execute("SELECT value FROM library_meta WHERE key = ?", (key,)).fetchone()[0])
+        finally:
+            c.close()
+
+    def _extract_code(resp) -> str | None:
+        body = resp.json()
+        if isinstance(body, dict):
+            if "code" in body:
+                return body["code"]
+            detail = body.get("detail")
+            if isinstance(detail, dict):
+                return detail.get("code")
+        return None
+
+    def _call_all_8():
+        return {
+            "status": client.get("/api/library/status", headers=headers),
+            "works": client.get("/api/library/works", headers=headers),
+            "reopen_with_id": client.post(
+                "/api/library/slicer/reopen",
+                json={"asset_id": asset_id, "slicer_id": "bambu_studio", "op_id": str(uuid.uuid4())},
+                headers=headers,
+            ),
+            "reopen_no_id": client.post(
+                "/api/library/slicer/reopen",
+                json={"asset_id": asset_id, "slicer_id": "bambu_studio"},
+                headers=headers,
+            ),
+            "archive": client.post(
+                "/api/library/deliveries/archive",
+                json={"file_path": str(src_3mf), "op_id": str(uuid.uuid4())},
+                headers=headers,
+            ),
+            "reconcile": client.post("/api/library/reconcile", headers=headers),
+            "index_external": client.post(
+                "/api/library/deliveries/index-external",
+                json={"external_path": str(ext_file), "via": "native_save", "op_id": str(uuid.uuid4())},
+                headers=headers,
+            ),
+            "slicer_launch": client.post(
+                "/api/slicer/launch",
+                json={"slicer_id": "bambu_studio", "file_path": str(src_3mf), "op_id": str(uuid.uuid4())},
+                headers=headers,
+            ),
+        }
+
+    orig_lib_id = _get_meta("library_id")
+
+    # 1) SQLite min_reader_version="oops" -> ALL 8 return 503 library_corrupted (zero 500s!)
+    _set_meta("min_reader_version", "oops")
+    try:
+        for name, resp in _call_all_8().items():
+            assert resp.status_code == 503, f"{name} returned {resp.status_code}"
+            assert _extract_code(resp) == "library_corrupted", f"{name} missing code"
+    finally:
+        _set_meta("min_reader_version", "1")
+
+    # 2) SQLite min_writer_version="oops" -> ALL 8 return 503 library_corrupted (zero 500s!)
+    _set_meta("min_writer_version", "oops")
+    try:
+        for name, resp in _call_all_8().items():
+            assert resp.status_code == 503, f"{name} returned {resp.status_code}"
+            assert _extract_code(resp) == "library_corrupted", f"{name} missing code"
+    finally:
+        _set_meta("min_writer_version", "1")
+
+    # 3) SQLite schema_version="oops" -> status & reconcile return 503 library_corrupted (never 200!)
+    _set_meta("schema_version", "oops")
+    try:
+        for ep in ("/api/library/status",):
+            r = client.get(ep, headers=headers)
+            assert r.status_code == 503 and _extract_code(r) == "library_corrupted"
+        r_rec = client.post("/api/library/reconcile", headers=headers)
+        assert r_rec.status_code == 503 and _extract_code(r_rec) == "library_corrupted"
+    finally:
+        _set_meta("schema_version", "1")
+
+    # 4) SQLite library_id changed after cache -> status & reconcile return 503 library_corrupted (never 200!)
+    _set_meta("library_id", str(uuid.uuid4()))
+    try:
+        r_st = client.get("/api/library/status", headers=headers)
+        assert r_st.status_code == 503 and _extract_code(r_st) == "library_corrupted"
+        r_rec = client.post("/api/library/reconcile", headers=headers)
+        assert r_rec.status_code == 503 and _extract_code(r_rec) == "library_corrupted"
+    finally:
+        _set_meta("library_id", orig_lib_id)
+
+    # 5) SQLite min_reader_version=99 -> ALL 8 return 409 with code="library_version_incompatible"
+    _set_meta("min_reader_version", "99")
+    try:
+        for name, resp in _call_all_8().items():
+            assert resp.status_code == 409, f"{name} returned {resp.status_code}"
+            assert _extract_code(resp) == "library_version_incompatible", f"{name} missing code"
+    finally:
+        _set_meta("min_reader_version", "1")
+
+    # 6) SQLite min_writer_version=99 -> write routes return 409 with explicit code
+    _set_meta("min_writer_version", "99")
+    try:
+        res_map = _call_all_8()
+        for write_name in ("reopen_with_id", "archive", "reconcile", "index_external", "slicer_launch"):
+            assert res_map[write_name].status_code == 409, f"{write_name} returned {res_map[write_name].status_code}"
+            assert _extract_code(res_map[write_name]) == "library_version_incompatible", f"{write_name} missing code"
+    finally:
+        _set_meta("min_writer_version", "1")
+
+
+def test_r6_p1_8_external_pending_source_identity_catches_first_byte_tampering(tmp_path: Path) -> None:
+    """P1-8: When urgent quit persisted an external pending record without full expectedSha256,
+    reconcile verifies sourceIdentity (including headSha256) and quarantines if first byte changed."""
+    lib_root = tmp_path / "lib" / "v1"
+    store = LibraryStore(lib_root, cache_root=tmp_path / "cache")
+
+    ext_file = tmp_path / "download.3mf"
+    orig_bytes = _make_3mf_bytes("ORIGINAL-CONTENT")
+    ext_file.write_bytes(orig_bytes)
+    st = ext_file.stat()
+    head_sha = hashlib.sha256(orig_bytes).hexdigest()
+
+    op_id = str(uuid.uuid4())
+    (store.pending_dir / f"{op_id}.json").write_text(
+        json.dumps(
+            {
+                "protocol": 1,
+                "opId": op_id,
+                "ownership": "external",
+                "via": "electron_download",
+                "sourcePath": str(ext_file),
+                "expectedSha256": None,
+                "sourceIdentity": {
+                    "size": st.st_size,
+                    "mtimeNs": str(st.st_mtime_ns),
+                    "ino": str(st.st_ino),
+                    "dev": str(st.st_dev),
+                    "headSha256": head_sha,
+                    "headSampleBytes": len(orig_bytes),
+                },
+                "title": "download",
+                "createdAt": "2026-12-19T00:00:00.000Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Tamper first byte in-place AND restore original mtime_ns!
+    with open(ext_file, "r+b") as fh:
+        fh.seek(0)
+        fh.write(bytes([orig_bytes[0] ^ 0xFF]))
+        fh.flush()
+    os.utime(ext_file, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+    stats = store.reconcile_pending()
+    assert stats["reconciled_deliveries"] == 0
+    assert stats["unrecoverable_pending"] == 1
+    assert store.get_delivery(op_id) is None

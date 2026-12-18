@@ -227,5 +227,35 @@ export function installConverterDocumentHistory(store: StoreApi<Store>, restore:
       past = []; future = []; navigation = null; checkpoint = null; asyncGroups.clear();
       current = node(store.getState()); publish();
     },
+    captureSnapshot() {
+      return {
+        serial,
+        past: [...past],
+        future: [...future],
+        current,
+        checkpoint,
+        navigation,
+        storeState: { ...history.getState() },
+      };
+    },
+    restoreSnapshot(snapshot: {
+      serial: number;
+      past: Entry[];
+      future: Entry[];
+      current: Node;
+      checkpoint: string | null;
+      navigation: { entry: Entry; direction: "undo" | "redo" } | null;
+      storeState: DocumentHistoryState;
+    }) {
+      serial = snapshot.serial;
+      past = [...snapshot.past];
+      future = [...snapshot.future];
+      current = snapshot.current;
+      checkpoint = snapshot.checkpoint;
+      navigation = snapshot.navigation;
+      asyncGroups.clear();
+      history.setState(snapshot.storeState);
+      publish();
+    },
   };
 }

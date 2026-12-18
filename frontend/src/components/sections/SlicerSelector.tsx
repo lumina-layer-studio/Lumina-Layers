@@ -394,17 +394,28 @@ export default function SlicerSelector({
       // Registry URLs carry opaque IDs. Local paths and named URLs must end in .3mf.
       if (!/\.3mf$/i.test(path) && !/^\/api\/files\/[\w-]+$/.test(path)) return;
       const conv = useConverterStore.getState();
-      const projUi = useProjectUi.getState();
-      const launchMode = conv.enable_cloisonne
-        ? "cloisonne"
-        : String(conv.modeling_mode || "flat");
-      const frozen = freezeArtifactProvenance(source, {
-        mode: launchMode,
-        ...(projUi.activeWorkId ? { workId: projUi.activeWorkId } : {}),
-        ...(conv.sessionId ? { taskId: conv.sessionId } : {}),
-        ...(projUi.name && projUi.name !== "Untitled" ? { title: projUi.name } : {}),
-      });
-      const launchContext: SlicerLaunchContext = { ...frozen };
+      const normalizedSource = source.trim();
+      const storeFrozen =
+        conv.generatedArtifactSource &&
+        conv.generatedArtifactSource.artifactSource === normalizedSource
+          ? conv.generatedArtifactSource
+          : null;
+      let launchContext: SlicerLaunchContext;
+      if (storeFrozen) {
+        launchContext = { ...storeFrozen };
+      } else {
+        const projUi = useProjectUi.getState();
+        const launchMode = conv.enable_cloisonne
+          ? "cloisonne"
+          : String(conv.modeling_mode || "flat");
+        const frozen = freezeArtifactProvenance(source, {
+          mode: launchMode,
+          ...(projUi.activeWorkId ? { workId: projUi.activeWorkId } : {}),
+          ...(conv.sessionId ? { taskId: conv.sessionId } : {}),
+          ...(projUi.name && projUi.name !== "Untitled" ? { title: projUi.name } : {}),
+        });
+        launchContext = { ...frozen };
+      }
       void launchSlicer(source, activeSlicerId, launchContext);
       handleArtifactAction();
     };

@@ -35,7 +35,21 @@ from api.schemas.library import (
 )
 from api.schemas.slicer import SlicerLaunchResponse
 from api.structured_logging import get_logger
-from config import TEMP_DIR
+from config import SLICER_WORKING_COPY_DIR, TEMP_DIR
+
+_DEFAULT_TEMP_DIR = TEMP_DIR
+_DEFAULT_SLICER_WORKING_COPY_DIR = SLICER_WORKING_COPY_DIR
+
+
+def _resolve_slicer_working_copy_dir() -> str:
+    if SLICER_WORKING_COPY_DIR != _DEFAULT_SLICER_WORKING_COPY_DIR:
+        target = SLICER_WORKING_COPY_DIR
+    elif TEMP_DIR != _DEFAULT_TEMP_DIR:
+        target = os.path.join(TEMP_DIR, "slicer_working_copies")
+    else:
+        target = SLICER_WORKING_COPY_DIR
+    os.makedirs(target, exist_ok=True)
+    return target
 from core.library.paths import resolve_library_mode
 from core.library.store import (
     LibraryBoundaryError,
@@ -193,12 +207,18 @@ def archive_to_library(
     except LibraryVersionIncompatibleError as exc:
         return JSONResponse(
             status_code=409,
-            content=LibraryDeliveryResponse(status="error", message=str(exc)).model_dump(),
+            content={
+                **LibraryDeliveryResponse(status="error", message=str(exc)).model_dump(),
+                "code": "library_version_incompatible",
+            },
         )
     except LibraryObjectConflictError as exc:
         return JSONResponse(
             status_code=409,
-            content=LibraryDeliveryResponse(status="error", message=str(exc)).model_dump(),
+            content={
+                **LibraryDeliveryResponse(status="error", message=str(exc)).model_dump(),
+                "code": "library_object_conflict",
+            },
         )
     except LibraryBoundaryError as exc:
         return JSONResponse(
@@ -288,10 +308,21 @@ def index_external_delivery(
             status_code=400,
             content=LibraryDeliveryResponse(status="error", message=str(exc)).model_dump(),
         )
-    except (LibraryVersionIncompatibleError, LibraryObjectConflictError) as exc:
+    except LibraryVersionIncompatibleError as exc:
         return JSONResponse(
             status_code=409,
-            content=LibraryDeliveryResponse(status="error", message=str(exc)).model_dump(),
+            content={
+                **LibraryDeliveryResponse(status="error", message=str(exc)).model_dump(),
+                "code": "library_version_incompatible",
+            },
+        )
+    except LibraryObjectConflictError as exc:
+        return JSONResponse(
+            status_code=409,
+            content={
+                **LibraryDeliveryResponse(status="error", message=str(exc)).model_dump(),
+                "code": "library_object_conflict",
+            },
         )
     except LibraryDisabledError as exc:
         return JSONResponse(
@@ -456,13 +487,49 @@ def reopen_library_asset_in_slicer(
                     message="作品库中找不到该受管 3MF 原件",
                 ).model_dump(),
             )
-        except (LibraryObjectConflictError, LibraryVersionIncompatibleError) as exc:
+        except LibraryVersionIncompatibleError as exc:
             return JSONResponse(
                 status_code=409,
-                content=SlicerLaunchResponse(
-                    status="error",
-                    message=str(exc),
-                ).model_dump(),
+                content={
+                    **SlicerLaunchResponse(
+                        status="error",
+                        message=str(exc),
+                    ).model_dump(),
+                    "code": "library_version_incompatible",
+                },
+            )
+        except LibraryObjectConflictError as exc:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    **SlicerLaunchResponse(
+                        status="error",
+                        message=str(exc),
+                    ).model_dump(),
+                    "code": "library_object_conflict",
+                },
+            )
+        except LibraryDisabledError as exc:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    **SlicerLaunchResponse(
+                        status="error",
+                        message=str(exc),
+                    ).model_dump(),
+                    "code": "library_disabled",
+                },
+            )
+        except LibraryCorruptedError as exc:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    **SlicerLaunchResponse(
+                        status="error",
+                        message=str(exc),
+                    ).model_dump(),
+                    "code": "library_corrupted",
+                },
             )
         if claim_outcome == "already_dispatched":
             return SlicerLaunchResponse(
@@ -496,7 +563,7 @@ def reopen_library_asset_in_slicer(
         copy_path = str(
             store.create_isolated_slicer_copy(
                 request.asset_id,
-                target_dir=TEMP_DIR,
+                target_dir=_resolve_slicer_working_copy_dir(),
                 allowed_formats=("3mf",),
                 allowed_kinds=("model",),
                 verify_3mf_zip=True,

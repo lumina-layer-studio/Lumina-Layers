@@ -26,6 +26,49 @@ const MAX_IMPORT_IMAGE_BYTES = 64 * 1024 * 1024;
 const MAX_PENDING_IMAGE_REQUESTS = 4;
 const MAX_TOTAL_QUEUED_BYTES = 128 * 1024 * 1024;
 const INDEX_EXTERNAL_TIMEOUT_MS = 5000;
+const HEAD_IDENTITY_SAMPLE_BYTES = 64 * 1024;
+
+function captureSourceFileIdentitySync(filePath) {
+  if (typeof filePath !== 'string' || !filePath) return null;
+  let fd = null;
+  try {
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+    fd = fs.openSync(filePath, flags);
+    const st = fs.fstatSync(fd, { bigint: true });
+    if (!st.isFile()) return null;
+    const size = Number(st.size);
+    const sampleLen = Math.min(size, HEAD_IDENTITY_SAMPLE_BYTES);
+    let headSha256 = null;
+    if (sampleLen > 0) {
+      const buf = Buffer.allocUnsafe(sampleLen);
+      let offset = 0;
+      while (offset < sampleLen) {
+        const bytesRead = fs.readSync(fd, buf, offset, sampleLen - offset, offset);
+        if (bytesRead <= 0) break;
+        offset += bytesRead;
+      }
+      if (offset === sampleLen) {
+        headSha256 = createHash('sha256').update(buf.subarray(0, offset)).digest('hex');
+      }
+    } else {
+      headSha256 = createHash('sha256').update(Buffer.alloc(0)).digest('hex');
+    }
+    return {
+      size,
+      mtimeNs: String(st.mtimeNs),
+      mtimeMs: Number(st.mtimeMs),
+      ino: String(st.ino),
+      dev: String(st.dev),
+      ...(headSha256 ? { headSha256, headSampleBytes: sampleLen } : {}),
+    };
+  } catch (_) {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch (_) {}
+    }
+  }
+}
 
 const INSTANCE_ID_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
 const NONCE_RE = /^[a-zA-Z0-9._:-]{8,128}$/;
@@ -681,6 +724,9 @@ function createLauncherBridgeHost({
     }
     const pendingDir = path.join(libraryRoot, 'pending');
     const opId = payload.opId ? validateUuid(payload.opId, 'opId') : randomUUID();
+    const sourceIdentity =
+      payload.sourceIdentity ||
+      (!payload.expectedSha256 ? captureSourceFileIdentitySync(payload.externalPath) : null);
     const record = {
       protocol: 1,
       opId,
@@ -688,6 +734,7 @@ function createLauncherBridgeHost({
       via: payload.via,
       sourcePath: payload.externalPath,
       expectedSha256: payload.expectedSha256 || null,
+      ...(sourceIdentity ? { sourceIdentity } : {}),
       format: payload.formatHint || null,
       kind: payload.kind || null,
       title: payload.title || path.basename(payload.externalPath, path.extname(payload.externalPath)),
@@ -738,7 +785,7 @@ function createLauncherBridgeHost({
     const urgentFlush = async () => {
       if (urgentWritten) return;
       urgentWritten = true;
-      await writePendingExternalRecord({ ...payload, externalPath: normalized, opId }).catch(() => {});
+      await writePendingExternalRecord({ ...payload, externalPath: normalized, opId });
     };
 
     const run = (async () => {
@@ -1219,10 +1266,11 @@ function createLauncherBridgeHost({
     processImageImportRequest,
     enqueueArgv,
     flushReceipts: () => receiptQueue,
-    flushPendingWrites: async ({ timeoutMs = null } = {}) => {
+    flushPendingWrites: async ({ timeoutMs = null, onError = null } = {}) => {
+      const failures = [];
+      let timedOut = false;
       if (typeof timeoutMs === 'number' && timeoutMs > 0) {
         const fastBudget = Math.max(100, Math.min(timeoutMs - 1000, Math.floor(timeoutMs * 0.65)));
-        let timedOut = false;
         await Promise.race([
           Promise.allSettled([...pendingWrites]),
           new Promise((resolve) => setTimeout(() => {
@@ -1232,15 +1280,50 @@ function createLauncherBridgeHost({
         ]);
         if (timedOut && urgentFlushers.size > 0) {
           const flushTasks = [...urgentFlushers.values()].map((fn) => Promise.resolve().then(() => fn()));
-          await Promise.race([
+          let urgentTimedOut = false;
+          const settled = await Promise.race([
             Promise.allSettled(flushTasks),
-            new Promise((resolve) => setTimeout(resolve, Math.max(200, timeoutMs - fastBudget))),
+            new Promise((resolve) => setTimeout(() => {
+              urgentTimedOut = true;
+              resolve(null);
+            }, Math.max(200, timeoutMs - fastBudget))),
           ]);
+          if (urgentTimedOut || !Array.isArray(settled)) {
+            const err = new Error('Urgent pending write flush timed out before quit');
+            failures.push(err);
+            if (typeof onError === 'function') onError(err);
+            else console.error('[launcher-bridge]', err.message);
+          } else {
+            for (const outcome of settled) {
+              if (outcome.status === 'rejected') {
+                const err = outcome.reason instanceof Error ? outcome.reason : new Error(String(outcome.reason));
+                failures.push(err);
+                if (typeof onError === 'function') onError(err);
+                else console.error('[launcher-bridge] Urgent pending write flush failed:', err.message);
+              }
+            }
+          }
         }
       } else {
-        await Promise.allSettled([...pendingWrites]);
+        const settled = await Promise.allSettled([...pendingWrites]);
+        for (const outcome of settled) {
+          if (outcome.status === 'rejected') {
+            const err = outcome.reason instanceof Error ? outcome.reason : new Error(String(outcome.reason));
+            failures.push(err);
+            if (typeof onError === 'function') onError(err);
+          }
+        }
       }
-      await receiptQueue.catch(() => {});
+      await receiptQueue.catch((err) => {
+        const normalizedErr = err instanceof Error ? err : new Error(String(err));
+        failures.push(normalizedErr);
+        if (typeof onError === 'function') onError(normalizedErr);
+      });
+      return {
+        ok: failures.length === 0,
+        timedOut,
+        failures,
+      };
     },
   };
 }
@@ -1252,6 +1335,7 @@ module.exports = {
   MAX_PENDING_IMAGE_REQUESTS,
   MAX_TOTAL_QUEUED_BYTES,
   SUPPORTED_IMAGE_IMPORT_MODES,
+  captureSourceFileIdentitySync,
   createLauncherBridgeHost,
   createLibrarySessionToken,
   detectImageFormatFromBytes,

@@ -1,5 +1,5 @@
 const fs = require('node:fs/promises');
-const { existsSync: fileExists } = require('node:fs');
+const { constants: fsConstants, existsSync: fileExists } = require('node:fs');
 const path = require('node:path');
 const { createHash, randomBytes } = require('node:crypto');
 const { isTrustedMainFrameSender, resolveDefaultSavePath } = require('./generated-file-directory.cjs');
@@ -74,6 +74,8 @@ async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveD
     }
   } catch (_) { return { status: 'error', code: 'invalid' }; }
   let temporaryPath;
+  let boundParentId = null;
+  let tmpIdentity = null;
   try {
     const choice = await showSaveDialog(window, { defaultPath: resolveDefaultSavePath(defaultDirectory, filename),
       filters: [{ name: format.name, extensions: [format.extension] }] });
@@ -85,7 +87,6 @@ async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveD
     const targetDir = path.dirname(choice.filePath);
     const targetBase = path.basename(choice.filePath);
     let realTargetDir = targetDir;
-    let boundParentId = null;
     const verifySaveDirectory = async () => {
       if (typeof fileSystem.lstat === 'function') {
         const dirSt = await fileSystem.lstat(targetDir);
@@ -125,65 +126,100 @@ async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveD
     }
     const destExistedBefore = preCheck.destIdentity !== null;
     const expectedSha256 = createHash('sha256').update(bytes).digest('hex');
-    const candidatePath = path.join(realTargetDir, `.lumina-save-${randomBytes(16).toString('hex')}.tmp`);
-    const handle = await fileSystem.open(candidatePath, 'wx', 0o600);
-    temporaryPath = candidatePath;
-    let tmpIdentity = null;
-    try {
-      if (typeof handle.stat === 'function') {
-        const tmpSt = await handle.stat();
-        tmpIdentity = `${tmpSt.dev}:${tmpSt.ino}`;
-      }
-      await handle.writeFile(bytes);
-      await handle.sync();
-    } finally { await handle.close(); }
-    const postCheck = await verifySaveDirectory();
-    if (!postCheck.ok) {
-      return { status: 'error', code: postCheck.code };
-    }
-    if (tmpIdentity && typeof fileSystem.lstat === 'function') {
-      const curTmpSt = await fileSystem.lstat(temporaryPath);
-      if (curTmpSt.isSymbolicLink() || !curTmpSt.isFile() || `${curTmpSt.dev}:${curTmpSt.ino}` !== tmpIdentity) {
-        return { status: 'error', code: 'forbidden-target' };
-      }
-    }
-    if (!destExistedBefore && typeof fileSystem.link === 'function') {
-      // P0-1: Non-overwriting atomic link prevents overwriting a sentinel if targetDir was swapped to a symlink!
-      await fileSystem.link(temporaryPath, postCheck.resolvedTarget);
-      const afterLinkCheck = await verifySaveDirectory();
-      if (typeof fileSystem.lstat === 'function' && tmpIdentity) {
-        try {
-          const dirSt = await fileSystem.lstat(targetDir);
-          const curTmpSt = await fileSystem.lstat(temporaryPath);
-          if (
-            !dirSt.isSymbolicLink() &&
-            dirSt.isDirectory() &&
-            (!boundParentId || `${dirSt.dev}:${dirSt.ino}` === boundParentId) &&
-            !curTmpSt.isSymbolicLink() &&
-            curTmpSt.isFile() &&
-            `${curTmpSt.dev}:${curTmpSt.ino}` === tmpIdentity
-          ) {
-            await fileSystem.unlink(temporaryPath).catch(() => {});
-          }
-        } catch (_) {
-          // Never unlink an unverified path
+    if (destExistedBefore && typeof fileSystem.open === 'function' && typeof fileSystem.lstat === 'function') {
+      // P0-1: For explicit overwrite of a pre-existing regular file, bind an open file handle
+      // to the verified inode BEFORE truncating or writing so a concurrent parent-directory
+      // symlink swap can never redirect the overwrite into a protected directory.
+      const openFlags = fsConstants.O_WRONLY | (fsConstants.O_NOFOLLOW || 0);
+      const destHandle = await fileSystem.open(preCheck.resolvedTarget, openFlags);
+      try {
+        if (typeof destHandle.stat !== 'function') {
+          return { status: 'error', code: 'forbidden-target' };
         }
-      } else {
-        await fileSystem.unlink(temporaryPath).catch(() => {});
+        const openSt = await destHandle.stat();
+        if (!openSt.isFile() || `${openSt.dev}:${openSt.ino}` !== preCheck.destIdentity) {
+          return { status: 'error', code: 'forbidden-target' };
+        }
+        const postOpenCheck = await verifySaveDirectory();
+        if (!postOpenCheck.ok || postOpenCheck.destIdentity !== preCheck.destIdentity) {
+          return { status: 'error', code: 'forbidden-target' };
+        }
+        await destHandle.truncate(0);
+        let offset = 0;
+        while (offset < bytes.byteLength) {
+          const { bytesWritten } = await destHandle.write(bytes, offset, bytes.byteLength - offset, offset);
+          if (bytesWritten <= 0) throw new Error('Short write during overwrite');
+          offset += bytesWritten;
+        }
+        await destHandle.sync();
+      } finally {
+        await destHandle.close();
       }
-      temporaryPath = undefined;
-      if (!afterLinkCheck.ok) {
-        return { status: 'error', code: afterLinkCheck.code };
+      const afterOverwriteCheck = await verifySaveDirectory();
+      if (!afterOverwriteCheck.ok) {
+        return { status: 'error', code: afterOverwriteCheck.code };
       }
     } else {
-      if (destExistedBefore && postCheck.destIdentity && preCheck.destIdentity && postCheck.destIdentity !== preCheck.destIdentity) {
-        return { status: 'error', code: 'forbidden-target' };
+      const candidatePath = path.join(realTargetDir, `.lumina-save-${randomBytes(16).toString('hex')}.tmp`);
+      const handle = await fileSystem.open(candidatePath, 'wx', 0o600);
+      temporaryPath = candidatePath;
+      try {
+        if (typeof handle.stat === 'function') {
+          const tmpSt = await handle.stat();
+          tmpIdentity = `${tmpSt.dev}:${tmpSt.ino}`;
+        }
+        await handle.writeFile(bytes);
+        await handle.sync();
+      } finally { await handle.close(); }
+      const postCheck = await verifySaveDirectory();
+      if (!postCheck.ok) {
+        return { status: 'error', code: postCheck.code };
       }
-      await fileSystem.rename(temporaryPath, postCheck.resolvedTarget);
-      temporaryPath = undefined;
-      const afterRenameCheck = await verifySaveDirectory();
-      if (!afterRenameCheck.ok) {
-        return { status: 'error', code: afterRenameCheck.code };
+      if (tmpIdentity && typeof fileSystem.lstat === 'function') {
+        const curTmpSt = await fileSystem.lstat(temporaryPath);
+        if (curTmpSt.isSymbolicLink() || !curTmpSt.isFile() || `${curTmpSt.dev}:${curTmpSt.ino}` !== tmpIdentity) {
+          return { status: 'error', code: 'forbidden-target' };
+        }
+      }
+      if (!destExistedBefore && typeof fileSystem.link === 'function') {
+        // P0-1: Non-overwriting atomic link prevents overwriting a sentinel if targetDir was swapped to a symlink!
+        await fileSystem.link(temporaryPath, postCheck.resolvedTarget);
+        const afterLinkCheck = await verifySaveDirectory();
+        if (typeof fileSystem.lstat === 'function' && tmpIdentity) {
+          try {
+            const dirSt = await fileSystem.lstat(targetDir);
+            const curTmpSt = await fileSystem.lstat(temporaryPath);
+            if (
+              !dirSt.isSymbolicLink() &&
+              dirSt.isDirectory() &&
+              boundParentId !== null &&
+              `${dirSt.dev}:${dirSt.ino}` === boundParentId &&
+              !curTmpSt.isSymbolicLink() &&
+              curTmpSt.isFile() &&
+              `${curTmpSt.dev}:${curTmpSt.ino}` === tmpIdentity
+            ) {
+              await fileSystem.unlink(temporaryPath).catch(() => {});
+            }
+          } catch (_) {
+            // Never unlink an unverified path
+          }
+        } else {
+          await fileSystem.unlink(temporaryPath).catch(() => {});
+        }
+        temporaryPath = undefined;
+        if (!afterLinkCheck.ok) {
+          return { status: 'error', code: afterLinkCheck.code };
+        }
+      } else {
+        if (destExistedBefore && postCheck.destIdentity && preCheck.destIdentity && postCheck.destIdentity !== preCheck.destIdentity) {
+          return { status: 'error', code: 'forbidden-target' };
+        }
+        await fileSystem.rename(temporaryPath, postCheck.resolvedTarget);
+        temporaryPath = undefined;
+        const afterRenameCheck = await verifySaveDirectory();
+        if (!afterRenameCheck.ok) {
+          return { status: 'error', code: afterRenameCheck.code };
+        }
       }
     }
     if (typeof onSaved === 'function') {
@@ -212,7 +248,8 @@ async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveD
           if (
             dirSt.isSymbolicLink() ||
             !dirSt.isDirectory() ||
-            (typeof boundParentId === 'string' && `${dirSt.dev}:${dirSt.ino}` !== boundParentId)
+            boundParentId === null ||
+            `${dirSt.dev}:${dirSt.ino}` !== boundParentId
           ) {
             safeToUnlink = false;
           }
@@ -221,7 +258,8 @@ async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveD
             if (
               curTmpSt.isSymbolicLink() ||
               !curTmpSt.isFile() ||
-              (typeof tmpIdentity === 'string' && `${curTmpSt.dev}:${curTmpSt.ino}` !== tmpIdentity)
+              tmpIdentity === null ||
+              `${curTmpSt.dev}:${curTmpSt.ino}` !== tmpIdentity
             ) {
               safeToUnlink = false;
             }

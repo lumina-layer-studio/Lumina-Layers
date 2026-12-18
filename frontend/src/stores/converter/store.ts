@@ -1,6 +1,11 @@
 import { generatedSceneInputsChanged } from "./document";
 import { create, type StateCreator } from "zustand";
 import { invalidatePreviewRequest } from "../previewRequestCoordinator";
+import { useProjectSessionStore } from "../projectSessionStore";
+import {
+  readProjectUiProvenance,
+  registerConverterArtifactSourceReader,
+} from "../generatedArtifactInvalidation";
 import { boundProjectResources, captureProjectSettings, resolveConverterSettings, withCurrentConverterCatalogs } from "./project";
 import { previewResultState } from "./previewResult";
 import { installConverterDocumentHistory } from "./documentHistory";
@@ -2186,6 +2191,7 @@ export const DEFAULT_STATE: ConverterState = {
   previewBaseImageUrl: null,
   threemfDiskPath: null,
   downloadUrl: null,
+  generatedArtifactSource: null,
   ...DEFAULT_LAYER_IMAGES_STATE,
   downloadFormat: null,
   selectionMode: "multi-select" as SelectionMode,
@@ -2458,11 +2464,60 @@ const documentCommand = createDocumentCommandWrapper((action, blocked, options) 
 
 type ConverterStore = ConverterState & ConverterActions;
 
+function captureGeneratedArtifactSource(
+  artifactSource: string,
+  state: ConverterStore,
+): NonNullable<ConverterState["generatedArtifactSource"]> {
+  const projectSession = useProjectSessionStore.getState();
+  const projectUi = readProjectUiProvenance();
+  const projectTitle = projectSession.snapshot?.manifest?.name?.trim() || projectUi.name?.trim();
+  const resolvedTitle = projectTitle && projectTitle !== "Untitled" ? projectTitle : undefined;
+  const resolvedWorkId = projectUi.activeWorkId || undefined;
+  const projectId = projectSession.activeProjectId ?? undefined;
+  const dirtyDraft = projectId ? Boolean(projectSession.dirty) : undefined;
+  const revisionId =
+    projectId && !dirtyDraft
+      ? (projectSession.savedRevisionId ?? projectSession.snapshot?.project?.revisionId ?? undefined)
+      : undefined;
+  const baseRevisionId =
+    projectId && dirtyDraft
+      ? (projectSession.savedRevisionId ?? projectSession.snapshot?.project?.revisionId ?? undefined)
+      : undefined;
+  const mode = state.enable_cloisonne ? "cloisonne" : String(state.modeling_mode || "flat");
+  const taskId = state.sessionId || undefined;
+  return {
+    artifactSource,
+    ...(resolvedTitle ? { title: resolvedTitle } : {}),
+    ...(mode ? { mode } : {}),
+    ...(resolvedWorkId ? { workId: resolvedWorkId } : {}),
+    ...(taskId ? { taskId } : {}),
+    ...(projectId ? { projectId } : {}),
+    ...(revisionId ? { revisionId } : {}),
+    ...(baseRevisionId ? { baseRevisionId } : {}),
+    ...(dirtyDraft !== undefined ? { dirtyDraft } : {}),
+  };
+}
+
 function normalizeStatePatch<T extends Partial<ConverterStore>>(state: ConverterStore, updates: T): T {
   let patch = updates;
   if ("downloadUrl" in updates && (!updates.downloadUrl ||
     (updates.downloadUrl !== state.downloadUrl && !("downloadFormat" in updates)))) {
     patch = { ...patch, downloadFormat: null };
+  }
+  if (("downloadUrl" in updates || "threemfDiskPath" in updates) && !("generatedArtifactSource" in updates)) {
+    const nextState = { ...state, ...patch };
+    const prevSource = (state.downloadUrl || state.threemfDiskPath)?.trim() || null;
+    const nextSource = (nextState.downloadUrl || nextState.threemfDiskPath)?.trim() || null;
+    if (!nextSource) {
+      if (state.generatedArtifactSource !== null) {
+        patch = { ...patch, generatedArtifactSource: null };
+      }
+    } else if (nextSource !== prevSource || state.generatedArtifactSource?.artifactSource !== nextSource) {
+      patch = {
+        ...patch,
+        generatedArtifactSource: captureGeneratedArtifactSource(nextSource, nextState),
+      };
+    }
   }
   const enabled = updates.enable_cloisonne ?? state.enable_cloisonne;
   const hasDimensions = "wire_width_mm" in updates || "wire_height_mm" in updates;
@@ -8638,6 +8693,8 @@ useConverterStore.subscribe(
     });
   },
 );
+
+registerConverterArtifactSourceReader(() => useConverterStore.getState().generatedArtifactSource);
 
 registerPreviewArtifactInvalidator(() => {
   if (useConverterStore.getState().projectSettings) return;

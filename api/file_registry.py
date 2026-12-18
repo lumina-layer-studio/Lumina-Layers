@@ -336,6 +336,7 @@ class FileRegistry:
             except OSError:
                 return not os.path.lexists(path)
             try:
+                parent_st = os.fstat(dir_fd)
                 try:
                     st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
                 except FileNotFoundError:
@@ -344,68 +345,111 @@ class FileRegistry:
                     if f"inode:{st.st_dev}:{st.st_ino}" != expected_key:
                         return True  # A different file has already taken this name.
 
-                trash_name = f".lumina-unlink-{uuid.uuid4().hex}"
+                # P0-3: Isolate pending unlinks inside a same-volume 0700 private trash subdirectory
+                # bound by trash_fd so another process sharing the parent directory cannot swap the
+                # random unlink name between rename and unlink.
+                trash_dir_name = ".lumina-registry-trash"
+                trash_fd: int | None = None
                 try:
-                    os.rename(name, trash_name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-                except FileNotFoundError:
-                    return True
-                except (PermissionError, OSError):
-                    return not os.path.lexists(path)
-
-                try:
-                    trash_st = os.stat(trash_name, dir_fd=dir_fd, follow_symlinks=False)
-                except FileNotFoundError:
-                    return True
-
-                matches_expected = False
-                if expected_key.startswith("inode:"):
-                    if stat.S_ISLNK(trash_st.st_mode):
-                        trash_full = os.path.join(parent, trash_name)
-                        matches_expected = (not os.path.exists(trash_full)) or self._path_key(trash_full) == expected_key
-                    else:
-                        matches_expected = f"inode:{trash_st.st_dev}:{trash_st.st_ino}" == expected_key
-                else:
-                    trash_full = os.path.join(parent, trash_name)
-                    matches_expected = (not os.path.exists(trash_full)) or self._path_key(trash_full) == expected_key
-
-                if matches_expected:
                     try:
-                        os.remove(trash_name, dir_fd=dir_fd)
-                        return True
+                        os.mkdir(trash_dir_name, 0o700, dir_fd=dir_fd)
+                    except FileExistsError:
+                        pass
+                    trash_fd = os.open(
+                        trash_dir_name,
+                        os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0),
+                        dir_fd=dir_fd,
+                    )
+                    trash_dir_st = os.fstat(trash_fd)
+                    if (
+                        not stat.S_ISDIR(trash_dir_st.st_mode)
+                        or trash_dir_st.st_dev != parent_st.st_dev
+                        or (hasattr(os, "geteuid") and trash_dir_st.st_uid != os.geteuid())
+                    ):
+                        raise OSError("Private trash directory failed ownership/device verification")
+                    if stat.S_IMODE(trash_dir_st.st_mode) != 0o700:
+                        if hasattr(os, "fchmod"):
+                            os.fchmod(trash_fd, 0o700)
+                            trash_dir_st = os.fstat(trash_fd)
+                        if stat.S_IMODE(trash_dir_st.st_mode) != 0o700:
+                            raise OSError("Private trash directory does not have exclusive 0700 permissions")
+                except OSError as exc:
+                    if trash_fd is not None:
+                        os.close(trash_fd)
+                        trash_fd = None
+                    _log.warning(
+                        "Same-volume 0700 private trash directory unavailable under %s (%s); "
+                        "preserving %s for housekeeping instead of blind unlink",
+                        parent,
+                        exc,
+                        path,
+                    )
+                    return False
+
+                try:
+                    trash_name = f".lumina-unlink-{uuid.uuid4().hex}"
+                    try:
+                        os.rename(name, trash_name, src_dir_fd=dir_fd, dst_dir_fd=trash_fd)
                     except FileNotFoundError:
                         return True
                     except (PermissionError, OSError):
-                        # Restore original name best-effort so locked files remain tracked at their original path
-                        if os.link in supported:
+                        return not os.path.lexists(path)
+
+                    try:
+                        trash_st = os.stat(trash_name, dir_fd=trash_fd, follow_symlinks=False)
+                    except FileNotFoundError:
+                        return True
+
+                    matches_expected = False
+                    if expected_key.startswith("inode:"):
+                        if stat.S_ISLNK(trash_st.st_mode):
+                            trash_full = os.path.join(parent, trash_dir_name, trash_name)
+                            matches_expected = (not os.path.exists(trash_full)) or self._path_key(trash_full) == expected_key
+                        else:
+                            matches_expected = f"inode:{trash_st.st_dev}:{trash_st.st_ino}" == expected_key
+                    else:
+                        trash_full = os.path.join(parent, trash_dir_name, trash_name)
+                        matches_expected = (not os.path.exists(trash_full)) or self._path_key(trash_full) == expected_key
+
+                    if matches_expected:
+                        try:
+                            os.remove(trash_name, dir_fd=trash_fd)
+                            return True
+                        except FileNotFoundError:
+                            return True
+                        except (PermissionError, OSError):
+                            if os.link in supported:
+                                try:
+                                    os.link(trash_name, name, src_dir_fd=trash_fd, dst_dir_fd=dir_fd)
+                                    os.unlink(trash_name, dir_fd=trash_fd)
+                                except OSError:
+                                    pass
+                            return False
+
+                    # Mismatch: a concurrent replacement file B occupied `name` right before rename!
+                    # NEVER unlink B; attempt non-overwriting atomic restore via link+unlink.
+                    restored = False
+                    if os.link in supported:
+                        try:
+                            os.link(trash_name, name, src_dir_fd=trash_fd, dst_dir_fd=dir_fd)
                             try:
-                                os.link(trash_name, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-                                os.unlink(trash_name, dir_fd=dir_fd)
+                                os.unlink(trash_name, dir_fd=trash_fd)
                             except OSError:
                                 pass
-                        return False
-
-                # Mismatch: a concurrent replacement file B occupied `name` right before rename!
-                # NEVER unlink B; attempt non-overwriting atomic restore via link+unlink.
-                restored = False
-                if os.link in supported:
-                    try:
-                        os.link(trash_name, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-                        try:
-                            os.unlink(trash_name, dir_fd=dir_fd)
+                            restored = True
+                        except FileExistsError:
+                            restored = False
                         except OSError:
-                            pass
-                        restored = True
-                    except FileExistsError:
-                        restored = False
-                    except OSError:
-                        restored = False
-                if not restored:
-                    _log.warning(
-                        "Preserved concurrent replacement file at private staging name %s (original %s occupied)",
-                        os.path.join(parent, trash_name),
-                        path,
-                    )
-                return True
+                            restored = False
+                    if not restored:
+                        _log.warning(
+                            "Preserved concurrent replacement file at private trash %s (original %s occupied)",
+                            os.path.join(parent, trash_dir_name, trash_name),
+                            path,
+                        )
+                    return True
+                finally:
+                    os.close(trash_fd)
             finally:
                 os.close(dir_fd)
 

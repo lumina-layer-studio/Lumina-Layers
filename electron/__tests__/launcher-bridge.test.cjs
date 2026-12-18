@@ -1066,7 +1066,84 @@ test('Astra R5: P0-1 non-overwriting publish & safe finally unlink, P1-6 unreada
     const urgentRecord = JSON.parse(fs.readFileSync(urgentPendingPath, 'utf8'));
     assert.equal(urgentRecord.opId, urgentOpId);
     assert.equal(urgentRecord.sourcePath, externalSaved);
+    assert.ok(urgentRecord.sourceIdentity, 'digest-less urgent pending record must include sourceIdentity');
+    assert.equal(urgentRecord.sourceIdentity.size, fs.statSync(externalSaved).size);
+    assert.match(urgentRecord.sourceIdentity.headSha256, /^[0-9a-f]{64}$/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('R6 P1-8: flushPendingWrites reports urgent persistence failure instead of swallowing it', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-r6-urgent-fail-'));
+  try {
+    const libV1 = path.join(tmp, 'library', 'v1');
+    fs.mkdirSync(libV1, { recursive: true });
+    // Occupy pending path with a regular file so urgent pending persistence fails
+    fs.writeFileSync(path.join(libV1, 'pending'), 'BLOCKER');
+    const host = createLauncherBridgeHost({
+      app: { getPath: () => tmp },
+      ipcMain: { handle: () => {} },
+      getWindow: () => null,
+      getTrustedUrl: () => null,
+      getBackendOrigin: () => null,
+      env: { LUMINA_LIBRARY_ROOT: libV1 },
+    });
+    const externalSaved = path.join(tmp, 'model.3mf');
+    fs.writeFileSync(externalSaved, 'MODEL-DATA');
+    const errors = [];
+    const neverResolving = new Promise(() => {});
+    host.trackPendingWrite(neverResolving, {
+      onUrgentFlush: async () => {
+        await host.writePendingExternalRecord({
+          externalPath: externalSaved,
+          via: 'electron_download',
+          opId: '990e8400-e29b-41d4-a716-446655440099',
+          title: 'blocked-pending',
+        });
+      },
+    });
+    const result = await host.flushPendingWrites({
+      timeoutMs: 300,
+      onError: (err) => errors.push(err),
+    });
+    assert.equal(result.ok, false);
+    assert.ok(result.failures.length >= 1);
+    assert.ok(errors.length >= 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('R6 P0-1: safeAtomicWrite with allowOverwrite=false uses direct O_EXCL without temp-file unlink', async () => {
+  const { safeAtomicWrite } = require('../safe-fs.cjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-r6-safefs-'));
+  try {
+    const targetDir = path.join(tmp, 'pending');
+    fs.mkdirSync(targetDir, { recursive: true });
+    const targetPath = path.join(targetDir, 'op1.json');
+    await safeAtomicWrite(targetPath, Buffer.from('{"ok":true}'), {
+      trustedRoot: tmp,
+      allowOverwrite: false,
+    });
+    assert.equal(fs.readFileSync(targetPath, 'utf8'), '{"ok":true}');
+    // Must reject overwriting pre-existing target with EEXIST
+    await assert.rejects(
+      () => safeAtomicWrite(targetPath, Buffer.from('{"ok":false}'), {
+        trustedRoot: tmp,
+        allowOverwrite: false,
+      }),
+      (err) => err && err.code === 'EEXIST',
+    );
+    assert.equal(fs.readFileSync(targetPath, 'utf8'), '{"ok":true}');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('R6 P1-6: main.cjs second-instance handler is gated by instanceLivenessReady fail-closed state', () => {
+  const mainSource = fs.readFileSync(path.join(__dirname, '..', 'main.cjs'), 'utf8');
+  assert.match(mainSource, /let instanceLivenessReady = false;/);
+  assert.match(mainSource, /if \(!instanceLivenessReady\)[\s\S]*second-instance/);
+  assert.match(mainSource, /await launcherBridge\.publishInstanceLiveness\(\);\s*instanceLivenessReady = true;/);
 });

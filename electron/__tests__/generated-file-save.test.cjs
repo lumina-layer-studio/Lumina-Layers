@@ -85,13 +85,13 @@ test('failed exclusive create never deletes a file it does not own', async () =>
   assert.equal(result.status, 'error');
   assert.equal(deletes, 0);
 });
-test('writes exact bytes atomically and keeps old target when rename fails', async () => {
+test('writes exact bytes via bound handle and keeps old target when overwrite fails before commit', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lumina-save-test-'));
   const target = path.join(dir, 'renamed.json');
   try {
     await fs.writeFile(target, 'old');
     const s = setup({ showSaveDialog: async () => ({ filePath: target, canceled: false }) });
-    assert.equal((await saveGeneratedFile({ ...s, fileSystem: { ...fs, rename: async () => { throw new Error('write failed'); } } })).status, 'error');
+    assert.equal((await saveGeneratedFile({ ...s, fileSystem: { ...fs, open: async () => { throw new Error('write failed'); } } })).status, 'error');
     assert.equal(await fs.readFile(target, 'utf8'), 'old');
     assert.deepEqual(await fs.readdir(dir), ['renamed.json']);
     assert.equal((await saveGeneratedFile(s)).status, 'saved');
@@ -148,4 +148,104 @@ test('other platforms and unknown downloads keep the native selection', () => {
       },
     }), selected);
   }
+});
+
+test('R6 P0-1: new file save refuses symlink swap to protected directory and preserves sentinel', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lumina-r6-new-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const userDir = path.join(root, 'user');
+  const backupDir = path.join(root, 'user-old');
+  const protectedDir = path.join(root, 'protected');
+  await fs.mkdir(userDir);
+  await fs.mkdir(protectedDir);
+  await fs.writeFile(path.join(protectedDir, 'a.svg'), 'KEEP');
+
+  const payload = { purpose: 'svg', filename: 'a.svg', bytes: Buffer.from('<svg/>') };
+  const target = path.join(userDir, 'a.svg');
+  let swapped = false;
+  const wrappedFs = {
+    ...fs,
+    link: async (src, dst) => {
+      if (!swapped) {
+        swapped = true;
+        await fs.rename(userDir, backupDir);
+        await fs.symlink(protectedDir, userDir);
+      }
+      return fs.link(src, dst);
+    },
+  };
+  const result = await saveGeneratedFile(setup({
+    payload,
+    showSaveDialog: async () => ({ canceled: false, filePath: target }),
+    isForbiddenSaveTarget: (p) => path.resolve(p).startsWith(path.resolve(protectedDir)),
+    fileSystem: wrappedFs,
+  }));
+  assert.equal(result.status, 'error');
+  assert.equal(await fs.readFile(path.join(protectedDir, 'a.svg'), 'utf8'), 'KEEP');
+});
+
+test('R6 P0-1: explicit overwrite binds destination handle and never overwrites protected dir on symlink swap', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lumina-r6-overwrite-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const userDir = path.join(root, 'user');
+  const backupDir = path.join(root, 'user-old');
+  const protectedDir = path.join(root, 'protected');
+  await fs.mkdir(userDir);
+  await fs.mkdir(protectedDir);
+  const target = path.join(userDir, 'a.svg');
+  await fs.writeFile(target, '<svg>OLD</svg>');
+  await fs.writeFile(path.join(protectedDir, 'a.svg'), 'KEEP');
+
+  const payload = { purpose: 'svg', filename: 'a.svg', bytes: Buffer.from('<svg/>') };
+  let swapped = false;
+  const wrappedFs = {
+    ...fs,
+    open: async (filePath, flags, mode) => {
+      if (!swapped && path.basename(filePath) === 'a.svg') {
+        swapped = true;
+        await fs.rename(userDir, backupDir);
+        await fs.symlink(protectedDir, userDir);
+      }
+      return fs.open(filePath, flags, mode);
+    },
+  };
+  const result = await saveGeneratedFile(setup({
+    payload,
+    showSaveDialog: async () => ({ canceled: false, filePath: target }),
+    isForbiddenSaveTarget: (p) => path.resolve(p).startsWith(path.resolve(protectedDir)),
+    fileSystem: wrappedFs,
+  }));
+  assert.equal(result.status, 'error');
+  assert.equal(result.code, 'forbidden-target');
+  assert.equal(await fs.readFile(path.join(protectedDir, 'a.svg'), 'utf8'), 'KEEP');
+});
+
+test('R6 P0-1: failed publish cleanup never deletes a same-named sentinel in a replaced ordinary directory', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lumina-r6-cleanup-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const userDir = path.join(root, 'user');
+  const backupDir = path.join(root, 'user-old');
+  await fs.mkdir(userDir);
+  const target = path.join(userDir, 'a.svg');
+  const payload = { purpose: 'svg', filename: 'a.svg', bytes: Buffer.from('<svg/>') };
+  let sentinelPath = null;
+  const wrappedFs = {
+    ...fs,
+    link: async (src) => {
+      const tmpName = path.basename(src);
+      await fs.rename(userDir, backupDir);
+      await fs.mkdir(userDir);
+      sentinelPath = path.join(userDir, tmpName);
+      await fs.writeFile(sentinelPath, 'SENTINEL');
+      throw new Error('injected publish failure');
+    },
+  };
+  const result = await saveGeneratedFile(setup({
+    payload,
+    showSaveDialog: async () => ({ canceled: false, filePath: target }),
+    fileSystem: wrappedFs,
+  }));
+  assert.equal(result.status, 'error');
+  assert.ok(sentinelPath);
+  assert.equal(await fs.readFile(sentinelPath, 'utf8'), 'SENTINEL');
 });

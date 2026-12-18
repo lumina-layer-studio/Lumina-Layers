@@ -324,4 +324,150 @@ describe("attachLauncherImageImportBridge", () => {
       }),
     );
   });
+
+  it("R6 P1-5: failed openDraftFromImage preserves real undo/redo stack and unsaved draft dirty/revisionId", async () => {
+    const { useConverterStore, converterDocumentHistory } = await import("../stores/converter");
+    const { useProjectSessionStore } = await import("../stores/projectSessionStore");
+    const { useProjectUi, openDraftFromImage } = await import("../project/controller");
+
+    const validPngBytes = new Uint8Array([
+      137, 80, 78, 71, 13, 10, 26, 10,
+      0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137,
+      0, 0, 0, 10, 73, 68, 65, 84, 120, 156, 99, 0, 1, 0, 0, 5, 0, 1, 13, 10, 45, 180,
+      0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ]);
+    const catFile = new File([validPngBytes], "cat.png", { type: "image/png" });
+
+    useConverterStore.setState({ imageFile: catFile, enable_cloisonne: false });
+    converterDocumentHistory.reset();
+    // Make a real documented change: flip cloisonne from false -> true so undo stack has 1 entry
+    useConverterStore.getState().setEnableCloisonne(true);
+    expect(useConverterStore.getState().enable_cloisonne).toBe(true);
+    expect(converterDocumentHistory.store.getState().canUndo).toBe(true);
+
+    // Unsaved draft with snapshot === null, dirty === true, and a valid savedRevisionId
+    useProjectSessionStore.setState({
+      snapshot: null,
+      activeProjectId: "unsaved-proj-1",
+      savedRevisionId: "rev-unsaved-1",
+      dirty: true,
+    });
+    useProjectUi.setState({
+      name: "cat",
+      activeWorkId: "550e8400-e29b-41d4-a716-446655440000",
+    });
+
+    const origSetImageFile = useConverterStore.getState().setImageFile;
+    useConverterStore.setState({
+      setImageFile: () => {
+        throw new Error("injected setImageFile failure");
+      },
+    });
+    try {
+      await expect(
+        openDraftFromImage({
+          ...samplePayload,
+          bytes: validPngBytes,
+          requestId: "req-r6-p1-5",
+          filename: "next.png",
+          workId: "880e8400-e29b-41d4-a716-446655440000",
+        }),
+      ).rejects.toThrow("injected setImageFile failure");
+
+      // Session dirty & revisionId MUST remain intact for unsaved draft (snapshot === null)
+      expect(useProjectSessionStore.getState().dirty).toBe(true);
+      expect(useProjectSessionStore.getState().savedRevisionId).toBe("rev-unsaved-1");
+      expect(useConverterStore.getState().imageFile?.name).toBe("cat.png");
+      expect(useConverterStore.getState().enable_cloisonne).toBe(true);
+      expect(converterDocumentHistory.store.getState().canUndo).toBe(true);
+
+      // Real undo() MUST actually revert enable_cloisonne to false, and redo() back to true!
+      await converterDocumentHistory.undo();
+      expect(useConverterStore.getState().enable_cloisonne).toBe(false);
+      await converterDocumentHistory.redo();
+      expect(useConverterStore.getState().enable_cloisonne).toBe(true);
+    } finally {
+      useConverterStore.setState({ setImageFile: origSetImageFile });
+    }
+  });
+
+  it("R6 P1-9: freezes artifact provenance in converter store even when SlicerSelector is unmounted and >64 cache entries are evicted", async () => {
+    const { useConverterStore } = await import("../stores/converter");
+    const { useSlicerStore } = await import("../stores/slicerStore");
+    const { useProjectSessionStore } = await import("../stores/projectSessionStore");
+    const { useProjectUi } = await import("../project/controller");
+
+    vi.mocked(apiClient.post).mockResolvedValue({
+      data: { status: "success", message: "launched", library_delivery: null },
+    });
+
+    useSlicerStore.setState({
+      slicers: [{ id: "bambu_studio", display_name: "Bambu Studio", exe_path: "/app/bambu", source: "auto" }],
+      selectedSlicerId: "bambu_studio",
+      artifactProvenanceBySource: {},
+    });
+
+    // 1) In state C (with SlicerSelector completely unmounted), write downloadUrl into converter store
+    useProjectUi.setState({ activeWorkId: "work-C", name: "Draft C" });
+    useProjectSessionStore.setState({
+      activeProjectId: "proj-C",
+      savedRevisionId: "rev-C",
+      dirty: false,
+    });
+    useConverterStore.setState({
+      enable_cloisonne: false,
+      sessionId: "session-C",
+      downloadUrl: "/api/files/artifact-C",
+    });
+
+    expect(useConverterStore.getState().generatedArtifactSource).toEqual(
+      expect.objectContaining({
+        artifactSource: "/api/files/artifact-C",
+        workId: "work-C",
+        projectId: "proj-C",
+        revisionId: "rev-C",
+        taskId: "session-C",
+        title: "Draft C",
+      }),
+    );
+
+    // 2) Save D, overflow slicerStore's 64-entry cache with 66 entries, then save E
+    useProjectUi.setState({ activeWorkId: "work-D", name: "Draft D" });
+    useProjectSessionStore.setState({
+      activeProjectId: "proj-D",
+      savedRevisionId: "rev-D",
+      dirty: false,
+    });
+    for (let i = 0; i < 66; i += 1) {
+      useSlicerStore.getState().freezeArtifactProvenance(`/api/files/other-${i}`, {
+        workId: `work-other-${i}`,
+      });
+    }
+    useProjectUi.setState({ activeWorkId: "work-E", name: "Draft E" });
+    useProjectSessionStore.setState({
+      activeProjectId: "proj-E",
+      savedRevisionId: "rev-E",
+      dirty: false,
+    });
+
+    // 3) Launch artifact-C -> MUST still carry frozen C provenance (never D or E!)
+    await useSlicerStore.getState().launchSlicer("/api/files/artifact-C", "bambu_studio");
+
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/slicer/launch",
+      expect.objectContaining({
+        slicer_id: "bambu_studio",
+        download_url: "/api/files/artifact-C",
+        work_id: "work-C",
+        task_id: "session-C",
+        revision_id: "rev-C",
+        project_id: "proj-C",
+        title: "Draft C",
+      }),
+    );
+
+    // 4) Clearing downloadUrl MUST clear generatedArtifactSource in sync
+    useConverterStore.setState({ downloadUrl: null, threemfDiskPath: null });
+    expect(useConverterStore.getState().generatedArtifactSource).toBeNull();
+  });
 });

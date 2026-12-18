@@ -21,13 +21,20 @@ import cv2
 import numpy as np
 import trimesh
 from shapely.affinity import translate
+from shapely import wkb
 from shapely.geometry.base import BaseGeometry
 
 from config import PrinterConfig
 from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm
 from core.geometry_utils import create_keychain_loop
 from core.layered_meshing import build_labeled_surface_mesh
-from core.mesh_generators import rasterize_boundary_geometry
+from core.outline_geometry import (
+    dilate_raster_outline as _dilate_mask_with_outline_padding,
+    expand_outline,
+    outline_pixels as _outline_pixels,
+    outline_widths,
+)
+from core.mesh_generators import BaseMesher, rasterize_boundary_geometry
 from core.mesh_export_parts import (
     copy_mesh_export_part_ranges,
     set_concatenated_mesh_export_part_ranges,
@@ -71,33 +78,6 @@ def _parse_outline_slot(slot_str: str, num_materials: int) -> int:
         return 0
 
 
-def _dilate_mask_with_outline_padding(
-    mask_solid: np.ndarray,
-    outline_width_px: int,
-) -> tuple[np.ndarray, int]:
-    """Dilate a mask without clipping expansion at image boundaries.
-    对掩码加边后膨胀，避免图像边界裁掉外扩区域。
-    """
-    pad = outline_width_px + 1
-    mask_uint8 = mask_solid.astype(np.uint8) * 255
-    padded_mask = cv2.copyMakeBorder(
-        mask_uint8,
-        pad,
-        pad,
-        pad,
-        pad,
-        cv2.BORDER_CONSTANT,
-        value=0,
-    )
-    kernel = np.ones((3, 3), np.uint8)
-    dilated_mask = cv2.dilate(
-        padded_mask,
-        kernel,
-        iterations=outline_width_px,
-    )
-    return dilated_mask > 0, pad
-
-
 def _generate_outline_mesh(
     mask_solid: np.ndarray,
     pixel_scale: float,
@@ -106,20 +86,22 @@ def _generate_outline_mesh(
     target_h: int,
     *,
     layer_height_mm: float = PrinterConfig.LAYER_HEIGHT,
+    inner_width_mm: float | None = None,
 ) -> trimesh.Trimesh | None:
     """Generate a ring-shaped outline mesh around the outer contour of the model.
     生成模型外轮廓的环形描边网格。
 
     Algorithm:
-    1. Find outer contour of mask_solid using cv2.findContours
-    2. Dilate the mask outward by outline_width_mm
+    1. Classify enclosed and exterior background on the original mask.
+    2. Dilate the mask at the requested widths.
     3. Create ring = dilated - original
     4. Extrude the ring to outline_thickness_mm height
 
     Args:
         mask_solid (np.ndarray): (H, W) boolean mask of solid pixels.
         pixel_scale (float): mm per pixel.
-        outline_width_mm (float): Width of the outline in mm.
+        outline_width_mm (float): Exterior width in mm.
+        inner_width_mm: Width inside holes in mm. Defaults to exterior width.
         outline_thickness_mm (float): Thickness (height) of the outline in mm.
         target_h (int): Image height in pixels.
 
@@ -127,7 +109,7 @@ def _generate_outline_mesh(
         trimesh.Trimesh or None: Generated outline mesh, or None if empty.
     """
     # Convert outline width from mm to pixels
-    outline_width_px = max(1, int(round(outline_width_mm / pixel_scale)))
+    outline_width_px = _outline_pixels(outline_width_mm, pixel_scale)
 
     # Convert thickness from mm to layers
     outline_layers = max(1, int(round(outline_thickness_mm / layer_height_mm)))
@@ -141,6 +123,7 @@ def _generate_outline_mesh(
     dilated_mask, pad = _dilate_mask_with_outline_padding(
         mask_solid,
         outline_width_px,
+        _outline_pixels(inner_width_mm, pixel_scale) if inner_width_mm is not None else None,
     )
 
     # Also pad the original mask for subtraction
@@ -150,6 +133,17 @@ def _generate_outline_mesh(
     # Ring = dilated minus original (in padded space)
     ring_mask = dilated_mask & ~(padded_original > 0)
 
+    return _mesh_raster_outline(ring_mask, pad, pixel_scale, outline_layers, layer_height_mm)
+
+
+def _mesh_raster_outline(
+    ring_mask: np.ndarray,
+    pad: int,
+    pixel_scale: float,
+    outline_layers: int,
+    layer_height_mm: float,
+) -> trimesh.Trimesh | None:
+    """Extrude the ring on the same lattice as the artwork."""
     # Use padded dimensions for mesh generation.
     h, w = ring_mask.shape
 
@@ -188,8 +182,8 @@ def _generate_outline_mesh(
 
 
 def _generate_boundary_fill_mesh(
-    mesher,
-    boundary_geometry,
+    mesher: BaseMesher,
+    boundary_geometry: BaseGeometry | None,
     target_h: int,
     target_w: int,
     num_layers: int,
@@ -198,7 +192,7 @@ def _generate_boundary_fill_mesh(
     """Generate an exact fill mesh from polygonal boundary geometry.
     从 polygon 边界几何生成精确填充网格。
     """
-    if boundary_geometry is None or num_layers <= 0:
+    if boundary_geometry is None or boundary_geometry.is_empty or num_layers <= 0:
         return None
 
     pad_pixels = max(0, int(pad_pixels))
@@ -223,6 +217,27 @@ def _generate_boundary_fill_mesh(
     return mesh
 
 
+def _load_raster_outline(path: str, solid: np.ndarray) -> tuple[np.ndarray, int]:
+    """Map the route's clipped ring onto the local tile grid by nearest cell."""
+    with np.load(path, allow_pickle=False) as data:
+        ring = data["ring"]
+        source_pad = int(data["pad"])
+    height, width = solid.shape
+    source_h, source_w = (n - 2 * source_pad for n in ring.shape)
+    pad = int(np.ceil(source_pad * max(height / source_h, width / source_w)))
+
+    def sample_axis(target: int, source: int) -> tuple[np.ndarray, np.ndarray]:
+        cells = np.floor((np.arange(-pad, target + pad) + 0.5) * source / target)
+        indices = cells.astype(np.intp) + source_pad
+        extent = source + 2 * source_pad
+        return np.clip(indices, 0, extent - 1), (indices >= 0) & (indices < extent)
+
+    ys, valid_y = sample_axis(height, source_h)
+    xs, valid_x = sample_axis(width, source_w)
+    result = ring[np.ix_(ys, xs)] & valid_y[:, None] & valid_x[None, :]
+    return result & ~np.pad(solid, pad), pad
+
+
 def _generate_face_up_coating_mesh(
     full_matrix: np.ndarray,
     z_edges: np.ndarray | None,
@@ -235,6 +250,8 @@ def _generate_face_up_coating_mesh(
     outline_width_px: int,
     boundary_geometry: BaseGeometry | None,
     boundary_outline_geometry: BaseGeometry | None,
+    inner_width_px: int | None = None,
+    planned_raster_outline: tuple[np.ndarray, int] | None = None,
 ) -> trimesh.Trimesh | None:
     """Cover the highest occupied layer of each column with one coating thickness."""
     roof = np.zeros(mask_solid.shape, dtype=np.int32)
@@ -259,8 +276,12 @@ def _generate_face_up_coating_mesh(
             roof[outline_mask] = total_layers
     else:
         roof[~mask_solid] = 0
-        if outline_width_px > 0:
-            dilated_mask, pad = _dilate_mask_with_outline_padding(mask_solid, outline_width_px)
+        if planned_raster_outline is not None:
+            ring, pad = planned_raster_outline
+            roof = np.pad(roof, pad)
+            roof[ring] = total_layers
+        elif outline_width_px > 0 or inner_width_px:
+            dilated_mask, pad = _dilate_mask_with_outline_padding(mask_solid, outline_width_px, inner_width_px)
             roof = np.pad(roof, pad)
             roof[dilated_mask & ~np.pad(mask_solid, pad)] = total_layers
 
@@ -451,8 +472,9 @@ def run(ctx: dict) -> dict:
     enable_cloisonne = ctx.get("enable_cloisonne", False)
     backing_metadata = ctx["backing_metadata"]
     enable_coating = ctx.get("enable_coating", False)
-    enable_outline = ctx.get("enable_outline", False)
-    outline_width = ctx.get("outline_width", 2.0)
+    outline_width, inner_width = outline_widths(ctx)
+    enable_outline = bool(outline_width or inner_width)
+    inner_width_px = _outline_pixels(inner_width, pixel_scale)
     structure_mode_text = str(ctx.get("structure_mode", "") or "")
     is_double_sided = "双面" in structure_mode_text or "Double" in structure_mode_text
     free_color_set = ctx.get("free_color_set")
@@ -463,14 +485,25 @@ def run(ctx: dict) -> dict:
     boundary_outline_geometry = None
     boundary_outline_width_px = 0
     boundary_pad_pixels = 0
+    raster_outline_path = ctx.get("raster_outline_mask_path")
+    planned_raster_outline = (
+        _load_raster_outline(raster_outline_path, mask_solid)
+        if raster_outline_path is not None and enable_outline
+        else None
+    )
     if boundary_geometry is not None and enable_outline:
-        boundary_outline_width_px = max(1, int(round(outline_width / max(pixel_scale, 1e-9))))
-        boundary_coating_geometry = boundary_geometry.buffer(
-            float(boundary_outline_width_px)
-        )
-        boundary_outline_geometry = boundary_coating_geometry.difference(
-            boundary_geometry
-        )
+        boundary_outline_width_px = _outline_pixels(outline_width, pixel_scale)
+        piece_outline_path = ctx.get("piece_outline_geometry_path")
+        if piece_outline_path is not None:
+            boundary_outline_width_px = max(boundary_outline_width_px, inner_width_px)
+            with open(piece_outline_path, "rb") as source:
+                boundary_outline_geometry = wkb.load(source)
+            boundary_coating_geometry = boundary_geometry.union(boundary_outline_geometry)
+        else:
+            boundary_coating_geometry = expand_outline(
+                boundary_geometry, boundary_outline_width_px, inner_width_px,
+            )
+            boundary_outline_geometry = boundary_coating_geometry.difference(boundary_geometry)
         boundary_pad_pixels = boundary_outline_width_px + 1
 
     loop_added = False
@@ -667,7 +700,7 @@ def run(ctx: dict) -> dict:
             elif coat_face_up:
                 outline_width_px = boundary_outline_width_px
                 if boundary_geometry is None and enable_outline:
-                    outline_width_px = max(1, int(round(outline_width / pixel_scale)))
+                    outline_width_px = _outline_pixels(outline_width, pixel_scale)
                 coating_mesh = _generate_face_up_coating_mesh(
                     full_matrix,
                     ctx.get("voxel_z_edges"),
@@ -677,8 +710,10 @@ def run(ctx: dict) -> dict:
                     layer_height_mm=layer_height_mm,
                     coating_height_mm=coating_height_mm,
                     outline_width_px=outline_width_px,
+                    inner_width_px=inner_width_px,
                     boundary_geometry=boundary_geometry,
                     boundary_outline_geometry=boundary_outline_geometry,
+                    planned_raster_outline=planned_raster_outline,
                 )
             elif boundary_geometry is not None:
                 coating_mesh = _generate_boundary_fill_mesh(
@@ -694,12 +729,16 @@ def run(ctx: dict) -> dict:
                 coating_mask = mask_solid.copy()
 
                 # If outline is enabled, extend coating to cover outline area as well
-                if enable_outline:
+                if planned_raster_outline is not None:
+                    ring, coating_pad_px = planned_raster_outline
+                    coating_mask = ring | np.pad(mask_solid, coating_pad_px)
+                elif enable_outline:
                     _log.debug(f"Extending coating to cover outline area (width={outline_width}mm)")
-                    outline_width_px = max(1, int(round(outline_width / pixel_scale)))
+                    outline_width_px = _outline_pixels(outline_width, pixel_scale)
                     coating_mask, coating_pad_px = _dilate_mask_with_outline_padding(
                         mask_solid,
                         outline_width_px,
+                        inner_width_px,
                     )
 
                 # One logical slab with its own physical thickness.
@@ -770,11 +809,17 @@ def run(ctx: dict) -> dict:
                     num_layers=total_layers,
                     pad_pixels=boundary_pad_pixels,
                 )
+            elif planned_raster_outline is not None:
+                ring, pad = planned_raster_outline
+                outline_mesh = _mesh_raster_outline(
+                    ring, pad, pixel_scale, total_layers, layer_height_mm,
+                )
             else:
                 outline_mesh = _generate_outline_mesh(
                     mask_solid=mask_solid,
                     pixel_scale=pixel_scale,
                     outline_width_mm=outline_width,
+                    inner_width_mm=inner_width,
                     outline_thickness_mm=outline_thickness_mm,
                     target_h=target_h,
                     layer_height_mm=layer_height_mm,

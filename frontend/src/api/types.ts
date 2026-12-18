@@ -97,6 +97,8 @@ export type ConvertPreviewRequest = ConvertSourceSelection & {
   enable_cleanup: boolean;
   enable_outline?: boolean;
   outline_width?: number;
+  enable_inner_outline?: boolean;
+  inner_outline_width?: number;
   svg_pixels_per_mm?: number;
   svg_hole_compensation_enabled?: boolean;
   svg_hole_max_area_mm2?: number;
@@ -191,6 +193,8 @@ export type ConvertGenerateRequest = ConvertPreviewRequest & {
   heightmap_max_height: number;
   enable_outline: boolean;
   outline_width: number;
+  enable_inner_outline?: boolean;
+  inner_outline_width?: number;
   enable_cloisonne: boolean;
   cloisonne_wire_map_invert?: boolean;
   cloisonne_wire_source?: CloisonneWireSource;
@@ -2142,6 +2146,8 @@ export interface BatchConvertParams {
   project_revision_file_id?: string;
   enable_outline?: boolean;
   outline_width?: number;
+  enable_inner_outline?: boolean;
+  inner_outline_width?: number;
   backing_output?: BackingOutput;
   svg_hole_compensation_enabled?: boolean;
   svg_hole_max_area_mm2?: number;

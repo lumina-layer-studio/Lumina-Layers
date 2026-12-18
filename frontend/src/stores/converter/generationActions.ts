@@ -671,6 +671,9 @@ export function createGenerationActions(
         enable_cleanup: state.enable_cleanup,
         enable_relief: state.enable_relief,
         enable_outline: state.enable_outline,
+        outline_width: state.outline_width,
+        enable_inner_outline: state.enable_inner_outline,
+        inner_outline_width: state.inner_outline_width,
         enable_cloisonne: state.enable_cloisonne,
         puzzle_enabled: state.puzzleEnabled,
         large_format_enabled: state.largeFormatEnabled,
@@ -724,6 +727,9 @@ export function createGenerationActions(
           separate_backing: baseParams.separate_backing,
           enable_relief: baseParams.enable_relief,
           enable_outline: baseParams.enable_outline,
+          outline_width: baseParams.outline_width,
+          enable_inner_outline: baseParams.enable_inner_outline,
+          inner_outline_width: baseParams.inner_outline_width,
           enable_cloisonne: baseParams.enable_cloisonne,
         });
 

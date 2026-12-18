@@ -19,9 +19,11 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from shapely import box, contains_xy, union_all
 from shapely.affinity import affine_transform
-from shapely.geometry import GeometryCollection, MultiPolygon, Polygon
+from shapely.geometry import GeometryCollection, LineString, MultiPolygon, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
+
+from core.outline_geometry import expand_outline
 
 PuzzleStyle = Literal["regular", "irregular"]
 PuzzleSizingMode = Literal["piece_size", "grid", "piece_count"]
@@ -72,6 +74,7 @@ class _PieceGeometryRecord:
 
     geometry: Polygon
     centroid_px: _Point
+    outline_cell_px: BaseGeometry | None = None
 
 
 @dataclass(frozen=True)
@@ -143,6 +146,7 @@ class PuzzlePiece:
     holes_px: tuple[tuple[_Point, ...], ...] = ()
     # Only edges between two pieces receive cutter clearance.
     cut_edges_px: BaseGeometry | None = None
+    outline_cell_px: BaseGeometry | None = None
 
 
 @dataclass(frozen=True)
@@ -175,6 +179,7 @@ class PuzzleLayout:
     layout_mode: str
     warnings: tuple[str, ...]
     pieces: tuple[PuzzlePiece, ...]
+    outline_footprint_px: BaseGeometry | None = None
 
 
 def build_puzzle_layout(config: PuzzleLayoutConfig) -> PuzzleLayout:
@@ -343,6 +348,7 @@ def build_puzzle_layout(config: PuzzleLayoutConfig) -> PuzzleLayout:
         layout_mode=layout_mode,
         warnings=tuple(warnings),
         pieces=tuple(pieces),
+        outline_footprint_px=footprint,
     )
 
 
@@ -480,6 +486,7 @@ def _build_mask_aware_piece_records(
                 _PieceGeometryRecord(
                     geometry=polygon_part,
                     centroid_px=(float(centroid.x), float(centroid.y)),
+                    outline_cell_px=base_polygon,
                 )
             )
 
@@ -560,6 +567,12 @@ def _merge_small_piece_records(
         mutable_records[target_index] = _PieceGeometryRecord(
             geometry=merged_geometry,
             centroid_px=(float(centroid.x), float(centroid.y)),
+            outline_cell_px=union_all([
+                source_record.outline_cell_px
+                if source_record.outline_cell_px is not None else source_record.geometry,
+                target_record.outline_cell_px
+                if target_record.outline_cell_px is not None else target_record.geometry,
+            ]),
         )
         del mutable_records[merge_index]
 
@@ -678,6 +691,7 @@ def _build_mask_aware_pieces(
             pieces.append(
                 _piece_from_geometry(
                     geometry=record.geometry,
+                    outline_cell_px=record.outline_cell_px,
                     row=row_index + 1,
                     col=col_index + 1,
                     width_px=width_px,
@@ -713,6 +727,7 @@ def _group_records_by_row(
 def _piece_from_geometry(
     *,
     geometry: Polygon,
+    outline_cell_px: BaseGeometry | None = None,
     row: int,
     col: int,
     width_px: int,
@@ -751,7 +766,103 @@ def _piece_from_geometry(
         bbox_mm=bbox_mm,
         centroid_mm=centroid_mm,
         holes_px=holes_px,
+        outline_cell_px=outline_cell_px,
     )
+
+
+def _extend_outline_cell(
+    cell: BaseGeometry,
+    width: int,
+    height: int,
+    pad: float,
+) -> BaseGeometry:
+    """Continue the grid outside the image without growing across a seam."""
+    parts = [cell]
+    for x in (0, width):
+        edge = cell.intersection(LineString([(x, 0), (x, height)]))
+        for segment in getattr(edge, "geoms", (edge,)):
+            if segment.length:
+                _, y0, _, y1 = segment.bounds
+                parts.append(box(-pad if x == 0 else x, y0, x if x == 0 else width + pad, y1))
+    for y in (0, height):
+        edge = cell.intersection(LineString([(0, y), (width, y)]))
+        for segment in getattr(edge, "geoms", (edge,)):
+            if segment.length:
+                x0, _, x1, _ = segment.bounds
+                parts.append(box(x0, -pad if y == 0 else y, x1, y if y == 0 else height + pad))
+    for x in (0, width):
+        for y in (0, height):
+            if cell.covers(Point(x, y)):
+                parts.append(box(
+                    -pad if x == 0 else x, -pad if y == 0 else y,
+                    x if x == 0 else width + pad, y if y == 0 else height + pad,
+                ))
+    return union_all(parts)
+
+
+def plan_puzzle_outlines(
+    layout: PuzzleLayout,
+    outer_mm: float,
+    inner_mm: float,
+    *,
+    clearance_mm: float,
+) -> dict[str, BaseGeometry]:
+    """Classify holes globally and partition the ring at the original cuts."""
+    if not (outer_mm or inner_mm):
+        return {}
+    footprint = layout.outline_footprint_px
+    if footprint is None:
+        footprint = box(0, 0, layout.width_px, layout.height_px)
+    scale = layout.width_px / layout.total_width_mm
+    outer_px, inner_px = outer_mm * scale, inner_mm * scale
+    clearance = clearance_mm * scale
+    reach = max(outer_px, inner_px)
+    border = expand_outline(footprint, outer_px, inner_px).difference(footprint)
+    if border.is_empty:
+        return {piece.label: Polygon() for piece in layout.pieces}
+    bodies = [Polygon(piece.polygon_px, piece.holes_px) for piece in layout.pieces]
+    partitions = [
+        _extend_outline_cell(
+            piece.outline_cell_px if piece.outline_cell_px is not None else body,
+            layout.width_px, layout.height_px, reach + clearance + 1.0,
+        )
+        for piece, body in zip(layout.pieces, bodies)
+    ]
+    occupied = union_all(partitions)
+    # Some disconnected components share a base cell, and a cut can leave a
+    # cell entirely empty. Let borders grow into empty cells, but assign each
+    # overlap only once when multiple fragments can reach the same region.
+    assigned: BaseGeometry = Polygon()
+    result: dict[str, BaseGeometry] = {}
+    for piece, body, partition in zip(layout.pieces, bodies, partitions):
+        ring = border.intersection(body.buffer(reach))
+        if ring.is_empty:
+            result[piece.label] = Polygon()
+            continue
+        neighbor_cells = occupied.difference(partition)
+        if not neighbor_cells.is_empty:
+            ring = ring.difference(neighbor_cells.buffer(clearance, join_style="mitre"))
+        if piece.cut_edges_px is not None and not piece.cut_edges_px.is_empty:
+            ring = ring.difference(
+                piece.cut_edges_px.buffer(clearance, cap_style="flat", join_style="mitre")
+            )
+        if not assigned.is_empty:
+            ring = ring.difference(assigned.buffer(2 * clearance))
+        normalized = _normalize_polygonal_geometry(ring)
+        ring = normalized if normalized is not None else Polygon()
+        result[piece.label] = ring
+        if not ring.is_empty:
+            assigned = assigned.union(ring)
+    return result
+
+
+def puzzle_outline_worker_geometry(
+    outline: BaseGeometry, piece: PuzzlePiece, raster_size: tuple[int, int],
+) -> BaseGeometry:
+    """Map a globally clipped outline to a piece's exact worker grid."""
+    x0, y0, x1, y1 = piece.bbox_px
+    sx, sy = raster_size[0] / (x1 - x0), raster_size[1] / (y1 - y0)
+    return affine_transform(outline, (sx, 0.0, 0.0, sy, -x0 * sx, -y0 * sy))
 
 
 def _geometry_bbox(geometry: Polygon, width_px: int, height_px: int) -> _BBox:

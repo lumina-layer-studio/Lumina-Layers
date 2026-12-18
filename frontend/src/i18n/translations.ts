@@ -7042,21 +7042,33 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   },
 
   // ==================== Outline Settings ====================
+  inner_outline_enable: {
+    zh: "启用内轮廓",
+    en: "Enable Inner Outline",
+  },
+  inner_outline_enable_hint: {
+    zh: "沿封闭孔洞内侧描边。孔内的小块也会扩展，较窄的孔洞可能闭合。",
+    en: "Expand into enclosed holes, including around islands. Narrow holes may close.",
+  },
+  inner_outline_width: {
+    zh: "内轮廓宽度",
+    en: "Inner Outline Width",
+  },
   outline_enable: {
     zh: "启用外轮廓",
-    en: "Enable Outline",
+    en: "Enable Outer Outline",
   },
   outline_enable_hint: {
     zh: "沿作品外缘生成一圈可以调整宽度的边框。",
     en: "Adds an adjustable border around the outside edge of the design.",
   },
   outline_width: {
-    zh: "外轮廓厚度",
-    en: "Outline Width",
+    zh: "外轮廓宽度",
+    en: "Outer Outline Width",
   },
   outline_width_hint: {
-    zh: "外描边线条的宽度（毫米）。值越大轮廓线越粗，值越小轮廓线越细。",
-    en: "Width of the outline stroke (in mm). Larger values produce thicker lines, smaller values produce thinner lines.",
+    zh: "描边宽度（毫米）。像素画模式下，实际宽度会对齐到像素网格。",
+    en: "Outline width in millimeters. Pixel art mode rounds the width to the pixel grid.",
   },
   // TODO(vector-outline): canonical key names reserved by the acceptance
   // design decision matrix rows D5 / D6. Copy is intentionally a concise

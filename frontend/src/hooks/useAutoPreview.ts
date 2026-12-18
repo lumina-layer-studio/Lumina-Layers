@@ -134,6 +134,8 @@ export function useAutoPreview(): void {
       state.enable_cleanup,
       state.enable_outline,
       state.outline_width,
+      state.enable_inner_outline,
+      state.inner_outline_width,
       state.hue_enable,
       state.chroma_gate,
       state.use_lut_constrained,

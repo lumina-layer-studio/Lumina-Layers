@@ -396,6 +396,7 @@ def test_index_renders_advanced_params_section_with_eight_toggles(tmp_path: Path
     # All eight toggle state lines must be present.
     assert "- enable_relief: enabled" in md
     assert "- enable_outline: enabled" in md
+    assert "- enable_inner_outline: (missing)" in md
     assert "- enable_cloisonne: disabled" in md
     assert "- enable_coating: disabled" in md
     assert "- add_loop: enabled" in md
@@ -413,6 +414,24 @@ def test_index_renders_advanced_params_section_with_eight_toggles(tmp_path: Path
     idx_advanced = md.index("## Advanced Generation Parameters")
     idx_actions = md.index("## Recent Actions")
     assert idx_snapshot < idx_advanced < idx_actions
+
+
+def test_index_and_summary_preserve_inner_only_outline(tmp_path: Path) -> None:
+    advanced = _full_advanced_params()
+    advanced["outline"] = {
+        "enable_outline": False,
+        "outline_width": None,
+        "enable_inner_outline": True,
+        "inner_outline_width": 2.5,
+    }
+    payload = _payload_with_advanced(advanced)
+    index = generate_index_markdown("LUM-20260511-001", tmp_path, payload)
+    assert "- enable_outline: disabled" in index
+    assert "- enable_inner_outline: enabled" in index
+    assert "- inner_outline_width: 2.5" in index
+
+    summary = generate_summary_text("LUM-20260511-001", payload)
+    assert "已开启：浮雕、内轮廓、冰箱贴、大幅面。" in summary
 
 
 def test_index_advanced_params_absent_renders_fallback(tmp_path: Path) -> None:

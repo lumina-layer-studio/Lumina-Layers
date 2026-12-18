@@ -628,3 +628,22 @@ def test_round_trip_anchor_high_fidelity_outline_enabled(
     assert set(persisted_outline.keys()) == {"enable_outline", "outline_width"}
     assert persisted_outline["enable_outline"] is True
     assert persisted_outline["outline_width"] == 2.0
+
+
+def test_round_trip_inner_only_outline(
+    client: TestClient,
+    feedback_root: Path,
+    repro_root: Path,
+) -> None:
+    advanced_params = _build_advanced_params(
+        {
+            "modeling_mode": "high-fidelity",
+            "enable_outline": False,
+            "outline_width": None,
+        }
+    )
+    advanced_params["outline"].update(
+        enable_inner_outline=True,
+        inner_outline_width=2.5,
+    )
+    _assert_end_to_end_round_trip(client, feedback_root, repro_root, advanced_params)

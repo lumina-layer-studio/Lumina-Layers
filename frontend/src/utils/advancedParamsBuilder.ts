@@ -195,12 +195,11 @@ function buildRelief(state: ConverterState): AdvancedParamsRelief {
 }
 
 function buildOutline(state: ConverterState): AdvancedParamsOutline {
-  if (!state.enable_outline) {
-    return { enable_outline: false, outline_width: null };
-  }
   return {
-    enable_outline: true,
-    outline_width: state.outline_width,
+    enable_outline: state.enable_outline,
+    outline_width: state.enable_outline ? state.outline_width : null,
+    enable_inner_outline: state.enable_inner_outline,
+    inner_outline_width: state.enable_inner_outline ? state.inner_outline_width : null,
   };
 }
 

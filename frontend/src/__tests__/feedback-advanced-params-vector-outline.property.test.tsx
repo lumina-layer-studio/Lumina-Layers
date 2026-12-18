@@ -29,7 +29,7 @@ import { buildAdvancedParams } from "../utils/advancedParamsBuilder";
 import type { AdvancedParamsFull } from "../types/actionHistory";
 
 function getOutlineCheckbox(): HTMLInputElement {
-  return screen.getByLabelText(/启用外轮廓|Enable Outline/i) as HTMLInputElement;
+  return screen.getByLabelText(/启用外轮廓|Enable Outer Outline/i) as HTMLInputElement;
 }
 
 /**

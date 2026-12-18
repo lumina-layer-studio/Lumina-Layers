@@ -83,6 +83,9 @@ from core.errors import CachedPreviewAnalysisError, CoreValidationError, ExportS
 from .export_materials import require_material_selection
 from core.model_surface.types import ModelSurfaceError
 from core.naming import generate_preserved_upload_3mf_filename
+from core.outline_geometry import (
+    outline_pixels, outline_widths, plan_raster_tile_outline, raster_outline_holes,
+)
 from core.preview_analysis_cache import REQUIRED_PREVIEW_ANALYSIS_REUSE
 from core.wipe_tower_placement import WIPE_TOWER_MANUAL_WARNING_CODE
 from utils.merged_bambu_3mf_writer import (
@@ -92,6 +95,7 @@ from utils.merged_bambu_3mf_writer import (
 )
 from utils.fatcat_metadata import MetadataTarget, select_metadata_target
 from config import (
+    MIN_PRINTABLE_ALPHA,
     PrinterConfig,
     SVG_PIXELS_PER_MM_DEFAULT,
     SVG_PIXELS_PER_MM_MAX,
@@ -471,6 +475,8 @@ def _prepare_model_surface_converter_params(
     converter_params["enable_relief"] = False
     converter_params["enable_cloisonne"] = False
     converter_params["enable_coating"] = False
+    converter_params["enable_outline"] = False
+    converter_params["enable_inner_outline"] = False
     converter_params["enable_base_layer_height_modifier"] = False
     converter_params["backing_infill_density_percent"] = (
         PrinterConfig.BACKING_INFILL_DENSITY_DEFAULT_PERCENT
@@ -1233,7 +1239,7 @@ def _can_reuse_preview_analysis(
         return False, "cloisonne_enabled"
     if request.enable_fridge_magnet:
         return False, "fridge_magnet_enabled"
-    if request.enable_outline:
+    if request.enable_outline or request.enable_inner_outline:
         return False, "outline_enabled"
     if request.enable_coating:
         return False, "coating_enabled"
@@ -3298,7 +3304,7 @@ async def _generate_large_format_raster(
     total_height_mm: float,
     tile_width_mm: float,
     tile_height_mm: float,
-    request,
+    request: ConvertGenerateRequest | LargeFormatConvertGenerateRequest,
     session_data: dict,
     project_revision: bytes | None = None,
     sid: str,
@@ -3544,6 +3550,19 @@ async def _generate_large_format_raster(
         and shared_params["modeling_mode"] == CoreModelingMode.VECTOR
     ):
         shared_params["modeling_mode"] = CoreModelingMode.HIGH_FIDELITY
+    # Determine which background belongs to the exterior before any tile cut.
+    # A cropped hole must not turn into an external notch at a seam.
+    outer_width, inner_width = outline_widths(shared_params)
+    outline_solid: np.ndarray | None = None
+    outline_holes: np.ndarray | None = None
+    if full_img is not None and svg_fallback_path is None and (outer_width or inner_width):
+        outline_solid = full_mask_solid
+        if outline_solid is None:
+            alpha = full_img.getchannel("A") if full_img.mode == "RGBA" else full_img.convert("RGBA").getchannel("A")
+            outline_solid = np.asarray(alpha) >= MIN_PRINTABLE_ALPHA
+        if outer_width != inner_width:
+            outline_holes = raster_outline_holes(outline_solid)
+
     custom_wire_params = session_wire_map_params(request, session_data)
     hm_gray = (
         session_data.get("heightmap_grayscale")
@@ -3602,6 +3621,30 @@ async def _generate_large_format_raster(
                     route_local_cleanup_paths.add(tile_path)
 
                 tile_params = dict(shared_params, target_width_mm=cur_tile_w)
+                if outline_solid is not None:
+                    if full_mask_solid is not None:
+                        assert cache_x_boundaries is not None and cache_y_boundaries is not None
+                        x0, x1 = cache_x_boundaries[c:c + 2]
+                        y0, y1 = cache_y_boundaries[r:r + 2]
+                        target_w, target_h = x1 - x0, y1 - y0
+                        outline_scale = cur_tile_w / target_w
+                    else:
+                        x0, x1 = source_px_x0, source_px_x1
+                        y0, y1 = source_px_y0, source_px_y1
+                        # Match the worker's LUT image dimensions and grid pitch.
+                        high_fidelity = shared_params["modeling_mode"] == CoreModelingMode.HIGH_FIDELITY
+                        outline_scale = 0.1 if high_fidelity else PrinterConfig.NOZZLE_WIDTH
+                        target_w = max(1, int(cur_tile_w * 10 if high_fidelity else cur_tile_w / outline_scale))
+                        target_h = max(1, int(target_w * (y1 - y0) / (x1 - x0)))
+                    ring, pad = plan_raster_tile_outline(
+                        outline_solid, outline_holes, (x0, y0, x1, y1), (target_h, target_w),
+                        outline_pixels(outer_width, outline_scale), outline_pixels(inner_width, outline_scale),
+                    )
+                    fd, outline_path = tempfile.mkstemp(suffix=".npz", dir=TEMP_DIR)
+                    os.close(fd)
+                    route_local_cleanup_paths.add(outline_path)
+                    np.savez(outline_path, ring=ring, pad=pad)
+                    tile_params["raster_outline_mask_path"] = outline_path
                 if custom_wire_params:
                     tile_params.update(custom_wire_params, cloisonne_tiled_export=True, cloisonne_wire_map_box=(
                         x0_mm / total_width_mm, y0_mm / total_height_mm,
@@ -4587,6 +4630,8 @@ async def convert_batch(
     backing_output: Literal["same_project", "separate_project"] = Form("same_project"),
     enable_outline: bool = Form(False, description="启用外边框"),
     outline_width: float = Form(2.0, ge=0.5, le=10.0, allow_inf_nan=False, description="外边框宽度 (mm)"),
+    enable_inner_outline: bool | None = Form(None, description="内轮廓开关，省略时沿用外轮廓设置"),
+    inner_outline_width: float = Form(2.0, ge=0.5, le=10.0, allow_inf_nan=False, description="内轮廓宽度 (mm)"),
     enable_cloisonne: Annotated[bool, Form()] = False,
     cloisonne_wire_width_mm: Annotated[float, Form()] = 0.4,
     cloisonne_wire_height_mm: Annotated[float, Form()] = 0.4,
@@ -4942,6 +4987,8 @@ async def convert_batch(
         cloisonne_options,
         face_orientation,
         independent,
+        enable_inner_outline,
+        inner_outline_width,
     )
     batch_size = max(1, int(pool.max_workers))
     workers_completed = False

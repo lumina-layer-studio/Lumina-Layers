@@ -105,6 +105,8 @@ export interface ConverterRecipeRelief {
 export interface ConverterRecipeOutline {
   enable_outline: boolean;
   outline_width: number;
+  enable_inner_outline?: boolean;
+  inner_outline_width?: number;
 }
 
 export interface ConverterRecipeCloisonne {

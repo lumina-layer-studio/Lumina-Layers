@@ -5558,7 +5558,7 @@ class VectorProcessor:
         analysis: VectorAnalysis,
         thickness_mm: float,
         structure_mode: str = "Single-sided",
-        progress_fn=None,
+        progress_fn: Any = None,
         backing_color_id: int = 0,
         enable_relief: bool = False,
         height_mode: str = "color",
@@ -5826,6 +5826,7 @@ class VectorProcessor:
         t0 = time.perf_counter()
         structure = resolve_structure_plan(
             analysis, float(outline_width_mm) if enable_outline else 0.0,
+            getattr(self, "inner_outline_width_mm", None) if enable_outline else 0.0,
         )
         # Extrusion and cavity helpers still consume SVG units.
         silhouette = structure.in_units(structure.body, scale_factor)

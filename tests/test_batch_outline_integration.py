@@ -178,3 +178,67 @@ def test_batch_outline_matches_preview_and_download(
 
     assert client.post("/api/session/close", json={"session_id": session_id}).status_code == 200
     assert client.get(payload["download_url"]).content == downloaded.content
+
+
+@pytest.mark.parametrize(("outer", "inner"), [(True, False), (False, True), (True, True)])
+def test_transparent_frame_has_independent_borders_in_batch_preview_and_3mf(
+    batch_client: tuple[TestClient, SessionStore], tmp_path: Path, outer: bool, inner: bool,
+) -> None:
+    client, _ = batch_client
+    artwork = Image.new("RGBA", (40, 40), "white")
+    artwork.paste((0, 0, 0, 0), (10, 10, 30, 30))
+    buffer = io.BytesIO()
+    artwork.save(buffer, format="PNG")
+    response = client.post("/api/convert/batch", data={
+        "lut_name": "bambulab - bambulab_pla_basic_rybw",
+        "target_width_mm": "20", "modeling_mode": "high-fidelity",
+        "structure_mode": "Single-sided", "enable_cleanup": "false",
+        "enable_outline": str(outer), "outline_width": "1.0",
+        "enable_inner_outline": str(inner), "inner_outline_width": "1.5",
+        "enable_wipe_tower_auto_placement": "false",
+    }, files=[("images", ("frame.png", buffer.getvalue(), "image/png"))])
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["results"][0]["status"] == "success", payload
+    preview = client.get(payload["preview_items"][0]["url"])
+    glb = trimesh.load_scene(io.BytesIO(preview.content), file_type="glb", process=False)
+    artifact = tmp_path / "frame.3mf"
+    artifact.write_bytes(client.get(payload["download_url"]).content)
+    model = trimesh.load_scene(artifact, process=False)
+    expected = ([22] if outer else []) + ([10] if inner else [])
+    for scene in (glb, model):
+        outlines = [mesh for name, mesh in scene.geometry.items() if "Outline" in name]
+        assert outlines, list(scene.geometry)
+        parts = [part for mesh in outlines for part in mesh.split(only_watertight=False)]
+        parts.sort(key=lambda part: part.extents[0], reverse=True)
+        assert [p.extents[0] for p in parts] == pytest.approx(expected, abs=0.25)
+        for part, span in zip(parts, expected, strict=True):
+            # Measure the empty square remaining inside the ring from the printed volume.
+            side = part.extents[0]
+            remaining = (side**2 - abs(part.volume) / part.extents[2]) ** 0.5
+            assert (side - remaining) / 2 == pytest.approx(1 if span == 22 else 1.5, abs=0.12)
+
+
+def test_native_svg_inner_only_export(batch_client: tuple[TestClient, SessionStore], tmp_path: Path) -> None:
+    client, _ = batch_client
+    svg = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">'
+        b'<path fill="white" fill-rule="evenodd" d="M0 0H40V40H0Z M10 10H30V30H10Z"/></svg>'
+    )
+    response = client.post("/api/convert/batch", data={
+        "lut_name": "bambulab - bambulab_pla_basic_rybw",
+        "target_width_mm": "20", "modeling_mode": "vector",
+        "structure_mode": "Single-sided", "enable_cleanup": "false",
+        "enable_outline": "false", "enable_inner_outline": "true", "inner_outline_width": "0.8",
+        "enable_wipe_tower_auto_placement": "false",
+    }, files=[("images", ("frame.svg", svg, "image/svg+xml"))])
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["results"][0]["status"] == "success", payload
+    artifact = tmp_path / "inner.3mf"
+    artifact.write_bytes(client.get(payload["download_url"]).content)
+    scene = trimesh.load_scene(artifact, process=False)
+    assert scene.extents[:2] == pytest.approx([20, 20], abs=0.35)
+    outlines = [mesh for name, mesh in scene.geometry.items() if "Outline" in name]
+    assert len(outlines) == 1
+    assert outlines[0].extents[:2] == pytest.approx([10, 10], abs=0.35)

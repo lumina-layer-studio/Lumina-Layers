@@ -123,7 +123,12 @@ from core.material_dynamic_solver import (
     DynamicMaterialSolverError,
 )
 from core.single_stage import record_material_usage
-from utils.bambu_3mf_writer import ANYCUBIC_FINE_LAYER_NOTICE, read_export_warnings
+from utils.bambu_3mf_writer import (
+    ANYCUBIC_FINE_LAYER_NOTICE,
+    COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE,
+    format_coating_alignment_warning_message,
+    read_export_warnings,
+)
 from utils.lut_manager import LUTManager
 from .export_inputs import ExportInputs, await_input_consumer, export_resources
 from .wire_map_assets import pin_session_wire_map
@@ -352,10 +357,18 @@ _SELECT_ALL_COLOR_REGION_PREFIX = "__select_all_color__:"
 
 def _batch_export_notices(paths: Iterable[Path]) -> list[WarningEntry]:
     codes = dict.fromkeys(code for path in paths for code in read_export_warnings(path))
-    return [
-        WarningEntry(code=code, message=BATCH_EXPORT_NOTICE_MESSAGES[code])
-        for code in codes if code in BATCH_EXPORT_NOTICE_MESSAGES
-    ]
+    entries: list[WarningEntry] = []
+    for code in codes:
+        if code in BATCH_EXPORT_NOTICE_MESSAGES:
+            entries.append(WarningEntry(code=code, message=BATCH_EXPORT_NOTICE_MESSAGES[code]))
+        elif code.startswith(COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE):
+            entries.append(
+                WarningEntry(
+                    code=code,
+                    message=format_coating_alignment_warning_message(code),
+                )
+            )
+    return entries
 
 
 def _failure_log_message(exc: Exception) -> str:

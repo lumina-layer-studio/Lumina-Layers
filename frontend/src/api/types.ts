@@ -2101,6 +2101,7 @@ export interface WarningEntry {
     | "preview-limited"
     | "wipe_tower_manual_adjustment_required"
     | "anycubic_save_copy_fine_layer_notice"
+    | "coating_stepped_roof_alignment_conflict"
     | (string & {});
   /** Server-rendered human-readable text; only used as fallback. */
   message: string;

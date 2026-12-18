@@ -115,6 +115,38 @@ describe("Slider value preservation", () => {
     expect(text).toHaveValue("0.32");
   });
 
+  it("passes the unrounded clamped value to normalizeTextValue without double rounding", () => {
+    const onChange = vi.fn();
+    const normalizeTextValue = vi.fn((v: number) => Math.floor(v / 0.02 + 0.5) * 0.02);
+    render(
+      <Slider
+        label="Coating"
+        value={0.08}
+        min={0.04}
+        max={0.2}
+        step={0.02}
+        displayDecimals={2}
+        onChange={onChange}
+        normalizeTextValue={normalizeTextValue}
+      />,
+    );
+
+    const text = screen.getByLabelText("Coating value") as HTMLInputElement;
+    fireEvent.focus(text);
+    fireEvent.change(text, { target: { value: "0.189" } });
+    fireEvent.blur(text);
+
+    expect(normalizeTextValue).toHaveBeenLastCalledWith(0.189);
+    expect(onChange.mock.calls.at(-1)?.[0]).toBeCloseTo(0.18, 10);
+
+    fireEvent.focus(text);
+    fireEvent.change(text, { target: { value: "0.149" } });
+    fireEvent.blur(text);
+
+    expect(normalizeTextValue).toHaveBeenLastCalledWith(0.149);
+    expect(onChange.mock.calls.at(-1)?.[0]).toBeCloseTo(0.14, 10);
+  });
+
   it("clamps text input into [min, max]", () => {
     const onChange = vi.fn();
     render(

@@ -159,4 +159,57 @@ describe("coating toggle and thickness", () => {
     const restored = restoreConverterRecipe(fullRecipe, []).state;
     expect(restored.coating_height_mm).toBe(0.2);
   });
+
+  it("matches 0.02 mm half-up quantization across all 161 inputs from 0.040 to 0.200 mm in the real text box", () => {
+    useConverterStore.setState({ enable_coating: true, coating_height_mm: 0.08 });
+    render(<CoatingSettings />);
+    const input = screen.getByRole("textbox");
+
+    for (let milli = 40; milli <= 200; milli += 1) {
+      const raw = milli / 1000;
+      const expected = Math.round(Math.floor(raw / 0.02 + 0.5) * 0.02 * 1_000_000) / 1_000_000;
+      // Seed an opposite value so Slider.commitValue always commits the typed value.
+      const seed = expected === 0.04 ? 0.2 : 0.04;
+      act(() => {
+        useConverterStore.setState({ coating_height_mm: seed });
+      });
+
+      fireEvent.focus(input);
+      fireEvent.change(input, { target: { value: raw.toFixed(3) } });
+      fireEvent.blur(input);
+
+      expect(useConverterStore.getState().coating_height_mm).toBe(expected);
+      expect(input).toHaveValue(expected.toFixed(2));
+      expect(normalizeCoatingHeightMm(raw)).toBe(expected);
+
+      const rawState = {
+        ...useConverterStore.getState(),
+        lut_name: "colors",
+        enable_coating: true,
+        coating_height_mm: raw,
+      };
+      const source = buildConversionSourceParams(rawState)!;
+      expect(buildGenerateParams(rawState, DEFAULT_SETTINGS, source, undefined, undefined).coating_height_mm).toBe(expected);
+      expect(buildBatchParams(rawState, DEFAULT_SETTINGS, source).coating_height_mm).toBe(expected);
+      expect(captureConversionParameters(rawState).coating_height_mm).toBe(expected);
+      expect(exportConverterRecipe(rawState, DEFAULT_SETTINGS).coating.coating_height_mm).toBe(expected);
+    }
+
+    // Explicit regression assertions for the previously double-rounded boundary cases.
+    for (const [typed, expected, display] of [
+      ["0.189", 0.18, "0.18"],
+      ["0.190", 0.2, "0.20"],
+      ["0.149", 0.14, "0.14"],
+      ["0.150", 0.16, "0.16"],
+    ] as const) {
+      act(() => {
+        useConverterStore.setState({ coating_height_mm: 0.04 });
+      });
+      fireEvent.focus(input);
+      fireEvent.change(input, { target: { value: typed } });
+      fireEvent.blur(input);
+      expect(useConverterStore.getState().coating_height_mm).toBe(expected);
+      expect(input).toHaveValue(display);
+    }
+  });
 });

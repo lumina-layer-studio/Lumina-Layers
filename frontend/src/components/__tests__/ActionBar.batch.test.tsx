@@ -141,6 +141,26 @@ describe("ActionBar — auto batch mode", () => {
     expect(screen.getByText(translations.wipe_tower_manual_adjustment_warning[language])).toBeInTheDocument();
   });
 
+  it.each(["zh", "en"] as const)("renders localized stepped-roof coating alignment warning with deviation and recommendations in %s", (language) => {
+    vi.spyOn(i18n, "useI18n").mockReturnValue({
+      lang: language,
+      t: (key) => translations[key]?.[language] ?? key,
+    });
+    useConverterStore.setState({
+      downloadUrl: "/api/files/stepped.3mf",
+      generateWarnings: [
+        "coating_stepped_roof_alignment_conflict:target=0.14;deviation=+0.02;recommended=0.12,0.16",
+      ],
+    });
+    render(<ActionBar />);
+    expect(
+      screen.getByText(translations.coating_stepped_roof_alignment_warning_title[language]),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/0\.14 mm/)).toBeInTheDocument();
+    expect(screen.getByText(/\+0\.02 mm/)).toBeInTheDocument();
+    expect(screen.getByText(/0\.12 mm \/ 0\.16 mm/)).toBeInTheDocument();
+  });
+
   // --- BatchMode (batchFiles has items → batchMode true) ---
 
   it("shows batch generate button and hides preview/generate when batchFiles has items", () => {

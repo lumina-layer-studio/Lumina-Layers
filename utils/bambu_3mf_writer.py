@@ -711,6 +711,7 @@ class _CoatingLayerPlan:
     finest_layer_height_mm: float
     conflicts: tuple[_CoatingAlignmentConflict, ...] = ()
     recommended_thicknesses_mm: tuple[float, ...] = ()
+    requested_thickness_mm: float = 0.0
 
 
 def _describe_coating_regions(
@@ -1011,6 +1012,7 @@ def _align_project_coating_layers(
         finest,
         conflicts=conflicts,
         recommended_thicknesses_mm=recommended,
+        requested_thickness_mm=thickness,
     )
 
 
@@ -1474,6 +1476,14 @@ class Slicer3MFWriter:
                 if volume.get("id") in enamel_ids:
                     ElementTree.SubElement(volume, "metadata", key="wall_loops", value="0")
             settings_part["content"] = ElementTree.tostring(root, encoding="unicode")
+        if project.coating_layers and project.coating_layers.conflicts:
+            _attach_coating_alignment_metadata_part(
+                model_metadata,
+                json.dumps(
+                    _build_coating_alignment_metadata_payload(project.coating_layers),
+                    ensure_ascii=False,
+                ),
+            )
         root_model = model_metadata.get("root_model")
         if not isinstance(root_model, dict):
             raise RuntimeError(
@@ -2185,6 +2195,202 @@ BambuStudio3MFWriter = Slicer3MFWriter
 
 
 ANYCUBIC_FINE_LAYER_NOTICE = "anycubic_save_copy_fine_layer_notice"
+COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE = "coating_stepped_roof_alignment_conflict"
+COATING_ALIGNMENT_METADATA_PATH = "Metadata/lumina_coating_alignment.json"
+
+
+def _format_coating_mm(value: float, *, signed: bool = False) -> str:
+    rounded = round(float(value), 4)
+    if abs(rounded) < 1e-9:
+        rounded = 0.0
+    if abs(rounded - round(rounded, 2)) < 1e-6:
+        return f"{rounded:+.2f}" if signed else f"{rounded:.2f}"
+    text = f"{rounded:+.4f}" if signed else f"{rounded:.4f}"
+    return text.rstrip("0").rstrip(".")
+
+
+def _build_coating_alignment_metadata_payload(plan: _CoatingLayerPlan) -> dict[str, Any]:
+    deviations = list(dict.fromkeys(round(c.deviation_mm, 4) for c in plan.conflicts))
+    return {
+        "schema_version": 1,
+        "warning_code": COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE,
+        "requested_thickness_mm": round(plan.requested_thickness_mm, 4),
+        "deviations_mm": deviations,
+        "recommended_thicknesses_mm": [round(v, 4) for v in plan.recommended_thicknesses_mm],
+        "conflicts": [
+            {
+                "roof_start_z_mm": c.roof_start_z_mm,
+                "target_end_z_mm": c.target_end_z_mm,
+                "scheduled_end_z_mm": c.scheduled_end_z_mm,
+                "deviation_mm": c.deviation_mm,
+            }
+            for c in plan.conflicts
+        ],
+    }
+
+
+def _attach_coating_alignment_metadata_part(
+    model_metadata: dict[str, Any], content: str,
+) -> None:
+    model_metadata.setdefault("parts", []).append({
+        "path": f"/{COATING_ALIGNMENT_METADATA_PATH}",
+        "media_type": "application/json",
+        "content": content,
+    })
+    content_types = model_metadata.setdefault("content_types", [])
+    if not any(
+        isinstance(item, Mapping) and item.get("extension") == "json"
+        for item in content_types
+    ):
+        content_types.append({"extension": "json", "media_type": "application/json"})
+
+
+def _extract_coating_alignment_entries(raw: object) -> list[dict[str, Any]]:
+    if not isinstance(raw, Mapping):
+        return []
+    raw_entries = raw.get("entries")
+    if isinstance(raw_entries, list):
+        return [dict(item) for item in raw_entries if isinstance(item, Mapping)]
+    if raw.get("warning_code") == COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE or raw.get("conflicts"):
+        return [dict(raw)]
+    return []
+
+
+def merge_coating_alignment_metadata_payloads(
+    raw_payloads: list[bytes | str] | tuple[bytes | str, ...],
+) -> str | None:
+    """Combine coating alignment conflict metadata across merged source 3MFs."""
+    entries: list[dict[str, Any]] = []
+    seen_warnings: set[str] = set()
+    for raw_item in raw_payloads:
+        try:
+            text = raw_item.decode("utf-8") if isinstance(raw_item, (bytes, bytearray)) else str(raw_item)
+            parsed = json.loads(text)
+        except (UnicodeDecodeError, ValueError):
+            continue
+        for entry in _extract_coating_alignment_entries(parsed):
+            warning = _format_coating_alignment_entry_warning(entry)
+            if warning is None or warning in seen_warnings:
+                continue
+            seen_warnings.add(warning)
+            entries.append(entry)
+    if not entries:
+        return None
+    if len(entries) == 1:
+        return json.dumps(entries[0], ensure_ascii=False)
+    return json.dumps(
+        {
+            "schema_version": 1,
+            "warning_code": COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE,
+            "entries": entries,
+        },
+        ensure_ascii=False,
+    )
+
+
+def _format_coating_alignment_entry_warning(entry: Mapping[str, Any]) -> str | None:
+    conflicts = entry.get("conflicts")
+    deviations_raw = entry.get("deviations_mm")
+    deviations: list[float] = []
+    if isinstance(deviations_raw, list):
+        for val in deviations_raw:
+            try:
+                num = float(val)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(num):
+                deviations.append(num)
+    elif isinstance(conflicts, list):
+        for item in conflicts:
+            if not isinstance(item, Mapping):
+                continue
+            try:
+                num = float(item.get("deviation_mm"))
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(num):
+                deviations.append(num)
+    if not deviations and not (isinstance(conflicts, list) and conflicts):
+        return None
+    parts: list[str] = []
+    target_raw = entry.get("requested_thickness_mm")
+    try:
+        target = float(target_raw) if target_raw is not None else None
+    except (TypeError, ValueError):
+        target = None
+    if target is not None and math.isfinite(target) and target > 0:
+        parts.append(f"target={_format_coating_mm(target)}")
+    if deviations:
+        unique_devs = list(dict.fromkeys(_format_coating_mm(d, signed=True) for d in deviations))
+        parts.append("deviation=" + ",".join(unique_devs))
+    rec_raw = entry.get("recommended_thicknesses_mm")
+    if isinstance(rec_raw, list):
+        recs: list[str] = []
+        for val in rec_raw:
+            try:
+                num = float(val)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(num) and num > 0:
+                formatted = _format_coating_mm(num)
+                if formatted not in recs:
+                    recs.append(formatted)
+            if len(recs) >= 2:
+                break
+        if recs:
+            parts.append("recommended=" + ",".join(recs))
+    if not parts:
+        return COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE
+    return f"{COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE}:{';'.join(parts)}"
+
+
+def read_coating_alignment_warnings(payload: str | None) -> list[str]:
+    """Read stepped-roof coating alignment warning codes from metadata JSON."""
+    if not payload:
+        return []
+    try:
+        parsed = json.loads(payload)
+    except ValueError:
+        return []
+    warnings: list[str] = []
+    for entry in _extract_coating_alignment_entries(parsed):
+        warning = _format_coating_alignment_entry_warning(entry)
+        if warning is not None:
+            warnings.append(warning)
+    return list(dict.fromkeys(warnings))
+
+
+def format_coating_alignment_warning_message(warning: str) -> str:
+    """Format a human-readable bilingual notice from a coating alignment warning code."""
+    fields: dict[str, str] = {}
+    prefix = f"{COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE}:"
+    if warning.startswith(prefix):
+        for token in warning[len(prefix):].split(";"):
+            key, sep, value = token.partition("=")
+            if sep and key:
+                fields[key] = value
+    target = f"{fields['target']} mm" if fields.get("target") else ""
+    deviation = " / ".join(f"{v} mm" for v in fields.get("deviation", "").split(",") if v)
+    recommended = " / ".join(f"{v} mm" for v in fields.get("recommended", "").split(",") if v)
+    if target and deviation and recommended:
+        return (
+            f"文件已生成，但部分阶梯顶面镀层无法与切片层高精确对齐（目标厚度 {target}，实际偏差 {deviation}）。"
+            f"建议改用 {recommended} 以获得精确对齐。 / "
+            f"The file is ready, but some stepped top-surface coating roofs cannot align exactly with slicer layers "
+            f"(target {target}, actual deviation {deviation}). Consider using {recommended} for exact alignment."
+        )
+    if target and deviation:
+        return (
+            f"文件已生成，但部分阶梯顶面镀层无法与切片层高精确对齐（目标厚度 {target}，实际偏差 {deviation}）。"
+            f"请调整镀层厚度或主层高以获得精确对齐。 / "
+            f"The file is ready, but some stepped top-surface coating roofs cannot align exactly with slicer layers "
+            f"(target {target}, actual deviation {deviation}). Adjust the coating thickness or main layer height for exact alignment."
+        )
+    return (
+        "文件已生成，但部分阶梯顶面镀层无法与切片层高精确对齐。请调整镀层厚度或主层高。 / "
+        "The file is ready, but some stepped top-surface coating roofs cannot align exactly with slicer layers. "
+        "Adjust the coating thickness or main layer height."
+    )
 
 
 def read_export_warnings(threemf_path: str | os.PathLike[str]) -> list[str]:
@@ -2207,9 +2413,15 @@ def read_export_warnings(threemf_path: str | os.PathLike[str]) -> list[str]:
             try:
                 settings = json.loads(package.read(paths["project_settings"]))
             except (ValueError, UnicodeDecodeError):
-                return warnings
+                settings = None
             if isinstance(settings, dict) and has_machine_layer_minimum(settings, slicer_id=slicer):
                 warnings.append(ANYCUBIC_FINE_LAYER_NOTICE)
+        if COATING_ALIGNMENT_METADATA_PATH in members:
+            warnings.extend(
+                read_coating_alignment_warnings(
+                    package.read(COATING_ALIGNMENT_METADATA_PATH).decode("utf-8")
+                )
+            )
         return warnings
 
     try:
@@ -2228,7 +2440,11 @@ def read_export_warnings(threemf_path: str | os.PathLike[str]) -> list[str]:
 
 def read_wipe_tower_placement_warnings(threemf_path: str | os.PathLike[str]) -> list[str]:
     """Keep the placement-only contract for calibration and legacy callers."""
-    return [code for code in read_export_warnings(threemf_path) if code != ANYCUBIC_FINE_LAYER_NOTICE]
+    return [
+        code for code in read_export_warnings(threemf_path)
+        if code != ANYCUBIC_FINE_LAYER_NOTICE
+        and not code.startswith(COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE)
+    ]
 
 
 def export_scene_with_slicer_metadata(

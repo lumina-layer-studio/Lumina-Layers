@@ -256,6 +256,46 @@ async function assertTargetNotSymlink(targetPath) {
   }
 }
 
+async function ensurePrivateStagingDir(
+  dirPath,
+  { trustedRoot, dirIdentities = null, parentDev = null, env = process.env } = {},
+) {
+  const stagingPath = path.join(dirPath, '.staging');
+  if (process.platform !== 'win32') {
+    try {
+      await fs.promises.mkdir(stagingPath, { mode: 0o700 });
+    } catch (err) {
+      if (!err || err.code !== 'EEXIST') throw err;
+    }
+  }
+  const { realDir: realStagingDir, identity: stagingId } = await ensureSafeDirectory(stagingPath, {
+    trustedRoot,
+    dirIdentities,
+    create: process.platform === 'win32',
+    env,
+  });
+  if (process.platform !== 'win32') {
+    let st = await fs.promises.lstat(realStagingDir);
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new Error(`Staging directory is not a real directory: ${realStagingDir}`);
+    }
+    if (parentDev !== null && st.dev !== parentDev) {
+      throw new Error(`Staging directory is on a different volume: ${realStagingDir}`);
+    }
+    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+      throw new Error(`Staging directory is not owned by current user: ${realStagingDir}`);
+    }
+    if ((st.mode & 0o777) !== 0o700) {
+      await fs.promises.chmod(realStagingDir, 0o700);
+      st = await fs.promises.lstat(realStagingDir);
+      if (st.isSymbolicLink() || !st.isDirectory() || (st.mode & 0o777) !== 0o700) {
+        throw new Error(`Staging directory does not enforce 0700 permissions: ${realStagingDir}`);
+      }
+    }
+  }
+  return { stagingPath, realStagingDir, stagingId };
+}
+
 async function safeAtomicWrite(
   targetPath,
   bytes,
@@ -276,14 +316,25 @@ async function safeAtomicWrite(
     create: createDir,
     env,
   });
+  const parentStat = await fs.promises.lstat(realDir);
   const realTarget = path.join(realDir, filename);
   await assertTargetNotSymlink(realTarget);
+
+  // R8 P0-1: Stage dot-prefixed temp files inside a controlled same-volume 0700 private
+  // `.staging` subdirectory so external writers in the shared parent cannot tamper with or
+  // swap staged temp entries before publish/cleanup.
+  const { stagingPath, realStagingDir } = await ensurePrivateStagingDir(dirPath, {
+    trustedRoot,
+    dirIdentities,
+    parentDev: parentStat.dev,
+    env,
+  });
 
   const entropy = randomBytes(16).toString('hex');
   const tmpName = tempPrefix
     ? `.${tempPrefix}.${entropy}.tmp`
     : `.${filename}.${entropy}.tmp`;
-  const temporary = path.join(realDir, tmpName);
+  const temporary = path.join(realStagingDir, tmpName);
   const exclFlags =
     fs.constants.O_CREAT |
     fs.constants.O_EXCL |
@@ -293,8 +344,9 @@ async function safeAtomicWrite(
   let created = false;
   let tmpIdentity = null;
   try {
-    // P1-2: Always write and fsync into a dot-prefixed temp file first so readers scanning
-    // final filenames (e.g. pending <opId>.json) never observe a 0-byte or partial record.
+    // P1-2: Always write and fsync into a dot-prefixed temp file inside `.staging` first so
+    // readers scanning final filenames (e.g. pending <opId>.json) never observe a 0-byte or
+    // partial record.
     handle = await fs.promises.open(temporary, exclFlags, 0o600);
     created = true;
     tmpIdentity = statIdentity(await handle.stat());
@@ -303,8 +355,14 @@ async function safeAtomicWrite(
     await handle.close();
     handle = null;
 
-    // Re-verify parent directory identity, temp file identity, and target before publish
+    // Re-verify parent directory, private staging directory, temp file identity, and target before publish
     await ensureSafeDirectory(dirPath, { trustedRoot, dirIdentities, create: false, env });
+    await ensurePrivateStagingDir(dirPath, {
+      trustedRoot,
+      dirIdentities,
+      parentDev: parentStat.dev,
+      env,
+    });
     const tmpStat = await fs.promises.lstat(temporary);
     if (tmpStat.isSymbolicLink() || !tmpStat.isFile() || statIdentity(tmpStat) !== tmpIdentity) {
       throw new Error(`Temporary file identity changed before publish: ${temporary}`);
@@ -313,14 +371,13 @@ async function safeAtomicWrite(
     if (!allowOverwrite) {
       // Non-overwriting atomic publish: fails with EEXIST if target already exists,
       // and makes the complete, fsynced payload visible in one atomic directory-entry link.
+      // R8 P1-2: Successful `link(temporary, realTarget)` IS the official publish completion
+      // point. Never `lstat(realTarget)` afterward: a concurrent consumer (such as Python
+      // `reconcile_pending()`) may legitimately consume and remove `realTarget` immediately,
+      // which would otherwise cause a false ENOENT failure after successful delivery!
       await fs.promises.link(temporary, realTarget);
-      await ensureSafeDirectory(dirPath, { trustedRoot, dirIdentities, create: false, env });
-      const dstStat = await fs.promises.lstat(realTarget);
-      if (dstStat.isSymbolicLink() || !dstStat.isFile() || statIdentity(dstStat) !== tmpIdentity) {
-        throw new Error(`Destination identity mismatch after link: ${realTarget}`);
-      }
-      // Best-effort verified cleanup of the dot-prefixed temp link
-      await safeRemoveFile(path.join(dirPath, tmpName), {
+      // Best-effort verified cleanup of our own staged temp link inside `.staging`
+      await safeRemoveFile(path.join(stagingPath, tmpName), {
         trustedRoot,
         dirIdentities,
         expectedFileIdentity: tmpIdentity,
@@ -339,7 +396,7 @@ async function safeAtomicWrite(
   } finally {
     if (handle) await handle.close();
     if (created) {
-      await safeRemoveFile(path.join(dirPath, tmpName), {
+      await safeRemoveFile(path.join(stagingPath, tmpName), {
         trustedRoot,
         dirIdentities,
         expectedFileIdentity: tmpIdentity,

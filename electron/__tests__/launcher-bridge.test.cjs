@@ -1115,7 +1115,7 @@ test('R6 P1-8: flushPendingWrites reports urgent persistence failure instead of 
   }
 });
 
-test('R7 P1-2: safeAtomicWrite with allowOverwrite=false stages dot-prefixed temp before atomic link and rejects EEXIST', async () => {
+test('R7 P1-2 & R8 P0-1: safeAtomicWrite with allowOverwrite=false stages dot-prefixed temp inside 0700 .staging before atomic link and rejects EEXIST', async () => {
   const { safeAtomicWrite } = require('../safe-fs.cjs');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-r7-safefs-'));
   try {
@@ -1125,8 +1125,9 @@ test('R7 P1-2: safeAtomicWrite with allowOverwrite=false stages dot-prefixed tem
     const origOpen = fs.promises.open;
     let sawTargetBeforeWrite = false;
     let sawDotTempOpen = false;
+    const expectedStagingDir = path.join(fs.realpathSync(targetDir), '.staging');
     fs.promises.open = async (p, flags, mode) => {
-      if (path.dirname(p) === fs.realpathSync(targetDir)) {
+      if (path.dirname(p) === expectedStagingDir) {
         if (path.basename(p).startsWith('.')) {
           sawDotTempOpen = true;
           sawTargetBeforeWrite = fs.existsSync(targetPath);
@@ -1142,9 +1143,13 @@ test('R7 P1-2: safeAtomicWrite with allowOverwrite=false stages dot-prefixed tem
     } finally {
       fs.promises.open = origOpen;
     }
-    assert.equal(sawDotTempOpen, true, 'must write to a dot-prefixed temp file first');
+    assert.equal(sawDotTempOpen, true, 'must write to a dot-prefixed temp file inside .staging first');
     assert.equal(sawTargetBeforeWrite, false, 'final .json must not exist before content is written and synced');
     assert.equal(fs.readFileSync(targetPath, 'utf8'), '{"ok":true}');
+    if (process.platform !== 'win32') {
+      const stagingMode = fs.lstatSync(path.join(targetDir, '.staging')).mode & 0o777;
+      assert.equal(stagingMode, 0o700, '.staging must enforce 0700 permissions on POSIX');
+    }
     // Must reject overwriting pre-existing target with EEXIST and leave no stray temp files
     await assert.rejects(
       () => safeAtomicWrite(targetPath, Buffer.from('{"ok":false}'), {
@@ -1154,9 +1159,65 @@ test('R7 P1-2: safeAtomicWrite with allowOverwrite=false stages dot-prefixed tem
       (err) => err && err.code === 'EEXIST',
     );
     assert.equal(fs.readFileSync(targetPath, 'utf8'), '{"ok":true}');
-    assert.deepEqual(fs.readdirSync(targetDir), ['op1.json']);
+    assert.deepEqual(fs.readdirSync(targetDir).sort(), ['.staging', 'op1.json']);
+    assert.deepEqual(fs.readdirSync(path.join(targetDir, '.staging')), []);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('R8 P1-2: safeAtomicWrite(allowOverwrite=false) succeeds when consumer immediately removes linked target (no false ENOENT)', async () => {
+  const { safeAtomicWrite } = require('../safe-fs.cjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-r8-p1-2-'));
+  try {
+    const targetDir = path.join(tmp, 'pending');
+    fs.mkdirSync(targetDir, { recursive: true });
+    const targetPath = path.join(targetDir, '660e8400-e29b-41d4-a716-446655440099.json');
+    const origLink = fs.promises.link;
+    let consumedBytes = null;
+    fs.promises.link = async (src, dst) => {
+      await origLink.call(fs.promises, src, dst);
+      // Simulate Python reconcile_pending() immediately consuming and removing the published JSON!
+      consumedBytes = fs.readFileSync(dst, 'utf8');
+      fs.unlinkSync(dst);
+    };
+    try {
+      await safeAtomicWrite(targetPath, Buffer.from('{"opId":"660e8400-e29b-41d4-a716-446655440099"}'), {
+        trustedRoot: tmp,
+        tempPrefix: 'ext-660e8400-e29b-41d4-a716-446655440099.json',
+        allowOverwrite: false,
+      });
+    } finally {
+      fs.promises.link = origLink;
+    }
+    assert.equal(consumedBytes, '{"opId":"660e8400-e29b-41d4-a716-446655440099"}');
+    assert.equal(fs.existsSync(targetPath), false, 'target was legitimately consumed by reconciler');
+    assert.deepEqual(fs.readdirSync(path.join(targetDir, '.staging')), [], 'staged temp link must be cleaned up');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('R8 P0-1: safeAtomicWrite rejects symlinked .staging directory', async () => {
+  if (process.platform === 'win32') return;
+  const { safeAtomicWrite } = require('../safe-fs.cjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-r8-p0-1-sym-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-r8-p0-1-out-'));
+  try {
+    const targetDir = path.join(tmp, 'pending');
+    fs.mkdirSync(targetDir, { recursive: true });
+    fs.symlinkSync(outside, path.join(targetDir, '.staging'));
+    await assert.rejects(
+      () => safeAtomicWrite(path.join(targetDir, 'op1.json'), Buffer.from('{"ok":true}'), {
+        trustedRoot: tmp,
+        allowOverwrite: false,
+      }),
+      /symlink|directory/i,
+    );
+    assert.deepEqual(fs.readdirSync(outside), []);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
   }
 });
 
@@ -1225,4 +1286,125 @@ test('R6 P1-6: main.cjs second-instance handler is gated by instanceLivenessRead
   assert.match(mainSource, /let instanceLivenessReady = false;/);
   assert.match(mainSource, /if \(!instanceLivenessReady\)[\s\S]*second-instance/);
   assert.match(mainSource, /await launcherBridge\.publishInstanceLiveness\(\);\s*instanceLivenessReady = true;/);
+});
+
+test('R8 P1-5: managed project forward explicitly rejects invalid --work-id with zero claim/receipt/opening while allowing absent or valid UUID workId', async () => {
+  const { createProjectsHost, projectOpenFromArgv } = require('../projects.cjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-r8-p1-5-'));
+  try {
+    const managedRoot = path.join(tmp, 'managed-user-data');
+    fs.mkdirSync(managedRoot, { recursive: true });
+    const projectFile = path.join(tmp, 'demo.lum');
+    fs.writeFileSync(projectFile, Buffer.from([0x50, 0x4b, 3, 4, 1, 2, 3]));
+
+    const runtimeKey = 'studio-r8-stable';
+    const instanceId = 'inst-r8-01';
+    const sessionNonce = '0123456789abcdef0123456789abcdef';
+    const libraryId = '11111111-2222-3333-4444-555555555555';
+    const env = {
+      LUMINA_MANAGED_USER_DATA: managedRoot,
+      LUMINA_MANAGED_RUNTIME_KEY: runtimeKey,
+    };
+    const sentEvents = [];
+    const fakeWindow = {
+      webContents: {
+        send: (channel, payload) => sentEvents.push({ channel, payload }),
+        on: () => {},
+      },
+    };
+    const host = createProjectsHost({
+      app: { getPath: () => managedRoot, on: () => {} },
+      ipcMain: { handle: () => {} },
+      dialog: {},
+      shell: {},
+      getWindow: () => fakeWindow,
+      getTrustedUrl: () => 'http://127.0.0.1:4187/',
+      getInstanceId: () => instanceId,
+      getSessionNonce: () => sessionNonce,
+      getLibraryId: () => libraryId,
+      env,
+    });
+    host.broker.markAppReady();
+
+    // 1. Invalid --work-id bad-work must be rejected BEFORE claim/nonce/opening
+    const badReqId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0001';
+    const badParsed = projectOpenFromArgv([
+      'electron',
+      '--open-project', projectFile,
+      '--project-request-id', badReqId,
+      '--target-runtime-key', runtimeKey,
+      '--target-instance-id', instanceId,
+      '--session-nonce', sessionNonce,
+      '--library-id', libraryId,
+      '--work-id', 'bad-work',
+      '--project-nonce', 'nonce-bad-1',
+    ]);
+    assert.equal(badParsed.workId, 'bad-work');
+    const badRes = await host.enqueueProject(badParsed);
+    await host.flushReceipts();
+    assert.equal(badRes.state, 'failed');
+    assert.equal(badRes.code, 'invalid_work_id');
+    assert.equal(fs.existsSync(path.join(managedRoot, 'library', 'claims', `project-${badReqId}.lock`)), false);
+    assert.equal(fs.existsSync(path.join(managedRoot, 'projects', 'open-requests', `${badReqId}.json`)), false);
+    assert.equal(sentEvents.length, 0, 'invalid workId must never deliver opening to renderer');
+
+    // 2. Empty --work-id "" must also be rejected BEFORE claim/opening
+    const emptyReqId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0002';
+    const emptyParsed = projectOpenFromArgv([
+      'electron',
+      '--open-project', projectFile,
+      '--project-request-id', emptyReqId,
+      '--target-runtime-key', runtimeKey,
+      '--target-instance-id', instanceId,
+      '--session-nonce', sessionNonce,
+      '--library-id', libraryId,
+      '--work-id', '',
+    ]);
+    assert.equal(emptyParsed.workId, '');
+    const emptyRes = await host.enqueueProject(emptyParsed);
+    await host.flushReceipts();
+    assert.equal(emptyRes.state, 'failed');
+    assert.equal(emptyRes.code, 'invalid_work_id');
+    assert.equal(fs.existsSync(path.join(managedRoot, 'library', 'claims', `project-${emptyReqId}.lock`)), false);
+
+    // 3. Valid uppercase --work-id enters opening with lowercase workId in receipt & event
+    const okReqId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0003';
+    const upperWorkId = '660E8400-E29B-41D4-A716-446655440088';
+    const okParsed = projectOpenFromArgv([
+      'electron',
+      '--open-project', projectFile,
+      '--project-request-id', okReqId,
+      '--target-runtime-key', runtimeKey,
+      '--target-instance-id', instanceId,
+      '--session-nonce', sessionNonce,
+      '--library-id', libraryId,
+      '--work-id', upperWorkId,
+    ]);
+    const okRes = await host.enqueueProject(okParsed);
+    await host.flushReceipts();
+    assert.equal(okRes.state, 'opening');
+    assert.equal(fs.existsSync(path.join(managedRoot, 'library', 'claims', `project-${okReqId}.lock`)), true);
+    const okReceipt = JSON.parse(fs.readFileSync(path.join(managedRoot, 'projects', 'open-requests', `${okReqId}.json`), 'utf8'));
+    assert.equal(okReceipt.workId, upperWorkId.toLowerCase());
+    assert.equal(sentEvents.at(-1).payload.workId, upperWorkId.toLowerCase());
+
+    // 4. Absent --work-id still works cleanly without workId
+    const noWidReqId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0004';
+    const noWidParsed = projectOpenFromArgv([
+      'electron',
+      '--open-project', projectFile,
+      '--project-request-id', noWidReqId,
+      '--target-runtime-key', runtimeKey,
+      '--target-instance-id', instanceId,
+      '--session-nonce', sessionNonce,
+      '--library-id', libraryId,
+    ]);
+    assert.equal('workId' in noWidParsed, false);
+    const noWidRes = await host.enqueueProject(noWidParsed);
+    await host.flushReceipts();
+    assert.equal(noWidRes.state, 'opening');
+    assert.equal('workId' in sentEvents.at(-1).payload, false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

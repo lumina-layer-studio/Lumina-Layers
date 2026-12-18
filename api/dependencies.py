@@ -167,6 +167,7 @@ def _raise_library_http_error(exc: Exception) -> None:
         LibraryDisabledError,
         LibraryError,
         LibraryVersionIncompatibleError,
+        is_sqlite_corruption_error,
     )
 
     if isinstance(exc, LibraryVersionIncompatibleError):
@@ -202,7 +203,7 @@ def _raise_library_http_error(exc: Exception) -> None:
                 "recovery_hint": "请检查作品库目录是否存在符号链接或越界路径，修复后重试。",
             },
         ) from exc
-    if isinstance(exc, (LibraryCorruptedError, LibraryError)):
+    if isinstance(exc, (LibraryCorruptedError, LibraryError)) or is_sqlite_corruption_error(exc):
         raise HTTPException(
             status_code=503,
             detail={

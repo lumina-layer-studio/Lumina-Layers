@@ -35,7 +35,8 @@ function projectOpenFromArgv(argv) {
   const lidIndex = argv.indexOf('--library-id');
   const libraryId = lidIndex >= 0 ? argv[lidIndex + 1] : undefined;
   const widIndex = argv.indexOf('--work-id');
-  const workId = widIndex >= 0 ? argv[widIndex + 1] : undefined;
+  const hasWorkIdArg = widIndex >= 0;
+  const workId = hasWorkIdArg ? (argv[widIndex + 1] ?? '') : undefined;
   const nonceIndex = argv.indexOf('--project-nonce');
   const nonce = nonceIndex >= 0 ? argv[nonceIndex + 1] : undefined;
   return {
@@ -45,7 +46,7 @@ function projectOpenFromArgv(argv) {
     ...(targetInstanceId ? { targetInstanceId } : {}),
     ...(sessionNonce ? { sessionNonce } : {}),
     ...(libraryId ? { libraryId } : {}),
-    ...(workId ? { workId } : {}),
+    ...(hasWorkIdArg ? { workId } : {}),
     ...(nonce ? { nonce } : {}),
   };
 }
@@ -291,6 +292,21 @@ function createProjectsHost({
         return { requestId: safeRequestId, state: 'failed', code: 'target_instance_mismatch', error: 'Missing required libraryId for running-instance project forward' };
       }
 
+      // R8 P1-5: Distinguish absent workId from explicitly provided invalid workId.
+      // Reject invalid workId BEFORE persisting any claim lock, consuming any nonce, or entering opening.
+      let safeWorkId = null;
+      if (Object.prototype.hasOwnProperty.call(open, 'workId') && open.workId !== undefined && open.workId !== null) {
+        if (typeof open.workId !== 'string' || !UUID_RE.test(open.workId.trim())) {
+          return {
+            requestId: safeRequestId,
+            state: 'failed',
+            code: 'invalid_work_id',
+            error: 'Managed project forward workId must be a canonical UUID when provided',
+          };
+        }
+        safeWorkId = open.workId.trim().toLowerCase();
+      }
+
       const bridgeRoot = managedBridgeRoot();
       if (bridgeRoot) {
         const claimBytes = Buffer.from(JSON.stringify({
@@ -320,8 +336,8 @@ function createProjectsHost({
           }
         }
       }
-      if (typeof open.workId === 'string' && UUID_RE.test(open.workId.trim())) {
-        requestWorkIds.set(safeRequestId, open.workId.trim().toLowerCase());
+      if (safeWorkId) {
+        requestWorkIds.set(safeRequestId, safeWorkId);
       }
       try {
         return await request(open.projectPath, safeRequestId);

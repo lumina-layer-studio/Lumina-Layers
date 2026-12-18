@@ -85,6 +85,36 @@ _PROTECTED_SUMMARY_KEYS = frozenset(
 
 _T = TypeVar("_T")
 
+
+def is_sqlite_transient_error(exc: BaseException) -> bool:
+    """Return True if *exc* is a transient SQLite busy/locked OperationalError."""
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    msg = str(exc).lower()
+    return "locked" in msg or "busy" in msg
+
+
+def is_sqlite_corruption_error(exc: BaseException) -> bool:
+    """Return True if *exc* is a deterministic SQLite corruption/decode DatabaseError."""
+    if not isinstance(exc, sqlite3.DatabaseError):
+        return False
+    if is_sqlite_transient_error(exc):
+        return False
+    msg = str(exc).lower()
+    return any(
+        needle in msg
+        for needle in (
+            "could not decode to utf-8",
+            "file is not a database",
+            "not a database",
+            "database disk image is malformed",
+            "malformed",
+            "corrupt",
+            "file is encrypted",
+            "no such table",
+        )
+    )
+
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS library_meta (
     key TEXT PRIMARY KEY,
@@ -897,8 +927,8 @@ class LibraryStore:
             )
         return library_id, schema_v, min_writer, min_reader
 
-    def validate_live_metadata(self, *, require_writable: bool = False) -> None:
-        """Live-check library.json (and SQLite reader/writer version) so cached stores never serve stale state."""
+    def _validate_library_json_only(self, *, require_writable: bool = False) -> tuple[str, int, int, int]:
+        """Validate library.json on disk without touching index.sqlite3."""
         root_id = self._verify_dir(self.root)
         try:
             fd, _ = open_verified_regular_file(self.meta_path, root=self.root, parent_identity=root_id)
@@ -911,11 +941,15 @@ class LibraryStore:
         except (ValueError, OSError) as exc:
             raise LibraryCorruptedError(f"Corrupted library.json at {self.meta_path}: {exc}") from exc
 
-        library_id, _, _, _ = self._parse_library_meta_dict(
+        return self._parse_library_meta_dict(
             data,
             expected_library_id=getattr(self, "library_id", None),
             require_writable=require_writable,
         )
+
+    def validate_live_metadata(self, *, require_writable: bool = False) -> None:
+        """Live-check library.json (and SQLite reader/writer version) so cached stores never serve stale state."""
+        library_id, _, _, _ = self._validate_library_json_only(require_writable=require_writable)
         # P1-4/P1-7: Live-validate SQLite library_meta alongside library.json so
         # tampered SQLite library_id / schema_version / min_reader_version / min_writer_version
         # are detected immediately even on cached stores (returning structured 503/409, never 200/500).
@@ -1046,12 +1080,17 @@ class LibraryStore:
             ensure_no_reparse_point_in_ancestors(self.db_path, self.root)
             # P0-1: Always use mode=rw (never auto-create DB via sqlite3.connect!)
             db_uri = f"{self.db_path.absolute().as_uri()}?mode=rw"
-            conn = sqlite3.connect(
-                db_uri,
-                uri=True,
-                timeout=max(0.1, busy_timeout_ms / 1000.0),
-                isolation_level=None,  # explicit BEGIN IMMEDIATE / BEGIN DEFERRED control
-            )
+            try:
+                conn = sqlite3.connect(
+                    db_uri,
+                    uri=True,
+                    timeout=max(0.1, busy_timeout_ms / 1000.0),
+                    isolation_level=None,  # explicit BEGIN IMMEDIATE / BEGIN DEFERRED control
+                )
+            except sqlite3.DatabaseError as exc:
+                if is_sqlite_corruption_error(exc):
+                    raise LibraryCorruptedError(f"Corrupted SQLite index at {self.db_path}: {exc}") from exc
+                raise
             try:
                 # Re-verify root & DB inode BEFORE any PRAGMA or query (prevents symlink swap race)
                 self._verify_dir(self.root)
@@ -1068,6 +1107,11 @@ class LibraryStore:
                 conn.execute("PRAGMA foreign_keys = ON;")
                 conn.execute("PRAGMA journal_mode = WAL;")
                 conn.execute("PRAGMA synchronous = FULL;")
+            except sqlite3.DatabaseError as exc:
+                conn.close()
+                if is_sqlite_corruption_error(exc):
+                    raise LibraryCorruptedError(f"Corrupted SQLite index at {self.db_path}: {exc}") from exc
+                raise
             except Exception:
                 conn.close()
                 raise
@@ -1093,11 +1137,12 @@ class LibraryStore:
         if isinstance(raw_val, int):
             parsed = raw_val
         elif isinstance(raw_val, str):
-            stripped = raw_val.strip()
-            if not cls._STRICT_VERSION_INT_RE.fullmatch(stripped):
+            # R8 P1-3: Strict ASCII regex ^[0-9]{1,9}$ without .strip() so padded strings
+            # like ' 1 ' are rejected as library_corrupted (100% consistent with Section 2).
+            if not cls._STRICT_VERSION_INT_RE.fullmatch(raw_val):
                 raise LibraryCorruptedError(f"Invalid SQLite library_meta {key} ({raw_val!r})")
             try:
-                parsed = int(stripped)
+                parsed = int(raw_val)
             except ValueError as exc:
                 raise LibraryCorruptedError(f"Invalid SQLite library_meta {key} ({raw_val!r})") from exc
         else:
@@ -1117,6 +1162,8 @@ class LibraryStore:
         try:
             uv_row = conn.execute("PRAGMA user_version;").fetchone()
         except sqlite3.DatabaseError as exc:
+            if is_sqlite_transient_error(exc):
+                raise
             raise LibraryCorruptedError(f"Failed to read SQLite user_version: {exc}") from exc
         if uv_row is None:
             raise LibraryCorruptedError("Missing SQLite user_version")
@@ -1136,9 +1183,11 @@ class LibraryStore:
                 WHERE key IN ('library_id', 'schema_version', 'min_reader_version', 'min_writer_version')
                 """
             ).fetchall()
-        except sqlite3.OperationalError as exc:
-            if "no such table" in str(exc).lower():
-                raise LibraryCorruptedError(f"Missing SQLite library_meta table: {exc}") from exc
+        except sqlite3.DatabaseError as exc:
+            if is_sqlite_transient_error(exc):
+                raise
+            if is_sqlite_corruption_error(exc):
+                raise LibraryCorruptedError(f"Corrupted SQLite library_meta: {exc}") from exc
             raise
         meta = {str(r["key"]): r["value"] for r in rows}
 
@@ -1280,6 +1329,11 @@ class LibraryStore:
                     return
             finally:
                 conn.close()
+        else:
+            # R8 P1-4: Check library.json write version BEFORE creating/initializing a missing
+            # or 0-byte index.sqlite3. If minWriterVersion > SUPPORTED_WRITER_VERSION, never
+            # execute any DB creation/write transaction; preserve disk untouched and raise 409.
+            self._validate_library_json_only(require_writable=True)
 
         def _setup(conn: sqlite3.Connection) -> None:
             current_uv = conn.execute("PRAGMA user_version;").fetchone()[0]
@@ -1476,10 +1530,11 @@ class LibraryStore:
             raise LibraryObjectConflictError(
                 f"op_id {existing.op_id} is already bound to a different work_id ({existing.work_id})"
             )
-        if sha256 and existing.sha256 and existing.sha256.lower() != sha256.lower():
-            raise LibraryObjectConflictError(
-                f"op_id {existing.op_id} is already bound to different content bytes"
-            )
+        if existing.sha256:
+            if not sha256 or existing.sha256.lower() != sha256.lower():
+                raise LibraryObjectConflictError(
+                    f"op_id {existing.op_id} is already bound to different content bytes"
+                )
         return existing
 
     def _verify_existing_object_on_disk(self, relpath: str, expected_sha256: str, expected_bytes: int) -> tuple[bool, os.stat_result | None]:
@@ -2583,6 +2638,10 @@ class LibraryStore:
 
             existing = self.get_delivery(resolved_op_id)
             if existing is not None:
+                # R8 P1-1: If the committed record already has a frozen sha256, NEVER skip
+                # comparison just because this retry omitted expected_sha256 on a >256 MiB file.
+                if existing.sha256 and sha256 is None:
+                    sha256, byte_size = _hash_open_fd(ext_fh.fileno(), max_bytes=None)
                 verified = self._verify_idempotent_delivery(
                     existing,
                     ownership="external",
@@ -2604,6 +2663,7 @@ class LibraryStore:
                 raise LibraryObjectConflictError(
                     f"op_id {resolved_op_id} already has an active managed publishing reservation"
                 )
+            preserved_source_identity: dict[str, Any] | None = None
             pending_exists, prior_pending = self._read_pending_record_if_exists(resolved_op_id)
             if pending_exists:
                 if not isinstance(prior_pending, dict):
@@ -2637,14 +2697,16 @@ class LibraryStore:
                 prior_sha_raw = prior_pending.get("expectedSha256")
                 if isinstance(prior_sha_raw, str) and prior_sha_raw.strip():
                     prior_sha = validate_sha256(prior_sha_raw)
+                    if sha256 is None:
+                        sha256, byte_size = _hash_open_fd(ext_fh.fileno(), max_bytes=None)
                     if sha256 is None or sha256.lower() != prior_sha:
                         raise LibraryObjectConflictError(
                             f"op_id {resolved_op_id} already has a pending external record for different content bytes"
                         )
                 else:
-                    # P1-5: Digest-less external pending intent -> verify sourceIdentity on the
-                    # EXACT same open file descriptor used for hashing & registration (zero TOCTOU),
-                    # covering both reconciliation recovery and active same-opId retries!
+                    # P1-5 / R8 P1-1: Digest-less external pending intent -> verify sourceIdentity on
+                    # the EXACT same open file descriptor used for hashing & registration, and
+                    # preserve it verbatim until final commit so a secondary crash never loses it.
                     prior_source_identity = prior_pending.get("sourceIdentity")
                     if isinstance(prior_source_identity, dict):
                         if not self._verify_external_source_identity_fd(
@@ -2655,33 +2717,44 @@ class LibraryStore:
                             raise LibraryObjectConflictError(
                                 f"op_id {resolved_op_id} external source identity does not match pending intent"
                             )
+                        preserved_source_identity = dict(prior_source_identity)
 
-            self._write_pending_record(
-                resolved_op_id,
-                {
-                    "protocol": 1,
-                    "opId": resolved_op_id,
-                    "ownership": "external",
-                    "via": via,
-                    "sourcePath": str(resolved),
-                    "expectedSha256": validated_expected or sha256,
-                    "bytes": byte_size,
-                    "sourceFileId": file_id_str,
-                    "format": fmt,
-                    "kind": asset_kind,
-                    "title": title or resolved.stem,
-                    "mode": mode or "",
-                    "workId": resolved_work_id,
-                    "taskId": task_id,
-                    "projectId": project_id,
-                    "revisionId": revision_id,
-                    "baseRevisionId": base_revision_id,
-                    "dirtyDraft": bool(dirty_draft),
-                    "source": source,
-                    "summary": summary or {},
-                    "createdAt": now,
-                },
-            )
+            effective_expected_sha = validated_expected or sha256
+            effective_source_identity: dict[str, Any] | None = None
+            if effective_expected_sha is None:
+                effective_source_identity = (
+                    preserved_source_identity
+                    if preserved_source_identity is not None
+                    else self._capture_external_source_identity_fd(ext_fh.fileno(), ext_st)
+                )
+
+            pending_record_payload: dict[str, Any] = {
+                "protocol": 1,
+                "opId": resolved_op_id,
+                "ownership": "external",
+                "via": via,
+                "sourcePath": str(resolved),
+                "expectedSha256": effective_expected_sha,
+                "bytes": byte_size,
+                "sourceFileId": file_id_str,
+                "format": fmt,
+                "kind": asset_kind,
+                "title": title or resolved.stem,
+                "mode": mode or "",
+                "workId": resolved_work_id,
+                "taskId": task_id,
+                "projectId": project_id,
+                "revisionId": revision_id,
+                "baseRevisionId": base_revision_id,
+                "dirtyDraft": bool(dirty_draft),
+                "source": source,
+                "summary": summary or {},
+                "createdAt": now,
+            }
+            if effective_source_identity is not None:
+                pending_record_payload["sourceIdentity"] = effective_source_identity
+
+            self._write_pending_record(resolved_op_id, pending_record_payload)
 
             # Extract metadata from the SAME open file handle (rewound to 0)
             ext_fh.seek(0)
@@ -2691,6 +2764,44 @@ class LibraryStore:
                 source_name=resolved.stem,
                 fileobj=ext_fh,
             )
+
+            # R8 P1-1: Re-verify the SAME open file descriptor AND the target directory entry
+            # AFTER metadata extraction and BEFORE committing so in-place mutation or atomic
+            # path replacement during extraction is rejected and quarantined.
+            post_fd_st = os.fstat(ext_fh.fileno())
+            if (
+                (post_fd_st.st_dev, post_fd_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
+                or post_fd_st.st_size != ext_st.st_size
+                or post_fd_st.st_mtime_ns != ext_st.st_mtime_ns
+            ):
+                raise LibraryObjectConflictError(
+                    f"op_id {resolved_op_id} external file changed on open handle during metadata extraction"
+                )
+            try:
+                post_path_st = os.lstat(resolved)
+            except OSError as exc:
+                raise LibraryObjectConflictError(
+                    f"op_id {resolved_op_id} external path disappeared during metadata extraction: {exc}"
+                ) from exc
+            if (
+                _stat_is_reparse_or_symlink(post_path_st)
+                or not stat.S_ISREG(post_path_st.st_mode)
+                or (post_path_st.st_dev, post_path_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
+                or post_path_st.st_size != ext_st.st_size
+                or post_path_st.st_mtime_ns != ext_st.st_mtime_ns
+            ):
+                raise LibraryObjectConflictError(
+                    f"op_id {resolved_op_id} external path was replaced during metadata extraction"
+                )
+            if effective_source_identity is not None:
+                if not self._verify_external_source_identity_fd(
+                    ext_fh.fileno(),
+                    post_fd_st,
+                    effective_source_identity,
+                ):
+                    raise LibraryObjectConflictError(
+                        f"op_id {resolved_op_id} external source identity changed during metadata extraction"
+                    )
         merged_summary = self._merge_summary(extracted, summary)
         thumb_relpath = self._save_thumbnail_if_any(sha256, extracted, merged_summary)
         effective_title = (title or extracted.title or resolved.stem).strip() or "Untitled"
@@ -3508,6 +3619,42 @@ class LibraryStore:
                     ):
                         stats["cleaned_temp_files"] += 1
 
+        # Also clean committed Electron temp files left inside private `pending/.staging`
+        pending_staging_dir = self.pending_dir / ".staging"
+        try:
+            ps_st = safe_lstat_in_dir(
+                self.pending_dir,
+                ".staging",
+                root=self.root,
+                expected_identity=pending_dir_id,
+            )
+            if not _stat_is_reparse_or_symlink(ps_st) and stat.S_ISDIR(ps_st.st_mode):
+                ps_dir_id = self._verify_dir(pending_staging_dir)
+                for entry_name in safe_listdir_names(
+                    pending_staging_dir,
+                    root=self.root,
+                    expected_identity=ps_dir_id,
+                ):
+                    if not entry_name.endswith(".tmp"):
+                        continue
+                    if entry_name.startswith(".ext-") and ".json." in entry_name:
+                        raw_op = entry_name[5:].split(".json.", 1)[0]
+                        try:
+                            tmp_op_id = validate_single_segment_uuid(raw_op)
+                        except ValueError:
+                            continue
+                        if self.get_delivery(tmp_op_id) is not None:
+                            if safe_unlink_in_dir(
+                                pending_staging_dir,
+                                entry_name,
+                                root=self.root,
+                                expected_identity=ps_dir_id,
+                                missing_ok=True,
+                            ):
+                                stats["cleaned_temp_files"] += 1
+        except (FileNotFoundError, OSError, ValueError, LibraryBoundaryError):
+            pass
+
         # 3) Clean stale 'publishing' object reservations (verify disk OUTSIDE write tx!)
         stale_candidates: list[tuple[str, str, int, str | None]] = []
         read_conn = self._connect()
@@ -3567,6 +3714,32 @@ class LibraryStore:
                 )
 
         return stats
+
+    @staticmethod
+    def _capture_external_source_identity_fd(fd: int, st: os.stat_result) -> dict[str, Any]:
+        """Capture stat + head sample identity from an already-open external file fd."""
+        sample_len = min(st.st_size, 64 * 1024)
+        if sample_len > 0:
+            if hasattr(os, "pread"):
+                buf = os.pread(fd, sample_len, 0)
+            else:
+                prev_pos = os.lseek(fd, 0, os.SEEK_CUR)
+                try:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    buf = os.read(fd, sample_len)
+                finally:
+                    os.lseek(fd, prev_pos, os.SEEK_SET)
+        else:
+            buf = b""
+        return {
+            "size": int(st.st_size),
+            "mtimeMs": float(st.st_mtime * 1000.0),
+            "mtimeNs": str(st.st_mtime_ns),
+            "ino": str(st.st_ino),
+            "dev": str(st.st_dev),
+            "headSampleBytes": len(buf),
+            "headSha256": hashlib.sha256(buf).hexdigest().lower(),
+        }
 
     @staticmethod
     def _verify_external_source_identity_fd(

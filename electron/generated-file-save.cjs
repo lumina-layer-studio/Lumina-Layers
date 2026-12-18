@@ -126,10 +126,16 @@ async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveD
     }
     const destExistedBefore = preCheck.destIdentity !== null;
     const expectedSha256 = createHash('sha256').update(bytes).digest('hex');
-    // P0-1: Always stage to a fresh exclusive temp file in the verified parent directory
-    // (O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW) and sync before atomic publish.
-    // Never truncate(0) an existing target in place: that destroys OLD bytes on ENOSPC
-    // and silently mutates archived library originals reached through hard links.
+    // P0-1 / R8 boundary: Always stage to a fresh exclusive temp file in the verified parent
+    // directory (O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW) and sync before atomic publish.
+    // Never truncate(0) an existing target in place: that preserves OLD bytes on ENOSPC and
+    // prevents mutating archived library originals reached through hard links.
+    // POSIX single-UID trust boundary: parent directory identity, symlink checks, and staged
+    // temp `(dev, ino)` identity are verified before publish and before every cleanup `unlink`.
+    // Because POSIX has no atomic conditional `unlink-if-inode-matches` or `rename-if-inode-matches`
+    // syscall, a concurrent same-UID process with write permission to the user-chosen save
+    // directory mutating the exact directory entry between the final `lstat` and `unlink`/`rename`
+    // is outside single-UID POSIX guarantees (consistent with managed library / private trash).
     const candidatePath = path.join(realTargetDir, `.lumina-save-${randomBytes(16).toString('hex')}.tmp`);
     const createFlags =
       typeof fsConstants.O_CREAT === 'number' &&

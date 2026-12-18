@@ -2588,3 +2588,412 @@ def test_r7_p1_5_digestless_external_single_fd_identity_blocks_retry_and_toctou(
     assert stats["reconciled_deliveries"] == 0
     assert stats["unrecoverable_pending"] == 1
     assert store.get_delivery(op_id) is None
+
+
+def test_r8_p1_1_secondary_crash_preserves_source_identity_on_large_sparse_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R8 P1-1(1): A secondary crash right after pending rewrite on a >256 MiB digest-less
+    external file MUST preserve `sourceIdentity` verbatim so subsequent recovery/retry
+    still rejects A->B mutation (even with restored mtime_ns)."""
+    lib_root = tmp_path / "lib" / "v1"
+    store = LibraryStore(lib_root, cache_root=tmp_path / "cache")
+
+    # Create a >256 MiB sparse file (268,435,631 bytes) with deterministic head bytes
+    large_file = tmp_path / "sparse_large.3mf"
+    target_size = 256 * 1024 * 1024 + 175
+    head_bytes = b"PK\x03\x04" + b"A" * 65532
+    with open(large_file, "wb") as fh:
+        fh.write(head_bytes)
+        fh.truncate(target_size)
+    st = large_file.stat()
+    head_sha = hashlib.sha256(head_bytes).hexdigest()
+
+    op_id = str(uuid.uuid4())
+    pending_file = store.pending_dir / f"{op_id}.json"
+    pending_file.write_text(
+        json.dumps(
+            {
+                "protocol": 1,
+                "opId": op_id,
+                "ownership": "external",
+                "via": "electron_download",
+                "sourcePath": str(large_file),
+                "expectedSha256": None,
+                "sourceIdentity": {
+                    "size": st.st_size,
+                    "mtimeNs": str(st.st_mtime_ns),
+                    "ino": str(st.st_ino),
+                    "dev": str(st.st_dev),
+                    "headSha256": head_sha,
+                    "headSampleBytes": len(head_bytes),
+                },
+                "title": "sparse-large",
+                "createdAt": "2026-12-19T00:00:00.000Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Simulate a crash right after _write_pending_record during reconcile_pending
+    orig_write_pending = store._write_pending_record
+
+    def _crash_after_rewrite(oid: str, payload: dict[str, Any]) -> Path:
+        res = orig_write_pending(oid, payload)
+        raise SystemExit(79)
+
+    monkeypatch.setattr(store, "_write_pending_record", _crash_after_rewrite)
+    with pytest.raises(SystemExit) as exc_info:
+        store.reconcile_pending()
+    assert exc_info.value.code == 79
+    monkeypatch.undo()
+
+    # Rewritten pending JSON MUST still carry the original sourceIdentity!
+    rewritten = json.loads(pending_file.read_text(encoding="utf-8"))
+    assert rewritten["expectedSha256"] is None
+    assert isinstance(rewritten.get("sourceIdentity"), dict)
+    assert rewritten["sourceIdentity"]["headSha256"] == head_sha
+
+    # Now mutate first byte A -> B in-place and restore mtime_ns
+    with open(large_file, "r+b") as fh:
+        fh.seek(0)
+        fh.write(b"B")
+        fh.flush()
+    os.utime(large_file, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+    # Active same-opId retry MUST reject with LibraryObjectConflictError
+    with pytest.raises(LibraryObjectConflictError):
+        store.record_external_delivery(
+            large_file,
+            via="electron_download",
+            op_id=op_id,
+            expected_sha256=None,
+        )
+    assert store.get_delivery(op_id) is None
+
+    # Reconcile in a fresh store MUST quarantine and NEVER register B as completed
+    store2 = LibraryStore(lib_root, cache_root=tmp_path / "cache")
+    stats = store2.reconcile_pending()
+    assert stats["reconciled_deliveries"] == 0
+    assert stats["unrecoverable_pending"] == 1
+    assert store2.get_delivery(op_id) is None
+
+
+def test_r8_p1_1_post_extraction_reverify_blocks_inplace_mutation_and_path_swap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R8 P1-1(2): Mutating head bytes in-place (with restored mtime_ns) OR atomically
+    swapping the target path during metadata extraction MUST be caught on post-extraction
+    fd + lstat re-verification and rejected/quarantined."""
+    import core.library.store as store_mod
+
+    lib_root = tmp_path / "lib" / "v1"
+    store = LibraryStore(lib_root, cache_root=tmp_path / "cache")
+
+    # Case A: In-place head-byte mutation with restored mtime_ns during extract_artifact_metadata
+    file_a = tmp_path / "inplace_large.3mf"
+    target_size = 256 * 1024 * 1024 + 64
+    head_a = b"PK\x03\x04" + b"X" * 65532
+    with open(file_a, "wb") as fh:
+        fh.write(head_a)
+        fh.truncate(target_size)
+    st_a = file_a.stat()
+    op_a = str(uuid.uuid4())
+    (store.pending_dir / f"{op_a}.json").write_text(
+        json.dumps(
+            {
+                "protocol": 1,
+                "opId": op_a,
+                "ownership": "external",
+                "via": "electron_download",
+                "sourcePath": str(file_a),
+                "expectedSha256": None,
+                "sourceIdentity": {
+                    "size": st_a.st_size,
+                    "mtimeNs": str(st_a.st_mtime_ns),
+                    "ino": str(st_a.st_ino),
+                    "dev": str(st_a.st_dev),
+                    "headSha256": hashlib.sha256(head_a).hexdigest(),
+                    "headSampleBytes": len(head_a),
+                },
+                "title": "inplace",
+                "createdAt": "2026-12-19T00:00:00.000Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    orig_extract = store_mod.extract_artifact_metadata
+
+    def _mutate_during_extract(p: Path, *args: Any, **kwargs: Any) -> Any:
+        with open(file_a, "r+b") as fh:
+            fh.seek(0)
+            fh.write(b"Y")
+            fh.flush()
+        os.utime(file_a, ns=(st_a.st_atime_ns, st_a.st_mtime_ns))
+        return orig_extract(p, *args, **kwargs)
+
+    monkeypatch.setattr(store_mod, "extract_artifact_metadata", _mutate_during_extract)
+    with pytest.raises(LibraryObjectConflictError):
+        store.record_external_delivery(file_a, via="electron_download", op_id=op_a, expected_sha256=None)
+    assert store.get_delivery(op_a) is None
+    monkeypatch.undo()
+
+    # Case B: Atomic path swap during extract_artifact_metadata
+    file_b = tmp_path / "swap_large.3mf"
+    file_b.write_bytes(_make_3mf_bytes("SWAP-ORIG"))
+    replacement = tmp_path / "swap_new.3mf"
+    replacement.write_bytes(_make_3mf_bytes("SWAP-REPL"))
+    op_b = str(uuid.uuid4())
+
+    def _swap_during_extract(p: Path, *args: Any, **kwargs: Any) -> Any:
+        os.replace(replacement, file_b)
+        return orig_extract(p, *args, **kwargs)
+
+    monkeypatch.setattr(store_mod, "extract_artifact_metadata", _swap_during_extract)
+    with pytest.raises(LibraryObjectConflictError):
+        store.record_external_delivery(file_b, via="electron_download", op_id=op_b, expected_sha256=None)
+    assert store.get_delivery(op_b) is None
+
+
+def test_r8_p1_1_frozen_committed_digest_forces_full_rehash_when_retry_omits_sha(
+    tmp_path: Path,
+) -> None:
+    """R8 P1-1(3): When a committed delivery has a frozen sha256 (e.g. >256 MiB file
+    indexed with expected_sha256=A), retrying the same op_id after mutating A->B while
+    OMITTING expected_sha256 MUST force full hash recompute and raise LibraryObjectConflictError."""
+    lib_root = tmp_path / "lib" / "v1"
+    store = LibraryStore(lib_root, cache_root=tmp_path / "cache")
+
+    large_file = tmp_path / "frozen_large.bin"
+    target_size = 256 * 1024 * 1024 + 1
+    with open(large_file, "wb") as fh:
+        fh.write(b"A")
+        fh.truncate(target_size)
+
+    # Compute exact SHA-256 of A
+    h = hashlib.sha256()
+    with open(large_file, "rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    sha_a = h.hexdigest()
+
+    op_id = str(uuid.uuid4())
+    res1 = store.record_external_delivery(
+        large_file,
+        via="electron_download",
+        op_id=op_id,
+        expected_sha256=sha_a,
+    )
+    assert res1.sha256 == sha_a
+
+    # Mutate A -> B
+    with open(large_file, "r+b") as fh:
+        fh.seek(0)
+        fh.write(b"B")
+        fh.flush()
+
+    # Retry with same op_id OMITTING expected_sha256 -> MUST NOT return 200 with stale A!
+    with pytest.raises(LibraryObjectConflictError):
+        store.record_external_delivery(
+            large_file,
+            via="electron_download",
+            op_id=op_id,
+            expected_sha256=None,
+        )
+
+
+def test_r8_p1_3_sqlite_decode_truncation_non_db_and_whitespace_return_503_across_all_8(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R8 P1-3: Non-UTF8 SQLite column, 16-byte non-DB file, 128-byte truncated DB, and
+    whitespace-padded schema_version=' 1 ' MUST return 503 detail.code='library_corrupted'
+    across all 8 HTTP endpoints (never 500 or 200), while preserving transient lock errors."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from api import dependencies as deps
+    from api.file_registry import FileRegistry
+    from api.routers import library as lib_router
+    from api.routers import slicer as slicer_router
+    from core.library.store import is_sqlite_corruption_error, is_sqlite_transient_error
+
+    # Transient locked/busy errors MUST NOT be classified as corruption
+    locked_err = sqlite3.OperationalError("database is locked")
+    assert is_sqlite_transient_error(locked_err) is True
+    assert is_sqlite_corruption_error(locked_err) is False
+
+    lib_root = tmp_path / "lib" / "v1"
+    cache_root = tmp_path / "cache"
+    out_dir = tmp_path / "out"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    src = out_dir / "part.3mf"
+    src.write_bytes(_make_3mf_bytes("PART-R8"))
+    ext_file = tmp_path / "ext.3mf"
+    ext_file.write_bytes(_make_3mf_bytes("EXT-R8"))
+
+    monkeypatch.setenv("LUMINA_LIBRARY_ROOT", str(lib_root))
+    monkeypatch.setenv("LUMINA_LIBRARY_CACHE_ROOT", str(cache_root))
+    monkeypatch.setenv("LUMINA_LIBRARY_DESKTOP_TOKEN", "r8-test-token")
+    monkeypatch.delenv("LUMINA_LIBRARY_DISABLED", raising=False)
+    headers = {"Origin": "http://127.0.0.1:4174", "X-Lumina-Library-Token": "r8-test-token"}
+    monkeypatch.setattr(deps, "_library_store_cache", None)
+    monkeypatch.setattr(slicer_router, "OUTPUT_DIR", str(out_dir))
+    monkeypatch.setattr(slicer_router, "TEMP_DIR", str(out_dir))
+    monkeypatch.setattr(lib_router, "TEMP_DIR", str(out_dir))
+    monkeypatch.setattr(lib_router, "resolve_available_slicers", lambda sid, sp: ([{"id": sid, "exe_path": "/bin/true"}], True))
+    monkeypatch.setattr(lib_router, "launch_slicer", lambda sid, p, s: (True, "ok"))
+    monkeypatch.setattr(slicer_router, "resolve_available_slicers", lambda sid, sp: ([{"id": sid, "exe_path": "/bin/true"}], True))
+    monkeypatch.setattr(slicer_router, "launch_slicer", lambda sid, p, s: (True, "ok"))
+
+    app = FastAPI()
+    app.include_router(lib_router.router)
+    app.include_router(slicer_router.router)
+    registry = FileRegistry()
+    fid = registry.register_path("sess-r8", str(src), filename="part.3mf")
+    app.dependency_overrides[deps.get_file_registry] = lambda: registry
+    client = TestClient(app, raise_server_exceptions=False)
+
+    store = deps.get_library_store()
+    assert store is not None
+    archived = store.record_managed_delivery(src, via="archive", title="part")
+    asset_id = archived.asset_id
+    clean_db_bytes = store.db_path.read_bytes()
+
+    def _call_all_8() -> dict[str, Any]:
+        return {
+            "status": client.get("/api/library/status"),
+            "works": client.get("/api/library/works"),
+            "reopen_with_id": client.post(
+                "/api/library/slicer/reopen",
+                json={"asset_id": asset_id, "slicer_id": "bambu_studio", "op_id": str(uuid.uuid4())},
+            ),
+            "reopen_no_id": client.post(
+                "/api/library/slicer/reopen",
+                json={"asset_id": asset_id, "slicer_id": "bambu_studio"},
+            ),
+            "archive": client.post(
+                "/api/library/deliveries/archive",
+                json={"download_url": f"/api/files/{fid}", "op_id": str(uuid.uuid4())},
+            ),
+            "reconcile": client.post("/api/library/reconcile"),
+            "index_external": client.post(
+                "/api/library/deliveries/index-external",
+                headers=headers,
+                json={"external_path": str(ext_file), "via": "native_save", "op_id": str(uuid.uuid4())},
+            ),
+            "slicer_launch": client.post(
+                "/api/slicer/launch",
+                json={"slicer_id": "bambu_studio", "download_url": f"/api/files/{fid}", "op_id": str(uuid.uuid4())},
+            ),
+        }
+
+    def _assert_all_8_corrupted(label: str) -> None:
+        for name, resp in _call_all_8().items():
+            assert resp.status_code == 503, f"{label} {name} returned {resp.status_code}: {resp.text}"
+            body = resp.json()
+            assert body.get("detail", {}).get("code") == "library_corrupted", f"{label} {name} body={body}"
+
+    def _restore_db() -> None:
+        for suffix in ("-wal", "-shm"):
+            side = Path(str(store.db_path) + suffix)
+            if side.exists():
+                side.unlink()
+        store.db_path.write_bytes(clean_db_bytes)
+        monkeypatch.setattr(deps, "_library_store_cache", None)
+        assert deps.get_library_store() is not None
+
+    # 1) Non-UTF8 value: CAST(x'FF' AS TEXT) — cached & cold start
+    conn = sqlite3.connect(str(store.db_path))
+    conn.execute("UPDATE library_meta SET value = CAST(x'FF' AS TEXT) WHERE key = 'schema_version'")
+    conn.commit()
+    conn.close()
+    _assert_all_8_corrupted("non-utf8 cached")
+    monkeypatch.setattr(deps, "_library_store_cache", None)
+    _assert_all_8_corrupted("non-utf8 cold")
+    _restore_db()
+
+    # 2) Whitespace-padded ' 1 ' — cached & cold start (strict ^[0-9]{1,9}$ without .strip())
+    conn = sqlite3.connect(str(store.db_path))
+    conn.execute("UPDATE library_meta SET value = ' 1 ' WHERE key = 'schema_version'")
+    conn.commit()
+    conn.close()
+    _assert_all_8_corrupted("padded-space cached")
+    monkeypatch.setattr(deps, "_library_store_cache", None)
+    _assert_all_8_corrupted("padded-space cold")
+    _restore_db()
+
+    # 3) 16-byte non-database file — cold start
+    for suffix in ("-wal", "-shm"):
+        side = Path(str(store.db_path) + suffix)
+        if side.exists():
+            side.unlink()
+    store.db_path.write_bytes(b"NOT_A_SQLITE_DB!")
+    monkeypatch.setattr(deps, "_library_store_cache", None)
+    _assert_all_8_corrupted("16B-non-db cold")
+    _restore_db()
+
+    # 4) 128-byte truncated database file — cold start
+    for suffix in ("-wal", "-shm"):
+        side = Path(str(store.db_path) + suffix)
+        if side.exists():
+            side.unlink()
+    store.db_path.write_bytes(clean_db_bytes[:128])
+    monkeypatch.setattr(deps, "_library_store_cache", None)
+    _assert_all_8_corrupted("128B-truncated cold")
+
+
+def test_r8_p1_4_cold_start_incompatible_writer_never_initializes_missing_or_empty_db(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R8 P1-4: When library.json declares minWriterVersion=99 (minReaderVersion=1) and
+    index.sqlite3 is missing or 0 bytes, cold start MUST NOT create/write index.sqlite3
+    and MUST return HTTP 409 library_version_incompatible."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from api import dependencies as deps
+    from api.routers import library as lib_router
+
+    app = FastAPI()
+    app.include_router(lib_router.router)
+    client = TestClient(app, raise_server_exceptions=False)
+
+    for case in ("missing", "zero_bytes"):
+        lib_root = tmp_path / f"lib_{case}" / "v1"
+        lib_root.mkdir(parents=True, exist_ok=True)
+        (lib_root / "library.json").write_text(
+            json.dumps(
+                {
+                    "protocol": "lumina-library",
+                    "schemaVersion": 1,
+                    "minReaderVersion": 1,
+                    "minWriterVersion": 99,
+                    "libraryId": str(uuid.uuid4()),
+                    "createdAt": "2026-12-19T00:00:00.000Z",
+                }
+            ),
+            encoding="utf-8",
+        )
+        db_path = lib_root / "index.sqlite3"
+        if case == "zero_bytes":
+            db_path.write_bytes(b"")
+
+        monkeypatch.setenv("LUMINA_LIBRARY_ROOT", str(lib_root))
+        monkeypatch.setenv("LUMINA_LIBRARY_CACHE_ROOT", str(tmp_path / f"cache_{case}"))
+        monkeypatch.delenv("LUMINA_LIBRARY_DISABLED", raising=False)
+        monkeypatch.setattr(deps, "_library_store_cache", None)
+
+        resp = client.get("/api/library/status")
+        assert resp.status_code == 409, f"{case} returned {resp.status_code}: {resp.text}"
+        assert resp.json().get("detail", {}).get("code") == "library_version_incompatible"
+
+        if case == "missing":
+            assert not db_path.exists(), "cold start with minWriterVersion=99 must NOT create index.sqlite3"
+        else:
+            assert db_path.exists() and db_path.stat().st_size == 0, (
+                "cold start with minWriterVersion=99 must leave 0-byte index.sqlite3 untouched"
+            )

@@ -76,11 +76,13 @@ def load_model_surface_mesh(path: str | Path) -> LoadedSurfaceMesh:
         unit_warning=_infer_unit_warning(extents),
         cleanup=cleanup_report.to_public_dict() if cleanup_report.modified else None,
     )
+    cleaned_to_original = np.flatnonzero(face_map >= 0).astype(np.int64, copy=False)
     return LoadedSurfaceMesh(
         path=model_path,
         mesh=mesh,
         summary=summary,
         original_to_cleaned_face_map=face_map,
+        cleaned_to_original_face_map=cleaned_to_original,
     )
 
 

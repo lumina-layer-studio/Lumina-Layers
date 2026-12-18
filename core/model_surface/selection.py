@@ -22,7 +22,20 @@ from core.model_surface.validation import (
 
 SLICER_SURFACE_PICK_LIMIT = 254
 MIN_SELECTABLE_SURFACE_AREA_MM2 = 5.0
-_MAX_PLANE_REFINEMENT_ITERATIONS = 16
+_MAX_PLANE_REFINEMENT_ITERATIONS = 64
+_HARD_PLANE_REFINEMENT_CAP = 256
+
+
+def _normalize_face_normals(normals: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Compute unit face normals and valid-normal mask once per mesh."""
+
+    normal_lens = np.linalg.norm(normals, axis=1)
+    valid_normals = np.isfinite(normal_lens) & (normal_lens > 1e-12)
+    unit_normals = np.zeros_like(normals, dtype=np.float64)
+    unit_normals[valid_normals] = (
+        normals[valid_normals] / normal_lens[valid_normals, None]
+    )
+    return unit_normals, valid_normals
 
 
 class _EdgeFaceAdjacency:
@@ -89,12 +102,14 @@ def select_planar_component(
     ).clamped()
 
     normals = np.asarray(mesh.face_normals, dtype=np.float64)
+    unit_normals, valid_normals = _normalize_face_normals(normals)
     faces = np.asarray(mesh.faces, dtype=np.int64)
     vertices = np.asarray(mesh.vertices, dtype=np.float64)
     area_faces = np.asarray(mesh.area_faces, dtype=np.float64)
     adjacency = _EdgeFaceAdjacency(faces)
     selection = _select_planar_component_from_arrays(
-        normals=normals,
+        unit_normals=unit_normals,
+        valid_normals=valid_normals,
         faces=faces,
         vertices=vertices,
         area_faces=area_faces,
@@ -116,6 +131,7 @@ def list_planar_surface_candidates(
     plane_tolerance_mm: float = DEFAULT_SURFACE_PLANE_TOLERANCE_MM,
     min_area_mm2: float = MIN_SELECTABLE_SURFACE_AREA_MM2,
     max_candidates: int = SLICER_SURFACE_PICK_LIMIT,
+    cleaned_to_original_face_map: np.ndarray | None = None,
 ) -> tuple[SurfaceCandidate, ...]:
     """List disjoint planar/quasi-planar candidates with unique stable seed IDs.
 
@@ -128,6 +144,7 @@ def list_planar_surface_candidates(
     ).clamped()
 
     normals = np.asarray(mesh.face_normals, dtype=np.float64)
+    unit_normals, valid_normals = _normalize_face_normals(normals)
     faces = np.asarray(mesh.faces, dtype=np.int64)
     vertices = np.asarray(mesh.vertices, dtype=np.float64)
     area_faces = np.asarray(mesh.area_faces, dtype=np.float64)
@@ -144,12 +161,17 @@ def list_planar_surface_candidates(
         face_index = int(raw_face_index)
         if face_index in claimed:
             continue
-        if not np.isfinite(area_faces[face_index]) or area_faces[face_index] <= 1e-10:
+        if (
+            not valid_normals[face_index]
+            or not np.isfinite(area_faces[face_index])
+            or area_faces[face_index] <= 1e-10
+        ):
             claimed.add(face_index)
             continue
         try:
             selection = _select_planar_component_from_arrays(
-                normals=normals,
+                unit_normals=unit_normals,
+                valid_normals=valid_normals,
                 faces=faces,
                 vertices=vertices,
                 area_faces=area_faces,
@@ -172,16 +194,23 @@ def list_planar_surface_candidates(
         except ModelSurfaceError:
             continue
 
+        public_face_index = (
+            int(cleaned_to_original_face_map[face_index])
+            if cleaned_to_original_face_map is not None
+            and 0 <= face_index < len(cleaned_to_original_face_map)
+            else face_index
+        )
         candidates.append(
             SurfaceCandidate(
-                id=surface_candidate_id(face_index),
-                face_index=face_index,
+                id=surface_candidate_id(public_face_index),
+                face_index=public_face_index,
                 face_indices=selection.face_indices,
                 normal=selection.normal,
                 plane_origin=selection.plane_origin,
                 area_mm2=selection.area_mm2,
                 face_count=selection.face_count,
                 footprint=footprint,
+                cleaned_face_index=face_index,
             )
         )
 
@@ -294,9 +323,133 @@ def _grow_from_fixed_plane(
     return selected
 
 
+def _members_within_plane_tolerance(
+    *,
+    unit_normals: np.ndarray,
+    faces: np.ndarray,
+    vertices: np.ndarray,
+    face_list: list[int],
+    plane_normal: np.ndarray,
+    plane_origin: np.ndarray,
+    min_dot: float,
+    plane_tolerance_mm: float,
+) -> np.ndarray:
+    member_dots = unit_normals[face_list] @ plane_normal
+    member_tris = vertices[faces[face_list]]
+    member_dists = np.max(
+        np.abs(np.einsum("ijk,k->ij", member_tris - plane_origin, plane_normal)),
+        axis=1,
+    )
+    return (member_dots >= min_dot - 1e-12) & (member_dists <= plane_tolerance_mm + 1e-12)
+
+
+def _prune_to_verified_plane(
+    *,
+    selected: set[int],
+    unit_normals: np.ndarray,
+    valid_normals: np.ndarray,
+    faces: np.ndarray,
+    vertices: np.ndarray,
+    area_faces: np.ndarray,
+    adjacency: _EdgeFaceAdjacency,
+    seed: int,
+    seed_normal: np.ndarray,
+    seed_centroid: np.ndarray,
+    min_dot: float,
+    plane_tolerance_mm: float,
+    include_same_plane_disconnected: bool,
+    excluded_faces: set[int] | None,
+    allow_seed_fallback: bool,
+) -> tuple[set[int], np.ndarray, np.ndarray, bool]:
+    used_seed_fallback = not allow_seed_fallback
+    max_iterations = max(
+        _MAX_PLANE_REFINEMENT_ITERATIONS,
+        min(len(selected) + 2, _HARD_PLANE_REFINEMENT_CAP),
+    )
+    final_normal = seed_normal
+    final_origin = seed_centroid
+
+    for _ in range(max_iterations):
+        selected_list = sorted(selected)
+        final_normal, final_origin = _fit_area_weighted_plane(
+            unit_normals=unit_normals,
+            faces=faces,
+            vertices=vertices,
+            area_faces=area_faces,
+            face_list=selected_list,
+            fallback_normal=seed_normal,
+        )
+        in_tol = _members_within_plane_tolerance(
+            unit_normals=unit_normals,
+            faces=faces,
+            vertices=vertices,
+            face_list=selected_list,
+            plane_normal=final_normal,
+            plane_origin=final_origin,
+            min_dot=min_dot,
+            plane_tolerance_mm=plane_tolerance_mm,
+        )
+        if bool(np.all(in_tol)):
+            return selected, final_normal, final_origin, True
+
+        valid_members = {
+            selected_list[i] for i in range(len(selected_list)) if bool(in_tol[i])
+        }
+        if seed not in valid_members:
+            if not used_seed_fallback:
+                used_seed_fallback = True
+                selected = _grow_from_fixed_plane(
+                    unit_normals=unit_normals,
+                    valid_normals=valid_normals,
+                    faces=faces,
+                    vertices=vertices,
+                    adjacency=adjacency,
+                    seed=seed,
+                    plane_normal=seed_normal,
+                    plane_origin=seed_centroid,
+                    min_dot=min_dot,
+                    plane_tolerance_mm=plane_tolerance_mm,
+                    excluded_faces=excluded_faces,
+                )
+                continue
+            return {seed}, seed_normal, seed_centroid, True
+
+        if not include_same_plane_disconnected:
+            valid_members = _connected_subset(adjacency, valid_members, seed)
+        if not valid_members:
+            return {seed}, seed_normal, seed_centroid, True
+        if valid_members == selected:
+            break
+        selected = valid_members
+
+    # Post-loop verification: refit once on the current set and verify EVERY
+    # member against the exact returned plane. Never release unverified faces.
+    selected_list = sorted(selected)
+    final_normal, final_origin = _fit_area_weighted_plane(
+        unit_normals=unit_normals,
+        faces=faces,
+        vertices=vertices,
+        area_faces=area_faces,
+        face_list=selected_list,
+        fallback_normal=seed_normal,
+    )
+    in_tol = _members_within_plane_tolerance(
+        unit_normals=unit_normals,
+        faces=faces,
+        vertices=vertices,
+        face_list=selected_list,
+        plane_normal=final_normal,
+        plane_origin=final_origin,
+        min_dot=min_dot,
+        plane_tolerance_mm=plane_tolerance_mm,
+    )
+    return selected, final_normal, final_origin, bool(np.all(in_tol))
+
+
 def _select_planar_component_from_arrays(
     *,
-    normals: np.ndarray,
+    unit_normals: np.ndarray,
+    valid_normals: np.ndarray,
     faces: np.ndarray,
     vertices: np.ndarray,
     area_faces: np.ndarray,
@@ -312,13 +465,8 @@ def _select_planar_component_from_arrays(
     if excluded_faces is not None and face_index in excluded_faces:
         raise ModelSurfaceError(MODEL_SURFACE_NO_PLANAR_REGION)
 
-    normal_lens = np.linalg.norm(normals, axis=1)
-    valid_normals = np.isfinite(normal_lens) & (normal_lens > 1e-12)
     if not valid_normals[face_index]:
         raise ModelSurfaceError(MODEL_SURFACE_NO_PLANAR_REGION)
-
-    unit_normals = np.zeros_like(normals, dtype=np.float64)
-    unit_normals[valid_normals] = normals[valid_normals] / normal_lens[valid_normals, None]
 
     seed = int(face_index)
     seed_normal = unit_normals[seed]
@@ -382,62 +530,61 @@ def _select_planar_component_from_arrays(
                 selected.add(idx)
 
     # Final-plane verification & pruning: guarantee EVERY member face satisfies
-    # both angle_tolerance_deg and plane_tolerance_mm against the final plane.
-    final_normal = avg_normal
-    final_origin = avg_origin
-    used_seed_fallback = False
-
-    for _ in range(_MAX_PLANE_REFINEMENT_ITERATIONS):
-        selected_list = sorted(selected)
-        final_normal, final_origin = _fit_area_weighted_plane(
+    # both angle_tolerance_deg and plane_tolerance_mm against the returned plane.
+    selected, final_normal, final_origin, verified = _prune_to_verified_plane(
+        selected=selected,
+        unit_normals=unit_normals,
+        valid_normals=valid_normals,
+        faces=faces,
+        vertices=vertices,
+        area_faces=area_faces,
+        adjacency=adjacency,
+        seed=seed,
+        seed_normal=seed_normal,
+        seed_centroid=seed_centroid,
+        min_dot=min_dot,
+        plane_tolerance_mm=plane_tolerance_mm,
+        include_same_plane_disconnected=include_same_plane_disconnected,
+        excluded_faces=excluded_faces,
+        allow_seed_fallback=True,
+    )
+    if not verified:
+        # Safety fallback: re-grow from the fixed seed plane and verify; if still
+        # unverified after pruning, fall back to the verified seed triangle alone.
+        seed_region = _grow_from_fixed_plane(
             unit_normals=unit_normals,
+            valid_normals=valid_normals,
+            faces=faces,
+            vertices=vertices,
+            adjacency=adjacency,
+            seed=seed,
+            plane_normal=seed_normal,
+            plane_origin=seed_centroid,
+            min_dot=min_dot,
+            plane_tolerance_mm=plane_tolerance_mm,
+            excluded_faces=excluded_faces,
+        )
+        selected, final_normal, final_origin, verified = _prune_to_verified_plane(
+            selected=seed_region,
+            unit_normals=unit_normals,
+            valid_normals=valid_normals,
             faces=faces,
             vertices=vertices,
             area_faces=area_faces,
-            face_list=selected_list,
-            fallback_normal=seed_normal,
+            adjacency=adjacency,
+            seed=seed,
+            seed_normal=seed_normal,
+            seed_centroid=seed_centroid,
+            min_dot=min_dot,
+            plane_tolerance_mm=plane_tolerance_mm,
+            include_same_plane_disconnected=include_same_plane_disconnected,
+            excluded_faces=excluded_faces,
+            allow_seed_fallback=False,
         )
-        member_dots = unit_normals[selected_list] @ final_normal
-        member_tris = vertices[faces[selected_list]]
-        member_dists = np.max(
-            np.abs(np.einsum("ijk,k->ij", member_tris - final_origin, final_normal)),
-            axis=1,
-        )
-        in_tol = (member_dots >= min_dot - 1e-12) & (member_dists <= plane_tolerance_mm + 1e-12)
-        if bool(np.all(in_tol)):
-            break
-
-        valid_members = {
-            selected_list[i] for i in range(len(selected_list)) if bool(in_tol[i])
-        }
-        if seed not in valid_members:
-            if not used_seed_fallback:
-                used_seed_fallback = True
-                selected = _grow_from_fixed_plane(
-                    unit_normals=unit_normals,
-                    valid_normals=valid_normals,
-                    faces=faces,
-                    vertices=vertices,
-                    adjacency=adjacency,
-                    seed=seed,
-                    plane_normal=seed_normal,
-                    plane_origin=seed_centroid,
-                    min_dot=min_dot,
-                    plane_tolerance_mm=plane_tolerance_mm,
-                    excluded_faces=excluded_faces,
-                )
-                continue
+        if not verified:
             selected = {seed}
-            break
-
-        if not include_same_plane_disconnected:
-            valid_members = _connected_subset(adjacency, valid_members, seed)
-        if not valid_members:
-            selected = {seed}
-            break
-        if valid_members == selected:
-            break
-        selected = valid_members
+            final_normal = seed_normal
+            final_origin = seed_centroid
 
     if not selected:
         raise ModelSurfaceError(MODEL_SURFACE_NO_PLANAR_REGION)
@@ -446,15 +593,6 @@ def _select_planar_component_from_arrays(
     selected_list = list(selected_indices)
     selected_areas = area_faces[selected_list]
     area = float(np.sum(selected_areas))
-
-    final_normal, final_origin = _fit_area_weighted_plane(
-        unit_normals=unit_normals,
-        faces=faces,
-        vertices=vertices,
-        area_faces=area_faces,
-        face_list=selected_list,
-        fallback_normal=seed_normal,
-    )
 
     return SurfaceSelection(
         face_indices=selected_indices,

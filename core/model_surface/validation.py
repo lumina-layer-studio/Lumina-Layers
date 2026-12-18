@@ -4,6 +4,7 @@ import numpy as np
 import trimesh
 
 from core.manifold_compat import remove_degenerate_triangles
+from core.model_surface.cleanup import analyze_closed_shells_for_validation
 from core.model_surface.types import MODEL_SURFACE_FATAL_ERRORS, ModelSurfaceError
 
 MODEL_SURFACE_MESH_NOT_WATERTIGHT = "model_surface_mesh_not_watertight"
@@ -147,6 +148,11 @@ def validate_model_surface_mesh_for_boolean(mesh: trimesh.Trimesh) -> None:
     if not mesh.is_watertight:
         raise ModelSurfaceError(MODEL_SURFACE_MESH_NOT_WATERTIGHT)
     if not mesh.is_winding_consistent or not mesh.is_volume:
+        raise ModelSurfaceError(MODEL_SURFACE_MESH_NOT_VOLUME)
+    shell_status, _has_intersecting_positive = analyze_closed_shells_for_validation(mesh)
+    if shell_status == "not_watertight":
+        raise ModelSurfaceError(MODEL_SURFACE_MESH_NOT_WATERTIGHT)
+    if shell_status != "ok":
         raise ModelSurfaceError(MODEL_SURFACE_MESH_NOT_VOLUME)
 
 

@@ -19,6 +19,7 @@ from core.manifold_compat import (
     cross_section_even_odd,
     remove_degenerate_triangles,
 )
+from core.model_surface.cleanup import analyze_closed_shells_for_validation
 from core.model_surface.types import (
     MODEL_SURFACE_FATAL_ERRORS,
     ModelSurfaceError,
@@ -653,9 +654,17 @@ def _available_surface_depth_mm(
             ):
                 sample_points.append(point)
 
-    triangles = np.asarray(base_mesh.triangles, dtype=np.float64)
+    trace_mesh = base_mesh
+    use_face_mask = bool(footprint.face_indices)
+    if len(base_mesh.faces) > 0 and base_mesh.is_watertight:
+        shell_status, has_intersecting_positive = analyze_closed_shells_for_validation(base_mesh)
+        if shell_status == "ok" and has_intersecting_positive:
+            trace_mesh = prepare_model_surface_mesh_for_boolean(base_mesh)
+            use_face_mask = False
+
+    triangles = np.asarray(trace_mesh.triangles, dtype=np.float64)
     surface_face_mask = None
-    if footprint.face_indices:
+    if use_face_mask:
         if any(
             not isinstance(index, int) or isinstance(index, bool)
             or index < 0 or index >= len(triangles)
@@ -667,7 +676,6 @@ def _available_surface_depth_mm(
     inward_direction = -normal
     local_depths: list[float] = []
     non_grazing_misses = 0
-    using_default_tracer = _surface_ray_depth_mm is _DEFAULT_SURFACE_RAY_DEPTH_FN
     grazing_offsets = ((1e-4, 0.0), (-1e-4, 0.0), (0.0, 1e-4), (0.0, -1e-4))
 
     for point in sample_points:
@@ -676,17 +684,6 @@ def _available_surface_depth_mm(
             + u_axis * float(point.x)
             + v_axis * float(point.y)
         )
-        if not using_default_tracer:
-            depth = _surface_ray_depth_mm(
-                triangles,
-                surface_point,
-                inward_direction,
-                surface_face_mask,
-            )
-            if depth is not None:
-                local_depths.append(depth)
-            continue
-
         depth, status = _trace_surface_ray_depth(
             triangles,
             surface_point,
@@ -729,7 +726,7 @@ def _available_surface_depth_mm(
     if (
         not local_depths
         or len(local_depths) * 2 <= len(sample_points)
-        or (using_default_tracer and non_grazing_misses > 0)
+        or non_grazing_misses > 0
     ):
         raise ModelSurfaceError(MODEL_SURFACE_THICKNESS_UNKNOWN)
     return min(local_depths)
@@ -878,9 +875,6 @@ def _surface_ray_depth_mm(
         surface_face_mask,
     )
     return depth
-
-
-_DEFAULT_SURFACE_RAY_DEPTH_FN = _surface_ray_depth_mm
 
 
 def _pattern_z_bounds_mm(pattern_scene: trimesh.Scene) -> tuple[float, float]:

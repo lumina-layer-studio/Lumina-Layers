@@ -222,8 +222,14 @@ interface ModelRotatePointerEvent {
   clientY?: number;
   pointerId?: number;
   faceIndex?: number;
+  object?: THREE.Object3D;
+  intersections?: Array<{
+    object?: THREE.Object3D;
+    faceIndex?: number;
+  }>;
   nativeEvent?: {
     faceIndex?: number;
+    object?: THREE.Object3D;
     point?: THREE.Vector3;
     ray?: THREE.Ray;
   };
@@ -554,12 +560,39 @@ function filterSelectableSurfaceCandidates(
   );
 }
 
-function getPointerFaceIndex(event: ModelRotatePointerEvent): number | null {
+const GLOBAL_TRIANGLE_OFFSET_KEY = "luminaGlobalTriangleOffset";
+
+export function assignObjectGlobalTriangleOffsets(root: THREE.Object3D): number {
+  let offset = 0;
+  root.traverse((child) => {
+    if (child instanceof THREE.Mesh && child.geometry instanceof THREE.BufferGeometry) {
+      child.userData[GLOBAL_TRIANGLE_OFFSET_KEY] = offset;
+      offset += countGeometryTriangles(child.geometry);
+    }
+  });
+  return offset;
+}
+
+export function getPointerFaceIndex(event: ModelRotatePointerEvent): number | null {
+  let localFaceIndex: number | null = null;
   if (typeof event.faceIndex === "number" && Number.isFinite(event.faceIndex)) {
-    return event.faceIndex;
+    localFaceIndex = event.faceIndex;
+  } else {
+    const nativeFaceIndex = event.nativeEvent?.faceIndex;
+    if (typeof nativeFaceIndex === "number" && Number.isFinite(nativeFaceIndex)) {
+      localFaceIndex = nativeFaceIndex;
+    }
   }
-  const nativeFaceIndex = event.nativeEvent?.faceIndex;
-  return typeof nativeFaceIndex === "number" && Number.isFinite(nativeFaceIndex) ? nativeFaceIndex : null;
+  if (localFaceIndex === null) {
+    return null;
+  }
+  const hitObject =
+    event.object ?? event.nativeEvent?.object ?? event.intersections?.[0]?.object;
+  const globalOffset = hitObject?.userData?.[GLOBAL_TRIANGLE_OFFSET_KEY];
+  if (typeof globalOffset === "number" && Number.isFinite(globalOffset)) {
+    return globalOffset + localFaceIndex;
+  }
+  return localFaceIndex;
 }
 
 function getPointerPoint(event: ModelRotatePointerEvent): THREE.Vector3 | null {
@@ -1144,10 +1177,10 @@ export function findSelectableCandidateFromModelPoint(
     return null;
   }
 
-  const effectivePlaneTolerance = Math.max(
-    SURFACE_PICK_PLANE_TOLERANCE_MM,
-    Number.isFinite(planeToleranceMm) ? planeToleranceMm : SURFACE_PICK_PLANE_TOLERANCE_MM,
-  );
+  const effectivePlaneTolerance =
+    Number.isFinite(planeToleranceMm) && planeToleranceMm > 0
+      ? planeToleranceMm
+      : SURFACE_PICK_PLANE_TOLERANCE_MM;
   const modelPoint = inverseRotateModelPointAroundPivot(worldPoint, modelPivot, modelEuler);
   let bestCandidate: ResolvedSurfaceCandidate | null = null;
   let bestScore = Number.POSITIVE_INFINITY;
@@ -3608,6 +3641,7 @@ export default function ModelSurfaceSelector3D({
     modelEuler,
     modelOffset,
     modelPivot,
+    planeToleranceMm,
     selectableCandidates,
     selecting,
     showSurfaceCandidates,
@@ -3864,6 +3898,7 @@ export default function ModelSurfaceSelector3D({
         if (lowerName.endsWith(".obj")) {
           const text = await file.text();
           const root = new OBJLoader().parse(text);
+          assignObjectGlobalTriangleOffsets(root);
           applySurfaceMaterial(root, material);
           const centered = centerModel(root);
           handleLoaded({
@@ -4075,6 +4110,7 @@ export default function ModelSurfaceSelector3D({
       modelEuler,
       modelOffset,
       modelPivot,
+      planeToleranceMm,
       selectableCandidates,
       selecting,
       showSurfaceCandidates,

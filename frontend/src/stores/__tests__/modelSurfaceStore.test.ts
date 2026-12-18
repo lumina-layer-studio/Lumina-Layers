@@ -952,6 +952,90 @@ describe("model surface overlay store flow", () => {
     expect(state.modelSurfaceRecomputingCandidates).toBe(false);
   });
 
+  it("P1-8: rolls back tolerances when recompute fails so stale candidate never submits with failed tolerance", async () => {
+    useConverterStore.setState({
+      modelSurfaceEnabled: true,
+      modelSurfaceModelFileId: "model-file-rollback",
+      modelSurfaceFile: new File(["solid"], "rollback.stl"),
+      modelSurfaceCandidates: [{ id: "surface-0", face_count: 2 }],
+      modelSurfaceAngleToleranceDeg: 5,
+      modelSurfacePlaneToleranceMm: 0.25,
+      modelSurfaceRecomputingCandidates: false,
+      modelSurfaceSelecting: false,
+      modelSurfaceError: null,
+      error: null,
+    } as never);
+
+    mocks.recomputeModelSurfaceCandidates.mockRejectedValueOnce(new Error("recompute failed"));
+    await useConverterStore.getState().setModelSurfaceTolerances({ angleToleranceDeg: 7 });
+
+    const afterFail = useConverterStore.getState();
+    expect(afterFail.modelSurfaceRecomputingCandidates).toBe(false);
+    expect(afterFail.modelSurfaceAngleToleranceDeg).toBe(5);
+    expect(afterFail.modelSurfacePlaneToleranceMm).toBe(0.25);
+    expect(afterFail.modelSurfaceCandidates).toEqual([{ id: "surface-0", face_count: 2 }]);
+    expect(afterFail.modelSurfaceError).toBeTruthy();
+
+    mocks.selectModelSurface.mockResolvedValueOnce({
+      status: "ok",
+      selection_id: "sel-5deg",
+      selection: { face_indices: [0, 1], face_count: 2 },
+      footprint: modelSurfaceFootprint(),
+      warnings: [],
+    });
+    await useConverterStore.getState().selectModelSurfaceFace(0, "surface-0");
+    expect(mocks.selectModelSurface).toHaveBeenCalledTimes(1);
+    const selectPayload = mocks.selectModelSurface.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(selectPayload.candidate_id).toBe("surface-0");
+    expect(selectPayload.angle_tolerance_deg).toBeUndefined();
+  });
+
+  it("P1-8: rolls back to last committed tolerance when a superseded recompute is followed by a failed recompute", async () => {
+    useConverterStore.setState({
+      modelSurfaceEnabled: true,
+      modelSurfaceModelFileId: "model-file-rollback-chain",
+      modelSurfaceFile: new File(["solid"], "chain.stl"),
+      modelSurfaceCandidates: [{ id: "surface-0", face_count: 2 }],
+      modelSurfaceAngleToleranceDeg: 5,
+      modelSurfacePlaneToleranceMm: 0.25,
+      modelSurfaceRecomputingCandidates: false,
+      modelSurfaceSelecting: false,
+      modelSurfaceError: null,
+      error: null,
+    } as never);
+
+    const pendingSix = deferred<{
+      status: string;
+      model_file_id: string;
+      angle_tolerance_deg: number;
+      plane_tolerance_mm: number;
+      surface_candidates: Array<{ id: string }>;
+    }>();
+    mocks.recomputeModelSurfaceCandidates
+      .mockReturnValueOnce(pendingSix.promise)
+      .mockRejectedValueOnce(new Error("7 deg failed"));
+
+    const req6 = useConverterStore.getState().setModelSurfaceTolerances({ angleToleranceDeg: 6 });
+    const req7 = useConverterStore.getState().setModelSurfaceTolerances({ angleToleranceDeg: 7 });
+    await req7;
+
+    expect(useConverterStore.getState().modelSurfaceAngleToleranceDeg).toBe(5);
+    expect(useConverterStore.getState().modelSurfaceRecomputingCandidates).toBe(false);
+
+    pendingSix.resolve({
+      status: "ok",
+      model_file_id: "model-file-rollback-chain",
+      angle_tolerance_deg: 6,
+      plane_tolerance_mm: 0.25,
+      surface_candidates: [{ id: "surface-6" }],
+    });
+    await req6;
+    expect(useConverterStore.getState().modelSurfaceAngleToleranceDeg).toBe(5);
+    expect(useConverterStore.getState().modelSurfaceCandidates).toEqual([
+      { id: "surface-0", face_count: 2 },
+    ]);
+  });
+
   it("P2-15: maps new model-surface error codes through errorDetails localization", async () => {
     const { apiErrorToVisibleMessage } = await import("../../api/errorDetails");
     for (const code of [

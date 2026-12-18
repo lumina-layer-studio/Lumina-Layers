@@ -106,6 +106,7 @@ class LoadedSurfaceMesh:
     mesh: Any
     summary: MeshSummary
     original_to_cleaned_face_map: Any = None
+    cleaned_to_original_face_map: Any = None
 
     def map_original_face_index(self, raw_face_index: int) -> int | None:
         """Map a raw file face index to the cleaned mesh face index.
@@ -123,6 +124,15 @@ class LoadedSurfaceMesh:
             raise IndexError(raw_face_index)
         mapped = int(self.original_to_cleaned_face_map[raw_face_index])
         return None if mapped < 0 else mapped
+
+    def map_cleaned_face_index(self, cleaned_face_index: int) -> int:
+        """Map a cleaned mesh face index back to its original file face index."""
+
+        if self.cleaned_to_original_face_map is None:
+            return int(cleaned_face_index)
+        if cleaned_face_index < 0 or cleaned_face_index >= len(self.cleaned_to_original_face_map):
+            raise IndexError(cleaned_face_index)
+        return int(self.cleaned_to_original_face_map[cleaned_face_index])
 
 
 @dataclass(frozen=True)
@@ -167,6 +177,7 @@ class SurfaceCandidate:
     area_mm2: float
     face_count: int
     footprint: Any
+    cleaned_face_index: int | None = None
 
 
 @dataclass(frozen=True)

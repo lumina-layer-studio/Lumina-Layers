@@ -17,10 +17,16 @@ from core.model_surface.selection import (
     list_planar_surface_candidates,
     select_planar_component,
 )
-from core.model_surface.types import MODEL_SURFACE_ARTWORK_NO_OVERLAP, ModelSurfaceError
+from core.model_surface.types import (
+    MODEL_SURFACE_ARTWORK_NO_OVERLAP,
+    ModelSurfaceError,
+    SurfaceFootprint,
+)
 from core.model_surface.validation import (
     MODEL_SURFACE_AREA_TOO_SMALL,
     MODEL_SURFACE_INVALID_FACE_INDEX,
+    MODEL_SURFACE_MESH_NOT_VOLUME,
+    MODEL_SURFACE_MESH_NOT_WATERTIGHT,
     MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED,
     MODEL_SURFACE_NO_PLANAR_REGION,
     MODEL_SURFACE_THICKNESS_UNKNOWN,
@@ -623,18 +629,35 @@ def test_p1_7_tiny_through_hole_preserved_and_strict_ray_majority(monkeypatch: p
     assert fp.area_mm2 == pytest.approx(99.992235, abs=1e-3)
     assert assembly_mod._available_surface_depth_mm(perforated, fp) == pytest.approx(2.0, abs=1e-4)
 
-    # Controlled 9/18 (50%, not strict majority) ray sequence must fail closed.
-    box = trimesh.creation.box(extents=(10.0, 10.0, 2.0))
-    box_top = tuple(int(i) for i in np.flatnonzero(box.face_normals[:, 2] > 0.99))
-    box_fp = build_surface_footprint(box, box_top)
-    outcomes = iter([2.0] * 8 + [None] * 20)
+    # Off-center 0.05 mm through-hole (shifted +0.8 mm along X -> 18 deduplicated rays):
+    # inject classification outcomes directly into _trace_surface_ray_depth.
+    eccentric_hole = m3d.Manifold.cylinder(4.0, 0.05, 0.05, 24).translate([0.8, 0.0, -2.0])
+    ecc_data = (plate - eccentric_hole).to_mesh64()
+    ecc_mesh = trimesh.Trimesh(
+        vertices=np.asarray(ecc_data.vert_properties)[:, :3],
+        faces=np.asarray(ecc_data.tri_verts),
+        process=False,
+    )
+    ecc_top = tuple(int(i) for i in np.flatnonzero(ecc_mesh.face_normals[:, 2] > 0.99))
+    ecc_fp = build_surface_footprint(ecc_mesh, ecc_top)
+
+    for hit_count in (9, 10, 17):
+        outcomes = iter([(2.0, "hit")] * hit_count + [(None, "no_entry")] * (18 - hit_count))
+        monkeypatch.setattr(
+            assembly_mod,
+            "_trace_surface_ray_depth",
+            lambda *_args, _it=outcomes, **_kwargs: next(_it, (None, "no_entry")),
+        )
+        with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
+            assembly_mod._available_surface_depth_mm(ecc_mesh, ecc_fp)
+
+    all_hits = iter([(2.0, "hit")] * 18)
     monkeypatch.setattr(
         assembly_mod,
-        "_surface_ray_depth_mm",
-        lambda *_args, **_kwargs: next(outcomes, None),
+        "_trace_surface_ray_depth",
+        lambda *_args, _it=all_hits, **_kwargs: next(_it, (None, "no_entry")),
     )
-    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
-        assembly_mod._available_surface_depth_mm(box, box_fp)
+    assert assembly_mod._available_surface_depth_mm(ecc_mesh, ecc_fp) == pytest.approx(2.0, abs=1e-4)
 
 
 def test_p1_9_p1_10_p1_12_precision_cache_purpose_and_error_codes(tmp_path, client: TestClient):
@@ -738,3 +761,304 @@ def test_p1_9_p1_10_p1_12_precision_cache_purpose_and_error_codes(tmp_path, clie
     )
     assert res_oob.status_code == 422
     assert res_oob.json()["detail"]["error"] == MODEL_SURFACE_INVALID_FACE_INDEX
+
+
+def test_r2_p0_1_multi_shell_winding_intersections_and_parity(tmp_path, client: TestClient):
+    """P0-1 R2: Never short-circuit multi-shell parity on positive total volume; reject intersecting broken shells."""
+    from core.model_surface.assembly import _available_surface_depth_mm
+
+    # Case 1: Concentric 10/8 mm hollow box with ONLY inner shell inverted (+1000, +512).
+    outer = trimesh.creation.box(extents=(10.0, 10.0, 10.0))
+    inner_pos = trimesh.creation.box(extents=(8.0, 8.0, 8.0))
+    both_pos_hollow = trimesh.util.concatenate([outer, inner_pos])
+    assert both_pos_hollow.volume == pytest.approx(1512.0, abs=1e-4)
+    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_MESH_NOT_VOLUME):
+        validate_model_surface_mesh_for_boolean(both_pos_hollow)
+    cleaned_hollow, rep_hollow = clean_model_surface_mesh(both_pos_hollow)
+    assert rep_hollow.repaired_winding is True
+    assert cleaned_hollow.volume == pytest.approx(488.0, abs=1e-4)
+    prepared_hollow = prepare_model_surface_mesh_for_boolean(cleaned_hollow)
+    assert prepared_hollow.volume == pytest.approx(488.0, abs=1e-4)
+    top_faces = tuple(
+        int(i)
+        for i in np.flatnonzero(
+            (cleaned_hollow.face_normals[:, 2] > 0.99)
+            & (cleaned_hollow.triangles_center[:, 2] > 4.5)
+        )
+    )
+    fp_hollow = build_surface_footprint(cleaned_hollow, top_faces)
+    assert _available_surface_depth_mm(cleaned_hollow, fp_hollow) == pytest.approx(1.0, abs=1e-4)
+
+    # Case 2: Two disjoint 10/8 mm solid boxes 30 mm apart, ONLY smaller inverted (+1000, -512).
+    box_a = trimesh.creation.box(extents=(10.0, 10.0, 10.0))
+    box_b = trimesh.creation.box(extents=(8.0, 8.0, 8.0))
+    box_b.apply_translation((30.0, 0.0, 0.0))
+    box_b.invert()
+    disjoint_mixed = trimesh.util.concatenate([box_a, box_b])
+    assert disjoint_mixed.volume == pytest.approx(488.0, abs=1e-4)
+    cleaned_disjoint, rep_disjoint = clean_model_surface_mesh(disjoint_mixed)
+    assert rep_disjoint.repaired_winding is True
+    assert cleaned_disjoint.volume == pytest.approx(1512.0, abs=1e-4)
+    assert prepare_model_surface_mesh_for_boolean(cleaned_disjoint).volume == pytest.approx(1512.0, abs=1e-4)
+
+    # Case 3: Inverted hollow box (-1000, +512) + disjoint positive 12 mm box (+1728).
+    inv_hollow = _hollow_box_mesh(10.0, 8.0)
+    inv_hollow.invert()
+    box_12 = trimesh.creation.box(extents=(12.0, 12.0, 12.0))
+    box_12.apply_translation((30.0, 0.0, 0.0))
+    mixed_three = trimesh.util.concatenate([inv_hollow, box_12])
+    assert mixed_three.volume == pytest.approx(1240.0, abs=1e-4)
+    cleaned_three, rep_three = clean_model_surface_mesh(mixed_three)
+    assert rep_three.repaired_winding is True
+    assert cleaned_three.volume == pytest.approx(2216.0, abs=1e-4)
+    assert prepare_model_surface_mesh_for_boolean(cleaned_three).volume == pytest.approx(2216.0, abs=1e-4)
+
+    # Case 4: Orthogonal intersecting 10x1x1 and 1x10x1.5 boxes with face 0 flipped -> rejected (422).
+    bar_x = trimesh.creation.box(extents=(10.0, 1.0, 1.0))
+    bar_y = trimesh.creation.box(extents=(1.0, 10.0, 1.5))
+    cross = trimesh.util.concatenate([bar_x, bar_y])
+    cross.faces[0] = cross.faces[0][::-1]
+    cross_path = tmp_path / "ortho_cross_flipped.stl"
+    cross.export(cross_path)
+    with cross_path.open("rb") as fh:
+        res_cross = client.post(
+            "/api/convert/model-surface/upload",
+            files={"model": ("ortho_cross_flipped.stl", fh, "application/octet-stream")},
+        )
+    assert res_cross.status_code == 422
+    assert res_cross.json()["detail"]["error"] == MODEL_SURFACE_MESH_NOT_VOLUME
+
+
+def test_r2_p1_2_open_thin_sheet_never_welded_into_zero_volume_sandwich(tmp_path, client: TestClient):
+    """P1-2 R2: Open opposite-diagonal thin sheet must not weld into a zero-volume closed component."""
+    solid_box = trimesh.creation.box(extents=(10.0, 10.0, 10.0))
+    sheet_verts = np.array(
+        [
+            [20.0, 0.0, 0.0],
+            [30.0, 0.0, 0.0],
+            [30.0, 10.0, 0.0],
+            [20.0, 10.0, 0.0],
+            [20.0, 0.0, 0.00008],
+            [30.0, 0.0, 0.00008],
+            [30.0, 10.0, 0.00008],
+            [20.0, 10.0, 0.00008],
+        ],
+        dtype=np.float64,
+    )
+    sheet_faces = np.array(
+        [[0, 2, 1], [0, 3, 2], [4, 5, 7], [5, 6, 7]],
+        dtype=np.int64,
+    )
+    open_sheet = trimesh.Trimesh(vertices=sheet_verts, faces=sheet_faces, process=False)
+    combined = trimesh.util.concatenate([solid_box, open_sheet])
+
+    cleaned, report = clean_model_surface_mesh(combined)
+    assert report.welded_vertices == 0
+    assert not cleaned.is_watertight
+
+    stl_path = tmp_path / "box_plus_open_thin_sheet.stl"
+    combined.export(stl_path)
+    with stl_path.open("rb") as fh:
+        res = client.post(
+            "/api/convert/model-surface/upload",
+            files={"model": ("box_plus_open_thin_sheet.stl", fh, "application/octet-stream")},
+        )
+    assert res.status_code == 422
+    assert res.json()["detail"]["error"] == MODEL_SURFACE_MESH_NOT_WATERTIGHT
+
+
+def test_r2_p1_3_candidate_public_face_index_matches_original_file_face_index(tmp_path, client: TestClient):
+    """P1-3 R2: Candidate public face_index and id map back to original file face indices."""
+    box = trimesh.creation.box(extents=(10.0, 10.0, 10.0))
+    raw_faces = np.vstack([np.array([[0, 0, 1]], dtype=np.int64), np.asarray(box.faces, dtype=np.int64)])
+    dirty = trimesh.Trimesh(vertices=box.vertices.copy(), faces=raw_faces, process=False)
+    stl_path = tmp_path / "prepended_degen.stl"
+    dirty.export(stl_path)
+
+    with stl_path.open("rb") as fh:
+        up = client.post(
+            "/api/convert/model-surface/upload",
+            files={"model": ("prepended_degen.stl", fh, "application/octet-stream")},
+        )
+    assert up.status_code == 200
+    payload = up.json()
+    model_id = payload["model_file_id"]
+    candidates = payload["surface_candidates"]
+    assert len(candidates) == 6
+    assert all(c["face_index"] >= 1 for c in candidates)
+    assert all("cleaned_face_index" not in c for c in candidates)
+
+    for cand in candidates:
+        res_by_id = client.post(
+            "/api/convert/model-surface/select",
+            json={"model_file_id": model_id, "hit": {"candidate_id": cand["id"]}},
+        )
+        res_by_face = client.post(
+            "/api/convert/model-surface/select",
+            json={"model_file_id": model_id, "hit": {"face_index": cand["face_index"]}},
+        )
+        assert res_by_id.status_code == 200
+        assert res_by_face.status_code == 200
+        assert res_by_face.json()["selection"]["normal"] == pytest.approx(
+            res_by_id.json()["selection"]["normal"], abs=1e-5
+        )
+        assert res_by_face.json()["selection"]["plane_origin"] == pytest.approx(
+            res_by_id.json()["selection"]["plane_origin"], abs=1e-5
+        )
+
+
+def test_r2_p1_4_final_plane_always_verified_on_5_012_deg_strip_chain(tmp_path, client: TestClient):
+    """P1-4 R2: 54-strip 5.012-deg adversarial chain never leaks any out-of-tolerance member."""
+    w = 0.005
+    alpha = np.deg2rad(5.012)
+    z = 0.32 + 0.32 * np.exp(1j * np.deg2rad(4.0))
+    angles: list[float] = []
+    for _ in range(20):
+        a = np.angle(z) - alpha - np.arcsin(w * np.sin(alpha) / abs(z))
+        angles.append(float(np.rad2deg(a)))
+        z += w * np.exp(1j * a)
+    mesh = _extruded_strip_solid(
+        [w] * 20 + [0.01] * 32 + [0.32],
+        angles[::-1] + [0.0] * 32 + [4.0],
+        [50.0] * 54,
+    )
+    stl_path = tmp_path / "strip_5012.stl"
+    mesh.export(stl_path)
+
+    with stl_path.open("rb") as fh:
+        up = client.post(
+            "/api/convert/model-surface/upload",
+            files={"model": ("strip_5012.stl", fh, "application/octet-stream")},
+        )
+    assert up.status_code == 200
+    model_id = up.json()["model_file_id"]
+    loaded = load_model_surface_mesh(stl_path)
+    face_normals = np.asarray(loaded.mesh.face_normals, dtype=np.float64)
+
+    for seed_face in (40, 41):
+        res = client.post(
+            "/api/convert/model-surface/select",
+            json={"model_file_id": model_id, "hit": {"face_index": seed_face}},
+        )
+        assert res.status_code == 200
+        sel = res.json()["selection"]
+        final_normal = np.asarray(sel["normal"], dtype=np.float64)
+        final_normal /= np.linalg.norm(final_normal)
+        member_normals = face_normals[sel["face_indices"]]
+        dots = np.clip(member_normals @ final_normal, -1.0, 1.0)
+        max_angle_deg = float(np.max(np.rad2deg(np.arccos(dots))))
+        assert max_angle_deg <= 5.0 + 1e-4
+
+
+def test_r2_p1_10_cold_select_singleflight_and_strict_byte_budget(tmp_path, client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    """P1-10 R2: Concurrent cold /select calls coalesce via singleflight; oversized entries respect byte budgets."""
+    import concurrent.futures
+    import threading
+    from api.routers.converter import model_surface as ms_router
+    from core.model_surface.types import SurfaceCandidate
+
+    box_path = tmp_path / "box_sf.stl"
+    trimesh.creation.box(extents=(10.0, 10.0, 10.0)).export(box_path)
+    with box_path.open("rb") as fh:
+        up = client.post(
+            "/api/convert/model-surface/upload",
+            files={"model": ("box_sf.stl", fh, "application/octet-stream")},
+        )
+    assert up.status_code == 200
+    model_id = up.json()["model_file_id"]
+    cand_id = up.json()["surface_candidates"][0]["id"]
+
+    call_count = 0
+    call_lock = threading.Lock()
+    original_list = ms_router.list_planar_surface_candidates
+    entered = threading.Event()
+    release = threading.Event()
+
+    def _counting_list(*args, **kwargs):
+        nonlocal call_count
+        with call_lock:
+            call_count += 1
+        entered.set()
+        release.wait(timeout=2.0)
+        return original_list(*args, **kwargs)
+
+    monkeypatch.setattr(ms_router, "list_planar_surface_candidates", _counting_list)
+
+    def _call_select():
+        return client.post(
+            "/api/convert/model-surface/select",
+            json={
+                "model_file_id": model_id,
+                "hit": {"candidate_id": cand_id},
+                "angle_tolerance_deg": 8.0,
+            },
+        )
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(_call_select)
+        assert entered.wait(timeout=2.0)
+        f2 = pool.submit(_call_select)
+        threading.Event().wait(0.05)
+        release.set()
+        r1 = f1.result(timeout=5.0)
+        r2 = f2.result(timeout=5.0)
+
+    assert r1.status_code == 200
+    assert r2.status_code == 200
+    assert call_count == 1
+
+    # Strict byte budget: single oversized entry must not breach max bytes.
+    huge_indices = tuple(range(1_048_576))
+    dummy_box = trimesh.creation.box(extents=(10.0, 10.0, 2.0))
+    base_fp = build_surface_footprint(dummy_box, (0, 1))
+    huge_fp = SurfaceFootprint(
+        frame=base_fp.frame,
+        outer=base_fp.outer,
+        holes=base_fp.holes,
+        bounds_min=base_fp.bounds_min,
+        bounds_max=base_fp.bounds_max,
+        bounds_width_mm=base_fp.bounds_width_mm,
+        bounds_height_mm=base_fp.bounds_height_mm,
+        area_mm2=base_fp.area_mm2,
+        hole_count=base_fp.hole_count,
+        face_indices=huge_indices,
+    )
+    huge_cand = SurfaceCandidate(
+        id="surface-0",
+        face_index=0,
+        face_indices=huge_indices,
+        normal=(0.0, 0.0, 1.0),
+        plane_origin=(0.0, 0.0, 1.0),
+        area_mm2=100.0,
+        face_count=len(huge_indices),
+        footprint=huge_fp,
+    )
+    stored = ms_router._cache_surface_candidates(
+        "oversized-cand-test",
+        str(box_path),
+        (huge_cand,),
+    )
+    assert stored is False
+    assert ms_router._SURFACE_CANDIDATE_CACHE_BYTES <= ms_router._SURFACE_CANDIDATE_CACHE_MAX_BYTES
+
+    with pytest.raises(ModelSurfaceError, match="memory budget"):
+        ms_router._cache_surface_selection(
+            model_file_id="oversized-sel-test",
+            model_path=str(box_path),
+            face_indices=huge_indices,
+            footprint=huge_fp,
+        )
+    assert ms_router._SURFACE_SELECTION_CACHE_BYTES <= ms_router._SURFACE_SELECTION_CACHE_MAX_BYTES
+
+
+def test_r2_p1_perf_icosphere_5120_faces_subsecond():
+    """R2 New P1: Pre-normalizing face normals once eliminates O(F^2) slowdown on scattered meshes."""
+    import time
+
+    sphere = trimesh.creation.icosphere(subdivisions=4, radius=1.0)
+    assert len(sphere.faces) == 5120
+    t0 = time.perf_counter()
+    cands = list_planar_surface_candidates(sphere, angle_tolerance_deg=0.5)
+    elapsed = time.perf_counter() - t0
+    assert cands == ()
+    assert elapsed < 1.5, f"Expected sub-1.5s enumeration on 5120-face icosphere, got {elapsed:.3f}s"

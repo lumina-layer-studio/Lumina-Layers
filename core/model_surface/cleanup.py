@@ -12,7 +12,8 @@ DEFAULT_VERTEX_WELD_TOLERANCE_MM = 1e-4
 DEFAULT_DEGENERATE_AREA_EPS_MM2 = 1e-10
 _MAX_WELD_NEIGHBOR_PAIRS = 200_000
 _MAX_WELD_CLUSTER_SIZE = 32
-_CONTAINMENT_SAMPLE_LIMIT = 64
+_MIN_SHELL_VOLUME_MM3 = 1e-9
+_MIN_SHELL_THICKNESS_MM = 1e-9
 
 
 @dataclass(frozen=True)
@@ -323,6 +324,17 @@ def _weld_open_boundary_vertices(
     if new_boundary_count >= len(boundary_edges):
         return vertices, faces, 0
 
+    # P1-2: Reject welding if it collapses any open sheet into a zero-volume
+    # or zero-thickness closed sandwich or creates coincident opposite faces.
+    for comp_face_indices in _edge_connected_face_components(new_active_faces):
+        comp_faces = new_active_faces[comp_face_indices]
+        comp_edge_counts = _edge_incidence_counts(comp_faces)
+        if any(count == 1 for count in comp_edge_counts.values()):
+            continue
+        sub = _build_local_submesh(new_vertices, comp_faces)
+        if _component_is_collapsed_or_overlapping(sub):
+            return vertices, faces, 0
+
     return new_vertices, new_faces, merged_count
 
 
@@ -394,129 +406,195 @@ def _edge_connected_face_components(faces: np.ndarray) -> list[np.ndarray]:
     return components
 
 
-def _sample_shell_points(shell: trimesh.Trimesh) -> np.ndarray:
-    """Return representative vertices and centroids of a shell for containment tests."""
-
-    vertices = np.asarray(shell.vertices, dtype=np.float64)
-    if len(vertices) <= _CONTAINMENT_SAMPLE_LIMIT:
-        sample_verts = vertices
-    else:
-        indices = np.linspace(0, len(vertices) - 1, _CONTAINMENT_SAMPLE_LIMIT, dtype=np.int64)
-        extremal = np.concatenate([
-            np.argmin(vertices, axis=0),
-            np.argmax(vertices, axis=0),
-        ])
-        pick = np.unique(np.concatenate([indices, extremal]))
-        sample_verts = vertices[pick]
-    centroids = np.asarray(shell.triangles_center, dtype=np.float64)
-    if len(centroids) > 0:
-        step = max(1, len(centroids) // 16)
-        sample_centroids = centroids[::step][:16]
-        return np.vstack([sample_verts, sample_centroids])
-    return sample_verts
+def _build_local_submesh(
+    vertices: np.ndarray,
+    comp_faces: np.ndarray,
+) -> trimesh.Trimesh:
+    referenced, inverse = np.unique(comp_faces.reshape(-1), return_inverse=True)
+    local_faces = inverse.reshape((-1, 3))
+    return trimesh.Trimesh(
+        vertices=vertices[referenced].copy(),
+        faces=local_faces,
+        process=False,
+    )
 
 
-def _points_inside_closed_shell(
-    outward_shell: trimesh.Trimesh,
-    points: np.ndarray,
-) -> np.ndarray:
-    """Evaluate exact generalized winding number (Van Oosterom-Strackee) in pure NumPy.
-
-    An outward-oriented watertight shell yields winding number ~1.0 inside and ~0.0 outside,
-    without depending on optional ray-tree packages or suffering from ray-edge grazing.
-    """
-
-    triangles = np.asarray(outward_shell.triangles, dtype=np.float64)
-    if len(points) == 0 or len(triangles) == 0:
-        return np.zeros(len(points), dtype=bool)
-
-    a = triangles[:, 0, :]
-    b = triangles[:, 1, :]
-    c = triangles[:, 2, :]
-    winding = np.zeros(len(points), dtype=np.float64)
-    # Process in chunks to bound peak memory on high-poly shells.
-    chunk_size = 8
-    for start in range(0, len(points), chunk_size):
-        pts = points[start : start + chunk_size]
-        v0 = a[None, :, :] - pts[:, None, :]
-        v1 = b[None, :, :] - pts[:, None, :]
-        v2 = c[None, :, :] - pts[:, None, :]
-        l0 = np.linalg.norm(v0, axis=2)
-        l1 = np.linalg.norm(v1, axis=2)
-        l2 = np.linalg.norm(v2, axis=2)
-        cross12 = np.cross(v1, v2)
-        num = np.einsum("pij,pij->pi", v0, cross12)
-        den = (
-            l0 * l1 * l2
-            + np.einsum("pij,pij->pi", v0, v1) * l2
-            + np.einsum("pij,pij->pi", v1, v2) * l0
-            + np.einsum("pij,pij->pi", v2, v0) * l1
-        )
-        omega = 2.0 * np.arctan2(num, den)
-        winding[start : start + chunk_size] = np.sum(omega, axis=1) / (4.0 * np.pi)
-    return winding > 0.5
+def _component_has_duplicate_vertex_triples(faces: np.ndarray) -> bool:
+    if len(faces) <= 1:
+        return False
+    sorted_faces = np.sort(faces, axis=1)
+    contiguous = np.ascontiguousarray(sorted_faces, dtype=np.int64)
+    row_view = contiguous.view(
+        np.dtype((np.void, contiguous.dtype.itemsize * contiguous.shape[1]))
+    ).ravel()
+    return len(np.unique(row_view)) < len(contiguous)
 
 
-def _shell_containment_depths(
+def _component_is_collapsed_or_overlapping(sub: trimesh.Trimesh) -> bool:
+    vol = float(sub.volume)
+    if not np.isfinite(vol) or abs(vol) <= _MIN_SHELL_VOLUME_MM3:
+        return True
+    extents = np.asarray(sub.extents, dtype=np.float64)
+    if (
+        extents.shape != (3,)
+        or not np.all(np.isfinite(extents))
+        or float(np.min(extents)) <= _MIN_SHELL_THICKNESS_MM
+    ):
+        return True
+    return _component_has_duplicate_vertex_triples(np.asarray(sub.faces, dtype=np.int64))
+
+
+def _analyze_outward_shell_relations(
     outward_shells: list[trimesh.Trimesh],
-) -> list[int] | None:
-    """Compute nesting depth for each outward-oriented closed shell.
+) -> tuple[list[int] | None, bool]:
+    """Compute exact nesting depths and intersection status for outward closed shells.
 
-    Returns ``None`` if any pair of shells has ambiguous/intersecting nesting.
+    Uses AABB culling followed by exact Manifold3D boolean intersection on
+    AABB-overlapping pairs so orthogonal/edge-only crossings are never missed.
+
+    Returns ``(depths, has_intersections)``. When ``has_intersections`` is True
+    or any overlapping shell fails exact manifold construction, ``depths`` is
+    ``None``.
     """
 
     count = len(outward_shells)
     if count <= 1:
-        return [0] * count
+        return [0] * count, False
 
     bounds_list = [np.asarray(shell.bounds, dtype=np.float64) for shell in outward_shells]
-    volumes = [float(shell.volume) for shell in outward_shells]
-    samples = [_sample_shell_points(shell) for shell in outward_shells]
-    depths = [0] * count
     eps = 1e-6
-
+    overlapping_pairs: list[tuple[int, int]] = []
     for i in range(count):
         b_i = bounds_list[i]
-        for j in range(count):
-            if i == j:
-                continue
+        for j in range(i + 1, count):
             b_j = bounds_list[j]
-            # Disjoint AABBs cannot contain or intersect each other.
             if np.any(b_i[1] < b_j[0] - eps) or np.any(b_i[0] > b_j[1] + eps):
                 continue
+            overlapping_pairs.append((i, j))
 
-            bbox_inside = bool(
-                np.all(b_i[0] >= b_j[0] - eps) and np.all(b_i[1] <= b_j[1] + eps)
+    if not overlapping_pairs:
+        return [0] * count, False
+
+    import manifold3d as m3d
+
+    solids: dict[int, Any] = {}
+    solid_volumes: dict[int, float] = {}
+    needed_indices = {idx for pair in overlapping_pairs for idx in pair}
+    for idx in needed_indices:
+        shell = outward_shells[idx]
+        try:
+            solid = m3d.Manifold(
+                m3d.Mesh64(
+                    np.asarray(shell.vertices, dtype=np.float64),
+                    np.asarray(shell.faces, dtype=np.uint64),
+                )
             )
-            inside_mask = _points_inside_closed_shell(outward_shells[j], samples[i])
+            if solid.status() != m3d.Error.NoError or solid.is_empty():
+                return None, True
+            vol = float(solid.volume())
+            if not np.isfinite(vol) or vol <= _MIN_SHELL_VOLUME_MM3:
+                return None, True
+        except Exception:
+            return None, True
+        solids[idx] = solid
+        solid_volumes[idx] = vol
 
-            inside_count = int(np.count_nonzero(inside_mask))
-            total = len(inside_mask)
-            if inside_count == 0:
-                continue
-            if inside_count == total and bbox_inside and volumes[i] < volumes[j] - 1e-9:
-                depths[i] += 1
-            else:
-                # Partially inside / partially outside or equal-volume overlap:
-                # nesting is ambiguous and must not be guessed.
-                return None
+    depths = [0] * count
+    for i, j in overlapping_pairs:
+        try:
+            inter = solids[i] ^ solids[j]
+            inter_vol = 0.0 if inter.is_empty() else float(inter.volume())
+        except Exception:
+            return None, True
+        if not np.isfinite(inter_vol):
+            return None, True
 
-    return depths
+        vol_i = solid_volumes[i]
+        vol_j = solid_volumes[j]
+        vol_tol = max(1e-6, 1e-5 * min(vol_i, vol_j))
+        if inter_vol <= vol_tol:
+            continue
+        b_i = bounds_list[i]
+        b_j = bounds_list[j]
+        strict_i_in_j = bool(
+            np.all(b_i[0] > b_j[0] + eps) and np.all(b_i[1] < b_j[1] - eps)
+        )
+        strict_j_in_i = bool(
+            np.all(b_j[0] > b_i[0] + eps) and np.all(b_j[1] < b_i[1] - eps)
+        )
+        if abs(inter_vol - vol_i) <= vol_tol and vol_i < vol_j - vol_tol and strict_i_in_j:
+            depths[i] += 1
+        elif abs(inter_vol - vol_j) <= vol_tol and vol_j < vol_i - vol_tol and strict_j_in_i:
+            depths[j] += 1
+        else:
+            return None, True
+
+    return depths, False
+
+
+def analyze_closed_shells_for_validation(
+    mesh: trimesh.Trimesh,
+) -> tuple[str, bool]:
+    """Validate per-shell watertightness, non-degeneracy, containment, and parity.
+
+    Returns ``(status, has_intersecting_positive_shells)`` where ``status`` is
+    one of ``"ok"``, ``"not_watertight"``, or ``"not_volume"``.
+    """
+
+    vertices = np.asarray(mesh.vertices, dtype=np.float64)
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    components = _edge_connected_face_components(faces)
+    if not components:
+        return "not_volume", False
+
+    signed_vols: list[float] = []
+    outward_shells: list[trimesh.Trimesh] = []
+
+    for comp_face_indices in components:
+        comp_faces = faces[comp_face_indices]
+        sub = _build_local_submesh(vertices, comp_faces)
+        if not sub.is_watertight:
+            return "not_watertight", False
+        if not sub.is_winding_consistent:
+            return "not_volume", False
+        if _component_is_collapsed_or_overlapping(sub):
+            return "not_volume", False
+        vol = float(sub.volume)
+        signed_vols.append(vol)
+        if len(components) > 1:
+            outward = sub.copy()
+            if vol < 0.0:
+                outward.invert()
+            outward_shells.append(outward)
+
+    if len(components) == 1:
+        return ("ok" if signed_vols[0] > _MIN_SHELL_VOLUME_MM3 else "not_volume"), False
+
+    depths, has_intersections = _analyze_outward_shell_relations(outward_shells)
+    if has_intersections or depths is None:
+        # Intersecting shells are only unambiguous when every shell is already
+        # an outward-oriented positive solid (unioned by prepare_for_boolean).
+        if all(vol > _MIN_SHELL_VOLUME_MM3 for vol in signed_vols):
+            return "ok", True
+        return "not_volume", False
+
+    for vol, depth in zip(signed_vols, depths):
+        desired_positive = (depth % 2) == 0
+        if (vol > 0.0) != desired_positive:
+            return "not_volume", False
+
+    return "ok", False
 
 
 def _repair_winding_if_needed(
     mesh: trimesh.Trimesh,
 ) -> tuple[trimesh.Trimesh, bool]:
-    """Fix per-shell winding consistency and restore even-odd cavity/solid orientation."""
+    """Fix per-shell winding consistency and restore even-odd cavity/solid orientation.
 
-    needs_winding = not bool(mesh.is_winding_consistent)
-    needs_inversion = (
-        bool(mesh.is_watertight)
-        and bool(mesh.is_winding_consistent)
-        and float(mesh.volume) <= 0.0
-    )
-    if not needs_winding and not needs_inversion:
-        return mesh, False
+    Never short-circuits multi-shell meshes on positive global volume: every
+    connected shell is checked for containment, exact intersection, and
+    even-odd solid/cavity orientation before returning.
+    """
 
     if not bool(mesh.is_watertight):
         return mesh, False
@@ -527,9 +605,18 @@ def _repair_winding_if_needed(
     if not components:
         return mesh, False
 
+    # Single-shell fast path: already winding-consistent and positive volume.
+    if (
+        len(components) == 1
+        and bool(mesh.is_winding_consistent)
+        and float(mesh.volume) > _MIN_SHELL_VOLUME_MM3
+    ):
+        return mesh, False
+
     repaired_shells: list[trimesh.Trimesh] = []
     outward_shells: list[trimesh.Trimesh] = []
     comp_vertex_maps: list[np.ndarray] = []
+    any_repaired = False
 
     for comp_face_indices in components:
         comp_faces = faces[comp_face_indices]
@@ -549,9 +636,10 @@ def _repair_winding_if_needed(
                 return mesh, False
             if not sub.is_winding_consistent or not sub.is_watertight:
                 return mesh, False
-        vol = float(sub.volume)
-        if not np.isfinite(vol) or abs(vol) <= 1e-12:
+            any_repaired = True
+        if _component_is_collapsed_or_overlapping(sub):
             return mesh, False
+        vol = float(sub.volume)
 
         outward = sub.copy()
         if vol < 0.0:
@@ -560,8 +648,8 @@ def _repair_winding_if_needed(
         outward_shells.append(outward)
         comp_vertex_maps.append(referenced)
 
-    depths = _shell_containment_depths(outward_shells)
-    if depths is None:
+    depths, has_intersections = _analyze_outward_shell_relations(outward_shells)
+    if depths is None or has_intersections:
         return mesh, False
 
     repaired_faces = faces.copy()
@@ -571,13 +659,17 @@ def _repair_winding_if_needed(
         desired_positive = (depth % 2) == 0
         if (float(sub.volume) > 0.0) != desired_positive:
             sub.invert()
+            any_repaired = True
         repaired_faces[comp_face_indices] = referenced[np.asarray(sub.faces, dtype=np.int64)]
+
+    if not any_repaired:
+        return mesh, False
 
     candidate = trimesh.Trimesh(vertices=vertices, faces=repaired_faces, process=False)
     if (
         not candidate.is_watertight
         or not candidate.is_winding_consistent
-        or float(candidate.volume) <= 0.0
+        or float(candidate.volume) <= _MIN_SHELL_VOLUME_MM3
     ):
         return mesh, False
 

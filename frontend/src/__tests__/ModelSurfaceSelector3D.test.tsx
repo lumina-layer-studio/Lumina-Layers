@@ -95,8 +95,10 @@ import ModelSurfaceSelector3D, {
   createSurfaceArtworkGeometry,
   createSurfaceArtworkInteractionGeometry,
   ensureCameraDepthClipping,
+  assignObjectGlobalTriangleOffsets,
   createSurfaceHitShape,
   findSelectableCandidateFromPointerRay,
+  getPointerFaceIndex,
   insetRingTowardPoint,
   pointToSurfaceLocal,
   prepareStlPreviewGeometry,
@@ -6645,6 +6647,116 @@ describe("findNearestRotationAxisScreenHit", () => {
         camera,
         viewport,
         24,
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("R2 fixes: OBJ global triangle offsets and direct planeToleranceMm", () => {
+  it("P1-3: maps multi-object OBJ sub-mesh local faceIndex to global triangle index", () => {
+    const root = new THREE.Group();
+    const meshA = new THREE.Mesh(new THREE.BoxGeometry(10, 10, 2));
+    meshA.name = "A";
+    const meshB = new THREE.Mesh(new THREE.BoxGeometry(10, 10, 2));
+    meshB.name = "B";
+    meshB.position.set(20, 0, 0);
+    root.add(meshA, meshB);
+
+    const totalTriangles = assignObjectGlobalTriangleOffsets(root);
+    expect(totalTriangles).toBe(24);
+
+    const hitA = getPointerFaceIndex({
+      stopPropagation: () => undefined,
+      faceIndex: 0,
+      object: meshA,
+    });
+    const hitB = getPointerFaceIndex({
+      stopPropagation: () => undefined,
+      faceIndex: 0,
+      object: meshB,
+    });
+    const hitBThird = getPointerFaceIndex({
+      stopPropagation: () => undefined,
+      faceIndex: 3,
+      object: meshB,
+    });
+
+    expect(hitA).toBe(0);
+    expect(hitB).toBe(12);
+    expect(hitBThird).toBe(15);
+  });
+
+  it("P2-16: findSelectableCandidateFromModelPoint uses planeToleranceMm directly without 1.5mm floor", () => {
+    const candidate = {
+      id: "surface-top",
+      faceIndex: 0,
+      faceCount: 2,
+      areaMm2: 100,
+      surface: {
+        frame: {
+          origin: new THREE.Vector3(0, 0, 2),
+          normal: new THREE.Vector3(0, 0, 1),
+          uAxis: new THREE.Vector3(1, 0, 0),
+          vAxis: new THREE.Vector3(0, 1, 0),
+        },
+        outer: [
+          [-5, -5],
+          [5, -5],
+          [5, 5],
+          [-5, 5],
+        ] as Array<[number, number]>,
+        holes: [] as Array<Array<[number, number]>>,
+        boundsMin: [-5, -5] as [number, number],
+        boundsMax: [5, 5] as [number, number],
+        widthMm: 10,
+        heightMm: 10,
+      },
+    };
+    const zeroOffset = new THREE.Vector3(0, 0, 0);
+    const zeroEuler = new THREE.Euler(0, 0, 0);
+    const zeroPivot = new THREE.Vector3(0, 0, 0);
+
+    // At 0.25 mm tolerance, a point 1.0 mm off the plane must NOT hit; 0.2 mm must hit.
+    expect(
+      findSelectableCandidateFromModelPoint(
+        new THREE.Vector3(0, 0, 3.0),
+        [candidate],
+        zeroOffset,
+        zeroEuler,
+        zeroPivot,
+        0.25,
+      ),
+    ).toBeNull();
+    expect(
+      findSelectableCandidateFromModelPoint(
+        new THREE.Vector3(0, 0, 2.2),
+        [candidate],
+        zeroOffset,
+        zeroEuler,
+        zeroPivot,
+        0.25,
+      )?.id,
+    ).toBe("surface-top");
+
+    // At 2.0 mm tolerance, 1.7 mm hits and 2.1 mm misses.
+    expect(
+      findSelectableCandidateFromModelPoint(
+        new THREE.Vector3(0, 0, 3.7),
+        [candidate],
+        zeroOffset,
+        zeroEuler,
+        zeroPivot,
+        2.0,
+      )?.id,
+    ).toBe("surface-top");
+    expect(
+      findSelectableCandidateFromModelPoint(
+        new THREE.Vector3(0, 0, 4.1),
+        [candidate],
+        zeroOffset,
+        zeroEuler,
+        zeroPivot,
+        2.0,
       ),
     ).toBeNull();
   });

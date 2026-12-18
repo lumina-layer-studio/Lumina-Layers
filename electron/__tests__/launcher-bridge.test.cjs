@@ -1408,3 +1408,149 @@ test('R8 P1-5: managed project forward explicitly rejects invalid --work-id with
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('R11 P1-4: managed offline pending write enforces 0700 dirs under umask 022, rejects 0777 and symlinks without publishing JSON', async () => {
+  if (process.platform === 'win32') return;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-r11-p1-4-'));
+  const prevUmask = process.umask(0o022);
+  try {
+    const extFile = path.join(tmp, 'saved.3mf');
+    fs.writeFileSync(extFile, 'EXTERNAL-3MF-PAYLOAD');
+
+    // 1) First offline write in managed mode under umask 022 -> v1, pending, .staging all 0700; JSON 0600
+    const managedRoot = path.join(tmp, 'managed-fresh');
+    fs.mkdirSync(managedRoot, { mode: 0o755 });
+    const host = createLauncherBridgeHost({
+      app: { getPath: () => managedRoot },
+      ipcMain: { handle: () => {} },
+      getWindow: () => null,
+      getTrustedUrl: () => null,
+      getBackendOrigin: () => null,
+      env: {
+        LUMINA_MANAGED_USER_DATA: managedRoot,
+        LUMINA_MANAGED_RUNTIME_KEY: 'studio-r11-test',
+      },
+    });
+    const opId1 = '11111111-2222-4333-8444-555555550001';
+    const res1 = await host.writePendingExternalRecord({
+      externalPath: extFile,
+      via: 'native_save',
+      opId: opId1,
+      formatHint: '3mf',
+    });
+    assert.equal(res1.status, 'pending');
+    const v1Dir = path.join(managedRoot, 'library', 'v1');
+    const pendingDir = path.join(v1Dir, 'pending');
+    const stagingDir = path.join(pendingDir, '.staging');
+    const jsonPath = path.join(pendingDir, `${opId1}.json`);
+    assert.equal(fs.lstatSync(v1Dir).mode & 0o777, 0o700);
+    assert.equal(fs.lstatSync(pendingDir).mode & 0o777, 0o700);
+    assert.equal(fs.lstatSync(stagingDir).mode & 0o777, 0o700);
+    assert.equal(fs.lstatSync(jsonPath).mode & 0o777, 0o600);
+
+    // 2) Pre-existing 0777 on v1, pending, or both MUST reject and publish NO JSON
+    for (const badCase of ['v1_0777', 'pending_0777', 'both_0777']) {
+      const mRoot = path.join(tmp, `managed-${badCase}`);
+      const mV1 = path.join(mRoot, 'library', 'v1');
+      const mPending = path.join(mV1, 'pending');
+      fs.mkdirSync(mPending, { recursive: true });
+      fs.chmodSync(mV1, badCase === 'pending_0777' ? 0o700 : 0o777);
+      fs.chmodSync(mPending, badCase === 'v1_0777' ? 0o700 : 0o777);
+      const badHost = createLauncherBridgeHost({
+        app: { getPath: () => mRoot },
+        ipcMain: { handle: () => {} },
+        getWindow: () => null,
+        getTrustedUrl: () => null,
+        getBackendOrigin: () => null,
+        env: {
+          LUMINA_MANAGED_USER_DATA: mRoot,
+          LUMINA_MANAGED_RUNTIME_KEY: 'studio-r11-test',
+        },
+      });
+      const opBad = '11111111-2222-4333-8444-555555550002';
+      await assert.rejects(
+        () => badHost.writePendingExternalRecord({
+          externalPath: extFile,
+          via: 'native_save',
+          opId: opBad,
+          formatHint: '3mf',
+        }),
+        /world-writable/i,
+      );
+      assert.equal(fs.existsSync(path.join(mPending, `${opBad}.json`)), false);
+    }
+
+    // 3) Symlinked v1 or pending pointing to outside 0755 dir MUST reject without touching target
+    for (const symCase of ['v1_symlink', 'pending_symlink']) {
+      const outside = path.join(tmp, `outside-${symCase}`);
+      fs.mkdirSync(outside, { mode: 0o755 });
+      fs.chmodSync(outside, 0o755);
+      const mRoot = path.join(tmp, `managed-${symCase}`);
+      const mLib = path.join(mRoot, 'library');
+      fs.mkdirSync(mLib, { recursive: true });
+      if (symCase === 'v1_symlink') {
+        fs.symlinkSync(outside, path.join(mLib, 'v1'));
+      } else {
+        const mV1 = path.join(mLib, 'v1');
+        fs.mkdirSync(mV1, { mode: 0o700 });
+        fs.chmodSync(mV1, 0o700);
+        fs.symlinkSync(outside, path.join(mV1, 'pending'));
+      }
+      const symHost = createLauncherBridgeHost({
+        app: { getPath: () => mRoot },
+        ipcMain: { handle: () => {} },
+        getWindow: () => null,
+        getTrustedUrl: () => null,
+        getBackendOrigin: () => null,
+        env: {
+          LUMINA_MANAGED_USER_DATA: mRoot,
+          LUMINA_MANAGED_RUNTIME_KEY: 'studio-r11-test',
+        },
+      });
+      await assert.rejects(
+        () => symHost.writePendingExternalRecord({
+          externalPath: extFile,
+          via: 'native_save',
+          opId: '11111111-2222-4333-8444-555555550003',
+          formatHint: '3mf',
+        }),
+        /symlink|directory/i,
+      );
+      assert.equal(fs.lstatSync(outside).mode & 0o777, 0o755);
+      assert.deepEqual(fs.readdirSync(outside), []);
+    }
+
+    // 4) Legacy user-owned 0755 v1 & pending are tightened to 0700 and succeed
+    const legacyRoot = path.join(tmp, 'managed-legacy-0755');
+    const legacyV1 = path.join(legacyRoot, 'library', 'v1');
+    const legacyPending = path.join(legacyV1, 'pending');
+    fs.mkdirSync(legacyPending, { recursive: true });
+    fs.chmodSync(legacyV1, 0o755);
+    fs.chmodSync(legacyPending, 0o755);
+    const legacyHost = createLauncherBridgeHost({
+      app: { getPath: () => legacyRoot },
+      ipcMain: { handle: () => {} },
+      getWindow: () => null,
+      getTrustedUrl: () => null,
+      getBackendOrigin: () => null,
+      env: {
+        LUMINA_MANAGED_USER_DATA: legacyRoot,
+        LUMINA_MANAGED_RUNTIME_KEY: 'studio-r11-test',
+      },
+    });
+    const opLegacy = '11111111-2222-4333-8444-555555550004';
+    const resLegacy = await legacyHost.writePendingExternalRecord({
+      externalPath: extFile,
+      via: 'native_save',
+      opId: opLegacy,
+      formatHint: '3mf',
+    });
+    assert.equal(resLegacy.status, 'pending');
+    assert.equal(fs.lstatSync(legacyV1).mode & 0o777, 0o700);
+    assert.equal(fs.lstatSync(legacyPending).mode & 0o777, 0o700);
+    assert.equal(fs.lstatSync(path.join(legacyPending, `${opLegacy}.json`)).mode & 0o777, 0o600);
+  } finally {
+    process.umask(prevUmask);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

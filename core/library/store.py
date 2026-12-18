@@ -5,6 +5,7 @@ Lumina 本地作品库核心引擎：SQLite WAL 事务索引 + 内容寻址受�
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import json
@@ -599,6 +600,7 @@ def _hash_verified_file_bound(
     root: Path | None = None,
     parent_identity: tuple[int, int] | None = None,
     max_bytes: int | None = _MAX_EXTERNAL_HASH_BYTES,
+    enforce_managed_permissions: bool = False,
 ) -> tuple[str | None, int, os.stat_result]:
     """Open *path* once, stream SHA-256, and verify handle & directory entry identity match."""
     fd, open_st = open_verified_regular_file(path, root=root, parent_identity=parent_identity)
@@ -608,6 +610,25 @@ def _hash_verified_file_bound(
     hasher = hashlib.sha256()
     total = 0
     with os.fdopen(fd, "rb", closefd=True) as fh:
+        if enforce_managed_permissions and os.name != "nt":
+            geteuid = getattr(os, "geteuid", None)
+            if geteuid is not None and open_st.st_uid != geteuid():
+                raise LibraryBoundaryError(
+                    f"Managed object not owned by current user (uid={open_st.st_uid} != {geteuid()}): {path.name}"
+                )
+            mode = stat.S_IMODE(open_st.st_mode)
+            if (mode & 0o022) != 0:
+                raise LibraryBoundaryError(
+                    f"Managed object has unsafe writable permissions ({oct(mode)}): {path.name}"
+                )
+            if mode != 0o600:
+                os.fchmod(fh.fileno(), 0o600)
+                open_st = os.fstat(fh.fileno())
+                if stat.S_IMODE(open_st.st_mode) != 0o600:
+                    raise LibraryBoundaryError(
+                        f"Failed to tighten managed object permissions to 0600 "
+                        f"({oct(stat.S_IMODE(open_st.st_mode))}): {path.name}"
+                    )
         while True:
             chunk = fh.read(_COPY_CHUNK_BYTES)
             if not chunk:
@@ -727,12 +748,42 @@ class LibraryStore:
         self._ensure_layout()
         self._initialize_identity_and_database()
         self.cache_dir = resolve_library_cache_dir(self.library_id, cache_root)
+        self.thumbnails_dir = self.cache_dir / "thumbnails"
+        self._ensure_cache_layout()
+
+    def _ensure_cache_layout(self) -> None:
         try:
-            self.cache_dir.mkdir(parents=True, exist_ok=True)
-            if os.name != "nt":
-                os.chmod(self.cache_dir, 0o700)
-        except OSError:
-            pass
+            cache_id = ensure_safe_directory(
+                self.cache_dir,
+                root=self.cache_dir,
+                create=True,
+            )
+            self._dir_identities[self.cache_dir] = cache_id
+            thumbs_id = ensure_safe_directory(
+                self.thumbnails_dir,
+                root=self.cache_dir,
+                create=True,
+            )
+            self._dir_identities[self.thumbnails_dir] = thumbs_id
+        except (ValueError, OSError) as exc:
+            raise LibraryBoundaryError(f"Unsafe library cache directory: {exc}") from exc
+
+    def _verify_cache_dirs(self, *, create: bool = False) -> tuple[int, int]:
+        try:
+            ensure_safe_directory(
+                self.cache_dir,
+                root=self.cache_dir,
+                expected_identity=self._dir_identities.get(self.cache_dir),
+                create=False,
+            )
+            return ensure_safe_directory(
+                self.thumbnails_dir,
+                root=self.cache_dir,
+                expected_identity=self._dir_identities.get(self.thumbnails_dir),
+                create=create,
+            )
+        except (ValueError, FileNotFoundError, OSError) as exc:
+            raise LibraryBoundaryError(f"Unsafe library cache directory: {exc}") from exc
 
     def _ensure_layout(self) -> None:
         try:
@@ -1521,11 +1572,19 @@ class LibraryStore:
         extracted: ExtractedArtifactMetadata,
         merged_summary: dict[str, Any],
     ) -> str | None:
+        thumbs_id = self._verify_cache_dirs(create=False)
         if not extracted.thumbnail_png_bytes or not sha256:
             return None
         try:
-            return persist_thumbnail_to_cache(self.cache_dir, sha256, extracted.thumbnail_png_bytes)
-        except (OSError, ValueError):
+            return persist_thumbnail_to_cache(
+                self.cache_dir,
+                sha256,
+                extracted.thumbnail_png_bytes,
+                expected_thumbs_identity=thumbs_id,
+            )
+        except ValueError as exc:
+            raise LibraryBoundaryError(f"Unsafe thumbnail cache directory or file: {exc}") from exc
+        except OSError:
             merged_summary["thumbnailStatus"] = "rebuild_required"
             return None
 
@@ -1556,20 +1615,34 @@ class LibraryStore:
         return existing
 
     def _verify_existing_object_on_disk(self, relpath: str, expected_sha256: str, expected_bytes: int) -> tuple[bool, os.stat_result | None]:
-        """Verify canonical object bytes + bound handle identity + reparse boundary OUTSIDE SQLite transactions."""
+        """Verify canonical object bytes + bound handle identity + permissions + reparse boundary OUTSIDE SQLite transactions."""
+        obj_path = self.root / relpath
         try:
-            obj_path = self.root / relpath
             parent_id = self._verify_dir(obj_path.parent, create=False)
+        except LibraryBoundaryError as exc:
+            if isinstance(exc.__cause__, FileNotFoundError):
+                return False, None
+            raise
+        try:
             ensure_no_reparse_point_in_ancestors(obj_path, self.root)
             actual_sha, actual_size, verified_st = _hash_verified_file_bound(
                 obj_path,
                 root=self.root,
                 parent_identity=parent_id,
                 max_bytes=None,
+                enforce_managed_permissions=True,
             )
             if actual_sha == expected_sha256 and actual_size == expected_bytes:
                 return True, verified_st
-        except (OSError, ValueError, LibraryBoundaryError, LibraryObjectConflictError):
+        except FileNotFoundError:
+            return False, None
+        except ValueError as exc:
+            raise LibraryBoundaryError(str(exc)) from exc
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise LibraryBoundaryError(f"Managed object is a symlink: {obj_path.name}") from exc
+            return False, None
+        except LibraryObjectConflictError:
             return False, None
         return False, None
 
@@ -2608,13 +2681,16 @@ class LibraryStore:
         src_fd: int,
         src_st: os.stat_result,
         op_id: str,
+        *,
+        max_bytes: int | None = _MAX_EXTERNAL_HASH_BYTES,
     ) -> tuple[Any, str, int, str | None, tuple[int, int] | None]:
-        """Stream-read an open external fd (<= 256 MiB) ONCE into an immutable snapshot while hashing.
+        """Stream-read an open external fd ONCE into an immutable snapshot while hashing.
 
-        Files <= 16 MiB are buffered in memory (BytesIO); files 16..256 MiB are streamed into a
-        private 0600 temporary file inside the verified 0700 staging directory. Metadata extraction
-        and thumbnail decoding read strictly from this immutable snapshot, making A->B->A tampering
-        impossible.
+        Files <= 16 MiB are buffered in memory (BytesIO); larger files (16..256 MiB, or > 256 MiB
+        when *max_bytes* is None for frozen-digest verification) are streamed in constant 1 MiB
+        chunks into a private 0600 temporary file inside the verified 0700 staging directory.
+        Metadata extraction and thumbnail decoding read strictly from this immutable snapshot,
+        making A->B->A tampering impossible.
         """
         os.lseek(src_fd, 0, os.SEEK_SET)
         hasher = hashlib.sha256()
@@ -2626,7 +2702,7 @@ class LibraryStore:
                 if not chunk:
                     break
                 total += len(chunk)
-                if total > _MAX_EXTERNAL_HASH_BYTES:
+                if max_bytes is not None and total > max_bytes:
                     raise LibraryObjectConflictError(
                         f"op_id {op_id} external file grew past snapshot limit during read"
                     )
@@ -2664,7 +2740,7 @@ class LibraryStore:
                 if not chunk:
                     break
                 total += len(chunk)
-                if total > _MAX_EXTERNAL_HASH_BYTES:
+                if max_bytes is not None and total > max_bytes:
                     raise LibraryObjectConflictError(
                         f"op_id {op_id} external file grew past snapshot limit during read"
                     )
@@ -2756,10 +2832,19 @@ class LibraryStore:
         with os.fdopen(ext_fd, "rb", closefd=True) as ext_fh:
             existing = self.get_delivery(resolved_op_id)
             if existing is not None:
-                # R8 P1-1: If the committed record already has a frozen sha256, NEVER skip
-                # comparison just because this retry omitted expected_sha256 on a >256 MiB file.
+                # R8 P1-1 & R11 P1-3: If the committed record already has a frozen sha256, NEVER
+                # skip comparison on retry, and ALWAYS reject an explicit expected_sha256 that
+                # conflicts with either the committed digest or the current file bytes (HTTP 409).
+                if validated_expected and existing.sha256 and existing.sha256.lower() != validated_expected:
+                    raise LibraryObjectConflictError(
+                        f"op_id {resolved_op_id} is already bound to a different content digest"
+                    )
                 existing_hash_limit = None if (validated_expected or existing.sha256) else _MAX_EXTERNAL_HASH_BYTES
                 sha256, byte_size = _hash_open_fd(ext_fh.fileno(), max_bytes=existing_hash_limit)
+                if validated_expected and (sha256 is None or sha256.lower() != validated_expected):
+                    raise LibraryObjectConflictError(
+                        "External file SHA-256 does not match expected digest"
+                    )
                 verified = self._verify_idempotent_delivery(
                     existing,
                     ownership="external",
@@ -2775,7 +2860,10 @@ class LibraryStore:
             snapshot_name: str | None = None
             snapshot_dir_id: tuple[int, int] | None = None
             try:
-                if ext_st.st_size <= _MAX_EXTERNAL_HASH_BYTES:
+                if ext_st.st_size <= _MAX_EXTERNAL_HASH_BYTES or validated_expected is not None:
+                    # R11 P1-2: Any <=256 MiB file OR any >256 MiB file with a frozen expected_sha256
+                    # is streamed ONCE into an immutable snapshot while hashing so metadata extraction
+                    # strictly reads the exact verified byte sequence (preventing A->B->A mismatch).
                     (
                         snapshot_fh,
                         sha256,
@@ -2786,13 +2874,16 @@ class LibraryStore:
                         ext_fh.fileno(),
                         ext_st,
                         resolved_op_id,
+                        max_bytes=None if validated_expected is not None else _MAX_EXTERNAL_HASH_BYTES,
                     )
                 else:
                     sha256, byte_size = _hash_open_fd(ext_fh.fileno(), max_bytes=hash_limit)
 
                 if validated_expected:
                     if sha256 is None or validated_expected != sha256.lower():
-                        raise LibraryError("External file SHA-256 does not match expected digest")
+                        raise LibraryObjectConflictError(
+                            "External file SHA-256 does not match expected digest"
+                        )
 
                 # P0-2: Unified full-field intent & reservation conflict check (NEVER let external hijack managed opId!)
                 prior_reserved_sha = self._find_reserved_object_for_op(resolved_op_id)
@@ -2834,8 +2925,26 @@ class LibraryStore:
                     prior_sha_raw = prior_pending.get("expectedSha256")
                     if isinstance(prior_sha_raw, str) and prior_sha_raw.strip():
                         prior_sha = validate_sha256(prior_sha_raw)
-                        if sha256 is None:
-                            sha256, byte_size = _hash_open_fd(ext_fh.fileno(), max_bytes=None)
+                        if validated_expected and validated_expected != prior_sha:
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} already has a pending external record for different content bytes"
+                            )
+                        if snapshot_fh is None:
+                            # R11 P1-2: Pending record froze expectedSha256 on a >256 MiB file where
+                            # this retry omitted expected_sha256 — stream into an immutable snapshot
+                            # once so verification and metadata extraction share identical bytes.
+                            (
+                                snapshot_fh,
+                                sha256,
+                                byte_size,
+                                snapshot_name,
+                                snapshot_dir_id,
+                            ) = self._capture_immutable_external_snapshot(
+                                ext_fh.fileno(),
+                                ext_st,
+                                resolved_op_id,
+                                max_bytes=None,
+                            )
                         if sha256 is None or sha256.lower() != prior_sha:
                             raise LibraryObjectConflictError(
                                 f"op_id {resolved_op_id} already has a pending external record for different content bytes"
@@ -2998,8 +3107,11 @@ class LibraryStore:
                 norm_path = str(resolved)
 
                 def _commit(conn: sqlite3.Connection) -> DeliveryRecordResult:
-                    # R10 P1-1: Final gate inside the SQLite write transaction right before commit.
-                    _verify_external_handle_and_path_intact(rehash=False)
+                    # R10 P1-1 & R11 P1-1: Final gate inside the SQLite write transaction right
+                    # before commit — re-verify fstat, lstat, sourceIdentity, and full fd digest
+                    # while holding the write lock so in-place tail rewrites with restored mtimeNs
+                    # during lock wait are always rejected.
+                    _verify_external_handle_and_path_intact(rehash=True)
                     commit_ts = _utc_now_iso()
                     conn.execute(
                         """

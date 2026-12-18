@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import stat
 import struct
 import uuid
 import xml.etree.ElementTree as ET
@@ -22,7 +23,15 @@ from typing import Any
 
 from PIL import Image
 
-from core.library.paths import validate_sha256
+from core.library.paths import (
+    _stat_is_reparse_or_symlink,
+    ensure_safe_directory,
+    safe_lstat_in_dir,
+    safe_open_in_dir,
+    safe_replace_in_dirs,
+    safe_unlink_in_dir,
+    validate_sha256,
+)
 from core.zip_budget import ZipBudget, ZipBudgetError, preflight_zip_directory
 
 MAX_ZIP_ENTRIES = 4096
@@ -685,27 +694,50 @@ def persist_thumbnail_to_cache(
     cache_dir: Path,
     sha256: str,
     png_bytes: bytes,
+    *,
+    expected_thumbs_identity: tuple[int, int] | None = None,
 ) -> str:
     """Atomically save a re-encoded PNG thumbnail into the machine-local cache.
 
+    Verifies *cache_dir* and *thumbnails* via dir_fd / O_NOFOLLOW with 0700 isolation
+    (rejecting symlinks, wrong-UID dirs, and world-writable 0777 dirs) before writing.
     Uses a per-call unique temporary filename and handles short writes safely.
     """
     validated_sha = validate_sha256(sha256, field_name="thumbnail sha256")
-    thumbs_dir = cache_dir / "thumbnails"
-    thumbs_dir.mkdir(parents=True, exist_ok=True)
-    if os.name != "nt":
-        try:
-            os.chmod(thumbs_dir, 0o700)
-        except OSError:
-            pass
-    relpath = f"thumbnails/{validated_sha}_card.png"
-    target = cache_dir / relpath
-    if target.is_file():
+    cache_root = Path(cache_dir)
+    ensure_safe_directory(cache_root, root=cache_root, create=True)
+    thumbs_dir = cache_root / "thumbnails"
+    thumbs_id = ensure_safe_directory(
+        thumbs_dir,
+        root=cache_root,
+        expected_identity=expected_thumbs_identity,
+        create=True,
+    )
+    target_name = f"{validated_sha}_card.png"
+    relpath = f"thumbnails/{target_name}"
+    try:
+        existing_st = safe_lstat_in_dir(
+            thumbs_dir,
+            target_name,
+            root=cache_root,
+            expected_identity=thumbs_id,
+        )
+        if _stat_is_reparse_or_symlink(existing_st) or not stat.S_ISREG(existing_st.st_mode):
+            raise ValueError(f"Thumbnail target is symlink or non-regular file: {target_name}")
         return relpath
-    tmp_path = thumbs_dir / f".{validated_sha}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+    except FileNotFoundError:
+        pass
+    tmp_name = f".{validated_sha}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
     created = False
     try:
-        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        fd = safe_open_in_dir(
+            thumbs_dir,
+            tmp_name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+            0o600,
+            root=cache_root,
+            expected_identity=thumbs_id,
+        )
         created = True
         try:
             view = memoryview(png_bytes)
@@ -718,12 +750,26 @@ def persist_thumbnail_to_cache(
             os.fsync(fd)
         finally:
             os.close(fd)
-        os.replace(tmp_path, target)
+        safe_replace_in_dirs(
+            thumbs_dir,
+            tmp_name,
+            thumbs_dir,
+            target_name,
+            root=cache_root,
+            src_identity=thumbs_id,
+            dst_identity=thumbs_id,
+        )
         created = False
     finally:
         if created:
             try:
-                tmp_path.unlink(missing_ok=True)
-            except OSError:
+                safe_unlink_in_dir(
+                    thumbs_dir,
+                    tmp_name,
+                    root=cache_root,
+                    expected_identity=thumbs_id,
+                    missing_ok=True,
+                )
+            except (OSError, ValueError):
                 pass
     return relpath

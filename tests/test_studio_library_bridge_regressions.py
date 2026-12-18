@@ -3614,3 +3614,600 @@ def test_r10_p1_3_posix_managed_dirs_0700_db_0600_and_reject_0777(
         assert stat.S_IMODE(legacy_store.db_path.stat().st_mode) == 0o600
     finally:
         os.umask(old_umask)
+
+
+def _make_padded_layer_3mf(layer_height_str: str, target_total_size: int) -> bytes:
+    """Build a valid ZIP_STORED 3MF of exact *target_total_size* with layer_height in the tail."""
+    import io
+    import zipfile
+
+    cfg = json.dumps({"layer_height": layer_height_str}).encode("utf-8")
+    model = b"<model unit='millimeter'><resources/></model>"
+
+    # First measure overhead with empty padding
+    probe = io.BytesIO()
+    with zipfile.ZipFile(probe, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("pad.bin", b"")
+        zf.writestr("3D/3dmodel.model", model)
+        zf.writestr("Metadata/project_settings.config", cfg)
+    overhead = len(probe.getvalue())
+    pad_len = max(0, target_total_size - overhead)
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("pad.bin", b"\x00" * pad_len)
+        zf.writestr("3D/3dmodel.model", model)
+        zf.writestr("Metadata/project_settings.config", cfg)
+    data = buf.getvalue()
+    assert len(data) == overhead + pad_len
+    return data
+
+
+def _write_sparse_layer_3mf(path: Path, layer_height_str: str, target_total_size: int) -> str:
+    """Write a valid ZIP_STORED 3MF of exact *target_total_size* directly to *path* and return sha256."""
+    import io
+    import zipfile
+
+    cfg = json.dumps({"layer_height": layer_height_str}).encode("utf-8")
+    model = b"<model unit='millimeter'><resources/></model>"
+
+    probe = io.BytesIO()
+    with zipfile.ZipFile(probe, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("pad.bin", b"")
+        zf.writestr("3D/3dmodel.model", model)
+        zf.writestr("Metadata/project_settings.config", cfg)
+    overhead = len(probe.getvalue())
+    pad_len = max(0, target_total_size - overhead)
+
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_STORED) as zf:
+        with zf.open("pad.bin", "w") as pf:
+            remaining = pad_len
+            chunk = b"\x00" * (1024 * 1024)
+            while remaining > 0:
+                n = min(remaining, len(chunk))
+                pf.write(chunk if n == len(chunk) else b"\x00" * n)
+                remaining -= n
+        zf.writestr("3D/3dmodel.model", model)
+        zf.writestr("Metadata/project_settings.config", cfg)
+
+    assert path.stat().st_size == target_total_size
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            b = fh.read(1024 * 1024)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+def test_r11_p1_1_write_lock_wait_inplace_tail_rewrite_rejected_both_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R11 P1-1: While waiting for SQLite write lock after outer rehash, an independent process
+    modifying the tail 1 KiB of a ~3 MiB ZIP in place and restoring mtime_ns MUST be rejected
+    inside _commit on both active HTTP retry (409 library_object_conflict, pending preserved)
+    and reconcile_pending (reconciled=0, unrecoverable=1, quarantined)."""
+    import subprocess
+    import sys
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from api import dependencies as deps
+    from api.routers import library as lib_router
+
+    zip_02 = _make_padded_layer_3mf("0.2", 3 * 1024 * 1024 + 512)
+    zip_04 = _make_padded_layer_3mf("0.4", 3 * 1024 * 1024 + 512)
+    assert len(zip_02) == len(zip_04)
+    assert zip_02[:65536] == zip_04[:65536]
+    assert zip_02[-1024:] != zip_04[-1024:]
+    tail_04_hex = zip_04[-1024:].hex()
+
+    lib_root = tmp_path / "lib" / "v1"
+    cache_root = tmp_path / "cache"
+    monkeypatch.setenv("LUMINA_LIBRARY_ROOT", str(lib_root))
+    monkeypatch.setenv("LUMINA_LIBRARY_CACHE_DIR", str(cache_root))
+    monkeypatch.setenv("LUMINA_LIBRARY_DESKTOP_TOKEN", "r11-p1-1-token")
+    monkeypatch.delenv("LUMINA_LIBRARY_DISABLED", raising=False)
+    monkeypatch.setattr(deps, "_library_store_cache", None)
+    store = deps.get_library_store()
+    assert store is not None
+
+    app = FastAPI()
+    app.include_router(lib_router.router)
+    client = TestClient(app, raise_server_exceptions=False)
+    headers = {"Origin": "http://127.0.0.1:4187", "X-Lumina-Library-Token": "r11-p1-1-token"}
+
+    def _run_case(mode: str) -> None:
+        ext_file = tmp_path / f"r11_p1_1_{mode}.3mf"
+        ext_file.write_bytes(zip_02)
+        orig_st = ext_file.stat()
+        op_id = str(uuid.uuid4())
+        pending_file = store.pending_dir / f"{op_id}.json"
+        pending_file.write_text(
+            json.dumps(
+                {
+                    "protocol": 1,
+                    "opId": op_id,
+                    "ownership": "external",
+                    "via": "electron_download",
+                    "sourcePath": str(ext_file),
+                    "expectedSha256": None,
+                    "format": "3mf",
+                    "sourceIdentity": {
+                        "size": orig_st.st_size,
+                        "mtimeMs": orig_st.st_mtime * 1000.0,
+                        "mtimeNs": str(orig_st.st_mtime_ns),
+                        "ino": str(orig_st.st_ino),
+                        "dev": str(orig_st.st_dev),
+                        "headSha256": hashlib.sha256(zip_02[:65536]).hexdigest(),
+                        "headSampleBytes": 65536,
+                    },
+                    "title": f"lock_wait_{mode}",
+                    "createdAt": "2026-12-19T00:00:00.000Z",
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # Spawn independent process that acquires SQLite BEGIN IMMEDIATE right before _run_write_tx,
+        # rewrites the last 1 KiB in place while preserving inode/size/mtime_ns, then releases lock.
+        orig_run_write_tx = store._run_write_tx
+        mutated = {"done": False}
+
+        def _hooked_run_write_tx(fn: Any) -> Any:
+            if not mutated["done"]:
+                mutated["done"] = True
+                locker_script = (
+                    "import os, sqlite3, sys, time; "
+                    "db, target, tail_hex, atime_ns, mtime_ns, ready_f = sys.argv[1:7]; "
+                    "conn = sqlite3.connect(db, timeout=5.0, isolation_level=None); "
+                    "conn.execute('BEGIN IMMEDIATE'); "
+                    "open(ready_f, 'w').write('locked'); "
+                    "time.sleep(0.15); "
+                    "fd = os.open(target, os.O_RDWR); "
+                    "tail = bytes.fromhex(tail_hex); "
+                    "os.lseek(fd, os.fstat(fd).st_size - len(tail), os.SEEK_SET); "
+                    "os.write(fd, tail); "
+                    "os.fsync(fd); "
+                    "os.close(fd); "
+                    "os.utime(target, ns=(int(atime_ns), int(mtime_ns))); "
+                    "time.sleep(0.10); "
+                    "conn.execute('COMMIT'); "
+                    "conn.close()"
+                )
+                ready_flag = tmp_path / f"locked_{mode}.flag"
+                proc = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-c",
+                        locker_script,
+                        str(store.db_path),
+                        str(ext_file),
+                        tail_04_hex,
+                        str(orig_st.st_atime_ns),
+                        str(orig_st.st_mtime_ns),
+                        str(ready_flag),
+                    ]
+                )
+                try:
+                    deadline = time.monotonic() + 5.0
+                    while not ready_flag.exists() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    assert ready_flag.exists(), "locker subprocess did not acquire SQLite write lock"
+                    return orig_run_write_tx(fn)
+                finally:
+                    proc.wait(timeout=10)
+            return orig_run_write_tx(fn)
+
+        monkeypatch.setattr(store, "_run_write_tx", _hooked_run_write_tx)
+        try:
+            if mode == "http":
+                resp = client.post(
+                    "/api/library/deliveries/index-external",
+                    headers=headers,
+                    json={
+                        "external_path": str(ext_file),
+                        "via": "electron_download",
+                        "op_id": op_id,
+                        "format_hint": "3mf",
+                    },
+                )
+                assert resp.status_code == 409, f"Expected 409, got {resp.status_code}: {resp.text}"
+                assert resp.json().get("code") == "library_object_conflict"
+                assert pending_file.exists(), "Active 409 must preserve pending record"
+            else:
+                stats = store.reconcile_pending()
+                assert stats["reconciled_deliveries"] == 0
+                assert stats["unrecoverable_pending"] == 1
+                assert not pending_file.exists()
+                assert any(p.name.endswith(f"{op_id}.json") or op_id in p.name for p in store.quarantine_dir.iterdir())
+        finally:
+            monkeypatch.setattr(store, "_run_write_tx", orig_run_write_tx)
+
+        assert store.get_delivery(op_id) is None
+
+    _run_case("http")
+    # Clean up http pending so reconcile case tests only its own pending record
+    for p in store.pending_dir.glob("*.json"):
+        p.unlink()
+    _run_case("reconcile")
+
+
+def test_r11_p1_2_large_over_256mib_frozen_digest_immutable_snapshot_blocks_aba_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R11 P1-2: A 256 MiB + 1 B ZIP with frozen expected_sha256 MUST stream once into a 0600
+    immutable snapshot so A->B->A (0.2 -> 0.4 -> 0.2 mm) tail mutation during extraction NEVER
+    commits mismatched 0.4 mm layer height, and leaves zero snapshot temp files behind."""
+    import subprocess
+    import sys
+
+    import core.library.store as store_mod
+
+    size_256_plus_1 = 256 * 1024 * 1024 + 1
+    big_02 = tmp_path / "big_02.3mf"
+    big_04 = tmp_path / "big_04.3mf"
+    sha_02 = _write_sparse_layer_3mf(big_02, "0.2", size_256_plus_1)
+    _write_sparse_layer_3mf(big_04, "0.4", size_256_plus_1)
+    with big_02.open("rb") as f2, big_04.open("rb") as f4:
+        f2.seek(size_256_plus_1 - 1024)
+        f4.seek(size_256_plus_1 - 1024)
+        tail_02 = f2.read(1024)
+        tail_04 = f4.read(1024)
+    big_04.unlink()
+    assert tail_02 != tail_04
+
+    lib_root = tmp_path / "lib" / "v1"
+    store = LibraryStore(lib_root, cache_root=tmp_path / "cache")
+    orig_extract = store_mod.extract_artifact_metadata
+
+    def _mutate_tail(target: Path, tail_bytes: bytes, orig_st: os.stat_result) -> None:
+        script = (
+            "import os, sys; "
+            "p, hx, at_ns, mt_ns = sys.argv[1:5]; "
+            "data = bytes.fromhex(hx); "
+            "fd = os.open(p, os.O_RDWR); "
+            "os.lseek(fd, os.fstat(fd).st_size - len(data), os.SEEK_SET); "
+            "os.write(fd, data); "
+            "os.fsync(fd); "
+            "os.close(fd); "
+            "os.utime(p, ns=(int(at_ns), int(mt_ns)))"
+        )
+        subprocess.run(
+            [sys.executable, "-c", script, str(target), tail_bytes.hex(), str(orig_st.st_atime_ns), str(orig_st.st_mtime_ns)],
+            check=True,
+        )
+
+    for case in ("explicit_digest", "pending_frozen_reconcile", "pending_frozen_retry_omit_digest"):
+        orig_st = big_02.stat()
+        op_id = str(uuid.uuid4())
+
+        def _aba_extract(*args: Any, **kwargs: Any) -> Any:
+            _mutate_tail(big_02, tail_04, orig_st)
+            try:
+                return orig_extract(*args, **kwargs)
+            finally:
+                _mutate_tail(big_02, tail_02, orig_st)
+
+        monkeypatch.setattr(store_mod, "extract_artifact_metadata", _aba_extract)
+        try:
+            if case == "explicit_digest":
+                res = store.record_external_delivery(
+                    big_02,
+                    via="electron_download",
+                    op_id=op_id,
+                    expected_sha256=sha_02,
+                    format_hint="3mf",
+                )
+                assert res.sha256 == sha_02
+            elif case == "pending_frozen_reconcile":
+                (store.pending_dir / f"{op_id}.json").write_text(
+                    json.dumps(
+                        {
+                            "protocol": 1,
+                            "opId": op_id,
+                            "ownership": "external",
+                            "via": "electron_download",
+                            "sourcePath": str(big_02),
+                            "expectedSha256": sha_02,
+                            "format": "3mf",
+                            "title": "big_aba_reconcile",
+                            "createdAt": "2026-12-19T00:00:00.000Z",
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                stats = store.reconcile_pending()
+                assert stats["reconciled_deliveries"] == 1
+                assert stats["unrecoverable_pending"] == 0
+            else:
+                (store.pending_dir / f"{op_id}.json").write_text(
+                    json.dumps(
+                        {
+                            "protocol": 1,
+                            "opId": op_id,
+                            "ownership": "external",
+                            "via": "electron_download",
+                            "sourcePath": str(big_02),
+                            "expectedSha256": sha_02,
+                            "format": "3mf",
+                            "title": "big_aba_omit",
+                            "createdAt": "2026-12-19T00:00:00.000Z",
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                res = store.record_external_delivery(
+                    big_02,
+                    via="electron_download",
+                    op_id=op_id,
+                    expected_sha256=None,
+                    format_hint="3mf",
+                )
+                assert res.sha256 == sha_02
+        finally:
+            monkeypatch.setattr(store_mod, "extract_artifact_metadata", orig_extract)
+
+        conn = sqlite3.connect(str(store.db_path))
+        try:
+            row = conn.execute(
+                "SELECT a.summary_json, l.sha256 FROM delivery d "
+                "JOIN asset a ON a.id = d.asset_id "
+                "JOIN location l ON l.id = d.location_id "
+                "WHERE d.op_id = ?",
+                (op_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+        assert row is not None, f"{case}: delivery not recorded"
+        summary_data = json.loads(row[0])
+        assert row[1] == sha_02
+        assert summary_data.get("layerHeightMm") == 0.2, f"{case}: got mismatched layerHeightMm {summary_data}"
+        assert list(store.staging_dir.glob(".extsnap-*")) == [], f"{case}: leftover snapshot temp files"
+
+
+def test_r11_p1_3_retry_digest_conflict_matrix_returns_409_never_500_or_200(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R11 P1-3: All digest mismatch paths (pending A + disk B + pass A/omit; committed A + disk A + pass B)
+    MUST return HTTP 409 code='library_object_conflict' (never 500 or 200) for both 356 B and 256 MiB+1 B."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from api import dependencies as deps
+    from api.routers import library as lib_router
+
+    lib_root = tmp_path / "lib" / "v1"
+    cache_root = tmp_path / "cache"
+    monkeypatch.setenv("LUMINA_LIBRARY_ROOT", str(lib_root))
+    monkeypatch.setenv("LUMINA_LIBRARY_CACHE_DIR", str(cache_root))
+    monkeypatch.setenv("LUMINA_LIBRARY_DESKTOP_TOKEN", "r11-p1-3-token")
+    monkeypatch.delenv("LUMINA_LIBRARY_DISABLED", raising=False)
+    monkeypatch.setattr(deps, "_library_store_cache", None)
+    store = deps.get_library_store()
+    assert store is not None
+
+    app = FastAPI()
+    app.include_router(lib_router.router)
+    client = TestClient(app, raise_server_exceptions=False)
+    headers = {"Origin": "http://127.0.0.1:4187", "X-Lumina-Library-Token": "r11-p1-3-token"}
+
+    small_a = tmp_path / "small_a.3mf"
+    small_b = tmp_path / "small_b.3mf"
+    small_a_bytes = _make_padded_layer_3mf("0.2", 356)
+    small_b_bytes = _make_padded_layer_3mf("0.4", 356)
+    small_a.write_bytes(small_a_bytes)
+    small_b.write_bytes(small_b_bytes)
+    sha_small_a = hashlib.sha256(small_a_bytes).hexdigest()
+    sha_small_b = hashlib.sha256(small_b_bytes).hexdigest()
+
+    big_a = tmp_path / "big_a.3mf"
+    big_b = tmp_path / "big_b.3mf"
+    sha_big_a = _write_sparse_layer_3mf(big_a, "0.2", 256 * 1024 * 1024 + 1)
+    sha_big_b = _write_sparse_layer_3mf(big_b, "0.4", 256 * 1024 * 1024 + 1)
+
+    for label, path_a, sha_a, path_b, sha_b in (
+        ("small_356B", small_a, sha_small_a, small_b, sha_small_b),
+        ("large_256MiB_plus_1B", big_a, sha_big_a, big_b, sha_big_b),
+    ):
+        # 1) Pending frozen A, disk file swapped to B -> pass A => 409; omit => 409
+        op_pending = str(uuid.uuid4())
+        (store.pending_dir / f"{op_pending}.json").write_text(
+            json.dumps(
+                {
+                    "protocol": 1,
+                    "opId": op_pending,
+                    "ownership": "external",
+                    "via": "electron_download",
+                    "sourcePath": str(path_b),
+                    "expectedSha256": sha_a,
+                    "format": "3mf",
+                    "title": f"{label}_pending",
+                    "createdAt": "2026-12-19T00:00:00.000Z",
+                }
+            ),
+            encoding="utf-8",
+        )
+        r_pass_a = client.post(
+            "/api/library/deliveries/index-external",
+            headers=headers,
+            json={
+                "external_path": str(path_b),
+                "via": "electron_download",
+                "op_id": op_pending,
+                "expected_sha256": sha_a,
+                "format_hint": "3mf",
+            },
+        )
+        assert r_pass_a.status_code == 409, f"{label} pass A returned {r_pass_a.status_code}: {r_pass_a.text}"
+        assert r_pass_a.json().get("code") == "library_object_conflict"
+
+        r_omit = client.post(
+            "/api/library/deliveries/index-external",
+            headers=headers,
+            json={
+                "external_path": str(path_b),
+                "via": "electron_download",
+                "op_id": op_pending,
+                "format_hint": "3mf",
+            },
+        )
+        assert r_omit.status_code == 409, f"{label} omit returned {r_omit.status_code}: {r_omit.text}"
+        assert r_omit.json().get("code") == "library_object_conflict"
+
+        # 2) Committed A, disk still A -> pass B => 409; pass A => 200; omit => 200
+        op_committed = str(uuid.uuid4())
+        r_init = client.post(
+            "/api/library/deliveries/index-external",
+            headers=headers,
+            json={
+                "external_path": str(path_a),
+                "via": "electron_download",
+                "op_id": op_committed,
+                "expected_sha256": sha_a,
+                "format_hint": "3mf",
+            },
+        )
+        assert r_init.status_code == 200, f"{label} initial commit failed: {r_init.status_code} {r_init.text}"
+
+        r_pass_b = client.post(
+            "/api/library/deliveries/index-external",
+            headers=headers,
+            json={
+                "external_path": str(path_a),
+                "via": "electron_download",
+                "op_id": op_committed,
+                "expected_sha256": sha_b,
+                "format_hint": "3mf",
+            },
+        )
+        assert r_pass_b.status_code == 409, f"{label} committed+pass B returned {r_pass_b.status_code}: {r_pass_b.text}"
+        assert r_pass_b.json().get("code") == "library_object_conflict"
+
+        r_idem_a = client.post(
+            "/api/library/deliveries/index-external",
+            headers=headers,
+            json={
+                "external_path": str(path_a),
+                "via": "electron_download",
+                "op_id": op_committed,
+                "expected_sha256": sha_a,
+                "format_hint": "3mf",
+            },
+        )
+        assert r_idem_a.status_code == 200
+
+        r_idem_omit = client.post(
+            "/api/library/deliveries/index-external",
+            headers=headers,
+            json={
+                "external_path": str(path_a),
+                "via": "electron_download",
+                "op_id": op_committed,
+                "format_hint": "3mf",
+            },
+        )
+        assert r_idem_omit.status_code == 200
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions and symlink check")
+def test_r11_p1_5_cache_dir_thumbnails_symlink_0777_and_existing_object_0666_0644(
+    tmp_path: Path,
+) -> None:
+    """R11 P1-5:
+    - 0777 cache_dir or thumbnails MUST be rejected on init and archive.
+    - Symlinked cache_dir or thumbnails pointing to an outside 0755 dir MUST be rejected
+      on both init and archive, leaving the outside dir at 0755 with zero files written.
+    - Existing deduplicated canonical object with 0666 MUST be rejected; 0644 MUST be tightened to 0600."""
+    import io
+    import shutil
+    import stat
+    import zipfile
+
+    from PIL import Image
+
+    def _make_3mf_with_thumb(tag: str) -> bytes:
+        png_buf = io.BytesIO()
+        Image.new("RGB", (16, 16), (40, 120, 200)).save(png_buf, format="PNG")
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("3D/3dmodel.model", f"<model>{tag}</model>".encode("utf-8"))
+            zf.writestr("Auxiliaries/.thumbnails/thumbnail_small.png", png_buf.getvalue())
+        return buf.getvalue()
+
+    # 1) Pre-initialize a library to know its library_id, then test 0777 cache_dir and thumbnails on init
+    base_root = tmp_path / "lib_init" / "v1"
+    base_cache = tmp_path / "cache_init"
+    s0 = LibraryStore(base_root, cache_root=base_cache)
+    lib_id = s0.library_id
+    assert stat.S_IMODE(s0.cache_dir.stat().st_mode) == 0o700
+    assert stat.S_IMODE(s0.thumbnails_dir.stat().st_mode) == 0o700
+
+    # 0777 cache_dir rejected on init
+    os.chmod(s0.cache_dir, 0o777)
+    with pytest.raises(LibraryBoundaryError, match="world-writable"):
+        LibraryStore(base_root, cache_root=base_cache)
+    os.chmod(s0.cache_dir, 0o700)
+
+    # 0777 thumbnails rejected on init
+    os.chmod(s0.thumbnails_dir, 0o777)
+    with pytest.raises(LibraryBoundaryError, match="world-writable"):
+        LibraryStore(base_root, cache_root=base_cache)
+    os.chmod(s0.thumbnails_dir, 0o700)
+
+    # 2) Symlinked cache_dir / thumbnails pointing to outside 0755 dir rejected on init AND archive
+    for target_kind in ("cache_dir", "thumbnails"):
+        outside = tmp_path / f"outside_{target_kind}"
+        outside.mkdir(mode=0o755)
+        os.chmod(outside, 0o755)
+
+        sym_cache = tmp_path / f"sym_cache_{target_kind}"
+        if target_kind == "cache_dir":
+            (sym_cache / "library").mkdir(parents=True)
+            os.symlink(outside, sym_cache / "library" / lib_id)
+        else:
+            cdir = sym_cache / "library" / lib_id
+            cdir.mkdir(parents=True, mode=0o700)
+            os.chmod(cdir, 0o700)
+            os.symlink(outside, cdir / "thumbnails")
+
+        with pytest.raises(LibraryBoundaryError):
+            LibraryStore(base_root, cache_root=sym_cache)
+        assert stat.S_IMODE(outside.stat().st_mode) == 0o755
+        assert list(outside.iterdir()) == []
+
+    # Post-init swap of thumbnails to symlink pointing to outside 0755 dir MUST fail archive
+    outside_post = tmp_path / "outside_post_thumbs"
+    outside_post.mkdir(mode=0o755)
+    os.chmod(outside_post, 0o755)
+    src_3mf = tmp_path / "with_thumb.3mf"
+    src_3mf.write_bytes(_make_3mf_with_thumb("THUMB-1"))
+    shutil.rmtree(s0.thumbnails_dir)
+    os.symlink(outside_post, s0.thumbnails_dir)
+    with pytest.raises(LibraryBoundaryError):
+        s0.record_managed_delivery(src_3mf, via="manual_archive", title="thumb_sym_reject")
+    assert stat.S_IMODE(outside_post.stat().st_mode) == 0o755
+    assert list(outside_post.iterdir()) == []
+    # Restore real thumbnails dir for object permission tests
+    s0.thumbnails_dir.unlink()
+    s0 = LibraryStore(base_root, cache_root=base_cache)
+
+    # 3) Existing deduplicated object: 0666 MUST be rejected; 0644 MUST be tightened to 0600
+    first = s0.record_managed_delivery(src_3mf, via="manual_archive", title="orig_1")
+    assert first.sha256 is not None
+    obj_path = s0.objects_dir / first.sha256[:2] / f"{first.sha256}.3mf"
+    assert stat.S_IMODE(obj_path.stat().st_mode) == 0o600
+
+    os.chmod(obj_path, 0o666)
+    assert stat.S_IMODE(obj_path.stat().st_mode) == 0o666
+    with pytest.raises(LibraryBoundaryError, match="unsafe writable permissions"):
+        s0.record_managed_delivery(src_3mf, via="manual_archive", title="dedup_0666_reject")
+    assert stat.S_IMODE(obj_path.stat().st_mode) == 0o666
+
+    os.chmod(obj_path, 0o644)
+    assert stat.S_IMODE(obj_path.stat().st_mode) == 0o644
+    dedup_ok = s0.record_managed_delivery(src_3mf, via="manual_archive", title="dedup_0644_tighten")
+    assert dedup_ok.sha256 == first.sha256
+    assert stat.S_IMODE(obj_path.stat().st_mode) == 0o600

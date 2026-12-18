@@ -55,11 +55,95 @@ function resolveTrustedAnchorRoot(trustedRoot, env = process.env) {
   return rootNorm;
 }
 
+async function enforceManagedDirPermissions(dirPath, expectedId = null) {
+  if (process.platform === 'win32') return;
+  const dirFlags =
+    fs.constants.O_RDONLY |
+    (fs.constants.O_DIRECTORY || 0) |
+    (fs.constants.O_NOFOLLOW || 0);
+  const handle = await fs.promises.open(dirPath, dirFlags);
+  try {
+    let st = await handle.stat();
+    if (!st.isDirectory()) {
+      throw new Error(`Managed directory is not a real directory: ${dirPath}`);
+    }
+    if (expectedId !== null && statIdentity(st) !== expectedId) {
+      throw new Error(`Managed directory identity changed during permission check: ${dirPath}`);
+    }
+    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+      throw new Error(
+        `Managed directory is not owned by current user (uid=${st.uid} != ${process.getuid()}): ${dirPath}`,
+      );
+    }
+    const mode = st.mode & 0o777;
+    if ((mode & 0o002) !== 0) {
+      throw new Error(
+        `Managed directory has unsafe world-writable permissions (0o${mode.toString(8)}): ${dirPath}`,
+      );
+    }
+    if (mode !== 0o700) {
+      await handle.chmod(0o700);
+      st = await handle.stat();
+      if (!st.isDirectory() || (st.mode & 0o777) !== 0o700) {
+        throw new Error(
+          `Failed to enforce 0700 permissions on managed directory (0o${(st.mode & 0o777).toString(8)}): ${dirPath}`,
+        );
+      }
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+function enforceManagedDirPermissionsSync(dirPath, expectedId = null) {
+  if (process.platform === 'win32') return;
+  const dirFlags =
+    fs.constants.O_RDONLY |
+    (fs.constants.O_DIRECTORY || 0) |
+    (fs.constants.O_NOFOLLOW || 0);
+  const fd = fs.openSync(dirPath, dirFlags);
+  try {
+    let st = fs.fstatSync(fd);
+    if (!st.isDirectory()) {
+      throw new Error(`Managed directory is not a real directory: ${dirPath}`);
+    }
+    if (expectedId !== null && statIdentity(st) !== expectedId) {
+      throw new Error(`Managed directory identity changed during permission check: ${dirPath}`);
+    }
+    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+      throw new Error(
+        `Managed directory is not owned by current user (uid=${st.uid} != ${process.getuid()}): ${dirPath}`,
+      );
+    }
+    const mode = st.mode & 0o777;
+    if ((mode & 0o002) !== 0) {
+      throw new Error(
+        `Managed directory has unsafe world-writable permissions (0o${mode.toString(8)}): ${dirPath}`,
+      );
+    }
+    if (mode !== 0o700) {
+      fs.fchmodSync(fd, 0o700);
+      st = fs.fstatSync(fd);
+      if (!st.isDirectory() || (st.mode & 0o777) !== 0o700) {
+        throw new Error(
+          `Failed to enforce 0700 permissions on managed directory (0o${(st.mode & 0o777).toString(8)}): ${dirPath}`,
+        );
+      }
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /**
  * Verify (and optionally create component-by-component) that `dirPath` and every
  * ancestor from the outer trusted anchor (e.g. managed user data root) through
  * `trustedRoot` to `dirPath` is a real, non-symlink/non-junction directory whose
  * `(dev, ino)` identity has not changed since first observed in `dirIdentities`.
+ *
+ * On POSIX, `trustedRoot` and every managed subdirectory beneath it enforce
+ * current-UID ownership and 0700 permissions (rejecting world-writable 0777 dirs
+ * and tightening legacy user-owned 0755 dirs via fchmod), matching Python.
  */
 async function ensureSafeDirectory(
   dirPath,
@@ -80,10 +164,14 @@ async function ensureSafeDirectory(
   }
 
   const anchorNorm = resolveTrustedAnchorRoot(rootNorm, env);
+  const relRootFromAnchor = path.relative(anchorNorm, rootNorm);
   const relFromAnchor = path.relative(anchorNorm, targetNorm);
-  if (!isRelativeInside(relFromAnchor)) {
+  if (!isRelativeInside(relRootFromAnchor) || !isRelativeInside(relFromAnchor)) {
     throw new Error(`Directory ${targetNorm} escapes trusted anchor ${anchorNorm}`);
   }
+  const rootParts = relRootFromAnchor ? relRootFromAnchor.split(/[\\/]/).filter(Boolean) : [];
+  const stopDepth = rootParts.length;
+  const anchorIsManaged = stopDepth === 0;
 
   // Verify or create anchorNorm itself (must not be a symlink/junction)
   let anchorStat;
@@ -91,7 +179,19 @@ async function ensureSafeDirectory(
     anchorStat = await fs.promises.lstat(anchorNorm);
   } catch (err) {
     if (err && err.code === 'ENOENT' && create) {
-      await fs.promises.mkdir(anchorNorm, { recursive: true });
+      if (anchorIsManaged && process.platform !== 'win32') {
+        const parentDir = path.dirname(anchorNorm);
+        if (parentDir && parentDir !== anchorNorm) {
+          await fs.promises.mkdir(parentDir, { recursive: true });
+        }
+        try {
+          await fs.promises.mkdir(anchorNorm, { mode: 0o700 });
+        } catch (mkErr) {
+          if (!mkErr || mkErr.code !== 'EEXIST') throw mkErr;
+        }
+      } else {
+        await fs.promises.mkdir(anchorNorm, { recursive: true });
+      }
       anchorStat = await fs.promises.lstat(anchorNorm);
     } else {
       throw err;
@@ -102,6 +202,9 @@ async function ensureSafeDirectory(
   }
   const realAnchor = await fs.promises.realpath(anchorNorm);
   const anchorId = statIdentity(anchorStat);
+  if (anchorIsManaged) {
+    await enforceManagedDirPermissions(anchorNorm, anchorId);
+  }
   if (dirIdentities instanceof Map) {
     const bound = dirIdentities.get(anchorNorm);
     if (bound && bound !== anchorId) {
@@ -112,7 +215,9 @@ async function ensureSafeDirectory(
 
   let current = anchorNorm;
   const parts = relFromAnchor ? relFromAnchor.split(/[\\/]/).filter(Boolean) : [];
-  for (const part of parts) {
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i];
+    const partIsManaged = i + 1 >= stopDepth;
     validateSingleSegmentName(part, 'directory component');
     current = path.join(current, part);
     let st;
@@ -121,7 +226,10 @@ async function ensureSafeDirectory(
     } catch (err) {
       if (err && err.code === 'ENOENT' && create) {
         try {
-          await fs.promises.mkdir(current);
+          await fs.promises.mkdir(
+            current,
+            partIsManaged && process.platform !== 'win32' ? { mode: 0o700 } : undefined,
+          );
         } catch (mkErr) {
           if (!mkErr || mkErr.code !== 'EEXIST') throw mkErr;
         }
@@ -138,6 +246,9 @@ async function ensureSafeDirectory(
       throw new Error(`Directory component resolves outside trusted anchor: ${current}`);
     }
     const curId = statIdentity(st);
+    if (partIsManaged) {
+      await enforceManagedDirPermissions(current, curId);
+    }
     if (dirIdentities instanceof Map) {
       const bound = dirIdentities.get(current);
       if (bound && bound !== curId) {
@@ -196,16 +307,23 @@ function ensureSafeDirectorySync(
     throw new Error(`Directory ${targetNorm} escapes trusted root ${rootNorm}`);
   }
   const anchorNorm = resolveTrustedAnchorRoot(rootNorm, env);
+  const relRootFromAnchor = path.relative(anchorNorm, rootNorm);
   const relFromAnchor = path.relative(anchorNorm, targetNorm);
-  if (!isRelativeInside(relFromAnchor)) {
+  if (!isRelativeInside(relRootFromAnchor) || !isRelativeInside(relFromAnchor)) {
     throw new Error(`Directory ${targetNorm} escapes trusted anchor ${anchorNorm}`);
   }
+  const rootParts = relRootFromAnchor ? relRootFromAnchor.split(/[\\/]/).filter(Boolean) : [];
+  const stopDepth = rootParts.length;
+  const anchorIsManaged = stopDepth === 0;
   const anchorStat = fs.lstatSync(anchorNorm);
   if (anchorStat.isSymbolicLink() || !anchorStat.isDirectory()) {
     throw new Error(`Trusted anchor root is symlinked or not a directory: ${anchorNorm}`);
   }
   const realAnchor = fs.realpathSync(anchorNorm);
   const anchorId = statIdentity(anchorStat);
+  if (anchorIsManaged) {
+    enforceManagedDirPermissionsSync(anchorNorm, anchorId);
+  }
   if (dirIdentities instanceof Map) {
     const bound = dirIdentities.get(anchorNorm);
     if (bound && bound !== anchorId) {
@@ -215,7 +333,9 @@ function ensureSafeDirectorySync(
   }
   let current = anchorNorm;
   const parts = relFromAnchor ? relFromAnchor.split(/[\\/]/).filter(Boolean) : [];
-  for (const part of parts) {
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i];
+    const partIsManaged = i + 1 >= stopDepth;
     validateSingleSegmentName(part, 'directory component');
     current = path.join(current, part);
     const st = fs.lstatSync(current);
@@ -227,6 +347,9 @@ function ensureSafeDirectorySync(
       throw new Error(`Directory component resolves outside trusted anchor: ${current}`);
     }
     const curId = statIdentity(st);
+    if (partIsManaged) {
+      enforceManagedDirPermissionsSync(current, curId);
+    }
     if (dirIdentities instanceof Map) {
       const bound = dirIdentities.get(current);
       if (bound && bound !== curId) {
@@ -285,12 +408,13 @@ async function ensurePrivateStagingDir(
     if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
       throw new Error(`Staging directory is not owned by current user: ${realStagingDir}`);
     }
+    if ((st.mode & 0o002) !== 0) {
+      throw new Error(
+        `Staging directory has unsafe world-writable permissions (0o${(st.mode & 0o777).toString(8)}): ${realStagingDir}`,
+      );
+    }
     if ((st.mode & 0o777) !== 0o700) {
-      await fs.promises.chmod(realStagingDir, 0o700);
-      st = await fs.promises.lstat(realStagingDir);
-      if (st.isSymbolicLink() || !st.isDirectory() || (st.mode & 0o777) !== 0o700) {
-        throw new Error(`Staging directory does not enforce 0700 permissions: ${realStagingDir}`);
-      }
+      await enforceManagedDirPermissions(realStagingDir, stagingId);
     }
   }
   return { stagingPath, realStagingDir, stagingId };

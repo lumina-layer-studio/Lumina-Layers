@@ -180,6 +180,113 @@ def test_stepped_face_up_3mf_schedules_both_films_and_keeps_the_body_layer(coat_
     )} <= boundaries
 
 
+@pytest.mark.parametrize("nozzle_size", ["0.2", "0.4"])
+@pytest.mark.parametrize(
+    "coat_height,expected_deviation,expected_nearest_recommendations",
+    [
+        (0.14, 0.02, (0.12, 0.16)),
+        (0.18, -0.02, (0.16, 0.20)),
+    ],
+)
+def test_stepped_face_up_016_step_reports_local_endpoint_conflict_and_recommendations(
+    nozzle_size, coat_height, expected_deviation, expected_nearest_recommendations, tmp_path, monkeypatch,
+):
+    from utils.bambu_3mf_writer import (
+        _align_project_coating_layers,
+        _describe_coating_regions,
+    )
+
+    monkeypatch.setattr(s09_export_3mf, "MODELS_DIR", str(tmp_path))
+    ctx = _raster_context(0.08, coat_height, tmp_path)
+    ctx["color_mode"] = "5-Color Extended"
+    ctx["printer_id"] = "bambu-p1s"
+    ctx["nozzle_size"] = nozzle_size
+    ctx["material_matrix"][:, :2, :2] = -1
+    for stage in (s06_voxel_building, s07_mesh_generation, s08_auxiliary_meshes, s09_export_3mf):
+        ctx = stage.run(ctx)
+        assert not ctx.get("error")
+
+    regions = _describe_coating_regions(ctx["scene"], coat_height, "up")
+    assert regions is not None
+    assert len(regions.top_intervals_mm) == 2
+    low_roof, high_roof = regions.top_intervals_mm[0][0], regions.top_intervals_mm[1][0]
+    assert high_roof - low_roof == pytest.approx(0.16)
+
+    with ZipFile(ctx["out_path"]) as archive:
+        project = json.loads(archive.read("Metadata/project_settings.config"))
+    nozzle_mm = float(nozzle_size)
+    layout = {
+        "layer_height": float(project["layer_height"]),
+        "initial_layer_height": float(project["initial_layer_print_height"]),
+        "min_layer_height": float(project["min_layer_height"][0]),
+        "max_layer_height": float(project["max_layer_height"][0]),
+        "nozzle_diameters": [nozzle_mm],
+    }
+    plan = _align_project_coating_layers(
+        dict(project),
+        layout,
+        regions,
+        slicer_id="BambuStudio",
+        nozzle_mm=nozzle_mm,
+    )
+
+    # Physical minimum and optical layers remain untouched.
+    assert float(project["min_layer_height"][0]) >= 0.04 - 1e-9
+    assert float(project["layer_height"]) == pytest.approx(0.08)
+
+    assert len(plan.conflicts) == 1
+    conflict = plan.conflicts[0]
+    assert conflict.roof_start_z_mm == pytest.approx(low_roof)
+    assert conflict.target_end_z_mm == pytest.approx(low_roof + coat_height)
+    assert conflict.scheduled_end_z_mm == pytest.approx(high_roof)
+    assert conflict.deviation_mm == pytest.approx(expected_deviation)
+    assert plan.recommended_thicknesses_mm[:2] == pytest.approx(expected_nearest_recommendations)
+    assert {0.16, 0.20} <= set(plan.recommended_thicknesses_mm)
+
+
+@pytest.mark.parametrize("nozzle_size", ["0.2", "0.4"])
+@pytest.mark.parametrize("coat_height", [0.16, 0.20])
+def test_stepped_face_up_016_step_exact_recommendations_align_without_conflicts(
+    nozzle_size, coat_height, tmp_path, monkeypatch,
+):
+    from utils.bambu_3mf_writer import (
+        _align_project_coating_layers,
+        _describe_coating_regions,
+    )
+
+    monkeypatch.setattr(s09_export_3mf, "MODELS_DIR", str(tmp_path))
+    ctx = _raster_context(0.08, coat_height, tmp_path)
+    ctx["color_mode"] = "5-Color Extended"
+    ctx["printer_id"] = "bambu-p1s"
+    ctx["nozzle_size"] = nozzle_size
+    ctx["material_matrix"][:, :2, :2] = -1
+    for stage in (s06_voxel_building, s07_mesh_generation, s08_auxiliary_meshes, s09_export_3mf):
+        ctx = stage.run(ctx)
+        assert not ctx.get("error")
+
+    regions = _describe_coating_regions(ctx["scene"], coat_height, "up")
+    assert regions is not None
+    with ZipFile(ctx["out_path"]) as archive:
+        project = json.loads(archive.read("Metadata/project_settings.config"))
+    nozzle_mm = float(nozzle_size)
+    layout = {
+        "layer_height": float(project["layer_height"]),
+        "initial_layer_height": float(project["initial_layer_print_height"]),
+        "min_layer_height": float(project["min_layer_height"][0]),
+        "max_layer_height": float(project["max_layer_height"][0]),
+        "nozzle_diameters": [nozzle_mm],
+    }
+    plan = _align_project_coating_layers(
+        dict(project),
+        layout,
+        regions,
+        slicer_id="BambuStudio",
+        nozzle_mm=nozzle_mm,
+    )
+    assert plan.conflicts == ()
+    assert plan.recommended_thicknesses_mm == ()
+
+
 def test_raster_004_quantizes_magnet_depth_on_the_authored_lattice(tmp_path):
     ctx = _raster_context(0.04, None, tmp_path)
     ctx.update(spacer_thick=0.4, enable_fridge_magnet=True, fridge_magnets=[{

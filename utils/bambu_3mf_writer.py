@@ -41,7 +41,8 @@ from core.mesh_export_parts import (
     mesh_export_parts_are_conditional,
 )
 from core.print_layers import (
-    BackingProcess, MAX_LAYER_HEIGHT_NOZZLE_RATIO, MIN_COATING_HEIGHT_MM,
+    BackingProcess, COATING_HEIGHT_STEP_MM, MAX_COATING_HEIGHT_MM,
+    MAX_LAYER_HEIGHT_NOZZLE_RATIO, MIN_COATING_HEIGHT_MM,
     compatible_backing_layer_height_mm as _resolve_compatible_base_layer_height_mm,
 )
 from core.backing_infill import (
@@ -695,9 +696,21 @@ class _CoatingRegions:
 
 
 @dataclass(frozen=True)
+class _CoatingAlignmentConflict:
+    """One stepped-roof coating endpoint that cannot align within nozzle limits."""
+
+    roof_start_z_mm: float
+    target_end_z_mm: float
+    scheduled_end_z_mm: float
+    deviation_mm: float
+
+
+@dataclass(frozen=True)
 class _CoatingLayerPlan:
     ranges: tuple[_LayerHeightRange, ...]
     finest_layer_height_mm: float
+    conflicts: tuple[_CoatingAlignmentConflict, ...] = ()
+    recommended_thicknesses_mm: tuple[float, ...] = ()
 
 
 def _describe_coating_regions(
@@ -761,6 +774,26 @@ def _fit_bottom_coating_layer_height(
     return _fit_coating_layer_height(thickness, minimum, maximum, main)
 
 
+def _scheduled_top_boundaries(
+    origin: float,
+    top_end: float,
+    ranges: list[_LayerHeightRange],
+    main: float,
+) -> list[float]:
+    """Return ordered slicer Z boundaries across [origin, top_end]."""
+    tolerance = _COATING_Z_TOLERANCE_MM
+    boundaries = [round(origin, 7)]
+    z = origin
+    while z < top_end - tolerance:
+        sample_z = z + tolerance
+        step = next((h for lo, hi, h in ranges if lo <= sample_z < hi), main)
+        if step <= tolerance:
+            break
+        z = round(z + step, 7)
+        boundaries.append(z)
+    return boundaries
+
+
 def _plan_top_coating_ranges(
     intervals: tuple[tuple[float, float], ...],
     *,
@@ -768,14 +801,15 @@ def _plan_top_coating_ranges(
     minimum: float,
     maximum: float,
     top_layer: float,
-) -> list[_LayerHeightRange]:
+) -> tuple[list[_LayerHeightRange], tuple[_CoatingAlignmentConflict, ...]]:
     if not intervals:
-        return []
+        return [], ()
     origin = intervals[0][0]
     top_start, top_end = intervals[-1]
     tolerance = _COATING_Z_TOLERANCE_MM
     ranges: list[_LayerHeightRange] = []
-    for _, end in intervals[:-1]:
+    unaligned: list[tuple[float, float]] = []
+    for roof_start, end in intervals[:-1]:
         if end >= top_start - tolerance:
             break
         # Each film starts on an authored body plane. Split the body layer
@@ -783,24 +817,87 @@ def _plan_top_coating_ranges(
         layer_index = math.floor((end - origin + tolerance) / main)
         lower = round(origin + layer_index * main, 7)
         upper = round(lower + main, 7)
+        if abs(end - lower) <= tolerance or abs(upper - end) <= tolerance:
+            continue
         before = _fit_coating_layer_height(end - lower, minimum, maximum, main)
         after = _fit_coating_layer_height(upper - end, minimum, maximum, main)
         if before is not None and after is not None:
             ranges.extend(((lower, end, before), (end, upper, after)))
+        else:
+            unaligned.append((roof_start, end))
 
     # Above the last body plane, only film endpoints determine the divisions.
     # A pair of endpoints closer than the minimum cannot both be cut exactly.
     # Keep a printable span through that roof and preserve the highest endpoint.
     start = top_start
     remaining_layer = top_layer
-    for _, end in intervals[:-1]:
+    for roof_start, end in intervals[:-1]:
+        if end <= top_start + tolerance or end >= top_end - tolerance:
+            continue
+        if abs(end - start) <= tolerance:
+            continue
         height = _fit_coating_layer_height(end - start, minimum, maximum, top_layer)
         tail = _fit_coating_layer_height(top_end - end, minimum, maximum, top_layer)
         if height is not None and tail is not None:
             ranges.append((start, end, height))
             start, remaining_layer = end, tail
+        else:
+            unaligned.append((roof_start, end))
     ranges.append((start, top_end, remaining_layer))
-    return ranges
+
+    if not unaligned:
+        return ranges, ()
+
+    boundaries = _scheduled_top_boundaries(origin, top_end, ranges, main)
+    conflicts: list[_CoatingAlignmentConflict] = []
+    for roof_start, target_end in unaligned:
+        scheduled_end = boundaries[-1]
+        for z_lo, z_hi in zip(boundaries, boundaries[1:]):
+            if z_lo - tolerance <= target_end <= z_hi + tolerance:
+                midpoint = (z_lo + z_hi) / 2.0
+                scheduled_end = z_hi if target_end >= midpoint - tolerance else z_lo
+                break
+        conflicts.append(
+            _CoatingAlignmentConflict(
+                roof_start_z_mm=round(roof_start, 7),
+                target_end_z_mm=round(target_end, 7),
+                scheduled_end_z_mm=round(scheduled_end, 7),
+                deviation_mm=round(scheduled_end - target_end, 7),
+            )
+        )
+    return ranges, tuple(conflicts)
+
+
+def _recommend_exact_coating_thicknesses(
+    intervals: tuple[tuple[float, float], ...],
+    *,
+    requested_thickness: float,
+    main: float,
+    minimum: float,
+    maximum: float,
+) -> tuple[float, ...]:
+    """Return grid coating thicknesses that align every stepped roof exactly."""
+    roof_starts = tuple(start for start, _ in intervals)
+    min_tick = round(MIN_COATING_HEIGHT_MM / COATING_HEIGHT_STEP_MM)
+    max_tick = round(MAX_COATING_HEIGHT_MM / COATING_HEIGHT_STEP_MM)
+    exact: list[float] = []
+    for tick in range(min_tick, max_tick + 1):
+        candidate = round(tick * COATING_HEIGHT_STEP_MM, 7)
+        candidate_top = _fit_coating_layer_height(candidate, minimum, maximum, main)
+        if candidate_top is None:
+            continue
+        candidate_intervals = tuple((start, round(start + candidate, 7)) for start in roof_starts)
+        _, candidate_conflicts = _plan_top_coating_ranges(
+            candidate_intervals,
+            main=main,
+            minimum=minimum,
+            maximum=maximum,
+            top_layer=candidate_top,
+        )
+        if not candidate_conflicts:
+            exact.append(candidate)
+    exact.sort(key=lambda value: (round(abs(value - requested_thickness), 7), value))
+    return tuple(exact)
 
 
 def _allow_authored_layer_height(
@@ -850,9 +947,42 @@ def _align_project_coating_layers(
     native_settings = project
     if slicer_id == "PrusaSlicer" and project.get("config_containers"):
         native_settings = project["config_containers"][0]["configuration"]["print_settings"]
-    ranges = _plan_top_coating_ranges(
+    ranges, conflicts = _plan_top_coating_ranges(
         coating.top_intervals_mm, main=main, minimum=minimum, maximum=max_height, top_layer=layer_height,
     )
+    recommended = (
+        _recommend_exact_coating_thicknesses(
+            coating.top_intervals_mm,
+            requested_thickness=thickness,
+            main=main,
+            minimum=minimum,
+            maximum=max_height,
+        )
+        if conflicts
+        else ()
+    )
+    if conflicts:
+        log.warning(
+            "Stepped top coating has unaligned local roof endpoints within nozzle layer limits",
+            extra={
+                "event": "coating_stepped_roof_alignment_conflict",
+                "requested_thickness_mm": thickness,
+                "main_layer_height_mm": main,
+                "min_layer_height_mm": minimum,
+                "max_layer_height_mm": max_height,
+                "nozzle_mm": nozzle_mm,
+                "conflicts": [
+                    {
+                        "roof_start_z_mm": c.roof_start_z_mm,
+                        "target_end_z_mm": c.target_end_z_mm,
+                        "scheduled_end_z_mm": c.scheduled_end_z_mm,
+                        "deviation_mm": c.deviation_mm,
+                    }
+                    for c in conflicts
+                ],
+                "recommended_thicknesses_mm": list(recommended),
+            },
+        )
     bottom_layer_height = layer_height
     if coating.on_build_plate:
         bottom_layer_height = (
@@ -876,7 +1006,12 @@ def _align_project_coating_layers(
     finest = min(range_minimum, bottom_layer_height) if coating.on_build_plate else range_minimum
     if finest < main:
         _allow_authored_layer_height(native_settings, finest, layout, slicer_id)
-    return _CoatingLayerPlan(tuple(ranges), finest)
+    return _CoatingLayerPlan(
+        tuple(ranges),
+        finest,
+        conflicts=conflicts,
+        recommended_thicknesses_mm=recommended,
+    )
 
 
 class Slicer3MFWriter:
@@ -981,6 +1116,7 @@ class Slicer3MFWriter:
 
         self.output_path = output_path
         self.objects: list[_MeshExportEntry] = []
+        self.coating_layer_plan: _CoatingLayerPlan | None = None
         self.color_mode = color_mode
         self.printer_id = printer_id
         self.slicer = normalize_slicer_software_id(slicer)
@@ -1486,6 +1622,7 @@ class Slicer3MFWriter:
                 slicer_id=self.slicer, nozzle_mm=float(self.nozzle_size),
             )
             project_layout = read_project_layout(final_project, slicer_id=self.slicer)
+        self.coating_layer_plan = coating_layers
         effective_settings = composed_project["effective_settings"]
         placement = self._get_wipe_tower_placement(
             effective_settings=effective_settings,

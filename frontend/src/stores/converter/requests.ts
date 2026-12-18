@@ -1,4 +1,5 @@
 import type { ColorReplacementItem, LutColorEntry, PaletteEntry } from "../../api/types";
+import { normalizeCoatingHeightMm } from "../../constants/coating";
 import { svgHoleCompensationOptions } from "../../constants/svgHoleCompensation";
 import { computeAutoHeightMap, reliefHeightKey, toAbsoluteReliefHeightMap } from "../../utils/colorUtils";
 import type { SettingsState } from "../settingsStore";
@@ -55,7 +56,7 @@ function buildOutputParams(
     backing_output: spec.separateProject ? "separate_project" as const : "same_project" as const,
     enable_relief: spec.relief,
     enable_coating: state.enable_coating && !state.modelSurfaceEnabled,
-    coating_height_mm: state.coating_height_mm,
+    coating_height_mm: normalizeCoatingHeightMm(state.coating_height_mm),
     printer_id: settings.printerModel,
     slicer: settings.slicerSoftware,
     nozzle_size: settings.nozzleSize,

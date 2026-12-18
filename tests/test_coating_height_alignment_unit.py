@@ -101,7 +101,7 @@ def _simulate_layer_boundaries(
     project: dict,
     ranges_xml: bytes | None,
     total_height: float,
-) -> set[float]:
+) -> tuple[set[float], list[float]]:
     main = float(project["layer_height"])
     first = float(project["initial_layer_print_height"])
     ranges: list[tuple[float, float, float]] = []
@@ -115,12 +115,14 @@ def _simulate_layer_boundaries(
                 )
     z = first
     boundaries = {0.0, round(z, 6)}
+    steps = [first]
     while z < total_height - 1e-6:
-        sample_z = z + 0.005
+        sample_z = z + 1e-4
         step = next((h for lo, hi, h in ranges if lo <= sample_z < hi), main)
+        steps.append(step)
         z = round(z + step, 7)
         boundaries.add(round(z, 6))
-    return boundaries
+    return boundaries, steps
 
 
 class TestResolveCoatingHeightBounds:
@@ -202,9 +204,12 @@ class TestBottomCoatingLayerSelectionUnit:
 
 
 class TestMultiNozzleCoatingExportAlignment:
-    @pytest.mark.parametrize("coat_height,expected_first", [(0.16, 0.08), (0.20, 0.10)])
+    @pytest.mark.parametrize(
+        "coat_height,expected_first",
+        [(0.14, 0.14), (0.16, 0.08), (0.18, 0.09), (0.20, 0.10)],
+    )
     @pytest.mark.parametrize("face_mode", ["down", "up", "double"])
-    def test_02_nozzle_exports_016_and_020_safely_with_exact_z_alignment(
+    def test_02_nozzle_exports_new_heights_safely_with_exact_z_alignment(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
@@ -242,19 +247,20 @@ class TestMultiNozzleCoatingExportAlignment:
         assert first <= 0.14 + 1e-9
         if face_mode in {"down", "double"}:
             assert first == pytest.approx(expected_first)
-        if face_mode == "down":
-            assert project["initial_layer_infill_line_width"] == project["initial_layer_line_width"]
+        assert float(project["initial_layer_line_width"]) == pytest.approx(0.25)
+        assert float(project["initial_layer_infill_line_width"]) == pytest.approx(0.25)
 
         origin_z = float(ctx["scene"].bounds[0, 2])
         total_height = float(ctx["scene"].bounds[1, 2] - origin_z)
-        boundaries = _simulate_layer_boundaries(project, ranges_xml, total_height)
+        boundaries, steps = _simulate_layer_boundaries(project, ranges_xml, total_height)
+        assert all(0.04 - 1e-9 <= step <= 0.14 + 1e-9 for step in steps)
         for lo, hi in intervals:
             assert round(lo - origin_z, 6) in boundaries
             assert round(hi - origin_z, 6) in boundaries
         if face_mode in {"down", "double"}:
             assert round(coat_height + 0.08, 6) in boundaries
 
-    @pytest.mark.parametrize("coat_height", [0.16, 0.20])
+    @pytest.mark.parametrize("coat_height", [0.14, 0.16, 0.18, 0.20])
     @pytest.mark.parametrize("face_mode", ["down", "up", "double"])
     def test_04_nozzle_uses_single_first_layer_on_build_plate_and_aligns_body(
         self,
@@ -297,7 +303,8 @@ class TestMultiNozzleCoatingExportAlignment:
 
         origin_z = float(ctx["scene"].bounds[0, 2])
         total_height = float(ctx["scene"].bounds[1, 2] - origin_z)
-        boundaries = _simulate_layer_boundaries(project, ranges_xml, total_height)
+        boundaries, steps = _simulate_layer_boundaries(project, ranges_xml, total_height)
+        assert all(0.04 - 1e-9 <= step <= 0.28 + 1e-9 for step in steps)
         for lo, hi in intervals:
             assert round(lo - origin_z, 6) in boundaries
             assert round(hi - origin_z, 6) in boundaries

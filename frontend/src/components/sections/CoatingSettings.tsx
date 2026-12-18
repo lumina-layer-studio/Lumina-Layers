@@ -2,6 +2,7 @@ import {
   COATING_HEIGHT_STEP_MM,
   MAX_COATING_HEIGHT_MM,
   MIN_COATING_HEIGHT_MM,
+  normalizeCoatingHeightMm,
 } from "../../constants/coating";
 import { effectiveViewingFace } from "../../stores/converter/sources";
 import { useConverterStore } from "../../stores/converter";
@@ -38,6 +39,7 @@ export default function CoatingSettings() {
           max={MAX_COATING_HEIGHT_MM}
           step={COATING_HEIGHT_STEP_MM}
           unit="mm"
+          normalizeTextValue={normalizeCoatingHeightMm}
           onChange={setCoatingHeightMm}
         />
       )}

@@ -5,7 +5,10 @@ import {
   COATING_HEIGHT_STEP_MM,
   MAX_COATING_HEIGHT_MM,
   MIN_COATING_HEIGHT_MM,
+  normalizeCoatingHeightMm,
 } from "../constants/coating";
+import { buildFullRecipe, exportConverterRecipe } from "../recipe/exportRecipe";
+import { restoreConverterRecipe } from "../recipe/importRecipe";
 import { listGradientCardMaterials } from "../api/extractor";
 import { captureConversionParameters, normalizeConversionPreferences } from "../stores/conversionPreferences";
 import { useConverterStore } from "../stores/converter";
@@ -106,5 +109,54 @@ describe("coating toggle and thickness", () => {
         selectedPresetId: null,
       }).last,
     ).toBeNull();
+  });
+
+  it("normalizes typed 0.19 mm input, store setter, requests, preferences, and recipes to 0.20 mm", async () => {
+    useConverterStore.setState({ enable_coating: true, coating_height_mm: 0.08 });
+    render(<CoatingSettings />);
+
+    const input = screen.getByRole("textbox");
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "0.19" } });
+    fireEvent.blur(input);
+
+    expect(useConverterStore.getState().coating_height_mm).toBe(0.2);
+    expect(input).toHaveValue("0.20");
+
+    act(() => {
+      useConverterStore.getState().setCoatingHeightMm(0.15);
+    });
+    expect(useConverterStore.getState().coating_height_mm).toBe(0.16);
+    expect(normalizeCoatingHeightMm(0.17)).toBe(0.18);
+
+    const unquantizedState = {
+      ...useConverterStore.getState(),
+      lut_name: "colors",
+      enable_coating: true,
+      coating_height_mm: 0.19,
+    };
+    const source = buildConversionSourceParams(unquantizedState)!;
+    expect(buildGenerateParams(unquantizedState, DEFAULT_SETTINGS, source, undefined, undefined).coating_height_mm).toBe(0.2);
+    expect(buildBatchParams(unquantizedState, DEFAULT_SETTINGS, source).coating_height_mm).toBe(0.2);
+
+    const base = captureConversionParameters(unquantizedState);
+    expect(base.coating_height_mm).toBe(0.2);
+    expect(
+      normalizeConversionPreferences({
+        last: { ...base, coating_height_mm: 0.19 },
+        presets: [],
+        selectedPresetId: null,
+      }).last?.coating_height_mm,
+    ).toBe(0.2);
+
+    const exported = exportConverterRecipe(unquantizedState, DEFAULT_SETTINGS);
+    expect(exported.coating.coating_height_mm).toBe(0.2);
+    const fullRecipe = await buildFullRecipe(
+      { ...exported, coating: { enable_coating: true, coating_height_mm: 0.19 } },
+      { width: 2, height: 2, mime_type: "image/png" },
+      { primary: { filename: "a.png", mime_type: "image/png", byte_size: 1, encoding: "base64", payload_b64: "YQ==" } },
+    );
+    const restored = restoreConverterRecipe(fullRecipe, []).state;
+    expect(restored.coating_height_mm).toBe(0.2);
   });
 });

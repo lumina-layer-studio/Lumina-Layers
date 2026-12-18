@@ -161,6 +161,10 @@ _library_store_cache: tuple[str, LibraryStore] | None = None
 def get_library_store() -> LibraryStore | None:
     """FastAPI dependency: return the local LibraryStore or None when disabled.
     FastAPI 依赖注入：返回本地作品库实例；当显式禁用时返回 None。
+
+    Converts corrupted library.json or incompatible schema versions into structured
+    actionable HTTP 503/409 responses instead of unhandled 500 errors, preserving
+    the on-disk evidence untouched.
     """
     global _library_store_cache
     if is_library_disabled():
@@ -169,7 +173,50 @@ def get_library_store() -> LibraryStore | None:
     with _library_store_lock:
         if _library_store_cache is not None and _library_store_cache[0] == root:
             return _library_store_cache[1]
-        store = LibraryStore(root)
+        try:
+            store = LibraryStore(root)
+        except Exception as exc:
+            from fastapi import HTTPException
+            from core.library.store import (
+                LibraryBoundaryError,
+                LibraryError,
+                LibraryVersionIncompatibleError,
+            )
+
+            if isinstance(exc, LibraryVersionIncompatibleError):
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "status": "error",
+                        "code": "library_version_incompatible",
+                        "recoverable": True,
+                        "message": str(exc),
+                        "recovery_hint": "请升级 Lumina Studio 至最新版本以写入该作品库，或使用「另存为」保留当前作品。",
+                    },
+                ) from exc
+            if isinstance(exc, LibraryBoundaryError):
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "status": "error",
+                        "code": "library_boundary_error",
+                        "recoverable": True,
+                        "message": str(exc),
+                        "recovery_hint": "请检查作品库目录是否存在符号链接或越界路径，修复后重试。",
+                    },
+                ) from exc
+            if isinstance(exc, LibraryError):
+                raise HTTPException(
+                    status_code=503,
+                    detail={
+                        "status": "error",
+                        "code": "library_corrupted",
+                        "recoverable": True,
+                        "message": str(exc),
+                        "recovery_hint": "本地作品库 library.json 或索引已损坏且已保留现场未覆盖；请备份并修复/移走损坏文件，或使用「另存为」紧急保存当前作品。",
+                    },
+                ) from exc
+            raise
         _library_store_cache = (root, store)
         return store
 

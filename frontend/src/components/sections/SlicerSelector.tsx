@@ -1,8 +1,9 @@
 import ButtonContent from "../ui/ButtonContent";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useSlicerStore } from "../../stores/slicerStore";
+import { useSlicerStore, type SlicerLaunchContext } from "../../stores/slicerStore";
 import { useConverterStore } from "../../stores/converter";
+import { useProjectUi } from "../../project/controller";
 import type { GeneratedArtifactHandler } from "../../stores/converter/types";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useI18n } from "../../i18n/context";
@@ -374,7 +375,18 @@ export default function SlicerSelector({
       const path = isUrl ? source.split(/[?#]/, 1)[0] : source;
       // Registry URLs carry opaque IDs. Local paths and named URLs must end in .3mf.
       if (!/\.3mf$/i.test(path) && !/^\/api\/files\/[\w-]+$/.test(path)) return;
-      void launchSlicer(source, activeSlicerId);
+      const conv = useConverterStore.getState();
+      const projUi = useProjectUi.getState();
+      const launchMode = conv.enable_cloisonne
+        ? "cloisonne"
+        : String(conv.modeling_mode || "flat");
+      const launchContext: SlicerLaunchContext = {
+        mode: launchMode,
+        ...(projUi.activeWorkId ? { workId: projUi.activeWorkId } : {}),
+        ...(conv.sessionId ? { taskId: conv.sessionId } : {}),
+        ...(projUi.name && projUi.name !== "Untitled" ? { title: projUi.name } : {}),
+      };
+      void launchSlicer(source, activeSlicerId, launchContext);
       handleArtifactAction();
     };
     if (launchArtifactSource) {

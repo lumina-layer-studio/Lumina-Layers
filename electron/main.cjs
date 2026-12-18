@@ -419,8 +419,8 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on("second-instance", (_event, argv, _cwd, data) => {
-    if (data?.projectOpen === undefined) projectsHost.enqueueArgv(argv);
-    else projectsHost.enqueueProject(data.projectOpen);
+    if (data?.projectOpen === undefined) void projectsHost.enqueueArgv(argv, { isColdStart: false });
+    else void projectsHost.enqueueProject(data.projectOpen, { isColdStart: false });
     if (data?.imageImport === undefined) void launcherBridge.enqueueArgv(argv, { isColdStart: false });
     else if (data.imageImport) void launcherBridge.processImageImportRequest(data.imageImport, { isColdStart: false });
     if (win) {
@@ -466,6 +466,8 @@ const projectsHost = createProjectsHost({
   getWindow: () => win,
   getTrustedUrl: () => trustedMainFrameUrl,
   getInstanceId: () => backendEndpoint?.instanceId ?? null,
+  getSessionNonce: () => launcherBridge.sessionNonce,
+  getLibraryId: () => launcherBridge.getLibraryId(),
   isForbiddenSaveTarget: (target) => launcherBridge.isForbiddenSaveTarget(target),
   onExternalSaved: (payload) => launcherBridge.indexExternalSave(payload),
 });
@@ -757,20 +759,64 @@ function createWindow() {
       item.setSavePath(savePath);
       const downloadUrl = item.getURL();
       const suggestedFilename = item.getFilename();
-      const isTrustedAppDownload = Boolean(
-        (backendEndpoint?.origin && downloadUrl.startsWith(`${backendEndpoint.origin}/`)) ||
-        downloadUrl.startsWith(`${FRONTEND_URL}/`) ||
-        downloadUrl.startsWith(`blob:${FRONTEND_URL}/`),
-      );
+      let isTrustedAppDownload = false;
+      let downloadFileId = null;
+      try {
+        const parsedUrl = downloadUrl.startsWith("blob:")
+          ? new URL(downloadUrl.slice(5))
+          : new URL(downloadUrl);
+        if (
+          (backendEndpoint?.origin && parsedUrl.origin === backendEndpoint.origin) ||
+          parsedUrl.origin === FRONTEND_URL
+        ) {
+          isTrustedAppDownload = true;
+          const fileMatch = /^\/api\/files\/([A-Za-z0-9_-]+)$/.exec(parsedUrl.pathname);
+          if (fileMatch) downloadFileId = fileMatch[1];
+        }
+      } catch (_) {
+        isTrustedAppDownload = false;
+      }
       if (isTrustedAppDownload) {
         item.once("done", (_doneEvent, state) => {
           if (state !== "completed") return;
           const finalPath = item.getSavePath() || savePath;
-          void launcherBridge.indexExternalSave({
-            externalPath: finalPath,
-            via: "electron_download",
-            title: path.basename(suggestedFilename || finalPath, path.extname(suggestedFilename || finalPath)),
-          }).catch(() => {});
+          // Freeze content identity immediately upon download completion via single-fd SHA-256
+          void (async () => {
+            let expectedSha256 = null;
+            try {
+              const { createHash } = require("node:crypto");
+              const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+              const fh = await fs.promises.open(finalPath, flags);
+              try {
+                const st = await fh.stat();
+                if (st.isFile() && st.size <= 512 * 1024 * 1024) {
+                  const hasher = createHash("sha256");
+                  const buf = Buffer.allocUnsafe(Math.min(st.size || 1, 1024 * 1024));
+                  let pos = 0;
+                  while (pos < st.size) {
+                    const { bytesRead } = await fh.read(buf, 0, Math.min(buf.length, st.size - pos), pos);
+                    if (bytesRead <= 0) break;
+                    hasher.update(buf.subarray(0, bytesRead));
+                    pos += bytesRead;
+                  }
+                  if (pos === st.size) {
+                    expectedSha256 = hasher.digest("hex");
+                  }
+                }
+              } finally {
+                await fh.close();
+              }
+            } catch (_) {
+              expectedSha256 = null;
+            }
+            await launcherBridge.indexExternalSave({
+              externalPath: finalPath,
+              via: "electron_download",
+              title: path.basename(suggestedFilename || finalPath, path.extname(suggestedFilename || finalPath)),
+              ...(expectedSha256 ? { expectedSha256 } : {}),
+              ...(downloadFileId ? { summary: { downloadFileId } } : {}),
+            });
+          })().catch(() => {});
         });
       }
     } else {
@@ -1087,17 +1133,28 @@ ipcMain.handle("pick-workshop-image", async (event) => {
 //  App lifecycle
 // ═══════════════════════════════════════════════════════════
 
+let pendingWritesFlushedOnQuit = false;
 app.on("before-quit", (event) => {
   if (!isQuitting && win && !win.isDestroyed()) {
     event.preventDefault();
     void confirmQuit();
+    return;
+  }
+  if (!pendingWritesFlushedOnQuit && launcherBridge.hasPendingWrites()) {
+    event.preventDefault();
+    pendingWritesFlushedOnQuit = true;
+    void Promise.race([
+      launcherBridge.flushPendingWrites(),
+      new Promise((resolve) => setTimeout(resolve, 3000)),
+    ]).finally(() => {
+      app.quit();
+    });
   }
 });
 
 app.on("will-quit", () => {
   killAllChildren();
   launcherBridge.removeInstanceLivenessSync();
-  void launcherBridge.flushPendingWrites();
   void communityVault?.close();
 });
 
@@ -1201,7 +1258,7 @@ app.whenReady().then(async () => {
       logErr(`Library instance liveness publish failed: ${error.message}`);
     });
     if (launchProject) {
-      projectsHost.enqueueProject(launchProject);
+      void projectsHost.enqueueProject(launchProject, { isColdStart: true });
     }
     if (launchImageImport) {
       void launcherBridge.processImageImportRequest(launchImageImport, { isColdStart: true });

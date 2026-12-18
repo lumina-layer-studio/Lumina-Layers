@@ -269,14 +269,14 @@ class PostgresFileRegistryBackend(FileRegistry):
         return self._cleanup_entries([file_id], expire_failed_session_bound=True)
 
     def clear_all(self) -> int:
-        """清除所有注册文件并删除磁盘文件，返回清理数量（保留活跃切片副本）。"""
+        """清除所有注册文件并删除磁盘文件，返回清理数量（保留活跃切片副本与跨实例读租约）。"""
         now = self._now()
         with self._engine.begin() as conn:
             rows = conn.execute(
                 select(_FILES.c.id).where(
                     or_(
                         _FILES.c.purpose.is_(None),
-                        _FILES.c.purpose != "slicer_working_copy",
+                        _FILES.c.purpose.notin_(("slicer_working_copy", "read_lease")),
                         _FILES.c.expires_at.is_(None),
                         _FILES.c.expires_at <= now,
                     )
@@ -328,25 +328,82 @@ class PostgresFileRegistryBackend(FileRegistry):
 
     @contextmanager
     def read_lease(self, path: str) -> Iterator[None]:
-        """Hold a transient local read lease on *path* coordinated with DB cleanup."""
+        """Hold a cross-instance DB-backed read lease on *path* bound to its original physical key."""
         key = self._path_key(path)
-        with self._path_lock(key), self._lock:
-            self._local_leases[key] = self._local_leases.get(key, 0) + 1
+        lease_uuid = uuid.uuid4()
+        now = self._now()
+        lease_ttl_seconds = 600
+        with self._path_lock(key):
+            with self._lock:
+                self._local_leases[key] = self._local_leases.get(key, 0) + 1
+            with self._engine.begin() as conn:
+                self._lock_path(conn, key)
+                conn.execute(
+                    insert(_FILES).values(
+                        id=lease_uuid,
+                        session_id=None,
+                        owner_id=None,
+                        storage_kind="local",
+                        storage_key=path,
+                        physical_path=os.path.normcase(os.path.realpath(path)),
+                        physical_key=key,
+                        pending_unlinks=[],
+                        filename=os.path.basename(path) or "lease",
+                        lifecycle="ephemeral",
+                        delete_on_cleanup=False,
+                        is_public=False,
+                        purpose="read_lease",
+                        created_at=now,
+                        expires_at=self._expiry_from(now, lease_ttl_seconds),
+                        ttl_seconds=lease_ttl_seconds,
+                    )
+                )
         try:
             yield
         finally:
-            pending_to_unlink: set[str] | None = None
+            pending_to_unlink: set[str] = set()
+            should_unlink = False
             with self._path_lock(key):
                 with self._lock:
                     count = self._local_leases.get(key, 0)
                     if count <= 1:
                         self._local_leases.pop(key, None)
-                        pending_to_unlink = self._local_pending_unlinks.pop(key, None)
+                        local_deferred = self._local_pending_unlinks.pop(key, None)
+                        if local_deferred:
+                            pending_to_unlink.update(local_deferred)
+                        still_locally_leased = False
                     else:
                         self._local_leases[key] = count - 1
-            if pending_to_unlink:
-                for deferred in sorted(pending_to_unlink):
-                    self.unlink_if_unreferenced(deferred)
+                        still_locally_leased = True
+
+                with self._engine.begin() as conn:
+                    self._lock_path(conn, key)
+                    lease_row = self._select_file(conn, lease_uuid)
+                    if lease_row is not None:
+                        db_pending = set(lease_row._mapping["pending_unlinks"] or ())
+                        pending_to_unlink.update(db_pending)
+                    sibling = next(self._reference_rows(conn, {key}, exclude=lease_uuid), None)
+                    if sibling and pending_to_unlink:
+                        other = sibling[1]
+                        conn.execute(
+                            update(_FILES)
+                            .where(_FILES.c.id == other.id)
+                            .values(
+                                pending_unlinks=sorted(
+                                    pending_to_unlink.union(other.pending_unlinks or ())
+                                ),
+                            )
+                        )
+                    elif still_locally_leased and pending_to_unlink:
+                        with self._lock:
+                            self._local_pending_unlinks.setdefault(key, set()).update(pending_to_unlink)
+                    else:
+                        should_unlink = bool(pending_to_unlink)
+                    conn.execute(delete(_FILES).where(_FILES.c.id == lease_uuid))
+
+                if should_unlink and pending_to_unlink:
+                    # Strictly verify against the ORIGINAL physical key (never re-derive key from path!)
+                    self._unlink_registered_names(pending_to_unlink, key)
 
     def try_delete_unreferenced(self, path: str) -> bool:
         """Delete *path* only when unprotected and unreferenced by both local leases and DB."""
@@ -373,8 +430,8 @@ class PostgresFileRegistryBackend(FileRegistry):
                     return False
                 return self._delete_path(path)
 
-    def unlink_if_unreferenced(self, path: str) -> bool:
-        key = self._path_key(path)
+    def unlink_if_unreferenced(self, path: str, *, expected_key: str | None = None) -> bool:
+        key = expected_key or self._path_key(path)
         with self._path_lock(key):
             with self._lock:
                 if key in self._local_leases:

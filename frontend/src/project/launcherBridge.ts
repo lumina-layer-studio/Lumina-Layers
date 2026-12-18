@@ -29,6 +29,14 @@ export interface NativeLibraryBridge {
 export interface ImageImportHandlers {
   hasUnsavedChanges?: () => boolean;
   confirmDiscardUnsaved?: (payload: NativeImageImportPayload) => Promise<boolean>;
+  /**
+   * Optional unified guard wrapper (e.g. ProjectWorkspace's `guard`) so unsaved confirmation,
+   * image decoding, and workspace replacement execute inside ONE mutually exclusive flow.
+   */
+  runProtectedImport?: (
+    payload: NativeImageImportPayload,
+    execute: () => Promise<{ workId?: string } | void>,
+  ) => Promise<{ accepted: boolean; result?: { workId?: string } | void }>;
   openDraftFromImage: (payload: NativeImageImportPayload) => Promise<{ workId?: string } | void>;
 }
 
@@ -59,6 +67,27 @@ export function attachLauncherImageImportBridge(
     serialQueue = serialQueue.catch(() => {}).then(async () => {
       if (!active) return;
       try {
+        if (handlers.runProtectedImport) {
+          if (handlers.hasUnsavedChanges?.()) {
+            await bridge.progress(payload.requestId, "awaiting-user");
+          }
+          const outcome = await handlers.runProtectedImport(payload, async () => {
+            await bridge.progress(payload.requestId, "opening");
+            return handlers.openDraftFromImage(payload);
+          });
+          if (!outcome.accepted) {
+            await bridge.complete(payload.requestId, "cancelled", {
+              workId: payload.workId,
+              code: "user_cancelled_unsaved",
+            });
+            return;
+          }
+          await bridge.complete(payload.requestId, "opened", {
+            workId: outcome.result?.workId || payload.workId,
+          });
+          return;
+        }
+
         if (handlers.hasUnsavedChanges?.()) {
           await bridge.progress(payload.requestId, "awaiting-user");
           const approved = handlers.confirmDiscardUnsaved

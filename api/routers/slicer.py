@@ -32,6 +32,7 @@ from core.library.store import (
     LibraryBoundaryError,
     LibraryObjectConflictError,
     LibraryStore,
+    _sanitize_stem,
 )
 from core.slicer import (
     DetectedSlicer,
@@ -183,23 +184,47 @@ def _create_launch_copy(
     registry: FileRegistry,
     *,
     display_name: str | None = None,
+    library_store: LibraryStore | None = None,
+    asset_id: str | None = None,
 ) -> str:
-    """Legacy fallback when local library is explicitly disabled: copy from output path."""
-    stem, ext = os.path.splitext(os.path.basename(display_name or file_path))
-    if not ext:
-        ext = os.path.splitext(os.path.basename(file_path))[1] or ".3mf"
-    fd, launch_copy_path = tempfile.mkstemp(
-        prefix=f"{stem}_launch_",
-        suffix=ext,
-        dir=TEMP_DIR,
-    )
-    os.close(fd)
-    try:
-        shutil.copyfile(file_path, launch_copy_path)
-        os.chmod(launch_copy_path, 0o644)
-    except OSError:
-        _remove_launch_copy(launch_copy_path)
-        raise
+    """Create a byte-verified, isolated `.3mf` working copy for an external slicer.
+
+    When *library_store* and *asset_id* are provided, delegates directly to
+    ``LibraryStore.create_isolated_slicer_copy(..., verify_3mf_zip=True)`` so direct launch
+    and library reopen share one unified verification and copy path.
+    When the local library is explicitly disabled, copies from *file_path* while forcing
+    the verified `.3mf` extension (never taking the extension from *display_name*).
+    """
+    if library_store is not None and asset_id is not None:
+        launch_copy_path = str(
+            library_store.create_isolated_slicer_copy(
+                asset_id,
+                target_dir=TEMP_DIR,
+                display_name=display_name,
+                allowed_formats=("3mf",),
+                allowed_kinds=("model",),
+                verify_3mf_zip=True,
+            )
+        )
+    else:
+        src_ext = os.path.splitext(os.path.basename(file_path))[1].lower()
+        forced_ext = src_ext if src_ext in _ALLOWED_SLICER_LAUNCH_SUFFIXES else ".3mf"
+        raw_prefix = (display_name or "").strip() or os.path.splitext(os.path.basename(file_path))[0]
+        stem = _sanitize_stem(raw_prefix)
+        fd, launch_copy_path = tempfile.mkstemp(
+            prefix=f"{stem}_launch_",
+            suffix=forced_ext,
+            dir=TEMP_DIR,
+        )
+        os.close(fd)
+        try:
+            shutil.copyfile(file_path, launch_copy_path)
+            if not verify_3mf_archive(launch_copy_path):
+                raise LibraryBoundaryError("3MF file failed archive integrity verification")
+            os.chmod(launch_copy_path, 0o644)
+        except Exception:
+            _remove_launch_copy(launch_copy_path)
+            raise
 
     try:
         register_slicer_working_copy(registry, launch_copy_path, session_prefix="slicer-launch")
@@ -438,12 +463,37 @@ def launch_slicer_endpoint(
                     ).model_dump(),
                 )
 
-            # Idempotency guard: if this op_id was already dispatched, do NOT relaunch blindly
-            if request.op_id and delivery.dispatch_state == "dispatched":
+            # P1-2: Atomically claim launch rights BEFORE probing/copying/launching to prevent double-launch
+            claim_outcome, claimed_delivery = library_store.try_claim_delivery_dispatch(
+                delivery.op_id,
+                slicer=request.slicer_id,
+            )
+            if claimed_delivery is not None:
+                delivery = claimed_delivery
+                delivery_payload = delivery.to_dict()
+            if claim_outcome == "already_dispatched":
                 return SlicerLaunchResponse(
                     status="success",
                     message="该交付已发送至切片软件，未重复启动。",
                     library_delivery=delivery_payload,
+                )
+            if claim_outcome == "in_progress":
+                return JSONResponse(
+                    status_code=409,
+                    content=SlicerLaunchResponse(
+                        status="error",
+                        message="该交付正在启动切片软件，请勿重复提交。",
+                        library_delivery=delivery_payload,
+                    ).model_dump(),
+                )
+            if claim_outcome == "dispatch_unknown":
+                return JSONResponse(
+                    status_code=409,
+                    content=SlicerLaunchResponse(
+                        status="error",
+                        message="上次启动切片软件的结果未知，已阻止自动重复启动。",
+                        library_delivery=delivery_payload,
+                    ).model_dump(),
                 )
 
         # Get fresh slicer list (even if slicer is missing, canonical original is already saved!)
@@ -461,22 +511,20 @@ def launch_slicer_endpoint(
                 ).model_dump(),
             )
 
-        # Derive isolated working copy FROM THE VERIFIED READY CANONICAL ORIGINAL when library is enabled!
+        # Derive byte-verified isolated working copy via unified LibraryStore path (same as reopen!)
         try:
-            if library_store is not None and delivery is not None:
-                canonical_path, asset_title = library_store.resolve_managed_asset_path(
-                    delivery.asset_id,
-                    allowed_formats=("3mf",),
-                    allowed_kinds=("model",),
-                    verify_3mf_zip=False,
-                )
-                launch_file_path = _create_launch_copy(
-                    str(canonical_path),
-                    registry,
-                    display_name=request.title or asset_title,
-                )
-            else:
-                launch_file_path = _create_launch_copy(source_file_path, registry, display_name=request.title)
+            copy_source_path = (
+                str(library_store.root / delivery.managed_relpath)
+                if library_store is not None and delivery is not None and delivery.managed_relpath
+                else source_file_path
+            )
+            launch_file_path = _create_launch_copy(
+                copy_source_path,
+                registry,
+                display_name=request.title,
+                library_store=library_store,
+                asset_id=delivery.asset_id if delivery is not None else None,
+            )
         except LibraryBoundaryError as exc:
             delivery_payload = _safe_update_dispatch_state(
                 library_store, delivery, "launch_failed", request.slicer_id

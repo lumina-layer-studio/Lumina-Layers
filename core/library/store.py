@@ -34,10 +34,17 @@ from core.library.paths import (
     LIBRARY_SCHEMA_VERSION,
     assert_non_overlapping_library_root,
     ensure_no_reparse_point_in_ancestors,
+    ensure_safe_directory,
     is_path_inside_root,
     open_verified_regular_file,
     resolve_library_cache_dir,
     resolve_library_root,
+    safe_link_in_dirs,
+    safe_listdir_names,
+    safe_lstat_in_dir,
+    safe_open_in_dir,
+    safe_replace_in_dirs,
+    safe_unlink_in_dir,
     validate_safe_extension,
     validate_sha256,
     validate_single_segment_uuid,
@@ -207,6 +214,10 @@ class LibraryObjectConflictError(LibraryError):
     """Raised when a managed object or opId conflicts with an existing or deleting state."""
 
 
+class LibraryTransientConflictError(LibraryObjectConflictError):
+    """Raised when an object is transiently owned by another live writer and should be retried."""
+
+
 @dataclass(frozen=True)
 class DeliveryRecordResult:
     """Result returned after committing a managed or external delivery."""
@@ -264,14 +275,66 @@ def _write_all_fd(fd: int, encoded: bytes) -> None:
     os.fsync(fd)
 
 
-def _atomic_write_json(target: Path, payload: dict[str, Any], *, root: Path | None = None) -> None:
+def _atomic_write_json(
+    target: Path,
+    payload: dict[str, Any],
+    *,
+    root: Path | None = None,
+    parent_identity: tuple[int, int] | None = None,
+    temp_name_prefix: str | None = None,
+) -> None:
     """Write JSON exclusively to a temp file in the same dir, fsync, and replace."""
-    if root is not None:
-        ensure_no_reparse_point_in_ancestors(target.parent, root)
-        ensure_no_reparse_point_in_ancestors(target, root)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = target.parent / f".{target.name}.{uuid.uuid4().hex}.tmp"
     encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    tmp_name = (
+        f"{temp_name_prefix}.{uuid.uuid4().hex}.tmp"
+        if temp_name_prefix
+        else f".{target.name}.{uuid.uuid4().hex}.tmp"
+    )
+    if root is not None:
+        resolved_parent_id = ensure_safe_directory(
+            target.parent,
+            root=root,
+            expected_identity=parent_identity,
+            create=parent_identity is None,
+        )
+        fd = safe_open_in_dir(
+            target.parent,
+            tmp_name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+            0o600,
+            root=root,
+            expected_identity=resolved_parent_id,
+        )
+        try:
+            try:
+                _write_all_fd(fd, encoded)
+            finally:
+                os.close(fd)
+            safe_replace_in_dirs(
+                target.parent,
+                tmp_name,
+                target.parent,
+                target.name,
+                root=root,
+                src_identity=resolved_parent_id,
+                dst_identity=resolved_parent_id,
+            )
+        except Exception:
+            try:
+                safe_unlink_in_dir(
+                    target.parent,
+                    tmp_name,
+                    root=root,
+                    expected_identity=resolved_parent_id,
+                    missing_ok=True,
+                )
+            except (OSError, ValueError):
+                pass
+            raise
+        return
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.parent / tmp_name
     fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         try:
@@ -287,13 +350,55 @@ def _atomic_write_json(target: Path, payload: dict[str, Any], *, root: Path | No
         raise
 
 
-def _create_json_exclusive(target: Path, payload: dict[str, Any], *, root: Path | None = None) -> bool:
+def _create_json_exclusive(
+    target: Path,
+    payload: dict[str, Any],
+    *,
+    root: Path | None = None,
+    parent_identity: tuple[int, int] | None = None,
+) -> bool:
     """Create *target* exclusively (O_CREAT | O_EXCL). Returns False if it already exists."""
-    if root is not None:
-        ensure_no_reparse_point_in_ancestors(target.parent, root)
-        ensure_no_reparse_point_in_ancestors(target, root)
-    target.parent.mkdir(parents=True, exist_ok=True)
     encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if root is not None:
+        resolved_parent_id = ensure_safe_directory(
+            target.parent,
+            root=root,
+            expected_identity=parent_identity,
+            create=parent_identity is None,
+        )
+        try:
+            fd = safe_open_in_dir(
+                target.parent,
+                target.name,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                0o600,
+                root=root,
+                expected_identity=resolved_parent_id,
+            )
+        except FileExistsError:
+            return False
+        try:
+            _write_all_fd(fd, encoded)
+        except Exception:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            try:
+                safe_unlink_in_dir(
+                    target.parent,
+                    target.name,
+                    root=root,
+                    expected_identity=resolved_parent_id,
+                    missing_ok=True,
+                )
+            except (OSError, ValueError):
+                pass
+            raise
+        os.close(fd)
+        return True
+
+    target.parent.mkdir(parents=True, exist_ok=True)
     try:
         fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
@@ -314,10 +419,32 @@ def _create_json_exclusive(target: Path, payload: dict[str, Any], *, root: Path 
     return True
 
 
-def _acquire_file_lock(lock_path: Path, *, blocking: bool) -> int | None:
+def _acquire_file_lock(
+    lock_path: Path,
+    *,
+    blocking: bool,
+    root: Path | None = None,
+    parent_identity: tuple[int, int] | None = None,
+) -> int | None:
     """Acquire a cross-process OS advisory lock on *lock_path*. Returns fd or None."""
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    if root is not None:
+        resolved_parent_id = ensure_safe_directory(
+            lock_path.parent,
+            root=root,
+            expected_identity=parent_identity,
+            create=parent_identity is None,
+        )
+        fd = safe_open_in_dir(
+            lock_path.parent,
+            lock_path.name,
+            os.O_RDWR | os.O_CREAT,
+            0o600,
+            root=root,
+            expected_identity=resolved_parent_id,
+        )
+    else:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         if os.name == "nt":
             mode = msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK
@@ -354,23 +481,31 @@ def _release_file_lock(fd: int) -> None:
             pass
 
 
-def _stream_copy_and_hash(source: Path, dest_tmp: Path) -> tuple[str, int, str]:
-    """Copy *source* into a brand-new *dest_tmp* while computing SHA-256, size, and source file_id.
-
-    Never creates hard links; always writes an independent file and calls fsync.
-    """
-    src_fd, src_st = open_verified_regular_file(source)
-    source_file_id = f"{src_st.st_dev}:{src_st.st_ino}"
+def _stream_copy_fd_and_hash(
+    src_fd: int,
+    dest_dir: Path,
+    dest_name: str,
+    *,
+    root: Path,
+    dest_identity: tuple[int, int],
+) -> tuple[str, int]:
+    """Stream-copy from an already-opened *src_fd* into a verified managed dir entry with fsync."""
+    os.lseek(src_fd, 0, os.SEEK_SET)
     hasher = hashlib.sha256()
     total = 0
-    dst_fd = -1
+    dst_fd = safe_open_in_dir(
+        dest_dir,
+        dest_name,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+        0o600,
+        root=root,
+        expected_identity=dest_identity,
+    )
     try:
-        dst_fd = os.open(dest_tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(src_fd, "rb", closefd=True) as src_fh, os.fdopen(dst_fd, "wb", closefd=True) as dst_fh:
-            src_fd = -1
+        with os.fdopen(dst_fd, "wb", closefd=True) as dst_fh:
             dst_fd = -1
             while True:
-                chunk = src_fh.read(_COPY_CHUNK_BYTES)
+                chunk = os.read(src_fd, _COPY_CHUNK_BYTES)
                 if not chunk:
                     break
                 hasher.update(chunk)
@@ -379,26 +514,50 @@ def _stream_copy_and_hash(source: Path, dest_tmp: Path) -> tuple[str, int, str]:
             dst_fh.flush()
             os.fsync(dst_fh.fileno())
     except Exception:
-        if src_fd >= 0:
-            os.close(src_fd)
         if dst_fd >= 0:
             os.close(dst_fd)
         try:
-            dest_tmp.unlink(missing_ok=True)
-        except OSError:
+            safe_unlink_in_dir(
+                dest_dir,
+                dest_name,
+                root=root,
+                expected_identity=dest_identity,
+                missing_ok=True,
+            )
+        except (OSError, ValueError):
             pass
         raise
-    return hasher.hexdigest(), total, source_file_id
+    return hasher.hexdigest(), total
+
+
+def _hash_open_fd(src_fd: int, *, max_bytes: int | None = None) -> tuple[str | None, int]:
+    """Hash an already-opened file descriptor from offset 0 and rewind it afterward."""
+    st = os.fstat(src_fd)
+    if max_bytes is not None and st.st_size > max_bytes:
+        os.lseek(src_fd, 0, os.SEEK_SET)
+        return None, st.st_size
+    os.lseek(src_fd, 0, os.SEEK_SET)
+    hasher = hashlib.sha256()
+    total = 0
+    while True:
+        chunk = os.read(src_fd, _COPY_CHUNK_BYTES)
+        if not chunk:
+            break
+        hasher.update(chunk)
+        total += len(chunk)
+    os.lseek(src_fd, 0, os.SEEK_SET)
+    return hasher.hexdigest(), total
 
 
 def _hash_verified_file(
     path: Path,
     *,
     root: Path | None = None,
+    parent_identity: tuple[int, int] | None = None,
     max_bytes: int | None = _MAX_EXTERNAL_HASH_BYTES,
 ) -> tuple[str | None, int, float, str]:
     """Open *path* once (single handle), stat it, and stream SHA-256 if within *max_bytes*."""
-    fd, st = open_verified_regular_file(path, root=root)
+    fd, st = open_verified_regular_file(path, root=root, parent_identity=parent_identity)
     file_id = f"{st.st_dev}:{st.st_ino}"
     if max_bytes is not None and st.st_size > max_bytes:
         os.close(fd)
@@ -477,6 +636,7 @@ class LibraryStore:
         self.trash_dir = self.root / "trash"
         self.db_path = self.root / "index.sqlite3"
         self.meta_path = self.root / "library.json"
+        self._dir_identities: dict[Path, tuple[int, int]] = {}
         self._ensure_layout()
         self._initialize_identity_and_database()
         self.cache_dir = resolve_library_cache_dir(self.library_id, cache_root)
@@ -486,18 +646,58 @@ class LibraryStore:
             pass
 
     def _ensure_layout(self) -> None:
-        self.root.mkdir(parents=True, exist_ok=True)
-        ensure_no_reparse_point_in_ancestors(self.root, self.root)
-        for subdir in (
-            self.objects_dir,
-            self.pending_dir,
-            self.staging_dir,
-            self.quarantine_dir,
-            self.locks_dir,
-            self.trash_dir,
-        ):
-            subdir.mkdir(parents=True, exist_ok=True)
-            ensure_no_reparse_point_in_ancestors(subdir, self.root)
+        try:
+            root_id = ensure_safe_directory(self.root, root=self.root, create=True)
+            self._dir_identities[self.root] = root_id
+            for subdir in (
+                self.objects_dir,
+                self.pending_dir,
+                self.staging_dir,
+                self.quarantine_dir,
+                self.locks_dir,
+                self.trash_dir,
+            ):
+                self._dir_identities[subdir] = ensure_safe_directory(
+                    subdir,
+                    root=self.root,
+                    create=True,
+                )
+        except ValueError as exc:
+            raise LibraryBoundaryError(str(exc)) from exc
+
+    def _verify_dir(self, dir_path: Path, *, create: bool = False) -> tuple[int, int]:
+        """Verify bound identity of *self.root* and *dir_path* (rejecting post-init replacement)."""
+        try:
+            root_bound = self._dir_identities.get(self.root)
+            ensure_safe_directory(self.root, root=self.root, expected_identity=root_bound, create=False)
+            if dir_path == self.root:
+                return root_bound or ensure_safe_directory(self.root, root=self.root, create=False)
+            for top_dir in (
+                self.objects_dir,
+                self.pending_dir,
+                self.staging_dir,
+                self.quarantine_dir,
+                self.locks_dir,
+                self.trash_dir,
+            ):
+                if dir_path == top_dir:
+                    return ensure_safe_directory(
+                        top_dir,
+                        root=self.root,
+                        expected_identity=self._dir_identities.get(top_dir),
+                        create=False,
+                    )
+                if dir_path.is_relative_to(top_dir):
+                    ensure_safe_directory(
+                        top_dir,
+                        root=self.root,
+                        expected_identity=self._dir_identities.get(top_dir),
+                        create=False,
+                    )
+                    return ensure_safe_directory(dir_path, root=self.root, create=create)
+            return ensure_safe_directory(dir_path, root=self.root, create=create)
+        except (ValueError, FileNotFoundError) as exc:
+            raise LibraryBoundaryError(str(exc)) from exc
 
     def _validate_op_id(self, op_id: str | None) -> str:
         if op_id is None:
@@ -519,8 +719,8 @@ class LibraryStore:
     def _claim_op(self, op_id: str, *, blocking: bool) -> Iterator[bool]:
         """Acquire an exclusive in-process + cross-process lock for *op_id*."""
         valid_op_id = self._validate_op_id(op_id)
+        locks_id = self._verify_dir(self.locks_dir)
         lock_path = self.locks_dir / f"{valid_op_id}.lock"
-        ensure_no_reparse_point_in_ancestors(lock_path, self.root)
 
         with self._active_ops_lock:
             if valid_op_id in self._inprocess_ops:
@@ -532,7 +732,12 @@ class LibraryStore:
 
         fd: int | None = None
         try:
-            fd = _acquire_file_lock(lock_path, blocking=blocking)
+            fd = _acquire_file_lock(
+                lock_path,
+                blocking=blocking,
+                root=self.root,
+                parent_identity=locks_id,
+            )
             if fd is None:
                 yield False
                 return
@@ -545,9 +750,14 @@ class LibraryStore:
 
     def _initialize_identity_and_database(self) -> None:
         """Cross-process serialized initialization of `library.json` and `index.sqlite3`."""
+        locks_id = self._verify_dir(self.locks_dir)
         init_lock_path = self.locks_dir / ".init.lock"
-        ensure_no_reparse_point_in_ancestors(init_lock_path, self.root)
-        lock_fd = _acquire_file_lock(init_lock_path, blocking=True)
+        lock_fd = _acquire_file_lock(
+            init_lock_path,
+            blocking=True,
+            root=self.root,
+            parent_identity=locks_id,
+        )
         try:
             with self._write_lock:
                 self.library_id = self._load_or_create_library_identity_locked()
@@ -617,12 +827,51 @@ class LibraryStore:
             "libraryId": library_id,
             "createdAt": _utc_now_iso(),
         }
-        created = _create_json_exclusive(self.meta_path, payload, root=self.root)
+        created = _create_json_exclusive(
+            self.meta_path,
+            payload,
+            root=self.root,
+            parent_identity=self._verify_dir(self.root),
+        )
         if not created:
             return self._load_or_create_library_identity_locked()
         return library_id
 
+    def _assert_write_permitted(self) -> None:
+        """Verify write version compatibility in both library.json and SQLite BEFORE any file writes."""
+        root_id = self._verify_dir(self.root)
+        try:
+            fd, _ = open_verified_regular_file(self.meta_path, root=self.root, parent_identity=root_id)
+            with os.fdopen(fd, "rb", closefd=True) as fh:
+                data = json.loads(fh.read().decode("utf-8"))
+            if isinstance(data, dict):
+                schema_v = int(data.get("schemaVersion", 1))
+                min_writer = int(data.get("minWriterVersion", schema_v))
+                min_reader = int(data.get("minReaderVersion", 1))
+                if schema_v > SUPPORTED_WRITER_VERSION or min_writer > SUPPORTED_WRITER_VERSION:
+                    raise LibraryVersionIncompatibleError(
+                        f"Library schema v{schema_v} / minWriter v{min_writer} exceeds supported v{SUPPORTED_WRITER_VERSION}"
+                    )
+                if min_reader > SUPPORTED_READER_VERSION:
+                    raise LibraryVersionIncompatibleError(
+                        f"Library minReader v{min_reader} exceeds supported v{SUPPORTED_READER_VERSION}"
+                    )
+        except FileNotFoundError:
+            pass
+        except LibraryVersionIncompatibleError:
+            raise
+        except (ValueError, OSError) as exc:
+            raise LibraryError(f"Unreadable library.json during write guard: {exc}") from exc
+
+        conn = self._connect(_BUSY_TIMEOUT_MS)
+        try:
+            self._assert_writer_version_conn(conn)
+            self._assert_reader_version_conn(conn)
+        finally:
+            conn.close()
+
     def _connect(self, busy_timeout_ms: int = _BUSY_TIMEOUT_MS) -> sqlite3.Connection:
+        self._verify_dir(self.root)
         ensure_no_reparse_point_in_ancestors(self.db_path, self.root)
         conn = sqlite3.connect(
             str(self.db_path),
@@ -667,8 +916,11 @@ class LibraryStore:
         timeout_s: float = _WRITE_TOTAL_TIMEOUT_S,
     ) -> _T:
         """Serialize in-process writes and retry SQLite busy/locked within a single total deadline."""
-        deadline = time.monotonic() + max(0.2, timeout_s)
-        with self._write_lock:
+        budget = max(0.2, timeout_s)
+        deadline = time.monotonic() + budget
+        if not self._write_lock.acquire(timeout=budget):
+            raise sqlite3.OperationalError("database is locked (in-process write lock timeout)")
+        try:
             last_exc: Exception | None = None
             attempt = 0
             while True:
@@ -713,6 +965,8 @@ class LibraryStore:
             if last_exc is not None:
                 raise last_exc
             raise sqlite3.OperationalError("database is locked (write deadline exceeded)")
+        finally:
+            self._write_lock.release()
 
     def _init_database_locked(self) -> None:
         def _setup(conn: sqlite3.Connection) -> None:
@@ -757,40 +1011,95 @@ class LibraryStore:
 
     def _pending_path(self, op_id: str) -> Path:
         valid_op_id = self._validate_op_id(op_id)
+        self._verify_dir(self.pending_dir)
         path = self.pending_dir / f"{valid_op_id}.json"
         ensure_no_reparse_point_in_ancestors(path, self.root)
         return path
 
     def _staging_path(self, op_id: str) -> Path:
         valid_op_id = self._validate_op_id(op_id)
+        self._verify_dir(self.staging_dir)
         path = self.staging_dir / f"{valid_op_id}.tmp"
         ensure_no_reparse_point_in_ancestors(path, self.root)
         return path
 
     def _write_pending_record(self, op_id: str, payload: dict[str, Any]) -> Path:
-        pending_path = self._pending_path(op_id)
-        _atomic_write_json(pending_path, payload, root=self.root)
+        valid_op_id = self._validate_op_id(op_id)
+        pending_dir_id = self._verify_dir(self.pending_dir)
+        pending_path = self.pending_dir / f"{valid_op_id}.json"
+        _atomic_write_json(
+            pending_path,
+            payload,
+            root=self.root,
+            parent_identity=pending_dir_id,
+            temp_name_prefix=f".py-{valid_op_id}.json",
+        )
         return pending_path
 
     def _remove_pending_record(self, op_id: str) -> None:
         try:
-            self._pending_path(op_id).unlink(missing_ok=True)
-        except (OSError, LibraryBoundaryError):
+            valid_op_id = self._validate_op_id(op_id)
+            pending_dir_id = self._verify_dir(self.pending_dir)
+            safe_unlink_in_dir(
+                self.pending_dir,
+                f"{valid_op_id}.json",
+                root=self.root,
+                expected_identity=pending_dir_id,
+                missing_ok=True,
+            )
+        except (OSError, ValueError, LibraryBoundaryError):
             pass
 
+    def _remove_staging_file(self, op_id: str) -> bool:
+        try:
+            valid_op_id = self._validate_op_id(op_id)
+            staging_dir_id = self._verify_dir(self.staging_dir)
+            return safe_unlink_in_dir(
+                self.staging_dir,
+                f"{valid_op_id}.tmp",
+                root=self.root,
+                expected_identity=staging_dir_id,
+                missing_ok=True,
+            )
+        except (OSError, ValueError, LibraryBoundaryError):
+            return False
+
     def _quarantine_file(self, src: Path, label: str) -> Path | None:
-        if not src.exists():
+        """Move a verified regular file inside a trusted library directory into quarantine/."""
+        src_dir_id = self._verify_dir(src.parent)
+        quarantine_id = self._verify_dir(self.quarantine_dir)
+        try:
+            safe_lstat_in_dir(src.parent, src.name, root=self.root, expected_identity=src_dir_id)
+        except FileNotFoundError:
             return None
-        self.quarantine_dir.mkdir(parents=True, exist_ok=True)
+        except ValueError as exc:
+            raise LibraryBoundaryError(str(exc)) from exc
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         safe_label = _sanitize_stem(label)
-        dest = self.quarantine_dir / f"{safe_label}.{stamp}.{uuid.uuid4().hex[:8]}{src.suffix or '.bin'}"
-        ensure_no_reparse_point_in_ancestors(dest, self.root)
+        dest_name = f"{safe_label}.{stamp}.{uuid.uuid4().hex[:8]}{src.suffix or '.bin'}"
         try:
-            os.replace(src, dest)
-            return dest
+            safe_replace_in_dirs(
+                src.parent,
+                src.name,
+                self.quarantine_dir,
+                dest_name,
+                root=self.root,
+                src_identity=src_dir_id,
+                dst_identity=quarantine_id,
+            )
+            return self.quarantine_dir / dest_name
+        except ValueError as exc:
+            raise LibraryBoundaryError(str(exc)) from exc
         except OSError:
             return None
+
+    def _quarantine_op_artifacts(self, op_id: str, label: str) -> None:
+        """Quarantine pending/<op_id>.json AND staging/<op_id>.tmp as a pair so no sole copy is lost."""
+        valid_op_id = self._validate_op_id(op_id)
+        pending_file = self.pending_dir / f"{valid_op_id}.json"
+        staging_file = self.staging_dir / f"{valid_op_id}.tmp"
+        self._quarantine_file(pending_file, f"{label}_{valid_op_id}")
+        self._quarantine_file(staging_file, f"{label}_staging_{valid_op_id}")
 
     def _merge_summary(
         self,
@@ -828,11 +1137,16 @@ class LibraryStore:
         via: str,
         fmt: str,
         sha256: str | None = None,
+        explicit_work_id: str | None = None,
     ) -> DeliveryRecordResult:
         if existing.ownership != ownership or existing.via != via or existing.format != fmt:
             raise LibraryObjectConflictError(
                 f"op_id {existing.op_id} is already bound to a different delivery "
                 f"({existing.ownership}/{existing.via}/{existing.format})"
+            )
+        if explicit_work_id and existing.work_id and existing.work_id.lower() != explicit_work_id.lower():
+            raise LibraryObjectConflictError(
+                f"op_id {existing.op_id} is already bound to a different work_id ({existing.work_id})"
             )
         if sha256 and existing.sha256 and existing.sha256.lower() != sha256.lower():
             raise LibraryObjectConflictError(
@@ -844,15 +1158,22 @@ class LibraryStore:
         """Verify canonical object bytes + size + reparse boundary OUTSIDE SQLite transactions."""
         try:
             obj_path = self.root / relpath
+            parent_id = self._verify_dir(obj_path.parent, create=False)
             ensure_no_reparse_point_in_ancestors(obj_path, self.root)
             actual_sha, actual_size, _, _ = _hash_verified_file(
                 obj_path,
                 root=self.root,
+                parent_identity=parent_id,
                 max_bytes=None,
             )
             if actual_sha == expected_sha256 and actual_size == expected_bytes:
-                return True, os.lstat(obj_path)
-        except (OSError, ValueError):
+                return True, safe_lstat_in_dir(
+                    obj_path.parent,
+                    obj_path.name,
+                    root=self.root,
+                    expected_identity=parent_id,
+                )
+        except (OSError, ValueError, LibraryBoundaryError):
             return False, None
         return False, None
 
@@ -862,42 +1183,107 @@ class LibraryStore:
         target_obj_path: Path,
         sha256: str,
         byte_size: int,
+        *,
+        heal_corrupted: bool = False,
     ) -> None:
-        """Atomically publish *staging_tmp* to *target_obj_path* without overwriting mismatched bytes."""
-        target_obj_path.parent.mkdir(parents=True, exist_ok=True)
-        ensure_no_reparse_point_in_ancestors(target_obj_path.parent, self.root)
+        """Atomically publish *staging_tmp* to *target_obj_path* without losing corrupted evidence."""
+        staging_dir_id = self._verify_dir(self.staging_dir)
+        target_dir_id = self._verify_dir(target_obj_path.parent, create=True)
         ensure_no_reparse_point_in_ancestors(target_obj_path, self.root)
-        try:
-            os.link(staging_tmp, target_obj_path)
-            staging_tmp.unlink(missing_ok=True)
-            return
-        except FileExistsError:
-            ok, _ = self._verify_existing_object_on_disk(
-                str(target_obj_path.relative_to(self.root)).replace("\\", "/"),
-                sha256,
-                byte_size,
-            )
+        relpath_str = str(target_obj_path.relative_to(self.root)).replace("\\", "/")
+
+        def _handle_existing_target() -> None:
+            ok, _ = self._verify_existing_object_on_disk(relpath_str, sha256, byte_size)
             if ok:
-                staging_tmp.unlink(missing_ok=True)
+                safe_unlink_in_dir(
+                    self.staging_dir,
+                    staging_tmp.name,
+                    root=self.root,
+                    expected_identity=staging_dir_id,
+                    missing_ok=True,
+                )
                 return
+            if heal_corrupted:
+                # Preserve corrupted original in quarantine/ before replacing with verified bytes
+                self._quarantine_file(target_obj_path, f"corrupt_object_{sha256[:12]}")
+                try:
+                    safe_link_in_dirs(
+                        self.staging_dir,
+                        staging_tmp.name,
+                        target_obj_path.parent,
+                        target_obj_path.name,
+                        root=self.root,
+                        src_identity=staging_dir_id,
+                        dst_identity=target_dir_id,
+                    )
+                    safe_unlink_in_dir(
+                        self.staging_dir,
+                        staging_tmp.name,
+                        root=self.root,
+                        expected_identity=staging_dir_id,
+                        missing_ok=True,
+                    )
+                    return
+                except OSError:
+                    safe_replace_in_dirs(
+                        self.staging_dir,
+                        staging_tmp.name,
+                        target_obj_path.parent,
+                        target_obj_path.name,
+                        root=self.root,
+                        src_identity=staging_dir_id,
+                        dst_identity=target_dir_id,
+                    )
+                    return
             raise LibraryObjectConflictError(
                 f"Canonical object path already occupied by mismatched bytes: {target_obj_path.name}"
             )
+
+        try:
+            safe_link_in_dirs(
+                self.staging_dir,
+                staging_tmp.name,
+                target_obj_path.parent,
+                target_obj_path.name,
+                root=self.root,
+                src_identity=staging_dir_id,
+                dst_identity=target_dir_id,
+            )
+            safe_unlink_in_dir(
+                self.staging_dir,
+                staging_tmp.name,
+                root=self.root,
+                expected_identity=staging_dir_id,
+                missing_ok=True,
+            )
+            return
+        except FileExistsError:
+            _handle_existing_target()
+            return
         except OSError:
             # Fallback for filesystems that forbid hardlinks (still protected by publishing owner_op_id)
-            if target_obj_path.exists():
-                ok, _ = self._verify_existing_object_on_disk(
-                    str(target_obj_path.relative_to(self.root)).replace("\\", "/"),
-                    sha256,
-                    byte_size,
+            try:
+                safe_lstat_in_dir(
+                    target_obj_path.parent,
+                    target_obj_path.name,
+                    root=self.root,
+                    expected_identity=target_dir_id,
                 )
-                if ok:
-                    staging_tmp.unlink(missing_ok=True)
-                    return
-                raise LibraryObjectConflictError(
-                    f"Canonical object path already occupied by mismatched bytes: {target_obj_path.name}"
-                )
-            os.replace(staging_tmp, target_obj_path)
+                exists = True
+            except FileNotFoundError:
+                exists = False
+            if exists:
+                _handle_existing_target()
+                return
+            safe_replace_in_dirs(
+                self.staging_dir,
+                staging_tmp.name,
+                target_obj_path.parent,
+                target_obj_path.name,
+                root=self.root,
+                src_identity=staging_dir_id,
+                dst_identity=target_dir_id,
+            )
 
     def _insert_delivery_graph(
         self,
@@ -1098,13 +1484,17 @@ class LibraryStore:
     ) -> DeliveryRecordResult:
         """Atomically persist a canonical managed copy into `objects/` and commit metadata."""
         resolved_op_id = self._validate_op_id(op_id)
-        resolved_work_id = self._validate_optional_uuid(work_id, "work_id") or str(uuid.uuid4())
+        explicit_work_id = self._validate_optional_uuid(work_id, "work_id")
+        resolved_work_id = explicit_work_id or str(uuid.uuid4())
+        # P1-4: Verify write permission BEFORE creating any pending/staging files
+        self._assert_write_permitted()
 
         if _already_claimed:
             return self._record_managed_delivery_claimed(
                 source_path,
                 resolved_op_id=resolved_op_id,
                 resolved_work_id=resolved_work_id,
+                explicit_work_id=explicit_work_id,
                 via=via,
                 title=title,
                 mode=mode,
@@ -1122,6 +1512,7 @@ class LibraryStore:
                 dispatch_state=dispatch_state,
                 source_name=source_name,
                 precomputed_staging=_precomputed_staging,
+                wait_for_publishing_s=0.0,
             )
 
         with self._claim_op(resolved_op_id, blocking=True):
@@ -1129,6 +1520,7 @@ class LibraryStore:
                 source_path,
                 resolved_op_id=resolved_op_id,
                 resolved_work_id=resolved_work_id,
+                explicit_work_id=explicit_work_id,
                 via=via,
                 title=title,
                 mode=mode,
@@ -1146,7 +1538,44 @@ class LibraryStore:
                 dispatch_state=dispatch_state,
                 source_name=source_name,
                 precomputed_staging=_precomputed_staging,
+                wait_for_publishing_s=2.0,
             )
+
+    def _read_pending_record_if_exists(self, op_id: str) -> tuple[bool, dict[str, Any] | None]:
+        """Return ``(exists, parsed_dict_or_none)`` for pending/<op_id>.json via verified dirfd."""
+        valid_op_id = self._validate_op_id(op_id)
+        pending_dir_id = self._verify_dir(self.pending_dir)
+        pending_path = self.pending_dir / f"{valid_op_id}.json"
+        try:
+            fd, _ = open_verified_regular_file(
+                pending_path,
+                root=self.root,
+                parent_identity=pending_dir_id,
+            )
+        except FileNotFoundError:
+            return False, None
+        except ValueError as exc:
+            raise LibraryBoundaryError(str(exc)) from exc
+        try:
+            with os.fdopen(fd, "rb", closefd=True) as fh:
+                parsed = json.loads(fh.read().decode("utf-8"))
+            if isinstance(parsed, dict):
+                return True, parsed
+            return True, None
+        except Exception:
+            return True, None
+
+    def _find_reserved_object_for_op(self, op_id: str) -> str | None:
+        conn = self._connect()
+        try:
+            self._assert_reader_version_conn(conn)
+            row = conn.execute(
+                "SELECT sha256 FROM object WHERE state = 'publishing' AND owner_op_id = ? LIMIT 1",
+                (op_id,),
+            ).fetchone()
+            return str(row["sha256"]) if row is not None else None
+        finally:
+            conn.close()
 
     def _record_managed_delivery_claimed(
         self,
@@ -1154,6 +1583,7 @@ class LibraryStore:
         *,
         resolved_op_id: str,
         resolved_work_id: str,
+        explicit_work_id: str | None,
         via: str,
         title: str | None,
         mode: str | None,
@@ -1171,6 +1601,7 @@ class LibraryStore:
         dispatch_state: str,
         source_name: str | None,
         precomputed_staging: tuple[Path, str, int] | None,
+        wait_for_publishing_s: float = 2.0,
     ) -> DeliveryRecordResult:
         src = Path(source_path).resolve()
         if precomputed_staging is None and not src.is_file():
@@ -1182,61 +1613,138 @@ class LibraryStore:
         effective_source_name = (source_name or src.stem).strip() or "Untitled"
 
         # 1) Copy to staging (or reuse verified precomputed staging during recovery) OUTSIDE tx
+        staging_dir_id = self._verify_dir(self.staging_dir)
         staging_tmp = self._staging_path(resolved_op_id)
         if precomputed_staging is not None:
             staging_tmp, sha256, byte_size = precomputed_staging
-            source_file_id: str | None = None
         else:
-            existing = self.get_delivery(resolved_op_id)
-            if existing is not None:
-                # Verify source matches existing delivery before returning idempotently
-                src_sha, _, _, _ = _hash_verified_file(src, max_bytes=None)
-                return self._verify_idempotent_delivery(
-                    existing,
-                    ownership="managed",
-                    via=via,
-                    fmt=fmt,
-                    sha256=src_sha,
-                )
+            src_fd, src_st = open_verified_regular_file(src)
+            try:
+                source_file_id = f"{src_st.st_dev}:{src_st.st_ino}"
+                source_size = src_st.st_size
+                source_mtime_ns = src_st.st_mtime_ns
 
-            pending_payload: dict[str, Any] = {
-                "protocol": 1,
-                "opId": resolved_op_id,
-                "ownership": "managed",
-                "via": via,
-                "sourcePath": str(src),
-                "sourceName": effective_source_name,
-                "format": fmt,
-                "ext": ext,
-                "kind": asset_kind,
-                "title": title or effective_source_name,
-                "mode": mode or "",
-                "workId": resolved_work_id,
-                "taskId": task_id,
-                "projectId": project_id,
-                "revisionId": revision_id,
-                "baseRevisionId": base_revision_id,
-                "dirtyDraft": bool(dirty_draft),
-                "paramsDigest": params_digest,
-                "slicer": slicer,
-                "source": source,
-                "summary": summary or {},
-                "createdAt": now,
-            }
-            self._write_pending_record(resolved_op_id, pending_payload)
+                existing = self.get_delivery(resolved_op_id)
+                if existing is not None:
+                    src_sha, _ = _hash_open_fd(src_fd)
+                    return self._verify_idempotent_delivery(
+                        existing,
+                        ownership="managed",
+                        via=via,
+                        fmt=fmt,
+                        sha256=src_sha,
+                        explicit_work_id=explicit_work_id,
+                    )
 
-            if staging_tmp.exists():
-                staging_tmp.unlink(missing_ok=True)
-            sha256, byte_size, source_file_id = _stream_copy_and_hash(src, staging_tmp)
-            pending_payload["expectedSha256"] = sha256
-            pending_payload["bytes"] = byte_size
-            pending_payload["sourceFileId"] = source_file_id
-            self._write_pending_record(resolved_op_id, pending_payload)
+                # P0-2 Race 4: Check existing pending intent & DB publishing reservation BEFORE overwriting!
+                pending_exists, prior_pending = self._read_pending_record_if_exists(resolved_op_id)
+                prior_reserved_sha = self._find_reserved_object_for_op(resolved_op_id)
+
+                reuse_existing_staging = False
+                sha256 = ""
+                byte_size = 0
+
+                if pending_exists or prior_reserved_sha is not None:
+                    incoming_sha, incoming_size = _hash_open_fd(src_fd)
+                    assert incoming_sha is not None
+                    if pending_exists and prior_pending is None:
+                        # Corrupt existing pending JSON -> preserve staging in quarantine, refuse overwrite!
+                        self._quarantine_op_artifacts(resolved_op_id, "corrupt_retry")
+                        raise LibraryObjectConflictError(
+                            f"op_id {resolved_op_id} has a corrupted pending intent; preserved in quarantine"
+                        )
+                    prior_sha_raw = (prior_pending or {}).get("expectedSha256") or prior_reserved_sha
+                    prior_sha: str | None = None
+                    if isinstance(prior_sha_raw, str) and prior_sha_raw.strip():
+                        try:
+                            prior_sha = validate_sha256(prior_sha_raw)
+                        except ValueError:
+                            self._quarantine_op_artifacts(resolved_op_id, "bad_sha_retry")
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} has an invalid pending digest; preserved in quarantine"
+                            ) from None
+
+                    if prior_sha is not None:
+                        if incoming_sha != prior_sha:
+                            # NEVER overwrite prior pending or delete staging A when retrying with B!
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} already has an incomplete operation for different content bytes"
+                            )
+                        # Same bytes! Reuse verified staging if intact, otherwise re-stage
+                        if staging_tmp.is_file():
+                            try:
+                                stg_sha, stg_size, _, _ = _hash_verified_file(
+                                    staging_tmp,
+                                    root=self.root,
+                                    parent_identity=staging_dir_id,
+                                    max_bytes=None,
+                                )
+                                if stg_sha == prior_sha and stg_size == incoming_size:
+                                    reuse_existing_staging = True
+                                    sha256 = prior_sha
+                                    byte_size = stg_size
+                            except (OSError, ValueError):
+                                pass
+                    else:
+                        # No expectedSha256 in prior pending -> verify immutable sourceFileId/size/mtime
+                        prior_fid = (prior_pending or {}).get("sourceFileId")
+                        prior_sz = (prior_pending or {}).get("sourceSize")
+                        if not prior_fid or prior_fid != source_file_id or (
+                            isinstance(prior_sz, int) and prior_sz != source_size
+                        ):
+                            self._quarantine_op_artifacts(resolved_op_id, "unverified_retry")
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} has an incomplete operation whose source identity does not match"
+                            )
+
+                if not reuse_existing_staging:
+                    pending_payload: dict[str, Any] = {
+                        "protocol": 1,
+                        "opId": resolved_op_id,
+                        "ownership": "managed",
+                        "via": via,
+                        "sourcePath": str(src),
+                        "sourceName": effective_source_name,
+                        "sourceFileId": source_file_id,
+                        "sourceSize": source_size,
+                        "sourceMtimeNs": source_mtime_ns,
+                        "format": fmt,
+                        "ext": ext,
+                        "kind": asset_kind,
+                        "title": title or effective_source_name,
+                        "mode": mode or "",
+                        "workId": resolved_work_id,
+                        "taskId": task_id,
+                        "projectId": project_id,
+                        "revisionId": revision_id,
+                        "baseRevisionId": base_revision_id,
+                        "dirtyDraft": bool(dirty_draft),
+                        "paramsDigest": params_digest,
+                        "slicer": slicer,
+                        "source": source,
+                        "summary": summary or {},
+                        "createdAt": now,
+                    }
+                    self._write_pending_record(resolved_op_id, pending_payload)
+
+                    self._remove_staging_file(resolved_op_id)
+                    sha256, byte_size = _stream_copy_fd_and_hash(
+                        src_fd,
+                        self.staging_dir,
+                        staging_tmp.name,
+                        root=self.root,
+                        dest_identity=staging_dir_id,
+                    )
+                    pending_payload["expectedSha256"] = sha256
+                    pending_payload["bytes"] = byte_size
+                    self._write_pending_record(resolved_op_id, pending_payload)
+            finally:
+                os.close(src_fd)
 
         # Idempotent check after hashing (covers recovery path too)
         existing_after = self.get_delivery(resolved_op_id)
         if existing_after is not None:
-            staging_tmp.unlink(missing_ok=True)
+            self._remove_staging_file(resolved_op_id)
             self._remove_pending_record(resolved_op_id)
             return self._verify_idempotent_delivery(
                 existing_after,
@@ -1244,10 +1752,10 @@ class LibraryStore:
                 via=via,
                 fmt=fmt,
                 sha256=sha256,
+                explicit_work_id=explicit_work_id,
             )
 
         relpath = _canonical_object_relpath(sha256, ext)
-        target_obj_path = self.root / relpath
 
         # 2) Extract metadata & thumbnail OUTSIDE SQLite tx (pass real source_name, NEVER staging UUID!)
         extracted = extract_artifact_metadata(
@@ -1262,99 +1770,136 @@ class LibraryStore:
         effective_project_id = project_id or extracted.project_id
         effective_revision_id = None if dirty_draft else (revision_id or extracted.revision_id)
 
-        # 3) Probe existing object state & verify bytes OUTSIDE write tx
+        # 3) & 4) Probe existing object & reserve publishing slot (with P1-1 wait/recheck for concurrent publishing)
+        reserve_deadline = time.monotonic() + max(0.0, wait_for_publishing_s)
         existing_obj_verified = False
         existing_obj_relpath: str | None = None
         existing_obj_stat: os.stat_result | None = None
-        read_conn = self._connect()
-        try:
-            self._assert_reader_version_conn(read_conn)
-            probe_row = read_conn.execute(
-                "SELECT relpath, bytes, state FROM object WHERE sha256 = ?",
-                (sha256,),
-            ).fetchone()
-            if probe_row is not None and probe_row["state"] == "ready":
-                ok, st_res = self._verify_existing_object_on_disk(
-                    str(probe_row["relpath"]),
-                    sha256,
-                    int(probe_row["bytes"]),
-                )
-                if ok and st_res is not None:
-                    existing_obj_verified = True
-                    existing_obj_relpath = str(probe_row["relpath"])
-                    existing_obj_stat = st_res
-        finally:
-            read_conn.close()
+        need_publish = False
+        deduplicated = False
+        canonical_relpath = relpath
+        heal_corrupted = False
 
-        # 4) Short tx: reserve publishing slot or confirm reuse of verified ready object (ZERO disk stat inside tx!)
-        def _reserve(conn: sqlite3.Connection) -> tuple[bool, bool, str]:
-            row = conn.execute(
-                "SELECT relpath, bytes, state, owner_op_id FROM object WHERE sha256 = ?",
-                (sha256,),
-            ).fetchone()
-            if row is not None:
-                if row["state"] == "deleting":
-                    raise LibraryObjectConflictError(
-                        f"Object {sha256} is currently marked deleting and cannot be resurrected"
+        while True:
+            existing_obj_verified = False
+            existing_obj_relpath = None
+            existing_obj_stat = None
+            read_conn = self._connect()
+            try:
+                self._assert_reader_version_conn(read_conn)
+                probe_row = read_conn.execute(
+                    "SELECT relpath, bytes, state FROM object WHERE sha256 = ?",
+                    (sha256,),
+                ).fetchone()
+                if probe_row is not None and probe_row["state"] == "ready":
+                    ok, st_res = self._verify_existing_object_on_disk(
+                        str(probe_row["relpath"]),
+                        sha256,
+                        int(probe_row["bytes"]),
                     )
-                if row["state"] == "ready":
-                    if existing_obj_verified and existing_obj_relpath == row["relpath"]:
-                        return False, True, str(row["relpath"])
-                    # Ready row existed but disk file was missing or tampered -> reclaim publishing slot
-                    conn.execute(
-                        """
-                        UPDATE object
-                        SET state = 'publishing', owner_op_id = ?, relpath = ?, bytes = ?, updated_at = ?
-                        WHERE sha256 = ? AND state = 'ready'
-                        """,
-                        (resolved_op_id, relpath, byte_size, _utc_now_iso(), sha256),
-                    )
-                    return True, False, relpath
-                if row["state"] == "publishing":
-                    if row["owner_op_id"] != resolved_op_id:
+                    if ok and st_res is not None:
+                        existing_obj_verified = True
+                        existing_obj_relpath = str(probe_row["relpath"])
+                        existing_obj_stat = st_res
+            finally:
+                read_conn.close()
+
+            def _reserve(conn: sqlite3.Connection) -> tuple[str, str, bool]:
+                row = conn.execute(
+                    "SELECT relpath, bytes, state, owner_op_id FROM object WHERE sha256 = ?",
+                    (sha256,),
+                ).fetchone()
+                if row is not None:
+                    if row["state"] == "deleting":
                         raise LibraryObjectConflictError(
-                            f"Object {sha256} is being published by another operation"
+                            f"Object {sha256} is currently marked deleting and cannot be resurrected"
                         )
-                    return True, False, str(row["relpath"])
+                    if row["state"] == "ready":
+                        if existing_obj_verified and existing_obj_relpath == row["relpath"]:
+                            return "dedup", str(row["relpath"]), False
+                        # Ready row existed but disk file was missing or corrupted -> reclaim & heal
+                        conn.execute(
+                            """
+                            UPDATE object
+                            SET state = 'publishing', owner_op_id = ?, relpath = ?, bytes = ?, updated_at = ?
+                            WHERE sha256 = ? AND state = 'ready'
+                            """,
+                            (resolved_op_id, relpath, byte_size, _utc_now_iso(), sha256),
+                        )
+                        return "publish", relpath, True
+                    if row["state"] == "publishing":
+                        if row["owner_op_id"] == resolved_op_id:
+                            return "publish", str(row["relpath"]), True
+                        if row["owner_op_id"] is None:
+                            # Unowned healing slot -> claim it
+                            conn.execute(
+                                """
+                                UPDATE object
+                                SET owner_op_id = ?, relpath = ?, bytes = ?, updated_at = ?
+                                WHERE sha256 = ? AND state = 'publishing' AND owner_op_id IS NULL
+                                """,
+                                (resolved_op_id, relpath, byte_size, _utc_now_iso(), sha256),
+                            )
+                            return "publish", relpath, True
+                        return "busy", str(row["relpath"]), False
 
-            conn.execute(
-                """
-                INSERT INTO object(sha256, relpath, bytes, state, owner_op_id, created_at, updated_at)
-                VALUES (?, ?, ?, 'publishing', ?, ?, ?)
-                """,
-                (sha256, relpath, byte_size, resolved_op_id, now, now),
+                conn.execute(
+                    """
+                    INSERT INTO object(sha256, relpath, bytes, state, owner_op_id, created_at, updated_at)
+                    VALUES (?, ?, ?, 'publishing', ?, ?, ?)
+                    """,
+                    (sha256, relpath, byte_size, resolved_op_id, now, now),
+                )
+                return "publish", relpath, False
+
+            action, canonical_relpath, heal_corrupted = self._run_write_tx(_reserve)
+            if action == "dedup":
+                need_publish = False
+                deduplicated = True
+                break
+            if action == "publish":
+                need_publish = True
+                deduplicated = False
+                break
+            # action == "busy": another writer is currently publishing the same sha256
+            remaining_wait = reserve_deadline - time.monotonic()
+            if remaining_wait > 0:
+                time.sleep(min(0.05, remaining_wait))
+                continue
+            raise LibraryTransientConflictError(
+                f"Object {sha256} is being published by another operation"
             )
-            return True, False, relpath
-
-        try:
-            need_publish, deduplicated, canonical_relpath = self._run_write_tx(_reserve)
-        except Exception:
-            if precomputed_staging is None:
-                staging_tmp.unlink(missing_ok=True)
-            raise
 
         canonical_obj_path = self.root / canonical_relpath
 
         # 5) Publish staging file to canonical objects/<2>/<sha256>.<ext> OUTSIDE tx
-        try:
-            if need_publish:
-                if staging_tmp.is_file():
-                    self._publish_staging_to_canonical(staging_tmp, canonical_obj_path, sha256, byte_size)
-                else:
-                    ok, _ = self._verify_existing_object_on_disk(canonical_relpath, sha256, byte_size)
-                    if not ok:
-                        raise LibraryError(f"Staging file missing during publish for {resolved_op_id}")
+        if need_publish:
+            if staging_tmp.is_file():
+                self._publish_staging_to_canonical(
+                    staging_tmp,
+                    canonical_obj_path,
+                    sha256,
+                    byte_size,
+                    heal_corrupted=heal_corrupted,
+                )
             else:
-                staging_tmp.unlink(missing_ok=True)
-        except Exception:
-            raise
+                ok, _ = self._verify_existing_object_on_disk(canonical_relpath, sha256, byte_size)
+                if not ok:
+                    raise LibraryError(f"Staging file missing during publish for {resolved_op_id}")
+        else:
+            self._remove_staging_file(resolved_op_id)
 
         # 6) Stat the ACTUAL canonical path OUTSIDE tx (fixes different-extension dedup bug!)
         if deduplicated and existing_obj_stat is not None:
             st = existing_obj_stat
         else:
-            ensure_no_reparse_point_in_ancestors(canonical_obj_path, self.root)
-            st = os.lstat(canonical_obj_path)
+            parent_id = self._verify_dir(canonical_obj_path.parent)
+            st = safe_lstat_in_dir(
+                canonical_obj_path.parent,
+                canonical_obj_path.name,
+                root=self.root,
+                expected_identity=parent_id,
+            )
         file_id_str = f"{st.st_dev}:{st.st_ino}"
 
         asset_id = str(uuid.uuid4())
@@ -1448,18 +1993,22 @@ class LibraryStore:
     ) -> DeliveryRecordResult:
         """Index a user-saved external file WITHOUT copying its bytes into `objects/`."""
         resolved_op_id = self._validate_op_id(op_id)
-        resolved_work_id = self._validate_optional_uuid(work_id, "work_id") or str(uuid.uuid4())
+        explicit_work_id = self._validate_optional_uuid(work_id, "work_id")
+        resolved_work_id = explicit_work_id or str(uuid.uuid4())
         validated_expected = (
             validate_sha256(expected_sha256, field_name="expected_sha256")
             if expected_sha256
             else None
         )
+        # P1-4: Verify write permission BEFORE creating any pending files
+        self._assert_write_permitted()
 
         if _already_claimed:
             return self._record_external_delivery_claimed(
                 external_path,
                 resolved_op_id=resolved_op_id,
                 resolved_work_id=resolved_work_id,
+                explicit_work_id=explicit_work_id,
                 via=via,
                 title=title,
                 mode=mode,
@@ -1480,6 +2029,7 @@ class LibraryStore:
                 external_path,
                 resolved_op_id=resolved_op_id,
                 resolved_work_id=resolved_work_id,
+                explicit_work_id=explicit_work_id,
                 via=via,
                 title=title,
                 mode=mode,
@@ -1501,6 +2051,7 @@ class LibraryStore:
         *,
         resolved_op_id: str,
         resolved_work_id: str,
+        explicit_work_id: str | None,
         via: str,
         title: str | None,
         mode: str | None,
@@ -1536,53 +2087,76 @@ class LibraryStore:
         asset_kind = _infer_asset_kind(fmt, kind)
         now = _utc_now_iso()
 
-        # Single-handle stat + hash; always verify full SHA-256 up to 512 MiB when expected_sha256 is provided
+        # P1-8: Single-handle stat + SHA-256 + metadata extraction (zero TOCTOU between hash and metadata)
         hash_limit = _MAX_VERIFIED_EXTERNAL_HASH_BYTES if validated_expected else _MAX_EXTERNAL_HASH_BYTES
-        sha256, byte_size, mtime, file_id_str = _hash_verified_file(resolved, max_bytes=hash_limit)
+        ext_fd, ext_st = open_verified_regular_file(resolved)
+        file_id_str = f"{ext_st.st_dev}:{ext_st.st_ino}"
+        mtime = ext_st.st_mtime
+        with os.fdopen(ext_fd, "rb", closefd=True) as ext_fh:
+            sha256, byte_size = _hash_open_fd(ext_fh.fileno(), max_bytes=hash_limit)
 
-        existing = self.get_delivery(resolved_op_id)
-        if existing is not None:
-            self._remove_pending_record(resolved_op_id)
-            return self._verify_idempotent_delivery(
-                existing,
-                ownership="external",
-                via=via,
-                fmt=fmt,
-                sha256=sha256,
+            existing = self.get_delivery(resolved_op_id)
+            if existing is not None:
+                self._remove_pending_record(resolved_op_id)
+                return self._verify_idempotent_delivery(
+                    existing,
+                    ownership="external",
+                    via=via,
+                    fmt=fmt,
+                    sha256=sha256,
+                    explicit_work_id=explicit_work_id,
+                )
+
+            if validated_expected:
+                if sha256 is None or validated_expected != sha256.lower():
+                    raise LibraryError("External file SHA-256 does not match expected digest")
+
+            # Check existing pending external record for conflicting expectedSha256
+            pending_exists, prior_pending = self._read_pending_record_if_exists(resolved_op_id)
+            if pending_exists and isinstance(prior_pending, dict):
+                prior_sha_raw = prior_pending.get("expectedSha256")
+                if isinstance(prior_sha_raw, str) and prior_sha_raw.strip():
+                    prior_sha = validate_sha256(prior_sha_raw)
+                    if sha256 is None or sha256.lower() != prior_sha:
+                        raise LibraryObjectConflictError(
+                            f"op_id {resolved_op_id} already has a pending external record for different content bytes"
+                        )
+
+            self._write_pending_record(
+                resolved_op_id,
+                {
+                    "protocol": 1,
+                    "opId": resolved_op_id,
+                    "ownership": "external",
+                    "via": via,
+                    "sourcePath": str(resolved),
+                    "expectedSha256": validated_expected or sha256,
+                    "bytes": byte_size,
+                    "sourceFileId": file_id_str,
+                    "format": fmt,
+                    "kind": asset_kind,
+                    "title": title or resolved.stem,
+                    "mode": mode or "",
+                    "workId": resolved_work_id,
+                    "taskId": task_id,
+                    "projectId": project_id,
+                    "revisionId": revision_id,
+                    "baseRevisionId": base_revision_id,
+                    "dirtyDraft": bool(dirty_draft),
+                    "source": source,
+                    "summary": summary or {},
+                    "createdAt": now,
+                },
             )
 
-        if validated_expected:
-            if sha256 is None or validated_expected != sha256.lower():
-                raise LibraryError("External file SHA-256 does not match expected digest")
-
-        self._write_pending_record(
-            resolved_op_id,
-            {
-                "protocol": 1,
-                "opId": resolved_op_id,
-                "ownership": "external",
-                "via": via,
-                "sourcePath": str(resolved),
-                "expectedSha256": validated_expected or sha256,
-                "bytes": byte_size,
-                "sourceFileId": file_id_str,
-                "format": fmt,
-                "kind": asset_kind,
-                "title": title or resolved.stem,
-                "mode": mode or "",
-                "workId": resolved_work_id,
-                "taskId": task_id,
-                "projectId": project_id,
-                "revisionId": revision_id,
-                "baseRevisionId": base_revision_id,
-                "dirtyDraft": bool(dirty_draft),
-                "source": source,
-                "summary": summary or {},
-                "createdAt": now,
-            },
-        )
-
-        extracted = extract_artifact_metadata(resolved, format_hint=fmt, source_name=resolved.stem)
+            # Extract metadata from the SAME open file handle (rewound to 0)
+            ext_fh.seek(0)
+            extracted = extract_artifact_metadata(
+                resolved,
+                format_hint=fmt,
+                source_name=resolved.stem,
+                fileobj=ext_fh,
+            )
         merged_summary = self._merge_summary(extracted, summary)
         thumb_relpath = self._save_thumbnail_if_any(sha256, extracted, merged_summary)
         effective_title = (title or extracted.title or resolved.stem).strip() or "Untitled"
@@ -1662,6 +2236,130 @@ class LibraryStore:
             return cur.rowcount == 1
 
         return self._run_write_tx(_mark)
+
+    def try_claim_delivery_dispatch(
+        self,
+        op_id: str,
+        *,
+        slicer: str,
+    ) -> tuple[str, DeliveryRecordResult | None]:
+        """Atomically claim external slicer launch rights for *op_id*.
+
+        Returns ``(outcome, delivery)`` where outcome is one of:
+        - ``"claimed"``: transitioned ``saved``/``launch_failed`` -> ``dispatching``; caller owns launch.
+        - ``"already_dispatched"``: already ``dispatched``; must NOT launch again.
+        - ``"in_progress"``: another caller already holds ``dispatching``; must NOT double-launch.
+        - ``"dispatch_unknown"``: previous launch outcome was unknown; must NOT auto-relaunch.
+        - ``"missing"``: no delivery exists for *op_id*.
+        """
+        valid_op_id = self._validate_op_id(op_id)
+
+        def _claim(conn: sqlite3.Connection) -> str:
+            row = conn.execute(
+                "SELECT dispatch_state FROM delivery WHERE op_id = ?",
+                (valid_op_id,),
+            ).fetchone()
+            if row is None:
+                return "missing"
+            state = str(row["dispatch_state"])
+            if state == "dispatched":
+                return "already_dispatched"
+            if state == "dispatching":
+                return "in_progress"
+            if state == "dispatch_unknown":
+                return "dispatch_unknown"
+            cur = conn.execute(
+                """
+                UPDATE delivery
+                SET dispatch_state = 'dispatching', slicer = ?
+                WHERE op_id = ? AND dispatch_state IN ('saved', 'launch_failed', 'pending')
+                """,
+                (slicer, valid_op_id),
+            )
+            return "claimed" if cur.rowcount == 1 else "in_progress"
+
+        outcome = self._run_write_tx(_claim)
+        delivery = self.get_delivery(valid_op_id) if outcome != "missing" else None
+        return outcome, delivery
+
+    def claim_reopen_delivery(
+        self,
+        asset_id: str,
+        *,
+        op_id: str,
+        slicer: str,
+    ) -> tuple[str, DeliveryRecordResult]:
+        """Atomically create or claim a `slicer_reopen` delivery row for *op_id*."""
+        valid_asset_id = self._validate_optional_uuid(asset_id, "asset_id")
+        assert valid_asset_id is not None
+        valid_op_id = self._validate_op_id(op_id)
+        self._assert_write_permitted()
+
+        def _claim_or_insert(conn: sqlite3.Connection) -> str:
+            existing = conn.execute(
+                "SELECT asset_id, dispatch_state FROM delivery WHERE op_id = ?",
+                (valid_op_id,),
+            ).fetchone()
+            if existing is not None:
+                if str(existing["asset_id"]) != valid_asset_id:
+                    raise LibraryObjectConflictError(
+                        f"op_id {valid_op_id} is already bound to a different asset ({existing['asset_id']})"
+                    )
+                state = str(existing["dispatch_state"])
+                if state == "dispatched":
+                    return "already_dispatched"
+                if state == "dispatching":
+                    return "in_progress"
+                if state == "dispatch_unknown":
+                    return "dispatch_unknown"
+                cur = conn.execute(
+                    """
+                    UPDATE delivery
+                    SET dispatch_state = 'dispatching', slicer = ?
+                    WHERE op_id = ? AND dispatch_state IN ('saved', 'launch_failed', 'pending')
+                    """,
+                    (slicer, valid_op_id),
+                )
+                return "claimed" if cur.rowcount == 1 else "in_progress"
+
+            loc_row = conn.execute(
+                """
+                SELECT l.id AS location_id
+                FROM asset a
+                JOIN location l ON l.asset_id = a.id
+                JOIN object o ON o.sha256 = l.sha256
+                WHERE a.id = ? AND a.state = 'ready' AND l.state = 'active'
+                  AND l.ownership = 'managed' AND o.state = 'ready'
+                LIMIT 1
+                """,
+                (valid_asset_id,),
+            ).fetchone()
+            if loc_row is None:
+                raise FileNotFoundError(f"Ready managed asset not found: {valid_asset_id}")
+            gen_row = conn.execute(
+                "SELECT generation_id FROM edge WHERE asset_id = ? ORDER BY id DESC LIMIT 1",
+                (valid_asset_id,),
+            ).fetchone()
+            conn.execute(
+                """
+                INSERT INTO delivery(op_id, generation_id, asset_id, location_id, via, at, slicer, dispatch_state)
+                VALUES (?, ?, ?, ?, 'slicer_reopen', ?, ?, 'dispatching')
+                """,
+                (
+                    valid_op_id,
+                    str(gen_row["generation_id"]) if gen_row is not None else None,
+                    valid_asset_id,
+                    str(loc_row["location_id"]),
+                    _utc_now_iso(),
+                    slicer,
+                ),
+            )
+            return "claimed"
+
+        outcome = self._run_write_tx(_claim_or_insert)
+        delivery = self.get_delivery(valid_op_id)
+        assert delivery is not None
+        return outcome, delivery
 
     def update_delivery_dispatch_state(
         self,
@@ -1794,78 +2492,203 @@ class LibraryStore:
         allowed_kinds: tuple[str, ...] = ("model",),
         verify_3mf_zip: bool = True,
     ) -> Path:
-        """Create an independent writable working copy from a verified ready canonical original."""
-        canonical_path, asset_title = self.resolve_managed_asset_path(
-            asset_id,
-            allowed_formats=allowed_formats,
-            allowed_kinds=allowed_kinds,
-            verify_3mf_zip=verify_3mf_zip,
-        )
+        """Create an independent, byte-verified writable working copy from a canonical original.
+
+        Uses a single verified file descriptor from the canonical object to eliminate TOCTOU,
+        verifies copied SHA-256 & byte size before returning, and forces the file suffix from
+        the verified asset format (never from untrusted display_name).
+        """
+        valid_asset_id = self._validate_optional_uuid(asset_id, "asset_id")
+        assert valid_asset_id is not None
+        conn = self._connect()
+        try:
+            self._assert_reader_version_conn(conn)
+            row = conn.execute(
+                """
+                SELECT a.title, a.kind, a.format, l.path, l.sha256, o.bytes, o.state AS object_state
+                FROM asset a
+                JOIN location l ON l.asset_id = a.id
+                JOIN object o ON o.sha256 = l.sha256
+                WHERE a.id = ?
+                  AND a.state = 'ready'
+                  AND l.state = 'active'
+                  AND l.ownership = 'managed'
+                  AND o.state = 'ready'
+                LIMIT 1
+                """,
+                (valid_asset_id,),
+            ).fetchone()
+            if row is None:
+                raise FileNotFoundError(f"Ready managed asset not found: {valid_asset_id}")
+            fmt = str(row["format"]).lower()
+            kind = str(row["kind"]).lower()
+            if allowed_formats is not None and fmt not in allowed_formats:
+                raise LibraryBoundaryError(f"Asset format {fmt!r} is not allowed for this operation")
+            if allowed_kinds is not None and kind not in allowed_kinds:
+                raise LibraryBoundaryError(f"Asset kind {kind!r} is not allowed for this operation")
+            relpath = str(row["path"])
+            expected_sha = validate_sha256(str(row["sha256"]))
+            expected_bytes = int(row["bytes"])
+            asset_title = row["title"] or valid_asset_id
+        finally:
+            conn.close()
+
+        canonical_path = self.root / relpath
+        parent_id = self._verify_dir(canonical_path.parent)
         dest_dir = Path(target_dir) if target_dir is not None else Path(TEMP_DIR)
         dest_dir.mkdir(parents=True, exist_ok=True)
         if is_path_inside_root(dest_dir, self.root):
             raise LibraryBoundaryError("Slicer working copy must not be created inside library root")
 
+        # Force suffix strictly from verified format (e.g. .3mf), never from display_name!
+        forced_ext = f".{validate_safe_extension('lum' if fmt == 'lumina' else fmt)}"
         stem = _sanitize_stem(display_name or asset_title or canonical_path.stem)
-        ext = canonical_path.suffix or ".3mf"
         fd, copy_path_str = tempfile.mkstemp(
             prefix=f"{stem}_slicer_",
-            suffix=ext,
+            suffix=forced_ext,
             dir=str(dest_dir),
         )
-        os.close(fd)
         copy_path = Path(copy_path_str)
+        src_fd = -1
         try:
-            shutil.copyfile(canonical_path, copy_path)
+            src_fd, _ = open_verified_regular_file(
+                canonical_path,
+                root=self.root,
+                parent_identity=parent_id,
+            )
+            hasher = hashlib.sha256()
+            copied_bytes = 0
+            with os.fdopen(src_fd, "rb", closefd=True) as src_fh, os.fdopen(fd, "wb", closefd=True) as dst_fh:
+                src_fd = -1
+                fd = -1
+                while True:
+                    chunk = src_fh.read(_COPY_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    hasher.update(chunk)
+                    dst_fh.write(chunk)
+                    copied_bytes += len(chunk)
+                dst_fh.flush()
+                os.fsync(dst_fh.fileno())
+
+            if hasher.hexdigest() != expected_sha or copied_bytes != expected_bytes:
+                raise FileNotFoundError(f"Managed object missing or corrupted on disk: {relpath}")
+            if verify_3mf_zip and fmt == "3mf" and not verify_3mf_archive(copy_path):
+                raise LibraryBoundaryError("Managed 3MF asset failed archive integrity verification")
             os.chmod(copy_path, 0o644)
         except Exception:
+            if src_fd >= 0:
+                os.close(src_fd)
+            if fd >= 0:
+                os.close(fd)
             copy_path.unlink(missing_ok=True)
             raise
         return copy_path
 
-    def reconcile_pending(self, *, max_items: int | None = None) -> dict[str, int]:
+    def reconcile_pending(
+        self,
+        *,
+        max_items: int | None = None,
+        cursor: str | None = None,
+        include_housekeeping: bool = True,
+    ) -> dict[str, Any]:
         """Safely recover incomplete pending deliveries without disturbing live writers.
 
+        - Checks write version compatibility BEFORE touching any files.
+        - Verifies bound directory identities (rejecting post-init symlink/junction replacement).
         - Claims each opId exclusively across processes before touching staging/pending/DB.
-        - Never deletes staging files of active writers or sole complete staging copies.
-        - Never registers replacement bytes under an old opId; quarantines unrecoverable evidence.
-        - Never replays external slicer launches automatically.
+        - Quarantines corrupt/unrecoverable pending + staging as a pair (never deletes sole staging copy).
+        - Cleans Python pending temp files ONLY under exclusive opId lock (never by age).
+        - Supports cursor pagination so busy/corrupt entries never starve subsequent pending items.
         """
-        stats = {
+        # P1-4: Freeze older writers immediately before mutating or quarantining any file
+        self._assert_write_permitted()
+
+        # P0-1: Verify all managed directory identities up front; refuse immediately on replacement
+        pending_dir_id = self._verify_dir(self.pending_dir)
+        staging_dir_id = self._verify_dir(self.staging_dir)
+        self._verify_dir(self.quarantine_dir)
+        self._verify_dir(self.locks_dir)
+
+        stats: dict[str, Any] = {
             "cleaned_temp_files": 0,
             "reconciled_deliveries": 0,
             "cleared_already_committed": 0,
             "cleared_stale_reservations": 0,
             "unrecoverable_pending": 0,
+            "skipped_active": 0,
+            "deferred_transient": 0,
+            "has_more": False,
+            "next_cursor": None,
         }
 
         active_ops: set[str] = set()
-        pending_files = sorted(self.pending_dir.glob("*.json"))
+        all_pending_names = sorted(
+            name
+            for name in safe_listdir_names(
+                self.pending_dir,
+                root=self.root,
+                expected_identity=pending_dir_id,
+            )
+            if name.endswith(".json") and not name.startswith(".")
+        )
+        if cursor is not None:
+            all_pending_names = [name for name in all_pending_names if name > cursor]
+
         if max_items is not None:
-            pending_files = pending_files[: max(1, int(max_items))]
+            bounded = max(1, int(max_items))
+            has_more = len(all_pending_names) > bounded
+            batch_names = all_pending_names[:bounded]
+            stats["has_more"] = has_more
+            stats["next_cursor"] = batch_names[-1] if has_more and batch_names else None
+        else:
+            batch_names = all_pending_names
 
         # 1) Reconcile pending/<op_id>.json under per-op cross-process claim
-        for pending_file in pending_files:
+        for pending_name in batch_names:
+            pending_file = self.pending_dir / pending_name
+            stem = pending_name[:-5]
             try:
-                ensure_no_reparse_point_in_ancestors(pending_file, self.root)
-                stem_op_id = validate_single_segment_uuid(pending_file.stem, field_name="pending filename")
+                safe_lstat_in_dir(
+                    self.pending_dir,
+                    pending_name,
+                    root=self.root,
+                    expected_identity=pending_dir_id,
+                )
+                stem_op_id = validate_single_segment_uuid(stem, field_name="pending filename")
+            except FileNotFoundError:
+                continue
             except (ValueError, OSError):
-                self._quarantine_file(pending_file, f"invalid_pending_{pending_file.stem}")
+                self._quarantine_file(pending_file, f"invalid_pending_{stem}")
                 stats["unrecoverable_pending"] += 1
                 continue
 
             with self._claim_op(stem_op_id, blocking=False) as claimed:
                 if not claimed:
                     active_ops.add(stem_op_id)
-                    continue
-
-                if not pending_file.exists():
+                    stats["skipped_active"] += 1
                     continue
 
                 try:
-                    raw = json.loads(pending_file.read_text(encoding="utf-8"))
+                    fd, _ = open_verified_regular_file(
+                        pending_file,
+                        root=self.root,
+                        parent_identity=pending_dir_id,
+                    )
+                except FileNotFoundError:
+                    continue
+                except (ValueError, LibraryBoundaryError):
+                    raise
+                except OSError:
+                    stats["deferred_transient"] += 1
+                    continue
+
+                try:
+                    with os.fdopen(fd, "rb", closefd=True) as fh:
+                        raw = json.loads(fh.read().decode("utf-8"))
                 except Exception:
-                    self._quarantine_file(pending_file, f"corrupt_{stem_op_id}")
+                    # P0-2 Race 3: Quarantine corrupt JSON + corresponding staging as a pair!
+                    self._quarantine_op_artifacts(stem_op_id, "corrupt")
                     stats["unrecoverable_pending"] += 1
                     continue
 
@@ -1875,17 +2698,22 @@ class LibraryStore:
                     or raw.get("opId") != stem_op_id
                     or raw.get("ownership") not in {"managed", "external"}
                 ):
-                    self._quarantine_file(pending_file, f"invalid_schema_{stem_op_id}")
+                    self._quarantine_op_artifacts(stem_op_id, "invalid_schema")
                     stats["unrecoverable_pending"] += 1
                     continue
 
                 op_id = stem_op_id
                 staging_tmp = self._staging_path(op_id)
 
-                if self.get_delivery(op_id) is not None:
-                    pending_file.unlink(missing_ok=True)
-                    if staging_tmp.is_file():
-                        staging_tmp.unlink(missing_ok=True)
+                try:
+                    existing_committed = self.get_delivery(op_id)
+                except (LibraryVersionIncompatibleError, sqlite3.OperationalError):
+                    stats["deferred_transient"] += 1
+                    continue
+
+                if existing_committed is not None:
+                    self._remove_pending_record(op_id)
+                    if self._remove_staging_file(op_id):
                         stats["cleaned_temp_files"] += 1
                     stats["cleared_already_committed"] += 1
                     continue
@@ -1899,28 +2727,29 @@ class LibraryStore:
                     try:
                         expected_sha = validate_sha256(str(expected_sha_raw))
                     except ValueError:
-                        self._quarantine_file(pending_file, f"bad_sha_{op_id}")
+                        self._quarantine_op_artifacts(op_id, "bad_sha")
                         stats["unrecoverable_pending"] += 1
                         continue
                 expected_bytes = raw.get("bytes")
                 expected_bytes_int = int(expected_bytes) if isinstance(expected_bytes, int) and expected_bytes >= 0 else None
 
                 if ownership == "managed":
-                    recovered = self._reconcile_managed_pending(
+                    outcome = self._reconcile_managed_pending(
                         op_id=op_id,
                         raw=raw,
                         staging_tmp=staging_tmp,
+                        staging_dir_id=staging_dir_id,
                         source_path_str=source_path_str,
                         expected_sha=expected_sha,
                         expected_bytes=expected_bytes_int,
                         via=via,
                     )
-                    if recovered:
+                    if outcome == "recovered":
                         stats["reconciled_deliveries"] += 1
+                    elif outcome == "transient":
+                        stats["deferred_transient"] += 1
                     else:
-                        self._quarantine_file(pending_file, f"unrecoverable_{op_id}")
-                        if staging_tmp.exists():
-                            self._quarantine_file(staging_tmp, f"unrecoverable_staging_{op_id}")
+                        self._quarantine_op_artifacts(op_id, "unrecoverable")
                         stats["unrecoverable_pending"] += 1
                     continue
 
@@ -1948,44 +2777,126 @@ class LibraryStore:
                         )
                         stats["reconciled_deliveries"] += 1
                         continue
+                    except (LibraryTransientConflictError, LibraryVersionIncompatibleError, sqlite3.OperationalError):
+                        stats["deferred_transient"] += 1
+                        continue
                     except Exception:
                         pass
 
                 self._quarantine_file(pending_file, f"unrecoverable_ext_{op_id}")
                 stats["unrecoverable_pending"] += 1
 
-        # 2) Clean ONLY unowned orphaned .tmp files in staging/ and pending/
-        for directory in (self.staging_dir, self.pending_dir):
-            if not directory.is_dir():
+        if not include_housekeeping:
+            return stats
+
+        # 2) Clean ONLY provably unowned orphaned .tmp files in staging/ and pending/
+        # Re-verify directory identities before housekeeping
+        staging_dir_id = self._verify_dir(self.staging_dir)
+        pending_dir_id = self._verify_dir(self.pending_dir)
+
+        for entry_name in safe_listdir_names(
+            self.staging_dir,
+            root=self.root,
+            expected_identity=staging_dir_id,
+        ):
+            if not entry_name.endswith(".tmp"):
                 continue
-            for entry in list(directory.iterdir()):
-                if not entry.is_file() or not entry.name.endswith(".tmp"):
-                    continue
-                if directory == self.staging_dir:
-                    stem = entry.name[:-4]
-                    try:
-                        tmp_op_id = validate_single_segment_uuid(stem)
-                    except ValueError:
-                        entry.unlink(missing_ok=True)
+            stem = entry_name[:-4]
+            try:
+                tmp_op_id = validate_single_segment_uuid(stem)
+            except ValueError:
+                try:
+                    if safe_unlink_in_dir(
+                        self.staging_dir,
+                        entry_name,
+                        root=self.root,
+                        expected_identity=staging_dir_id,
+                        missing_ok=True,
+                    ):
                         stats["cleaned_temp_files"] += 1
+                except (OSError, ValueError):
+                    pass
+                continue
+            if tmp_op_id in active_ops:
+                continue
+            try:
+                safe_lstat_in_dir(
+                    self.pending_dir,
+                    f"{tmp_op_id}.json",
+                    root=self.root,
+                    expected_identity=pending_dir_id,
+                )
+                continue  # Pending JSON exists -> owned by pending record
+            except FileNotFoundError:
+                pass
+            with self._claim_op(tmp_op_id, blocking=False) as claimed:
+                if not claimed:
+                    active_ops.add(tmp_op_id)
+                    continue
+                try:
+                    safe_lstat_in_dir(
+                        self.pending_dir,
+                        f"{tmp_op_id}.json",
+                        root=self.root,
+                        expected_identity=pending_dir_id,
+                    )
+                    continue
+                except FileNotFoundError:
+                    pass
+                if safe_unlink_in_dir(
+                    self.staging_dir,
+                    entry_name,
+                    root=self.root,
+                    expected_identity=staging_dir_id,
+                    missing_ok=True,
+                ):
+                    stats["cleaned_temp_files"] += 1
+
+        # Pending temp files: ONLY clean Python-owned `.py-<uuid>.json.<hex>.tmp` under exclusive opId lock!
+        # Never delete arbitrary or Electron-owned temp files by age.
+        for entry_name in safe_listdir_names(
+            self.pending_dir,
+            root=self.root,
+            expected_identity=pending_dir_id,
+        ):
+            if not entry_name.endswith(".tmp"):
+                continue
+            if entry_name.startswith(".py-") and ".json." in entry_name:
+                raw_op = entry_name[4:].split(".json.", 1)[0]
+                try:
+                    tmp_op_id = validate_single_segment_uuid(raw_op)
+                except ValueError:
+                    continue
+                if tmp_op_id in active_ops:
+                    continue
+                with self._claim_op(tmp_op_id, blocking=False) as claimed:
+                    if not claimed:
+                        active_ops.add(tmp_op_id)
                         continue
-                    if tmp_op_id in active_ops or self._pending_path(tmp_op_id).exists():
-                        continue
-                    with self._claim_op(tmp_op_id, blocking=False) as claimed:
-                        if not claimed:
-                            active_ops.add(tmp_op_id)
-                            continue
-                        if not self._pending_path(tmp_op_id).exists():
-                            entry.unlink(missing_ok=True)
-                            stats["cleaned_temp_files"] += 1
-                else:
-                    # Atomic JSON write temp files (.<name>.<uuid>.tmp) left by crashed writer
-                    try:
-                        if time.time() - entry.stat().st_mtime > 1.0:
-                            entry.unlink(missing_ok=True)
-                            stats["cleaned_temp_files"] += 1
-                    except OSError:
-                        pass
+                    if safe_unlink_in_dir(
+                        self.pending_dir,
+                        entry_name,
+                        root=self.root,
+                        expected_identity=pending_dir_id,
+                        missing_ok=True,
+                    ):
+                        stats["cleaned_temp_files"] += 1
+            elif entry_name.startswith(".ext-") and ".json." in entry_name:
+                raw_op = entry_name[5:].split(".json.", 1)[0]
+                try:
+                    tmp_op_id = validate_single_segment_uuid(raw_op)
+                except ValueError:
+                    continue
+                # Clean Electron temp file ONLY if delivery is already committed in DB
+                if self.get_delivery(tmp_op_id) is not None:
+                    if safe_unlink_in_dir(
+                        self.pending_dir,
+                        entry_name,
+                        root=self.root,
+                        expected_identity=pending_dir_id,
+                        missing_ok=True,
+                    ):
+                        stats["cleaned_temp_files"] += 1
 
         # 3) Clean stale 'publishing' object reservations (verify disk OUTSIDE write tx!)
         stale_candidates: list[tuple[str, str, int, str | None]] = []
@@ -2017,8 +2928,16 @@ class LibraryStore:
                 with self._claim_op(owner_uuid, blocking=False) as claimed:
                     if not claimed:
                         continue
-                    if self._pending_path(owner_uuid).exists():
+                    try:
+                        safe_lstat_in_dir(
+                            self.pending_dir,
+                            f"{owner_uuid}.json",
+                            root=self.root,
+                            expected_identity=pending_dir_id,
+                        )
                         continue
+                    except FileNotFoundError:
+                        pass
                     ok, _ = self._verify_existing_object_on_disk(obj_relpath, obj_sha, obj_bytes)
                     stats["cleared_stale_reservations"] += self._finalize_stale_reservation(
                         obj_sha, owner, verified_on_disk=ok
@@ -2041,19 +2960,33 @@ class LibraryStore:
                     """,
                     (_utc_now_iso(), obj_sha, owner),
                 )
-            else:
-                cur = conn.execute(
+                return 1 if cur.rowcount == 1 else 0
+
+            cur = conn.execute(
+                """
+                DELETE FROM object
+                WHERE sha256 = ? AND state = 'publishing' AND owner_op_id IS ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM location
+                      WHERE ownership = 'managed' AND state = 'active' AND sha256 = ?
+                  )
+                """,
+                (obj_sha, owner, obj_sha),
+            )
+            if cur.rowcount == 1:
+                return 1
+            # Active location references still exist (e.g. corrupted canonical original awaiting heal):
+            # clear dead owner_op_id so a subsequent delivery with verified bytes can reclaim & heal it!
+            if owner is not None:
+                cur2 = conn.execute(
                     """
-                    DELETE FROM object
-                    WHERE sha256 = ? AND state = 'publishing' AND owner_op_id IS ?
-                      AND NOT EXISTS (
-                          SELECT 1 FROM location
-                          WHERE ownership = 'managed' AND state = 'active' AND sha256 = ?
-                      )
+                    UPDATE object SET owner_op_id = NULL, updated_at = ?
+                    WHERE sha256 = ? AND state = 'publishing' AND owner_op_id = ?
                     """,
-                    (obj_sha, owner, obj_sha),
+                    (_utc_now_iso(), obj_sha, owner),
                 )
-            return 1 if cur.rowcount == 1 else 0
+                return 1 if cur2.rowcount == 1 else 0
+            return 0
 
         return self._run_write_tx(_update)
 
@@ -2063,19 +2996,55 @@ class LibraryStore:
         op_id: str,
         raw: dict[str, Any],
         staging_tmp: Path,
+        staging_dir_id: tuple[int, int],
         source_path_str: Any,
         expected_sha: str | None,
         expected_bytes: int | None,
         via: str,
-    ) -> bool:
+    ) -> str:
+        """Attempt to recover a managed pending record.
+
+        Returns ``"recovered"``, ``"transient"`` (keep retryable), or ``"unrecoverable"``.
+        """
         fmt_raw = str(raw.get("format") or "").strip().lower()
         ext_raw = str(raw.get("ext") or fmt_raw or "bin").strip().lower()
         try:
             valid_ext = validate_safe_extension("lum" if ext_raw == "lumina" else ext_raw)
         except ValueError:
-            return False
+            return "unrecoverable"
 
         source_name = str(raw.get("sourceName") or raw.get("title") or "Untitled").strip() or "Untitled"
+
+        def _commit_with_staging(source_for_call: Path, sha: str, size: int) -> str:
+            try:
+                self.record_managed_delivery(
+                    source_for_call,
+                    via=via,
+                    op_id=op_id,
+                    title=raw.get("title"),
+                    mode=raw.get("mode"),
+                    work_id=raw.get("workId"),
+                    task_id=raw.get("taskId"),
+                    project_id=raw.get("projectId"),
+                    revision_id=raw.get("revisionId"),
+                    base_revision_id=raw.get("baseRevisionId"),
+                    dirty_draft=bool(raw.get("dirtyDraft", False)),
+                    params_digest=raw.get("paramsDigest"),
+                    slicer=raw.get("slicer"),
+                    format_hint=fmt_raw or valid_ext,
+                    kind=raw.get("kind"),
+                    source=str(raw.get("source") or "lumina"),
+                    summary=raw.get("summary") if isinstance(raw.get("summary"), dict) else None,
+                    dispatch_state="saved",
+                    source_name=source_name,
+                    _already_claimed=True,
+                    _precomputed_staging=(staging_tmp, sha, size),
+                )
+                return "recovered"
+            except (LibraryTransientConflictError, LibraryVersionIncompatibleError, sqlite3.OperationalError):
+                return "transient"
+            except Exception:
+                return "unrecoverable"
 
         # Case A: expectedSha256 is recorded -> ONLY accept exact matching bytes
         if expected_sha is not None:
@@ -2083,154 +3052,103 @@ class LibraryStore:
             canonical_relpath = _canonical_object_relpath(expected_sha, valid_ext)
             canonical_path = self.root / canonical_relpath
             if canonical_path.is_file():
-                actual_sha, actual_size, _, _ = _hash_verified_file(canonical_path, root=self.root, max_bytes=None)
+                try:
+                    canonical_parent_id = self._verify_dir(canonical_path.parent)
+                    actual_sha, actual_size, _, _ = _hash_verified_file(
+                        canonical_path,
+                        root=self.root,
+                        parent_identity=canonical_parent_id,
+                        max_bytes=None,
+                    )
+                except (OSError, ValueError, LibraryBoundaryError):
+                    actual_sha, actual_size = None, -1
                 if actual_sha == expected_sha and (expected_bytes is None or actual_size == expected_bytes):
-                    try:
-                        self.record_managed_delivery(
-                            canonical_path,
-                            via=via,
-                            op_id=op_id,
-                            title=raw.get("title"),
-                            mode=raw.get("mode"),
-                            work_id=raw.get("workId"),
-                            task_id=raw.get("taskId"),
-                            project_id=raw.get("projectId"),
-                            revision_id=raw.get("revisionId"),
-                            base_revision_id=raw.get("baseRevisionId"),
-                            dirty_draft=bool(raw.get("dirtyDraft", False)),
-                            params_digest=raw.get("paramsDigest"),
-                            slicer=raw.get("slicer"),
-                            format_hint=fmt_raw or valid_ext,
-                            kind=raw.get("kind"),
-                            source=str(raw.get("source") or "lumina"),
-                            summary=raw.get("summary") if isinstance(raw.get("summary"), dict) else None,
-                            dispatch_state="saved",
-                            source_name=source_name,
-                            _already_claimed=True,
-                            _precomputed_staging=(staging_tmp, expected_sha, actual_size),
-                        )
-                        return True
-                    except Exception:
-                        return False
+                    return _commit_with_staging(canonical_path, expected_sha, actual_size)
 
             # 2. Check complete staging/<op_id>.tmp
             if staging_tmp.is_file():
                 try:
-                    actual_sha, actual_size, _, _ = _hash_verified_file(staging_tmp, root=self.root, max_bytes=None)
-                except (OSError, ValueError):
+                    actual_sha, actual_size, _, _ = _hash_verified_file(
+                        staging_tmp,
+                        root=self.root,
+                        parent_identity=staging_dir_id,
+                        max_bytes=None,
+                    )
+                except (OSError, ValueError, LibraryBoundaryError):
                     actual_sha, actual_size = None, -1
                 if actual_sha == expected_sha and (expected_bytes is None or actual_size == expected_bytes):
-                    try:
-                        self.record_managed_delivery(
-                            staging_tmp,
-                            via=via,
-                            op_id=op_id,
-                            title=raw.get("title"),
-                            mode=raw.get("mode"),
-                            work_id=raw.get("workId"),
-                            task_id=raw.get("taskId"),
-                            project_id=raw.get("projectId"),
-                            revision_id=raw.get("revisionId"),
-                            base_revision_id=raw.get("baseRevisionId"),
-                            dirty_draft=bool(raw.get("dirtyDraft", False)),
-                            params_digest=raw.get("paramsDigest"),
-                            slicer=raw.get("slicer"),
-                            format_hint=fmt_raw or valid_ext,
-                            kind=raw.get("kind"),
-                            source=str(raw.get("source") or "lumina"),
-                            summary=raw.get("summary") if isinstance(raw.get("summary"), dict) else None,
-                            dispatch_state="saved",
-                            source_name=source_name,
-                            _already_claimed=True,
-                            _precomputed_staging=(staging_tmp, expected_sha, actual_size),
-                        )
-                        return True
-                    except Exception:
-                        return False
+                    return _commit_with_staging(staging_tmp, expected_sha, actual_size)
 
-            # 3. Check original sourcePath ONLY if its bytes still match expectedSha256 & expected_bytes
+            # 3. Single-stream copy from sourcePath and compare copied bytes against immutable expected_sha!
             if isinstance(source_path_str, str) and os.path.isfile(source_path_str):
                 src_candidate = Path(source_path_str)
                 try:
-                    actual_sha, actual_size, _, _ = _hash_verified_file(src_candidate, max_bytes=None)
+                    src_fd, _ = open_verified_regular_file(src_candidate)
                 except (OSError, ValueError):
-                    return False
-                if actual_sha == expected_sha and (expected_bytes is None or actual_size == expected_bytes):
-                    try:
-                        self.record_managed_delivery(
-                            src_candidate,
-                            via=via,
-                            op_id=op_id,
-                            title=raw.get("title"),
-                            mode=raw.get("mode"),
-                            work_id=raw.get("workId"),
-                            task_id=raw.get("taskId"),
-                            project_id=raw.get("projectId"),
-                            revision_id=raw.get("revisionId"),
-                            base_revision_id=raw.get("baseRevisionId"),
-                            dirty_draft=bool(raw.get("dirtyDraft", False)),
-                            params_digest=raw.get("paramsDigest"),
-                            slicer=raw.get("slicer"),
-                            format_hint=fmt_raw or valid_ext,
-                            kind=raw.get("kind"),
-                            source=str(raw.get("source") or "lumina"),
-                            summary=raw.get("summary") if isinstance(raw.get("summary"), dict) else None,
-                            dispatch_state="saved",
-                            source_name=source_name,
-                            _already_claimed=True,
-                        )
-                        return True
-                    except Exception:
-                        return False
+                    return "unrecoverable"
+                try:
+                    self._remove_staging_file(op_id)
+                    copied_sha, copied_size = _stream_copy_fd_and_hash(
+                        src_fd,
+                        self.staging_dir,
+                        staging_tmp.name,
+                        root=self.root,
+                        dest_identity=staging_dir_id,
+                    )
+                except (OSError, ValueError):
+                    return "unrecoverable"
+                finally:
+                    os.close(src_fd)
+                if copied_sha == expected_sha and (expected_bytes is None or copied_size == expected_bytes):
+                    return _commit_with_staging(staging_tmp, expected_sha, copied_size)
+                # Source was replaced with different bytes -> discard mismatched temp copy and quarantine!
+                self._remove_staging_file(op_id)
+                return "unrecoverable"
 
             # None matched expectedSha256 -> unrecoverable (never register replacement bytes!)
-            return False
+            return "unrecoverable"
 
-        # Case B: crashed before staging completed (no expectedSha256).
-        # Only recover if sourcePath is inside managed transient roots AND matches recorded sourceFileId (if any).
+        # Case B: crashed before second pending JSON (no expectedSha256).
+        # NEVER auto-claim sourcePath unless immutable sourceFileId (+ size/mtime) proves exact same file!
+        # Otherwise return "unrecoverable" so BOTH pending and any complete staging copy are preserved in quarantine.
+        expected_file_id = raw.get("sourceFileId")
+        if not isinstance(expected_file_id, str) or not expected_file_id.strip():
+            return "unrecoverable"
         if not isinstance(source_path_str, str) or not os.path.isfile(source_path_str):
-            return False
+            return "unrecoverable"
         src_candidate = Path(source_path_str).resolve()
         in_allowed_source = any(
             root_dir and is_path_inside_root(src_candidate, root_dir)
             for root_dir in self._forbidden_roots
         )
         if not in_allowed_source:
-            return False
-        expected_file_id = raw.get("sourceFileId")
-        if isinstance(expected_file_id, str) and expected_file_id:
-            try:
-                st = os.lstat(src_candidate)
-                if f"{st.st_dev}:{st.st_ino}" != expected_file_id:
-                    return False
-            except OSError:
-                return False
+            return "unrecoverable"
         try:
-            self.record_managed_delivery(
-                src_candidate,
-                via=via,
-                op_id=op_id,
-                title=raw.get("title"),
-                mode=raw.get("mode"),
-                work_id=raw.get("workId"),
-                task_id=raw.get("taskId"),
-                project_id=raw.get("projectId"),
-                revision_id=raw.get("revisionId"),
-                base_revision_id=raw.get("baseRevisionId"),
-                dirty_draft=bool(raw.get("dirtyDraft", False)),
-                params_digest=raw.get("paramsDigest"),
-                slicer=raw.get("slicer"),
-                format_hint=fmt_raw or valid_ext,
-                kind=raw.get("kind"),
-                source=str(raw.get("source") or "lumina"),
-                summary=raw.get("summary") if isinstance(raw.get("summary"), dict) else None,
-                dispatch_state="saved",
-                source_name=source_name,
-                _already_claimed=True,
+            src_fd, st = open_verified_regular_file(src_candidate)
+        except (OSError, ValueError):
+            return "unrecoverable"
+        try:
+            if f"{st.st_dev}:{st.st_ino}" != expected_file_id:
+                return "unrecoverable"
+            expected_source_size = raw.get("sourceSize")
+            if isinstance(expected_source_size, int) and st.st_size != expected_source_size:
+                return "unrecoverable"
+            expected_mtime_ns = raw.get("sourceMtimeNs")
+            if isinstance(expected_mtime_ns, int) and st.st_mtime_ns != expected_mtime_ns:
+                return "unrecoverable"
+            self._remove_staging_file(op_id)
+            copied_sha, copied_size = _stream_copy_fd_and_hash(
+                src_fd,
+                self.staging_dir,
+                staging_tmp.name,
+                root=self.root,
+                dest_identity=staging_dir_id,
             )
-            return True
-        except Exception:
-            return False
+        except (OSError, ValueError):
+            return "unrecoverable"
+        finally:
+            os.close(src_fd)
+        return _commit_with_staging(staging_tmp, copied_sha, copied_size)
 
     def list_works(
         self,
@@ -2364,7 +3282,16 @@ class LibraryStore:
                 "SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM object WHERE state = 'ready'"
             ).fetchone()
             deliveries = conn.execute("SELECT COUNT(*) FROM delivery").fetchone()[0]
-            pending_count = len(list(self.pending_dir.glob("*.json"))) if self.pending_dir.is_dir() else 0
+            pending_dir_id = self._verify_dir(self.pending_dir)
+            pending_count = sum(
+                1
+                for name in safe_listdir_names(
+                    self.pending_dir,
+                    root=self.root,
+                    expected_identity=pending_dir_id,
+                )
+                if name.endswith(".json") and not name.startswith(".")
+            )
             return {
                 "protocol": LIBRARY_PROTOCOL,
                 "schema_version": LIBRARY_SCHEMA_VERSION,

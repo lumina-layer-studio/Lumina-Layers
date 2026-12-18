@@ -262,6 +262,39 @@ def _is_reparse_or_symlink(path: Path) -> bool:
     return False
 
 
+def _stat_is_reparse_or_symlink(st: os.stat_result) -> bool:
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    file_attrs = getattr(st, "st_file_attributes", 0)
+    if file_attrs and (file_attrs & _WIN_FILE_ATTRIBUTE_REPARSE_POINT):
+        return True
+    return False
+
+
+def _validate_single_segment_name(name: str) -> str:
+    if (
+        not isinstance(name, str)
+        or not name
+        or name in {".", ".."}
+        or "/" in name
+        or "\\" in name
+        or "\0" in name
+    ):
+        raise ValueError(f"Unsafe single-segment filename: {name!r}")
+    return name
+
+
+def _supports_dir_fd() -> bool:
+    return (
+        os.name != "nt"
+        and hasattr(os, "O_DIRECTORY")
+        and os.open in getattr(os, "supports_dir_fd", set())
+        and os.lstat in getattr(os, "supports_dir_fd", set())
+        and os.unlink in getattr(os, "supports_dir_fd", set())
+        and os.replace in getattr(os, "supports_dir_fd", set())
+    )
+
+
 def ensure_no_reparse_point_in_ancestors(target: Path, stop_at: Path) -> None:
     """Reject parent traversal, symlinks, and Windows junctions between *stop_at* and *target*."""
     if any(part == ".." for part in target.parts):
@@ -293,10 +326,265 @@ def ensure_no_reparse_point_in_ancestors(target: Path, stop_at: Path) -> None:
 ensure_no_symlink_in_ancestors = ensure_no_reparse_point_in_ancestors
 
 
+def ensure_safe_directory(
+    dir_path: Path,
+    *,
+    root: Path,
+    expected_identity: tuple[int, int] | None = None,
+    create: bool = False,
+) -> tuple[int, int]:
+    """Verify (and optionally create component-by-component) a real directory under *root*.
+
+    Rejects symlinks, Windows junctions/reparse points, non-directories, and post-init
+    directory identity replacement. Returns ``(st_dev, st_ino)``.
+    """
+    stop_abs = root.absolute()
+    target_abs = dir_path.absolute()
+    try:
+        rel = target_abs.relative_to(stop_abs)
+    except ValueError as exc:
+        raise ValueError(f"Directory {dir_path} escapes managed root {root}") from exc
+
+    if _is_reparse_or_symlink(stop_abs):
+        raise ValueError(f"Managed root must not be a symlink/reparse point: {root}")
+    if create and not stop_abs.exists():
+        stop_abs.mkdir(parents=True, exist_ok=True)
+    root_st = os.lstat(stop_abs)
+    if _stat_is_reparse_or_symlink(root_st) or not stat.S_ISDIR(root_st.st_mode):
+        raise ValueError(f"Managed root is not a real directory: {root}")
+
+    current = stop_abs
+    for part in rel.parts:
+        if part in {"", ".", ".."}:
+            raise ValueError(f"Unsafe directory component {part!r}")
+        current = current / part
+        try:
+            st = os.lstat(current)
+        except FileNotFoundError:
+            if not create:
+                raise
+            try:
+                os.mkdir(current)
+            except FileExistsError:
+                pass
+            st = os.lstat(current)
+        if _stat_is_reparse_or_symlink(st) or not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"Directory component is symlink/reparse or not a directory: {current}")
+
+    final_st = os.lstat(target_abs)
+    if _stat_is_reparse_or_symlink(final_st) or not stat.S_ISDIR(final_st.st_mode):
+        raise ValueError(f"Target is not a real directory: {dir_path}")
+    ensure_no_reparse_point_in_ancestors(target_abs, stop_abs)
+    identity = (final_st.st_dev, final_st.st_ino)
+    if expected_identity is not None and identity != expected_identity:
+        raise ValueError(
+            f"Directory identity changed for {dir_path}: expected {expected_identity}, got {identity}"
+        )
+    return identity
+
+
+def open_verified_dir_fd(
+    dir_path: Path,
+    *,
+    root: Path,
+    expected_identity: tuple[int, int] | None = None,
+) -> tuple[int | None, tuple[int, int]]:
+    """Open a verified directory descriptor (POSIX) or verify directory identity (Windows).
+
+    Returns ``(dir_fd_or_none, (st_dev, st_ino))``. Caller must close ``dir_fd`` when not None.
+    """
+    identity = ensure_safe_directory(dir_path, root=root, expected_identity=expected_identity, create=False)
+    if not _supports_dir_fd():
+        return None, identity
+    flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
+    dir_fd = os.open(dir_path, flags)
+    try:
+        st = os.fstat(dir_fd)
+        if _stat_is_reparse_or_symlink(st) or not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"Opened path is not a real directory: {dir_path}")
+        fd_identity = (st.st_dev, st.st_ino)
+        if fd_identity != identity:
+            raise ValueError(f"Directory identity changed during open: {dir_path}")
+        if expected_identity is not None and fd_identity != expected_identity:
+            raise ValueError(f"Directory identity mismatch for {dir_path}")
+        return dir_fd, fd_identity
+    except Exception:
+        os.close(dir_fd)
+        raise
+
+
+def safe_listdir_names(
+    dir_path: Path,
+    *,
+    root: Path,
+    expected_identity: tuple[int, int] | None = None,
+) -> list[str]:
+    """List entry names inside a verified directory without ever following symlinks/aliases."""
+    dir_fd, _ = open_verified_dir_fd(dir_path, root=root, expected_identity=expected_identity)
+    try:
+        if dir_fd is not None:
+            return os.listdir(dir_fd)
+        return os.listdir(dir_path)
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
+
+
+def safe_lstat_in_dir(
+    dir_path: Path,
+    filename: str,
+    *,
+    root: Path,
+    expected_identity: tuple[int, int] | None = None,
+) -> os.stat_result:
+    """lstat a single-segment *filename* inside a verified directory."""
+    safe_name = _validate_single_segment_name(filename)
+    dir_fd, _ = open_verified_dir_fd(dir_path, root=root, expected_identity=expected_identity)
+    try:
+        if dir_fd is not None:
+            return os.lstat(safe_name, dir_fd=dir_fd)
+        return os.lstat(dir_path / safe_name)
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
+
+
+def safe_open_in_dir(
+    dir_path: Path,
+    filename: str,
+    flags: int,
+    mode: int = 0o600,
+    *,
+    root: Path,
+    expected_identity: tuple[int, int] | None = None,
+) -> int:
+    """Open a single-segment *filename* inside a verified directory without following symlinks."""
+    safe_name = _validate_single_segment_name(filename)
+    open_flags = flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    dir_fd, _ = open_verified_dir_fd(dir_path, root=root, expected_identity=expected_identity)
+    try:
+        if dir_fd is not None:
+            return os.open(safe_name, open_flags, mode, dir_fd=dir_fd)
+        target = dir_path / safe_name
+        if _is_reparse_or_symlink(target):
+            raise ValueError(f"Symlink/reparse target rejected: {target}")
+        return os.open(target, open_flags, mode)
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
+
+
+def safe_unlink_in_dir(
+    dir_path: Path,
+    filename: str,
+    *,
+    root: Path,
+    expected_identity: tuple[int, int] | None = None,
+    missing_ok: bool = True,
+) -> bool:
+    """Unlink a regular file inside a verified directory (never traverses symlinks/replaced dirs)."""
+    safe_name = _validate_single_segment_name(filename)
+    dir_fd, _ = open_verified_dir_fd(dir_path, root=root, expected_identity=expected_identity)
+    try:
+        try:
+            st = os.lstat(safe_name, dir_fd=dir_fd) if dir_fd is not None else os.lstat(dir_path / safe_name)
+        except FileNotFoundError:
+            if missing_ok:
+                return False
+            raise
+        if _stat_is_reparse_or_symlink(st) or not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Refusing to unlink non-regular or symlink entry: {dir_path / safe_name}")
+        if dir_fd is not None:
+            os.unlink(safe_name, dir_fd=dir_fd)
+        else:
+            os.unlink(dir_path / safe_name)
+        return True
+    except FileNotFoundError:
+        if missing_ok:
+            return False
+        raise
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
+
+
+def safe_replace_in_dirs(
+    src_dir: Path,
+    src_name: str,
+    dst_dir: Path,
+    dst_name: str,
+    *,
+    root: Path,
+    src_identity: tuple[int, int] | None = None,
+    dst_identity: tuple[int, int] | None = None,
+) -> None:
+    """Atomically replace *dst_name* in *dst_dir* with *src_name* in *src_dir* using verified dirfds."""
+    safe_src = _validate_single_segment_name(src_name)
+    safe_dst = _validate_single_segment_name(dst_name)
+    src_fd, _ = open_verified_dir_fd(src_dir, root=root, expected_identity=src_identity)
+    dst_fd: int | None = None
+    try:
+        dst_fd, _ = open_verified_dir_fd(dst_dir, root=root, expected_identity=dst_identity)
+        src_st = os.lstat(safe_src, dir_fd=src_fd) if src_fd is not None else os.lstat(src_dir / safe_src)
+        if _stat_is_reparse_or_symlink(src_st) or not stat.S_ISREG(src_st.st_mode):
+            raise ValueError(f"Refusing to replace from non-regular or symlink source: {src_dir / safe_src}")
+        try:
+            dst_st = os.lstat(safe_dst, dir_fd=dst_fd) if dst_fd is not None else os.lstat(dst_dir / safe_dst)
+            if _stat_is_reparse_or_symlink(dst_st) or not stat.S_ISREG(dst_st.st_mode):
+                raise ValueError(f"Refusing to overwrite non-regular or symlink destination: {dst_dir / safe_dst}")
+        except FileNotFoundError:
+            pass
+        if src_fd is not None and dst_fd is not None:
+            os.replace(safe_src, safe_dst, src_dir_fd=src_fd, dst_dir_fd=dst_fd)
+        else:
+            os.replace(src_dir / safe_src, dst_dir / safe_dst)
+    finally:
+        if dst_fd is not None:
+            os.close(dst_fd)
+        if src_fd is not None:
+            os.close(src_fd)
+
+
+def safe_link_in_dirs(
+    src_dir: Path,
+    src_name: str,
+    dst_dir: Path,
+    dst_name: str,
+    *,
+    root: Path,
+    src_identity: tuple[int, int] | None = None,
+    dst_identity: tuple[int, int] | None = None,
+) -> None:
+    """Create a hard link from *src_name* in *src_dir* to *dst_name* in *dst_dir* via verified dirfds."""
+    safe_src = _validate_single_segment_name(src_name)
+    safe_dst = _validate_single_segment_name(dst_name)
+    src_fd, _ = open_verified_dir_fd(src_dir, root=root, expected_identity=src_identity)
+    dst_fd: int | None = None
+    try:
+        dst_fd, _ = open_verified_dir_fd(dst_dir, root=root, expected_identity=dst_identity)
+        src_st = os.lstat(safe_src, dir_fd=src_fd) if src_fd is not None else os.lstat(src_dir / safe_src)
+        if _stat_is_reparse_or_symlink(src_st) or not stat.S_ISREG(src_st.st_mode):
+            raise ValueError(f"Refusing to link non-regular or symlink source: {src_dir / safe_src}")
+        if (
+            src_fd is not None
+            and dst_fd is not None
+            and os.link in getattr(os, "supports_dir_fd", set())
+        ):
+            os.link(safe_src, safe_dst, src_dir_fd=src_fd, dst_dir_fd=dst_fd, follow_symlinks=False)
+        else:
+            os.link(src_dir / safe_src, dst_dir / safe_dst)
+    finally:
+        if dst_fd is not None:
+            os.close(dst_fd)
+        if src_fd is not None:
+            os.close(src_fd)
+
+
 def open_verified_regular_file(
     target: Path,
     *,
     root: Path | None = None,
+    parent_identity: tuple[int, int] | None = None,
 ) -> tuple[int, os.stat_result]:
     """Open *target* read-only without following final symlinks and verify regular file identity.
 
@@ -304,17 +592,25 @@ def open_verified_regular_file(
     """
     if root is not None:
         ensure_no_reparse_point_in_ancestors(target, root)
-    elif _is_reparse_or_symlink(target):
-        raise ValueError(f"Symlink/reparse file rejected: {target}")
-
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    fd = os.open(target, flags)
+        fd = safe_open_in_dir(
+            target.parent,
+            target.name,
+            os.O_RDONLY,
+            0,
+            root=root,
+            expected_identity=parent_identity,
+        )
+    else:
+        if _is_reparse_or_symlink(target):
+            raise ValueError(f"Symlink/reparse file rejected: {target}")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        fd = os.open(target, flags)
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
+        if _stat_is_reparse_or_symlink(st) or not stat.S_ISREG(st.st_mode):
             raise ValueError(f"Target is not a regular file: {target}")
         if root is not None:
-            lstat_res = os.lstat(target)
+            lstat_res = safe_lstat_in_dir(target.parent, target.name, root=root, expected_identity=parent_identity)
             if (st.st_dev, st.st_ino) != (lstat_res.st_dev, lstat_res.st_ino):
                 raise ValueError(f"File identity changed during open: {target}")
         return fd, st

@@ -217,10 +217,11 @@ def test_p0_2_active_writer_staging_is_never_deleted_by_concurrent_reconcile(tmp
     go_file = tmp_path / "writer_go.flag"
 
     holder_script = f"""
-import shutil, time
+import os, shutil, time
 from pathlib import Path
 from core.library.store import LibraryStore
 store = LibraryStore({str(lib_root)!r}, cache_root={str(cache_root)!r}, forbidden_roots=({str(out_dir)!r},))
+st = os.lstat({str(src)!r})
 with store._claim_op({op_live!r}, blocking=True):
     staging = store._staging_path({op_live!r})
     shutil.copyfile({str(src)!r}, staging)
@@ -230,6 +231,9 @@ with store._claim_op({op_live!r}, blocking=True):
         "ownership": "managed",
         "via": "slicer_direct",
         "sourcePath": {str(src)!r},
+        "sourceFileId": f"{{st.st_dev}}:{{st.st_ino}}",
+        "sourceSize": st.st_size,
+        "sourceMtimeNs": st.st_mtime_ns,
         "format": "3mf",
         "ext": "3mf",
         "kind": "model",
@@ -280,18 +284,18 @@ def test_p1_1_different_ext_dedup_equal_length_tamper_and_gc_mutual_exclusion(tm
     assert d2.deduplicated is True
     assert d2.managed_relpath == d1.managed_relpath
 
-    # 2) Equal-length corruption on disk is detected and raises conflict (never returns deduplicated=True!)
+    # 2) Equal-length corruption on disk is detected, quarantined for evidence, and healed cleanly (no deadlock!)
     tampered = bytearray(orig_bytes)
     tampered[-1] ^= 0x01
     assert len(tampered) == len(orig_bytes)
     obj_path.write_bytes(bytes(tampered))
-    with pytest.raises(LibraryObjectConflictError):
-        store.record_managed_delivery(src, via="manual_archive")
+    d3 = store.record_managed_delivery(src, via="manual_archive")
+    assert d3.deduplicated is False
+    assert obj_path.read_bytes() == orig_bytes
+    assert any(p.name.startswith("corrupt_object_") for p in store.quarantine_dir.iterdir())
 
-    # 3) Restore valid bytes, reconcile publishing -> ready, and verify GC mutual exclusion
-    obj_path.write_bytes(orig_bytes)
-    store.reconcile_pending()
-    assert store.try_mark_object_deleting(d1.sha256) is False  # d1 + d2 active!
+    # 3) Verify object is ready and GC mutual exclusion honors all active locations
+    assert store.try_mark_object_deleting(d1.sha256) is False  # d1 + d2 + d3 active!
 
     # Deactivating only d1 still leaves d2 active -> GC must NOT mark deleting
     conn = sqlite3.connect(str(store.db_path))
@@ -390,16 +394,37 @@ def test_p1_3_cache_cleanup_honors_read_lease_and_postgres_backend_lease(tmp_pat
     # Deferred unlink fires cleanly on lease exit
     assert not leased_file.exists()
 
-    # PostgresFileRegistryBackend read_lease does NOT raise AttributeError
-    class _DummyEngine:
-        def begin(self):
-            raise AssertionError("DB should not be touched when no pending unlink exists")
+    # PostgresFileRegistryBackend: real DB-backed cross-instance read_lease + replacement-file protection (New P0)
+    from sqlalchemy import create_engine
+    from api.file_registry_postgres import _METADATA
 
-    pg_reg = PostgresFileRegistryBackend(engine=_DummyEngine())
-    target = tmp_path / "pg_target.3mf"
-    target.write_bytes(b"pg-bytes")
-    with pg_reg.read_lease(str(target)):
-        assert target.is_file()
+    engine = create_engine(f"sqlite:///{tmp_path / 'pg_registry.sqlite3'}")
+    _METADATA.create_all(engine)
+    pg_a = PostgresFileRegistryBackend(engine=engine)
+    pg_b = PostgresFileRegistryBackend(engine=engine)
+
+    # Case 1: Same-path replacement B survives when A's read_lease exits after clear_all
+    target_path = tmp_path / "pg_target.3mf"
+    target_path.write_bytes(b"original-file-A")
+    pg_a.register_path("sess-pg", str(target_path), filename="pg_target.3mf")
+    renamed_a = tmp_path / "pg_target_preserved_A.3mf"
+    with pg_a.read_lease(str(target_path)):
+        pg_a.clear_all()
+        assert target_path.is_file()
+        target_path.rename(renamed_a)
+        target_path.write_bytes(b"brand-new-file-B")
+    assert target_path.is_file() and target_path.read_bytes() == b"brand-new-file-B"
+    assert renamed_a.is_file() and renamed_a.read_bytes() == b"original-file-A"
+
+    # Case 2: Cross-instance arbitration: Instance A holds read_lease, Instance B runs clear_all
+    shared_path = tmp_path / "pg_shared.3mf"
+    shared_path.write_bytes(b"shared-leased-bytes")
+    pg_a.register_path("sess-pg-2", str(shared_path), filename="pg_shared.3mf")
+    with pg_a.read_lease(str(shared_path)):
+        pg_b.clear_all()
+        assert shared_path.is_file(), "Instance B clear_all deleted file while Instance A held read_lease!"
+    assert not shared_path.exists()
+    engine.dispose()
 
 
 def test_p1_4_concurrent_first_init_identity_and_live_min_writer_version(tmp_path: Path) -> None:
@@ -613,3 +638,332 @@ def test_p2_1_p2_2_p2_3_lock_deadline_pinned_cursor_and_svg_units(tmp_path: Path
     assert d_summary.summary["format"] == "3mf"
     assert d_summary.summary["infoSource"] == "file_inspection"
     assert d_summary.summary["customNote"] == "ok"
+
+
+def test_r2_p0_1_post_init_symlink_dir_replacement_refuses_without_touching_external_files(
+    tmp_path: Path,
+) -> None:
+    """P0-1: Replacing staging/ or pending/ with a symlink after init refuses all ops & leaves external files untouched."""
+    lib_root = tmp_path / "lib" / "v1"
+    store = LibraryStore(lib_root, cache_root=tmp_path / "cache", forbidden_roots=(tmp_path / "output",))
+    outside_dir = tmp_path / "outside_sentinel"
+    outside_dir.mkdir()
+    keep_tmp = outside_dir / "keep.tmp"
+    keep_tmp.write_bytes(b"outside-sentinel-tmp")
+    keep_json = outside_dir / "keep.json"
+    keep_json.write_text('{"keep":true}', encoding="utf-8")
+
+    # Replace staging/ with symlink to outside_dir
+    store.staging_dir.rmdir()
+    os.symlink(outside_dir, store.staging_dir)
+    with pytest.raises(LibraryBoundaryError):
+        store.reconcile_pending()
+    assert keep_tmp.is_file() and keep_tmp.read_bytes() == b"outside-sentinel-tmp"
+    assert keep_json.is_file() and keep_json.read_text(encoding="utf-8") == '{"keep":true}'
+
+    # Restore staging/ and replace pending/ with symlink to outside_dir
+    store.staging_dir.unlink()
+    store2 = LibraryStore(tmp_path / "lib2" / "v1", cache_root=tmp_path / "cache2", forbidden_roots=(tmp_path / "output",))
+    store2.pending_dir.rmdir()
+    os.symlink(outside_dir, store2.pending_dir)
+    with pytest.raises(LibraryBoundaryError):
+        store2.reconcile_pending()
+    assert keep_json.is_file() and keep_json.read_text(encoding="utf-8") == '{"keep":true}'
+
+
+def test_r2_p0_2_all_five_dual_process_crash_and_race_scenarios(tmp_path: Path) -> None:
+    """P0-2: Real dual-process regression for all 5 R2 crash/race scenarios."""
+    out_dir = tmp_path / "output"
+    out_dir.mkdir()
+    file_a = _make_3mf(out_dir / "model_a.3mf", b"payload-A-authentic-bytes-0001")
+    file_b = _make_3mf(out_dir / "model_b.3mf", b"payload-B-replacement-bytes-9999")
+    bytes_a = file_a.read_bytes()
+    bytes_b = file_b.read_bytes()
+    sha_a = hashlib.sha256(bytes_a).hexdigest()
+
+    # Race 1: Writer pauses >1.2s with .py-<op>.json.*.tmp before os.replace -> reconciler MUST NOT delete it!
+    lib1 = tmp_path / "lib_r1" / "v1"
+    store1 = LibraryStore(lib1, cache_root=tmp_path / "c1", forbidden_roots=(out_dir,))
+    op1 = str(uuid.uuid4())
+    ready1 = tmp_path / "r1_ready"
+    go1 = tmp_path / "r1_go"
+    script1 = f"""
+import os, time
+from pathlib import Path
+from core.library.store import LibraryStore
+store = LibraryStore({str(lib1)!r}, cache_root={str(tmp_path / 'c1')!r}, forbidden_roots=({str(out_dir)!r},))
+with store._claim_op({op1!r}, blocking=True):
+    tmp_f = store.pending_dir / f".py-{op1}.json.deadbeef.tmp"
+    tmp_f.write_text('{{"protocol":1}}', encoding='utf-8')
+    # Backdate mtime by 5 seconds to prove age is NEVER used to delete locked op temp files!
+    old = time.time() - 5.0
+    os.utime(tmp_f, (old, old))
+    Path({str(ready1)!r}).write_text("ready")
+    deadline = time.time() + 10.0
+    while not Path({str(go1)!r}).exists() and time.time() < deadline:
+        time.sleep(0.05)
+    assert tmp_f.is_file(), "Locked writer temp file was deleted by reconciler!"
+    tmp_f.unlink()
+"""
+    p1 = subprocess.Popen([sys.executable, "-c", script1], cwd=os.getcwd())
+    try:
+        for _ in range(200):
+            if ready1.exists():
+                break
+            time.sleep(0.05)
+        assert ready1.exists()
+        stats1 = store1.reconcile_pending()
+        assert stats1["cleaned_temp_files"] == 0
+        go1.write_text("go")
+        assert p1.wait(timeout=10) == 0
+    finally:
+        if p1.poll() is None:
+            p1.kill()
+
+    # Race 2: Staging fsync'd, crashed before 2nd pending JSON, source replaced with B ->
+    # reconciler MUST NOT register B and MUST preserve sole staging copy of A in quarantine!
+    lib2 = tmp_path / "lib_r2" / "v1"
+    store2 = LibraryStore(lib2, cache_root=tmp_path / "c2", forbidden_roots=(out_dir,))
+    src2 = out_dir / "race2.3mf"
+    src2.write_bytes(bytes_a)
+    st_a = os.lstat(src2)
+    op2 = str(uuid.uuid4())
+    store2._staging_path(op2).write_bytes(bytes_a)
+    store2._write_pending_record(
+        op2,
+        {
+            "protocol": 1,
+            "opId": op2,
+            "ownership": "managed",
+            "via": "slicer_direct",
+            "sourcePath": str(src2),
+            "sourceFileId": f"{st_a.st_dev}:{st_a.st_ino}",
+            "sourceSize": st_a.st_size,
+            "sourceMtimeNs": st_a.st_mtime_ns,
+            "format": "3mf",
+            "ext": "3mf",
+            "kind": "model",
+            "title": "Race2",
+        },
+    )
+    # Replace source with B
+    src2_tmp = out_dir / "race2_new.tmp"
+    src2_tmp.write_bytes(bytes_b)
+    os.replace(src2_tmp, src2)
+    stats2 = store2.reconcile_pending()
+    assert stats2["reconciled_deliveries"] == 0
+    assert stats2["unrecoverable_pending"] == 1
+    assert store2.get_delivery(op2) is None
+    quarantined_blobs = [p.read_bytes() for p in store2.quarantine_dir.iterdir() if p.is_file()]
+    assert bytes_a in quarantined_blobs, "Sole complete staging copy of A must be preserved in quarantine!"
+
+    # Race 3: Corrupt pending JSON + complete staging A -> paired quarantine preserves A!
+    lib3 = tmp_path / "lib_r3" / "v1"
+    store3 = LibraryStore(lib3, cache_root=tmp_path / "c3", forbidden_roots=(out_dir,))
+    op3 = str(uuid.uuid4())
+    store3._staging_path(op3).write_bytes(bytes_a)
+    (store3.pending_dir / f"{op3}.json").write_text('{"protocol":1,"opId":', encoding="utf-8")
+    stats3 = store3.reconcile_pending()
+    assert stats3["unrecoverable_pending"] == 1
+    assert stats3["cleaned_temp_files"] == 0
+    q_blobs3 = [p.read_bytes() for p in store3.quarantine_dir.iterdir() if p.is_file()]
+    assert bytes_a in q_blobs3, "Staging A must be quarantined alongside corrupt JSON, NEVER deleted!"
+
+    # Race 4: Crash after 2nd pending JSON (with sha A), source replaced with B, normal retry with same opId ->
+    # MUST raise LibraryObjectConflictError and preserve pending A & staging A!
+    lib4 = tmp_path / "lib_r4" / "v1"
+    store4 = LibraryStore(lib4, cache_root=tmp_path / "c4", forbidden_roots=(out_dir,))
+    src4 = out_dir / "race4.3mf"
+    src4.write_bytes(bytes_b)
+    op4 = str(uuid.uuid4())
+    store4._staging_path(op4).write_bytes(bytes_a)
+    store4._write_pending_record(
+        op4,
+        {
+            "protocol": 1,
+            "opId": op4,
+            "ownership": "managed",
+            "via": "slicer_direct",
+            "sourcePath": str(src4),
+            "expectedSha256": sha_a,
+            "bytes": len(bytes_a),
+            "format": "3mf",
+            "ext": "3mf",
+            "kind": "model",
+            "title": "Race4",
+        },
+    )
+    with pytest.raises(LibraryObjectConflictError):
+        store4.record_managed_delivery(src4, via="slicer_direct", op_id=op4)
+    assert store4._staging_path(op4).read_bytes() == bytes_a
+    assert store4.get_delivery(op4) is None
+
+    # Race 5: Staging A missing, source A replaced with B before recovery -> single-stream copy rejects B!
+    lib5 = tmp_path / "lib_r5" / "v1"
+    store5 = LibraryStore(lib5, cache_root=tmp_path / "c5", forbidden_roots=(out_dir,))
+    src5 = out_dir / "race5.3mf"
+    src5.write_bytes(bytes_b)
+    op5 = str(uuid.uuid4())
+    store5._write_pending_record(
+        op5,
+        {
+            "protocol": 1,
+            "opId": op5,
+            "ownership": "managed",
+            "via": "slicer_direct",
+            "sourcePath": str(src5),
+            "expectedSha256": sha_a,
+            "bytes": len(bytes_a),
+            "format": "3mf",
+            "ext": "3mf",
+            "kind": "model",
+            "title": "Race5",
+        },
+    )
+    stats5 = store5.reconcile_pending()
+    assert stats5["reconciled_deliveries"] == 0
+    assert stats5["unrecoverable_pending"] == 1
+    assert store5.get_delivery(op5) is None
+
+
+def test_r2_p1_2_p1_4_p1_7_p2_1_p2_3_and_suffix_fixes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify New P1 (.3mf suffix), P1-2 (atomic launch claim & workId conflict), P1-4, P1-7, P2-1, P2-3."""
+    out_dir = tmp_path / "output"
+    temp_dir = out_dir / "temp"
+    temp_dir.mkdir(parents=True)
+    lib_root = tmp_path / "lib" / "v1"
+    src = _make_3mf(out_dir / "design.v2.3mf", b"design-v2-valid-3mf-payload")
+    registry = FileRegistry()
+    store = LibraryStore(lib_root, cache_root=tmp_path / "cache", forbidden_roots=(out_dir, temp_dir))
+    fake_slicer = DetectedSlicer(id="bambu_studio", display_name="Bambu Studio", exe_path="/Applications/BambuStudio.app", source="auto")
+
+    launched_paths: list[str] = []
+
+    def _capture(sid: str, copy_path: str, slicers: list[DetectedSlicer]) -> tuple[bool, str]:
+        launched_paths.append(copy_path)
+        return True, "Opened"
+
+    monkeypatch.setattr("api.routers.slicer.OUTPUT_DIR", str(out_dir))
+    monkeypatch.setattr("api.routers.slicer.TEMP_DIR", str(temp_dir))
+    monkeypatch.setattr("api.routers.slicer.detect_installed_slicers", lambda: [fake_slicer])
+    monkeypatch.setattr("api.routers.slicer.launch_slicer", _capture)
+
+    client = _build_app(registry, store)
+    op_id = str(uuid.uuid4())
+    work_a = str(uuid.uuid4())
+    work_b = str(uuid.uuid4())
+
+    # New P1: Title "design.v2" MUST still produce a `.3mf` launch copy (never `.v2`)!
+    resp = client.post(
+        "/api/slicer/launch",
+        json={"slicer_id": "bambu_studio", "file_path": str(src), "op_id": op_id, "work_id": work_a, "title": "design.v2"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert len(launched_paths) == 1
+    assert launched_paths[0].endswith(".3mf")
+
+    # P1-2: Reusing op_id with a different work_id returns 409 conflict
+    resp_wrong_work = client.post(
+        "/api/slicer/launch",
+        json={"slicer_id": "bambu_studio", "file_path": str(src), "op_id": op_id, "work_id": work_b, "title": "design.v2"},
+    )
+    assert resp_wrong_work.status_code == 409
+    assert len(launched_paths) == 1
+
+    # P1-2: After DB update failure leaving 'dispatching', retry MUST NOT relaunch!
+    op_unknown = str(uuid.uuid4())
+    monkeypatch.setattr(store, "update_delivery_dispatch_state", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("db fail")))
+    resp_u1 = client.post(
+        "/api/slicer/launch",
+        json={"slicer_id": "bambu_studio", "file_path": str(src), "op_id": op_unknown},
+    )
+    assert resp_u1.status_code == 200
+    assert resp_u1.json()["library_delivery"]["dispatch_state"] == "dispatch_unknown"
+    assert len(launched_paths) == 2
+
+    resp_u2 = client.post(
+        "/api/slicer/launch",
+        json={"slicer_id": "bambu_studio", "file_path": str(src), "op_id": op_unknown},
+    )
+    assert resp_u2.status_code == 409
+    assert len(launched_paths) == 2
+
+    # P1-4: min_writer_version=99 blocks BEFORE creating any pending file or mutating in reconcile
+    conn = sqlite3.connect(str(store.db_path))
+    try:
+        conn.execute("UPDATE library_meta SET value = '99' WHERE key = 'min_writer_version'")
+        conn.commit()
+    finally:
+        conn.close()
+    pending_before = list(store.pending_dir.iterdir())
+    with pytest.raises(LibraryVersionIncompatibleError):
+        store.record_managed_delivery(src, via="manual_archive")
+    assert list(store.pending_dir.iterdir()) == pending_before
+    with pytest.raises(LibraryVersionIncompatibleError):
+        store.reconcile_pending()
+
+    # P2-3: Real XML parser ignores data-width/data-height and XML comments
+    svg_data_attr = tmp_path / "data_attr.svg"
+    svg_data_attr.write_text(
+        '<!-- <svg width="6mm" height="7mm"/> -->\n'
+        '<svg xmlns="http://www.w3.org/2000/svg" data-width="13mm" data-height="14mm" viewBox="0 0 100 50"></svg>',
+        encoding="utf-8",
+    )
+    meta_data = extract_artifact_metadata(svg_data_attr)
+    assert meta_data.dimensions_mm is None
+    assert meta_data.dimensions_source is None
+    assert meta_data.viewbox_units == {"x": 100.0, "y": 50.0}
+
+    # P2-1: Cursor pagination advances past quarantined/bad items
+    lib_cur = tmp_path / "lib_cursor" / "v1"
+    store_cur = LibraryStore(lib_cur, cache_root=tmp_path / "c_cur", forbidden_roots=(out_dir,))
+    bad_op = "00000000-0000-0000-0000-000000000001"
+    good_op = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+    (store_cur.pending_dir / f"{bad_op}.json").write_text("{corrupt", encoding="utf-8")
+    good_staging = store_cur._staging_path(good_op)
+    good_staging.write_bytes(src.read_bytes())
+    store_cur._write_pending_record(
+        good_op,
+        {
+            "protocol": 1,
+            "opId": good_op,
+            "ownership": "managed",
+            "via": "manual_archive",
+            "sourcePath": str(src),
+            "expectedSha256": hashlib.sha256(src.read_bytes()).hexdigest(),
+            "bytes": len(src.read_bytes()),
+            "format": "3mf",
+            "ext": "3mf",
+            "kind": "model",
+            "title": "GoodAfterBad",
+        },
+    )
+    b1 = store_cur.reconcile_pending(max_items=1, include_housekeeping=False)
+    assert b1["unrecoverable_pending"] == 1
+    assert b1["has_more"] is True
+    assert b1["next_cursor"] == f"{bad_op}.json"
+    b2 = store_cur.reconcile_pending(max_items=1, cursor=b1["next_cursor"], include_housekeeping=True)
+    assert b2["reconciled_deliveries"] == 1
+    assert b2["has_more"] is False
+    assert store_cur.get_delivery(good_op) is not None
+
+    # P1-7: Corrupted library.json in standalone mode returns structured 503 recovery JSON (not unhandled 500)
+    bad_lib = tmp_path / "bad_standalone" / "v1"
+    bad_lib.mkdir(parents=True)
+    (bad_lib / "library.json").write_text("{corrupted-json", encoding="utf-8")
+    monkeypatch.setenv("LUMINA_LIBRARY_ROOT", str(bad_lib))
+    monkeypatch.delenv("LUMINA_LIBRARY_DISABLED", raising=False)
+    import api.dependencies as deps_mod
+    monkeypatch.setattr(deps_mod, "_library_store_cache", None)
+    real_app = FastAPI()
+    real_app.include_router(library_router)
+    real_client = TestClient(real_app, raise_server_exceptions=False)
+    r_status = real_client.get("/api/library/status", headers={"Origin": "http://127.0.0.1:4174"})
+    assert r_status.status_code == 503
+    body = r_status.json()["detail"]
+    assert body["code"] == "library_corrupted"
+    assert body["recoverable"] is True
+    assert (bad_lib / "library.json").read_text(encoding="utf-8") == "{corrupted-json"

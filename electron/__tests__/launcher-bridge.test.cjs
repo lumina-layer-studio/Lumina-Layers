@@ -282,9 +282,7 @@ test('open-project rejects cross-instance misrouting when target flags mismatch'
 
     assert.equal(mock.sentMessages.length, 0);
     const receiptPath = path.join(tmp, 'projects', 'open-requests', 'req-target-1.json');
-    const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
-    assert.equal(receipt.state, 'failed');
-    assert.equal(receipt.code, 'target_instance_mismatch');
+    assert.equal(fs.existsSync(receiptPath), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -514,6 +512,158 @@ test('Astra P1-6/P1-7/P1-8: persistent anti-replay, disabled mode no pending, an
     });
     assert.deepEqual(blockedSave, { status: 'error', code: 'forbidden-target' });
     assert.equal(fs.existsSync(forbiddenSvg), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('R2 P0-1, P1-6, P1-8, New P2, and Wave 2 report JSON contract verification', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-r2-elec-'));
+  try {
+    const mock = makeMockElectron(path.join(tmp, 'local'));
+    const env = {
+      LUMINA_MANAGED_USER_DATA: tmp,
+      LUMINA_MANAGED_RUNTIME_KEY: 'studio-2.0.1-stable',
+    };
+    const libraryRoot = path.join(tmp, 'library', 'v1');
+    fs.mkdirSync(libraryRoot, { recursive: true });
+    const libId = randomUUID();
+    fs.writeFileSync(path.join(libraryRoot, 'library.json'), JSON.stringify({
+      protocol: 'lumina-library',
+      schemaVersion: 1,
+      minReaderVersion: 1,
+      minWriterVersion: 1,
+      libraryId: libId,
+      createdAt: new Date().toISOString(),
+    }));
+
+    // P0-1: Symlinked pending/ pointing outside library -> indexExternalSave MUST refuse & preserve sentinel!
+    const outsideDir = path.join(tmp, 'outside_sentinel');
+    fs.mkdirSync(outsideDir, { recursive: true });
+    const sentinelOp = randomUUID();
+    const sentinelFile = path.join(outsideDir, `${sentinelOp}.json`);
+    fs.writeFileSync(sentinelFile, '{"sentinel":true}');
+    fs.symlinkSync(outsideDir, path.join(libraryRoot, 'pending'));
+
+    const symlinkHost = createLauncherBridgeHost({
+      app: mock.app,
+      ipcMain: mock.ipcMain,
+      getWindow: () => mock.win,
+      getTrustedUrl: () => TRUSTED_URL,
+      getBackendOrigin: () => null,
+      getInstanceId: () => 'inst-sym',
+      librarySessionToken: 'tok',
+      env,
+    });
+    const userSaved = path.join(tmp, 'user_export.3mf');
+    fs.writeFileSync(userSaved, ZIP_HEADER);
+    await assert.rejects(
+      () => symlinkHost.indexExternalSave({ externalPath: userSaved, via: 'native_save', opId: sentinelOp }),
+      /symlink|junction|Untrusted/i,
+    );
+    assert.equal(fs.readFileSync(sentinelFile, 'utf8'), '{"sentinel":true}');
+
+    // Remove symlink so remaining tests use real pending/
+    fs.unlinkSync(path.join(libraryRoot, 'pending'));
+
+    // P1-8: `..draft.3mf` inside libraryRoot MUST be rejected as forbidden target!
+    assert.equal(symlinkHost.isForbiddenSaveTarget(path.join(libraryRoot, '..draft.3mf')), true);
+    assert.equal(symlinkHost.isForbiddenSaveTarget(path.join(tmp, 'outside_ok.3mf')), false);
+
+    // P1-6: Managed project forward rejects legacy-id and NEVER overwrites another instance's receipt!
+    const hostB = createLauncherBridgeHost({
+      app: mock.app,
+      ipcMain: mock.ipcMain,
+      getWindow: () => mock.win,
+      getTrustedUrl: () => TRUSTED_URL,
+      getBackendOrigin: () => null,
+      getInstanceId: () => 'inst-B',
+      librarySessionToken: 'tok',
+      allowedImageRoots: [tmp],
+      env,
+    });
+    const projA = createProjectsHost({
+      app: mock.app,
+      ipcMain: mock.ipcMain,
+      dialog: mock.dialog,
+      shell: mock.shell,
+      getWindow: () => mock.win,
+      getTrustedUrl: () => TRUSTED_URL,
+      getInstanceId: () => 'inst-A',
+      getSessionNonce: () => 'nonce-A-session',
+      getLibraryId: () => libId,
+      env,
+    });
+    const lumFile = path.join(tmp, 'demo.lum');
+    fs.writeFileSync(lumFile, ZIP_HEADER);
+    const openReqDir = path.join(tmp, 'projects', 'open-requests');
+    fs.mkdirSync(openReqDir, { recursive: true });
+    const reqUuid = randomUUID();
+    const existingReceipt = path.join(openReqDir, `${reqUuid}.json`);
+    fs.writeFileSync(existingReceipt, JSON.stringify({ protocol: 1, requestId: reqUuid, state: 'opened', instanceId: 'inst-B' }));
+
+    // Legacy-id rejected on managed forward
+    const legacyRes = await projA.enqueueProject({ projectPath: lumFile, requestId: 'legacy-id', targetRuntimeKey: 'studio-2.0.1-stable' }, { isColdStart: false });
+    assert.equal(legacyRes.code, 'invalid_request_id');
+    // Wrong instance A MUST NOT clobber instance B's opened receipt!
+    const misroutedRes = await projA.enqueueProject({
+      projectPath: lumFile,
+      requestId: reqUuid,
+      targetRuntimeKey: 'studio-2.0.1-stable',
+      targetInstanceId: 'inst-B',
+      sessionNonce: hostB.sessionNonce,
+      libraryId: libId,
+    }, { isColdStart: false });
+    assert.equal(misroutedRes.code, 'target_instance_mismatch');
+    await projA.flushReceipts();
+    assert.equal(JSON.parse(fs.readFileSync(existingReceipt, 'utf8')).state, 'opened');
+
+    // Wave 2 contract example JSON (running-instance forward with full required fields)
+    const imgPath = path.join(tmp, 'wave2_sample.png');
+    fs.writeFileSync(imgPath, PNG_HEADER);
+    const sha256 = createHash('sha256').update(PNG_HEADER).digest('hex');
+    const requestsDir = path.join(tmp, 'library', 'requests');
+    fs.mkdirSync(requestsDir, { recursive: true });
+    const wave2ReqId = randomUUID();
+    const wave2WorkId = randomUUID();
+    const wave2Json = {
+      protocol: 1,
+      action: 'new-from-image',
+      requestId: wave2ReqId,
+      targetRuntimeKey: 'studio-2.0.1-stable',
+      targetInstanceId: 'inst-B',
+      sessionNonce: hostB.sessionNonce,
+      libraryId: libId,
+      nonce: 'wave2-nonce-0001',
+      mode: 'flat',
+      workId: wave2WorkId,
+      authorizedRoot: tmp,
+      source: { path: imgPath },
+      expectedSha256: sha256,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+    fs.writeFileSync(path.join(requestsDir, `${wave2ReqId}.json`), JSON.stringify(wave2Json));
+    const wave2Res = await hostB.processImageImportRequest({ requestId: wave2ReqId }, { isColdStart: false });
+    assert.equal(wave2Res.state, 'awaiting-user');
+    assert.equal(wave2Res.workId, wave2WorkId);
+
+    // New P2: Crash recovery — new instance C sees non-terminal receipt from dead instance B -> transitions to failed!
+    const hostC = createLauncherBridgeHost({
+      app: mock.app,
+      ipcMain: mock.ipcMain,
+      getWindow: () => mock.win,
+      getTrustedUrl: () => TRUSTED_URL,
+      getBackendOrigin: () => null,
+      getInstanceId: () => 'inst-C',
+      librarySessionToken: 'tok',
+      allowedImageRoots: [tmp],
+      env,
+    });
+    const wave2JsonC = { ...wave2Json, targetInstanceId: 'inst-C', sessionNonce: hostC.sessionNonce };
+    fs.writeFileSync(path.join(requestsDir, `${wave2ReqId}.json`), JSON.stringify(wave2JsonC));
+    const recoveredCrash = await hostC.processImageImportRequest({ requestId: wave2ReqId }, { isColdStart: false });
+    assert.equal(recoveredCrash.state, 'failed');
+    assert.equal(recoveredCrash.code, 'interrupted_prior_instance');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

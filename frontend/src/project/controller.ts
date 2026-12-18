@@ -152,7 +152,7 @@ export async function saveCurrentProject(saveAs = false): Promise<boolean> {
     const originalId = useProjectSessionStore.getState().activeProjectId;
     const snapshot = saveAs ? forkProjectSnapshot(captured.snapshot, useProjectUi.getState().name) : captured.snapshot;
     converterDocumentHistory.checkpoint();
-    const result = await saveProjectFile(snapshot, useProjectUi.getState().entry, saveAs, destination);
+    const result = await saveProjectFile(snapshot, useProjectUi.getState().entry, saveAs, destination, useProjectUi.getState().activeWorkId);
     if (!result) return false;
     let committed = false;
     if (result.persisted) {
@@ -236,12 +236,86 @@ export function newProject(kind: string, name: string) {
     useWidgetStore.getState().setActiveTab(PROJECT_TABS[kind] ?? "converter");
   } finally { suppressed = false; }
 }
+async function validateAndDecodeImageImport(
+  file: File,
+  payload: NativeImageImportPayload,
+): Promise<void> {
+  const bytes = payload.bytes;
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength < 12) {
+    throw new Error("Image file is empty or truncated");
+  }
+  const fmt = payload.format.toLowerCase();
+  if (fmt === "svg") {
+    const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+    if (typeof DOMParser !== "undefined") {
+      const doc = new DOMParser().parseFromString(text, "image/svg+xml");
+      const rootTag = doc.documentElement?.localName?.toLowerCase();
+      if (doc.querySelector("parsererror") || rootTag !== "svg") {
+        throw new Error("Invalid or malformed SVG document");
+      }
+    } else if (!/<svg(?=[\s/>])/i.test(text)) {
+      throw new Error("Invalid SVG document");
+    }
+    return;
+  }
+
+  if (fmt === "png") {
+    // Valid PNG requires 8-byte signature + at least 25-byte IHDR chunk (length+type+13-byte data+crc)
+    if (
+      bytes.byteLength < 33 ||
+      bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47 ||
+      bytes[4] !== 0x0d || bytes[5] !== 0x0a || bytes[6] !== 0x1a || bytes[7] !== 0x0a ||
+      bytes[12] !== 0x49 || bytes[13] !== 0x48 || bytes[14] !== 0x44 || bytes[15] !== 0x52
+    ) {
+      throw new Error("Corrupted or truncated PNG image");
+    }
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const width = view.getUint32(16, false);
+    const height = view.getUint32(20, false);
+    if (width === 0 || height === 0) {
+      throw new Error("PNG image has invalid zero dimensions");
+    }
+  } else if (fmt === "jpeg" || fmt === "jpg") {
+    if (bytes.byteLength < 16 || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) {
+      throw new Error("Corrupted or truncated JPEG image");
+    }
+  } else if (fmt === "webp") {
+    if (
+      bytes.byteLength < 20 ||
+      bytes[0] !== 0x52 || bytes[1] !== 0x49 || bytes[2] !== 0x46 || bytes[3] !== 0x46 ||
+      bytes[8] !== 0x57 || bytes[9] !== 0x45 || bytes[10] !== 0x42 || bytes[11] !== 0x50
+    ) {
+      throw new Error("Corrupted or truncated WebP image");
+    }
+  } else {
+    throw new Error(`Unsupported image format: ${payload.format}`);
+  }
+
+  if (typeof createImageBitmap === "function") {
+    const bitmap = await createImageBitmap(file);
+    try {
+      if (!bitmap.width || !bitmap.height) {
+        throw new Error("Decoded image has zero dimensions");
+      }
+    } finally {
+      bitmap.close?.();
+    }
+  }
+}
+
 export async function openDraftFromImage(payload: NativeImageImportPayload): Promise<{ workId: string }> {
   return run("opening", async () => {
     if (!coordinator.claim(payload.requestId)) {
-      return { workId: payload.workId };
+      throw new Error(`Duplicate image import request ${payload.requestId} already claimed`);
     }
     for (const adapter of projectAdapterRegistry.all()) adapter.assertReadyToReplace?.();
+
+    // P1-5: Decode & verify image BEFORE resetting workspace so bad images never wipe current canvas!
+    const bytesCopy = new Uint8Array(payload.bytes.byteLength);
+    bytesCopy.set(payload.bytes);
+    const file = new File([bytesCopy], payload.filename, { type: payload.mimeType });
+    await validateAndDecodeImageImport(file, payload);
+
     const baseName = payload.filename.replace(/\.[^.]+$/, "").trim() || "Untitled";
     suppressed = true;
     try {
@@ -259,9 +333,6 @@ export async function openDraftFromImage(payload: NativeImageImportPayload): Pro
         centerOpen: false,
       });
       useWidgetStore.getState().setActiveTab("converter");
-      const bytesCopy = new Uint8Array(payload.bytes.byteLength);
-      bytesCopy.set(payload.bytes);
-      const file = new File([bytesCopy], payload.filename, { type: payload.mimeType });
       const converter = useConverterStore.getState();
       converter.setImageFile(file);
       if (typeof converter.setEnableCloisonne === "function") {

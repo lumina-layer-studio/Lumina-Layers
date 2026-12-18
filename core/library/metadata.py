@@ -14,6 +14,7 @@ import re
 import struct
 import uuid
 import xml.etree.ElementTree as ET
+import xml.parsers.expat as expat
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -42,14 +43,12 @@ _THUMBNAIL_PRIORITY = (
     "Metadata/plate_1.png",
 )
 _PLATE_IMAGE_RE = re.compile(r"^Metadata/plate_(\d+)(?:_small)?\.png$", re.IGNORECASE)
-_SVG_ROOT_TAG_RE = re.compile(r"<svg\b([^>]*)>", re.IGNORECASE | re.DOTALL)
-_SVG_VIEWBOX_RE = re.compile(
-    r'\bviewBox\s*=\s*["\']\s*([+-]?[\d.eE+-]+)[\s,]+([+-]?[\d.eE+-]+)[\s,]+([+-]?[\d.eE+-]+)[\s,]+([+-]?[\d.eE+-]+)\s*["\']',
+_SVG_NUMBER_UNIT_RE = re.compile(
+    r"^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*(mm|cm|in|pt|pc|px)?\s*$",
     re.IGNORECASE,
 )
-_SVG_DIM_RE = re.compile(
-    r'\b(width|height)\s*=\s*["\']\s*([+-]?[\d.]+)\s*(mm|cm|in|pt|pc|px)?\s*["\']',
-    re.IGNORECASE,
+_SVG_VIEWBOX_VAL_RE = re.compile(
+    r"^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)[\s,]+([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)[\s,]+([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)[\s,]+([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*$"
 )
 _PHYSICAL_UNIT_TO_MM = {
     "mm": 1.0,
@@ -207,10 +206,19 @@ def _parse_safe_xml(raw_bytes: bytes) -> ET.Element | None:
         return None
 
 
-def _open_preflighted_zip(file_path: Path) -> tuple[io.BufferedReader, zipfile.ZipFile, list[zipfile.ZipInfo]]:
-    """Open a ZIP archive only after bounded EOCD/central-directory preflight."""
-    fh = file_path.open("rb")
+def _open_preflighted_zip(
+    file_path: Path,
+    *,
+    fileobj: Any | None = None,
+) -> tuple[Any, zipfile.ZipFile, list[zipfile.ZipInfo], bool]:
+    """Open a ZIP archive only after bounded EOCD/central-directory preflight.
+
+    Returns ``(fh, zf, infos, owns_fh)``.
+    """
+    owns_fh = fileobj is None
+    fh = file_path.open("rb") if owns_fh else fileobj
     try:
+        fh.seek(0)
         preflight_zip_directory(fh, MAX_ZIP_ENTRIES)
         fh.seek(0)
         zf = zipfile.ZipFile(fh, "r")
@@ -218,9 +226,10 @@ def _open_preflighted_zip(file_path: Path) -> tuple[io.BufferedReader, zipfile.Z
         if len(infos) > MAX_ZIP_ENTRIES:
             zf.close()
             raise ZipBudgetError("ZIP entry limit exceeded", "zip_too_many_entries")
-        return fh, zf, infos
+        return fh, zf, infos, owns_fh
     except Exception:
-        fh.close()
+        if owns_fh:
+            fh.close()
         raise
 
 
@@ -232,7 +241,7 @@ def verify_3mf_archive(file_path: str | Path) -> bool:
             magic = magic_fh.read(4)
             if len(magic) < 4 or magic[0] != 0x50 or magic[1] != 0x4B:
                 return False
-        fh, zf, infos = _open_preflighted_zip(path)
+        fh, zf, infos, owns_fh = _open_preflighted_zip(path)
         try:
             seen: set[str] = set()
             has_model = False
@@ -247,15 +256,21 @@ def verify_3mf_archive(file_path: str | Path) -> bool:
             return has_model
         finally:
             zf.close()
-            fh.close()
+            if owns_fh:
+                fh.close()
     except (ZipBudgetError, zipfile.BadZipFile, OSError):
         return False
 
 
-def _inspect_3mf(file_path: Path, default_title: str | None) -> ExtractedArtifactMetadata:
+def _inspect_3mf(
+    file_path: Path,
+    default_title: str | None,
+    *,
+    fileobj: Any | None = None,
+) -> ExtractedArtifactMetadata:
     meta = ExtractedArtifactMetadata(format="3mf", title=default_title)
     try:
-        fh, zf, infos = _open_preflighted_zip(file_path)
+        fh, zf, infos, owns_fh = _open_preflighted_zip(file_path, fileobj=fileobj)
         try:
             seen_names: set[str] = set()
             by_lower_name: dict[str, zipfile.ZipInfo] = {}
@@ -359,7 +374,8 @@ def _inspect_3mf(file_path: Path, default_title: str | None) -> ExtractedArtifac
                             meta.plate_count = len(plates)
         finally:
             zf.close()
-            fh.close()
+            if owns_fh:
+                fh.close()
     except ZipBudgetError:
         meta.warnings.append("zip_budget_exceeded")
     except (zipfile.BadZipFile, OSError):
@@ -367,13 +383,22 @@ def _inspect_3mf(file_path: Path, default_title: str | None) -> ExtractedArtifac
     return meta
 
 
-def _inspect_stl(file_path: Path, default_title: str | None) -> ExtractedArtifactMetadata:
+def _inspect_stl(
+    file_path: Path,
+    default_title: str | None,
+    *,
+    fileobj: Any | None = None,
+) -> ExtractedArtifactMetadata:
     meta = ExtractedArtifactMetadata(format="stl", title=default_title)
     try:
-        file_size = file_path.stat().st_size
-        if file_size < 15:
-            return meta
-        with file_path.open("rb") as fh:
+        owns_fh = fileobj is None
+        fh = file_path.open("rb") if owns_fh else fileobj
+        try:
+            fh.seek(0, os.SEEK_END)
+            file_size = fh.tell()
+            fh.seek(0)
+            if file_size < 15:
+                return meta
             header = fh.read(84)
             is_binary = False
             tri_count = 0
@@ -450,15 +475,23 @@ def _inspect_stl(file_path: Path, default_title: str | None) -> ExtractedArtifac
                             "z": round(max_z - min_z, 3),
                         }
                         meta.dimensions_source = "measured_mesh"
+        finally:
+            if owns_fh:
+                fh.close()
     except OSError:
         meta.warnings.append("unreadable_stl")
     return meta
 
 
-def _inspect_lum(file_path: Path, default_title: str | None) -> ExtractedArtifactMetadata:
+def _inspect_lum(
+    file_path: Path,
+    default_title: str | None,
+    *,
+    fileobj: Any | None = None,
+) -> ExtractedArtifactMetadata:
     meta = ExtractedArtifactMetadata(format="lumina", title=default_title)
     try:
-        fh, zf, infos = _open_preflighted_zip(file_path)
+        fh, zf, infos, owns_fh = _open_preflighted_zip(file_path, fileobj=fileobj)
         try:
             seen_names: set[str] = set()
             by_name: dict[str, zipfile.ZipInfo] = {}
@@ -511,7 +544,8 @@ def _inspect_lum(file_path: Path, default_title: str | None) -> ExtractedArtifac
                         meta.thumbnail_source = "preview/thumbnail.png"
         finally:
             zf.close()
-            fh.close()
+            if owns_fh:
+                fh.close()
     except ZipBudgetError:
         meta.warnings.append("zip_budget_exceeded")
     except (zipfile.BadZipFile, OSError):
@@ -519,29 +553,83 @@ def _inspect_lum(file_path: Path, default_title: str | None) -> ExtractedArtifac
     return meta
 
 
-def _inspect_svg(file_path: Path, default_title: str | None) -> ExtractedArtifactMetadata:
-    """Inspect only the root `<svg>` tag for explicit physical units vs user viewBox."""
+class _SvgRootFound(Exception):
+    """Control-flow signal to stop expat immediately after the first root element."""
+
+
+def _parse_svg_root_attributes(raw_bytes: bytes) -> dict[str, str] | None:
+    """Parse only the first real XML root `<svg>` element using expat (ignores comments/children)."""
+    root_attrs: dict[str, str] | None = None
+    parser = expat.ParserCreate(namespace_separator=" ")
+
+    def _forbid_entity(*_args: Any, **_kwargs: Any) -> None:
+        raise ValueError("SVG XML entity declarations are forbidden")
+
+    def _on_start_element(name: str, attrs: dict[str, str]) -> None:
+        nonlocal root_attrs
+        local_name = name.rsplit(" ", 1)[-1].lower()
+        if local_name == "svg":
+            root_attrs = dict(attrs)
+        raise _SvgRootFound()
+
+    parser.EntityDeclHandler = _forbid_entity
+    parser.UnparsedEntityDeclHandler = _forbid_entity
+    parser.ExternalEntityRefHandler = lambda *_args: 0
+    parser.StartElementHandler = _on_start_element
+
+    try:
+        parser.Parse(raw_bytes, False)
+    except _SvgRootFound:
+        return root_attrs
+    except expat.ExpatError:
+        return root_attrs
+    return root_attrs
+
+
+def _inspect_svg(
+    file_path: Path,
+    default_title: str | None,
+    *,
+    fileobj: Any | None = None,
+) -> ExtractedArtifactMetadata:
+    """Inspect only the first real root `<svg>` element via XML parser for exact attributes."""
     meta = ExtractedArtifactMetadata(format="svg", title=default_title, craft_mode="vector")
     try:
-        with file_path.open("rb") as fh:
-            prefix = fh.read(MAX_SVG_HEADER_BYTES).decode("utf-8", errors="ignore")
-        root_match = _SVG_ROOT_TAG_RE.search(prefix)
-        if root_match is None:
+        if fileobj is not None:
+            fileobj.seek(0)
+            prefix_bytes = fileobj.read(MAX_SVG_HEADER_BYTES)
+        else:
+            with file_path.open("rb") as fh:
+                prefix_bytes = fh.read(MAX_SVG_HEADER_BYTES)
+        root_attrs = _parse_svg_root_attributes(prefix_bytes)
+        if not root_attrs:
             return meta
-        root_attrs = root_match.group(1)
 
-        vb = _SVG_VIEWBOX_RE.search(root_attrs)
-        if vb:
-            w = abs(float(vb.group(3)))
-            h = abs(float(vb.group(4)))
-            if math.isfinite(w) and math.isfinite(h) and w > 0 and h > 0:
-                meta.viewbox_units = {"x": round(w, 3), "y": round(h, 3)}
+        exact_attrs: dict[str, str] = {}
+        for attr_key, attr_val in root_attrs.items():
+            if " " in attr_key:
+                continue
+            exact_attrs[attr_key] = attr_val
+
+        vb_raw = exact_attrs.get("viewBox") or exact_attrs.get("viewbox")
+        if vb_raw is not None:
+            vb = _SVG_VIEWBOX_VAL_RE.match(vb_raw)
+            if vb:
+                w = abs(float(vb.group(3)))
+                h = abs(float(vb.group(4)))
+                if math.isfinite(w) and math.isfinite(h) and w > 0 and h > 0:
+                    meta.viewbox_units = {"x": round(w, 3), "y": round(h, 3)}
 
         physical_dims: dict[str, float] = {}
-        for m in _SVG_DIM_RE.finditer(root_attrs):
-            axis = "x" if m.group(1).lower() == "width" else "y"
-            val = float(m.group(2))
-            unit = (m.group(3) or "").lower()
+        for attr_name, axis in (("width", "x"), ("height", "y")):
+            raw_val = exact_attrs.get(attr_name)
+            if raw_val is None:
+                continue
+            m = _SVG_NUMBER_UNIT_RE.match(raw_val)
+            if not m:
+                continue
+            val = float(m.group(1))
+            unit = (m.group(2) or "").lower()
             factor = _PHYSICAL_UNIT_TO_MM.get(unit)
             if factor is not None and math.isfinite(val) and val > 0:
                 physical_dims[axis] = round(val * factor, 3)
@@ -559,6 +647,7 @@ def extract_artifact_metadata(
     format_hint: str | None = None,
     *,
     source_name: str | None = None,
+    fileobj: Any | None = None,
 ) -> ExtractedArtifactMetadata:
     """Inspect *file_path* safely and return normalized metadata + optional PNG thumbnail."""
     path = Path(file_path)
@@ -568,13 +657,13 @@ def extract_artifact_metadata(
         ext = "lumina"
 
     if ext == "3mf":
-        return _inspect_3mf(path, default_title)
+        return _inspect_3mf(path, default_title, fileobj=fileobj)
     if ext == "stl":
-        return _inspect_stl(path, default_title)
+        return _inspect_stl(path, default_title, fileobj=fileobj)
     if ext == "lumina":
-        return _inspect_lum(path, default_title)
+        return _inspect_lum(path, default_title, fileobj=fileobj)
     if ext == "svg":
-        return _inspect_svg(path, default_title)
+        return _inspect_svg(path, default_title, fileobj=fileobj)
     return ExtractedArtifactMetadata(format=ext or "bin", title=default_title)
 
 

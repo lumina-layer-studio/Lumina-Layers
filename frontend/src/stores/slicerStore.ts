@@ -8,6 +8,7 @@ import {
 } from "../api/slicer";
 import { useProjectSessionStore } from "./projectSessionStore";
 import { useSettingsStore } from "./settingsStore";
+import { useProjectUi } from "../project/controller";
 import {
   getDetectedSlicerIdForSoftware,
   getSoftwareIdForDetectedSlicerId,
@@ -280,8 +281,9 @@ export const useSlicerStore = create<SlicerState & SlicerActions>(
             ? settingsState.customSlicerPath
             : undefined;
         const source = artifactSource.trim();
-        const projectTitle = projectSession.snapshot?.manifest?.name?.trim();
+        const projectTitle = projectSession.snapshot?.manifest?.name?.trim() || useProjectUi.getState().name?.trim();
         const resolvedTitle = context?.title?.trim() || (projectTitle && projectTitle !== "Untitled" ? projectTitle : undefined);
+        const resolvedWorkId = context?.workId || useProjectUi.getState().activeWorkId || undefined;
         const projectId = projectSession.activeProjectId ?? undefined;
         const dirtyDraft = projectId ? Boolean(projectSession.dirty) : undefined;
         const revisionId = projectId && !dirtyDraft
@@ -300,7 +302,7 @@ export const useSlicerStore = create<SlicerState & SlicerActions>(
           ...(context?.opId ? { op_id: context.opId } : {}),
           ...(resolvedTitle ? { title: resolvedTitle } : {}),
           ...(context?.mode ? { mode: context.mode } : {}),
-          ...(context?.workId ? { work_id: context.workId } : {}),
+          ...(resolvedWorkId ? { work_id: resolvedWorkId } : {}),
           ...(context?.taskId ? { task_id: context.taskId } : {}),
           ...(projectId ? { project_id: projectId } : {}),
           ...(revisionId ? { revision_id: revisionId } : {}),

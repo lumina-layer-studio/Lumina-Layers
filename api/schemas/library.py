@@ -142,3 +142,7 @@ class LibraryReconcileResponse(BaseModel):
     cleared_already_committed: int = 0
     cleared_stale_reservations: int = 0
     unrecoverable_pending: int = 0
+    skipped_active: int = 0
+    deferred_transient: int = 0
+    has_more: bool = False
+    next_cursor: str | None = None

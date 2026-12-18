@@ -159,7 +159,13 @@ export default function ProjectWorkspace({ children, className = "px-4", style }
   }, [acceptFile]);
   useEffect(() => attachLauncherImageImportBridge({
     hasUnsavedChanges: () => useProjectSessionStore.getState().dirty,
-    confirmDiscardUnsaved: () => guard(() => undefined),
+    runProtectedImport: async (_payload, execute) => {
+      let result: { workId?: string } | void = undefined;
+      const accepted = await guard(async () => {
+        result = await execute();
+      });
+      return { accepted, result };
+    },
     openDraftFromImage: async (payload) => openDraftFromImage(payload),
   }), [guard]);
   useEffect(() => {

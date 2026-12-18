@@ -19,6 +19,7 @@ from api.dependencies import get_file_registry, get_library_store
 from api.file_registry import FileRegistry
 from api.local_origin_guard import require_local_app_origin
 from api.routers.slicer import (
+    _safe_update_dispatch_state,
     register_slicer_working_copy,
     resolve_available_slicers,
     resolve_output_artifact_source,
@@ -291,13 +292,57 @@ def reopen_library_asset_in_slicer(
             ).model_dump(),
         )
 
+    reopen_delivery = None
+    delivery_payload = None
+    if request.op_id:
+        try:
+            claim_outcome, reopen_delivery = store.claim_reopen_delivery(
+                request.asset_id,
+                op_id=request.op_id,
+                slicer=request.slicer_id,
+            )
+            delivery_payload = reopen_delivery.to_dict()
+        except FileNotFoundError:
+            return JSONResponse(
+                status_code=404,
+                content=SlicerLaunchResponse(
+                    status="error",
+                    message="作品库中找不到该受管 3MF 原件",
+                ).model_dump(),
+            )
+        except LibraryObjectConflictError as exc:
+            return JSONResponse(
+                status_code=409,
+                content=SlicerLaunchResponse(
+                    status="error",
+                    message=str(exc),
+                ).model_dump(),
+            )
+        if claim_outcome == "already_dispatched":
+            return SlicerLaunchResponse(
+                status="success",
+                message="该重开请求已发送至切片软件，未重复启动。",
+                library_delivery=delivery_payload,
+            )
+        if claim_outcome in {"in_progress", "dispatch_unknown"}:
+            return JSONResponse(
+                status_code=409,
+                content=SlicerLaunchResponse(
+                    status="error",
+                    message="该重开请求正在执行或上次状态未知，已阻止重复启动。",
+                    library_delivery=delivery_payload,
+                ).model_dump(),
+            )
+
     slicers, slicer_available = resolve_available_slicers(request.slicer_id, request.slicer_path)
     if not slicer_available:
+        delivery_payload = _safe_update_dispatch_state(store, reopen_delivery, "launch_failed", request.slicer_id)
         return JSONResponse(
             status_code=404,
             content=SlicerLaunchResponse(
                 status="error",
                 message=f"未找到切片软件: {request.slicer_id}",
+                library_delivery=delivery_payload,
             ).model_dump(),
         )
 
@@ -308,52 +353,64 @@ def reopen_library_asset_in_slicer(
                 target_dir=TEMP_DIR,
                 allowed_formats=("3mf",),
                 allowed_kinds=("model",),
+                verify_3mf_zip=True,
             )
         )
         register_slicer_working_copy(registry, copy_path, session_prefix="slicer-reopen")
     except FileNotFoundError:
+        delivery_payload = _safe_update_dispatch_state(store, reopen_delivery, "launch_failed", request.slicer_id)
         return JSONResponse(
             status_code=404,
             content=SlicerLaunchResponse(
                 status="error",
                 message="作品库中找不到该受管 3MF 原件",
+                library_delivery=delivery_payload,
             ).model_dump(),
         )
     except LibraryBoundaryError as exc:
+        delivery_payload = _safe_update_dispatch_state(store, reopen_delivery, "launch_failed", request.slicer_id)
         return JSONResponse(
             status_code=400,
             content=SlicerLaunchResponse(
                 status="error",
                 message=str(exc),
+                library_delivery=delivery_payload,
             ).model_dump(),
         )
     except Exception as exc:
+        delivery_payload = _safe_update_dispatch_state(store, reopen_delivery, "launch_failed", request.slicer_id)
         log.error("Library slicer reopen copy failed", extra={"event": "library_slicer_reopen_copy_failed", "error": str(exc)})
         return JSONResponse(
             status_code=500,
             content=SlicerLaunchResponse(
                 status="error",
                 message="准备切片器隔离副本失败",
+                library_delivery=delivery_payload,
             ).model_dump(),
         )
 
     try:
         success, message = launch_slicer(request.slicer_id, copy_path, slicers)
     except (OSError, RuntimeError, ValueError):
+        delivery_payload = _safe_update_dispatch_state(store, reopen_delivery, "launch_failed", request.slicer_id)
         return JSONResponse(
             status_code=500,
             content=SlicerLaunchResponse(
                 status="error",
                 message="启动切片器失败，请确认切片软件可用后再试。",
+                library_delivery=delivery_payload,
             ).model_dump(),
         )
     if not success:
+        delivery_payload = _safe_update_dispatch_state(store, reopen_delivery, "launch_failed", request.slicer_id)
         status_code = 404 if "not found" in message.lower() else 500
         return JSONResponse(
             status_code=status_code,
             content=SlicerLaunchResponse(
                 status="error",
                 message=f"未找到切片软件: {request.slicer_id}" if status_code == 404 else "启动切片器失败，请确认切片软件可用后再试。",
+                library_delivery=delivery_payload,
             ).model_dump(),
         )
-    return SlicerLaunchResponse(status="success", message=message)
+    delivery_payload = _safe_update_dispatch_state(store, reopen_delivery, "dispatched", request.slicer_id)
+    return SlicerLaunchResponse(status="success", message=message, library_delivery=delivery_payload)

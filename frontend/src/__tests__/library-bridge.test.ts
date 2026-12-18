@@ -170,11 +170,24 @@ describe("attachLauncherImageImportBridge", () => {
     dispose();
   });
 
-  it("wires real openDraftFromImage to converter store with cloisonne mode and workId", async () => {
+  it("wires real openDraftFromImage to converter store with cloisonne mode and workId, and preserves canvas on corrupt PNG", async () => {
     const { openDraftFromImage, useProjectUi } = await import("../project/controller");
     const { useConverterStore } = await import("../stores/converter");
+    // Valid 1x1 PNG (signature + IHDR with 1x1 dimensions + IDAT + IEND)
+    const validPngBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+      0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41,
+      0x54, 0x08, 0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00,
+      0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d,
+      0xb0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+      0x44, 0xae, 0x42, 0x60, 0x82,
+    ]);
     const res = await openDraftFromImage({
       ...samplePayload,
+      bytes: validPngBytes,
       requestId: "req-real-open-1",
       mode: "cloisonne",
       workId: "550e8400-e29b-41d4-a716-446655440000",
@@ -184,5 +197,19 @@ describe("attachLauncherImageImportBridge", () => {
     expect(useProjectUi.getState().name).toBe("cat");
     expect(useConverterStore.getState().imageFile?.name).toBe("cat.png");
     expect(useConverterStore.getState().enable_cloisonne).toBe(true);
+
+    // P1-5: Truncated 8-byte PNG header MUST fail BEFORE resetting existing workspace!
+    await expect(
+      openDraftFromImage({
+        ...samplePayload,
+        bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        requestId: "req-corrupt-png-2",
+        filename: "broken.png",
+        workId: "660e8400-e29b-41d4-a716-446655440000",
+      })
+    ).rejects.toThrow(/truncated|corrupted/i);
+    // Original canvas & workId preserved untouched!
+    expect(useProjectUi.getState().activeWorkId).toBe("550e8400-e29b-41d4-a716-446655440000");
+    expect(useProjectUi.getState().name).toBe("cat");
   });
 });

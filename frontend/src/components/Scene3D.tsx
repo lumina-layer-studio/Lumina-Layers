@@ -967,6 +967,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const modelSurfaceModelFileId = useConverterStore((s) => s.modelSurfaceModelFileId);
   const modelSurfaceFootprint = useConverterStore((s) => s.modelSurfaceFootprint);
   const modelSurfaceCandidates = useConverterStore((s) => s.modelSurfaceCandidates);
+  const modelSurfaceSummary = useConverterStore((s) => s.modelSurfaceSummary);
   const modelSurfacePlacement = useConverterStore((s) => s.modelSurfacePlacement);
   const modelSurfaceModelRotation = useConverterStore((s) => s.modelSurfaceModelRotation);
   const modelSurfaceLoading = useConverterStore((s) => s.modelSurfaceLoading);
@@ -1673,6 +1674,12 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
             selectionReady={Boolean(modelSurfaceSelectionId)}
             selecting={modelSurfaceLoading || modelSurfaceSelecting || modelSurfaceRecomputingCandidates}
             planeToleranceMm={modelSurfacePlaneToleranceMm}
+            expectedFaceCount={
+              modelSurfaceSummary
+                ? modelSurfaceSummary.face_count +
+                  (modelSurfaceSummary.cleanup?.removed_degenerate_faces ?? 0)
+                : null
+            }
             onSelectFace={(faceIndex, candidateId) => {
               void selectModelSurfaceFace(faceIndex, candidateId);
             }}

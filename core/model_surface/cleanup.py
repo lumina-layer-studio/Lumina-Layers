@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import asdict, dataclass
 import hashlib
-from typing import Any
+from typing import Any, Iterator
 
 import numpy as np
 from scipy.spatial import cKDTree
@@ -15,6 +15,7 @@ _MAX_WELD_NEIGHBOR_PAIRS = 200_000
 _MAX_WELD_CLUSTER_SIZE = 32
 _MIN_SHELL_VOLUME_MM3 = 1e-9
 _MIN_SHELL_THICKNESS_MM = 1e-9
+_MIN_OVERLAP_VOLUME_MM3 = 1e-6
 _SHELL_ANALYSIS_CACHE_KEY = "_lumina_closed_shell_analysis_cache"
 
 
@@ -540,16 +541,16 @@ def _component_metrics_collapsed_or_overlapping(
     return _component_has_duplicate_vertex_triples(comp_faces)
 
 
-def _find_aabb_overlapping_pairs(
+def _iter_aabb_overlapping_pairs(
     bounds_list: list[np.ndarray],
     *,
     eps: float = 1e-6,
-) -> list[tuple[int, int]]:
-    """Find AABB-overlapping shell pairs using axis-sorted Sweep-and-Prune."""
+) -> Iterator[tuple[int, int]]:
+    """Stream AABB-overlapping shell pairs using axis-sorted Sweep-and-Prune."""
 
     count = len(bounds_list)
     if count <= 1:
-        return []
+        return
 
     bounds_arr = np.asarray(bounds_list, dtype=np.float64)
     mins = bounds_arr[:, 0, :]
@@ -570,7 +571,6 @@ def _find_aabb_overlapping_pairs(
     s_max2 = maxs[order, other_b].tolist()
     s_idx = order.tolist()
 
-    pairs: list[tuple[int, int]] = []
     for pos_a in range(count):
         max0_a = s_max0[pos_a] + eps
         min1_a = s_min1[pos_a] - eps
@@ -587,9 +587,18 @@ def _find_aabb_overlapping_pairs(
                 and s_min2[pos_b] <= max2_a
             ):
                 idx_b = s_idx[pos_b]
-                pairs.append((idx_a, idx_b) if idx_a < idx_b else (idx_b, idx_a))
+                yield (idx_a, idx_b) if idx_a < idx_b else (idx_b, idx_a)
             pos_b += 1
-    return pairs
+
+
+def _find_aabb_overlapping_pairs(
+    bounds_list: list[np.ndarray],
+    *,
+    eps: float = 1e-6,
+) -> list[tuple[int, int]]:
+    """Find AABB-overlapping shell pairs using axis-sorted Sweep-and-Prune."""
+
+    return list(_iter_aabb_overlapping_pairs(bounds_list, eps=eps))
 
 
 def _analyze_outward_shell_groups(
@@ -600,10 +609,10 @@ def _analyze_outward_shell_groups(
 ) -> tuple[list[int | None], list[ShellInteractionGroup]]:
     """Partition closed shells into geometric interaction groups and compute depths.
 
-    Uses Sweep-and-Prune AABB culling followed by exact Manifold3D intersection
-    only on AABB-overlapping pairs. Disjoint groups are completely isolated so
-    distant intersecting solids never affect containment depths or parity of
-    independent hollow or stacked components.
+    Uses streaming Sweep-and-Prune AABB culling followed by exact Manifold3D
+    intersection only on AABB-overlapping pairs. Disjoint groups are completely
+    isolated so distant intersecting solids never affect containment depths or
+    parity of independent hollow or stacked components.
     """
 
     count = len(component_faces_list)
@@ -621,8 +630,9 @@ def _analyze_outward_shell_groups(
         ]
 
     eps = 1e-6
-    overlapping_pairs = _find_aabb_overlapping_pairs(bounds_list, eps=eps)
-    if not overlapping_pairs:
+    pair_iter = _iter_aabb_overlapping_pairs(bounds_list, eps=eps)
+    first_pair = next(pair_iter, None)
+    if first_pair is None:
         return [0] * count, [
             ShellInteractionGroup(
                 shell_indices=(idx,),
@@ -639,8 +649,12 @@ def _analyze_outward_shell_groups(
     solids: dict[int, Any] = {}
     solid_volumes: dict[int, float] = {}
     failed_shells: set[int] = set()
-    needed_indices = {idx for pair in overlapping_pairs for idx in pair}
-    for idx in needed_indices:
+
+    def _get_solid(idx: int) -> Any | None:
+        if idx in solids:
+            return solids[idx]
+        if idx in failed_shells:
+            return None
         comp_faces = component_faces_list[idx]
         referenced, inverse = np.unique(comp_faces.reshape(-1), return_inverse=True)
         local_faces = inverse.reshape((-1, 3))
@@ -655,16 +669,17 @@ def _analyze_outward_shell_groups(
             )
             if solid.status() != m3d.Error.NoError or solid.is_empty():
                 failed_shells.add(idx)
-                continue
+                return None
             vol = float(solid.volume())
             if not np.isfinite(vol) or vol <= _MIN_SHELL_VOLUME_MM3:
                 failed_shells.add(idx)
-                continue
+                return None
         except Exception:
             failed_shells.add(idx)
-            continue
+            return None
         solids[idx] = solid
         solid_volumes[idx] = vol
+        return solid
 
     parent = list(range(count))
 
@@ -687,30 +702,36 @@ def _analyze_outward_shell_groups(
     partial_edges: list[tuple[int, int]] = []
     failure_edges: list[tuple[int, int]] = []
 
-    for i, j in overlapping_pairs:
-        if i in failed_shells or j in failed_shells:
+    def _process_pair(i: int, j: int) -> None:
+        solid_i = _get_solid(i)
+        solid_j = _get_solid(j)
+        if solid_i is None or solid_j is None:
             union(i, j)
             failure_edges.append((i, j))
-            continue
+            return
         try:
-            inter = solids[i] ^ solids[j]
+            inter = solid_i ^ solid_j
             inter_vol = 0.0 if inter.is_empty() else float(inter.volume())
         except Exception:
             union(i, j)
             failure_edges.append((i, j))
-            continue
+            return
         if not np.isfinite(inter_vol):
             union(i, j)
             failure_edges.append((i, j))
-            continue
+            return
 
-        vol_i = solid_volumes[i]
-        vol_j = solid_volumes[j]
-        vol_tol = max(1e-6, 1e-5 * min(vol_i, vol_j))
-        if inter_vol <= vol_tol:
-            continue
+        # Distinguish empty / zero-volume contact (coplanar touching, edge/point
+        # tangency) from genuine positive-volume penetration using an absolute
+        # physical floor. Never scale this threshold by whole-part volume, or
+        # small real corner penetrations on large plates would be dropped.
+        if inter_vol <= _MIN_OVERLAP_VOLUME_MM3:
+            return
 
         union(i, j)
+        vol_i = solid_volumes[i]
+        vol_j = solid_volumes[j]
+        contain_vol_tol = max(_MIN_OVERLAP_VOLUME_MM3, 1e-5 * min(vol_i, vol_j))
         b_i = bounds_list[i]
         b_j = bounds_list[j]
         strict_i_in_j = bool(
@@ -719,14 +740,26 @@ def _analyze_outward_shell_groups(
         strict_j_in_i = bool(
             np.all(b_j[0] > b_i[0] + eps) and np.all(b_j[1] < b_i[1] - eps)
         )
-        if abs(inter_vol - vol_i) <= vol_tol and vol_i < vol_j - vol_tol and strict_i_in_j:
+        if (
+            abs(inter_vol - vol_i) <= contain_vol_tol
+            and vol_i < vol_j - contain_vol_tol
+            and strict_i_in_j
+        ):
             depths[i] = int(depths[i] or 0) + 1
             containment_edges.append((i, j))
-        elif abs(inter_vol - vol_j) <= vol_tol and vol_j < vol_i - vol_tol and strict_j_in_i:
+        elif (
+            abs(inter_vol - vol_j) <= contain_vol_tol
+            and vol_j < vol_i - contain_vol_tol
+            and strict_j_in_i
+        ):
             depths[j] = int(depths[j] or 0) + 1
             containment_edges.append((i, j))
         else:
             partial_edges.append((i, j))
+
+    _process_pair(*first_pair)
+    for pair in pair_iter:
+        _process_pair(*pair)
 
     group_members: dict[int, list[int]] = {}
     for idx in range(count):

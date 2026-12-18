@@ -28,6 +28,7 @@ from core.model_surface.types import (
 from core.model_surface.validation import (
     MODEL_SURFACE_INSUFFICIENT_THICKNESS,
     MODEL_SURFACE_THICKNESS_UNKNOWN,
+    get_prepared_boolean_mesh_with_face_map,
     prepare_model_surface_mesh_for_boolean,
     prepare_model_surface_mesh_for_boolean_with_face_map,
 )
@@ -658,12 +659,23 @@ def _available_surface_depth_mm(
     trace_mesh = base_mesh
     mapped_face_indices: tuple[int, ...] = footprint.face_indices
     use_face_mask = bool(mapped_face_indices)
+    entry_tolerance_mm = 0.02
+    if use_face_mask and all(
+        isinstance(index, int)
+        and not isinstance(index, bool)
+        and 0 <= index < len(base_mesh.faces)
+        for index in mapped_face_indices
+    ):
+        orig_tris = vertices[np.asarray(base_mesh.faces, dtype=np.int64)[list(mapped_face_indices)]]
+        fit_residual = float(
+            np.max(np.abs(np.einsum("ijk,k->ij", orig_tris - origin, normal)))
+        )
+        if np.isfinite(fit_residual):
+            entry_tolerance_mm = max(0.02, fit_residual + 1e-3)
     if len(base_mesh.faces) > 0 and base_mesh.is_watertight:
         analysis = analyze_closed_shells(base_mesh)
         if analysis.status == "ok" and analysis.any_needs_union:
-            trace_mesh, face_map = prepare_model_surface_mesh_for_boolean_with_face_map(
-                base_mesh
-            )
+            trace_mesh, face_map = get_prepared_boolean_mesh_with_face_map(base_mesh)
             if use_face_mask and face_map is not None:
                 if all(
                     isinstance(index, int)
@@ -706,6 +718,7 @@ def _available_surface_depth_mm(
             surface_point,
             inward_direction,
             surface_face_mask,
+            entry_tolerance_mm=entry_tolerance_mm,
         )
         if status == "hit" and depth is not None:
             local_depths.append(depth)
@@ -728,6 +741,7 @@ def _available_surface_depth_mm(
                     neighbor_origin,
                     inward_direction,
                     surface_face_mask,
+                    entry_tolerance_mm=entry_tolerance_mm,
                 )
                 if n_status == "no_exit":
                     raise ModelSurfaceError(MODEL_SURFACE_THICKNESS_UNKNOWN)
@@ -801,6 +815,8 @@ def _trace_surface_ray_depth(
     ray_origin: np.ndarray,
     ray_direction: np.ndarray,
     surface_face_mask: np.ndarray | None = None,
+    *,
+    entry_tolerance_mm: float = 0.02,
 ) -> tuple[float | None, str]:
     """Pair the selected surface entry with its first exit and classify misses.
 
@@ -863,7 +879,19 @@ def _trace_surface_ray_depth(
 
     if surface_face_mask is not None:
         entry = float(np.min(entries))
-        exits = distance[valid & (determinant < 0.0) & (distance >= entry - 1e-9)]
+        if abs(entry) > entry_tolerance_mm:
+            return None, "no_entry"
+        all_exits = distance[valid & (determinant < 0.0)]
+        # Verify the selected entry is not buried inside another solid interval
+        # along the ray (e.g. an enclosing overlapping solid above the surface).
+        other_entries = distance[valid & (determinant > 0.0) & (~surface_face_mask)]
+        for other_entry in other_entries:
+            other_entry_f = float(other_entry)
+            if other_entry_f < entry - entry_tolerance_mm:
+                paired_exits = all_exits[all_exits >= other_entry_f - 1e-9]
+                if paired_exits.size > 0 and float(np.min(paired_exits)) > entry + entry_tolerance_mm:
+                    return None, "no_entry"
+        exits = all_exits[all_exits >= entry - 1e-9]
         if exits.size == 0:
             near_exits = distance[
                 near_edge & (determinant < 0.0) & (distance >= entry - 1e-5)
@@ -874,8 +902,10 @@ def _trace_surface_ray_depth(
         exit_distance = float(np.min(exits))
     else:
         # Without face provenance (rebuilt intersecting group or legacy footprint),
-        # ignore any solid slab strictly behind the ray origin (entry < 0 and exit <= 0)
-        # so an overhead plate cannot mask the selected surface at t ≈ 0.
+        # require an exterior entry coplanar with the selected plane (within
+        # entry_tolerance_mm). Skip separate solid slabs strictly above the plane
+        # (entry < -tol and exit <= tol), and reject any point buried inside a
+        # solid interval (entry < -tol and exit > tol) or floating in air.
         all_exits = distance[valid & (determinant < 0.0)]
         all_near_exits = distance[near_edge & (determinant < 0.0)]
         chosen_entry: float | None = None
@@ -889,13 +919,21 @@ def _trace_surface_ray_depth(
                     return None, "grazing"
                 return None, "no_exit"
             cand_exit_f = float(np.min(cand_exits))
-            if cand_entry_f < -1e-6 and cand_exit_f <= 1e-6:
-                continue
+            if cand_entry_f < -entry_tolerance_mm:
+                if cand_exit_f <= entry_tolerance_mm:
+                    continue
+                return None, "no_entry"
+            if cand_entry_f > entry_tolerance_mm:
+                return None, "no_entry"
             chosen_entry = cand_entry_f
             chosen_exit = cand_exit_f
             break
         if chosen_entry is None or chosen_exit is None:
-            if np.any(near_entry_mask & (distance >= -1e-5)):
+            if np.any(
+                near_entry_mask
+                & (distance >= -entry_tolerance_mm - 1e-5)
+                & (distance <= entry_tolerance_mm + 1e-5)
+            ):
                 return None, "grazing"
             return None, "no_entry"
         entry = chosen_entry

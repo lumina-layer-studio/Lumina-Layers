@@ -193,6 +193,8 @@ def list_planar_surface_candidates(
             footprint = build_surface_footprint(mesh, selection.face_indices)
         except ModelSurfaceError:
             continue
+        if footprint.area_mm2 < min_area_mm2:
+            continue
 
         public_face_index = (
             int(cleaned_to_original_face_map[face_index])
@@ -200,14 +202,19 @@ def list_planar_surface_candidates(
             and 0 <= face_index < len(cleaned_to_original_face_map)
             else face_index
         )
+        effective_area = (
+            footprint.area_mm2
+            if footprint.area_mm2 < selection.area_mm2 - 1e-3
+            else selection.area_mm2
+        )
         candidates.append(
             SurfaceCandidate(
                 id=surface_candidate_id(public_face_index),
                 face_index=public_face_index,
                 face_indices=selection.face_indices,
                 normal=selection.normal,
-                plane_origin=selection.plane_origin,
-                area_mm2=selection.area_mm2,
+                plane_origin=footprint.frame.origin,
+                area_mm2=effective_area,
                 face_count=selection.face_count,
                 footprint=footprint,
                 cleaned_face_index=face_index,

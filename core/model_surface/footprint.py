@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import shapely.geometry as sg
 from shapely.geometry.base import BaseGeometry
@@ -7,8 +9,13 @@ import shapely.ops as so
 from shapely.validation import make_valid
 import trimesh
 
+from core.model_surface.cleanup import analyze_closed_shells
 from core.model_surface.types import ModelSurfaceError, PlaneFrame, SurfaceFootprint
-from core.model_surface.validation import MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED
+from core.model_surface.validation import (
+    MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED,
+    MODEL_SURFACE_NO_PLANAR_REGION,
+    get_prepared_boolean_mesh_with_face_map,
+)
 
 _MICRO_GAP_CLOSE_MM = 1e-4
 _MIN_PHYSICAL_ISLAND_AREA_MM2 = 1e-6
@@ -64,6 +71,13 @@ def build_surface_footprint(
             frame=frame,
             has_topological_holes=bool(topo_hole_loops) or not topo_clean,
         )
+
+    frame, cleaned_polygon = _clip_footprint_to_boolean_exposed_surface(
+        mesh=mesh,
+        face_indices=face_indices,
+        frame=frame,
+        polygon=cleaned_polygon,
+    )
 
     minx, miny, maxx, maxy = cleaned_polygon.bounds
     return SurfaceFootprint(
@@ -281,6 +295,155 @@ def _project_axis_onto_plane(axis: np.ndarray, normal: np.ndarray) -> np.ndarray
     if length <= 1e-9:
         return None
     return projected / length
+
+
+def _clip_footprint_to_boolean_exposed_surface(
+    *,
+    mesh: trimesh.Trimesh,
+    face_indices: tuple[int, ...],
+    frame: PlaneFrame,
+    polygon: sg.Polygon,
+) -> tuple[PlaneFrame, sg.Polygon]:
+    """Clip a unioned-group patch footprint to its truly exposed exterior boundary.
+
+    When intersecting positive shells undergo local boolean union, portions of
+    originally selected faces may end up buried inside the merged solid.
+    Untouched groups keep their exact original footprint; rebuilt groups are
+    intersected with the coplanar outward-facing exterior triangles of the
+    unioned solid and recentered onto the exposed region.
+    """
+
+    if len(mesh.faces) == 0 or not mesh.is_watertight:
+        return frame, polygon
+
+    analysis = analyze_closed_shells(mesh)
+    if analysis.status != "ok" or not analysis.any_needs_union:
+        return frame, polygon
+
+    prepared_mesh, face_map = get_prepared_boolean_mesh_with_face_map(mesh)
+    if face_map is None:
+        return frame, polygon
+
+    if all(
+        0 <= int(idx) < len(face_map) and int(face_map[int(idx)]) >= 0
+        for idx in face_indices
+    ):
+        return frame, polygon
+
+    untouched_count = int(np.count_nonzero(face_map >= 0))
+    rebuilt_faces = np.asarray(prepared_mesh.faces, dtype=np.int64)[untouched_count:]
+    if len(rebuilt_faces) == 0:
+        raise ModelSurfaceError(MODEL_SURFACE_NO_PLANAR_REGION)
+
+    origin = np.asarray(frame.origin, dtype=np.float64)
+    normal = np.asarray(frame.normal, dtype=np.float64)
+
+    orig_vertices = np.asarray(mesh.vertices, dtype=np.float64)
+    orig_faces = np.asarray(mesh.faces, dtype=np.int64)
+    index_list = [int(idx) for idx in face_indices]
+    orig_tris = orig_vertices[orig_faces[index_list]]
+    fit_residual = float(
+        np.max(np.abs(np.einsum("ijk,k->ij", orig_tris - origin, normal)))
+    )
+    plane_tol = max(0.02, fit_residual + 1e-3)
+
+    orig_normals = np.asarray(mesh.face_normals[index_list], dtype=np.float64)
+    orig_lens = np.linalg.norm(orig_normals, axis=1)
+    valid_orig = np.isfinite(orig_lens) & (orig_lens > 1e-12)
+    min_orig_dot = (
+        float(np.min((orig_normals[valid_orig] / orig_lens[valid_orig, None]) @ normal))
+        if np.any(valid_orig)
+        else 1.0
+    )
+    min_dot = min(math.cos(math.radians(5.0)), min_orig_dot - 1e-3)
+
+    rebuilt_normals = np.asarray(prepared_mesh.face_normals, dtype=np.float64)[
+        untouched_count:
+    ]
+    rebuilt_lens = np.linalg.norm(rebuilt_normals, axis=1)
+    valid_rebuilt = np.isfinite(rebuilt_lens) & (rebuilt_lens > 1e-12)
+    unit_rebuilt = np.zeros_like(rebuilt_normals, dtype=np.float64)
+    unit_rebuilt[valid_rebuilt] = (
+        rebuilt_normals[valid_rebuilt] / rebuilt_lens[valid_rebuilt, None]
+    )
+    dots = unit_rebuilt @ normal
+
+    prepared_vertices = np.asarray(prepared_mesh.vertices, dtype=np.float64)
+    rebuilt_tris = prepared_vertices[rebuilt_faces]
+    dists = np.max(
+        np.abs(np.einsum("ijk,k->ij", rebuilt_tris - origin, normal)),
+        axis=1,
+    )
+    rebuilt_areas = np.asarray(prepared_mesh.area_faces, dtype=np.float64)[
+        untouched_count:
+    ]
+    coplanar_mask = (
+        valid_rebuilt
+        & (dots >= min_dot)
+        & (dists <= plane_tol)
+        & np.isfinite(rebuilt_areas)
+        & (rebuilt_areas > 1e-10)
+    )
+    matching_faces = rebuilt_faces[coplanar_mask]
+    if len(matching_faces) == 0:
+        raise ModelSurfaceError(MODEL_SURFACE_NO_PLANAR_REGION)
+
+    projected = _project(
+        frame, prepared_vertices[matching_faces.reshape(-1)]
+    ).reshape((-1, 3, 2))
+    exposed_polys: list[sg.Polygon] = []
+    for tri_2d in projected:
+        tri_poly = sg.Polygon(tri_2d)
+        if tri_poly.area > 1e-9:
+            exposed_polys.append(tri_poly)
+    if not exposed_polys:
+        raise ModelSurfaceError(MODEL_SURFACE_NO_PLANAR_REGION)
+
+    exposed_union = so.unary_union(exposed_polys)
+    if not exposed_union.is_valid:
+        exposed_union = make_valid(exposed_union)
+
+    clipped = polygon.intersection(exposed_union)
+    if not clipped.is_valid:
+        clipped = make_valid(clipped)
+
+    physical_polygons = _extract_physical_polygons(clipped)
+    if not physical_polygons:
+        raise ModelSurfaceError(MODEL_SURFACE_NO_PLANAR_REGION)
+    if len(physical_polygons) > 1:
+        raise ModelSurfaceError(MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED)
+
+    chosen = physical_polygons[0]
+    anchor_2d = chosen.centroid
+    if not chosen.contains(anchor_2d):
+        anchor_2d = chosen.representative_point()
+    dx = float(anchor_2d.x)
+    dy = float(anchor_2d.y)
+
+    u_axis = np.asarray(frame.u_axis, dtype=np.float64)
+    v_axis = np.asarray(frame.v_axis, dtype=np.float64)
+    new_origin = origin + u_axis * dx + v_axis * dy
+    new_frame = PlaneFrame(
+        origin=tuple(float(val) for val in new_origin),
+        normal=frame.normal,
+        u_axis=frame.u_axis,
+        v_axis=frame.v_axis,
+    )
+    shifted_outer = [(float(x) - dx, float(y) - dy) for x, y in chosen.exterior.coords]
+    shifted_holes = [
+        [(float(x) - dx, float(y) - dy) for x, y in ring.coords]
+        for ring in chosen.interiors
+    ]
+    shifted_poly = sg.Polygon(shifted_outer, holes=shifted_holes)
+    if not shifted_poly.is_valid:
+        repaired = make_valid(shifted_poly)
+        extracted = _extract_physical_polygons(repaired)
+        if not extracted:
+            raise ModelSurfaceError(MODEL_SURFACE_NO_PLANAR_REGION)
+        if len(extracted) > 1:
+            raise ModelSurfaceError(MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED)
+        shifted_poly = extracted[0]
+    return new_frame, shifted_poly
 
 
 def _project(frame: PlaneFrame, points: np.ndarray) -> np.ndarray:

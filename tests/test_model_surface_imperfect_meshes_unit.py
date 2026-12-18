@@ -1377,3 +1377,375 @@ def test_r3_p1_10_direct_face_index_singleflight_coalesces_concurrent_requests(
     assert load_calls == 1
     assert select_calls == 1
     assert r1.json()["selection"]["face_indices"] == r2.json()["selection"]["face_indices"]
+
+
+def _read_3mf_object_meshes(threemf_path) -> dict[str, trimesh.Trimesh]:
+    """Read individual mesh objects back from an exported Bambu/Flash 3MF archive."""
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    ns = {"m": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
+    meshes: dict[str, trimesh.Trimesh] = {}
+    with zipfile.ZipFile(threemf_path, "r") as zf:
+        model_xml_names = [
+            name
+            for name in zf.namelist()
+            if name.endswith(".model") and name != "3D/3dmodel.model"
+        ]
+        if not model_xml_names and "3D/3dmodel.model" in zf.namelist():
+            model_xml_names = ["3D/3dmodel.model"]
+        for xml_name in model_xml_names:
+            root = ET.fromstring(zf.read(xml_name))
+            for obj in root.findall(".//m:object", ns):
+                mesh_el = obj.find("m:mesh", ns)
+                if mesh_el is None:
+                    continue
+                verts = [
+                    (float(v.attrib["x"]), float(v.attrib["y"]), float(v.attrib["z"]))
+                    for v in mesh_el.findall("./m:vertices/m:vertex", ns)
+                ]
+                tris = [
+                    (int(t.attrib["v1"]), int(t.attrib["v2"]), int(t.attrib["v3"]))
+                    for t in mesh_el.findall("./m:triangles/m:triangle", ns)
+                ]
+                if verts and tris:
+                    obj_name = obj.attrib.get("name") or f"obj_{obj.attrib.get('id', len(meshes))}"
+                    meshes[obj_name] = trimesh.Trimesh(
+                        vertices=np.asarray(verts, dtype=np.float64),
+                        faces=np.asarray(tris, dtype=np.int64),
+                        process=False,
+                    )
+    return meshes
+
+
+def _build_two_box_obj_text(
+    *,
+    bom: bool = False,
+    extra_b_directive: str | None = None,
+    inline_face_comment: bool = False,
+) -> str:
+    box_a = trimesh.creation.box(extents=(10.0, 10.0, 2.0))
+    box_a.apply_translation((0.0, 0.0, 1.0))
+    box_b = trimesh.creation.box(extents=(10.0, 10.0, 2.0))
+    box_b.apply_translation((20.0, 0.0, 1.0))
+
+    def _top_first_faces(mesh: trimesh.Trimesh) -> np.ndarray:
+        top_idx = np.flatnonzero(mesh.face_normals[:, 2] > 0.99)
+        other_idx = np.flatnonzero(mesh.face_normals[:, 2] <= 0.99)
+        return np.vstack([mesh.faces[top_idx], mesh.faces[other_idx]])
+
+    faces_a = _top_first_faces(box_a)
+    faces_b = _top_first_faces(box_b)
+    lines: list[str] = []
+    for v in box_a.vertices:
+        lines.append(f"v {v[0]:.6f} {v[1]:.6f} {v[2]:.6f}")
+    for v in box_b.vertices:
+        lines.append(f"v {v[0]:.6f} {v[1]:.6f} {v[2]:.6f}")
+    lines.append("o A")
+    lines.append("usemtl red")
+    for idx, f in enumerate(faces_a):
+        suffix = " # top" if inline_face_comment and idx == 1 else ""
+        lines.append(f"f {int(f[0]) + 1} {int(f[1]) + 1} {int(f[2]) + 1}{suffix}")
+    lines.append("o B")
+    if extra_b_directive:
+        lines.append(extra_b_directive)
+    lines.append("usemtl blue")
+    offset = len(box_a.vertices)
+    for f in faces_b:
+        lines.append(f"f {int(f[0]) + 1 + offset} {int(f[1]) + 1 + offset} {int(f[2]) + 1 + offset}")
+    text = "\n".join(lines) + "\n"
+    return ("\ufeff" + text) if bom else text
+
+
+@pytest.mark.parametrize(
+    "variant_name,kwargs",
+    [
+        ("line_directive", {"extra_b_directive": "l 1 2"}),
+        ("point_directive", {"extra_b_directive": "p 1"}),
+        ("utf8_bom", {"bom": True}),
+        ("inline_comment", {"inline_face_comment": True}),
+    ],
+)
+def test_r5_p1_1_obj_lines_points_bom_inline_comments_align_and_export_on_b(
+    tmp_path,
+    client: TestClient,
+    variant_name: str,
+    kwargs: dict[str, object],
+):
+    """R5 P1-1: Multi-material OBJ with l/p, UTF-8 BOM, or inline # comments keeps 24 faces and exports slot on B."""
+    from core.model_surface.assembly import build_embedded_overlay_scene
+    from core.model_surface.serialization import surface_footprint_from_payload
+    from utils.bambu_3mf_writer import export_scene_with_bambu_metadata
+
+    obj_text = _build_two_box_obj_text(**kwargs)
+    obj_path = tmp_path / f"two_box_{variant_name}.obj"
+    obj_path.write_bytes(obj_text.encode("utf-8"))
+
+    with obj_path.open("rb") as fh:
+        up = client.post(
+            "/api/convert/model-surface/upload",
+            files={"model": (obj_path.name, fh, "text/plain")},
+        )
+    assert up.status_code == 200
+    up_body = up.json()
+    assert up_body["summary"]["face_count"] == 24
+    model_id = up_body["model_file_id"]
+
+    sel_b = client.post(
+        "/api/convert/model-surface/select",
+        json={"model_file_id": model_id, "hit": {"face_index": 12}},
+    )
+    assert sel_b.status_code == 200
+    sel_body = sel_b.json()
+    assert sel_body["selection"]["plane_origin"] == pytest.approx([20.0, 0.0, 2.0], abs=1e-4)
+
+    if variant_name == "line_directive":
+        loaded = load_model_surface_mesh(obj_path)
+        footprint = surface_footprint_from_payload(sel_body["footprint"])
+        pattern_box = trimesh.creation.box(extents=(6.0, 6.0, 0.4))
+        pattern_box.apply_translation((0.0, 0.0, 0.2))
+        pattern_scene = trimesh.Scene({"color_ff0000": pattern_box})
+        overlay = build_embedded_overlay_scene(
+            base_mesh=loaded.mesh,
+            pattern_scene=pattern_scene,
+            footprint=footprint,
+            pocket_depth_mm=0.4,
+            base_slot_name="surface_base",
+            base_color=(245, 245, 245),
+        )
+        out_3mf = tmp_path / "obj_b_export.3mf"
+        export_scene_with_bambu_metadata(
+            scene=overlay.scene,
+            output_path=str(out_3mf),
+            slot_names=overlay.slot_names,
+            preview_colors=overlay.preview_colors,
+        )
+        exported = _read_3mf_object_meshes(out_3mf)
+        assert "color_ff0000" in exported
+        assert "surface_base" in exported
+        pat_bounds = exported["color_ff0000"].bounds
+        # Pattern must lie on object B (x in [15, 25]), NOT on object A (x in [-5, 5]).
+        assert pat_bounds[0, 0] >= 15.0 - 1e-4 and pat_bounds[1, 0] <= 25.0 + 1e-4
+        base_shells = exported["surface_base"].split(only_watertight=False)
+        assert len(base_shells) == 2
+        shell_by_x = sorted(base_shells, key=lambda m: float(m.bounds[:, 0].mean()))
+        # Shell A (x≈0) untouched (200 mm³); shell B (x≈20) pocketed (< 199 mm³).
+        assert abs(float(shell_by_x[0].volume)) == pytest.approx(200.0, abs=0.05)
+        assert abs(float(shell_by_x[1].volume)) < 190.0
+
+
+def test_r5_p1_2_overlapping_plates_clip_to_exposed_surface_and_reject_buried(
+    tmp_path,
+    client: TestClient,
+):
+    """R5 P1-2: Post-union footprint clips to 40 mm² exposed region and rejects buried entries."""
+    from dataclasses import replace as dc_replace
+    from core.model_surface.assembly import (
+        _available_surface_depth_mm,
+        build_embedded_overlay_scene,
+    )
+    from core.model_surface.serialization import surface_footprint_from_payload
+    from utils.bambu_3mf_writer import export_scene_with_bambu_metadata
+
+    lower = trimesh.creation.box(extents=(10.0, 10.0, 2.0))
+    upper = trimesh.creation.box(extents=(10.0, 10.0, 2.0))
+    upper.apply_translation((4.0, 0.0, 1.0))
+    combined = trimesh.util.concatenate([lower, upper])
+
+    stl_path = tmp_path / "overlapping_plates.stl"
+    combined.export(stl_path)
+
+    with stl_path.open("rb") as fh:
+        up = client.post(
+            "/api/convert/model-surface/upload",
+            files={"model": ("overlapping_plates.stl", fh, "application/octet-stream")},
+        )
+    assert up.status_code == 200
+    up_body = up.json()
+    model_id = up_body["model_file_id"]
+
+    # Lower plate top face is at z=1 with normal +Z; only x in [-5, -1] (40 mm²) is exposed.
+    loaded = load_model_surface_mesh(stl_path)
+    lower_top_faces = [
+        int(i)
+        for i in np.flatnonzero(loaded.mesh.face_normals[:, 2] > 0.99)
+        if abs(float(loaded.mesh.triangles_center[i, 2]) - 1.0) < 1e-4
+    ]
+    assert len(lower_top_faces) == 2
+
+    # Candidate listing must reflect the clipped 40 mm² exposed area and recentered origin (-3, 0, 1).
+    z1_candidates = [
+        c
+        for c in up_body["surface_candidates"]
+        if c["normal"][2] > 0.99 and abs(c["plane_origin"][2] - 1.0) < 1e-3
+    ]
+    assert len(z1_candidates) == 1
+    assert z1_candidates[0]["area_mm2"] == pytest.approx(40.0, abs=1e-2)
+    assert z1_candidates[0]["plane_origin"] == pytest.approx([-3.0, 0.0, 1.0], abs=1e-2)
+
+    # Direct /select on lower top face must also return clipped 40 mm² exposed region.
+    sel = client.post(
+        "/api/convert/model-surface/select",
+        json={"model_file_id": model_id, "hit": {"face_index": lower_top_faces[0]}},
+    )
+    assert sel.status_code == 200
+    sel_body = sel.json()
+    assert sel_body["selection"]["area_mm2"] == pytest.approx(40.0, abs=1e-2)
+    assert sel_body["selection"]["plane_origin"] == pytest.approx([-3.0, 0.0, 1.0], abs=1e-2)
+
+    footprint = surface_footprint_from_payload(sel_body["footprint"])
+    assert footprint.area_mm2 == pytest.approx(40.0, abs=1e-2)
+    assert _available_surface_depth_mm(loaded.mesh, footprint) == pytest.approx(2.0, abs=1e-4)
+
+    # Export real 3MF and verify pattern lies 100% inside exposed x in [-5, -1], 0 buried under upper plate.
+    pattern_box = trimesh.creation.box(extents=(3.0, 6.0, 0.4))
+    pattern_box.apply_translation((0.0, 0.0, 0.2))
+    pattern_scene = trimesh.Scene({"color_ff0000": pattern_box})
+    overlay = build_embedded_overlay_scene(
+        base_mesh=loaded.mesh,
+        pattern_scene=pattern_scene,
+        footprint=footprint,
+        pocket_depth_mm=0.4,
+        base_slot_name="surface_base",
+        base_color=(245, 245, 245),
+    )
+    out_3mf = tmp_path / "overlapping_exposed_export.3mf"
+    export_scene_with_bambu_metadata(
+        scene=overlay.scene,
+        output_path=str(out_3mf),
+        slot_names=overlay.slot_names,
+        preview_colors=overlay.preview_colors,
+    )
+    exported = _read_3mf_object_meshes(out_3mf)
+    assert "color_ff0000" in exported
+    pat_bounds = exported["color_ff0000"].bounds
+    assert pat_bounds[0, 0] >= -5.0 - 1e-4
+    assert pat_bounds[1, 0] <= -1.0 + 1e-4
+
+    # Forcing an unclipped footprint extending into the buried region (x in [-5, 5]) must be rejected.
+    buried_fp = dc_replace(
+        footprint,
+        frame=dc_replace(footprint.frame, origin=(0.0, 0.0, 1.0)),
+        outer=((-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0), (-5.0, -5.0)),
+        bounds_min=(-5.0, -5.0),
+        bounds_max=(5.0, 5.0),
+        bounds_width_mm=10.0,
+        bounds_height_mm=10.0,
+        area_mm2=100.0,
+    )
+    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
+        _available_surface_depth_mm(loaded.mesh, buried_fp)
+
+    # Completely buried face (inner box fully covered on top by upper box) must be rejected.
+    small_lower = trimesh.creation.box(extents=(4.0, 4.0, 2.0))
+    big_upper = trimesh.creation.box(extents=(10.0, 10.0, 2.0))
+    big_upper.apply_translation((0.0, 0.0, 1.0))
+    fully_buried = trimesh.util.concatenate([small_lower, big_upper])
+    buried_top = tuple(
+        int(i)
+        for i in np.flatnonzero(fully_buried.face_normals[:, 2] > 0.99)
+        if abs(float(fully_buried.triangles_center[i, 2]) - 1.0) < 1e-4
+    )
+    assert len(buried_top) == 2
+    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_NO_PLANAR_REGION):
+        build_surface_footprint(fully_buried, buried_top)
+
+
+def test_r5_p1_3_small_corner_penetration_unioned_zero_3mf_overlap_and_touching_isolated(
+    tmp_path,
+):
+    """R5 P1-3: 0.2 mm corner penetration (0.08 mm³) on 100x100x2 plates is unioned; g=0 touching stays isolated."""
+    import manifold3d as m3d
+    from core.model_surface.assembly import (
+        _available_surface_depth_mm,
+        build_embedded_overlay_scene,
+    )
+    from utils.bambu_3mf_writer import export_scene_with_bambu_metadata
+
+    plate_a = trimesh.creation.box(extents=(100.0, 100.0, 2.0))
+    plate_b = trimesh.creation.box(extents=(100.0, 100.0, 2.0))
+    plate_b.apply_translation((99.8, 99.8, 0.0))
+    cross_a = trimesh.creation.box(extents=(10.0, 1.0, 1.0))
+    cross_a.apply_translation((250.0, 0.0, 0.0))
+    cross_b = trimesh.creation.box(extents=(1.0, 10.0, 1.5))
+    cross_b.apply_translation((250.0, 0.0, 0.0))
+    scene_mesh = trimesh.util.concatenate([plate_a, plate_b, cross_a, cross_b])
+
+    stl_path = tmp_path / "corner_penetration_0_2.stl"
+    scene_mesh.export(stl_path)
+    loaded = load_model_surface_mesh(stl_path)
+    prepared = prepare_model_surface_mesh_for_boolean(loaded.mesh)
+
+    # Corner-penetrating plates must be unioned into 1 shell (+ 1 distant cross shell = 2 shells).
+    prep_shells = prepared.split(only_watertight=False)
+    assert len(prep_shells) == 2
+    assert abs(float(prepared.volume)) == pytest.approx(40023.92, abs=0.02)
+
+    # Export real 3MF and assert pairwise Manifold3D intersection volume between all base shells is strictly 0.
+    top_faces = tuple(
+        int(i)
+        for i in np.flatnonzero(loaded.mesh.face_normals[:, 2] > 0.99)
+        if abs(float(loaded.mesh.triangles_center[i, 2]) - 1.0) < 1e-4
+        and float(loaded.mesh.triangles_center[i, 0]) < 50.0
+    )
+    fp = build_surface_footprint(loaded.mesh, top_faces)
+    pattern_box = trimesh.creation.box(extents=(6.0, 6.0, 0.4))
+    pattern_box.apply_translation((0.0, 0.0, 0.2))
+    overlay = build_embedded_overlay_scene(
+        base_mesh=loaded.mesh,
+        pattern_scene=trimesh.Scene({"color_ff0000": pattern_box}),
+        footprint=fp,
+        pocket_depth_mm=0.4,
+        base_slot_name="surface_base",
+        base_color=(245, 245, 245),
+    )
+    out_3mf = tmp_path / "corner_penetration_export.3mf"
+    export_scene_with_bambu_metadata(
+        scene=overlay.scene,
+        output_path=str(out_3mf),
+        slot_names=overlay.slot_names,
+        preview_colors=overlay.preview_colors,
+    )
+    exported = _read_3mf_object_meshes(out_3mf)
+    base_shells = exported["surface_base"].split(only_watertight=False)
+    assert len(base_shells) == 2
+    solids = [
+        m3d.Manifold(
+            m3d.Mesh64(
+                np.asarray(sh.vertices, dtype=np.float64),
+                np.asarray(sh.faces, dtype=np.uint64),
+            )
+        )
+        for sh in base_shells
+    ]
+    inter = solids[0] ^ solids[1]
+    inter_vol = 0.0 if inter.is_empty() else float(inter.volume())
+    assert inter_vol == 0.0
+
+    # Control 1: g = 0 exact coplanar touching must NOT be unioned (stays 3 shells, top thickness 10 mm).
+    c_base = trimesh.creation.box(extents=(10.0, 10.0, 10.0))
+    c_top = trimesh.creation.box(extents=(8.0, 8.0, 10.0))
+    c_top.apply_translation((0.0, 0.0, 10.0))
+    dist_a = trimesh.creation.box(extents=(10.0, 1.0, 1.0))
+    dist_a.apply_translation((30.0, 0.0, 0.0))
+    dist_b = trimesh.creation.box(extents=(1.0, 10.0, 1.5))
+    dist_b.apply_translation((30.0, 0.0, 0.0))
+    touching = trimesh.util.concatenate([c_base, c_top, dist_a, dist_b])
+    prep_touch = prepare_model_surface_mesh_for_boolean(touching)
+    assert len(prep_touch.split(only_watertight=False)) == 3
+    assert abs(float(prep_touch.volume)) == pytest.approx(1664.0, abs=0.01)
+    top_box_faces = tuple(
+        int(i)
+        for i in np.flatnonzero(touching.face_normals[:, 2] > 0.99)
+        if abs(float(touching.triangles_center[i, 2]) - 15.0) < 1e-4
+    )
+    fp_top = build_surface_footprint(touching, top_box_faces)
+    assert _available_surface_depth_mm(touching, fp_top) == pytest.approx(10.0, abs=1e-4)
+
+    # Control 2: g = -0.00005 real positive-volume penetration (0.0032 mm³) IS unioned (2 shells).
+    c_top_pen = trimesh.creation.box(extents=(8.0, 8.0, 10.0))
+    c_top_pen.apply_translation((0.0, 0.0, 10.0 - 0.00005))
+    pen = trimesh.util.concatenate([c_base, c_top_pen, dist_a, dist_b])
+    prep_pen = prepare_model_surface_mesh_for_boolean(pen)
+    assert len(prep_pen.split(only_watertight=False)) == 2
+    assert abs(float(prep_pen.volume)) == pytest.approx(1663.9968, abs=0.001)

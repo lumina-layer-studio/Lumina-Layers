@@ -102,9 +102,10 @@ def _load_obj_preserving_face_order(model_path: Path) -> trimesh.Trimesh:
 
     raw_bytes = model_path.read_bytes()
     try:
-        text = raw_bytes.decode("utf-8")
+        text = raw_bytes.decode("utf-8-sig")
     except UnicodeDecodeError:
         text = raw_bytes.decode("latin-1")
+    text = text.lstrip("\ufeff")
 
     if "\\\n" in text or "\\\r\n" in text:
         text = text.replace("\\\r\n", " ").replace("\\\n", " ")

@@ -133,6 +133,7 @@ interface ModelSurfaceSelector3DProps {
   selectionReady: boolean;
   selecting: boolean;
   planeToleranceMm?: number;
+  expectedFaceCount?: number | null;
   onSelectFace: (faceIndex: number, candidateId?: string) => void;
   onUpdatePlacement?: (updates: Partial<ModelSurfacePlacement>) => void;
   onUpdateModelRotation?: (rotation: ModelSurfaceModelRotation) => void;
@@ -558,6 +559,49 @@ function filterSelectableSurfaceCandidates(
     0,
     SURFACE_CANDIDATE_PICK_LIMIT,
   );
+}
+
+const OBJ_MESH_DIRECTIVES = new Set([
+  "v",
+  "vt",
+  "vn",
+  "f",
+  "o",
+  "g",
+  "usemtl",
+  "mtllib",
+  "s",
+]);
+
+/**
+ * Normalize Wavefront OBJ text before passing to Three.js OBJLoader so the
+ * frontend triangle stream stays 1:1 aligned with backend `_load_obj_preserving_face_order`:
+ * - strips leading UTF-8 BOM
+ * - joins backslash line continuations
+ * - removes inline `#` comments (which Three.js OBJLoader misparses as NaN vertices)
+ * - drops non-triangle primitive directives such as `l` (lines) and `p` (points)
+ *   that cause OBJLoader to convert/split objects into LineSegments/Points.
+ */
+export function sanitizeObjForTrianglePicking(rawText: string): string {
+  const withoutBom = rawText.replace(/^\uFEFF/, "");
+  const unwrapped = withoutBom.replace(/\\\r?\n/g, " ");
+  const lines = unwrapped.split(/\r?\n/);
+  const output: string[] = [];
+
+  for (const rawLine of lines) {
+    const hashIdx = rawLine.indexOf("#");
+    const stripped = (hashIdx >= 0 ? rawLine.slice(0, hashIdx) : rawLine).trim();
+    if (!stripped) {
+      continue;
+    }
+    const spaceIdx = stripped.search(/\s/);
+    const directive = spaceIdx >= 0 ? stripped.slice(0, spaceIdx) : stripped;
+    if (!OBJ_MESH_DIRECTIVES.has(directive)) {
+      continue;
+    }
+    output.push(stripped);
+  }
+  return output.join("\n");
 }
 
 const GLOBAL_TRIANGLE_OFFSET_KEY = "luminaGlobalTriangleOffset";
@@ -3134,6 +3178,7 @@ export default function ModelSurfaceSelector3D({
   selectionReady,
   selecting,
   planeToleranceMm = SURFACE_PICK_PLANE_TOLERANCE_MM,
+  expectedFaceCount = null,
   onSelectFace,
   onUpdatePlacement,
   onUpdateModelRotation,
@@ -3897,7 +3942,8 @@ export default function ModelSurfaceSelector3D({
       try {
         if (lowerName.endsWith(".obj")) {
           const text = await file.text();
-          const root = new OBJLoader().parse(text);
+          const sanitizedText = sanitizeObjForTrianglePicking(text);
+          const root = new OBJLoader().parse(sanitizedText);
           assignObjectGlobalTriangleOffsets(root);
           applySurfaceMaterial(root, material);
           const centered = centerModel(root);
@@ -3996,6 +4042,27 @@ export default function ModelSurfaceSelector3D({
     invalidate();
   }, [camera, invalidate, model, restoreDefaultCameraFov]);
 
+  const localTriangleCount = useMemo(() => {
+    if (!model) {
+      return 0;
+    }
+    return model.kind === "object"
+      ? countObjectTriangles(model.object)
+      : countGeometryTriangles(model.geometry);
+  }, [model]);
+
+  const isFaceIndexAligned = useMemo(() => {
+    if (
+      typeof expectedFaceCount !== "number" ||
+      !Number.isFinite(expectedFaceCount) ||
+      expectedFaceCount <= 0 ||
+      !model
+    ) {
+      return true;
+    }
+    return localTriangleCount === expectedFaceCount;
+  }, [expectedFaceCount, localTriangleCount, model]);
+
   const handleSelectPointerDown = useCallback(
     (event: ModelRotatePointerEvent) => {
       if (!showSurfaceCandidates || selecting) {
@@ -4005,6 +4072,25 @@ export default function ModelSurfaceSelector3D({
       if (surfaceSelectionMode === "grouped" && selectableCandidates.length > 0) {
         const point = getPointerPoint(event);
         if (point) {
+          const candidate = findSelectableCandidateFromModelPoint(
+            point,
+            selectableCandidates,
+            modelOffset,
+            modelEuler,
+            modelPivot,
+            planeToleranceMm,
+          );
+          if (candidate) {
+            event.stopPropagation();
+            handleSelectCandidate(candidate.faceIndex, candidate.id);
+          }
+        }
+        return;
+      }
+
+      if (!isFaceIndexAligned) {
+        const point = getPointerPoint(event);
+        if (point && selectableCandidates.length > 0) {
           const candidate = findSelectableCandidateFromModelPoint(
             point,
             selectableCandidates,
@@ -4031,6 +4117,7 @@ export default function ModelSurfaceSelector3D({
     },
     [
       handleSelectCandidate,
+      isFaceIndexAligned,
       modelEuler,
       modelOffset,
       modelPivot,
@@ -4085,7 +4172,11 @@ export default function ModelSurfaceSelector3D({
         return;
       }
 
-      if (model?.kind !== "stl") {
+      if (model?.kind !== "stl" || !isFaceIndexAligned) {
+        if (hoveredTriangleFaceIndex !== null) {
+          setHoveredTriangleFaceIndex(null);
+          invalidate();
+        }
         return;
       }
 
@@ -4106,6 +4197,7 @@ export default function ModelSurfaceSelector3D({
       hoveredCandidateId,
       hoveredTriangleFaceIndex,
       invalidate,
+      isFaceIndexAligned,
       model,
       modelEuler,
       modelOffset,

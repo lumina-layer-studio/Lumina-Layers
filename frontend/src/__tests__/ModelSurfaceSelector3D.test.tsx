@@ -103,6 +103,7 @@ import ModelSurfaceSelector3D, {
   pointToSurfaceLocal,
   prepareStlPreviewGeometry,
   rotateModelPointAroundPivot,
+  sanitizeObjForTrianglePicking,
   SURFACE_ARTWORK_MATERIAL_DEPTH_FLAGS,
   SURFACE_MARKER_MATERIAL_DEPTH_FLAGS,
 } from "../components/ModelSurfaceSelector3D";
@@ -6760,4 +6761,111 @@ describe("R2 fixes: OBJ global triangle offsets and direct planeToleranceMm", ()
       ),
     ).toBeNull();
   });
+});
+
+describe("R5 P1-1: OBJ stream sanitization keeps triangle stream aligned with backend", () => {
+  function buildTwoBoxMultiMtlObj(options?: {
+    bom?: boolean;
+    extraBDirective?: string;
+    inlineComment?: boolean;
+  }): string {
+    const vertsA: Array<[number, number, number]> = [
+      [-5, -5, 0],
+      [-5, -5, 2],
+      [-5, 5, 0],
+      [-5, 5, 2],
+      [5, -5, 0],
+      [5, -5, 2],
+      [5, 5, 0],
+      [5, 5, 2],
+    ];
+    const vertsB = vertsA.map(([x, y, z]): [number, number, number] => [x + 20, y, z]);
+    const facesBase: Array<[number, number, number]> = [
+      // Top (+Z) faces first
+      [2, 8, 4],
+      [6, 8, 2],
+      // Remaining 10 box faces
+      [1, 3, 7],
+      [1, 7, 5],
+      [1, 2, 4],
+      [1, 4, 3],
+      [5, 7, 8],
+      [5, 8, 6],
+      [1, 5, 6],
+      [1, 6, 2],
+      [3, 4, 8],
+      [3, 8, 7],
+    ];
+    const lines: string[] = [];
+    for (const [x, y, z] of [...vertsA, ...vertsB]) {
+      lines.push(`v ${x} ${y} ${z}`);
+    }
+    lines.push("o A", "usemtl red");
+    facesBase.forEach(([a, b, c], idx) => {
+      const suffix = options?.inlineComment && idx === 1 ? " # top" : "";
+      lines.push(`f ${a} ${b} ${c}${suffix}`);
+    });
+    lines.push("o B");
+    if (options?.extraBDirective) {
+      lines.push(options.extraBDirective);
+    }
+    lines.push("usemtl blue");
+    for (const [a, b, c] of facesBase) {
+      lines.push(`f ${a + 8} ${b + 8} ${c + 8}`);
+    }
+    const text = `${lines.join("\n")}\n`;
+    return options?.bom ? `\uFEFF${text}` : text;
+  }
+
+  it.each([
+    ["line directive (l 1 2)", { extraBDirective: "l 1 2" }],
+    ["point directive (p 1)", { extraBDirective: "p 1" }],
+    ["UTF-8 BOM", { bom: true }],
+    ["inline # comment on f line", { inlineComment: true }],
+  ])(
+    "parses 24 finite Mesh triangles and maps B top face to global 12 for %s",
+    async (_label, opts) => {
+      const actualObjLoaderMod = await vi.importActual<{
+        OBJLoader: new () => { parse: (text: string) => THREE.Group };
+      }>("three/examples/jsm/loaders/OBJLoader.js");
+      const rawObj = buildTwoBoxMultiMtlObj(opts);
+      const sanitized = sanitizeObjForTrianglePicking(rawObj);
+      const root = new actualObjLoaderMod.OBJLoader().parse(sanitized);
+
+      const meshes: THREE.Mesh[] = [];
+      root.traverse((child) => {
+        expect(child).not.toBeInstanceOf(THREE.LineSegments);
+        expect(child).not.toBeInstanceOf(THREE.Points);
+        if (child instanceof THREE.Mesh) {
+          meshes.push(child);
+          const pos = child.geometry.getAttribute("position");
+          for (let i = 0; i < pos.count; i += 1) {
+            expect(Number.isFinite(pos.getX(i))).toBe(true);
+            expect(Number.isFinite(pos.getY(i))).toBe(true);
+            expect(Number.isFinite(pos.getZ(i))).toBe(true);
+          }
+        }
+      });
+
+      const totalTriangles = assignObjectGlobalTriangleOffsets(root);
+      expect(totalTriangles).toBe(24);
+      expect(meshes).toHaveLength(2);
+
+      // Raycast down onto object B top face at (19, 0, 10) -> must hit global face 12 or 13 (B), never A (0..11).
+      const raycaster = new THREE.Raycaster(
+        new THREE.Vector3(19, 0, 10),
+        new THREE.Vector3(0, 0, -1),
+      );
+      const hits = raycaster.intersectObjects(meshes, false);
+      expect(hits.length).toBeGreaterThan(0);
+      const globalFaceIndex = getPointerFaceIndex({
+        stopPropagation: () => undefined,
+        faceIndex: hits[0].faceIndex ?? undefined,
+        object: hits[0].object,
+      });
+      expect(globalFaceIndex).not.toBeNull();
+      expect(globalFaceIndex!).toBeGreaterThanOrEqual(12);
+      expect(globalFaceIndex!).toBeLessThan(14);
+    },
+  );
 });

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 import os
 from pathlib import Path
@@ -429,6 +429,17 @@ def _compute_direct_face_selection(
                 min_area_mm2=MIN_SELECTABLE_SURFACE_AREA_MM2,
             )
             footprint = build_surface_footprint(loaded.mesh, selection.face_indices)
+            if footprint.area_mm2 < MIN_SELECTABLE_SURFACE_AREA_MM2:
+                raise ModelSurfaceError(MODEL_SURFACE_AREA_TOO_SMALL)
+            if footprint.area_mm2 < selection.area_mm2 - 1e-3 or any(
+                abs(a - b) > 1e-3
+                for a, b in zip(footprint.frame.origin, selection.plane_origin)
+            ):
+                selection = replace(
+                    selection,
+                    area_mm2=footprint.area_mm2,
+                    plane_origin=footprint.frame.origin,
+                )
         result_box["selection"] = selection
         result_box["footprint"] = footprint
         return selection, footprint

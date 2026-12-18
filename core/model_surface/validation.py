@@ -5,6 +5,7 @@ import trimesh
 
 from core.manifold_compat import remove_degenerate_triangles
 from core.model_surface.cleanup import (
+    _mesh_geometry_fingerprint,
     analyze_closed_shells,
     analyze_closed_shells_for_validation,
 )
@@ -21,6 +22,8 @@ MODEL_SURFACE_NO_PLANAR_REGION = "model_surface_no_planar_region"
 MODEL_SURFACE_AREA_TOO_SMALL = "model_surface_area_too_small"
 MODEL_SURFACE_INVALID_FACE_INDEX = "model_surface_invalid_face_index"
 MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED = "model_surface_multi_island_unsupported"
+
+_PREPARED_BOOLEAN_CACHE_KEY = "_lumina_prepared_boolean_mesh"
 
 
 def _retriangulate_collinear_faces(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
@@ -233,8 +236,41 @@ def prepare_model_surface_mesh_for_boolean_with_face_map(
     if not isinstance(result, trimesh.Trimesh) or not result.is_volume:
         raise ModelSurfaceError(MODEL_SURFACE_BOOLEAN_FAILED)
 
-    result.metadata.update(mesh.metadata or {})
+    result.metadata.update(
+        {
+            k: v
+            for k, v in (mesh.metadata or {}).items()
+            if k != _PREPARED_BOOLEAN_CACHE_KEY
+        }
+    )
     return result, face_map
+
+
+def get_prepared_boolean_mesh_with_face_map(
+    mesh: trimesh.Trimesh,
+) -> tuple[trimesh.Trimesh, np.ndarray | None]:
+    """Return a cached read-only boolean-prepared mesh and face map for ``mesh``.
+
+    Repeated callers (candidate listing, footprint clipping, thickness ray
+    probing) reuse the exact same local-union result keyed by geometry digest.
+    """
+
+    metadata = mesh.metadata
+    fingerprint = _mesh_geometry_fingerprint(mesh)
+    if isinstance(metadata, dict):
+        cached = metadata.get(_PREPARED_BOOLEAN_CACHE_KEY)
+        if (
+            isinstance(cached, tuple)
+            and len(cached) == 3
+            and cached[0] == fingerprint
+            and isinstance(cached[1], trimesh.Trimesh)
+        ):
+            return cached[1], cached[2]
+
+    prepared, face_map = prepare_model_surface_mesh_for_boolean_with_face_map(mesh)
+    if isinstance(metadata, dict):
+        metadata[_PREPARED_BOOLEAN_CACHE_KEY] = (fingerprint, prepared, face_map)
+    return prepared, face_map
 
 
 def prepare_model_surface_mesh_for_boolean(

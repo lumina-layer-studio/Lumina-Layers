@@ -134,15 +134,32 @@ def build_embedded_overlay_scene(
     printable_scene = prepared_pattern.scene
     result_scene = trimesh.Scene()
     embed_depth_mm = _pattern_depth_mm(printable_scene)
+    pocket_polygon = (
+        None
+        if allow_uncut_base
+        else _pattern_footprint_in_surface_coordinates(
+            prepared_pattern,
+            footprint,
+        )
+    )
     available_depth_mm = _available_surface_depth_mm(
         base_mesh,
         footprint,
         pocket_depth_mm=embed_depth_mm,
+        polygon=pocket_polygon,
     )
-    if embed_depth_mm > available_depth_mm + 1e-6:
+    required_depth_mm = (
+        embed_depth_mm
+        if allow_uncut_base
+        else embed_depth_mm + _cutter_epsilon_mm(embed_depth_mm)
+    )
+    if embed_depth_mm > available_depth_mm + 1e-6 or (
+        not allow_uncut_base and required_depth_mm >= available_depth_mm - 1e-6
+    ):
         raise ModelSurfaceError(
             f"{MODEL_SURFACE_INSUFFICIENT_THICKNESS}: "
             f"pattern={embed_depth_mm:.6f}, "
+            f"required={required_depth_mm:.6f}, "
             f"available={available_depth_mm:.6f}"
         )
     display_layer_heights_mm = _pattern_layer_heights_mm(printable_scene)
@@ -882,11 +899,468 @@ def _max_selected_surface_protrusion_mm(
     return min(max(0.0, max_h), max(0.0, global_max))
 
 
+def _clip_triangle_to_max_w(
+    u0: float,
+    v0: float,
+    w0: float,
+    u1: float,
+    v1: float,
+    w1: float,
+    u2: float,
+    v2: float,
+    w2: float,
+    w_max: float,
+) -> list[tuple[float, float, float]]:
+    """Clip a 3D triangle in local ``(u, v, w)`` coordinates to ``w <= w_max``."""
+
+    pts = ((u0, v0, w0), (u1, v1, w1), (u2, v2, w2))
+    out: list[tuple[float, float, float]] = []
+    for i in range(3):
+        a = pts[i]
+        b = pts[(i + 1) % 3]
+        a_in = a[2] <= w_max
+        b_in = b[2] <= w_max
+        if a_in:
+            out.append(a)
+        if a_in != b_in:
+            dw = b[2] - a[2]
+            t = 0.0 if abs(dw) <= 1e-15 else (w_max - a[2]) / dw
+            t = min(max(t, 0.0), 1.0)
+            out.append(
+                (
+                    a[0] + t * (b[0] - a[0]),
+                    a[1] + t * (b[1] - a[1]),
+                    w_max,
+                )
+            )
+    return out
+
+
+def _lookup_surface_height_at_uv(
+    projected_orig_tris: tuple[
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+    ]
+    | None,
+    u: float,
+    v: float,
+) -> float:
+    """Return local selected-surface height at ``(u, v)``, falling back cleanly at seams."""
+
+    if projected_orig_tris is None:
+        return 0.0
+    h, status = _lookup_original_surface_height_2d(projected_orig_tris, u, v)
+    if status == "hit" and h is not None:
+        return h
+    v0u, v0v, e1u, e1v, e2u, e2v, inv_denom, h0, h1, h2 = projected_orig_tris
+    du = u - v0u
+    dv = v - v0v
+    alpha = (du * e2v - dv * e2u) * inv_denom
+    beta = (e1u * dv - e1v * du) * inv_denom
+    near = (alpha >= -1e-3) & (beta >= -1e-3) & (alpha + beta <= 1.0 + 1e-3)
+    if np.any(near):
+        a = np.clip(alpha[near], 0.0, 1.0)
+        b = np.clip(beta[near], 0.0, 1.0)
+        s = a + b
+        over = s > 1.0
+        a = np.where(over, a / np.where(over, s, 1.0), a)
+        b = np.where(over, b / np.where(over, s, 1.0), b)
+        heights = (1.0 - a - b) * h0[near] + a * h1[near] + b * h2[near]
+        return float(np.max(heights))
+    return 0.0
+
+
+def _triangle_w_at_uv(
+    u: float,
+    v: float,
+    u0: float,
+    v0: float,
+    w0: float,
+    e1u: float,
+    e1v: float,
+    e2u: float,
+    e2v: float,
+    inv_denom: float,
+    w1: float,
+    w2: float,
+    w_min: float,
+    w_max: float,
+) -> float:
+    """Evaluate a non-vertical triangle's local height ``w`` at ``(u, v)``."""
+
+    du = u - u0
+    dv = v - v0
+    alpha = (du * e2v - dv * e2u) * inv_denom
+    beta = (e1u * dv - e1v * du) * inv_denom
+    w = (1.0 - alpha - beta) * w0 + alpha * w1 + beta * w2
+    return min(max(float(w), w_min), w_max)
+
+
+def _vertical_polygon_w_interval_at_point(
+    clipped: list[tuple[float, float, float]],
+    origin_u: float,
+    origin_v: float,
+    dir_u: float,
+    dir_v: float,
+    target_s: float,
+) -> tuple[float, float] | None:
+    """Intersect a vertical clipped polygon with the vertical line at coordinate ``target_s``."""
+
+    ws: list[float] = []
+    n = len(clipped)
+    for i in range(n):
+        a = clipped[i]
+        b = clipped[(i + 1) % n]
+        sa = (a[0] - origin_u) * dir_u + (a[1] - origin_v) * dir_v
+        sb = (b[0] - origin_u) * dir_u + (b[1] - origin_v) * dir_v
+        if abs(sa - target_s) <= 1e-7:
+            ws.append(a[2])
+        if (sa - target_s) * (sb - target_s) < 0.0:
+            ds = sb - sa
+            if abs(ds) > 1e-15:
+                t = (target_s - sa) / ds
+                ws.append(a[2] + t * (b[2] - a[2]))
+    if not ws:
+        return None
+    return (min(ws), max(ws))
+
+
+def _check_cutter_outward_interference(
+    tu: np.ndarray,
+    tv: np.ndarray,
+    tw: np.ndarray,
+    polygon: BaseGeometry,
+    surface_face_mask: np.ndarray | None,
+    projected_orig_tris: tuple[
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+    ]
+    | None,
+    cutter_outward_reach_mm: float,
+) -> None:
+    """Reject any non-selected surface or foreign shell intruding into the cutter's outward reach."""
+
+    if len(tu) == 0:
+        return
+    overhang_eps = 2e-3
+    w_top = float(cutter_outward_reach_mm) + 1e-5
+    if projected_orig_tris is not None:
+        min_w_surf = float(
+            min(
+                np.min(projected_orig_tris[7]),
+                np.min(projected_orig_tris[8]),
+                np.min(projected_orig_tris[9]),
+            )
+        )
+    else:
+        min_w_surf = 0.0
+
+    tri_min_w = np.min(tw, axis=1)
+    tri_max_w = np.max(tw, axis=1)
+    tri_min_u = np.min(tu, axis=1)
+    tri_max_u = np.max(tu, axis=1)
+    tri_min_v = np.min(tv, axis=1)
+    tri_max_v = np.max(tv, axis=1)
+    p_min_x, p_min_y, p_max_x, p_max_y = polygon.bounds
+
+    cand_mask = (
+        (tri_max_w > min_w_surf + overhang_eps)
+        & (tri_min_w < w_top)
+        & (tri_max_u >= p_min_x - 1e-6)
+        & (tri_min_u <= p_max_x + 1e-6)
+        & (tri_max_v >= p_min_y - 1e-6)
+        & (tri_min_v <= p_max_y + 1e-6)
+    )
+    if surface_face_mask is not None:
+        cand_mask &= ~surface_face_mask
+    cand_indices = np.flatnonzero(cand_mask)
+    if cand_indices.size == 0:
+        return
+
+    prepared_polygon = prep(polygon)
+    inner_polygon = polygon.buffer(-1e-4)
+    has_inner = (not inner_polygon.is_empty) and inner_polygon.area > 0.0
+    prepared_inner = prep(inner_polygon) if has_inner else None
+    boundary_guard = None
+
+    for idx in cand_indices:
+        u0, u1, u2 = float(tu[idx, 0]), float(tu[idx, 1]), float(tu[idx, 2])
+        v0, v1, v2 = float(tv[idx, 0]), float(tv[idx, 1]), float(tv[idx, 2])
+        w0, w1, w2 = float(tw[idx, 0]), float(tw[idx, 1]), float(tw[idx, 2])
+        t_min_w = float(tri_min_w[idx])
+        t_max_w = float(tri_max_w[idx])
+
+        clipped = (
+            [(u0, v0, w0), (u1, v1, w1), (u2, v2, w2)]
+            if t_max_w <= w_top
+            else _clip_triangle_to_max_w(
+                u0, v0, w0, u1, v1, w1, u2, v2, w2, w_top
+            )
+        )
+        if len(clipped) < 3:
+            continue
+        clip_max_w = max(pt[2] for pt in clipped)
+        if clip_max_w <= min_w_surf + overhang_eps:
+            continue
+
+        e1u = u1 - u0
+        e1v = v1 - v0
+        e2u = u2 - u0
+        e2v = v2 - v0
+        denom = e1u * e2v - e1v * e2u
+        if abs(denom) > 1e-9:
+            slice_poly = sg.Polygon([(pt[0], pt[1]) for pt in clipped])
+            if not slice_poly.is_valid:
+                slice_poly = slice_poly.buffer(0)
+            if slice_poly.is_empty or slice_poly.area <= 1e-9:
+                continue
+            if not prepared_polygon.intersects(slice_poly):
+                continue
+            inter = (
+                slice_poly
+                if prepared_polygon.covers(slice_poly)
+                else slice_poly.intersection(polygon)
+            )
+            if inter.is_empty or inter.area <= 1e-7:
+                continue
+            inv_denom = 1.0 / denom
+            w_cap = min(t_max_w, w_top)
+            rep = inter.representative_point()
+            test_coords = [(float(rep.x), float(rep.y))]
+            test_coords.extend(_iter_geometry_coords_2d(inter))
+            for pu, pv in test_coords:
+                w_tri = _triangle_w_at_uv(
+                    pu,
+                    pv,
+                    u0,
+                    v0,
+                    w0,
+                    e1u,
+                    e1v,
+                    e2u,
+                    e2v,
+                    inv_denom,
+                    w1,
+                    w2,
+                    t_min_w,
+                    w_cap,
+                )
+                w_surf = _lookup_surface_height_at_uv(
+                    projected_orig_tris, pu, pv
+                )
+                if w_tri > w_surf + overhang_eps and w_tri <= w_top:
+                    raise ModelSurfaceError(MODEL_SURFACE_THICKNESS_UNKNOWN)
+        else:
+            # Vertical or near-vertical triangle: check if its 2D footprint segment
+            # penetrates the interior of ``polygon`` within the cutter's outward reach.
+            best_pair = None
+            best_len_sq = 0.0
+            for i in range(len(clipped)):
+                for j in range(i + 1, len(clipped)):
+                    du_ij = clipped[j][0] - clipped[i][0]
+                    dv_ij = clipped[j][1] - clipped[i][1]
+                    d_sq = du_ij * du_ij + dv_ij * dv_ij
+                    if d_sq > best_len_sq:
+                        best_len_sq = d_sq
+                        best_pair = (clipped[i], clipped[j])
+            if best_pair is None or best_len_sq <= 1e-12:
+                continue
+            seg_len = float(np.sqrt(best_len_sq))
+            p_a, p_b = best_pair
+            seg = sg.LineString([(p_a[0], p_a[1]), (p_b[0], p_b[1])])
+            if has_inner and prepared_inner is not None:
+                if not prepared_inner.intersects(seg):
+                    continue
+                seg_in = seg.intersection(inner_polygon)
+            else:
+                if not prepared_polygon.intersects(seg):
+                    continue
+                if boundary_guard is None:
+                    boundary_guard = polygon.boundary.buffer(1e-6)
+                seg_in = seg.intersection(polygon).difference(boundary_guard)
+            if seg_in.is_empty or seg_in.length <= 1e-5:
+                continue
+            rep = seg_in.representative_point()
+            dir_u = (p_b[0] - p_a[0]) / seg_len
+            dir_v = (p_b[1] - p_a[1]) / seg_len
+            target_s = (float(rep.x) - p_a[0]) * dir_u + (float(rep.y) - p_a[1]) * dir_v
+            w_interval = _vertical_polygon_w_interval_at_point(
+                clipped, p_a[0], p_a[1], dir_u, dir_v, target_s
+            )
+            if w_interval is None:
+                continue
+            w_lo, w_hi = w_interval
+            w_surf = _lookup_surface_height_at_uv(
+                projected_orig_tris, float(rep.x), float(rep.y)
+            )
+            if w_hi > w_surf + overhang_eps and w_lo < w_top:
+                raise ModelSurfaceError(MODEL_SURFACE_THICKNESS_UNKNOWN)
+
+
+def _exact_min_back_wall_depth_mm(
+    tu: np.ndarray,
+    tv: np.ndarray,
+    tw: np.ndarray,
+    tri_nw: np.ndarray,
+    polygon: BaseGeometry,
+    surface_face_mask: np.ndarray | None,
+    projected_orig_tris: tuple[
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+    ]
+    | None,
+    upper_bound_depth_mm: float,
+) -> float:
+    """Return exact minimum local thickness from selected surface to any back/cavity face over ``polygon``."""
+
+    min_depth = float(upper_bound_depth_mm)
+    if len(tu) == 0 or min_depth <= 0.0:
+        return max(0.0, min_depth)
+
+    if projected_orig_tris is not None:
+        h_all = np.concatenate(
+            (
+                projected_orig_tris[7],
+                projected_orig_tris[8],
+                projected_orig_tris[9],
+            )
+        )
+        min_w_surf = float(np.min(h_all))
+        max_w_surf = float(np.max(h_all))
+    else:
+        min_w_surf = 0.0
+        max_w_surf = 0.0
+
+    tri_min_w = np.min(tw, axis=1)
+    tri_max_w = np.max(tw, axis=1)
+    tri_min_u = np.min(tu, axis=1)
+    tri_max_u = np.max(tu, axis=1)
+    tri_min_v = np.min(tv, axis=1)
+    tri_max_v = np.max(tv, axis=1)
+    p_min_x, p_min_y, p_max_x, p_max_y = polygon.bounds
+    surf_floor = min(min_w_surf, 0.0)
+
+    cand_mask = (
+        (tri_nw < -0.01)
+        & (tri_min_w <= max_w_surf + 1e-6)
+        & ((surf_floor - tri_max_w) < min_depth - 1e-12)
+        & (tri_max_u >= p_min_x - 1e-6)
+        & (tri_min_u <= p_max_x + 1e-6)
+        & (tri_max_v >= p_min_y - 1e-6)
+        & (tri_min_v <= p_max_y + 1e-6)
+    )
+    if surface_face_mask is not None:
+        cand_mask &= ~surface_face_mask
+    cand_indices = np.flatnonzero(cand_mask)
+    if cand_indices.size == 0:
+        return min_depth
+
+    # Branch-and-bound: highest back-facing triangles first (smallest possible depth).
+    order = cand_indices[np.argsort(-tri_max_w[cand_indices])]
+    prepared_polygon = prep(polygon)
+
+    for idx in order:
+        t_max_w = float(tri_max_w[idx])
+        if surf_floor - t_max_w >= min_depth - 1e-12:
+            break
+        u0, u1, u2 = float(tu[idx, 0]), float(tu[idx, 1]), float(tu[idx, 2])
+        v0, v1, v2 = float(tv[idx, 0]), float(tv[idx, 1]), float(tv[idx, 2])
+        w0, w1, w2 = float(tw[idx, 0]), float(tw[idx, 1]), float(tw[idx, 2])
+        e1u = u1 - u0
+        e1v = v1 - v0
+        e2u = u2 - u0
+        e2v = v2 - v0
+        denom = e1u * e2v - e1v * e2u
+        if abs(denom) <= 1e-12:
+            continue
+        inv_denom = 1.0 / denom
+        t_min_w = float(tri_min_w[idx])
+
+        if t_max_w > max_w_surf + 1e-6:
+            clipped = _clip_triangle_to_max_w(
+                u0, v0, w0, u1, v1, w1, u2, v2, w2, max_w_surf + 1e-6
+            )
+            if len(clipped) < 3:
+                continue
+            tri_poly = sg.Polygon([(pt[0], pt[1]) for pt in clipped])
+        else:
+            tri_poly = sg.Polygon(((u0, v0), (u1, v1), (u2, v2)))
+        if not tri_poly.is_valid:
+            tri_poly = tri_poly.buffer(0)
+        if tri_poly.is_empty or tri_poly.area <= 1e-9:
+            continue
+        if not prepared_polygon.intersects(tri_poly):
+            continue
+        inter = (
+            tri_poly
+            if prepared_polygon.covers(tri_poly)
+            else tri_poly.intersection(polygon)
+        )
+        if inter.is_empty or inter.area <= 1e-9:
+            continue
+
+        rep = inter.representative_point()
+        test_coords = [(float(rep.x), float(rep.y))]
+        test_coords.extend(_iter_geometry_coords_2d(inter))
+        for pu, pv in test_coords:
+            w_back = _triangle_w_at_uv(
+                pu,
+                pv,
+                u0,
+                v0,
+                w0,
+                e1u,
+                e1v,
+                e2u,
+                e2v,
+                inv_denom,
+                w1,
+                w2,
+                t_min_w,
+                t_max_w,
+            )
+            w_surf = _lookup_surface_height_at_uv(projected_orig_tris, pu, pv)
+            if w_back > w_surf + 1e-6:
+                continue
+            local_depth = max(0.0, min(w_surf, 0.0) - w_back)
+            if local_depth < min_depth:
+                min_depth = local_depth
+                if min_depth <= 0.0:
+                    return 0.0
+
+    return max(0.0, min_depth)
+
+
 def _available_surface_depth_mm(
     base_mesh: trimesh.Trimesh,
     footprint: SurfaceFootprint,
     *,
     pocket_depth_mm: float | None = None,
+    polygon: BaseGeometry | None = None,
 ) -> float:
     vertices = np.asarray(base_mesh.vertices, dtype=np.float64)
     normal = np.asarray(footprint.frame.normal, dtype=np.float64)
@@ -897,23 +1371,31 @@ def _available_surface_depth_mm(
     normal /= normal_length
     u_axis = np.asarray(footprint.frame.u_axis, dtype=np.float64)
     v_axis = np.asarray(footprint.frame.v_axis, dtype=np.float64)
-    polygon = sg.Polygon(footprint.outer, holes=list(footprint.holes))
-    if not polygon.is_valid:
-        polygon = polygon.buffer(0)
-    if polygon.is_empty:
+    target_polygon = (
+        sg.Polygon(footprint.outer, holes=list(footprint.holes))
+        if polygon is None
+        else polygon
+    )
+    if not target_polygon.is_valid:
+        target_polygon = target_polygon.buffer(0)
+    if target_polygon.is_empty:
         raise ModelSurfaceError(MODEL_SURFACE_THICKNESS_UNKNOWN)
 
-    min_x, min_y, max_x, max_y = polygon.bounds
+    min_x, min_y, max_x, max_y = target_polygon.bounds
     sample_points: list[sg.Point] = []
-    rep_point = polygon.representative_point()
-    sample_points.append(rep_point)
-    centroid_point = polygon.centroid
-    if polygon.contains(centroid_point) and centroid_point.distance(rep_point) > 1e-9:
+    for component in _iter_polygon_components(target_polygon):
+        rep_point = component.representative_point()
+        if all(rep_point.distance(existing) > 1e-9 for existing in sample_points):
+            sample_points.append(rep_point)
+    centroid_point = target_polygon.centroid
+    if target_polygon.contains(centroid_point) and all(
+        centroid_point.distance(existing) > 1e-9 for existing in sample_points
+    ):
         sample_points.append(centroid_point)
     for x_value in np.linspace(min_x, max_x, num=6)[1:-1]:
         for y_value in np.linspace(min_y, max_y, num=6)[1:-1]:
             point = sg.Point(float(x_value), float(y_value))
-            if polygon.contains(point) and all(
+            if target_polygon.contains(point) and all(
                 point.distance(existing) > 1e-9 for existing in sample_points
             ):
                 sample_points.append(point)
@@ -939,7 +1421,7 @@ def _available_surface_depth_mm(
         cutter_outward_reach_mm = _cutter_outward_reach_mm(
             base_mesh,
             footprint,
-            polygon,
+            target_polygon,
             pocket_depth_mm=pocket_depth_mm,
         )
 
@@ -1010,7 +1492,7 @@ def _available_surface_depth_mm(
             neighbor_depths: list[float] = []
             for du, dv in grazing_offsets:
                 candidate_pt = sg.Point(float(point.x) + du, float(point.y) + dv)
-                if not polygon.contains(candidate_pt):
+                if not target_polygon.contains(candidate_pt):
                     continue
                 n_depth, n_status = _trace_at_uv(
                     float(candidate_pt.x), float(candidate_pt.y)
@@ -1032,7 +1514,44 @@ def _available_surface_depth_mm(
         or non_grazing_misses > 0
     ):
         raise ModelSurfaceError(MODEL_SURFACE_THICKNESS_UNKNOWN)
-    return min(local_depths)
+
+    ray_min_depth = min(local_depths)
+    if len(triangles) > 0:
+        delta = triangles - origin
+        tu = delta @ u_axis
+        tv = delta @ v_axis
+        tw = delta @ normal
+        cross_edges = np.cross(
+            triangles[:, 1] - triangles[:, 0],
+            triangles[:, 2] - triangles[:, 0],
+        )
+        cross_norms = np.linalg.norm(cross_edges, axis=1)
+        tri_nw = np.zeros(len(triangles), dtype=np.float64)
+        valid_n = cross_norms > 1e-12
+        tri_nw[valid_n] = (cross_edges[valid_n] @ normal) / cross_norms[valid_n]
+
+        _check_cutter_outward_interference(
+            tu,
+            tv,
+            tw,
+            target_polygon,
+            surface_face_mask,
+            projected_orig_tris,
+            cutter_outward_reach_mm,
+        )
+        exact_min_depth = _exact_min_back_wall_depth_mm(
+            tu,
+            tv,
+            tw,
+            tri_nw,
+            target_polygon,
+            surface_face_mask,
+            projected_orig_tris,
+            ray_min_depth,
+        )
+        return min(ray_min_depth, exact_min_depth)
+
+    return ray_min_depth
 
 
 def _pattern_xy_bounds_mm(

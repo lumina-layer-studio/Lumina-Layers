@@ -2217,3 +2217,373 @@ def test_r7_p1_1_convex_ridge_edge_crossing_zero_3mf_occlusion(tmp_path):
             out_3mf.unlink(missing_ok=True)
             artwork_file = Path(preview_cfg["surface_artwork_path"])
             artwork_file.unlink(missing_ok=True)
+
+
+def _run_r8_overlay_export(
+    *,
+    stl_path,
+    svg_path,
+    face_index: int,
+    pocket_depth_mm: float = 0.4,
+):
+    """Upload STL, select face, and run full overlay 3MF export matching Astra R7 parameters."""
+    import json
+    from pathlib import Path
+
+    from fastapi.testclient import TestClient
+
+    from api.app import app
+    from api.dependencies import get_file_registry
+    from api.routers.converter.model_surface import resolve_surface_preview_config
+    from api.workers.converter_workers import worker_generate_model_surface_overlay
+    from config import ModelingMode as CoreModelingMode
+
+    lut_path = (
+        Path(__file__).resolve().parents[1]
+        / "tests/fixtures/lut_regression/赛纳&8色PLA-红-黄-蓝-品红-青-白-绿-黑.npy"
+    )
+    placement_json = json.dumps(
+        {
+            "mode": "edge_to_edge",
+            "offset_x_mm": 0.0,
+            "offset_y_mm": 0.0,
+            "scale": 1.0,
+            "rotation_deg": 0.0,
+            "inset_mm": 0.0,
+        }
+    )
+
+    client = TestClient(app)
+    with Path(stl_path).open("rb") as fh:
+        up = client.post(
+            "/api/convert/model-surface/upload",
+            files={"model": (Path(stl_path).name, fh, "application/octet-stream")},
+        )
+    assert up.status_code == 200, up.text
+    model_id = up.json()["model_file_id"]
+
+    sel = client.post(
+        "/api/convert/model-surface/select",
+        json={"model_file_id": model_id, "hit": {"face_index": face_index}},
+    )
+    assert sel.status_code == 200, sel.text
+    sel_body = sel.json()
+
+    registry = get_file_registry()
+    preview_cfg = resolve_surface_preview_config(
+        registry=registry,
+        model_file_id=model_id,
+        selection_json=json.dumps(sel_body["selection"]),
+        footprint_json=json.dumps(sel_body["footprint"]),
+        placement_json=placement_json,
+        source_path=str(svg_path),
+    )
+    assert preview_cfg is not None
+
+    try:
+        result = worker_generate_model_surface_overlay(
+            preview_cfg["surface_artwork_path"],
+            str(lut_path),
+            {
+                "surface_model_path": preview_cfg["surface_model_path"],
+                "surface_footprint": preview_cfg["surface_footprint"],
+                "surface_model_transform": preview_cfg["surface_model_transform"],
+                "surface_pocket_depth_mm": pocket_depth_mm,
+                "converter_params": {
+                    "target_width_mm": preview_cfg["target_width_mm"],
+                    "spacer_thick": 1.2,
+                    "structure_mode": "Single-sided",
+                    "color_mode": "8-Color Max",
+                    "modeling_mode": CoreModelingMode.VECTOR,
+                    "material_source": "lut",
+                    "color_layers": 7,
+                    "layer_height_mm": 0.08,
+                    "backing_color_id": 0,
+                    "separate_backing": False,
+                    "add_loop": False,
+                    "enable_relief": False,
+                    "enable_cloisonne": False,
+                    "enable_coating": False,
+                    "enable_outline": False,
+                    "center_on_bed": False,
+                },
+                "printer_id": "flashforge-ad5x",
+                "slicer": "FlashStudio",
+                "nozzle_size": "0.4",
+                "face_orientation": "down",
+            },
+        )
+        return result, Path(preview_cfg["surface_artwork_path"])
+    except Exception:
+        Path(preview_cfg["surface_artwork_path"]).unlink(missing_ok=True)
+        raise
+
+
+def _measure_3mf_occlusion_and_perforation(out_3mf_path):
+    """Read exported 3MF and measure (pattern_area, front_occluded_area, through_hole_area)."""
+    import shapely.geometry as sg
+    import shapely.ops as so
+
+    exported = _read_3mf_object_meshes(out_3mf_path)
+    base_meshes = [m for name, m in exported.items() if "base" in name.lower()]
+    color_meshes = [m for name, m in exported.items() if "base" not in name.lower()]
+    assert len(base_meshes) == 1, f"unexpected base meshes {list(exported)}"
+    assert len(color_meshes) >= 1, f"missing color meshes {list(exported)}"
+
+    base_m = base_meshes[0]
+    pat_front_z = min(float(m.bounds[0, 2]) for m in color_meshes)
+    pat_xy = so.unary_union(
+        [
+            sg.Polygon(t[:, :2])
+            for m in color_meshes
+            for t in m.triangles
+            if sg.Polygon(t[:, :2]).area > 1e-9
+        ]
+    )
+
+    front_polys = []
+    all_base_polys = []
+    for tri in base_m.triangles:
+        base_poly = sg.Polygon(tri[:, :2])
+        if base_poly.is_valid and base_poly.area > 1e-9:
+            all_base_polys.append(base_poly)
+        zs = tri[:, 2]
+        if float(np.min(zs)) >= pat_front_z - 1e-4:
+            continue
+        if float(np.max(zs)) <= pat_front_z:
+            if base_poly.is_valid and base_poly.area > 1e-9:
+                front_polys.append(base_poly)
+            continue
+        clipped_pts: list[tuple[float, float]] = []
+        for i in range(3):
+            a = tri[i]
+            b = tri[(i + 1) % 3]
+            a_in = float(a[2]) <= pat_front_z
+            b_in = float(b[2]) <= pat_front_z
+            if a_in:
+                clipped_pts.append((float(a[0]), float(a[1])))
+            if a_in != b_in:
+                t_param = (pat_front_z - float(a[2])) / (float(b[2]) - float(a[2]))
+                clipped_pts.append(
+                    (
+                        float(a[0]) + t_param * (float(b[0]) - float(a[0])),
+                        float(a[1]) + t_param * (float(b[1]) - float(a[1])),
+                    )
+                )
+        if len(clipped_pts) >= 3:
+            poly = sg.Polygon(clipped_pts)
+            if poly.is_valid and poly.area > 1e-9:
+                front_polys.append(poly)
+
+    occluded_area = (
+        float(pat_xy.intersection(so.unary_union(front_polys)).area)
+        if front_polys
+        else 0.0
+    )
+    base_all_xy = so.unary_union(all_base_polys) if all_base_polys else sg.Polygon()
+    through_hole_area = float(pat_xy.difference(base_all_xy).area)
+    return float(pat_xy.area), occluded_area, through_hole_area
+
+
+@pytest.mark.parametrize("beam_y", [3.1, 2.0])
+def test_r8_p1_1_cantilever_beam_rejected_paired_between_and_on_sample_rows(
+    tmp_path,
+    beam_y: float,
+):
+    """R8 P1-1: Same-solid cantilever beam at y=3.1 (between sample rows) and y=2.0 are both rejected."""
+    lo = trimesh.creation.box(extents=(20.0, 20.0, 2.0)).subdivide().subdivide()
+    p = lo.vertices.copy()
+    p[(p[:, 2] == 1.0) & (p[:, 1] == 0.0), 2] += 0.12
+    lo = trimesh.Trimesh(vertices=p, faces=lo.faces.copy(), process=False)
+    hi = trimesh.creation.box(extents=(20.0, 20.0, 2.0)).apply_translation(
+        (15.0, 0.0, 0.25)
+    )
+    beam = trimesh.creation.box(extents=(10.0, 0.8, 0.5)).apply_translation(
+        (1.0, beam_y, 1.36)
+    )
+    stl_path = tmp_path / f"beam_y_{beam_y}.stl"
+    trimesh.util.concatenate([lo, hi, beam]).export(stl_path)
+
+    svg_path = tmp_path / f"offset_beam_y_{beam_y}.svg"
+    svg_path.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
+        '<path d="M4 0.5H6V7.7H4Z" fill="#ff0000"/></svg>',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
+        _run_r8_overlay_export(
+            stl_path=stl_path,
+            svg_path=svg_path,
+            face_index=65,
+            pocket_depth_mm=0.4,
+        )
+
+
+def test_r8_p1_1_independent_floating_shell_rejected_without_cutting(tmp_path):
+    """R8 P1-1: Separate floating shell (0.8x0.8x0.5 at (-3.6, 3.1, 1.36)) inside cutter reach is rejected."""
+    lo = trimesh.creation.box(extents=(20.0, 20.0, 2.0)).subdivide().subdivide()
+    p = lo.vertices.copy()
+    p[(p[:, 2] == 1.0) & (p[:, 1] == 0.0), 2] += 0.12
+    lo = trimesh.Trimesh(vertices=p, faces=lo.faces.copy(), process=False)
+    hi = trimesh.creation.box(extents=(20.0, 20.0, 2.0)).apply_translation(
+        (15.0, 0.0, 0.25)
+    )
+    floating = trimesh.creation.box(extents=(0.8, 0.8, 0.5)).apply_translation(
+        (-3.6, 3.1, 1.36)
+    )
+    stl_path = tmp_path / "floating_shell.stl"
+    trimesh.util.concatenate([lo, hi, floating]).export(stl_path)
+
+    svg_path = tmp_path / "offset_floating.svg"
+    svg_path.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
+        '<path d="M4 0.5H6V7.7H4Z" fill="#ff0000"/></svg>',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
+        _run_r8_overlay_export(
+            stl_path=stl_path,
+            svg_path=svg_path,
+            face_index=65,
+            pocket_depth_mm=0.4,
+        )
+
+
+@pytest.mark.parametrize(
+    "hole_center",
+    [(0.7, 3.1, -0.3), (0.0, 0.0, -0.3)],
+)
+def test_r8_p1_2_local_blind_hole_rejected_between_and_on_sample_rays(
+    tmp_path,
+    hole_center: tuple[float, float, float],
+):
+    """R8 P1-2: Local 1.4x1.4x2 blind hole (0.30 mm roof) is rejected whether off-grid or centered."""
+    from core.model_surface.validation import MODEL_SURFACE_INSUFFICIENT_THICKNESS
+
+    outer = trimesh.creation.box(extents=(20.0, 20.0, 2.0))
+    recess = trimesh.creation.box(extents=(1.4, 1.4, 2.0)).apply_translation(hole_center)
+    mesh = trimesh.boolean.difference([outer, recess], engine="manifold")
+    stl_path = tmp_path / f"blind_hole_{hole_center[0]}_{hole_center[1]}.stl"
+    mesh.export(stl_path)
+
+    loaded = load_model_surface_mesh(stl_path)
+    top_faces = np.flatnonzero(
+        (loaded.mesh.face_normals[:, 2] > 0.99)
+        & (loaded.mesh.triangles_center[:, 2] > 0.99)
+    )
+    assert len(top_faces) > 0
+    seed_face = int(top_faces[0])
+
+    svg_path = tmp_path / f"offset_hole_{hole_center[0]}_{hole_center[1]}.svg"
+    svg_path.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
+        '<path d="M4 0.5H6V7.7H4Z" fill="#ff0000"/></svg>',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_INSUFFICIENT_THICKNESS):
+        _run_r8_overlay_export(
+            stl_path=stl_path,
+            svg_path=svg_path,
+            face_index=seed_face,
+            pocket_depth_mm=0.4,
+        )
+
+
+def test_r8_p1_2_uniform_thin_plate_respects_cutter_bottom_epsilon(tmp_path):
+    """R8 P1-2: 0.41 mm plate is rejected for 0.40 mm pocket (+0.02 mm epsilon); 0.43 mm passes with 0.0 mm² perforation."""
+    from pathlib import Path
+    from core.model_surface.validation import MODEL_SURFACE_INSUFFICIENT_THICKNESS
+
+    svg_path = tmp_path / "offset_thin.svg"
+    svg_path.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
+        '<path d="M4 0.5H6V7.7H4Z" fill="#ff0000"/></svg>',
+        encoding="utf-8",
+    )
+
+    # 0.41 mm plate: 0.40 + 0.02 epsilon = 0.42 mm > 0.41 mm -> must reject.
+    plate_041 = trimesh.creation.box(extents=(20.0, 20.0, 0.41)).apply_translation(
+        (0.0, 0.0, 0.795)
+    ).subdivide().subdivide()
+    stl_041 = tmp_path / "plate_041.stl"
+    plate_041.export(stl_041)
+
+    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_INSUFFICIENT_THICKNESS):
+        _run_r8_overlay_export(
+            stl_path=stl_041,
+            svg_path=svg_path,
+            face_index=65,
+            pocket_depth_mm=0.4,
+        )
+
+    # 0.43 mm plate: 0.42 mm < 0.43 mm -> succeeds with 0.0 mm² through-hole and 0.0 mm² occlusion.
+    plate_043 = trimesh.creation.box(extents=(20.0, 20.0, 0.43)).apply_translation(
+        (0.0, 0.0, 0.785)
+    ).subdivide().subdivide()
+    stl_043 = tmp_path / "plate_043.stl"
+    plate_043.export(stl_043)
+
+    result, artwork_path = _run_r8_overlay_export(
+        stl_path=stl_043,
+        svg_path=svg_path,
+        face_index=65,
+        pocket_depth_mm=0.4,
+    )
+    out_3mf = Path(result["threemf_path"])
+    try:
+        assert out_3mf.exists()
+        pat_area, occluded_area, through_hole_area = _measure_3mf_occlusion_and_perforation(
+            out_3mf
+        )
+        assert pat_area == pytest.approx(57.6, abs=0.2)
+        assert occluded_area == 0.0
+        assert through_hole_area == 0.0
+    finally:
+        out_3mf.unlink(missing_ok=True)
+        artwork_path.unlink(missing_ok=True)
+
+
+def test_r8_holed_even_odd_pattern_real_3mf_export_readback(tmp_path):
+    """R8: Real 3MF export and readback for even-odd holed path on 0.12 mm convex ridge."""
+    from pathlib import Path
+
+    lo = trimesh.creation.box(extents=(20.0, 20.0, 2.0)).subdivide().subdivide()
+    p = lo.vertices.copy()
+    p[(p[:, 2] == 1.0) & (p[:, 1] == 0.0), 2] += 0.12
+    lo = trimesh.Trimesh(vertices=p, faces=lo.faces.copy(), process=False)
+    hi = trimesh.creation.box(extents=(20.0, 20.0, 2.0)).apply_translation(
+        (15.0, 0.0, 0.25)
+    )
+    stl_path = tmp_path / "ridge_holed.stl"
+    trimesh.util.concatenate([lo, hi]).export(stl_path)
+
+    svg_path = tmp_path / "holed_evenodd.svg"
+    svg_path.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
+        '<path d="M4 0.5H6V7.7H4Z M4.5 4V6H5.5V4Z" fill="#ff0000" fill-rule="evenodd"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+
+    result, artwork_path = _run_r8_overlay_export(
+        stl_path=stl_path,
+        svg_path=svg_path,
+        face_index=65,
+        pocket_depth_mm=0.4,
+    )
+    out_3mf = Path(result["threemf_path"])
+    try:
+        assert out_3mf.exists()
+        pat_area, occluded_area, through_hole_area = _measure_3mf_occlusion_and_perforation(
+            out_3mf
+        )
+        # Outer 57.6 mm² minus 1x2 viewBox hole (2.0 x 4.0 = 8.0 mm²) = 49.6 mm².
+        assert pat_area == pytest.approx(49.6, abs=0.2)
+        assert occluded_area == 0.0
+        assert through_hole_area == 0.0
+    finally:
+        out_3mf.unlink(missing_ok=True)
+        artwork_path.unlink(missing_ok=True)

@@ -53,6 +53,14 @@ from api.workshop_runtime_service import (
 )
 from api.workshop_seed import restore_official_workshop_seed
 from config import get_asset_path, get_workshop_data_dir
+from core.workshop.policy import evaluate_workshop_version_policy
+from core.workshop.serial_hello import DEVICE_MODEL_PATTERN, PLUGIN_ID_HINT_PATTERN
+from core.workshop.v3_models import HOST_NATIVE_API_VERSION
+from core.workshop.v3_registry import (
+    InstalledV3Snapshot,
+    WorkshopV3RegistryStore,
+    match_hardware_candidates,
+)
 from core.workshop import (
     InstalledModuleState,
     RegistryClient,
@@ -1324,20 +1332,33 @@ def _verify_registry_runtime_status(
         if module is not None
         else None
     )
-    if registry_version is not None and (
-        registry_version.state == "blocked"
-        or registry_version.revocation is not None
-    ):
-        _raise_workshop_http_error(
-            event="workshop_module_runtime_failed",
-            exc=WorkshopInstallError(
-                "Workshop module version is blocked"
+    if registry_version is not None:
+        decision = evaluate_workshop_version_policy(
+            state=registry_version.state,
+            revocation_reason_code=(
+                registry_version.revocation.reason_code
+                if registry_version.revocation is not None
+                else None
             ),
-            status_code=409,
-            detail="The Workshop module version is blocked.",
-            module_id=module_id,
-            version=version,
+            revocation_severity=(
+                registry_version.revocation.severity
+                if registry_version.revocation is not None
+                else None
+            ),
+            operation="run_existing",
+            installed_intact=True,
         )
+        if not decision.allowed:
+            _raise_workshop_http_error(
+                event="workshop_module_runtime_failed",
+                exc=WorkshopInstallError(
+                    "Workshop module version is blocked"
+                ),
+                status_code=409,
+                detail="The Workshop module version is blocked.",
+                module_id=module_id,
+                version=version,
+            )
 
 
 @router.post(
@@ -1648,3 +1669,174 @@ def workshop_module_public_asset(
         media_type=media_type,
         headers=_PUBLIC_ASSET_HEADERS,
     )
+
+
+_V3_MIME_OVERRIDES: dict[str, str] = {
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".wasm": "application/wasm",
+    ".glb": "model/gltf-binary",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
+
+_LOCAL_DEV_DIRS: dict[str, Path] = {}
+
+
+def register_v3_local_dev_dir(dev_id: str, directory: Path) -> None:
+    """Register a local development folder for Workshop v3 hot-reload (dev mode only)."""
+
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{1,63}", dev_id):
+        raise ValueError("Invalid local dev id")
+    resolved = Path(directory).resolve()
+    if not resolved.is_dir():
+        raise ValueError("Local dev path must be an existing directory")
+    _LOCAL_DEV_DIRS[dev_id] = resolved
+
+
+def _resolve_safe_subpath(root: Path, rel_path: str) -> Path | None:
+    if not rel_path or rel_path.startswith("/") or "\\" in rel_path:
+        return None
+    parts = [p for p in rel_path.split("/") if p]
+    if not parts or any(p in {".", ".."} for p in parts):
+        return None
+    resolved_root = root.resolve()
+    candidate = (resolved_root / Path(*parts)).resolve()
+    try:
+        candidate.relative_to(resolved_root)
+    except ValueError:
+        return None
+    if not candidate.is_file() or candidate.is_symlink():
+        return None
+    return candidate
+
+
+def _v3_media_type(path: Path) -> str:
+    return _V3_MIME_OVERRIDES.get(
+        path.suffix.lower(),
+        mimetypes.guess_type(path.name)[0] or "application/octet-stream",
+    )
+
+
+@router.get("/v3/modules/{module_id}/{version}/assets/{asset_path:path}")
+def workshop_v3_module_asset(
+    module_id: str,
+    version: str,
+    asset_path: str,
+) -> Response:
+    """Serve multi-file Workshop v3 same-origin ES module & static assets (JS/CSS/GLB/WASM/Worker)."""
+
+    installer = get_workshop_installer()
+    state = _require_runtime_state(
+        installer,
+        module_id,
+        version,
+        require_enabled=True,
+    )
+    _verify_registry_runtime_status(state, module_id=module_id, version=version)
+    module_root = installer.version_root(module_id, version)
+    candidate = _resolve_safe_subpath(module_root, asset_path)
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="Workshop v3 asset not found.")
+    return Response(
+        content=candidate.read_bytes(),
+        media_type=_v3_media_type(candidate),
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@router.get("/v3/local-dev/{dev_id}/assets/{asset_path:path}")
+def workshop_v3_local_dev_asset(
+    dev_id: str,
+    asset_path: str,
+) -> Response:
+    """Serve arbitrary local development plugin folder assets ONLY when local dev mode is enabled."""
+
+    if os.getenv("LUMINA_WORKSHOP_LOCAL_DEV", "").strip() != "1":
+        raise HTTPException(
+            status_code=403,
+            detail="Workshop local development mode is disabled.",
+        )
+    root = _LOCAL_DEV_DIRS.get(dev_id)
+    if root is None:
+        raise HTTPException(status_code=404, detail="Local dev module not registered.")
+    candidate = _resolve_safe_subpath(root, asset_path)
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="Local dev asset not found.")
+    return Response(
+        content=candidate.read_bytes(),
+        media_type=_v3_media_type(candidate),
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@router.post("/v3/hardware-match")
+def workshop_v3_hardware_match(payload: dict[str, object]) -> dict[str, object]:
+    """Return neutral, deterministically sorted v3 plugin candidates for an identified device_model."""
+
+    device_model = payload.get("device_model")
+    if (
+        not isinstance(device_model, str)
+        or len(device_model) > 64
+        or DEVICE_MODEL_PATTERN.fullmatch(device_model) is None
+    ):
+        raise HTTPException(status_code=422, detail="Invalid device_model identifier.")
+
+    plugin_id_hint_raw = payload.get("plugin_id_hint")
+    plugin_id_hint: str | None = None
+    if plugin_id_hint_raw is not None:
+        if (
+            not isinstance(plugin_id_hint_raw, str)
+            or len(plugin_id_hint_raw) > 96
+            or PLUGIN_ID_HINT_PATTERN.fullmatch(plugin_id_hint_raw) is None
+        ):
+            raise HTTPException(status_code=422, detail="Invalid plugin_id_hint.")
+        plugin_id_hint = plugin_id_hint_raw
+
+    platform = payload.get("platform")
+    platform_str = platform if isinstance(platform, str) and platform in {"darwin", "win32", "linux", "web"} else "darwin"
+    online = bool(payload.get("online", True))
+
+    cache_dir = Path(get_workshop_data_dir()) / "v3-registry"
+    keys = get_workshop_registry_client()._keys
+    store = WorkshopV3RegistryStore(keys=keys, cache_dir=cache_dir)
+    cached = store.load_cached()
+
+    installed_map: dict[str, InstalledV3Snapshot] = {}
+    candidates = match_hardware_candidates(
+        device_model=device_model,
+        plugin_id_hint=plugin_id_hint,
+        index=cached.index if cached else None,
+        installed=installed_map,
+        ledger=store.ledger,
+        platform=platform_str,
+        host_native_api=HOST_NATIVE_API_VERSION,
+        online=online,
+        last_verified_at=cached.last_verified_at if cached else None,
+    )
+    return {
+        "device_model": device_model,
+        "last_verified_at": cached.last_verified_at if cached else None,
+        "candidates": [
+            {
+                "module_id": c.module_id,
+                "publisher": c.publisher,
+                "name": {"zh-CN": c.name_zh, "en-US": c.name_en},
+                "summary": {"zh-CN": c.summary_zh, "en-US": c.summary_en},
+                "version": c.version,
+                "installed": c.installed,
+                "installed_version": c.installed_version,
+                "enabled": c.enabled,
+                "update_required": c.update_required,
+                "same_context_code_warning": c.same_context_code_warning,
+                "required_capabilities": list(c.required_capabilities),
+                "device_hint_match": c.device_hint_match,
+                "action": c.action,
+                "last_verified_at": c.last_verified_at,
+            }
+            for c in candidates
+        ],
+    }

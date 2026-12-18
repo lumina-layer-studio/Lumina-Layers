@@ -41,6 +41,7 @@ from api.structured_logging import get_logger
 from api.worker_diagnostics import report_worker_stage
 from config import BedManager
 from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm, resolve_export_plan, resolve_vector_line_width_mm
+from core.pipeline.workshop_form_assembly import assemble_workshop_form_scene
 from core.errors import CachedPreviewAnalysisError, CoreError
 from core.color_similarity import parse_hex_color, rgb_to_hex
 from core.geometry_utils import create_keychain_loop
@@ -2385,6 +2386,12 @@ def _run_vector_branch(ctx: dict) -> dict:
             return ctx
 
         plan = resolve_export_plan(ctx)
+        if ctx.get("workshop_form_plan") is not None:
+            assemble_workshop_form_scene(
+                scene,
+                ctx,
+                valid_slot_names=vec_slot_names,
+            )
         vec_print_settings = plan.layer_settings(vector_line_width=resolve_vector_line_width_mm(ctx.get("nozzle_size")))
 
         # ------------------------------------------------------------------

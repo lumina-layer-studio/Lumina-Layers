@@ -10,6 +10,7 @@ const {
   screen,
   session,
   shell,
+  utilityProcess,
   webFrameMain,
 } = require("electron");
 const { spawn, execSync } = require("child_process");
@@ -72,6 +73,10 @@ const {
 const {
   loadWorkshopImageFile,
 } = require("./workshop-file-picker.cjs");
+const {
+  createNativeSerialBridge,
+} = require("./native-serial-bridge.cjs");
+let nativeSerialBridge = null;
 
 // ═══════════════════════════════════════════════════════════
 //  Constants
@@ -548,7 +553,12 @@ function installWorkshopSessionSecurity() {
   );
 
   session.defaultSession.setPermissionRequestHandler(
-    (webContents, _permission, callback, details) => {
+    (webContents, permission, callback, details) => {
+      // Close parallel Web Serial channel while the native serial bridge is active.
+      if (permission === "serial" && nativeSerialBridge?.isNativePathActive()) {
+        callback(false);
+        return;
+      }
       callback(
         isAllowedWorkshopPermission({
           frameUrl:
@@ -564,14 +574,18 @@ function installWorkshopSessionSecurity() {
     },
   );
   session.defaultSession.setPermissionCheckHandler(
-    (webContents, _permission, requestingOrigin, details) =>
-      isAllowedWorkshopPermission({
+    (webContents, permission, requestingOrigin, details) => {
+      if (permission === "serial" && nativeSerialBridge?.isNativePathActive()) {
+        return false;
+      }
+      return isAllowedWorkshopPermission({
         frameUrl:
           details?.requestingUrl ??
           webContents?.getURL() ??
           null,
         requestingOrigin,
-      }),
+      });
+    },
   );
 }
 
@@ -1014,6 +1028,50 @@ ipcMain.handle("pick-workshop-image", async (event) => {
 //  App lifecycle
 // ═══════════════════════════════════════════════════════════
 
+async function pickNativeSerialPort(_event, ports, signal) {
+  if (signal?.aborted || !Array.isArray(ports) || ports.length === 0) {
+    return null;
+  }
+  const available = ports.filter((item) => !item.busy);
+  if (available.length === 0) {
+    return null;
+  }
+  const isZh = currentLang === "zh";
+  const buttons = [
+    ...available.map((item) => `${item.displayLabel} (${item.path})`),
+    isZh ? "取消" : "Cancel",
+  ];
+  const cancelId = buttons.length - 1;
+  const options = {
+    type: "question",
+    title: isZh ? "选择空闲测色设备" : "Select an idle colorimeter device",
+    message: isZh
+      ? "请选择要连接的空闲测色硬件串口"
+      : "Choose an idle serial port for your colorimeter",
+    detail: isZh
+      ? "仅选择空闲测色设备，勿选正在打印的设备、烧录器或控制台。"
+      : "Select only an idle colorimeter. Do not choose an active printer, programmer, or console.",
+    buttons,
+    cancelId,
+    defaultId: cancelId,
+    noLink: true,
+  };
+  const result = win && !win.isDestroyed()
+    ? await dialog.showMessageBox(win, options)
+    : await dialog.showMessageBox(options);
+  if (signal?.aborted || result.response < 0 || result.response >= available.length) {
+    return null;
+  }
+  return available[result.response].path;
+}
+
+nativeSerialBridge = createNativeSerialBridge({
+  isTrustedIpcSender: (event) => isTrustedMainFrameSender(event, win, isAllowedWorkshopIpcSender),
+  pickPort: pickNativeSerialPort,
+  spawnWorker: () => utilityProcess.fork(path.join(__dirname, "serial-worker.cjs")),
+});
+nativeSerialBridge.install(ipcMain);
+
 app.on("before-quit", (event) => {
   if (!isQuitting && win && !win.isDestroyed()) {
     event.preventDefault();
@@ -1022,6 +1080,7 @@ app.on("before-quit", (event) => {
 });
 
 app.on("will-quit", () => {
+  void nativeSerialBridge?.dispose();
   killAllChildren();
   void communityVault?.close();
 });

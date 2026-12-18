@@ -43,6 +43,7 @@ export interface ConverterPayload {
   nativeBrand: NativeBrandGroup | null;
   editor: { hadPreview: boolean; batchMode: boolean; enableCrop: boolean; brushSizePx: number; colorRangeTolerance: number; preferredSizeAxis: "width" | "height"; selectionTool: ConverterState["selectionTool"] };
   workshopSource: ConverterState["workshopSource"];
+  workshopForm?: ConverterState["workshopForm"];
   imageRotations?: Record<string, { version: typeof SVG_ROTATION_MODEL_VERSION; source: string; degrees: ImageRotationDegrees }>;
 }
 
@@ -159,6 +160,7 @@ async function capture(options: { allowGenerating?: boolean } = {}) {
     nativeBrand: portableNativeBrand(state),
     editor: { hadPreview: Boolean(state.sessionId), batchMode: state.batchMode, enableCrop: state.enableCrop, brushSizePx: state.brushSizePx, colorRangeTolerance: state.colorRangeTolerance, preferredSizeAxis: state.preferredSizeAxis, selectionTool: state.selectionTool },
     workshopSource: state.workshopSource,
+    ...(state.workshopForm ? { workshopForm: state.workshopForm } : {}),
     ...(Object.keys(imageRotations).length ? { imageRotations } : {}),
   };
   return {
@@ -226,6 +228,7 @@ async function prepareRestore(snapshot: ProjectSnapshot, context: ProjectRestore
     bedSizes: previous.bedSizes,
     modelSurfaceEnabled: payload.model.enabled,
     modelSurfaceFile: model, modelSurfacePlacement: payload.model.placement, modelSurfaceModelRotation: payload.model.rotation,
+    workshopForm: payload.workshopForm ?? null,
   };
   state.projectSourceKey = materials && Array.isArray(payload.packedMaterialNames)
     && payload.packedMaterialNames.every(name => typeof name === "string")

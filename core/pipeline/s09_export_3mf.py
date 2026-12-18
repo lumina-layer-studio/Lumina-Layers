@@ -17,6 +17,7 @@ from config import MODELS_DIR, get_printer_profile
 from core.errors import CoreError, is_allocation_error
 from core.naming import generate_model_filename, model_storage_filename
 from core.print_layers import resolve_export_plan
+from core.pipeline.workshop_form_assembly import assemble_workshop_form_scene
 from utils.slicer_3mf_writer import (
     export_scene_with_slicer_metadata as export_scene_with_bambu_metadata,
 )
@@ -91,6 +92,12 @@ def run(ctx: dict) -> dict:
     """
     scene = ctx["scene"]
     plan = resolve_export_plan(ctx)
+    if ctx.get("workshop_form_plan") is not None:
+        assemble_workshop_form_scene(
+            scene,
+            ctx,
+            valid_slot_names=ctx["valid_slot_names"],
+        )
     if ctx.get("add_loop"):
         validate_keychain_export(scene, separate_backing=plan.split_backing)
     valid_slot_names = ctx["valid_slot_names"]

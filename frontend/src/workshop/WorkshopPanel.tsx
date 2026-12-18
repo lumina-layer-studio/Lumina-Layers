@@ -41,6 +41,7 @@ import { BackendStatusRow } from "./backend/BackendStatusRow";
 import { StorageOverview } from "./backend/StorageOverview";
 import { UninstallReportDialog } from "./backend/UninstallReportDialog";
 import { DownloadProgressDetails } from "./DownloadProgressDetails";
+import { evaluateWorkshopVersionPolicy } from "./v3/policy";
 import Button from "../components/ui/Button";
 import { retainWorkshopProject } from "../project/workshopRuntime";
 import CloseButton from "../components/ui/CloseButton";
@@ -234,14 +235,17 @@ function moduleAuditStatus(
         .find((item) => item.module_id === module.module_id)
         ?.versions.find((item) => item.version === version)
     : undefined;
-  if (
-    catalogVersion?.state === "blocked" ||
-    (catalogVersion?.revocation !== null &&
-      catalogVersion?.revocation !== undefined)
-  ) {
+  const policy = evaluateWorkshopVersionPolicy({
+    state: catalogVersion?.state,
+    revocationReasonCode: catalogVersion?.revocation?.reason_code,
+    revocationSeverity: catalogVersion?.revocation?.severity,
+    operation: "run_existing",
+    installedIntact: true,
+  });
+  if (!policy.allowed) {
     return "blocked";
   }
-  if (catalogVersion?.state === "deprecated") {
+  if (policy.discontinuedNotice || catalogVersion?.state === "deprecated") {
     return "deprecated";
   }
   if (catalogVersion?.state === "active") {
@@ -287,12 +291,17 @@ function canOpenModule(
   const catalogVersion = catalogModule?.versions.find(
     (candidate) => candidate.version === version,
   );
-  if (
-    module.source === "registry" &&
-    (catalogVersion?.state === "blocked" ||
-      catalogVersion?.revocation != null)
-  ) {
-    return false;
+  if (module.source === "registry") {
+    const policy = evaluateWorkshopVersionPolicy({
+      state: catalogVersion?.state,
+      revocationReasonCode: catalogVersion?.revocation?.reason_code,
+      revocationSeverity: catalogVersion?.revocation?.severity,
+      operation: "run_existing",
+      installedIntact: true,
+    });
+    if (!policy.allowed) {
+      return false;
+    }
   }
   return canRunWorkshopInBrowser(
     module.source,

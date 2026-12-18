@@ -57,4 +57,24 @@ contextBridge.exposeInMainWorld("electronAPI", {
   openCommunityPage: (url) => ipcRenderer.invoke("open-community-page", url),
   pickWorkshopImage: () =>
     ipcRenderer.invoke("pick-workshop-image"),
+  serial: {
+    status: () => ipcRenderer.invoke("workshop-serial-status"),
+    requestLease: (ownerInstanceId) =>
+      ipcRenderer.invoke("workshop-serial-request-lease", { ownerInstanceId }),
+    open: (leaseHandle, options) =>
+      ipcRenderer.invoke("workshop-serial-open", leaseHandle, options),
+    write: (leaseHandle, bytes) =>
+      ipcRenderer.invoke("workshop-serial-write", leaseHandle, bytes),
+    handoff: (leaseHandle, payload) =>
+      ipcRenderer.invoke("workshop-serial-handoff", leaseHandle, payload),
+    close: (leaseHandle) =>
+      ipcRenderer.invoke("workshop-serial-close", leaseHandle),
+    releaseOwner: (ownerInstanceId) =>
+      ipcRenderer.invoke("workshop-serial-release-owner", ownerInstanceId),
+    onEvent: (listener) => {
+      const forward = (_event, payload) => listener(payload);
+      ipcRenderer.on("workshop-serial-event", forward);
+      return () => ipcRenderer.removeListener("workshop-serial-event", forward);
+    },
+  },
 });

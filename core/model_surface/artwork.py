@@ -11,9 +11,9 @@ from PIL import Image, ImageDraw
 from shapely import affinity
 from shapely.geometry import MultiPolygon, Polygon
 from shapely.geometry.base import BaseGeometry
-from shapely.validation import make_valid
 
 from config import MIN_PRINTABLE_ALPHA, TEMP_DIR
+from core.model_surface.footprint import valid_polygonal_area
 from core.model_surface.types import (
     MODEL_SURFACE_ARTWORK_NO_OVERLAP,
     EdgeMode,
@@ -207,10 +207,11 @@ def _render_vector_surface_artwork(
             xoff=float(footprint.bounds_width_mm) / 2.0 + float(placement.offset_x_mm),
             yoff=float(footprint.bounds_height_mm) / 2.0 - float(placement.offset_y_mm),
         )
-        clipped = _extract_polygonal_geometry(
-            make_valid(geometry.intersection(footprint_geometry))
-        )
-        if clipped is None or clipped.is_empty:
+        geometry = valid_polygonal_area(geometry)
+        if geometry is None:
+            continue
+        clipped = valid_polygonal_area(geometry.intersection(footprint_geometry))
+        if clipped is None:
             continue
         color = tuple(max(0, min(255, int(channel))) for channel in item["color"][:3])
         transformed_shapes.append((clipped, color))
@@ -245,35 +246,10 @@ def _footprint_geometry(
         to_svg_ring(footprint.outer),
         [to_svg_ring(hole) for hole in footprint.holes],
     )
-    geometry = _extract_polygonal_geometry(make_valid(geometry))
-    if geometry is None or geometry.is_empty:
+    geometry = valid_polygonal_area(geometry)
+    if geometry is None:
         raise ModelSurfaceError("Surface footprint geometry is invalid.")
     return geometry
-
-
-def _extract_polygonal_geometry(
-    geometry: BaseGeometry | None,
-) -> Polygon | MultiPolygon | None:
-    if geometry is None or geometry.is_empty:
-        return None
-    if isinstance(geometry, (Polygon, MultiPolygon)):
-        return geometry
-    polygons = [
-        part
-        for part in getattr(geometry, "geoms", ())
-        if isinstance(part, (Polygon, MultiPolygon)) and not part.is_empty
-    ]
-    if not polygons:
-        return None
-    flattened = []
-    for part in polygons:
-        if isinstance(part, Polygon):
-            flattened.append(part)
-        else:
-            flattened.extend(poly for poly in part.geoms if not poly.is_empty)
-    if not flattened:
-        return None
-    return flattened[0] if len(flattened) == 1 else MultiPolygon(flattened)
 
 
 def _write_flattened_svg(

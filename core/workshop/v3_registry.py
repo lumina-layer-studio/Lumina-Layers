@@ -342,74 +342,114 @@ class V3RevocationLedger:
         seq: int,
         entries: Mapping[str, Any],
         required_sequences: set[int],
-    ) -> str | None:
+    ) -> tuple[str | None, list[int]]:
         """Cross-check ledger revocations against all verified signed local gen-* files."""
 
         if self._keys is None or seq <= 0:
-            return None
+            return None, []
         parent = self._path.parent
         if not parent.exists():
-            return "v3 cache directory missing during history verification"
+            return "v3 cache directory missing during history verification", []
 
         verified_by_seq: dict[int, RegistryV3Index] = {}
         try:
             dir_entries = sorted(parent.iterdir(), key=lambda p: p.name)
         except OSError as exc:
-            return f"failed to read v3 cache directory: {exc}"
+            return f"failed to read v3 cache directory: {exc}", []
 
         for entry in dir_entries:
             if not entry.name.startswith("gen-"):
                 continue
             if not entry.is_dir():
-                return f"historical v3 generation entry {entry.name} is not a directory"
+                return f"historical v3 generation entry {entry.name} is not a directory", []
             suffix = entry.name[4:]
             if not suffix.isdigit():
-                return f"historical v3 generation directory {entry.name} has invalid sequence suffix"
+                return f"historical v3 generation directory {entry.name} has invalid sequence suffix", []
             dir_seq = int(suffix)
             idx_path = entry / "registry-v3.json"
             sig_path = entry / "registry-v3.sig"
             if not idx_path.is_file() or not sig_path.is_file():
-                return f"historical v3 generation {entry.name} is missing index or signature file"
+                return f"historical v3 generation {entry.name} is missing index or signature file", []
             try:
                 idx_bytes = idx_path.read_bytes()
                 sig_bytes = sig_path.read_bytes()
                 verify_registry_signature(idx_bytes, sig_bytes, self._keys)
                 parsed = parse_v3_index(idx_bytes)
             except (OSError, WorkshopRegistryError) as exc:
-                return f"historical v3 generation {entry.name} failed verification: {exc}"
+                return f"historical v3 generation {entry.name} failed verification: {exc}", []
             if parsed.sequence != dir_seq:
-                return f"historical v3 generation {entry.name} sequence mismatch ({parsed.sequence} != {dir_seq})"
+                return f"historical v3 generation {entry.name} sequence mismatch ({parsed.sequence} != {dir_seq})", []
             verified_by_seq[dir_seq] = parsed
 
         for req_seq in sorted(required_sequences):
             if req_seq not in verified_by_seq:
-                return f"missing verified signed historical generation gen-{req_seq}"
+                return f"missing verified signed historical generation gen-{req_seq}", []
 
         if not verified_by_seq:
-            return None
+            return None, []
 
         replayed = _replay_revocations_from_indexes(
             [verified_by_seq[s] for s in sorted(verified_by_seq)]
         )
+        min_verified_seq = min(verified_by_seq)
+        for key, actual in entries.items():
+            if not isinstance(actual, dict):
+                return f"v3 revocation ledger entry {key} must be a JSON object", []
+            actual_mod = actual.get("moduleId")
+            actual_ver = actual.get("version")
+            actual_reason = actual.get("reasonCode")
+            actual_severity = actual.get("severity")
+            actual_seq = actual.get("revokedAtSequence")
+            if (
+                not isinstance(actual_mod, str)
+                or not actual_mod
+                or not isinstance(actual_ver, str)
+                or not actual_ver
+                or not isinstance(actual_reason, str)
+                or not actual_reason
+                or not isinstance(actual_severity, str)
+                or not actual_severity
+                or isinstance(actual_seq, bool)
+                or not isinstance(actual_seq, int)
+                or actual_seq < 1
+                or actual_seq > seq
+            ):
+                return f"v3 revocation ledger entry {key} has invalid fields", []
+            if key not in replayed and actual_seq >= min_verified_seq:
+                return (
+                    f"v3 revocation ledger contains unverified revocation {key} "
+                    f"at sequence {actual_seq} not present in signed history",
+                    [],
+                )
+
         for key, expected in replayed.items():
             actual = entries.get(key)
             if not isinstance(actual, dict):
                 return (
                     f"v3 revocation ledger is missing historical revocation {key} "
-                    f"(revoked at sequence {expected.get('revokedAtSequence')})"
+                    f"(revoked at sequence {expected.get('revokedAtSequence')})",
+                    [],
                 )
             actual_seq = actual.get("revokedAtSequence")
-            expected_seq = expected.get("revokedAtSequence", 0)
+            expected_seq = int(expected.get("revokedAtSequence", 0))
             if (
                 isinstance(actual_seq, bool)
                 or not isinstance(actual_seq, int)
-                or actual_seq < int(expected_seq)
+                or actual_seq != expected_seq
             ):
                 return (
-                    f"v3 revocation ledger has stale revocation sequence for {key} "
-                    f"({actual_seq} < {expected_seq})"
+                    f"v3 revocation ledger revocation sequence mismatch for {key} "
+                    f"({actual_seq} != {expected_seq})",
+                    [],
                 )
-        return None
+            for field in ("moduleId", "version", "reasonCode", "severity"):
+                if actual.get(field) != expected.get(field):
+                    return (
+                        f"v3 revocation ledger {field} mismatch for {key} "
+                        f"({actual.get(field)!r} != {expected.get(field)!r})",
+                        [],
+                    )
+        return None, sorted(verified_by_seq)
 
     def _load_unlocked(self) -> None:
         self._corrupted = False
@@ -549,7 +589,7 @@ class V3RevocationLedger:
             )
             return
 
-        history_err = self._verify_local_history_against_ledger_unlocked(
+        history_err, verified_local_sequences = self._verify_local_history_against_ledger_unlocked(
             seq=seq,
             entries=entries,
             required_sequences=required_sequences,
@@ -559,25 +599,49 @@ class V3RevocationLedger:
             self._corruption_reason = history_err
             return
 
+        all_sequences = sorted(required_sequences | set(verified_local_sequences))
         self._highest_sequence = seq
         self._highest_index_sha256 = idx_sha
         if ledger_floor is not None:
             self._history_floor_sequence = ledger_floor
-        elif required_sequences:
-            self._history_floor_sequence = min(required_sequences)
+        elif all_sequences:
+            self._history_floor_sequence = min(all_sequences)
         else:
             self._history_floor_sequence = None
-        self._ingested_sequences = sorted(required_sequences)
+        self._ingested_sequences = all_sequences
         self._revoked = dict(entries)
 
     def _save_unlocked(self) -> None:
         if self._highest_sequence > 0:
-            if self._history_floor_sequence is None:
-                self._history_floor_sequence = self._highest_sequence
             if self._highest_sequence not in self._ingested_sequences:
                 self._ingested_sequences = sorted(
                     set(self._ingested_sequences) | {self._highest_sequence}
                 )
+            if self._history_floor_sequence is None:
+                self._history_floor_sequence = min(self._ingested_sequences)
+            elif self._ingested_sequences and self._history_floor_sequence > min(
+                self._ingested_sequences
+            ):
+                raise WorkshopRegistryError(
+                    f"v3 revocation ledger historyFloorSequence ({self._history_floor_sequence}) "
+                    f"exceeds earliest ingested sequence ({min(self._ingested_sequences)})"
+                )
+            parent = self._path.parent
+            if parent.exists():
+                disk_min_gen: int | None = None
+                for entry in parent.iterdir():
+                    if entry.name.startswith("gen-") and entry.is_dir():
+                        suffix = entry.name[4:]
+                        if suffix.isdigit():
+                            gen_seq = int(suffix)
+                            disk_min_gen = (
+                                gen_seq if disk_min_gen is None else min(disk_min_gen, gen_seq)
+                            )
+                if disk_min_gen is not None and self._history_floor_sequence > disk_min_gen:
+                    raise WorkshopRegistryError(
+                        f"v3 revocation ledger historyFloorSequence ({self._history_floor_sequence}) "
+                        f"excludes earlier local generation gen-{disk_min_gen}"
+                    )
         payload = json.dumps(
             {
                 "highestSequence": self._highest_sequence,

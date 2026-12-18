@@ -33,6 +33,11 @@ const ConverterWorkshopFormInner: React.FC = () => {
   const palette = useConverterStore((s) => s.palette);
   const activeSnapshot = useProjectSessionStore((s) => s.snapshot);
   const preservedSnapshots = useProjectSessionStore((s) => s.preservedSnapshots);
+  const projectSessionStatus = useProjectSessionStore((s) => s.status);
+  const projectOperationBusy =
+    projectSessionStatus === "saving"
+    || projectSessionStatus === "opening"
+    || projectSessionStatus === "recovering";
   const preservedSourceProjectId =
     activeSnapshot?.project.sourceProjectId &&
     preservedSnapshots[activeSnapshot.project.sourceProjectId]
@@ -177,16 +182,18 @@ const ConverterWorkshopFormInner: React.FC = () => {
   };
 
   const openDuplicatedFlatCopy = () => {
-    if (!duplicatedCopyNotice) return;
+    if (!duplicatedCopyNotice || projectOperationBusy) return;
     // Switch through the project controller to the independent forked flat project snapshot:
     // unbinds any original file handle (entry = null), assigns independent flat-copy name,
     // increments runtimeEpoch, and clears converter workshopForm while keeping original intact.
-    activateForkedProjectCopy(duplicatedCopyNotice.forkedSnapshot);
-    setDuplicatedCopyNotice(null);
+    const activated = activateForkedProjectCopy(duplicatedCopyNotice.forkedSnapshot);
+    if (activated) {
+      setDuplicatedCopyNotice(null);
+    }
   };
 
   const handleReopenPreservedOriginal = () => {
-    if (!preservedSourceProjectId) return;
+    if (!preservedSourceProjectId || projectOperationBusy) return;
     reopenPreservedProject(preservedSourceProjectId);
   };
 
@@ -271,6 +278,7 @@ const ConverterWorkshopFormInner: React.FC = () => {
           <Button
             variant="secondary"
             size="sm"
+            disabled={projectOperationBusy}
             onClick={handleReopenPreservedOriginal}
             label={isZh ? "重新打开保留的原项目" : "Reopen Preserved Original Project"}
           />
@@ -294,6 +302,7 @@ const ConverterWorkshopFormInner: React.FC = () => {
               <Button
                 variant="primary"
                 size="sm"
+                disabled={projectOperationBusy}
                 onClick={openDuplicatedFlatCopy}
                 label={isZh ? "打开新建的基础平面副本" : "Open Flat Copy"}
               />

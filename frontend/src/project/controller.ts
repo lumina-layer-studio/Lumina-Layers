@@ -145,17 +145,44 @@ export async function saveCurrentProject(saveAs = false): Promise<boolean> {
   recovery.request();
   const result = await run("saving", async () => {
     if (activeWorkflow() === "converter") suggestCurrentProjectName();
-    const destination = await prepareProjectSave(useProjectUi.getState().entry, saveAs, useProjectUi.getState().name);
+    const initialSession = useProjectSessionStore.getState();
+    const initialUi = useProjectUi.getState();
+    const lockedActiveProjectId = initialSession.activeProjectId;
+    const lockedProjectId = initialSession.activeProjectId ?? initialUi.draftId;
+    const lockedRuntimeEpoch = initialSession.runtimeEpoch;
+    const lockedEntry = initialUi.entry;
+    const lockedName = initialUi.name;
+    const isOwnershipIntact = () => {
+      const currentSession = useProjectSessionStore.getState();
+      const currentUi = useProjectUi.getState();
+      const currentProjectId = currentSession.activeProjectId ?? currentUi.draftId;
+      return (
+        currentSession.runtimeEpoch === lockedRuntimeEpoch
+        && currentSession.activeProjectId === lockedActiveProjectId
+        && currentProjectId === lockedProjectId
+        && currentUi.entry === lockedEntry
+      );
+    };
+
+    const destination = await prepareProjectSave(lockedEntry, saveAs, lockedName);
     if (destination === null) return false;
+    if (!isOwnershipIntact()) return false;
+
     const captured = await captureCurrentProject();
-    const originalId = useProjectSessionStore.getState().activeProjectId;
-    const snapshot = saveAs ? forkProjectSnapshot(captured.snapshot, useProjectUi.getState().name) : captured.snapshot;
+    if (!isOwnershipIntact()) return false;
+
+    const snapshot = saveAs ? forkProjectSnapshot(captured.snapshot, lockedName) : captured.snapshot;
+    if (!saveAs && snapshot.project.projectId !== lockedProjectId) return false;
+
     converterDocumentHistory.checkpoint();
-    const result = await saveProjectFile(snapshot, useProjectUi.getState().entry, saveAs, destination);
+    if (!isOwnershipIntact()) return false;
+
+    const result = await saveProjectFile(snapshot, lockedEntry, saveAs, destination);
     if (!result) return false;
     let committed = false;
     if (result.persisted) {
-      if (saveAs) committed = useProjectSessionStore.getState().commitSavedFork(snapshot, captured.sequence, originalId, captured.savePoint);
+      if (!isOwnershipIntact()) return false;
+      if (saveAs) committed = useProjectSessionStore.getState().commitSavedFork(snapshot, captured.sequence, lockedActiveProjectId, captured.savePoint);
       else committed = useProjectSessionStore.getState().commitSavedSnapshot(snapshot, captured.sequence, captured.savePoint);
     }
     const clean = committed && !useProjectSessionStore.getState().dirty;
@@ -236,7 +263,12 @@ export function newProject(kind: string, name: string) {
   } finally { suppressed = false; }
 }
 /** Activate an independent forked flat-copy project, unbinding any original file handle. */
-export function activateForkedProjectCopy(forkedSnapshot: ProjectSnapshot): void {
+export function activateForkedProjectCopy(forkedSnapshot: ProjectSnapshot): boolean {
+  const status = useProjectSessionStore.getState().status;
+  if (operation || status === "saving" || status === "opening" || status === "recovering") {
+    return false;
+  }
+  for (const adapter of projectAdapterRegistry.all()) adapter.assertReadyToReplace?.();
   suppressed = true;
   try {
     useProjectSessionStore.getState().activate(forkedSnapshot, {
@@ -262,10 +294,16 @@ export function activateForkedProjectCopy(forkedSnapshot: ProjectSnapshot): void
       centerOpen: false,
     });
     useWidgetStore.getState().setActiveTab("converter");
+    return true;
   } finally { suppressed = false; }
 }
 /** Reopen a previously preserved original project, restoring its workflow state, save point, and file binding. */
 export function reopenPreservedProject(projectId: string): ProjectSnapshot | null {
+  const status = useProjectSessionStore.getState().status;
+  if (operation || status === "saving" || status === "opening" || status === "recovering") {
+    return null;
+  }
+  for (const adapter of projectAdapterRegistry.all()) adapter.assertReadyToReplace?.();
   suppressed = true;
   try {
     const restored = useProjectSessionStore.getState().reopenPreservedProject(projectId);

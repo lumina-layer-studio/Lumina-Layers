@@ -12,7 +12,7 @@ import type { V3CatalogResponseDto } from "../v3/HardwareConnectBar";
 import { DEFAULT_STATE, useConverterStore } from "../../stores/converter";
 import { useProjectSessionStore } from "../../stores/projectSessionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
-import { saveCurrentProject, useProjectUi } from "../../project/controller";
+import { activateForkedProjectCopy, reopenPreservedProject, saveCurrentProject, useProjectUi } from "../../project/controller";
 import { createConverterProjectAdapter } from "../../project/adapters/converterAdapter";
 import { createProjectSnapshot } from "../../project/identity";
 import { parseProject, serializeProject } from "../../project/archive";
@@ -770,5 +770,120 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
       expect(plan.boundingBoxMm.height).toBeCloseTo(40, 3);
       expect(plan.boundingBoxMm.depth).toBeCloseTo(2.8, 3);
     }
+  });
+
+  it("R6 P0-02: blocks flat-copy/reopen switching while saveCurrentProject awaits requestPermission and aborts with 0 writes if ownership changes", async () => {
+    const converterAdapter = createConverterProjectAdapter();
+    if (!projectAdapterRegistry.get("converter")) {
+      projectAdapterRegistry.register(converterAdapter);
+    }
+    apiClient.defaults.adapter = vi.fn(async (config) => {
+      if (String(config.url ?? "").includes("/lut/project-source")) {
+        return {
+          data: new Blob([new Uint8Array([1, 2, 3, 4])]),
+          status: 200,
+          statusText: "OK",
+          headers: { "x-project-filename": "RYBW_Test.npz" },
+          config,
+        };
+      }
+      return { data: {}, status: 200, statusText: "OK", headers: {}, config };
+    });
+
+    const writtenChunks: Uint8Array[] = [];
+    const writeSpy = vi.fn(async (chunk: unknown) => {
+      if (chunk instanceof Uint8Array) writtenChunks.push(chunk);
+      else if (chunk instanceof Blob) writtenChunks.push(new Uint8Array(await chunk.arrayBuffer()));
+    });
+    const closeSpy = vi.fn(async () => {});
+    let resolvePermission!: (value: "granted" | "denied") => void;
+    const permissionPromise = new Promise<"granted" | "denied">((resolve) => {
+      resolvePermission = resolve;
+    });
+
+    const originalHandle: ProjectFileHandle = {
+      name: "original.lum",
+      requestPermission: vi.fn(() => permissionPromise),
+      createWritable: vi.fn(async () => ({
+        write: writeSpy,
+        close: closeSpy,
+        abort: vi.fn(async () => {}),
+      })),
+      getFile: vi.fn(async () => new File([], "original.lum")),
+      isSameEntry: vi.fn(async (other) => other === originalHandle),
+    };
+    const originalEntry: ProjectFileEntry = {
+      fileEntryId: "orig-r6-entry",
+      projectId: "orig-r6-proj",
+      revisionId: "orig-r6-proj-rev-1",
+      name: "Original Missing-Form Project",
+      workflowKinds: ["converter"],
+      modifiedAt: "2026-12-19T00:00:00Z",
+      lastOpenedAt: "2026-12-19T00:00:00Z",
+      pinned: false,
+      handle: originalHandle,
+    };
+
+    const origSnapshot = makeOriginalMissingFormSnapshot("orig-r6-proj");
+    useProjectSessionStore.getState().activate(origSnapshot, {
+      savedRevisionId: null,
+      dirty: true,
+    });
+    useProjectUi.setState({
+      name: origSnapshot.manifest.name,
+      entry: originalEntry,
+      draftId: origSnapshot.project.projectId,
+    });
+    useConverterStore.setState({
+      target_width_mm: 40,
+      workshopForm: {
+        formId: "thirdparty.missing-frame",
+        providerId: "thirdparty.missing",
+        providerVersion: "1.0.0",
+        schemaVersion: 1,
+        params: { borderWidthMm: 9 },
+        managedAssetRefs: [],
+      },
+    });
+
+    render(<ConverterWorkshopFormSection />);
+
+    // 1. Click "Duplicate as Flat Project" so the "Open Flat Copy" button appears
+    fireEvent.click(screen.getByRole("button", { name: "复制为基础平面项目" }));
+    const openCopyBtn = screen.getByRole("button", { name: "打开新建的基础平面副本" }) as HTMLButtonElement;
+    expect(openCopyBtn.disabled).toBe(false);
+
+    // 2. Start saveCurrentProject() and pause inside requestPermission
+    const savePromise = saveCurrentProject(false);
+    await waitFor(() => {
+      expect(useProjectSessionStore.getState().status).toBe("saving");
+      expect(originalHandle.requestPermission).toHaveBeenCalledTimes(1);
+    });
+
+    // 3. During saving, UI button is disabled and controller mutex rejects both switch paths
+    expect(openCopyBtn.disabled).toBe(true);
+    fireEvent.click(openCopyBtn);
+    expect(useProjectSessionStore.getState().activeProjectId).toBe("orig-r6-proj");
+    expect(useProjectUi.getState().entry).toBe(originalEntry);
+
+    const forkedSnap = makeOriginalMissingFormSnapshot("flat-copy-forced");
+    expect(activateForkedProjectCopy(forkedSnap)).toBe(false);
+    expect(reopenPreservedProject("orig-r6-proj")).toBeNull();
+    expect(useProjectSessionStore.getState().activeProjectId).toBe("orig-r6-proj");
+
+    // 4. Even if ownership is forcibly altered out-of-band before requestPermission resolves,
+    //    saveCurrentProject MUST abort with 0 writes to originalHandle and NOT rebind originalEntry!
+    useProjectSessionStore.getState().activate(forkedSnap, { savedRevisionId: null, dirty: true });
+    useProjectUi.setState({ entry: null, draftId: forkedSnap.project.projectId, name: "Forced Flat Copy" });
+    useConverterStore.setState({ workshopForm: null });
+
+    resolvePermission("granted");
+    const saved = await savePromise;
+    expect(saved).toBe(false);
+    expect(writeSpy).toHaveBeenCalledTimes(0);
+    expect(closeSpy).toHaveBeenCalledTimes(0);
+    expect(writtenChunks).toHaveLength(0);
+    expect(useProjectUi.getState().entry).toBeNull();
+    expect(useProjectSessionStore.getState().activeProjectId).toBe("flat-copy-forced");
   });
 });

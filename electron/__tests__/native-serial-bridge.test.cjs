@@ -981,3 +981,142 @@ test("R5 P1-05: production port picker distinguishes no_ports, all_ports_busy, c
 
   await bridge.dispose();
 });
+
+test("R6 P1-02: revoking owner while async catalog re-verification is pending blocks post-pick lease mint, openLease, and handoffLease", async () => {
+  const { win, event } = makeTrustedWindowAndEvent(61);
+  let verifyHold = null;
+  let verifyCount = 0;
+  let holdOnCall = -1;
+  let releaseVerify = null;
+  const workerCommands = [];
+
+  const authorizer = createHostSerialOwnerAuthorizer({
+    issueHostOwnerId: true,
+    verifyPluginOwner: async () => {
+      verifyCount += 1;
+      if (verifyCount === holdOnCall) {
+        await new Promise((resolve) => {
+          releaseVerify = resolve;
+          verifyHold?.();
+        });
+      }
+      return { ok: true, grantedCapabilities: ["serial", "ui"] };
+    },
+  });
+
+  const bridge = createNativeSerialBridge({
+    isTrustedIpcSender: (ev) => isTrustedMainFrameSender(ev, win, TRUSTED_URL),
+    authorizeOwner: authorizer.authorizeOwner,
+    pickPort: async () => "/dev/ttyUSB61",
+    spawnWorker: () => {
+      const child = new FakeChildProcess((msg, c) => {
+        workerCommands.push(msg.command);
+        if (msg.command === "list") {
+          queueMicrotask(() => c.emit("message", {
+            requestId: msg.requestId,
+            command: "list",
+            ok: true,
+            value: [{ path: "/dev/ttyUSB61", manufacturer: "Lab" }],
+          }));
+        } else if (msg.command === "open") {
+          queueMicrotask(() => c.emit("message", { requestId: msg.requestId, command: "open", ok: true }));
+        } else if (msg.command === "write") {
+          queueMicrotask(() => c.emit("message", { requestId: msg.requestId, command: "write", ok: true }));
+        } else if (msg.command === "close") {
+          queueMicrotask(() => c.emit("message", { requestId: msg.requestId, command: "close", ok: true }));
+        }
+      });
+      queueMicrotask(() => child.emit("message", { type: "ready" }));
+      return child;
+    },
+  });
+
+  // --- Case 1: Revoke while post-picker catalog re-verification is suspended ---
+  const reg1 = await authorizer.registerOwner({
+    moduleId: "lab.meter",
+    version: "1.0.0",
+    webContentsId: event.sender.id,
+  });
+  assert.equal(reg1.ok, true);
+  // verifyCount is 1 (register). requestLease calls verify at entry (2) and post-pick (3).
+  holdOnCall = verifyCount + 2;
+  const enteredPostPick = new Promise((r) => { verifyHold = r; });
+  const req1Promise = bridge.requestLease(event, { ownerInstanceId: reg1.ownerInstanceId });
+  await enteredPostPick;
+
+  assert.equal(authorizer.revokeOwner(reg1.ownerInstanceId, { webContentsId: event.sender.id }).ok, true);
+  await bridge.releaseOwnerByHost(reg1.ownerInstanceId, "owner_revoked");
+  // Confirm new request with same ID is already rejected
+  const checkRevoked1 = await bridge.requestLease(event, { ownerInstanceId: reg1.ownerInstanceId });
+  assert.equal(checkRevoked1.status, "error");
+  assert.equal(checkRevoked1.error, "serial_owner_unauthorized");
+
+  // Now resolve the stale valid catalog response
+  releaseVerify();
+  const res1 = await req1Promise;
+  assert.equal(res1.status, "error");
+  assert.equal(res1.error, "serial_owner_unauthorized");
+  assert.equal((await bridge.getStatus(event)).activeLeaseCount, 0);
+
+  // --- Case 2: Revoke while openLease catalog re-verification is suspended ---
+  holdOnCall = -1;
+  const reg2 = await authorizer.registerOwner({
+    moduleId: "lab.meter",
+    version: "1.0.0",
+    webContentsId: event.sender.id,
+  });
+  assert.equal(reg2.ok, true);
+  const leased2 = await bridge.requestLease(event, { ownerInstanceId: reg2.ownerInstanceId });
+  assert.equal(leased2.status, "leased");
+
+  workerCommands.length = 0;
+  holdOnCall = verifyCount + 1;
+  const enteredOpenVerify = new Promise((r) => { verifyHold = r; });
+  const open2Promise = bridge.openLease(event, leased2.leaseHandle, { baudRate: 115200 });
+  await enteredOpenVerify;
+
+  assert.equal(authorizer.revokeOwner(reg2.ownerInstanceId, { webContentsId: event.sender.id }).ok, true);
+  await bridge.releaseOwnerByHost(reg2.ownerInstanceId, "owner_revoked");
+  releaseVerify();
+
+  const open2Res = await open2Promise;
+  assert.equal(open2Res.status, "error");
+  assert.equal(open2Res.error, "serial_owner_unauthorized");
+  assert.equal((await bridge.getStatus(event)).activeLeaseCount, 0);
+  assert.equal(workerCommands.includes("open"), false, "worker must never receive open after revocation");
+
+  // --- Case 3: Revoke while handoffLease catalog re-verification is suspended ---
+  holdOnCall = -1;
+  const reg3 = await authorizer.registerOwner({
+    moduleId: "lab.meter",
+    version: "1.0.0",
+    webContentsId: event.sender.id,
+  });
+  assert.equal(reg3.ok, true);
+  const probeLease = await bridge.requestLease(event, { ownerInstanceId: "host.hardware-probe" });
+  assert.equal(probeLease.status, "leased");
+  assert.equal((await bridge.openLease(event, probeLease.leaseHandle, { baudRate: 115200 })).status, "ok");
+  assert.equal((await bridge.pauseLease(event, probeLease.leaseHandle)).status, "ok");
+
+  workerCommands.length = 0;
+  holdOnCall = verifyCount + 1;
+  const enteredHandoffVerify = new Promise((r) => { verifyHold = r; });
+  const handoffPromise = bridge.handoffLease(event, probeLease.leaseHandle, {
+    nextOwnerInstanceId: reg3.ownerInstanceId,
+  });
+  await enteredHandoffVerify;
+
+  assert.equal(authorizer.revokeOwner(reg3.ownerInstanceId, { webContentsId: event.sender.id }).ok, true);
+  await bridge.releaseOwnerByHost(reg3.ownerInstanceId, "owner_revoked");
+  releaseVerify();
+
+  const handoffRes = await handoffPromise;
+  assert.equal(handoffRes.status, "error");
+  assert.equal(handoffRes.error, "serial_owner_unauthorized");
+  assert.equal(handoffRes.leaseHandle, undefined);
+  assert.equal(workerCommands.includes("write"), false);
+
+  await bridge.closeLease(event, probeLease.leaseHandle);
+  assert.equal((await bridge.getStatus(event)).activeLeaseCount, 0);
+  await bridge.dispose();
+});

@@ -1573,3 +1573,273 @@ def test_r5_p0_01_foreign_gen12_ledger_swap_and_truncated_history_recovery_fail_
         == 503
     )
     assert client.get("/api/workshop/v1/v3/modules/lab.meter/1.0.0/assets/index.js").status_code == 503
+
+
+def test_r6_p0_01_tampered_revocation_reason_or_severity_blocks_same_origin_js(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R6 P0-01: tampering revocation reasonCode/severity or swapping a native ledger with lower severity must fail-closed (503) including same-origin JS."""
+    import hashlib
+    import json as _json
+    import api.routers.workshop as workshop_router
+
+    priv = Ed25519PrivateKey.generate()
+    pub = priv.public_key()
+    data_dir = tmp_path / "ws-r6-p0-01"
+    monkeypatch.setenv("LUMINA_WORKSHOP_DATA_DIR", str(data_dir))
+    monkeypatch.delenv("LUMINA_WORKSHOP_LOCAL_DEV", raising=False)
+
+    pkg = _build_v3_package(
+        tmp_path,
+        module_id="lab.meter",
+        version="1.0.0",
+        entry_code="export function activate() { return 'ok'; }",
+    )
+    installer = WorkshopInstaller(data_dir=data_dir)
+    installer.install_candidate(
+        pkg,
+        source="registry",
+        source_repository="https://registry.example",
+        official=True,
+    )
+    installer.activate("lab.meter", "1.0.0")
+
+    pkg_sha = hashlib.sha256(pkg.read_bytes()).hexdigest()
+    manifest_sha = hashlib.sha256(
+        (installer.version_path("lab.meter", "1.0.0") / "manifest.json").read_bytes()
+    ).hexdigest()
+
+    class _FakeRegClient:
+        _keys = {"k1": pub}
+
+    monkeypatch.setattr(workshop_router, "get_workshop_registry_client", lambda: _FakeRegClient())
+
+    def _mod(state: str, revocation: dict | None = None) -> dict:
+        m = _sample_v3_module(
+            "lab.meter",
+            "1.0.0",
+            device_models=["lab.box-v1"],
+            state=state,
+            revocation=revocation,
+        )
+        m["versions"][0]["sha256"] = pkg_sha
+        m["versions"][0]["manifestSha256"] = manifest_sha
+        return m
+
+    store = workshop_router._get_v3_registry_store()
+    reg_dir = data_dir / "v3-registry"
+    ledger_path = reg_dir / "v3-revocations.json"
+
+    idx10, sig10 = _sign_index(priv, "k1", _sample_v3_index(10, modules=[_mod("active")]))
+    idx11_crit, sig11_crit = _sign_index(
+        priv,
+        "k1",
+        _sample_v3_index(
+            11,
+            modules=[
+                _mod(
+                    "blocked",
+                    {
+                        "reasonCode": "malware",
+                        "severity": "critical",
+                        "message": {"zh-CN": "严重撤销", "en-US": "Critical"},
+                    },
+                )
+            ],
+        ),
+    )
+    idx12, sig12 = _sign_index(priv, "k1", _sample_v3_index(12, modules=[_mod("active")]))
+
+    store.ingest_signed_snapshot(index_bytes=idx10, signature_bytes=sig10)
+    store.ingest_signed_snapshot(index_bytes=idx11_crit, signature_bytes=sig11_crit)
+    store.ingest_signed_snapshot(index_bytes=idx12, signature_bytes=sig12)
+    clean_ledger_bytes = ledger_path.read_bytes()
+
+    client = TestClient(create_app())
+    assert client.get("/api/workshop/v1/v3/modules/lab.meter/1.0.0/assets/index.js").status_code == 409
+
+    # Scenario A: direct tamper of reasonCode + severity in v3-revocations.json
+    tampered = _json.loads(clean_ledger_bytes.decode("utf-8"))
+    tampered["revoked"]["lab.meter@1.0.0"]["reasonCode"] = "publisher-discontinued"
+    tampered["revoked"]["lab.meter@1.0.0"]["severity"] = "low"
+    ledger_path.write_text(_json.dumps(tampered, sort_keys=True, indent=2), encoding="utf-8")
+
+    assert client.get("/api/workshop/v1/v3/catalog").status_code == 503
+    assert (
+        client.post(
+            "/api/workshop/v1/v3/hardware-match",
+            json={"device_model": "lab.box-v1", "platform": "web"},
+        ).status_code
+        == 503
+    )
+    assert client.get("/api/workshop/v1/v3/modules/lab.meter/1.0.0/assets/index.js").status_code == 503
+
+    # Scenario B: swap native ledger generated with same gen-10/12 and a lower-severity signed gen-11
+    idx11_low, sig11_low = _sign_index(
+        priv,
+        "k1",
+        _sample_v3_index(
+            11,
+            modules=[
+                _mod(
+                    "blocked",
+                    {
+                        "reasonCode": "publisher-discontinued",
+                        "severity": "low",
+                        "message": {"zh-CN": "下线", "en-US": "Discontinued"},
+                    },
+                )
+            ],
+        ),
+    )
+    alt_cache = tmp_path / "alt-low-rev-cache"
+    alt_store = WorkshopV3RegistryStore(keys={"k1": pub}, cache_dir=alt_cache)
+    alt_store.ingest_signed_snapshot(index_bytes=idx10, signature_bytes=sig10)
+    alt_store.ingest_signed_snapshot(index_bytes=idx11_low, signature_bytes=sig11_low)
+    alt_store.ingest_signed_snapshot(index_bytes=idx12, signature_bytes=sig12)
+    ledger_path.write_bytes((alt_cache / "v3-revocations.json").read_bytes())
+
+    assert client.get("/api/workshop/v1/v3/catalog").status_code == 503
+    assert (
+        client.post(
+            "/api/workshop/v1/v3/hardware-match",
+            json={"device_model": "lab.box-v1", "platform": "web"},
+        ).status_code
+        == 503
+    )
+    assert client.get("/api/workshop/v1/v3/modules/lab.meter/1.0.0/assets/index.js").status_code == 503
+
+    # Restoring original ledger immediately recovers 200/200/409
+    ledger_path.write_bytes(clean_ledger_bytes)
+    assert client.get("/api/workshop/v1/v3/catalog").status_code == 200
+    match_ok = client.post(
+        "/api/workshop/v1/v3/hardware-match",
+        json={"device_model": "lab.box-v1", "platform": "web"},
+    )
+    assert match_ok.status_code == 200
+    assert match_ok.json()["candidates"] == []
+    assert client.get("/api/workshop/v1/v3/modules/lab.meter/1.0.0/assets/index.js").status_code == 409
+
+
+@pytest.mark.parametrize(
+    ("legacy_seqs", "next_seqs"),
+    [
+        ([8, 9, 10], [12, 13]),
+        ([10, 11, 12], [13]),
+    ],
+)
+def test_r6_p1_03_legacy_r4_multigen_cache_upgrade_preserves_all_verified_generations(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    legacy_seqs: list[int],
+    next_seqs: list[int],
+) -> None:
+    """R6 P1-03: upgrading an R4 cache (without historyFloorSequence/ingestedSequences/anchor) must migrate all local verified gen-* and keep catalog/match/JS at 200."""
+    import hashlib
+    import json as _json
+    import api.routers.workshop as workshop_router
+
+    priv = Ed25519PrivateKey.generate()
+    pub = priv.public_key()
+    data_dir = tmp_path / f"ws-r6-p1-03-{'-'.join(map(str, legacy_seqs))}"
+    monkeypatch.setenv("LUMINA_WORKSHOP_DATA_DIR", str(data_dir))
+    monkeypatch.delenv("LUMINA_WORKSHOP_LOCAL_DEV", raising=False)
+
+    pkg = _build_v3_package(
+        tmp_path,
+        module_id="lab.meter",
+        version="1.0.0",
+        entry_code="export function activate() { return 'ok'; }",
+    )
+    installer = WorkshopInstaller(data_dir=data_dir)
+    installer.install_candidate(
+        pkg,
+        source="registry",
+        source_repository="https://registry.example",
+        official=True,
+    )
+    installer.activate("lab.meter", "1.0.0")
+
+    pkg_sha = hashlib.sha256(pkg.read_bytes()).hexdigest()
+    manifest_sha = hashlib.sha256(
+        (installer.version_path("lab.meter", "1.0.0") / "manifest.json").read_bytes()
+    ).hexdigest()
+
+    class _FakeRegClient:
+        _keys = {"k1": pub}
+
+    monkeypatch.setattr(workshop_router, "get_workshop_registry_client", lambda: _FakeRegClient())
+
+    def _mod() -> dict:
+        m = _sample_v3_module(
+            "lab.meter",
+            "1.0.0",
+            device_models=["lab.box-v1"],
+            state="active",
+        )
+        m["versions"][0]["sha256"] = pkg_sha
+        m["versions"][0]["manifestSha256"] = manifest_sha
+        return m
+
+    store = workshop_router._get_v3_registry_store()
+    reg_dir = data_dir / "v3-registry"
+
+    for seq in legacy_seqs:
+        idx_b, sig_b = _sign_index(priv, "k1", _sample_v3_index(seq, modules=[_mod()]))
+        store.ingest_signed_snapshot(index_bytes=idx_b, signature_bytes=sig_b)
+
+    # Convert on-disk metadata to exact R4 legacy format (no historyFloorSequence, no ingestedSequences, no v3-history-anchor.json)
+    anchor_path = reg_dir / "v3-history-anchor.json"
+    if anchor_path.exists():
+        anchor_path.unlink()
+    ledger_path = reg_dir / "v3-revocations.json"
+    legacy_ledger = _json.loads(ledger_path.read_text(encoding="utf-8"))
+    legacy_ledger.pop("historyFloorSequence", None)
+    legacy_ledger.pop("ingestedSequences", None)
+    ledger_path.write_text(_json.dumps(legacy_ledger, sort_keys=True, indent=2), encoding="utf-8")
+
+    current_path = reg_dir / "v3-current.json"
+    legacy_current = _json.loads(current_path.read_text(encoding="utf-8"))
+    legacy_current.pop("historyFloorSequence", None)
+    legacy_current.pop("ingestedSequences", None)
+    current_path.write_text(_json.dumps(legacy_current, sort_keys=True), encoding="utf-8")
+
+    client = TestClient(create_app())
+
+    # Initial read on legacy R4 cache must succeed (200/200/200)
+    assert client.get("/api/workshop/v1/v3/catalog").status_code == 200
+    init_match = client.post(
+        "/api/workshop/v1/v3/hardware-match",
+        json={"device_model": "lab.box-v1", "platform": "web"},
+    )
+    assert init_match.status_code == 200
+    assert init_match.json()["candidates"][0]["action"] == "connect"
+    assert client.get("/api/workshop/v1/v3/modules/lab.meter/1.0.0/assets/index.js").status_code == 200
+
+    # Normal production ingest of subsequent generations must migrate all local verified gen-* and keep all 3 endpoints 200
+    expected_seqs = list(legacy_seqs)
+    for seq in next_seqs:
+        idx_b, sig_b = _sign_index(priv, "k1", _sample_v3_index(seq, modules=[_mod()]))
+        resp = client.post(
+            "/api/workshop/v1/v3/catalog/ingest",
+            json={
+                "index_json": idx_b.decode("utf-8"),
+                "signature_json": sig_b.decode("utf-8"),
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        expected_seqs.append(seq)
+
+        migrated = _json.loads(ledger_path.read_text(encoding="utf-8"))
+        assert migrated["historyFloorSequence"] == min(legacy_seqs)
+        assert migrated["ingestedSequences"] == expected_seqs
+
+        assert client.get("/api/workshop/v1/v3/catalog").status_code == 200
+        match_resp = client.post(
+            "/api/workshop/v1/v3/hardware-match",
+            json={"device_model": "lab.box-v1", "platform": "web"},
+        )
+        assert match_resp.status_code == 200
+        assert match_resp.json()["candidates"][0]["action"] == "connect"
+        assert client.get("/api/workshop/v1/v3/modules/lab.meter/1.0.0/assets/index.js").status_code == 200

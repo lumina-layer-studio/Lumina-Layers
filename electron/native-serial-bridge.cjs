@@ -200,6 +200,13 @@ function createNativeSerialBridge({
     }
   }
 
+  function isOwnerStillActiveSync(event, ownerInstanceId) {
+    if (typeof authorizeOwner?.isOwnerActive !== "function") {
+      return true;
+    }
+    return authorizeOwner.isOwnerActive(ownerInstanceId, event?.sender?.id ?? null);
+  }
+
   function createWorkerClient(callbacks = {}) {
     const child = spawnWorker();
     return new SerialWorkerClient({
@@ -384,6 +391,17 @@ function createNativeSerialBridge({
       if (!postPickAuth.ok) {
         return { status: "error", error: postPickAuth.error };
       }
+      if (pendingSelection.cancelledByRevocation || !isOwnerStillActiveSync(event, ownerInstanceId)) {
+        return { status: "error", error: "serial_owner_unauthorized" };
+      }
+      if (
+        controller.signal.aborted
+        || !isTrustedIpcSender(event)
+        || event.senderFrame !== frame
+        || frame?.url !== frameUrl
+      ) {
+        return { status: "cancelled" };
+      }
 
       const chosen = listed.ports.find((item) => item.path === selectedPath);
       if (!chosen) {
@@ -554,6 +572,15 @@ function createNativeSerialBridge({
       await releaseLeaseRecord(lease, "owner_revoked");
       return { status: "error", error: openAuth.error };
     }
+    if (
+      lease.closing
+      || lease.released
+      || leasesByHandle.get(leaseHandle) !== lease
+      || !isOwnerStillActiveSync(event, lease.ownerInstanceId)
+    ) {
+      await releaseLeaseRecord(lease, "owner_revoked");
+      return { status: "error", error: "serial_owner_unauthorized" };
+    }
     if (lease.openState === "open" || lease.openState === "opening") {
       return { status: "error", error: "lease_already_open" };
     }
@@ -607,14 +634,30 @@ function createNativeSerialBridge({
         }
       }
 
+      if (
+        lease.closing
+        || lease.released
+        || leasesByHandle.get(leaseHandle) !== lease
+        || !isOwnerStillActiveSync(event, lease.ownerInstanceId)
+      ) {
+        await releaseLeaseRecord(lease, "owner_revoked");
+        return { status: "error", error: "serial_owner_unauthorized" };
+      }
+
       await worker.request("open", { path: lease.path, baudRate });
-      if (lease.closing || lease.released) {
+      if (
+        lease.closing
+        || lease.released
+        || leasesByHandle.get(leaseHandle) !== lease
+        || !isOwnerStillActiveSync(event, lease.ownerInstanceId)
+      ) {
         try {
           await worker.request("close");
         } catch {
           // Best effort before terminate.
         }
         await worker.terminate("late_open_closed");
+        await releaseLeaseRecord(lease, "owner_revoked");
         return { status: "error", error: "lease_released" };
       }
       lease.openState = "open";
@@ -629,6 +672,10 @@ function createNativeSerialBridge({
   async function writeLease(event, leaseHandle, bytes) {
     const { lease, error } = validateLeaseAccess(event, leaseHandle);
     if (error) return { status: "error", error };
+    if (!isOwnerStillActiveSync(event, lease.ownerInstanceId)) {
+      await releaseLeaseRecord(lease, "owner_revoked");
+      return { status: "error", error: "serial_owner_unauthorized" };
+    }
     if (lease.openState !== "open" || !lease.worker) {
       return { status: "error", error: "lease_not_open" };
     }
@@ -690,6 +737,18 @@ function createNativeSerialBridge({
     if (!auth.ok) {
       return { status: "error", error: auth.error };
     }
+    if (!isOwnerStillActiveSync(event, nextOwnerInstanceId)) {
+      return { status: "error", error: "serial_owner_unauthorized" };
+    }
+    if (
+      lease.closing
+      || lease.released
+      || leasesByHandle.get(leaseHandle) !== lease
+      || !isTrustedIpcSender(event)
+      || event.sender !== lease.webContents
+    ) {
+      return { status: "error", error: "lease_released" };
+    }
     if (lease.openState !== "open" || !lease.worker || lease.worker.terminated || lease.worker.stopping) {
       return { status: "error", error: "lease_not_open" };
     }
@@ -740,6 +799,10 @@ function createNativeSerialBridge({
   async function resumeLease(event, leaseHandle) {
     const { lease, error } = validateLeaseAccess(event, leaseHandle);
     if (error) return { status: "error", error };
+    if (!isOwnerStillActiveSync(event, lease.ownerInstanceId)) {
+      await releaseLeaseRecord(lease, "owner_revoked");
+      return { status: "error", error: "serial_owner_unauthorized" };
+    }
     if (!lease.handoffPending) {
       return { status: "ok", flushedCount: 0 };
     }
@@ -878,6 +941,7 @@ function createHostSerialOwnerAuthorizer({
   issueHostOwnerId = false,
 } = {}) {
   const registeredOwners = new Map();
+  let nextRegistrationToken = 0;
 
   function normalizeGrantedCapabilities(verified) {
     if (!verified || typeof verified !== "object") return null;
@@ -913,7 +977,9 @@ function createHostSerialOwnerAuthorizer({
       boundOwnerId = ownerInstanceId;
     }
 
+    nextRegistrationToken += 1;
     registeredOwners.set(boundOwnerId, {
+      registrationToken: nextRegistrationToken,
       moduleId,
       version,
       grantedCapabilities: grantedCaps,
@@ -943,6 +1009,7 @@ function createHostSerialOwnerAuthorizer({
     ) {
       return { ok: false, error: "serial_owner_webcontents_mismatch" };
     }
+    entry.active = false;
     registeredOwners.delete(ownerInstanceId);
     return { ok: true, error: null };
   }
@@ -952,11 +1019,28 @@ function createHostSerialOwnerAuthorizer({
     const revoked = [];
     for (const [id, entry] of registeredOwners.entries()) {
       if (entry.webContentsId === webContentsId) {
+        entry.active = false;
         registeredOwners.delete(id);
         revoked.push(id);
       }
     }
     return revoked;
+  }
+
+  function isOwnerActive(ownerInstanceId, webContentsId = null) {
+    if (ownerInstanceId === probeOwnerId) return true;
+    const entry = registeredOwners.get(ownerInstanceId);
+    if (!entry || !entry.active || !entry.grantedCapabilities.has("serial")) {
+      return false;
+    }
+    if (
+      entry.webContentsId !== null
+      && typeof webContentsId === "number"
+      && entry.webContentsId !== webContentsId
+    ) {
+      return false;
+    }
+    return true;
   }
 
   async function authorizeOwner({ event = null, ownerInstanceId, operation }) {
@@ -978,6 +1062,7 @@ function createHostSerialOwnerAuthorizer({
     ) {
       return { ok: false, error: "serial_owner_unauthorized" };
     }
+    const expectedToken = entry.registrationToken;
     if (
       typeof verifyPluginOwner === "function"
       && (operation === "request_lease" || operation === "open_lease" || operation === "handoff")
@@ -987,14 +1072,35 @@ function createHostSerialOwnerAuthorizer({
         version: entry.version,
         webContentsId: entry.webContentsId,
       });
+      const liveEntry = registeredOwners.get(ownerInstanceId);
+      if (
+        !liveEntry
+        || liveEntry !== entry
+        || liveEntry.registrationToken !== expectedToken
+        || !liveEntry.active
+        || !liveEntry.grantedCapabilities.has("serial")
+      ) {
+        return { ok: false, error: "serial_owner_unauthorized" };
+      }
+      if (
+        liveEntry.webContentsId !== null
+        && callerWebContentsId !== null
+        && liveEntry.webContentsId !== callerWebContentsId
+      ) {
+        return { ok: false, error: "serial_owner_unauthorized" };
+      }
       const stillCaps = normalizeGrantedCapabilities(stillValid);
       if (!(stillValid && stillValid.ok === true && stillCaps && stillCaps.has("serial"))) {
-        registeredOwners.delete(ownerInstanceId);
+        if (registeredOwners.get(ownerInstanceId) === liveEntry) {
+          liveEntry.active = false;
+          registeredOwners.delete(ownerInstanceId);
+        }
         return { ok: false, error: stillValid?.error || "serial_owner_revoked" };
       }
     }
     return { ok: true };
   }
+  authorizeOwner.isOwnerActive = isOwnerActive;
 
   return {
     registerOwner,

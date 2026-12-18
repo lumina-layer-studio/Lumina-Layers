@@ -987,7 +987,7 @@ class TestBatchWorkerPoolSubmit:
         assert response.status_code == 422
         _mock_pool.submit.assert_not_called()
 
-    @pytest.mark.parametrize("height", ["0.03", "0.13", "nan", "inf"])
+    @pytest.mark.parametrize("height", ["0.03", "0.21", "nan", "inf"])
     def test_batch_rejects_invalid_coating_height(self, height):
         _mock_pool.submit = AsyncMock()
         response = client.post(
@@ -997,6 +997,39 @@ class TestBatchWorkerPoolSubmit:
         )
         assert response.status_code == 422
         _mock_pool.submit.assert_not_called()
+
+    @pytest.mark.parametrize("height", ["0.14", "0.18", "0.20"])
+    def test_batch_accepts_extended_coating_heights(self, height: str) -> None:
+        _mock_pool.submit = AsyncMock(
+            return_value=_make_worker_result("art.png", 30.0, 20.0),
+        )
+        with (
+            patch(
+                "api.routers.converter.generate.LUTManager.get_lut_path",
+                return_value="/tmp/fake.npy",
+            ),
+            patch(
+                "utils.merged_bambu_3mf_writer.MergedBambu3MFWriter.write",
+                _noop_3mf_write,
+            ),
+        ):
+            response = client.post(
+                "/api/convert/batch",
+                files=[("images", _make_test_image_buf())],
+                data={
+                    "lut_name": "test_lut",
+                    "enable_coating": "true",
+                    "coating_height_mm": height,
+                },
+            )
+        assert response.status_code == 200
+        from api.workers.converter_workers import worker_batch_convert_item
+
+        worker_args = inspect.signature(worker_batch_convert_item).bind(
+            *_mock_pool.submit.call_args.args[1:]
+        ).arguments
+        assert worker_args["enable_coating"] is True
+        assert worker_args["coating_height_mm"] == pytest.approx(float(height))
 
     @pytest.mark.parametrize("coating_enabled", [True, False])
     @pytest.mark.parametrize("compensation_enabled", [True, False])

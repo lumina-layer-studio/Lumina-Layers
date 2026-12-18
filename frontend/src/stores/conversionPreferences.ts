@@ -1,4 +1,9 @@
 import { StructureMode } from "../api/types";
+import {
+  MAX_COATING_HEIGHT_MM,
+  MIN_COATING_HEIGHT_MM,
+  normalizeCoatingHeightMm,
+} from "../constants/coating";
 import type { ConverterState, ConverterActions } from "./converter/types";
 
 export const PRESET_OPTION_KEYS = {
@@ -95,7 +100,7 @@ export function captureConversionParameters(state: ConverterState): ConversionPa
     enable_outline: state.enable_outline,
     outline_width: state.outline_width,
     enable_coating: state.enable_coating,
-    coating_height_mm: state.coating_height_mm,
+    coating_height_mm: normalizeCoatingHeightMm(state.coating_height_mm),
     lut_names: state.lut_names,
     selectedNativeBrandKey: state.selectedNativeBrandKey,
     selectedNativeDbNames: state.selectedNativeDbNames,
@@ -121,7 +126,7 @@ function normalizeParameters(value: unknown): ConversionParameters | null {
       ![p.materialLayerCount, p.materialMinLayerCount, p.materialMaxLayerCount].every(Number.isInteger) ||
       Number(p.materialMinLayerCount) > Number(p.materialMaxLayerCount) ||
       typeof p.largeFormatEnabled !== "boolean" || !number("tileWidthMm", 50) || !number("tileHeightMm", 50) ||
-      (p.coating_height_mm !== undefined && !number("coating_height_mm", 0.04, 0.12)) ||
+      (p.coating_height_mm !== undefined && !number("coating_height_mm", MIN_COATING_HEIGHT_MM, MAX_COATING_HEIGHT_MM)) ||
       typeof p.materialDynamicLayerCountEnabled !== "boolean" || (p.enable_coating !== undefined && typeof p.enable_coating !== "boolean") ||
       !strings("selectedMaterialDirNames") || !strings("lut_names") || !strings("selectedNativeDbNames") ||
       typeof p.selectedNativeBrandKey !== "string" ||
@@ -141,8 +146,12 @@ function normalizeParameters(value: unknown): ConversionParameters | null {
     "largeFormatEnabled", "tileWidthMm", "tileHeightMm",
     ...PRESET_OPTION_KEYS.advanced, ...PRESET_OPTION_KEYS.outline];
   // Older records contain only one dimension, so retain its value as the long edge.
-  return { ...Object.fromEntries(keys.filter(key => p[key] !== undefined).map(key => [key, Array.isArray(p[key]) ? [...p[key]] : p[key]])),
+  const normalized = { ...Object.fromEntries(keys.filter(key => p[key] !== undefined).map(key => [key, Array.isArray(p[key]) ? [...p[key]] : p[key]])),
     face_orientation: p.face_orientation === "up" ? "up" : "down", size_axis: "long_edge" } as ConversionParameters;
+  if (normalized.coating_height_mm !== undefined) {
+    normalized.coating_height_mm = normalizeCoatingHeightMm(normalized.coating_height_mm);
+  }
+  return normalized;
 }
 
 export function normalizeConversionPreferences(value: unknown): ConversionPreferences {

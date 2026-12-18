@@ -30,6 +30,7 @@ from PIL import Image
 from pydantic import BaseModel, StrictBool, TypeAdapter, ValidationError
 
 from core.color_modes import is_five_color_extended_mode
+from core.print_layers import MAX_COATING_HEIGHT_MM, MIN_COATING_HEIGHT_MM
 from core.projects.export import embed_project_in_generated_file
 from api.project_export import revision_bytes
 from api.dependencies import get_file_registry, get_session_store, get_worker_pool
@@ -122,7 +123,12 @@ from core.material_dynamic_solver import (
     DynamicMaterialSolverError,
 )
 from core.single_stage import record_material_usage
-from utils.bambu_3mf_writer import ANYCUBIC_FINE_LAYER_NOTICE, read_export_warnings
+from utils.bambu_3mf_writer import (
+    ANYCUBIC_FINE_LAYER_NOTICE,
+    COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE,
+    format_coating_alignment_warning_message,
+    read_export_warnings,
+)
 from utils.lut_manager import LUTManager
 from .export_inputs import ExportInputs, await_input_consumer, export_resources
 from .wire_map_assets import pin_session_wire_map
@@ -351,10 +357,18 @@ _SELECT_ALL_COLOR_REGION_PREFIX = "__select_all_color__:"
 
 def _batch_export_notices(paths: Iterable[Path]) -> list[WarningEntry]:
     codes = dict.fromkeys(code for path in paths for code in read_export_warnings(path))
-    return [
-        WarningEntry(code=code, message=BATCH_EXPORT_NOTICE_MESSAGES[code])
-        for code in codes if code in BATCH_EXPORT_NOTICE_MESSAGES
-    ]
+    entries: list[WarningEntry] = []
+    for code in codes:
+        if code in BATCH_EXPORT_NOTICE_MESSAGES:
+            entries.append(WarningEntry(code=code, message=BATCH_EXPORT_NOTICE_MESSAGES[code]))
+        elif code.startswith(COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE):
+            entries.append(
+                WarningEntry(
+                    code=code,
+                    message=format_coating_alignment_warning_message(code),
+                )
+            )
+    return entries
 
 
 def _failure_log_message(exc: Exception) -> str:
@@ -4582,7 +4596,12 @@ async def convert_batch(
     registry: FileRegistry = Depends(get_file_registry),
     pool: WorkerPoolManager = Depends(get_worker_pool),
     enable_coating: bool = Form(False, description="启用透明镀层"),
-    coating_height_mm: float = Form(0.08, ge=0.04, le=0.12, description="透明镀层厚度 (mm)"),
+    coating_height_mm: float = Form(
+        0.08,
+        ge=MIN_COATING_HEIGHT_MM,
+        le=MAX_COATING_HEIGHT_MM,
+        description="透明镀层厚度 (mm)",
+    ),
     coating_material: str | None = Form(None),
     backing_output: Literal["same_project", "separate_project"] = Form("same_project"),
     enable_outline: bool = Form(False, description="启用外边框"),

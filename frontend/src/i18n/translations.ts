@@ -6808,6 +6808,22 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "请保留 Lumina 生成的原始 3MF，并直接用它切片和导出 G-code。在 AnycubicSlicerNext 中另存项目后，重开副本可能会恢复系统默认的最低层高，丢失 0.04 mm 等精细层。",
     en: "Keep the original 3MF from Lumina and use it to slice and export G-code. Reopening a copy saved in AnycubicSlicerNext can restore the printer’s default minimum layer height and omit fine layers such as 0.04 mm.",
   },
+  coating_stepped_roof_alignment_warning_title: {
+    zh: "阶梯顶面镀层存在层高偏差",
+    en: "Stepped-roof coating layer deviation",
+  },
+  coating_stepped_roof_alignment_warning_with_recommendations: {
+    zh: "文件已生成，但部分阶梯顶面镀层无法与切片层高精确对齐（目标厚度 {target}，实际偏差 {deviation}）。建议改用 {recommended} 以获得精确对齐。",
+    en: "The file is ready, but some stepped top-surface coating roofs cannot align exactly with slicer layers (target {target}, actual deviation {deviation}). Consider using {recommended} for exact alignment.",
+  },
+  coating_stepped_roof_alignment_warning_no_recommendations: {
+    zh: "文件已生成，但部分阶梯顶面镀层无法与切片层高精确对齐（目标厚度 {target}，实际偏差 {deviation}）。请调整镀层厚度或主层高以获得精确对齐。",
+    en: "The file is ready, but some stepped top-surface coating roofs cannot align exactly with slicer layers (target {target}, actual deviation {deviation}). Adjust the coating thickness or main layer height for exact alignment.",
+  },
+  coating_stepped_roof_alignment_warning_generic: {
+    zh: "文件已生成，但部分阶梯顶面镀层无法与切片层高精确对齐。请调整镀层厚度或主层高。",
+    en: "The file is ready, but some stepped top-surface coating roofs cannot align exactly with slicer layers. Adjust the coating thickness or main layer height.",
+  },
   wipe_tower_manual_adjustment_title: {
     zh: "打印前请手动检查摆放",
     en: "Check the layout before printing",

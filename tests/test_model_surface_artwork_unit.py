@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from PIL import Image
 import pytest
+from shapely.geometry import Polygon, box
 from shapely.ops import unary_union
 
 from core import native_svg_adapter
 from core.model_surface.artwork import SurfacePlacement, render_surface_artwork
 from core.model_surface.types import EdgeMode, ModelSurfaceError, PlaneFrame, SurfaceFootprint
-from core.vector_engine import VectorProcessor
+from core.vector_engine import VectorProcessor, parse_svg_geometry
 
 
 @pytest.mark.parametrize("offset,alpha", [(100.0, 255), (0.0, 9)])
@@ -24,6 +25,35 @@ def test_raster_artwork_without_printable_overlap_is_rejected(tmp_path, offset, 
         )
 
     assert list(tmp_path.iterdir()) == [source]
+
+
+def test_surface_svg_repairs_self_intersection_before_clipping(tmp_path, monkeypatch):
+    # At the parser boundary a bow tie has zero signed area but two printable lobes.
+    bow_tie = Polygon([(0, 0), (20, 20), (0, 20), (20, 0)])
+    assert not bow_tie.is_valid and bow_tie.area == 0
+    shapes = [
+        {"poly": bow_tie, "color": (255, 0, 0)},
+        {"poly": Polygon([(2, 1), (2, 5), (2, 8)]), "color": (0, 0, 255)},
+    ]
+    monkeypatch.setattr(
+        "core.model_surface.artwork.parse_svg_geometry",
+        lambda *args, **kwargs: (shapes, 1.0, (0, 0, 20, 20)),
+    )
+    result = render_surface_artwork(
+        source_path=tmp_path / "bow-tie.svg",
+        footprint=_square_footprint(),
+        placement=SurfacePlacement(offset_x_mm=2),
+        output_dir=tmp_path,
+    )
+
+    rendered, scale, _ = parse_svg_geometry(result.output_path, target_width_mm=20)
+    assert {shape["color"] for shape in rendered} == {(255, 0, 0)}
+    geometry = unary_union([shape["poly"] for shape in rendered])
+    assert geometry.is_valid
+    # The offset clips a 2 x 2 right triangle off each 100 mm² lobe.
+    for y in (0, 10):
+        half = box(0, y / scale, 20 / scale, (y + 10) / scale)
+        assert geometry.intersection(half).area * scale**2 == pytest.approx(98.0)
 
 
 @pytest.mark.parametrize("native_available", [True, False])

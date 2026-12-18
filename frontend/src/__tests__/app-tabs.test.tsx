@@ -167,7 +167,7 @@ describe("App Widget Toggles", () => {
 
     fireEvent.click(screen.getByTestId("tab-workshop"));
 
-    await screen.findByRole("heading", { name: "创意工坊" });
+    await screen.findByRole("heading", { name: "创意工坊" }, { timeout: 5_000 });
     expect(
       screen.getByTestId("panel-controls-toggle").parentElement,
     ).toHaveClass("invisible");

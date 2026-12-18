@@ -1,6 +1,10 @@
 import "@testing-library/jest-dom";
 import { vi } from "vitest";
 import { translations } from "./i18n/translations";
+import { registerDomainLoaders } from "./domains/loaderRegistry";
+import { DEFAULT_DOMAIN_LOADERS } from "./domains/defaultLoaders";
+
+registerDomainLoaders(DEFAULT_DOMAIN_LOADERS);
 
 // Mock useI18n to return Chinese translations in test environment
 // so that component text assertions match rendered content.

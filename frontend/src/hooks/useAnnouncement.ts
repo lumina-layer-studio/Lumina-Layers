@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
-import { ANNOUNCEMENTS } from "../data/announcements";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { AnnouncementEntry } from "../data/announcements";
+import { loadDomain } from "../domains/loaderRegistry";
 import { nowBeijingIso } from "../utils/beijingTime";
 
 export const ANNOUNCEMENT_STORAGE_KEY = "lumina-announcement-dismissed";
@@ -61,10 +61,11 @@ function readDismissedVersion(): string | null {
 }
 
 export function useAnnouncement(): UseAnnouncementResult {
-  const entries = useMemo(() => selectAnnouncementHistory(ANNOUNCEMENTS), []);
+  const [rawEntries, setRawEntries] = useState<ReadonlyArray<AnnouncementEntry>>([]);
+  const entries = useMemo(() => selectAnnouncementHistory(rawEntries), [rawEntries]);
   const entry = entries[0] ?? null;
   const version = entry?.version ?? "";
-  const [visible, setVisible] = useState<boolean>(() => false);
+  const [visible, setVisible] = useState<boolean>(false);
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -72,23 +73,40 @@ export function useAnnouncement(): UseAnnouncementResult {
       return;
     }
 
-    if (!entry) {
-      setVisible(false);
-      return;
-    }
+    let cancelled = false;
+    void loadDomain("announcementsData")
+      .then((mod) => {
+        if (cancelled) return;
+        const loaded = mod.ANNOUNCEMENTS ?? [];
+        setRawEntries(loaded);
+        const history = selectAnnouncementHistory(loaded);
+        const latest = history[0] ?? null;
+        if (!latest) {
+          setVisible(false);
+          return;
+        }
+        const dismissedVersion = readDismissedVersion();
+        setVisible(dismissedVersion !== latest.version);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setVisible(false);
+        }
+      });
 
-    const dismissedVersion = readDismissedVersion();
-    setVisible(dismissedVersion !== version);
-  }, [entry, version]);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
-  const close = () => {
+  const close = useCallback(() => {
     setVisible(false);
-  };
+  }, []);
 
-  const dismissThisVersion = () => {
+  const dismissThisVersion = useCallback(() => {
     setVisible(false);
 
-    if (typeof window === "undefined") {
+    if (typeof window === "undefined" || !version) {
       return;
     }
 
@@ -103,7 +121,7 @@ export function useAnnouncement(): UseAnnouncementResult {
     } catch {
       // Ignore storage write failures such as private mode or quota errors.
     }
-  };
+  }, [version]);
 
   return {
     visible,

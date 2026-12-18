@@ -1,5 +1,4 @@
-import { useState, useEffect, useCallback, useRef, Suspense, Component, lazy } from "react";
-import type { ReactNode } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import apiClient from "./api/client";
 import { useApplicationMenuCommand, useApplicationMenuLanguage } from "./integrations/applicationMenu";
 import type { HealthResponse } from "./api/types";
@@ -47,6 +46,7 @@ import {
 import { useSettingsStore } from "./stores/settingsStore";
 import { LazyDomainBoundary } from "./components/LazyDomainBoundary";
 import {
+  LazyAboutDialog,
   LazyAnnouncementDialog,
   LazyBugReportModal,
   LazyCalibrationPanel,
@@ -70,6 +70,7 @@ import {
   LazySettingsPanel,
   LazyVectorizerPanel,
   LazyWorkshopPanel,
+  TAB_DOMAIN_MAP,
 } from "./components/lazyDomains";
 import { useWorkshopProjectRuntime } from "./project/workshopRuntime";
 import { useSingleStageStore } from "./stores/singleStageStore";
@@ -86,36 +87,6 @@ import {
 } from "./components/ui/headerControls";
 
 const HEALTH_RECHECK_MS = 5_000;
-const AboutDialog = lazy(() => import("./credits/AboutDialog"));
-
-/* ---------- Error Boundary ---------- */
-
-interface ErrorBoundaryProps {
-  children: ReactNode;
-  fallback: ReactNode;
-}
-
-interface ErrorBoundaryState {
-  hasError: boolean;
-}
-
-class SceneErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
-  constructor(props: ErrorBoundaryProps) {
-    super(props);
-    this.state = { hasError: false };
-  }
-
-  static getDerivedStateFromError(): ErrorBoundaryState {
-    return { hasError: true };
-  }
-
-  render() {
-    if (this.state.hasError) {
-      return this.props.fallback;
-    }
-    return this.props.children;
-  }
-}
 
 /* ---------- Widget Toggle Buttons ---------- */
 
@@ -371,8 +342,14 @@ function AppContent({ connected, feedbackUploadEnabled }: {
       s.imageFile !== null &&
       (s.colorchecker_phase === "calibrating" || s.colorchecker_phase === "confirming"),
   );
+  const closeExtractorColorcheckerDialog = useExtractorStore(
+    (s) => s.closeColorcheckerDialog,
+  );
   const nativeMaterialSelectionOpen = useConverterStore(
     (s) => s.nativeMaterialSelection !== null,
+  );
+  const cancelNativeMaterialSelection = useConverterStore(
+    (s) => s.cancelNativeMaterialSelection,
   );
   const announcementOpen = !infoOpen && announcementReady && announcement.visible;
   const extractorColorcheckerFullIds = useExtractorStore(
@@ -574,23 +551,22 @@ function AppContent({ connected, feedbackUploadEnabled }: {
         {activeTab === 'converter' && (
           <div className="h-full min-h-0">
             <WidgetWorkspace>
-              <SceneErrorBoundary
-                fallback={
-                  <div className="absolute inset-0 flex items-center justify-center bg-slate-50 dark:bg-slate-950">
-                    <p className="text-red-400 text-sm">{t("app_3d_scene_error")}</p>
-                  </div>
-                }
+              <LazyDomainBoundary
+                domain="converter3d"
+                resetKey={activeTab}
+                variant="canvas3d"
+                errorLabel={t("lazy_domain_3d_load_failed")}
+                renderErrorLabel={t("app_3d_scene_error")}
+                fallback={<LoadingSpinner />}
               >
-                <Suspense fallback={<LoadingSpinner />}>
-                  <LazyScene3D deferInitialization={deferredConverterEntry !== null} suspended={infoOpen} />
-                </Suspense>
-              </SceneErrorBoundary>
+                <LazyScene3D deferInitialization={deferredConverterEntry !== null} suspended={infoOpen} />
+              </LazyDomainBoundary>
             </WidgetWorkspace>
           </div>
         )}
 
         {activeTab !== 'converter' && activeTab !== 'workshop' && (
-          <LazyDomainBoundary resetKey={activeTab} variant="panel">
+          <LazyDomainBoundary domain={TAB_DOMAIN_MAP[activeTab]} resetKey={activeTab} variant="panel">
             {activeTab === 'calibration' && <LazyCalibrationPanel />}
             {activeTab === 'gradient-card-generate' && <LazyGradientCardGeneratePanel />}
             {activeTab === 'gradient-card-extract' && <LazyGradientCardExtractPanel />}
@@ -625,16 +601,33 @@ function AppContent({ connected, feedbackUploadEnabled }: {
         )}
         {(workshopMounted || activeTab === "workshop") && (
           <div className={activeTab === "workshop" ? "h-full min-h-0" : "hidden"}>
-            <LazyDomainBoundary resetKey="workshop" variant="panel">
+            <LazyDomainBoundary domain="workshop" resetKey="workshop" variant="panel">
               <LazyWorkshopPanel />
             </LazyDomainBoundary>
           </div>
         )}
         </div>
       </main>
-      {infoPage && <Suspense fallback={<LoadingSpinner />}><AboutDialog page={infoPage} onNavigate={setInfoPage} onClose={closeAbout} /></Suspense>}
+      {infoPage && (
+        <LazyDomainBoundary
+          domain="aboutDialog"
+          resetKey={infoPage}
+          variant="overlay"
+          onDismiss={closeAbout}
+          dismissLabel={t("common_close")}
+          fallback={<LoadingSpinner />}
+        >
+          <LazyAboutDialog page={infoPage} onNavigate={setInfoPage} onClose={closeAbout} />
+        </LazyDomainBoundary>
+      )}
       {announcementOpen && (
-        <LazyDomainBoundary variant="overlay">
+        <LazyDomainBoundary
+          domain="settingsTools"
+          resetKey="announcement"
+          variant="overlay"
+          onDismiss={announcement.close}
+          dismissLabel={t("common_close")}
+        >
           <LazyAnnouncementDialog
             open={announcementOpen}
             entries={announcement.entries}
@@ -646,7 +639,13 @@ function AppContent({ connected, feedbackUploadEnabled }: {
       )}
       {feedbackUploadEnabled ? (
         bugReportOpen && (
-          <LazyDomainBoundary variant="overlay">
+          <LazyDomainBoundary
+            domain="settingsTools"
+            resetKey="bug-report"
+            variant="overlay"
+            onDismiss={closeBugReport}
+            dismissLabel={t("common_close")}
+          >
             <LazyBugReportModal
               open={bugReportOpen}
               onClose={closeBugReport}
@@ -681,12 +680,24 @@ function AppContent({ connected, feedbackUploadEnabled }: {
           还是可停靠 widget 形式打开都能弹出；其显隐由提取器 store 的
           colorchecker 阶段自行控制。 */}
       {extractorColorcheckerOpen && (
-        <LazyDomainBoundary variant="overlay">
+        <LazyDomainBoundary
+          domain="calibration"
+          resetKey="extractor-colorchecker"
+          variant="overlay"
+          onDismiss={closeExtractorColorcheckerDialog}
+          dismissLabel={t("common_cancel")}
+        >
           <LazyColorcheckerConfirmDialogExtractor />
         </LazyDomainBoundary>
       )}
       {nativeMaterialSelectionOpen && (
-        <LazyDomainBoundary variant="overlay">
+        <LazyDomainBoundary
+          domain="settingsTools"
+          resetKey="native-material-selection"
+          variant="overlay"
+          onDismiss={cancelNativeMaterialSelection}
+          dismissLabel={t("common_cancel")}
+        >
           <LazyNativeMaterialSelectionDialog />
         </LazyDomainBoundary>
       )}

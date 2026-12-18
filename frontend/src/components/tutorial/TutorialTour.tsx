@@ -272,6 +272,25 @@ export default function TutorialTour(): JSX.Element | null {
   const [remainingMsByStep, setRemainingMsByStep] = useState<Record<string, number>>({});
   const showCard = anchor.status !== "searching";
   const stepReadKey = `${startedAtMs ?? "none"}:${stepIndex}`;
+  const prevAnchorStatusRef = useRef(anchor.status);
+  const prevStepReadKeyRef = useRef(stepReadKey);
+  useEffect(() => {
+    const prevStatus = prevAnchorStatusRef.current;
+    const prevKey = prevStepReadKeyRef.current;
+    prevAnchorStatusRef.current = anchor.status;
+    prevStepReadKeyRef.current = stepReadKey;
+    if (
+      isMandatory &&
+      prevKey === stepReadKey &&
+      prevStatus === "missing" &&
+      anchor.status === "found"
+    ) {
+      setRemainingMsByStep((prev) => ({
+        ...prev,
+        [stepReadKey]: TUTORIAL_STEP_MIN_READ_MS,
+      }));
+    }
+  }, [anchor.status, isMandatory, stepReadKey]);
   const remainingMs = isMandatory
     ? (remainingMsByStep[stepReadKey] ?? TUTORIAL_STEP_MIN_READ_MS)
     : 0;

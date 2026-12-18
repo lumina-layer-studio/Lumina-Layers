@@ -13,6 +13,24 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   model_surface_rotation_tooltip: { zh: "旋转角度提示", en: "Rotation angle" },
   ...splashTranslations,
   common_loading: { zh: "正在加载…", en: "Loading…" },
+  lazy_domain_reload_app: { zh: "刷新版本", en: "Reload app" },
+  lazy_domain_stale_hint: {
+    zh: "应用资源可能已更新，请先保留当前草稿后刷新页面。",
+    en: "App assets may have been updated. Keep your draft and reload if retrying fails.",
+  },
+  lazy_domain_3d_load_failed: {
+    zh: "3D 预览模块加载失败，请重试。",
+    en: "Failed to load the 3D preview module. Please retry.",
+  },
+  lazy_domain_surface_load_failed: {
+    zh: "模型贴图选面模块加载失败，请重试。",
+    en: "Failed to load the 3D surface selector. Please retry.",
+  },
+  tutorial_load_failed: {
+    zh: "新手引导加载失败，已保留当前工作区。",
+    en: "Failed to load the tutorial. Your workspace is preserved.",
+  },
+  tutorial_exit_restore: { zh: "退出引导", en: "Exit tutorial" },
   resources_materials: { zh: "耗材档案", en: "Material profiles" },
   resource_feedback_open: { zh: "反馈", en: "Feedback" },
   resource_feedback_title: { zh: "资源反馈", en: "Resource feedback" },

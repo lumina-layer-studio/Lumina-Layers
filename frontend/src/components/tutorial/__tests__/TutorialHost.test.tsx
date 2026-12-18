@@ -13,6 +13,13 @@ import {
   readTutorialProgress,
   TUTORIAL_WORKSPACE_STORAGE_KEY,
 } from "../../../utils/tutorialProgress";
+import {
+  registerDomainLoaders,
+  resetDomainRegistryForTests,
+} from "../../../domains/loaderRegistry";
+import { DEFAULT_DOMAIN_LOADERS } from "../../../domains/defaultLoaders";
+import { LazyDomainBoundary } from "../../LazyDomainBoundary";
+import { LazySettingsPanel } from "../../lazyDomains";
 import { TutorialHost } from "../TutorialHost";
 
 // setupTests.ts renders the Chinese copy for every t() call.
@@ -21,12 +28,16 @@ const zh = (key: string) => translations[key].zh;
 describe("TutorialHost", () => {
   beforeEach(() => {
     localStorage.clear();
+    resetDomainRegistryForTests({ keepLoaders: true });
     useTutorialStore.setState({ phase: "idle", stepIndex: 0, trigger: "auto", startedAtMs: null });
   });
 
   afterEach(() => {
     cleanup();
+    resetDomainRegistryForTests();
+    registerDomainLoaders(DEFAULT_DOMAIN_LOADERS);
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it("restores the workspace left by a tour interrupted by a reload", () => {
@@ -156,5 +167,68 @@ describe("TutorialHost", () => {
     const body = screen.getByTestId("tutorial-welcome-body");
     expect(body).toHaveClass("overflow-y-auto", "min-h-0");
     expect(body.contains(screen.getByText(zh("tutorial_welcome_start")))).toBe(false);
+  });
+
+  it("isolates first-run welcome chunk failure, keeps app shell mounted, retries, and exits without marking completed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let attempts = 0;
+    registerDomainLoaders({
+      settingsTools: () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return Promise.reject(new Error("settingsTools chunk failed"));
+        }
+        return DEFAULT_DOMAIN_LOADERS.settingsTools();
+      },
+    });
+
+    render(
+      <div>
+        <header data-testid="app-header-shell">Lumina Header</header>
+        <TutorialHost canAutoOffer />
+      </div>,
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(zh("tutorial_load_failed"));
+    expect(screen.getByTestId("app-header-shell")).toBeInTheDocument();
+    expect(readTutorialProgress()).toBeNull();
+
+    // Retry recovers and mounts welcome dialog
+    fireEvent.click(screen.getByRole("button", { name: zh("resources_retry") }));
+    expect(await screen.findByTestId("tutorial-welcome-dialog")).toBeInTheDocument();
+    expect(attempts).toBe(2);
+  });
+
+  it("isolates manual startTour + simultaneous settings failure and restores workspace on exit without marking completed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    useWidgetStore.setState({ activeTab: "converter", activeConverterSubTab: "core" });
+
+    registerDomainLoaders({
+      settingsTools: () => Promise.reject(new Error("settingsTools offline")),
+    });
+
+    render(
+      <div>
+        <header data-testid="app-header-shell">Lumina Header</header>
+        <main>
+          <LazyDomainBoundary domain="settingsTools" resetKey="settings" variant="panel">
+            <LazySettingsPanel />
+          </LazyDomainBoundary>
+        </main>
+        <TutorialHost canAutoOffer={false} />
+      </div>,
+    );
+
+    useTutorialStore.getState().startTour("manual");
+
+    const exitBtn = await screen.findByRole("button", { name: zh("tutorial_exit_restore") });
+    expect(screen.getByTestId("app-header-shell")).toBeInTheDocument();
+    expect(useTutorialStore.getState().phase).toBe("touring");
+
+    fireEvent.click(exitBtn);
+
+    expect(useTutorialStore.getState().phase).toBe("idle");
+    expect(useWidgetStore.getState().activeTab).toBe("converter");
+    expect(readTutorialProgress()).toBeNull();
   });
 });

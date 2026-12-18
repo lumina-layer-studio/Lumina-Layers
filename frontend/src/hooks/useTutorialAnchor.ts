@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { TutorialRect } from "../components/tutorial/tutorialPlacement";
+import { isAnyDomainLoading } from "../domains/loaderRegistry";
 
 export type TutorialAnchorStatus = "searching" | "found" | "missing";
 
@@ -96,25 +97,35 @@ export function useTutorialAnchor(
     }
 
     setState({ status: "searching", rect: null });
-    const startedAt = performance.now();
+    let settledAt = performance.now();
     let scrolled = false;
     let lastStatus: TutorialAnchorStatus = "searching";
     let lastRect: TutorialRect | null = null;
     let frame = 0;
 
     const tick = () => {
+      const now = performance.now();
       const found = findVisibleRect(candidates);
       if (found && !scrolled) {
         scrolled = true;
         found.element.scrollIntoView?.({ block: "nearest", inline: "nearest" });
       }
 
+      // While a lazy business-domain chunk is actively loading, keep waiting
+      // in "searching" instead of prematurely falling back to "missing".
+      const domainLoading = isAnyDomainLoading();
+      if (domainLoading && !found && lastStatus !== "found") {
+        settledAt = now;
+      }
+
       const nextRect = found ? found.rect : null;
       const nextStatus: TutorialAnchorStatus = found
         ? "found"
-        : lastStatus === "found" || performance.now() - startedAt >= TUTORIAL_ANCHOR_TIMEOUT_MS
-          ? "missing"
-          : "searching";
+        : domainLoading && lastStatus !== "found"
+          ? "searching"
+          : lastStatus === "found" || now - settledAt >= TUTORIAL_ANCHOR_TIMEOUT_MS
+            ? "missing"
+            : "searching";
 
       if (nextStatus !== lastStatus || !sameRect(nextRect, lastRect)) {
         lastStatus = nextStatus;

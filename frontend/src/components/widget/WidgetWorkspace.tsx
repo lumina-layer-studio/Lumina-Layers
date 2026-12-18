@@ -8,7 +8,7 @@
  * 在拖拽结束时计算吸附，并管理 z-index 分层以与 Three.js 共存。
  */
 
-import { lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   DndContext,
   DragOverlay,
@@ -33,50 +33,22 @@ import AdvancedSettingsWidgetContent from './AdvancedSettingsWidgetContent';
 import ActionBarWidgetContent from './ActionBarWidgetContent';
 import { LazyDomainBoundary } from '../LazyDomainBoundary';
 import { ConverterDropIntentBanner, useConverterDropRouting } from '../../hooks/useConverterDropRouting';
-
-const loadConverterAdvanced = () => import('../../domains/converterAdvanced');
-const loadCalibrationDomain = () => import('../../domains/calibration');
-const loadLutDomain = () => import('../../domains/lut');
-
-const ModelSurfaceSettingsWidgetContent = lazy(() =>
-  loadConverterAdvanced().then((m) => ({ default: m.ModelSurfaceSettingsWidgetContent })),
-);
-const ReliefSettingsWidgetContent = lazy(() =>
-  loadConverterAdvanced().then((m) => ({ default: m.ReliefSettingsWidgetContent })),
-);
-const OutlineSettingsWidgetContent = lazy(() =>
-  loadConverterAdvanced().then((m) => ({ default: m.OutlineSettingsWidgetContent })),
-);
-const CloisonneSettingsWidgetContent = lazy(() =>
-  loadConverterAdvanced().then((m) => ({ default: m.CloisonneSettingsWidgetContent })),
-);
-const CoatingSettingsWidgetContent = lazy(() =>
-  loadConverterAdvanced().then((m) => ({ default: m.CoatingSettingsWidgetContent })),
-);
-const KeychainLoopWidgetContent = lazy(() =>
-  loadConverterAdvanced().then((m) => ({ default: m.KeychainLoopWidgetContent })),
-);
-const FridgeMagnetSettingsWidgetContent = lazy(() =>
-  loadConverterAdvanced().then((m) => ({ default: m.FridgeMagnetSettingsWidgetContent })),
-);
-const PuzzleSettingsWidgetContent = lazy(() =>
-  loadConverterAdvanced().then((m) => ({ default: m.PuzzleSettingsWidgetContent })),
-);
-const CalibrationWidgetContent = lazy(() =>
-  loadCalibrationDomain().then((m) => ({ default: m.CalibrationWidgetContent })),
-);
-const ExtractorWidgetContent = lazy(() =>
-  loadCalibrationDomain().then((m) => ({ default: m.ExtractorWidgetContent })),
-);
-const LutManagerWidgetContent = lazy(() =>
-  loadLutDomain().then((m) => ({ default: m.LutManagerWidgetContent })),
-);
-const FiveColorWidgetContent = lazy(() =>
-  loadLutDomain().then((m) => ({ default: m.FiveColorWidgetContent })),
-);
-const Color2DOverlay = lazy(() =>
-  loadConverterAdvanced().then((m) => ({ default: m.Color2DOverlay })),
-);
+import {
+  LazyCalibrationWidgetContent,
+  LazyCloisonneSettingsWidgetContent,
+  LazyCoatingSettingsWidgetContent,
+  LazyColor2DOverlay,
+  LazyExtractorWidgetContent,
+  LazyFiveColorWidgetContent,
+  LazyFridgeMagnetSettingsWidgetContent,
+  LazyKeychainLoopWidgetContent,
+  LazyLutManagerWidgetContent,
+  LazyModelSurfaceSettingsWidgetContent,
+  LazyOutlineSettingsWidgetContent,
+  LazyPuzzleSettingsWidgetContent,
+  LazyReliefSettingsWidgetContent,
+} from '../lazyDomains';
+import type { DomainId } from '../../domains/loaderRegistry';
 import { useConverterDataInit } from '../../hooks/useConverterDataInit';
 import { useWorkspaceMode } from '../../hooks/useWorkspaceMode';
 import { useI18n } from '../../i18n/context';
@@ -90,20 +62,35 @@ import { useShallow } from 'zustand/react/shallow';
  */
 const WIDGET_CONTENT_MAP: Record<WidgetId, ComponentType> = {
   'basic-settings': BasicSettingsWidgetContent,
-  'model-surface-settings': ModelSurfaceSettingsWidgetContent,
+  'model-surface-settings': LazyModelSurfaceSettingsWidgetContent,
   'advanced-settings': AdvancedSettingsWidgetContent,
-  'relief-settings': ReliefSettingsWidgetContent,
-  'outline-settings': OutlineSettingsWidgetContent,
-  'cloisonne-settings': CloisonneSettingsWidgetContent,
-  'coating-settings': CoatingSettingsWidgetContent,
-  'keychain-loop': KeychainLoopWidgetContent,
-  'fridge-magnet-settings': FridgeMagnetSettingsWidgetContent,
-  'puzzle-settings': PuzzleSettingsWidgetContent,
+  'relief-settings': LazyReliefSettingsWidgetContent,
+  'outline-settings': LazyOutlineSettingsWidgetContent,
+  'cloisonne-settings': LazyCloisonneSettingsWidgetContent,
+  'coating-settings': LazyCoatingSettingsWidgetContent,
+  'keychain-loop': LazyKeychainLoopWidgetContent,
+  'fridge-magnet-settings': LazyFridgeMagnetSettingsWidgetContent,
+  'puzzle-settings': LazyPuzzleSettingsWidgetContent,
   'action-bar': ActionBarWidgetContent,
-  'calibration': CalibrationWidgetContent,
-  'extractor': ExtractorWidgetContent,
-  'lut-manager': LutManagerWidgetContent,
-  'five-color': FiveColorWidgetContent,
+  'calibration': LazyCalibrationWidgetContent,
+  'extractor': LazyExtractorWidgetContent,
+  'lut-manager': LazyLutManagerWidgetContent,
+  'five-color': LazyFiveColorWidgetContent,
+};
+
+const WIDGET_DOMAIN_MAP: Partial<Record<WidgetId, DomainId>> = {
+  'model-surface-settings': 'converterAdvanced',
+  'relief-settings': 'converterAdvanced',
+  'outline-settings': 'converterAdvanced',
+  'cloisonne-settings': 'converterAdvanced',
+  'coating-settings': 'converterAdvanced',
+  'keychain-loop': 'converterAdvanced',
+  'fridge-magnet-settings': 'converterAdvanced',
+  'puzzle-settings': 'converterAdvanced',
+  'calibration': 'calibration',
+  'extractor': 'calibration',
+  'lut-manager': 'lut',
+  'five-color': 'lut',
 };
 
 interface InsertPreviewState {
@@ -129,6 +116,7 @@ export function WidgetWorkspace({ children }: WidgetWorkspaceProps) {
   const activeTab = useWidgetStore((s) => s.activeTab);
   const activeConverterSubTab = useWidgetStore((s) => s.activeConverterSubTab);
   const color2DOverlayOpen = useWidgetStore((s) => s.color2DOverlayOpen);
+  const closeColor2DOverlay = useWidgetStore((s) => s.closeColor2DOverlay);
 
   // Always render converter widgets only; other tabs have their own
   // page-level rendering and do not use the widget dock system.
@@ -622,8 +610,14 @@ export function WidgetWorkspace({ children }: WidgetWorkspaceProps) {
           {/* 2D Color Overlay — z-[45], above docks, covers 3D scene */}
           <AnimatePresence>
             {color2DOverlayOpen && (
-              <LazyDomainBoundary variant="overlay">
-                <Color2DOverlay />
+              <LazyDomainBoundary
+                domain="converterAdvanced"
+                resetKey="color-2d-overlay"
+                variant="overlay"
+                onDismiss={closeColor2DOverlay}
+                dismissLabel={t("common_close")}
+              >
+                <LazyColor2DOverlay />
               </LazyDomainBoundary>
             )}
           </AnimatePresence>
@@ -665,7 +659,11 @@ export function WidgetWorkspace({ children }: WidgetWorkspaceProps) {
                     dockOffsetX={0}
                     width={widgetWidth}
                   >
-                    <LazyDomainBoundary resetKey={config.id} variant="widget">
+                    <LazyDomainBoundary
+                      domain={WIDGET_DOMAIN_MAP[config.id]}
+                      resetKey={config.id}
+                      variant="widget"
+                    >
                       <ContentComponent />
                     </LazyDomainBoundary>
                   </WidgetPanel>
@@ -701,7 +699,11 @@ export function WidgetWorkspace({ children }: WidgetWorkspaceProps) {
                     dockOffsetX={rightDockOffset}
                     width={widgetWidth}
                   >
-                    <LazyDomainBoundary resetKey={config.id} variant="widget">
+                    <LazyDomainBoundary
+                      domain={WIDGET_DOMAIN_MAP[config.id]}
+                      resetKey={config.id}
+                      variant="widget"
+                    >
                       <ContentComponent />
                     </LazyDomainBoundary>
                   </WidgetPanel>

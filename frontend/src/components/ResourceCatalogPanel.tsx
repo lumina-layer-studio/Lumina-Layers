@@ -1,5 +1,5 @@
 import type { PersonalFilter } from "../api/community";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ResourceKind, ResourceSource } from "../api/resources";
 import { useResourceStore } from "../stores/resourceStore";
 import MaterialCloudSyncPanel from "./MaterialCloudSyncPanel";
@@ -18,6 +18,7 @@ export default function ResourceCatalogPanel({
   hideSourceBar = false,
   onQueryChange,
   onInstalled,
+  onSearchInputReady,
 }: {
   kind: ResourceKind;
   initialSource?: ResourceSource;
@@ -26,7 +27,9 @@ export default function ResourceCatalogPanel({
   hideSourceBar?: boolean;
   onQueryChange?: (query: string) => void;
   onInstalled?: () => void | Promise<unknown>;
+  onSearchInputReady?: (input: HTMLInputElement | null) => void;
 }) {
+  const containerRef = useRef<HTMLDivElement>(null);
   const [pickerSource, setPickerSource] = useState(initialSource);
   const [sourceOpen, setSourceOpen] = useState(false);
   const [query, setQuery] = useState(initialQuery);
@@ -60,13 +63,20 @@ export default function ResourceCatalogPanel({
   const hasOffline = Boolean(library?.seed.available);
   const isDisabled = library?.configured === false;
   const active = hasOffline && isDisabled ? "offline" : source;
+
+  useEffect(() => {
+    if (!onSearchInputReady) return;
+    const input = containerRef.current?.querySelector<HTMLInputElement>('input[type="search"]') ?? null;
+    onSearchInputReady(input);
+  }, [onSearchInputReady, active, kind, generation]);
+
   const openSourceSettings = () => {
     if (hideSourceBar) setSourceDialogKind(kind);
     else setSourceOpen(true);
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div ref={containerRef} className="flex h-full min-h-0 flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       {!hideSourceBar && (
         <ResourceCatalogSourceControls
           kind={kind}

@@ -55,6 +55,11 @@ interface TutorialState {
    * 恢复因刷新而中断的引导留下的工作区改动。
    */
   recoverInterruptedTour: () => void;
+  /**
+   * Abort tutorial cleanly when its lazy chunk fails to load: restores the
+   * user's workspace and returns to idle WITHOUT recording completion or skip.
+   */
+  abortOnLoadError: () => void;
 }
 
 const TOTAL_STEPS = TUTORIAL_STEPS.length;
@@ -367,6 +372,14 @@ export const useTutorialStore = create<TutorialState>()((set, get) => {
         return;
       }
       restoreWorkspace();
+    },
+
+    abortOnLoadError: () => {
+      if (get().phase === "idle") {
+        return;
+      }
+      restoreWorkspace();
+      set({ phase: "idle", stepIndex: 0, startedAtMs: null });
     },
   };
 });

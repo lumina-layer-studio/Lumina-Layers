@@ -22,7 +22,8 @@ import Button from "./Button";
 import type { ResourceSource } from "../../api/resources";
 import type { LocalLutVersion } from "../../api/types";
 import { LazyDomainBoundary } from "../LazyDomainBoundary";
-import { LazyResourceCatalogPanel } from "../lazyDomains";
+import { LazyResourceCatalogPanel, prefetchTab } from "../lazyDomains";
+import { useCloudSearchFocusHandoff } from "../../hooks/useCloudSearchFocusHandoff";
 import ResourceLibraryEmpty from "./ResourceLibraryEmpty";
 import TransientBanner from "./TransientBanner";
 import { useWidgetStore } from "../../stores/widgetStore";
@@ -203,12 +204,13 @@ export default function LutPickerDialog({
     };
   }, [open]);
 
-  // Keyboard: Escape → cancel; Tab → trap focus inside dialog
   useEffect(() => {
-    if (!cloudOpen) return;
-    const timer = window.setTimeout(() => dialogRef.current?.querySelector<HTMLInputElement>('input[type="search"]')?.focus(), 0);
-    return () => window.clearTimeout(timer);
-  }, [cloudOpen]);
+    if (open) prefetchTab("lut-cloud-sync");
+  }, [open]);
+
+  const handleCloudSearchInputReady = useCloudSearchFocusHandoff(open && cloudOpen, dialogRef);
+
+  // Keyboard: Escape → cancel; Tab → trap focus inside dialog
 
   useEffect(() => {
     if (!open) return undefined;
@@ -343,7 +345,7 @@ export default function LutPickerDialog({
           </div>
         </div>
 
-        {cloudOpen ? <div className="min-h-0 flex-1"><LazyDomainBoundary resetKey="lut-picker-cloud" variant="panel"><LazyResourceCatalogPanel kind="luts" initialSource={catalogSource ?? "cloud"} initialPersonalFilter={personalFilter} initialQuery={query} onQueryChange={setQuery} onInstalled={async () => {
+        {cloudOpen ? <div className="min-h-0 flex-1"><LazyDomainBoundary domain="cloudCatalog" resetKey="lut-picker-cloud" variant="panel"><LazyResourceCatalogPanel kind="luts" initialSource={catalogSource ?? "cloud"} initialPersonalFilter={personalFilter} initialQuery={query} onQueryChange={setQuery} onSearchInputReady={handleCloudSearchInputReady} onInstalled={async () => {
           if (onInstalled) await onInstalled();
           else onRefresh();
           setSuccess(t("resources_installed_pick"));

@@ -19,7 +19,6 @@ export default defineConfig({
     copyPublicDir: false,
     rollupOptions: {
       output: {
-        experimentalMinChunkSize: 10_000,
         manualChunks(id) {
           if (id.includes("/node_modules/")) {
             if (/\/node_modules\/(react|react-dom|scheduler|zustand)\//.test(id)) return "vendor-react"
@@ -28,8 +27,12 @@ export default defineConfig({
             if (/\/node_modules\/(fflate|read-excel-file|qrcode|recharts|d3-[^/]+)\//.test(id)) return "vendor-compute"
             return undefined
           }
-          // Keep the shared static dependencies of lazy dialogs out of the entry.
-          if (/\/src\/(i18n\/context|integrations\/electron|hooks\/useDialogFocusTrap|components\/ui\/(Button|CloseButton|Switch))\.tsx?$/.test(id))
+          // Keep Vite's preload helper and the domain loader registry in dialog-shared
+          // so no chunk ever imports from the hashed thin bootstrap entry.
+          if (id.includes("vite/preload-helper"))
+            return "dialog-shared"
+          // Keep the shared static dependencies of lazy dialogs & domain loader out of the entry.
+          if (/\/src\/(i18n\/context|integrations\/electron|hooks\/useDialogFocusTrap|domains\/loaderRegistry|components\/ui\/(Button|CloseButton|Switch))\.tsx?$/.test(id))
             return "dialog-shared"
           // Pure release-notes data: isolate from app shell so UI edits never bust its hash.
           if (/\/src\/data\/announcements\.ts$/.test(id))
@@ -47,11 +50,73 @@ export default defineConfig({
     name: "offline-public-resources",
     apply: "build",
     generateBundle(_, bundle) {
-      const dialog = Object.values(bundle).find(chunk => chunk.type === "chunk" && chunk.name === "AboutDialog")
-      if (dialog?.type === "chunk" && dialog.imports.some(file => {
-        const item = bundle[file]
-        return item?.type === "chunk" && item.isEntry
-      })) this.error("AboutDialog must not depend on the hashed application entry")
+      const chunks = Object.values(bundle).filter(
+        (item): item is Extract<typeof item, { type: "chunk" }> => item.type === "chunk",
+      )
+      const entryFiles = new Set(chunks.filter((c) => c.isEntry).map((c) => c.fileName))
+      const appShellChunk = chunks.find((c) => c.name === "bootstrapApp")
+      const isolatedChunkNames = new Set([
+        "AboutDialog",
+        "announcements-data",
+        "converter3d",
+        "modelSurface3d",
+        "converterAdvanced",
+        "materials",
+        "calibration",
+        "lut",
+        "cloudCatalog",
+        "workshop",
+        "settingsTools",
+      ])
+
+      const collectStaticImports = (startFile: string): Set<string> => {
+        const visited = new Set<string>()
+        const stack = [startFile]
+        while (stack.length > 0) {
+          const current = stack.pop()!
+          const item = bundle[current]
+          if (!item || item.type !== "chunk") continue
+          for (const imp of item.imports) {
+            if (!visited.has(imp)) {
+              visited.add(imp)
+              stack.push(imp)
+            }
+          }
+        }
+        return visited
+      }
+
+      // 1. No non-entry chunk may statically depend (directly or transitively) on any entry chunk.
+      for (const chunk of chunks) {
+        if (chunk.isEntry) continue
+        const staticClosure = collectStaticImports(chunk.fileName)
+        for (const entryFile of entryFiles) {
+          if (staticClosure.has(entryFile)) {
+            this.error(
+              `Chunk "${chunk.name}" (${chunk.fileName}) must not statically depend on hashed entry "${entryFile}"`,
+            )
+          }
+        }
+      }
+
+      // 2. No isolated business domain / dialog / data chunk may statically depend on bootstrapApp.
+      if (appShellChunk) {
+        const appShellStaticClosure = collectStaticImports(appShellChunk.fileName)
+        for (const chunk of chunks) {
+          if (!isolatedChunkNames.has(chunk.name)) continue
+          const staticClosure = collectStaticImports(chunk.fileName)
+          if (staticClosure.has(appShellChunk.fileName)) {
+            this.error(
+              `Isolated chunk "${chunk.name}" (${chunk.fileName}) must not statically depend on app shell "${appShellChunk.fileName}"`,
+            )
+          }
+          if (appShellStaticClosure.has(chunk.fileName)) {
+            this.error(
+              `App shell "${appShellChunk.fileName}" must not statically import isolated chunk "${chunk.name}" (${chunk.fileName})`,
+            )
+          }
+        }
+      }
     },
     writeBundle({ dir }) {
       // The desktop packager stages public/fonts separately, including licenses.

@@ -575,24 +575,39 @@ def validate_material_bundle_archive(*, archive_path: str) -> dict[str, Any]:
 def _local_material_content_hash(
     material_dir: Path,
     archive_payload: dict[str, Any],
+    *,
+    archive_bytes: bytes | None = None,
+    stage_a_bytes: bytes | None = None,
+    stage_a_path: Path | None = None,
 ) -> str | None:
     archive_path = material_dir / "material.json"
-    try:
-        stage_a_path = material_files._resolve_stage_a_params_path(material_dir, archive_payload)
-    except ValueError:
-        return None
-    if not archive_path.is_file() or not stage_a_path.is_file():
-        return None
+    if stage_a_path is None:
+        try:
+            stage_a_path = material_files._resolve_stage_a_params_path(material_dir, archive_payload)
+        except ValueError:
+            return None
+    if archive_bytes is None:
+        if not archive_path.is_file():
+            return None
+        archive_sha = _sha256_file(archive_path)
+    else:
+        archive_sha = _sha256_bytes(archive_bytes)
+    if stage_a_bytes is None:
+        if not stage_a_path.is_file():
+            return None
+        stage_a_sha = _sha256_file(stage_a_path)
+    else:
+        stage_a_sha = _sha256_bytes(stage_a_bytes)
     file_records = [
         {
             "path": archive_path.name,
             "role": "material_archive",
-            "sha256": _sha256_file(archive_path),
+            "sha256": archive_sha,
         },
         {
             "path": stage_a_path.name,
             "role": "stage_a_parameters",
-            "sha256": _sha256_file(stage_a_path),
+            "sha256": stage_a_sha,
         },
     ]
     return _material_content_hash_from_file_records(file_records)

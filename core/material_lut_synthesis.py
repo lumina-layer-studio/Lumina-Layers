@@ -312,6 +312,10 @@ def _resolve_material_export_identity(
     e_vec: np.ndarray,
     k_vec: np.ndarray,
     white_c0: np.ndarray,
+    archive_bytes: bytes | None = None,
+    stage_a_bytes: bytes | None = None,
+    stage_a_path: Path | None = None,
+    include_profile_snapshot: bool = True,
 ) -> MaterialExportIdentity:
     """Capture real revision identity and shareable Stage A snapshot at load time.
 
@@ -322,7 +326,13 @@ def _resolve_material_export_identity(
     """
     from core.single_stage import material_files, material_package, material_sync
 
-    content_hash = material_package._local_material_content_hash(material_dir, archive)
+    content_hash = material_package._local_material_content_hash(
+        material_dir,
+        archive,
+        archive_bytes=archive_bytes,
+        stage_a_bytes=stage_a_bytes,
+        stage_a_path=stage_a_path,
+    )
     if content_hash is not None and not _CONTENT_HASH_RE.fullmatch(content_hash):
         content_hash = None
 
@@ -343,24 +353,28 @@ def _resolve_material_export_identity(
             candidates_by_key: dict[tuple[str, str], tuple[str | None, bool, bool]] = {}
 
             def _record_sync_candidate(
-                cand_mid: str,
-                cand_rev: str,
+                cand_mid: Any,
+                cand_rev: Any,
                 raw_entry: dict[str, Any],
                 *,
                 authoritative: bool,
             ) -> None:
-                if not cand_mid or not cand_rev:
+                if (
+                    not isinstance(cand_mid, str)
+                    or not isinstance(cand_rev, str)
+                    or not cand_mid.strip()
+                    or not cand_rev.strip()
+                ):
                     return
                 if material_sync._material_sync_signature(raw_entry) != (normalized_dir, content_hash):
                     return
-                raw_pkg_sha = str(raw_entry.get("package_sha256") or "").strip().lower().removeprefix("sha256:")
-                pkg_sha_trusted = (
-                    raw_entry.get("package_sha256_verified") is True
-                    or (
-                        raw_entry.get("package_sha256_verified") is not False
-                        and raw_entry.get("verified_public_catalog") is not False
-                    )
+                raw_pkg_val = raw_entry.get("package_sha256")
+                raw_pkg_sha = (
+                    raw_pkg_val.strip().lower().removeprefix("sha256:")
+                    if isinstance(raw_pkg_val, str)
+                    else ""
                 )
+                pkg_sha_trusted = raw_entry.get("package_sha256_verified") is True
                 cand_pkg_sha = (
                     raw_pkg_sha
                     if pkg_sha_trusted and _PACKAGE_SHA256_RE.fullmatch(raw_pkg_sha)
@@ -369,8 +383,24 @@ def _resolve_material_export_identity(
                 cand_deny = material_sync.has_explicit_profile_export_denial(raw_entry)
                 cand_public = material_sync.is_verified_public_catalog_revision(raw_entry)
                 key = (cand_mid, cand_rev)
-                if authoritative or key not in candidates_by_key:
-                    candidates_by_key[key] = (cand_pkg_sha, cand_public, cand_deny)
+                existing = candidates_by_key.get(key)
+                if existing is None:
+                    candidates_by_key[key] = (cand_pkg_sha, cand_public and not cand_deny, cand_deny)
+                else:
+                    prev_pkg_sha, prev_public, prev_deny = existing
+                    merged_deny = bool(prev_deny or cand_deny)
+                    if authoritative:
+                        candidates_by_key[key] = (
+                            cand_pkg_sha,
+                            False if merged_deny else cand_public,
+                            merged_deny,
+                        )
+                    else:
+                        candidates_by_key[key] = (
+                            prev_pkg_sha,
+                            False if merged_deny else prev_public,
+                            merged_deny,
+                        )
 
             # First scan full revision history so historical revisions (e.g. h1 alongside h2) resolve.
             revisions_map = sync_index.get("revisions")
@@ -378,22 +408,27 @@ def _resolve_material_export_identity(
                 for candidate_id, rev_entries in revisions_map.items():
                     if not isinstance(rev_entries, dict):
                         continue
-                    cand_mid = str(candidate_id or "").strip()
                     for rev_key, raw_entry in rev_entries.items():
                         if not isinstance(raw_entry, dict):
                             continue
-                        cand_rev = str(raw_entry.get("revision_id") or rev_key or "").strip()
-                        _record_sync_candidate(cand_mid, cand_rev, raw_entry, authoritative=False)
+                        raw_rev = raw_entry.get("revision_id")
+                        if raw_rev is None:
+                            raw_rev = rev_key
+                        _record_sync_candidate(candidate_id, raw_rev, raw_entry, authoritative=False)
 
-            # Overlay live installed entries as authoritative for the currently installed revision.
+            # Overlay live installed entries as authoritative for the currently installed revision,
+            # while preserving any explicit denial from historical revision records.
             installed = sync_index.get("installed")
             if isinstance(installed, dict):
                 for candidate_id, raw_entry in installed.items():
                     if not isinstance(raw_entry, dict):
                         continue
-                    cand_mid = str(candidate_id or "").strip()
-                    cand_rev = str(raw_entry.get("revision_id") or "").strip()
-                    _record_sync_candidate(cand_mid, cand_rev, raw_entry, authoritative=True)
+                    _record_sync_candidate(
+                        candidate_id,
+                        raw_entry.get("revision_id"),
+                        raw_entry,
+                        authoritative=True,
+                    )
 
             if len(candidates_by_key) == 1:
                 (material_id, revision_id), (package_sha256, is_public_catalog, sync_explicit_deny) = next(
@@ -401,51 +436,57 @@ def _resolve_material_export_identity(
                 )
 
     # 2. Fall back to explicit material_id / revision_id stored directly in material.json.
-    # Never trust unverified local package_sha256 from material.json.
+    # Preserve raw type and exact text (no str()/strip() coercion) so non-strings and control chars
+    # are never rewritten into valid IDs. Never trust unverified local package_sha256.
     if material_id is None or revision_id is None:
-        raw_mid = str(archive.get("material_id") or "").strip()
-        raw_rev = str(archive.get("revision_id") or "").strip()
-        if raw_mid and raw_rev:
+        raw_mid = archive.get("material_id")
+        raw_rev = archive.get("revision_id")
+        if (
+            isinstance(raw_mid, str)
+            and isinstance(raw_rev, str)
+            and raw_mid.strip()
+            and raw_rev.strip()
+        ):
             material_id = raw_mid
             revision_id = raw_rev
 
-    # 3. Multi-channel guard: if Stage A defines multiple channels without an explicit
-    # target channel selection, disable optical profile snapshot export and warn.
+    # 3. Optional Stage A optical profile snapshot (skipped entirely when export is disabled).
     profile_disabled_reason: str | None = None
-    channels = (
-        stage_a.get("parameters", {}).get("channels")
-        if isinstance(stage_a, dict) and isinstance(stage_a.get("parameters"), dict)
-        else None
-    )
-    has_ambiguous_multi_channel = isinstance(channels, list) and len(channels) > 1
-    if has_ambiguous_multi_channel:
-        profile_disabled_reason = "ambiguous_multi_channel"
-        _log.warning(
-            "Disabled Stage A optical profile snapshot export for material %r: "
-            "archive defines %d channels without explicit channel selection",
-            directory_name,
-            len(channels),
-        )
-
-    black_c0 = None if has_ambiguous_multi_channel else _extract_optional_black_c0(stage_a)
-    if black_c0 is None and profile_disabled_reason is None:
-        profile_disabled_reason = "missing_or_invalid_black_c0"
     profile: StageAOpticalProfile | None = None
-    if black_c0 is not None:
-        profile = StageAOpticalProfile(
-            E=(float(e_vec[0]), float(e_vec[1]), float(e_vec[2])),
-            k_per_mm=(float(k_vec[0]), float(k_vec[1]), float(k_vec[2])),
-            white_c0=(float(white_c0[0]), float(white_c0[1]), float(white_c0[2])),
-            black_c0=black_c0,
+    has_ambiguous_multi_channel = False
+    if include_profile_snapshot:
+        # Multi-channel guard: if Stage A defines multiple channels without an explicit
+        # target channel selection, disable optical profile snapshot export and warn.
+        channels = (
+            stage_a.get("parameters", {}).get("channels")
+            if isinstance(stage_a, dict) and isinstance(stage_a.get("parameters"), dict)
+            else None
         )
+        has_ambiguous_multi_channel = isinstance(channels, list) and len(channels) > 1
+        if has_ambiguous_multi_channel:
+            profile_disabled_reason = "ambiguous_multi_channel"
+            _log.warning(
+                "Disabled Stage A optical profile snapshot export for material %r: "
+                "archive defines %d channels without explicit channel selection",
+                directory_name,
+                len(channels),
+            )
 
-    archive_visibility = str(archive.get("visibility") or "").strip().lower()
-    explicit_deny = (
-        sync_explicit_deny
-        or archive_visibility == "private"
-        or archive.get("public") is False
-        or archive.get("allow_3mf_profile_export") is False
-    )
+        black_c0 = None if has_ambiguous_multi_channel else _extract_optional_black_c0(stage_a)
+        if black_c0 is None and profile_disabled_reason is None:
+            profile_disabled_reason = "missing_or_invalid_black_c0"
+        if black_c0 is not None:
+            profile = StageAOpticalProfile(
+                E=(float(e_vec[0]), float(e_vec[1]), float(e_vec[2])),
+                k_per_mm=(float(k_vec[0]), float(k_vec[1]), float(k_vec[2])),
+                white_c0=(float(white_c0[0]), float(white_c0[1]), float(white_c0[2])),
+                black_c0=black_c0,
+            )
+    else:
+        profile_disabled_reason = "metadata_export_disabled"
+
+    archive_explicit_deny = material_sync.has_explicit_profile_export_denial(archive)
+    explicit_deny = sync_explicit_deny or archive_explicit_deny
     explicit_share = bool(
         not explicit_deny
         and (
@@ -481,6 +522,7 @@ def load_material_params(
     directory_name: str,
     *,
     materials_dir: str | None = None,
+    include_profile_snapshot: bool = True,
 ) -> MaterialParams:
     """Load a saved material archive and extract Beer-Lambert parameters.
     加载保存的耗材档案并提取 Beer-Lambert 参数。
@@ -489,6 +531,9 @@ def load_material_params(
         directory_name: Name of the material directory under ``materials/``.
             (materials/ 下的耗材目录名)
         materials_dir: Override materials root path. (可选的材料根目录覆盖)
+        include_profile_snapshot: When ``False``, skip optional optical profile
+            snapshot extraction (e.g. ``black_c0``) while still capturing revision
+            lock identity fields.
 
     Returns:
         MaterialParams with E, k, C0_white vectors loaded.
@@ -516,20 +561,28 @@ def load_material_params(
     if not archive_path.exists():
         raise FileNotFoundError(f"material.json not found in {directory_name}")
 
-    archive = material_files._load_json_object(
-        archive_path,
-        f"Material '{directory_name}' has an unreadable material.json. Import a complete material archive.",
+    archive_error = (
+        f"Material '{directory_name}' has an unreadable material.json. "
+        "Import a complete material archive."
     )
+    try:
+        archive_bytes = archive_path.read_bytes()
+        archive = json.loads(archive_bytes.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(archive_error) from exc
+    if not isinstance(archive, dict):
+        raise ValueError(archive_error)
     material_name = str(archive.get("material_name") or directory_name)
 
-    # Load stage_A_parameters.json for E and k
+    # Load stage_A_parameters.json bytes once for both solver validation and content_hash.
     stage_a_path = _resolve_stage_a_params_path(
         material_dir,
         archive,
         material_label=directory_name,
     )
     try:
-        stage_a = json.loads(stage_a_path.read_text(encoding="utf-8"))
+        stage_a_bytes = stage_a_path.read_bytes()
+        stage_a = json.loads(stage_a_bytes.decode("utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise _stage_a_params_file_error(directory_name) from exc
     E, k, C0_white = validate_stage_a_solver_parameters(
@@ -557,6 +610,10 @@ def load_material_params(
         e_vec=E,
         k_vec=k,
         white_c0=C0_white,
+        archive_bytes=archive_bytes,
+        stage_a_bytes=stage_a_bytes,
+        stage_a_path=stage_a_path,
+        include_profile_snapshot=include_profile_snapshot,
     )
 
     return MaterialParams(
@@ -596,6 +653,7 @@ def load_multiple_materials(
     directory_names: list[str],
     *,
     materials_dir: str | None = None,
+    include_profile_snapshot: bool = True,
 ) -> list[MaterialParams]:
     """Load multiple material archives by directory name.
     批量加载耗材档案。
@@ -603,6 +661,7 @@ def load_multiple_materials(
     Args:
         directory_names: List of material directory names. (耗材目录名列表)
         materials_dir: Override materials root path. (可选的材料根目录覆盖)
+        include_profile_snapshot: Forwarded to :func:`load_material_params`.
 
     Returns:
         List of MaterialParams in the same order. (按顺序的耗材参数列表)
@@ -611,7 +670,13 @@ def load_multiple_materials(
         raise ValueError("At least one material must be selected")
     materials = []
     for dir_name in directory_names:
-        materials.append(load_material_params(dir_name, materials_dir=materials_dir))
+        materials.append(
+            load_material_params(
+                dir_name,
+                materials_dir=materials_dir,
+                include_profile_snapshot=include_profile_snapshot,
+            )
+        )
     return materials
 
 
@@ -688,7 +753,11 @@ def refresh_material_export_identity_live(
                         matched_entries.append(rev_entry)
             if isinstance(installed, dict):
                 inst_entry = installed.get(identity.material_id)
-                if isinstance(inst_entry, dict) and str(inst_entry.get("revision_id") or "").strip() == identity.revision_id:
+                if (
+                    isinstance(inst_entry, dict)
+                    and isinstance(inst_entry.get("revision_id"), str)
+                    and inst_entry.get("revision_id") == identity.revision_id
+                ):
                     matched_entries.append(inst_entry)
         elif identity.source_slot_key and identity.content_hash:
             try:
@@ -729,12 +798,7 @@ def refresh_material_export_identity_live(
                     "Material archive unreadable during live permission re-check",
                 )
                 found_live_evidence = True
-                archive_visibility = str(archive.get("visibility") or "").strip().lower()
-                live_archive_deny = (
-                    archive_visibility == "private"
-                    or archive.get("public") is False
-                    or archive.get("allow_3mf_profile_export") is False
-                )
+                live_archive_deny = material_sync.has_explicit_profile_export_denial(archive)
                 live_explicit_share = bool(
                     not live_archive_deny
                     and (

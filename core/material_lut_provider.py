@@ -131,6 +131,8 @@ def _material_archive_state(
 def _materials_key(
     directory_names: list[str],
     materials_dir: str | None,
+    *,
+    include_profile_snapshot: bool = True,
 ) -> tuple:
     """Build the memo key for a material-load request.
     为一次耗材加载请求构建 memo 键，直接比较档案内容。
@@ -138,6 +140,7 @@ def _materials_key(
     return (
         str(materials_dir or ""),
         tuple(directory_names),
+        bool(include_profile_snapshot),
         _material_archive_state(directory_names, materials_dir),
     )
 
@@ -147,6 +150,7 @@ def load_materials(
     *,
     materials_dir: str | None = None,
     use_cache: bool = True,
+    include_profile_snapshot: bool = True,
 ) -> list[MaterialParams]:
     """Load material archives for the hot path (memoized).
     为热路径加载耗材档案（带 memo 缓存）。
@@ -163,6 +167,8 @@ def load_materials(
             (按用户选择顺序的耗材目录名)
         materials_dir: Optional materials root override. (可选耗材根目录覆盖)
         use_cache: Set ``False`` to bypass and refresh the memo. (是否使用缓存)
+        include_profile_snapshot: Set ``False`` to skip optional optical profile
+            snapshot parsing when 3MF metadata export is disabled or out of scope.
 
     Returns:
         list[MaterialParams]: Loaded material parameters in order. (按序的耗材参数)
@@ -172,7 +178,15 @@ def load_materials(
     from core.single_stage.material_files import PROJECT_MATERIALS_INDEX
 
     isolated = materials_dir and (Path(materials_dir) / PROJECT_MATERIALS_INDEX).is_file()
-    key = None if isolated else _materials_key(directory_names, materials_dir)
+    key = (
+        None
+        if isolated
+        else _materials_key(
+            directory_names,
+            materials_dir,
+            include_profile_snapshot=include_profile_snapshot,
+        )
+    )
     if use_cache and key is not None:
         with _materials_lock:
             cached = _materials_memo.get(key)
@@ -180,8 +194,11 @@ def load_materials(
             return cached
 
     try:
+        load_kwargs: dict[str, object] = {"materials_dir": materials_dir}
+        if not include_profile_snapshot:
+            load_kwargs["include_profile_snapshot"] = False
         loaded = _material_lut_synthesis.load_multiple_materials(
-            directory_names, materials_dir=materials_dir
+            directory_names, **load_kwargs
         )
     except FileNotFoundError as exc:
         raise MaterialArchiveUnavailableError(

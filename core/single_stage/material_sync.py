@@ -138,7 +138,7 @@ _VERIFIED_PACKAGE_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def has_explicit_profile_export_denial(entry: Mapping[str, Any]) -> bool:
-    """Return True when a sync entry explicitly forbids 3MF optical profile sharing."""
+    """Return True when a sync entry or material archive explicitly forbids 3MF optical profile sharing."""
     channel = str(entry.get("channel") or "").strip().lower()
     if channel == "private":
         return True
@@ -151,10 +151,10 @@ def has_explicit_profile_export_denial(entry: Mapping[str, Any]) -> bool:
 
 
 def is_verified_public_catalog_revision(entry: Mapping[str, Any]) -> bool:
-    """Return True only for verified public catalog revisions without private/deny flags."""
+    """Return True only for affirmatively verified public catalog revisions without private/deny flags."""
     if has_explicit_profile_export_denial(entry):
         return False
-    if entry.get("verified_public_catalog") is False:
+    if entry.get("verified_public_catalog") is not True:
         return False
     source = str(entry.get("source") or "").strip().lower()
     if source not in {"catalog", "registry_adopted"}:

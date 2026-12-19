@@ -244,7 +244,7 @@ def _check_zip_directory_bounds(
         if eocd_pos < 0 or len(tail) - eocd_pos < 22:
             raise ValidationError("Invalid 3MF ZIP archive: missing EOCD record", code="invalid_zip")
 
-        _disk, _cd_disk, _disk_entries, total_entries, cd_size, cd_offset, _comment_len = struct.unpack(
+        disk_num, cd_disk, disk_entries, total_entries, cd_size, cd_offset, _comment_len = struct.unpack(
             "<HHHHIIH", tail[eocd_pos + 4 : eocd_pos + 22]
         )
 
@@ -252,8 +252,10 @@ def _check_zip_directory_bounds(
         loc_pos = eocd_pos - 20
         has_zip64_locator = loc_pos >= 0 and tail[loc_pos : loc_pos + 4] == _ZIP64_EOCD_LOCATOR_SIG
         if (
-            total_entries == 0xFFFF
-            or _disk_entries == 0xFFFF
+            disk_num == 0xFFFF
+            or cd_disk == 0xFFFF
+            or total_entries == 0xFFFF
+            or disk_entries == 0xFFFF
             or cd_size == 0xFFFFFFFF
             or cd_offset == 0xFFFFFFFF
             or has_zip64_locator
@@ -278,17 +280,41 @@ def _check_zip_directory_bounds(
                     "Invalid 3MF ZIP64 archive: corrupt ZIP64 EOCD record",
                     code="invalid_zip",
                 )
-            z64_total_entries = struct.unpack("<Q", z64[32:40])[0]
-            z64_cd_size = struct.unpack("<Q", z64[40:48])[0]
-            z64_cd_offset = struct.unpack("<Q", z64[48:56])[0]
-            if total_entries == 0xFFFF or z64_total_entries != total_entries:
-                total_entries = z64_total_entries
-            if cd_size == 0xFFFFFFFF or z64_cd_size != cd_size:
-                cd_size = z64_cd_size
-            if cd_offset == 0xFFFFFFFF or z64_cd_offset != cd_offset:
-                cd_offset = z64_cd_offset
+            (
+                z64_disk_num,
+                z64_cd_disk,
+                z64_disk_entries,
+                z64_total_entries,
+                z64_cd_size,
+                z64_cd_offset,
+            ) = struct.unpack("<IIQQQQ", z64[16:56])
+            if disk_entries != 0xFFFF and disk_entries != z64_disk_entries:
+                raise ValidationError(
+                    f"3MF ZIP64 EOCD disk entry count mismatch "
+                    f"(eocd={disk_entries}, zip64={z64_disk_entries})",
+                    code="zip_directory_mismatch",
+                )
+            if total_entries != 0xFFFF and total_entries != z64_total_entries:
+                raise ValidationError(
+                    f"3MF ZIP64 EOCD total entry count mismatch "
+                    f"(eocd={total_entries}, zip64={z64_total_entries})",
+                    code="zip_directory_mismatch",
+                )
+            disk_num = z64_disk_num
+            cd_disk = z64_cd_disk
+            disk_entries = z64_disk_entries
+            total_entries = z64_total_entries
+            cd_size = z64_cd_size
+            cd_offset = z64_cd_offset
 
-        if total_entries > max_entries or cd_size > max_central_dir_bytes:
+        if disk_num != 0 or cd_disk != 0 or disk_entries != total_entries:
+            raise ValidationError(
+                f"3MF ZIP central directory disk/total entry mismatch "
+                f"(disk={disk_num}, cd_disk={cd_disk}, disk_entries={disk_entries}, total_entries={total_entries})",
+                code="zip_directory_mismatch",
+            )
+
+        if total_entries > max_entries or disk_entries > max_entries or cd_size > max_central_dir_bytes:
             raise ValidationError(
                 f"3MF ZIP central directory exceeds safety limits "
                 f"(entries={total_entries}, central_dir_bytes={cd_size})",
@@ -301,7 +327,7 @@ def _check_zip_directory_bounds(
                 code="invalid_zip",
             )
 
-        # Read the bounded central directory and verify actual entries, lengths, and count consistency.
+        # Read the bounded central directory and verify actual entries, lengths, NUL names, and count consistency.
         stream.seek(cd_offset)
         cd_bytes = stream.read(cd_size)
         if not isinstance(cd_bytes, (bytes, bytearray)) or len(cd_bytes) != cd_size:
@@ -327,6 +353,12 @@ def _check_zip_directory_bounds(
                     "Invalid 3MF ZIP archive: central directory entry exceeds directory length",
                     code="invalid_zip",
                 )
+            raw_name_bytes = cd_bytes[pos + 46 : pos + 46 + name_len]
+            if b"\x00" in raw_name_bytes:
+                raise ValidationError(
+                    "Unsafe ZIP member name containing NUL byte in 3MF archive",
+                    code="unsafe_zip_member_path",
+                )
             actual_entries += 1
             if actual_entries > max_entries:
                 raise ValidationError(
@@ -335,10 +367,10 @@ def _check_zip_directory_bounds(
                 )
             pos += entry_len
 
-        if actual_entries != total_entries:
+        if actual_entries != total_entries or actual_entries != disk_entries:
             raise ValidationError(
                 f"3MF ZIP central directory entry count mismatch "
-                f"(declared={total_entries}, actual={actual_entries})",
+                f"(declared_disk={disk_entries}, declared_total={total_entries}, actual={actual_entries})",
                 code="zip_directory_mismatch",
             )
     except ValidationError:
@@ -355,6 +387,8 @@ def _check_zip_directory_bounds(
 
 def _classify_zip_member_path(member_name: str) -> str:
     """Return 'exact', 'unsafe_alias', or 'other' for a ZIP entry name."""
+    if "\x00" in member_name:
+        return "unsafe_alias"
     if member_name == LUMINA_MATERIALS_PART_PATH:
         return "exact"
     normalized_slashes = member_name.replace("\\", "/")
@@ -412,9 +446,18 @@ def read_lumina_materials_from_3mf_bytes(
         matched_infos: list[zipfile.ZipInfo] = []
         for info in zf.infolist():
             raw_name = getattr(info, "orig_filename", info.filename)
+            if "\x00" in raw_name or "\x00" in info.filename:
+                raise ValidationError(
+                    f"Unsafe ZIP member name containing NUL byte in 3MF archive: {raw_name!r}",
+                    code="unsafe_zip_member_path",
+                )
             raw_kind = _classify_zip_member_path(raw_name)
             norm_kind = _classify_zip_member_path(info.filename)
-            if raw_kind == "unsafe_alias" or norm_kind == "unsafe_alias":
+            if (
+                raw_kind == "unsafe_alias"
+                or norm_kind == "unsafe_alias"
+                or (raw_kind == "exact") != (norm_kind == "exact")
+            ):
                 raise ValidationError(
                     f"Unsafe or non-canonical ZIP member path in 3MF archive: {raw_name!r}",
                     code="unsafe_zip_member_path",

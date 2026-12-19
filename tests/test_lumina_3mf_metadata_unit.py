@@ -2217,3 +2217,519 @@ def test_r3_defensive_deep_freeze_mapping_proxy_and_max_depth_clamp() -> None:
         with pytest.raises(ValidationError) as exc_md:
             parse_strict_json_bytes(depth_33, max_depth=bad_depth)  # type: ignore[arg-type]
         assert exc_md.value.code == "invalid_max_depth"
+
+
+def test_r4_p0_legacy_index_archive_channel_private_and_merged_revision_denial(tmp_path: Path) -> None:
+    from core.material_lut_synthesis import refresh_material_export_identity_live
+    from core.single_stage import material_package
+
+    # 1. Legacy index (missing verified_public_catalog) claiming source=catalog/channel=official/visibility=public
+    # MUST NOT be trusted as verified public catalog; omit optical profile and keep ref only.
+    legacy_root = tmp_path / "legacy_lib"
+    _write_test_material_archive(
+        legacy_root,
+        "legacy_red",
+        material_name="Legacy Red",
+        e_vec=[0.8, 0.15, 0.1],
+        black_c0=[0.02, 0.02, 0.02],
+    )
+    legacy_archive = json.loads((legacy_root / "legacy_red" / "material.json").read_text(encoding="utf-8"))
+    legacy_hash = material_package._local_material_content_hash(legacy_root / "legacy_red", legacy_archive)
+    assert legacy_hash is not None
+    (legacy_root / "_sync").mkdir(parents=True, exist_ok=True)
+    legacy_entry = {
+        "revision_id": "rev_legacy_1",
+        "content_hash": legacy_hash,
+        "channel": "official",
+        "visibility": "public",
+        "source": "catalog",
+        "local_directory": "legacy_red",
+    }
+    (legacy_root / "_sync" / "index.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "installed": {"mat_legacy": legacy_entry},
+                "revisions": {"mat_legacy": {"rev_legacy_1": legacy_entry}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded_legacy = load_material_params("legacy_red", materials_dir=str(legacy_root))
+    assert loaded_legacy.export_identity is not None
+    assert loaded_legacy.export_identity.material_id == "mat_legacy"
+    assert loaded_legacy.export_identity.allow_profile_export is False
+    out_legacy = tmp_path / "legacy_out.3mf"
+    export_scene_with_bambu_metadata(
+        scene=_make_simple_scene(["Legacy Red"]),
+        output_path=str(out_legacy),
+        slot_names=["Legacy Red"],
+        preview_colors={0: [204, 38, 26, 255]},
+        project_slot_names=["Legacy Red"],
+        material_export_identities=[("Legacy Red", loaded_legacy.export_identity)],
+    )
+    parsed_legacy = read_lumina_materials_from_3mf_bytes(out_legacy.read_bytes())
+    assert parsed_legacy is not None and parsed_legacy.document is not None
+    assert parsed_legacy.document.slots[0].ref is not None
+    assert parsed_legacy.document.slots[0].profile is None
+
+    # 2. Archive material.json channel=private overrides public=True & allow_3mf_profile_export=True
+    # on BOTH initial load (even with include_private_material_profiles=True) and live S09 refresh.
+    chan_root = tmp_path / "chan_lib"
+    _write_test_material_archive(
+        chan_root,
+        "chan_red",
+        material_name="Chan Red",
+        e_vec=[0.8, 0.15, 0.1],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={
+            "material_id": "mat_chan",
+            "revision_id": "rev_chan",
+            "channel": "private",
+            "public": True,
+            "allow_3mf_profile_export": True,
+        },
+    )
+    loaded_chan = load_material_params("chan_red", materials_dir=str(chan_root))
+    assert loaded_chan.export_identity is not None
+    assert loaded_chan.export_identity.profile_export_denied is True
+    assert loaded_chan.export_identity.allow_profile_export is False
+    out_chan = tmp_path / "chan_out.3mf"
+    export_scene_with_bambu_metadata(
+        scene=_make_simple_scene(["Chan Red"]),
+        output_path=str(out_chan),
+        slot_names=["Chan Red"],
+        preview_colors={0: [204, 38, 26, 255]},
+        project_slot_names=["Chan Red"],
+        material_export_identities=[("Chan Red", loaded_chan.export_identity)],
+        include_private_material_profiles=True,
+    )
+    parsed_chan = read_lumina_materials_from_3mf_bytes(out_chan.read_bytes())
+    assert parsed_chan is not None and parsed_chan.document is not None
+    assert parsed_chan.document.slots[0].ref is not None
+    assert parsed_chan.document.slots[0].profile is None
+
+    # Live S09 refresh catches material.json channel flipped to private right before write.
+    live_root = tmp_path / "live_chan_lib"
+    _write_test_material_archive(
+        live_root,
+        "live_red",
+        material_name="Live Red",
+        e_vec=[0.8, 0.15, 0.1],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={
+            "material_id": "mat_live",
+            "revision_id": "rev_live",
+            "channel": "official",
+            "public": True,
+            "allow_3mf_profile_export": True,
+        },
+    )
+    loaded_live = load_material_params("live_red", materials_dir=str(live_root))
+    assert loaded_live.export_identity is not None
+    assert loaded_live.export_identity.allow_profile_export is True
+    mat_json_path = live_root / "live_red" / "material.json"
+    mat_data = json.loads(mat_json_path.read_text(encoding="utf-8"))
+    mat_data["channel"] = "private"
+    mat_json_path.write_text(json.dumps(mat_data), encoding="utf-8")
+    refreshed_live = refresh_material_export_identity_live(
+        loaded_live.export_identity, materials_dir=str(live_root)
+    )
+    assert refreshed_live.profile_export_denied is True
+    assert refreshed_live.allow_profile_export is False
+    assert refreshed_live.profile is None
+
+    # 3. Mismatched history vs installed: revisions has visibility=private while installed is public.
+    # Denial MUST merge across all matching records so even writer(include_private_material_profiles=True) omits profile.
+    merge_root = tmp_path / "merge_lib"
+    _write_test_material_archive(
+        merge_root,
+        "merge_red",
+        material_name="Merge Red",
+        e_vec=[0.8, 0.15, 0.1],
+        black_c0=[0.02, 0.02, 0.02],
+    )
+    merge_archive = json.loads((merge_root / "merge_red" / "material.json").read_text(encoding="utf-8"))
+    merge_hash = material_package._local_material_content_hash(merge_root / "merge_red", merge_archive)
+    assert merge_hash is not None
+    (merge_root / "_sync").mkdir(parents=True, exist_ok=True)
+    pub_entry = {
+        "revision_id": "rev_m1",
+        "content_hash": merge_hash,
+        "channel": "official",
+        "visibility": "public",
+        "source": "catalog",
+        "verified_public_catalog": True,
+        "local_directory": "merge_red",
+    }
+    priv_rev_entry = dict(pub_entry, visibility="private")
+    (merge_root / "_sync" / "index.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "installed": {"mat_merge": pub_entry},
+                "revisions": {"mat_merge": {"rev_m1": priv_rev_entry}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded_merge = load_material_params("merge_red", materials_dir=str(merge_root))
+    assert loaded_merge.export_identity is not None
+    assert loaded_merge.export_identity.profile_export_denied is True
+    assert loaded_merge.export_identity.allow_profile_export is False
+    out_merge = tmp_path / "merge_out.3mf"
+    export_scene_with_bambu_metadata(
+        scene=_make_simple_scene(["Merge Red"]),
+        output_path=str(out_merge),
+        slot_names=["Merge Red"],
+        preview_colors={0: [204, 38, 26, 255]},
+        project_slot_names=["Merge Red"],
+        material_export_identities=[("Merge Red", loaded_merge.export_identity)],
+        include_private_material_profiles=True,
+    )
+    parsed_merge = read_lumina_materials_from_3mf_bytes(out_merge.read_bytes())
+    assert parsed_merge is not None and parsed_merge.document is not None
+    assert parsed_merge.document.slots[0].ref is not None
+    assert parsed_merge.document.slots[0].profile is None
+
+
+def test_r4_p1_1_ref_id_preserves_raw_type_and_control_chars_without_stripping(tmp_path: Path) -> None:
+    bad_revisions: list[Any] = [
+        "revBAD\n",
+        "revBAD\u0085",
+        1234,
+        ["rev_list"],
+        {"id": "rev_obj"},
+    ]
+    for idx, bad_rev in enumerate(bad_revisions):
+        dir_name = f"bad_rev_{idx}"
+        _write_test_material_archive(
+            tmp_path,
+            dir_name,
+            material_name=f"Bad Rev {idx}",
+            e_vec=[0.8, 0.2, 0.1],
+            black_c0=[0.02, 0.02, 0.02],
+            extra_archive_fields={"material_id": "mat_ok", "revision_id": bad_rev, "public": True},
+        )
+        loaded = load_material_params(dir_name, materials_dir=str(tmp_path))
+        assert loaded.export_identity is not None
+        if isinstance(bad_rev, str):
+            # Must preserve raw control chars instead of stripping them into "revBAD".
+            assert loaded.export_identity.revision_id == bad_rev
+        else:
+            # Non-string JSON types must never be coerced via str().
+            assert loaded.export_identity.revision_id is None
+
+        out_path = tmp_path / f"bad_rev_{idx}.3mf"
+        export_scene_with_bambu_metadata(
+            scene=_make_simple_scene([f"Bad Rev {idx}"]),
+            output_path=str(out_path),
+            slot_names=[f"Bad Rev {idx}"],
+            preview_colors={0: [200, 50, 30, 255]},
+            project_slot_names=[f"Bad Rev {idx}"],
+            material_export_identities=[(f"Bad Rev {idx}", loaded.export_identity)],
+        )
+        parsed = read_lumina_materials_from_3mf_bytes(out_path.read_bytes())
+        assert parsed is not None and parsed.document is not None
+        # Unsafe or non-string ref IDs MUST omit ref completely (never rewritten).
+        assert parsed.document.slots[0].ref is None
+
+
+def test_r4_p1_2_stage_a_parse_and_content_hash_share_single_memory_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    import core.material_lut_synthesis as mls
+    from core.material_lut_synthesis import (
+        capture_locked_material_revisions,
+        verify_locked_material_revisions,
+    )
+
+    _write_test_material_archive(
+        tmp_path,
+        "race_same_len",
+        material_name="Race Red",
+        e_vec=[0.8, 0.15, 0.1],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={"material_id": "mat_race", "revision_id": "rev_1", "public": True},
+    )
+    sa_path = tmp_path / "race_same_len" / "stage_A_parameters.json"
+    orig_bytes = sa_path.read_bytes()
+    orig_stat = sa_path.stat()
+    mutated_bytes = orig_bytes.replace(b"0.8", b"0.2", 1)
+    assert len(mutated_bytes) == len(orig_bytes)
+
+    orig_validate = mls.validate_stage_a_solver_parameters
+    mutated_once = {"done": False}
+
+    def _mutate_during_load(stage_a: Any, *, material_label: str = ""):
+        res = orig_validate(stage_a, material_label=material_label)
+        if not mutated_once["done"] and abs(float(res[0][0]) - 0.8) < 1e-6:
+            mutated_once["done"] = True
+            sa_path.write_bytes(mutated_bytes)
+            os.utime(sa_path, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns))
+        return res
+
+    monkeypatch.setattr(mls, "validate_stage_a_solver_parameters", _mutate_during_load)
+
+    preview_mat = load_material_params("race_same_len", materials_dir=str(tmp_path))
+    assert mutated_once["done"] is True
+    assert abs(float(preview_mat.E[0]) - 0.8) < 1e-6
+    locked = capture_locked_material_revisions([preview_mat])
+
+    # Subsequent load sees the 0.2 file on disk -> content_hash MUST differ from the 0.8 preview lock!
+    generate_mat = load_material_params("race_same_len", materials_dir=str(tmp_path))
+    assert abs(float(generate_mat.E[0]) - 0.2) < 1e-6
+    assert preview_mat.export_identity is not None and generate_mat.export_identity is not None
+    assert preview_mat.export_identity.content_hash != generate_mat.export_identity.content_hash
+    mismatch = verify_locked_material_revisions(locked, [generate_mat])
+    assert mismatch is not None and "content_hash mismatch" in mismatch
+
+
+def test_r4_p1_3_legacy_sync_index_unverified_package_sha256_ignored(tmp_path: Path) -> None:
+    from core.single_stage import material_package
+
+    _write_test_material_archive(
+        tmp_path,
+        "pkg_b",
+        material_name="Pkg B",
+        e_vec=[0.8, 0.1, 0.1],
+        black_c0=[0.02, 0.02, 0.02],
+    )
+    _write_test_material_archive(
+        tmp_path,
+        "pkg_a",
+        material_name="Pkg A",
+        e_vec=[0.2, 0.8, 0.1],
+        black_c0=[0.02, 0.02, 0.02],
+    )
+    hash_b = material_package._local_material_content_hash(
+        tmp_path / "pkg_b", json.loads((tmp_path / "pkg_b" / "material.json").read_text(encoding="utf-8"))
+    )
+    hash_a = material_package._local_material_content_hash(
+        tmp_path / "pkg_a", json.loads((tmp_path / "pkg_a" / "material.json").read_text(encoding="utf-8"))
+    )
+    assert hash_b and hash_a
+    (tmp_path / "_sync").mkdir(parents=True, exist_ok=True)
+    # Legacy R2 sync entries: neither package_sha256_verified nor verified_public_catalog present.
+    entry_b = {
+        "revision_id": "rev_b",
+        "content_hash": hash_b,
+        "package_sha256": "b" * 64,
+        "channel": "manual",
+        "source": "package",
+        "local_directory": "pkg_b",
+    }
+    entry_a = {
+        "revision_id": "rev_a",
+        "content_hash": hash_a,
+        "package_sha256": "a" * 64,
+        "channel": "official",
+        "visibility": "public",
+        "source": "catalog",
+        "local_directory": "pkg_a",
+    }
+    (tmp_path / "_sync" / "index.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "installed": {"mat_b": entry_b, "mat_a": entry_a},
+                "revisions": {"mat_b": {"rev_b": entry_b}, "mat_a": {"rev_a": entry_a}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    loaded_b = load_material_params("pkg_b", materials_dir=str(tmp_path))
+    loaded_a = load_material_params("pkg_a", materials_dir=str(tmp_path))
+    assert loaded_b.export_identity is not None
+    assert loaded_a.export_identity is not None
+    assert loaded_b.export_identity.package_sha256 is None
+    assert loaded_a.export_identity.package_sha256 is None
+    assert loaded_b.export_identity.content_hash == hash_b
+    assert loaded_a.export_identity.content_hash == hash_a
+
+
+def test_r4_p1_4_direct_convert_image_to_3d_color_card_mode_skips_v2(tmp_path: Path) -> None:
+    from PIL import Image
+    from config import ModelingMode
+    from core.converter import convert_image_to_3d
+
+    lib_root = tmp_path / "cc_core_lib"
+    _write_test_material_archive(
+        lib_root,
+        "cc_red",
+        material_name="CC Red",
+        e_vec=[0.8, 0.15, 0.1],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={"material_id": "mat_cc_red", "revision_id": "rev_1", "public": True},
+    )
+    _write_test_material_archive(
+        lib_root,
+        "cc_white",
+        material_name="CC White",
+        e_vec=[0.95, 0.95, 0.95],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={"material_id": "mat_cc_white", "revision_id": "rev_1", "public": True},
+    )
+    img_path = tmp_path / "cc_direct.png"
+    Image.new("RGB", (16, 16), (220, 40, 30)).save(img_path)
+
+    out_3mf, _glb, _prev, status_msg, _recipe = convert_image_to_3d(
+        image_path=str(img_path),
+        lut_path="__material_archive__",
+        target_width_mm=10.0,
+        spacer_thick=0.4,
+        structure_mode="Single-sided",
+        color_mode="4-Color",
+        add_loop=False,
+        loop_width=0,
+        loop_length=0,
+        loop_hole=0,
+        loop_pos=None,
+        modeling_mode=ModelingMode.COLOR_CARD,
+        material_source="material_archive",
+        materials_dir=str(lib_root),
+        selected_materials=["cc_red", "cc_white"],
+        material_layer_count=5,
+        material_layer_height_mm=0.08,
+    )
+    assert out_3mf and Path(out_3mf).is_file(), status_msg
+    assert read_lumina_materials_from_3mf_bytes(Path(out_3mf).read_bytes()) is None
+
+
+def test_r4_p1_6_zip_nul_truncation_alias_and_single_disk_count_mismatch() -> None:
+    import struct
+
+    valid_bytes = json.dumps(_valid_v2_doc_dict()).encode("utf-8")
+
+    # 1. Real NUL truncation alias alongside valid member in raw ZIP bytes MUST be rejected.
+    buf_nul = io.BytesIO()
+    placeholder = f"{LUMINA_MATERIALS_PART_PATH}Xfoo"
+    with zipfile.ZipFile(buf_nul, "w", zipfile.ZIP_STORED) as zf:
+        zf.writestr(LUMINA_MATERIALS_PART_PATH, valid_bytes)
+        zf.writestr(placeholder, b"decoy")
+    raw_nul = buf_nul.getvalue().replace(
+        placeholder.encode("utf-8"),
+        f"{LUMINA_MATERIALS_PART_PATH}\x00foo".encode("utf-8"),
+    )
+    with pytest.raises(ValidationError) as exc_nul:
+        read_lumina_materials_from_3mf_bytes(raw_nul)
+    assert exc_nul.value.code == "unsafe_zip_member_path"
+
+    # 2. Standard ZIP: single-disk entry count patched to 0 while total_entries stays 1.
+    buf_std = io.BytesIO()
+    with zipfile.ZipFile(buf_std, "w", zipfile.ZIP_STORED) as zf:
+        zf.writestr(LUMINA_MATERIALS_PART_PATH, valid_bytes)
+    raw_std = bytearray(buf_std.getvalue())
+    eocd_std = raw_std.rfind(b"PK\x05\x06")
+    assert eocd_std > 0
+    struct.pack_into("<H", raw_std, eocd_std + 8, 0)
+    with pytest.raises(ValidationError) as exc_std:
+        read_lumina_materials_from_3mf_bytes(bytes(raw_std))
+    assert exc_std.value.code == "zip_directory_mismatch"
+
+    # 3. ZIP64: real ZIP64 EOCD + locator with 1 entry succeeds when consistent,
+    # and is rejected when ZIP64 disk_entries is patched to 0 while total_entries stays 1.
+    buf_z64 = io.BytesIO()
+    with zipfile.ZipFile(buf_z64, "w", zipfile.ZIP_STORED) as zf:
+        zf.writestr(LUMINA_MATERIALS_PART_PATH, valid_bytes)
+    base_zip = buf_z64.getvalue()
+    base_eocd_pos = base_zip.rfind(b"PK\x05\x06")
+    assert base_eocd_pos > 0
+    _d, _cd_d, _de, _te, cd_size, cd_offset, _cl = struct.unpack(
+        "<HHHHIIH", base_zip[base_eocd_pos + 4 : base_eocd_pos + 22]
+    )
+    z64_eocd_offset = base_eocd_pos
+    z64_eocd_record = struct.pack(
+        "<4sQHHIIQQQQ",
+        b"PK\x06\x06",
+        44,  # size of remaining ZIP64 EOCD record
+        45,  # version made by
+        45,  # version needed to extract
+        0,   # disk number
+        0,   # cd start disk
+        1,   # disk_entries
+        1,   # total_entries
+        cd_size,
+        cd_offset,
+    )
+    z64_locator = struct.pack("<4sIQI", b"PK\x06\x07", 0, z64_eocd_offset, 1)
+    eocd_with_sentinels = struct.pack(
+        "<4sHHHHIIH", b"PK\x05\x06", 0, 0, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0
+    )
+    valid_z64_bytes = base_zip[:base_eocd_pos] + z64_eocd_record + z64_locator + eocd_with_sentinels
+    ok_z64 = read_lumina_materials_from_3mf_bytes(valid_z64_bytes)
+    assert ok_z64 is not None and ok_z64.document is not None
+
+    # Patch ZIP64 EOCD disk_entries (offset +24) to 0 while keeping total_entries=1.
+    bad_z64_bytes = bytearray(valid_z64_bytes)
+    struct.pack_into("<Q", bad_z64_bytes, z64_eocd_offset + 24, 0)
+    with pytest.raises(ValidationError) as exc_z64:
+        read_lumina_materials_from_3mf_bytes(bytes(bad_z64_bytes))
+    assert exc_z64.value.code == "zip_directory_mismatch"
+
+
+def test_r4_p2_disabled_metadata_skips_optional_black_c0_extraction(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from PIL import Image
+    import core.material_lut_synthesis as mls
+    from config import ModelingMode
+    from core.converter import convert_image_to_3d
+
+    lib_root = tmp_path / "p2_skip_lib"
+    _write_test_material_archive(
+        lib_root,
+        "p2_red",
+        material_name="P2 Red",
+        e_vec=[0.8, 0.15, 0.1],
+        black_c0=[10**400, 0.02, 0.02],
+        extra_archive_fields={"material_id": "mat_p2_red", "revision_id": "rev_1", "public": True},
+    )
+    _write_test_material_archive(
+        lib_root,
+        "p2_white",
+        material_name="P2 White",
+        e_vec=[0.95, 0.95, 0.95],
+        black_c0=[10**400, 0.02, 0.02],
+        extra_archive_fields={"material_id": "mat_p2_white", "revision_id": "rev_1", "public": True},
+    )
+
+    calls = {"count": 0}
+    orig_extract = mls._extract_optional_black_c0
+
+    def _counting_extract(stage_a: Any):
+        calls["count"] += 1
+        return orig_extract(stage_a)
+
+    monkeypatch.setattr(mls, "_extract_optional_black_c0", _counting_extract)
+
+    img_path = tmp_path / "p2_disabled.png"
+    Image.new("RGB", (16, 16), (220, 40, 30)).save(img_path)
+
+    out_3mf, _glb, _prev, status_msg, _recipe = convert_image_to_3d(
+        image_path=str(img_path),
+        lut_path="__material_archive__",
+        target_width_mm=10.0,
+        spacer_thick=0.4,
+        structure_mode="Single-sided",
+        color_mode="4-Color",
+        add_loop=False,
+        loop_width=0,
+        loop_length=0,
+        loop_hole=0,
+        loop_pos=None,
+        modeling_mode=ModelingMode.HIGH_FIDELITY,
+        material_source="material_archive",
+        materials_dir=str(lib_root),
+        selected_materials=["p2_red", "p2_white"],
+        material_layer_count=5,
+        material_layer_height_mm=0.08,
+        embed_lumina_materials_metadata=False,
+    )
+    assert out_3mf and Path(out_3mf).is_file(), status_msg
+    assert read_lumina_materials_from_3mf_bytes(Path(out_3mf).read_bytes()) is None
+    assert calls["count"] == 0

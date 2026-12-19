@@ -4554,3 +4554,534 @@ def test_r12_p1_2_missing_empty_cache_or_thumbnails_rebuilds_0700_while_rejectin
         store.record_managed_delivery(managed_src, via="manual_archive", title="reject_symlink_cache")
     assert stat.S_IMODE(outside.stat().st_mode) == 0o755
     assert list(outside.iterdir()) == []
+
+
+def test_r13_p1_1_digestless_conflicting_pending_reconcile_quarantines_both_sizes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R13 P1-1: When opId already committed A and a coexisting digest-less offline pending
+    record (expectedSha256=None) carries conflicting sourceIdentity (same inode & size,
+    different headSha256/mtimeNs), reconcile_pending MUST open the source handle, verify full
+    sourceIdentity, and quarantine the pending (unrecoverable_pending == 1,
+    cleared_already_committed == 0) for both 356 B and 268,435,457 B."""
+    import io
+    import zipfile
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from api import dependencies as deps
+    from api.routers import library as lib_router
+
+    lib_root = tmp_path / "lib" / "v1"
+    cache_root = tmp_path / "cache"
+    monkeypatch.setenv("LUMINA_LIBRARY_ROOT", str(lib_root))
+    monkeypatch.setenv("LUMINA_LIBRARY_CACHE_DIR", str(cache_root))
+    monkeypatch.setenv("LUMINA_LIBRARY_DESKTOP_TOKEN", "r13-p1-1-token")
+    monkeypatch.delenv("LUMINA_LIBRARY_DISABLED", raising=False)
+    monkeypatch.setattr(deps, "_library_store_cache", None)
+    store = deps.get_library_store()
+    assert store is not None
+
+    app = FastAPI()
+    app.include_router(lib_router.router)
+    client = TestClient(app, raise_server_exceptions=False)
+    headers = {"Origin": "http://127.0.0.1:4187", "X-Lumina-Library-Token": "r13-p1-1-token"}
+
+    def _make_exact_356_3mf(layer_height: str) -> bytes:
+        model_base = "<model unit='millimeter'><resources/></model>"
+        cfg = f'{{"layer_height": "{layer_height}"}}'
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+            zf.writestr("3D/3dmodel.model", model_base.encode("utf-8"))
+            zf.writestr("Metadata/project_settings.config", cfg.encode("utf-8"))
+        pad_needed = 356 - len(buf.getvalue())
+        assert pad_needed >= 0
+        padded_model = f"<model unit='millimeter'><resources/>{' ' * pad_needed}</model>"
+        buf2 = io.BytesIO()
+        with zipfile.ZipFile(buf2, "w", compression=zipfile.ZIP_STORED) as zf:
+            zf.writestr("3D/3dmodel.model", padded_model.encode("utf-8"))
+            zf.writestr("Metadata/project_settings.config", cfg.encode("utf-8"))
+        out = buf2.getvalue()
+        assert len(out) == 356
+        return out
+
+    def _overwrite_in_place(dst: Path, src: Path) -> None:
+        """Overwrite *dst* in-place preserving its inode."""
+        with open(src, "rb") as rf, open(dst, "r+b") as wf:
+            wf.seek(0)
+            while True:
+                chunk = rf.read(1024 * 1024)
+                if not chunk:
+                    break
+                wf.write(chunk)
+            wf.truncate()
+            wf.flush()
+
+    def _capture_source_identity(path: Path) -> dict[str, Any]:
+        st = path.stat()
+        with open(path, "rb") as fh:
+            head = fh.read(min(st.st_size, 64 * 1024))
+        return {
+            "dev": st.st_dev,
+            "ino": st.st_ino,
+            "size": st.st_size,
+            "mtimeNs": str(st.st_mtime_ns),
+            "headSampleBytes": len(head),
+            "headSha256": hashlib.sha256(head).hexdigest().lower(),
+        }
+
+    small_a_src = tmp_path / "r13_small_a.3mf"
+    small_b_src = tmp_path / "r13_small_b.3mf"
+    small_a_bytes = _make_exact_356_3mf("0.2")
+    small_b_bytes = _make_exact_356_3mf("0.4")
+    small_a_src.write_bytes(small_a_bytes)
+    small_b_src.write_bytes(small_b_bytes)
+    sha_small_a = hashlib.sha256(small_a_bytes).hexdigest()
+    sha_small_b = hashlib.sha256(small_b_bytes).hexdigest()
+
+    big_a_src = tmp_path / "r13_big_a.3mf"
+    big_b_src = tmp_path / "r13_big_b.3mf"
+    sha_big_a = _write_sparse_layer_3mf(big_a_src, "0.2", 256 * 1024 * 1024 + 1)
+    sha_big_b = _write_sparse_layer_3mf(big_b_src, "0.4", 256 * 1024 * 1024 + 1)
+
+    for label, src_a, sha_a, src_b, sha_b in (
+        ("small_356B", small_a_src, sha_small_a, small_b_src, sha_small_b),
+        ("large_268435457B", big_a_src, sha_big_a, big_b_src, sha_big_b),
+    ):
+        work_path = tmp_path / f"r13_work_{label}.3mf"
+        work_path.write_bytes(b"")
+        _overwrite_in_place(work_path, src_a)
+        orig_st = work_path.stat()
+        orig_ino = orig_st.st_ino
+        orig_atime_ns = orig_st.st_atime_ns
+        orig_mtime_ns = orig_st.st_mtime_ns
+        op_id = str(uuid.uuid4())
+
+        # 1) Commit A
+        r_commit = client.post(
+            "/api/library/deliveries/index-external",
+            headers=headers,
+            json={
+                "external_path": str(work_path),
+                "via": "electron_download",
+                "op_id": op_id,
+                "expected_sha256": sha_a,
+                "format_hint": "3mf",
+            },
+        )
+        assert r_commit.status_code == 200, f"{label} commit A failed: {r_commit.text}"
+
+        # 2) In-place swap to equal-length B (same inode!), capture B's sourceIdentity,
+        #    write digest-less pending (expectedSha256=None), then restore A & orig mtimeNs!
+        _overwrite_in_place(work_path, src_b)
+        assert work_path.stat().st_ino == orig_ino
+        b_identity = _capture_source_identity(work_path)
+
+        pending_file = store.pending_dir / f"{op_id}.json"
+        pending_payload_text = json.dumps(
+            {
+                "protocol": 1,
+                "opId": op_id,
+                "ownership": "external",
+                "via": "electron_download",
+                "sourcePath": str(work_path),
+                "expectedSha256": None,
+                "sourceIdentity": b_identity,
+                "format": "3mf",
+                "title": f"{label}_digestless_b",
+                "createdAt": "2026-12-19T00:00:00.000Z",
+            }
+        )
+        pending_file.write_text(pending_payload_text, encoding="utf-8")
+
+        _overwrite_in_place(work_path, src_a)
+        os.utime(work_path, ns=(orig_atime_ns, orig_mtime_ns))
+        assert work_path.stat().st_ino == orig_ino
+        assert work_path.stat().st_mtime_ns == orig_mtime_ns
+
+        # 3) Active retries (pass A, pass B, omit digest) -> ALL 409 & preserve pending
+        for case_name, payload_sha in (("pass_A", sha_a), ("pass_B", sha_b), ("omit_sha", None)):
+            body: dict[str, Any] = {
+                "external_path": str(work_path),
+                "via": "electron_download",
+                "op_id": op_id,
+                "format_hint": "3mf",
+            }
+            if payload_sha is not None:
+                body["expected_sha256"] = payload_sha
+            resp = client.post("/api/library/deliveries/index-external", headers=headers, json=body)
+            assert resp.status_code == 409, f"{label}/{case_name} got {resp.status_code}: {resp.text}"
+            assert resp.json().get("code") == "library_object_conflict"
+            assert pending_file.read_text(encoding="utf-8") == pending_payload_text
+
+        # 4) Reconcile MUST open source fd, detect sourceIdentity conflict, and quarantine!
+        stats = store.reconcile_pending()
+        assert stats["unrecoverable_pending"] == 1, f"{label} reconcile stats: {stats}"
+        assert stats["cleared_already_committed"] == 0, f"{label} reconcile stats: {stats}"
+        assert stats["reconciled_deliveries"] == 0, f"{label} reconcile stats: {stats}"
+        assert not pending_file.exists()
+        quarantined = [p for p in store.quarantine_dir.iterdir() if op_id in p.name]
+        assert len(quarantined) == 1
+        assert quarantined[0].read_text(encoding="utf-8") == pending_payload_text
+        committed = store.get_delivery(op_id)
+        assert committed is not None and committed.sha256 == sha_a
+
+
+def test_r13_p1_2_concurrent_cross_process_pending_published_during_retry_preserved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R13 P1-2: When retrying an already-committed opId where no pending existed on initial
+    check, if an independent process (Node/Electron) publishes a conflicting pending B with the
+    same opId during _hash_open_fd, the retry MUST NOT blindly unlink by filename — it MUST
+    detect the newly published conflicting pending, return HTTP 409, and preserve pending B."""
+    import shutil
+    import subprocess
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from api import dependencies as deps
+    from api.routers import library as lib_router
+    from core.library import store as store_mod
+
+    lib_root = tmp_path / "lib" / "v1"
+    cache_root = tmp_path / "cache"
+    monkeypatch.setenv("LUMINA_LIBRARY_ROOT", str(lib_root))
+    monkeypatch.setenv("LUMINA_LIBRARY_CACHE_DIR", str(cache_root))
+    monkeypatch.setenv("LUMINA_LIBRARY_DESKTOP_TOKEN", "r13-p1-2-token")
+    monkeypatch.delenv("LUMINA_LIBRARY_DISABLED", raising=False)
+    monkeypatch.setattr(deps, "_library_store_cache", None)
+    store = deps.get_library_store()
+    assert store is not None
+
+    app = FastAPI()
+    app.include_router(lib_router.router)
+    client = TestClient(app, raise_server_exceptions=False)
+    headers = {"Origin": "http://127.0.0.1:4187", "X-Lumina-Library-Token": "r13-p1-2-token"}
+
+    big_a_src = tmp_path / "r13_p12_a.3mf"
+    big_b_src = tmp_path / "r13_p12_b.3mf"
+    sha_a = _write_sparse_layer_3mf(big_a_src, "0.2", 256 * 1024 * 1024 + 1)
+    sha_b = _write_sparse_layer_3mf(big_b_src, "0.4", 256 * 1024 * 1024 + 1)
+
+    work_path = tmp_path / "r13_p12_work.3mf"
+    shutil.copyfile(big_a_src, work_path)
+    op_id = str(uuid.uuid4())
+
+    # 1) Commit A
+    r_commit = client.post(
+        "/api/library/deliveries/index-external",
+        headers=headers,
+        json={
+            "external_path": str(work_path),
+            "via": "electron_download",
+            "op_id": op_id,
+            "expected_sha256": sha_a,
+            "format_hint": "3mf",
+        },
+    )
+    assert r_commit.status_code == 200, r_commit.text
+
+    # 2) Swap to B to capture B's sourceIdentity, then restore A
+    shutil.copyfile(big_b_src, work_path)
+    st_b = work_path.stat()
+    with open(work_path, "rb") as fh:
+        head_b = fh.read(64 * 1024)
+    b_identity = {
+        "dev": st_b.st_dev,
+        "ino": st_b.st_ino,
+        "size": st_b.st_size,
+        "mtimeNs": str(st_b.st_mtime_ns),
+        "headSampleBytes": len(head_b),
+        "headSha256": hashlib.sha256(head_b).hexdigest().lower(),
+    }
+    shutil.copyfile(big_a_src, work_path)
+
+    pending_file = store.pending_dir / f"{op_id}.json"
+    assert not pending_file.exists()
+
+    pending_b_payload = json.dumps(
+        {
+            "protocol": 1,
+            "opId": op_id,
+            "ownership": "external",
+            "via": "electron_download",
+            "sourcePath": str(work_path),
+            "expectedSha256": sha_b,
+            "sourceIdentity": b_identity,
+            "format": "3mf",
+            "title": "concurrent_node_pending_b",
+            "createdAt": "2026-12-19T00:00:00.000Z",
+        }
+    )
+
+    # 3) During _hash_open_fd on retry A, spawn an independent Node process to atomically
+    #    publish conflicting pending B to pending/<op_id>.json
+    orig_hash_open_fd = store_mod._hash_open_fd
+    published_once = {"done": False}
+    node_bin = shutil.which("node")
+
+    def _hash_with_concurrent_publish(fd: int, *, max_bytes: int | None = None) -> tuple[str | None, int]:
+        res = orig_hash_open_fd(fd, max_bytes=max_bytes)
+        if not published_once["done"]:
+            published_once["done"] = True
+            if node_bin:
+                js = (
+                    "const fs = require('fs'); const path = require('path');"
+                    "const dst = process.argv[1]; const payload = process.argv[2];"
+                    "const tmp = dst + '.node.' + process.pid + '.tmp';"
+                    "fs.writeFileSync(tmp, payload, { mode: 0o600 });"
+                    "fs.renameSync(tmp, dst);"
+                )
+                subprocess.run([node_bin, "-e", js, str(pending_file), pending_b_payload], check=True)
+            else:
+                tmp_p = pending_file.with_suffix(".json.sub.tmp")
+                tmp_p.write_text(pending_b_payload, encoding="utf-8")
+                os.replace(tmp_p, pending_file)
+            assert pending_file.is_file()
+        return res
+
+    monkeypatch.setattr(store_mod, "_hash_open_fd", _hash_with_concurrent_publish)
+
+    r_retry = client.post(
+        "/api/library/deliveries/index-external",
+        headers=headers,
+        json={
+            "external_path": str(work_path),
+            "via": "electron_download",
+            "op_id": op_id,
+            "expected_sha256": sha_a,
+            "format_hint": "3mf",
+        },
+    )
+    assert published_once["done"] is True
+    assert r_retry.status_code == 409, f"Expected 409 on concurrent pending B, got {r_retry.status_code}: {r_retry.text}"
+    assert r_retry.json().get("code") == "library_object_conflict"
+    assert pending_file.is_file(), "Concurrently published pending B was unexpectedly deleted!"
+    assert pending_file.read_text(encoding="utf-8") == pending_b_payload
+    assert list(store.quarantine_dir.iterdir()) == []
+    committed = store.get_delivery(op_id)
+    assert committed is not None and committed.sha256 == sha_a
+
+    # 4) Also verify _remove_pending_record refuses to delete when (dev, ino) has changed
+    st_b_pending = pending_file.stat()
+    removed_wrong_id = store._remove_pending_record(
+        op_id,
+        expected_file_identity=(st_b_pending.st_dev, st_b_pending.st_ino + 999999),
+    )
+    assert removed_wrong_id is False
+    assert pending_file.is_file()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions and symlink check")
+def test_r13_p1_3_two_process_cache_rebuild_and_cache_error_preserves_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R13 P1-3:
+    1) Two processes open the same library first -> empty thumbnails or cache_dir removed ->
+       child process indexes and rebuilds 0700 dirs -> original process MUST sync cache dir
+       identities and succeed on reconcile_pending (recovered 1, unrecoverable 0), HTTP 200
+       indexing (x2), and managed archive.
+    2) When cache_dir/thumbnails has an unsafe environment error (0777 or outside symlink),
+       reconcile_pending MUST defer (never quarantine) valid pending records so they recover
+       once the cache directory is restored, while 0777 and symlinks remain 100% rejected."""
+    import io
+    import shutil
+    import stat
+    import subprocess
+    import zipfile
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from api import dependencies as deps
+    from api.routers import library as lib_router
+
+    lib_root = tmp_path / "lib" / "v1"
+    cache_root = tmp_path / "cache"
+    monkeypatch.setenv("LUMINA_LIBRARY_ROOT", str(lib_root))
+    monkeypatch.setenv("LUMINA_LIBRARY_CACHE_DIR", str(cache_root))
+    monkeypatch.setenv("LUMINA_LIBRARY_DESKTOP_TOKEN", "r13-p1-3-token")
+    monkeypatch.delenv("LUMINA_LIBRARY_DISABLED", raising=False)
+    monkeypatch.setattr(deps, "_library_store_cache", None)
+
+    # Process 1 opens the library first (caching old dev/ino in memory)
+    store = deps.get_library_store()
+    assert store is not None
+
+    app = FastAPI()
+    app.include_router(lib_router.router)
+    client = TestClient(app, raise_server_exceptions=False)
+    headers = {"Origin": "http://127.0.0.1:4187", "X-Lumina-Library-Token": "r13-p1-3-token"}
+
+    def _make_356_3mf(tag: str) -> bytes:
+        cfg = f'{{"tag": "{tag}"}}'
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+            zf.writestr("3D/3dmodel.model", b"<model unit='millimeter'><resources/></model>")
+            zf.writestr("Metadata/project_settings.config", cfg.encode("utf-8"))
+        pad = 356 - len(buf.getvalue())
+        assert pad >= 0
+        buf2 = io.BytesIO()
+        with zipfile.ZipFile(buf2, "w", compression=zipfile.ZIP_STORED) as zf:
+            zf.writestr("3D/3dmodel.model", f"<model unit='millimeter'><resources/>{' ' * pad}</model>".encode("utf-8"))
+            zf.writestr("Metadata/project_settings.config", cfg.encode("utf-8"))
+        out = buf2.getvalue()
+        assert len(out) == 356
+        return out
+
+    sample_bytes = _make_356_3mf("p13")
+    sample_sha = hashlib.sha256(sample_bytes).hexdigest()
+    ext_file = tmp_path / "ext_r13_p13.3mf"
+    ext_file.write_bytes(sample_bytes)
+    managed_src = tmp_path / "managed_r13_p13.3mf"
+    managed_src.write_bytes(sample_bytes)
+
+    child_script = (
+        "import sys, os; from pathlib import Path\n"
+        "from core.library.store import LibraryStore\n"
+        "lib_root = Path(sys.argv[1]); cache_root = Path(sys.argv[2]); ext_path = Path(sys.argv[3]); mode = sys.argv[4]\n"
+        "s2 = LibraryStore(root=lib_root, cache_root=cache_root)\n"
+        "if s2.thumbnails_dir.exists(): s2.thumbnails_dir.rmdir()\n"
+        "if mode == 'cache_dir' and s2.cache_dir.exists(): s2.cache_dir.rmdir()\n"
+        "s2.record_external_delivery(ext_path, via='electron_download', format_hint='3mf')\n"
+    )
+
+    for mode in ("thumbnails", "cache_dir"):
+        # Child process opens the same library FIRST, removes empty cache/thumbnails dir,
+        # and indexes a file to rebuild both dirs with 0700 (new dev/ino!)
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+        subprocess.run(
+            [sys.executable, "-c", child_script, str(lib_root), str(cache_root), str(ext_file), mode],
+            check=True,
+            env=env,
+        )
+        assert stat.S_IMODE(store.cache_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE(store.thumbnails_dir.stat().st_mode) == 0o700
+
+        # Original process reconciles a valid 356 B pending -> MUST recover 1, unrecoverable 0
+        rec_op = str(uuid.uuid4())
+        (store.pending_dir / f"{rec_op}.json").write_text(
+            json.dumps(
+                {
+                    "protocol": 1,
+                    "opId": rec_op,
+                    "ownership": "external",
+                    "via": "electron_download",
+                    "sourcePath": str(ext_file),
+                    "expectedSha256": sample_sha,
+                    "format": "3mf",
+                    "title": f"two_proc_reconcile_{mode}",
+                    "createdAt": "2026-12-19T00:00:00.000Z",
+                }
+            ),
+            encoding="utf-8",
+        )
+        stats = store.reconcile_pending()
+        assert stats["reconciled_deliveries"] == 1, f"{mode} reconcile stats: {stats}"
+        assert stats["unrecoverable_pending"] == 0, f"{mode} reconcile stats: {stats}"
+
+        # Original process indexes twice -> BOTH HTTP 200
+        for idx in range(2):
+            resp = client.post(
+                "/api/library/deliveries/index-external",
+                headers=headers,
+                json={
+                    "external_path": str(ext_file),
+                    "via": "electron_download",
+                    "op_id": str(uuid.uuid4()),
+                    "expected_sha256": sample_sha,
+                    "format_hint": "3mf",
+                    "title": f"two_proc_idx_{mode}_{idx}",
+                },
+            )
+            assert resp.status_code == 200, f"{mode} idx#{idx}: {resp.status_code} {resp.text}"
+
+        # Original process managed archive -> succeeds
+        archived = store.record_managed_delivery(
+            managed_src,
+            via="manual_archive",
+            title=f"two_proc_archive_{mode}",
+        )
+        assert archived.sha256 == sample_sha
+
+    # Part 2: Cache anomaly (0777 or symlink) MUST defer valid pending (NEVER quarantine!)
+    # and recover cleanly once fixed, while still rejecting 0777 and outside symlinks.
+    defer_op = str(uuid.uuid4())
+    defer_pending = store.pending_dir / f"{defer_op}.json"
+    defer_pending.write_text(
+        json.dumps(
+            {
+                "protocol": 1,
+                "opId": defer_op,
+                "ownership": "external",
+                "via": "electron_download",
+                "sourcePath": str(ext_file),
+                "expectedSha256": sample_sha,
+                "format": "3mf",
+                "title": "defer_during_cache_error",
+                "createdAt": "2026-12-19T00:00:00.000Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(store.thumbnails_dir, 0o777)
+    try:
+        err_stats = store.reconcile_pending()
+        assert err_stats["deferred_transient"] == 1, f"Expected deferred_transient=1, got {err_stats}"
+        assert err_stats["unrecoverable_pending"] == 0, f"Valid pending was wrongly quarantined: {err_stats}"
+        assert err_stats["reconciled_deliveries"] == 0
+        assert defer_pending.is_file(), "Valid pending must remain in pending/ while cache dir is unsafe"
+    finally:
+        os.chmod(store.thumbnails_dir, 0o700)
+
+    rec_after_fix = store.reconcile_pending()
+    assert rec_after_fix["reconciled_deliveries"] == 1, f"Expected recovery after cache fix: {rec_after_fix}"
+    assert rec_after_fix["unrecoverable_pending"] == 0
+    assert not defer_pending.exists()
+
+    # Symlink to outside 0755 dir: rejected AND preserves valid pending
+    outside = tmp_path / "outside_r13"
+    outside.mkdir(mode=0o755)
+    os.chmod(outside, 0o755)
+    sym_op = str(uuid.uuid4())
+    sym_pending = store.pending_dir / f"{sym_op}.json"
+    sym_pending.write_text(
+        json.dumps(
+            {
+                "protocol": 1,
+                "opId": sym_op,
+                "ownership": "external",
+                "via": "electron_download",
+                "sourcePath": str(ext_file),
+                "expectedSha256": sample_sha,
+                "format": "3mf",
+                "title": "defer_during_symlink_cache",
+                "createdAt": "2026-12-19T00:00:00.000Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+    shutil.rmtree(store.thumbnails_dir)
+    os.symlink(outside, store.thumbnails_dir)
+    try:
+        sym_stats = store.reconcile_pending()
+        assert sym_stats["deferred_transient"] == 1
+        assert sym_stats["unrecoverable_pending"] == 0
+        assert sym_pending.is_file()
+        with pytest.raises(LibraryBoundaryError):
+            store.record_managed_delivery(managed_src, via="manual_archive", title="reject_r13_symlink")
+        assert stat.S_IMODE(outside.stat().st_mode) == 0o755
+        assert list(outside.iterdir()) == []
+    finally:
+        store.thumbnails_dir.unlink()
+
+    rec_after_unlink = store.reconcile_pending()
+    # Both the deferred external pending AND the managed delivery interrupted by the symlinked
+    # thumbnails dir are recovered cleanly once the symlink is removed!
+    assert rec_after_unlink["reconciled_deliveries"] == 2
+    assert rec_after_unlink["unrecoverable_pending"] == 0
+    assert not sym_pending.exists()
+    assert stat.S_IMODE(store.thumbnails_dir.stat().st_mode) == 0o700

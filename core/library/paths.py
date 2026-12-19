@@ -654,9 +654,14 @@ def safe_unlink_in_dir(
     *,
     root: Path,
     expected_identity: tuple[int, int] | None = None,
+    expected_file_identity: tuple[int, int] | None = None,
     missing_ok: bool = True,
 ) -> bool:
-    """Unlink a regular file inside a verified directory (never traverses symlinks/replaced dirs)."""
+    """Unlink a regular file inside a verified directory (never traverses symlinks/replaced dirs).
+
+    When *expected_file_identity* ``(st_dev, st_ino)`` is supplied, refuse to unlink if the
+    current directory entry has a different file identity (e.g. concurrently replaced).
+    """
     safe_name = _validate_single_segment_name(filename)
     dir_fd, _ = open_verified_dir_fd(dir_path, root=root, expected_identity=expected_identity)
     try:
@@ -672,6 +677,8 @@ def safe_unlink_in_dir(
             raise
         if _stat_is_reparse_or_symlink(st) or not stat.S_ISREG(st.st_mode):
             raise ValueError(f"Refusing to unlink non-regular or symlink entry: {dir_path / safe_name}")
+        if expected_file_identity is not None and (st.st_dev, st.st_ino) != expected_file_identity:
+            return False
         if dir_fd is not None:
             os.unlink(safe_name, dir_fd=dir_fd)
         else:

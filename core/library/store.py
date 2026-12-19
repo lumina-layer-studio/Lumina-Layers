@@ -255,6 +255,10 @@ class LibraryBoundaryError(LibraryError):
     """Raised when a path or identifier violates library isolation boundaries."""
 
 
+class LibraryCacheBoundaryError(LibraryBoundaryError):
+    """Raised when the library cache/thumbnails directory fails safety verification."""
+
+
 class LibraryObjectConflictError(LibraryError):
     """Raised when a managed object or opId conflicts with an existing or deleting state."""
 
@@ -328,8 +332,11 @@ def _atomic_write_json(
     root: Path | None = None,
     parent_identity: tuple[int, int] | None = None,
     temp_name_prefix: str | None = None,
-) -> None:
-    """Write JSON exclusively to a temp file in the same dir, fsync, and replace."""
+) -> tuple[int, int]:
+    """Write JSON exclusively to a temp file in the same dir, fsync, and replace.
+
+    Returns the ``(st_dev, st_ino)`` file identity of the written file.
+    """
     encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     tmp_name = (
         f"{temp_name_prefix}.{uuid.uuid4().hex}.tmp"
@@ -354,6 +361,8 @@ def _atomic_write_json(
         try:
             try:
                 _write_all_fd(fd, encoded)
+                tmp_st = os.fstat(fd)
+                file_identity = (tmp_st.st_dev, tmp_st.st_ino)
             finally:
                 os.close(fd)
             safe_replace_in_dirs(
@@ -377,7 +386,7 @@ def _atomic_write_json(
             except (OSError, ValueError):
                 pass
             raise
-        return
+        return file_identity
 
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = target.parent / tmp_name
@@ -385,6 +394,8 @@ def _atomic_write_json(
     try:
         try:
             _write_all_fd(fd, encoded)
+            tmp_st = os.fstat(fd)
+            file_identity = (tmp_st.st_dev, tmp_st.st_ino)
         finally:
             os.close(fd)
         os.replace(tmp_path, target)
@@ -394,6 +405,7 @@ def _atomic_write_json(
         except OSError:
             pass
         raise
+    return file_identity
 
 
 def _create_json_exclusive(
@@ -746,6 +758,7 @@ class LibraryStore:
         self.meta_path = self.root / "library.json"
         self._dir_identities: dict[Path, tuple[int, int]] = {}
         self._db_identity: tuple[int, int] | None = None
+        self._written_pending_identities: dict[str, tuple[int, int]] = {}
         self._ensure_layout()
         self._initialize_identity_and_database()
         self.cache_dir = resolve_library_cache_dir(self.library_id, cache_root)
@@ -767,45 +780,37 @@ class LibraryStore:
             )
             self._dir_identities[self.thumbnails_dir] = thumbs_id
         except (ValueError, OSError) as exc:
-            raise LibraryBoundaryError(f"Unsafe library cache directory: {exc}") from exc
+            raise LibraryCacheBoundaryError(f"Unsafe library cache directory: {exc}") from exc
 
     def _verify_cache_dirs(self) -> tuple[int, int]:
+        """Verify (and safely rebuild/refresh identity for) cache_dir and thumbnails_dir.
+
+        Because cache directories may be legitimately deleted when empty and recreated by
+        another normal process of the same user, re-verify the full path component-by-component
+        (rejecting any symlink/reparse point, wrong UID, or world-writable 0777 mode, and
+        enforcing 0700) and refresh the cached ``(dev, ino)`` identities only when all checks pass.
+        """
         try:
-            try:
-                ensure_safe_directory(
-                    self.cache_dir,
-                    root=self.cache_dir,
-                    expected_identity=self._dir_identities.get(self.cache_dir),
-                    create=False,
-                )
-            except FileNotFoundError:
-                cache_id = ensure_safe_directory(
-                    self.cache_dir,
-                    root=self.cache_dir,
-                    expected_identity=None,
-                    create=True,
-                )
+            cache_id = ensure_safe_directory(
+                self.cache_dir,
+                root=self.cache_dir,
+                expected_identity=None,
+                create=True,
+            )
+            if self._dir_identities.get(self.cache_dir) != cache_id:
                 self._dir_identities[self.cache_dir] = cache_id
                 self._dir_identities.pop(self.thumbnails_dir, None)
 
-            try:
-                return ensure_safe_directory(
-                    self.thumbnails_dir,
-                    root=self.cache_dir,
-                    expected_identity=self._dir_identities.get(self.thumbnails_dir),
-                    create=False,
-                )
-            except FileNotFoundError:
-                thumbs_id = ensure_safe_directory(
-                    self.thumbnails_dir,
-                    root=self.cache_dir,
-                    expected_identity=None,
-                    create=True,
-                )
-                self._dir_identities[self.thumbnails_dir] = thumbs_id
-                return thumbs_id
+            thumbs_id = ensure_safe_directory(
+                self.thumbnails_dir,
+                root=self.cache_dir,
+                expected_identity=None,
+                create=True,
+            )
+            self._dir_identities[self.thumbnails_dir] = thumbs_id
+            return thumbs_id
         except (ValueError, OSError) as exc:
-            raise LibraryBoundaryError(f"Unsafe library cache directory: {exc}") from exc
+            raise LibraryCacheBoundaryError(f"Unsafe library cache directory: {exc}") from exc
 
     def _ensure_layout(self) -> None:
         try:
@@ -1498,28 +1503,35 @@ class LibraryStore:
         valid_op_id = self._validate_op_id(op_id)
         pending_dir_id = self._verify_dir(self.pending_dir)
         pending_path = self.pending_dir / f"{valid_op_id}.json"
-        _atomic_write_json(
+        file_identity = _atomic_write_json(
             pending_path,
             payload,
             root=self.root,
             parent_identity=pending_dir_id,
             temp_name_prefix=f".py-{valid_op_id}.json",
         )
+        self._written_pending_identities[valid_op_id] = file_identity
         return pending_path
 
-    def _remove_pending_record(self, op_id: str) -> None:
+    def _remove_pending_record(
+        self,
+        op_id: str,
+        *,
+        expected_file_identity: tuple[int, int] | None = None,
+    ) -> bool:
         try:
             valid_op_id = self._validate_op_id(op_id)
             pending_dir_id = self._verify_dir(self.pending_dir)
-            safe_unlink_in_dir(
+            return safe_unlink_in_dir(
                 self.pending_dir,
                 f"{valid_op_id}.json",
                 root=self.root,
                 expected_identity=pending_dir_id,
+                expected_file_identity=expected_file_identity,
                 missing_ok=True,
             )
         except (OSError, ValueError, LibraryBoundaryError):
-            pass
+            return False
 
     def _remove_staging_file(self, op_id: str) -> bool:
         try:
@@ -1605,7 +1617,7 @@ class LibraryStore:
                 expected_thumbs_identity=thumbs_id,
             )
         except ValueError as exc:
-            raise LibraryBoundaryError(f"Unsafe thumbnail cache directory or file: {exc}") from exc
+            raise LibraryCacheBoundaryError(f"Unsafe thumbnail cache directory or file: {exc}") from exc
         except OSError:
             merged_summary["thumbnailStatus"] = "rebuild_required"
             return None
@@ -1734,6 +1746,47 @@ class LibraryStore:
                         raise LibraryObjectConflictError(
                             f"op_id {existing.op_id} external source identity does not match pending intent"
                         )
+                else:
+                    # R12 P1-1: Callers without an open source handle (such as reconcile_pending)
+                    # MUST still open the source file handle and verify full sourceIdentity
+                    # (including mtimeNs and headSha256), plus full digest when the pending record
+                    # carries no expectedSha256, before allowing cleanup.
+                    verify_path_raw = (
+                        prior_source_path
+                        if isinstance(prior_source_path, str) and prior_source_path.strip()
+                        else existing.external_path
+                    )
+                    if not verify_path_raw:
+                        raise LibraryObjectConflictError(
+                            f"op_id {existing.op_id} external pending sourceIdentity cannot be verified without sourcePath"
+                        )
+                    try:
+                        v_fd, v_st = open_verified_regular_file(Path(verify_path_raw).expanduser())
+                    except (OSError, ValueError) as exc:
+                        raise LibraryObjectConflictError(
+                            f"op_id {existing.op_id} external source file is unavailable or unverifiable for pending sourceIdentity"
+                        ) from exc
+                    try:
+                        if not self._verify_external_source_identity_fd(
+                            v_fd,
+                            v_st,
+                            prior_source_identity,
+                        ):
+                            raise LibraryObjectConflictError(
+                                f"op_id {existing.op_id} external source identity does not match pending intent"
+                            )
+                        if prior_sha_raw is None and existing.sha256:
+                            actual_sha, actual_size = _hash_open_fd(v_fd, max_bytes=None)
+                            if (
+                                actual_sha is None
+                                or actual_sha.lower() != existing.sha256.lower()
+                                or actual_size != existing.bytes
+                            ):
+                                raise LibraryObjectConflictError(
+                                    f"op_id {existing.op_id} external source content conflicts with committed delivery digest"
+                                )
+                    finally:
+                        os.close(v_fd)
 
     def _verify_existing_object_on_disk(self, relpath: str, expected_sha256: str, expected_bytes: int) -> tuple[bool, os.stat_result | None]:
         """Verify canonical object bytes + bound handle identity + permissions + reparse boundary OUTSIDE SQLite transactions."""
@@ -2145,29 +2198,38 @@ class LibraryStore:
                 wait_for_publishing_s=2.0,
             )
 
-    def _read_pending_record_if_exists(self, op_id: str) -> tuple[bool, dict[str, Any] | None]:
-        """Return ``(exists, parsed_dict_or_none)`` for pending/<op_id>.json via verified dirfd."""
+    def _read_pending_record_with_identity(
+        self,
+        op_id: str,
+    ) -> tuple[bool, dict[str, Any] | None, tuple[int, int] | None]:
+        """Return ``(exists, parsed_dict_or_none, (st_dev, st_ino)_or_none)`` for pending/<op_id>.json."""
         valid_op_id = self._validate_op_id(op_id)
         pending_dir_id = self._verify_dir(self.pending_dir)
         pending_path = self.pending_dir / f"{valid_op_id}.json"
         try:
-            fd, _ = open_verified_regular_file(
+            fd, st = open_verified_regular_file(
                 pending_path,
                 root=self.root,
                 parent_identity=pending_dir_id,
             )
         except FileNotFoundError:
-            return False, None
+            return False, None, None
         except ValueError as exc:
             raise LibraryBoundaryError(str(exc)) from exc
+        file_identity = (st.st_dev, st.st_ino)
         try:
             with os.fdopen(fd, "rb", closefd=True) as fh:
                 parsed = json.loads(fh.read().decode("utf-8"))
             if isinstance(parsed, dict):
-                return True, parsed
-            return True, None
+                return True, parsed, file_identity
+            return True, None, file_identity
         except Exception:
-            return True, None
+            return True, None, file_identity
+
+    def _read_pending_record_if_exists(self, op_id: str) -> tuple[bool, dict[str, Any] | None]:
+        """Return ``(exists, parsed_dict_or_none)`` for pending/<op_id>.json via verified dirfd."""
+        exists, parsed, _ = self._read_pending_record_with_identity(op_id)
+        return exists, parsed
 
     def _find_reserved_object_for_op(self, op_id: str) -> str | None:
         conn = self._connect()
@@ -2219,8 +2281,10 @@ class LibraryStore:
         # 1) Copy to staging (or reuse verified precomputed staging during recovery) OUTSIDE tx
         staging_dir_id = self._verify_dir(self.staging_dir)
         staging_tmp = self._staging_path(resolved_op_id)
+        owned_pending_id: tuple[int, int] | None = None
         if precomputed_staging is not None:
             staging_tmp, sha256, byte_size = precomputed_staging
+            _, _, owned_pending_id = self._read_pending_record_with_identity(resolved_op_id)
         else:
             src_fd, src_st = open_verified_regular_file(src)
             try:
@@ -2368,6 +2432,7 @@ class LibraryStore:
                                         updated_pending["expectedSha256"] = sha256
                                         updated_pending["bytes"] = byte_size
                                         self._write_pending_record(resolved_op_id, updated_pending)
+                                        owned_pending_id = self._written_pending_identities.pop(resolved_op_id, None)
                             except (OSError, ValueError):
                                 identity_mismatch = True
                         if identity_mismatch:
@@ -2447,13 +2512,14 @@ class LibraryStore:
                     pending_payload["expectedSha256"] = sha256
                     pending_payload["bytes"] = byte_size
                     self._write_pending_record(resolved_op_id, pending_payload)
+                    owned_pending_id = self._written_pending_identities.pop(resolved_op_id, None)
             finally:
                 os.close(src_fd)
 
         # Idempotent check after hashing (covers recovery path too)
         existing_after = self.get_delivery(resolved_op_id)
         if existing_after is not None:
-            pending_exists, prior_pending = self._read_pending_record_if_exists(resolved_op_id)
+            pending_exists, prior_pending, verified_pending_id = self._read_pending_record_with_identity(resolved_op_id)
             if pending_exists:
                 if not isinstance(prior_pending, dict):
                     self._quarantine_op_artifacts(resolved_op_id, "corrupt_retry")
@@ -2470,7 +2536,11 @@ class LibraryStore:
                 explicit_work_id=explicit_work_id,
             )
             self._remove_staging_file(resolved_op_id)
-            self._remove_pending_record(resolved_op_id)
+            if verified_pending_id is not None:
+                self._remove_pending_record(
+                    resolved_op_id,
+                    expected_file_identity=verified_pending_id,
+                )
             return verified
 
         relpath = _canonical_object_relpath(sha256, ext)
@@ -2734,7 +2804,11 @@ class LibraryStore:
             )
 
         result = self._run_write_tx(_commit)
-        self._remove_pending_record(resolved_op_id)
+        if owned_pending_id is not None:
+            self._remove_pending_record(
+                resolved_op_id,
+                expected_file_identity=owned_pending_id,
+            )
         self._remove_staging_file(resolved_op_id)
         return result
 
@@ -2978,7 +3052,9 @@ class LibraryStore:
                     raise LibraryObjectConflictError(
                         f"op_id {resolved_op_id} is already bound to a different content digest"
                     )
-                pending_exists, prior_pending = self._read_pending_record_if_exists(resolved_op_id)
+                pending_exists, prior_pending, verified_pending_id = self._read_pending_record_with_identity(
+                    resolved_op_id
+                )
                 if pending_exists:
                     if not isinstance(prior_pending, dict):
                         self._quarantine_op_artifacts(resolved_op_id, "corrupt_retry")
@@ -3005,7 +3081,33 @@ class LibraryStore:
                     sha256=sha256,
                     explicit_work_id=explicit_work_id,
                 )
-                self._remove_pending_record(resolved_op_id)
+                # R12 P1-2: Never blindly unlink pending/<op_id>.json by filename! Re-check
+                # after hashing so any concurrently published pending record (e.g. from an
+                # independent Node/Electron process during _hash_open_fd) is verified first
+                # (returning 409 & preserving it on conflict), and only unlink the exact
+                # verified (dev, ino) file identity.
+                post_exists, post_pending, post_pending_id = self._read_pending_record_with_identity(
+                    resolved_op_id
+                )
+                if post_exists:
+                    if post_pending_id != verified_pending_id:
+                        if not isinstance(post_pending, dict):
+                            self._quarantine_op_artifacts(resolved_op_id, "corrupt_retry")
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} already has a corrupted pending record; preserved in quarantine"
+                            )
+                        self._assert_pending_consistent_with_committed(
+                            existing,
+                            post_pending,
+                            ext_fh=ext_fh,
+                            ext_st=ext_st,
+                        )
+                        verified_pending_id = post_pending_id
+                    if verified_pending_id is not None:
+                        self._remove_pending_record(
+                            resolved_op_id,
+                            expected_file_identity=verified_pending_id,
+                        )
                 return verified
 
             snapshot_fh: Any = None
@@ -3173,6 +3275,7 @@ class LibraryStore:
                     pending_record_payload["sourceIdentity"] = effective_source_identity
 
                 self._write_pending_record(resolved_op_id, pending_record_payload)
+                owned_pending_id = self._written_pending_identities.pop(resolved_op_id, None)
 
                 # Extract metadata strictly from the immutable snapshot when <= 256 MiB,
                 # or from the open handle for > 256 MiB files.
@@ -3326,7 +3429,11 @@ class LibraryStore:
                     except (OSError, ValueError):
                         pass
 
-        self._remove_pending_record(resolved_op_id)
+        if owned_pending_id is not None:
+            self._remove_pending_record(
+                resolved_op_id,
+                expected_file_identity=owned_pending_id,
+            )
         self._remove_staging_file(resolved_op_id)
         return result
 
@@ -3824,7 +3931,7 @@ class LibraryStore:
                     continue
 
                 try:
-                    fd, _ = open_verified_regular_file(
+                    fd, pending_st = open_verified_regular_file(
                         pending_file,
                         root=self.root,
                         parent_identity=pending_dir_id,
@@ -3836,6 +3943,8 @@ class LibraryStore:
                 except OSError:
                     stats["deferred_transient"] += 1
                     continue
+
+                pending_file_id = (pending_st.st_dev, pending_st.st_ino)
 
                 try:
                     with os.fdopen(fd, "rb", closefd=True) as fh:
@@ -3872,7 +3981,7 @@ class LibraryStore:
                         self._quarantine_op_artifacts(op_id, "committed_conflict")
                         stats["unrecoverable_pending"] += 1
                         continue
-                    self._remove_pending_record(op_id)
+                    self._remove_pending_record(op_id, expected_file_identity=pending_file_id)
                     if self._remove_staging_file(op_id):
                         stats["cleaned_temp_files"] += 1
                     stats["cleared_already_committed"] += 1
@@ -3938,7 +4047,12 @@ class LibraryStore:
                         )
                         stats["reconciled_deliveries"] += 1
                         continue
-                    except (LibraryTransientConflictError, LibraryVersionIncompatibleError, sqlite3.OperationalError):
+                    except (
+                        LibraryTransientConflictError,
+                        LibraryVersionIncompatibleError,
+                        LibraryCacheBoundaryError,
+                        sqlite3.OperationalError,
+                    ):
                         stats["deferred_transient"] += 1
                         continue
                     except Exception:
@@ -4401,7 +4515,12 @@ class LibraryStore:
                     _precomputed_staging=(staging_tmp, sha, size),
                 )
                 return "recovered"
-            except (LibraryTransientConflictError, LibraryVersionIncompatibleError, sqlite3.OperationalError):
+            except (
+                LibraryTransientConflictError,
+                LibraryVersionIncompatibleError,
+                LibraryCacheBoundaryError,
+                sqlite3.OperationalError,
+            ):
                 return "transient"
             except Exception:
                 return "unrecoverable"

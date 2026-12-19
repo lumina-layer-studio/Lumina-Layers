@@ -14,6 +14,31 @@ import numpy as np
 import pytest
 
 
+def _gray_rgb(luminance: np.ndarray) -> np.ndarray:
+    return np.repeat(np.asarray(luminance)[..., None], 3, axis=2).astype(np.uint8)
+
+
+def _rippled_step_edge(height: int = 12, width: int = 12) -> np.ndarray:
+    """Dark left half, bright right half, each with a +/-6 checkerboard ripple."""
+    yy, xx = np.indices((height, width))
+    ripple = np.where((yy + xx) % 2 == 0, 6, -6)
+    return _gray_rgb(np.where(xx < width // 2, 40, 210) + ripple)
+
+
+def _four_color_blocks(height: int = 12, width: int = 10):
+    """Four colour quadrants with a deterministic zero-mean +/-2 jitter."""
+    centres = np.array(
+        [[200, 30, 30], [30, 200, 30], [30, 30, 200], [230, 230, 40]],
+        dtype=np.int16,
+    )
+    yy, xx = np.indices((height, width))
+    block = (yy >= height // 2) * 2 + (xx >= width // 2)
+    jitter = np.stack(
+        [(yy * 3 + xx) % 5 - 2, (yy + xx * 2) % 5 - 2, (yy * 2 + xx * 3) % 5 - 2],
+        axis=-1,
+    )
+    return (centres[block] + jitter).astype(np.uint8), block, centres
+
 
 # ===========================================================================
 # bilateral_filter 单元测试
@@ -31,14 +56,23 @@ class TestBilateralFilter:
         result = apply_bilateral_filter(rgb, sigma=0.0)
         np.testing.assert_array_equal(result, rgb)
 
-    def test_sigma_positive_returns_uint8_same_shape(self):
-        """sigma>0 时返回 uint8 数组且 shape 不变。"""
+    def test_smooths_flat_regions_but_keeps_step_edge_sharp(self):
+        """Interior ripple is damped while the dark/bright boundary stays crisp."""
         from core.pipeline.processing_ops.bilateral_filter import apply_bilateral_filter
 
-        rgb = np.random.randint(0, 256, (10, 10, 3), dtype=np.uint8)
+        rgb = _rippled_step_edge()
         result = apply_bilateral_filter(rgb, sigma=25.0)
+
         assert result.shape == rgb.shape
         assert result.dtype == np.uint8
+        out = result[..., 0].astype(int)
+        for region in (np.s_[:, :6], np.s_[:, 6:]):
+            # A no-op filter keeps std 6.0; the filter must damp the ripple.
+            assert out[region].std() < 0.75 * rgb[..., 0][region].std()
+        assert abs(out[:, :6].mean() - 40) <= 2
+        assert abs(out[:, 6:].mean() - 210) <= 2
+        # A plain Gaussian of the same sigma leaves under 20 levels here.
+        assert out[:, 6].min() - out[:, 5].max() >= 150
 
     def test_single_pixel_image(self):
         """单像素图像（1x1x3）不崩溃。"""
@@ -82,24 +116,33 @@ class TestMedianFilter:
         result = apply_median_filter(rgb, kernel_size=0)
         np.testing.assert_array_equal(result, rgb)
 
-    def test_kernel_3_returns_uint8_same_shape(self):
-        """kernel_size=3 时返回 uint8 数组且 shape 不变。"""
+    @pytest.mark.parametrize("spike, background", [(255, 0), (0, 255)])
+    def test_kernel_3_removes_single_pixel_impulse(self, spike, background):
+        """A lone salt or pepper pixel is replaced by its neighbourhood."""
         from core.pipeline.processing_ops.median_filter import apply_median_filter
 
-        rgb = np.random.randint(0, 256, (10, 10, 3), dtype=np.uint8)
+        rgb = np.full((7, 7, 3), background, dtype=np.uint8)
+        rgb[3, 3] = spike
         result = apply_median_filter(rgb, kernel_size=3)
+
         assert result.shape == rgb.shape
         assert result.dtype == np.uint8
+        np.testing.assert_array_equal(result, np.full_like(rgb, background))
 
-    def test_even_kernel_adjusted_to_odd(self):
-        """偶数 kernel_size 自动调整为奇数，不崩溃。"""
+    def test_even_kernel_adjusted_to_next_odd(self):
+        """kernel_size=4 filters like 5, which erases a 3x3 block that 3 keeps."""
         from core.pipeline.processing_ops.median_filter import apply_median_filter
 
-        rgb = np.random.randint(0, 256, (8, 8, 3), dtype=np.uint8)
-        # kernel_size=4 应被调整为 5
-        result = apply_median_filter(rgb, kernel_size=4)
-        assert result.shape == rgb.shape
-        assert result.dtype == np.uint8
+        rgb = np.zeros((9, 9, 3), dtype=np.uint8)
+        rgb[3:6, 3:6] = 255
+
+        kept = apply_median_filter(rgb, kernel_size=3)
+        adjusted = apply_median_filter(rgb, kernel_size=4)
+        explicit_five = apply_median_filter(rgb, kernel_size=5)
+
+        assert kept[4, 4].tolist() == [255, 255, 255]
+        np.testing.assert_array_equal(adjusted, explicit_five)
+        np.testing.assert_array_equal(adjusted, np.zeros_like(rgb))
 
     def test_single_pixel_image(self):
         """单像素图像（1x1x3）不崩溃。"""
@@ -135,14 +178,23 @@ class TestMedianFilter:
 class TestKmeansQuantizer:
     """kmeans_quantizer.quantize_colors 的单元测试。"""
 
-    def test_n_colors_2_outputs_at_most_2_unique(self):
-        """n_colors=2 时输出最多 2 种唯一颜色。"""
+    def test_n_colors_2_groups_dark_and_bright_blocks(self):
+        """Two well-separated luminance families collapse to two colours."""
         from core.pipeline.processing_ops.kmeans_quantizer import quantize_colors
 
-        rgb = np.random.randint(0, 256, (8, 8, 3), dtype=np.uint8)
+        yy, xx = np.indices((8, 8))
+        dark = (xx < 4)
+        jitter = (yy * 3 + xx) % 5 - 2
+        rgb = _gray_rgb(np.where(dark, 30, 220) + np.where(xx % 4 < 2, 0, 10) + jitter)
+        assert len(np.unique(rgb.reshape(-1, 3), axis=0)) > 2
+
         result = quantize_colors(rgb, n_colors=2)
+
         unique = np.unique(result.reshape(-1, 3), axis=0)
-        assert len(unique) <= 2
+        assert len(unique) == 2
+        assert len(np.unique(result[dark], axis=0)) == 1
+        assert len(np.unique(result[~dark], axis=0)) == 1
+        assert int(result[dark][0, 0]) < 60 < 190 < int(result[~dark][0, 0])
 
     def test_uniform_color_stays_uniform(self):
         """全同色图像量化后仍为同色（允许 medianBlur 后处理的 ±1 偏差）。"""
@@ -154,21 +206,34 @@ class TestKmeansQuantizer:
         diff = np.abs(result.astype(int) - rgb.astype(int))
         assert diff.max() <= 1, f"全同色图像量化偏差过大: max_diff={diff.max()}"
 
-    def test_output_shape_matches_input(self):
-        """输出 shape 与输入一致。"""
+    def test_recovers_each_jittered_block_centre(self):
+        """Non-square input keeps (H, W, 3) and each block maps to its centre."""
         from core.pipeline.processing_ops.kmeans_quantizer import quantize_colors
 
-        rgb = np.random.randint(0, 256, (12, 10, 3), dtype=np.uint8)
+        rgb, block, centres = _four_color_blocks(height=12, width=10)
+        assert len(np.unique(rgb.reshape(-1, 3), axis=0)) > 4
+
         result = quantize_colors(rgb, n_colors=4)
-        assert result.shape == rgb.shape
 
-    def test_output_dtype_uint8(self):
-        """输出 dtype 为 uint8。"""
+        assert result.shape == (12, 10, 3)
+        assert result.dtype == np.uint8
+        assert len(np.unique(result.reshape(-1, 3), axis=0)) == 4
+        for index, centre in enumerate(centres):
+            block_colors = np.unique(result[block == index], axis=0)
+            assert len(block_colors) == 1
+            np.testing.assert_allclose(block_colors[0], centre, atol=1)
+
+    def test_fewer_clusters_than_blocks_stay_within_budget(self):
+        """n_colors=3 over four blocks never exceeds the palette budget."""
         from core.pipeline.processing_ops.kmeans_quantizer import quantize_colors
 
-        rgb = np.random.randint(0, 256, (8, 8, 3), dtype=np.uint8)
+        rgb, block, _ = _four_color_blocks(height=8, width=8)
         result = quantize_colors(rgb, n_colors=3)
+
         assert result.dtype == np.uint8
+        assert len(np.unique(result.reshape(-1, 3), axis=0)) == 3
+        for index in range(4):
+            assert len(np.unique(result[block == index], axis=0)) == 1
 
     def test_single_pixel_image(self):
         """单像素图像（1x1x3）不崩溃。"""

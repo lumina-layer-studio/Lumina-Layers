@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { normalizeCoatingHeightMm } from "../constants/coating";
 
 export interface CoatingPreviewLayer {
   zMin: number;
@@ -20,27 +21,14 @@ function roundMillimetres(value: number): number {
   return Math.round(value * 1_000_000) / 1_000_000;
 }
 
-function roundHalfToEven(value: number): number {
-  const lower = Math.floor(value);
-  const fraction = value - lower;
-  if (Math.abs(fraction - 0.5) <= 1e-9) {
-    return lower % 2 === 0 ? lower : lower + 1;
-  }
-  return Math.round(value);
-}
-
-/** Match Python's print-layer quantization for a positive coating request. */
+/** Match Python's 0.02 mm physical coating grid while keeping <=0 disabled. */
 export function quantizeCoatingHeightMm(
   coatingHeightMm: number,
-  layerHeightMm: number,
+  _layerHeightMm?: number,
 ): number {
   const requested = finiteNonNegative(coatingHeightMm);
   if (requested <= 0) return 0;
-  const layerHeight = Number.isFinite(layerHeightMm) && layerHeightMm > 0
-    ? layerHeightMm
-    : 0.08;
-  const layerCount = Math.max(1, roundHalfToEven(requested / layerHeight));
-  return roundMillimetres(layerCount * layerHeight);
+  return normalizeCoatingHeightMm(requested);
 }
 
 /** Map lightweight grayscale samples to the same physical height range as print. */

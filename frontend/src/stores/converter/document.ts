@@ -9,6 +9,7 @@ const fields: Record<keyof ConverterDocumentState, true> = {
   nativeFilamentProfileScope: true,
   imageFile: true,
   workshopSource: true,
+  workshopForm: true,
   modelSurfaceEnabled: true,
   modelSurfaceFile: true,
   modelSurfaceSelection: true,

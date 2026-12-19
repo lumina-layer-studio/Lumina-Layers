@@ -1,7 +1,8 @@
 import {
-  convertPreview, getEditorSelection, mutateFreeColors, restoreEditorProject,
+  convertPreview, getEditorSelection, mutateFreeColors, recomputeModelSurfaceCandidates, restoreEditorProject,
   selectModelSurface, uploadCloisonneWireMap, uploadHeightmap, uploadModelSurface,
 } from "../../api/converter";
+import { tRuntime } from "../../i18n/runtime";
 import { closeSession } from "../../api/session";
 import type { LutInfo, NativeBrandGroup } from "../../api/types";
 import { buildFullRecipe, buildRecipeAssets, exportConverterRecipe } from "../../recipe/exportRecipe";
@@ -18,7 +19,9 @@ import { previewResultState } from "../../stores/converter/previewResult";
 import { startPublishedPreviewGlb } from "../../stores/converter/previewArtifacts";
 import { externalSpoolPaletteKey } from "../../stores/converter/nativeMaterialSelection";
 import { editorMutationPending } from "../../stores/converter/editorRuntime";
-import { buildPreviewParams } from "../../stores/converter/requests";
+import { ensureWorkshopV3Bootstrapped } from "../../workshop/v3/bootstrap";
+import { evaluateWorkshopFormExportGuard } from "../../workshop/v3/workflowBridge";
+import { buildPreviewParamsWithWorkshopForm } from "../../stores/converter/requests";
 import { buildConversionSourceParams } from "../../stores/converter/sources";
 import type { ConverterState } from "../../stores/converter/types";
 import { DEFAULT_SETTINGS, useSettingsStore, withExternalSpoolSelection } from "../../stores/settingsStore";
@@ -34,15 +37,37 @@ import { legacyConverterPayload, legacyHasOrderedEdits, replayLegacyConverter } 
 const KIND = "converter";
 const SCHEMA = 2;
 
+export interface ModelSurfaceSelectionSeed {
+  version: 1;
+  mode: "candidate" | "face";
+  seedFaceIndex: number;
+  candidateId: string | null;
+  angleToleranceDeg: number;
+  planeToleranceMm: number;
+  expectedFaceCount?: number;
+  expectedAreaMm2?: number;
+  expectedNormal?: [number, number, number];
+  expectedPlaneOrigin?: [number, number, number];
+}
+
 export interface ConverterPayload {
   recipe: ConverterRecipe;
   packedMaterialNames?: string[];
   settings: ProjectConverterSettings;
   files: { primary: string | null; original: string | null; heightmap: string | null; wireMap?: string | null; editor: string | null; lut: string | null; materials: string | null; model: string | null; template: string | null; batch: string[] };
-  model: { enabled: boolean; faceIndex: number | null; rotation: ConverterState["modelSurfaceModelRotation"]; placement: ConverterState["modelSurfacePlacement"] };
+  model: {
+    enabled: boolean;
+    faceIndex: number | null;
+    rotation: ConverterState["modelSurfaceModelRotation"];
+    placement: ConverterState["modelSurfacePlacement"];
+    angleToleranceDeg?: number;
+    planeToleranceMm?: number;
+    selectionSeed?: ModelSurfaceSelectionSeed | null;
+  };
   nativeBrand: NativeBrandGroup | null;
   editor: { hadPreview: boolean; batchMode: boolean; enableCrop: boolean; brushSizePx: number; colorRangeTolerance: number; preferredSizeAxis: "width" | "height"; selectionTool: ConverterState["selectionTool"] };
   workshopSource: ConverterState["workshopSource"];
+  workshopForm?: ConverterState["workshopForm"];
   imageRotations?: Record<string, { version: typeof SVG_ROTATION_MODEL_VERSION; source: string; degrees: ImageRotationDegrees }>;
 }
 
@@ -57,11 +82,105 @@ function json<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
+function asFiniteVec3(value: unknown): [number, number, number] | undefined {
+  if (!Array.isArray(value) || value.length !== 3) return undefined;
+  const nums = value.map((item) => Number(item));
+  return nums.every((n) => Number.isFinite(n))
+    ? [nums[0], nums[1], nums[2]]
+    : undefined;
+}
+
 function selectedFaceIndex(state: ConverterState): number | null {
   const selection = state.modelSurfaceSelection;
+  const rawSeed = selection?.seed_face_index ?? selection?.face_index ?? selection?.faceIndex;
+  if (typeof rawSeed === "number" && Number.isSafeInteger(rawSeed) && rawSeed >= 0) {
+    return rawSeed;
+  }
   const indices = selection?.face_indices ?? selection?.faceIndices;
-  const index = selection?.face_index ?? selection?.faceIndex ?? (Array.isArray(indices) ? indices[0] : null);
-  return typeof index === "number" && Number.isSafeInteger(index) && index >= 0 ? index : null;
+  const fallback = Array.isArray(indices) ? indices[0] : null;
+  return typeof fallback === "number" && Number.isSafeInteger(fallback) && fallback >= 0 ? fallback : null;
+}
+
+function captureSelectionSeed(state: ConverterState): ModelSurfaceSelectionSeed | null {
+  const selection = state.modelSurfaceSelection;
+  if (!selection) return null;
+  const rawSeed = selection.seed_face_index;
+  if (typeof rawSeed !== "number" || !Number.isSafeInteger(rawSeed) || rawSeed < 0) {
+    return null;
+  }
+  const candidateId =
+    typeof selection.candidate_id === "string" && selection.candidate_id.length > 0
+      ? selection.candidate_id
+      : null;
+  const mode: "candidate" | "face" =
+    selection.seed_mode === "candidate" || (selection.seed_mode !== "face" && candidateId !== null)
+      ? "candidate"
+      : "face";
+  const angleToleranceDeg =
+    typeof selection.angle_tolerance_deg === "number" && Number.isFinite(selection.angle_tolerance_deg)
+      ? selection.angle_tolerance_deg
+      : state.modelSurfaceAngleToleranceDeg;
+  const planeToleranceMm =
+    typeof selection.plane_tolerance_mm === "number" && Number.isFinite(selection.plane_tolerance_mm)
+      ? selection.plane_tolerance_mm
+      : state.modelSurfacePlaneToleranceMm;
+  const expectedFaceCount =
+    typeof selection.face_count === "number" && Number.isSafeInteger(selection.face_count)
+      ? selection.face_count
+      : undefined;
+  const expectedAreaMm2 =
+    typeof selection.area_mm2 === "number" && Number.isFinite(selection.area_mm2)
+      ? selection.area_mm2
+      : undefined;
+  const expectedNormal = asFiniteVec3(selection.normal);
+  const expectedPlaneOrigin = asFiniteVec3(selection.plane_origin);
+  return {
+    version: 1,
+    mode,
+    seedFaceIndex: rawSeed,
+    candidateId,
+    angleToleranceDeg,
+    planeToleranceMm,
+    ...(expectedFaceCount !== undefined ? { expectedFaceCount } : {}),
+    ...(expectedAreaMm2 !== undefined ? { expectedAreaMm2 } : {}),
+    ...(expectedNormal ? { expectedNormal } : {}),
+    ...(expectedPlaneOrigin ? { expectedPlaneOrigin } : {}),
+  };
+}
+
+function restoredSelectionMatchesSeed(
+  selection: Record<string, unknown>,
+  seed: ModelSurfaceSelectionSeed,
+): boolean {
+  if (seed.expectedNormal) {
+    const actualNormal = asFiniteVec3(selection.normal);
+    if (!actualNormal) return false;
+    const dot =
+      actualNormal[0] * seed.expectedNormal[0] +
+      actualNormal[1] * seed.expectedNormal[1] +
+      actualNormal[2] * seed.expectedNormal[2];
+    if (dot < 0.99) return false;
+  }
+  if (seed.expectedAreaMm2 !== undefined) {
+    const actualArea = Number(selection.area_mm2);
+    if (
+      !Number.isFinite(actualArea) ||
+      Math.abs(actualArea - seed.expectedAreaMm2) > Math.max(0.5, seed.expectedAreaMm2 * 0.05)
+    ) {
+      return false;
+    }
+  }
+  if (seed.expectedPlaneOrigin) {
+    const actualOrigin = asFiniteVec3(selection.plane_origin);
+    if (!actualOrigin) return false;
+    const dist = Math.hypot(
+      actualOrigin[0] - seed.expectedPlaneOrigin[0],
+      actualOrigin[1] - seed.expectedPlaneOrigin[1],
+      actualOrigin[2] - seed.expectedPlaneOrigin[2],
+    );
+    if (dist > 1.0) return false;
+  }
+  return true;
 }
 
 function portableNativeBrand(state: ConverterState): NativeBrandGroup | null {
@@ -155,10 +274,19 @@ async function capture(options: { allowGenerating?: boolean } = {}) {
       resources.materials === state.projectMaterialArchiveFile && Array.isArray(state.projectSourceKey)
         ? state.projectSourceKey : projectMaterialNames(state) } : {}),
     settings: { ...captureProjectSettings(settings), custom3mfTemplateId: files.template ? null : settings.custom3mfTemplateId }, files,
-    model: { enabled: state.modelSurfaceEnabled, faceIndex: selectedFaceIndex(state), rotation: state.modelSurfaceModelRotation, placement: state.modelSurfacePlacement },
+    model: {
+      enabled: state.modelSurfaceEnabled,
+      faceIndex: selectedFaceIndex(state),
+      rotation: state.modelSurfaceModelRotation,
+      placement: state.modelSurfacePlacement,
+      angleToleranceDeg: state.modelSurfaceAngleToleranceDeg,
+      planeToleranceMm: state.modelSurfacePlaneToleranceMm,
+      selectionSeed: captureSelectionSeed(state),
+    },
     nativeBrand: portableNativeBrand(state),
     editor: { hadPreview: Boolean(state.sessionId), batchMode: state.batchMode, enableCrop: state.enableCrop, brushSizePx: state.brushSizePx, colorRangeTolerance: state.colorRangeTolerance, preferredSizeAxis: state.preferredSizeAxis, selectionTool: state.selectionTool },
     workshopSource: state.workshopSource,
+    ...(state.workshopForm ? { workshopForm: state.workshopForm } : {}),
     ...(Object.keys(imageRotations).length ? { imageRotations } : {}),
   };
   return {
@@ -226,6 +354,23 @@ async function prepareRestore(snapshot: ProjectSnapshot, context: ProjectRestore
     bedSizes: previous.bedSizes,
     modelSurfaceEnabled: payload.model.enabled,
     modelSurfaceFile: model, modelSurfacePlacement: payload.model.placement, modelSurfaceModelRotation: payload.model.rotation,
+    workshopForm: payload.workshopForm ?? null,
+    modelSurfaceAngleToleranceDeg:
+      typeof payload.model.selectionSeed?.angleToleranceDeg === "number" &&
+      Number.isFinite(payload.model.selectionSeed.angleToleranceDeg)
+        ? payload.model.selectionSeed.angleToleranceDeg
+        : typeof payload.model.angleToleranceDeg === "number" &&
+          Number.isFinite(payload.model.angleToleranceDeg)
+          ? payload.model.angleToleranceDeg
+          : DEFAULT_STATE.modelSurfaceAngleToleranceDeg,
+    modelSurfacePlaneToleranceMm:
+      typeof payload.model.selectionSeed?.planeToleranceMm === "number" &&
+      Number.isFinite(payload.model.selectionSeed.planeToleranceMm)
+        ? payload.model.selectionSeed.planeToleranceMm
+        : typeof payload.model.planeToleranceMm === "number" &&
+          Number.isFinite(payload.model.planeToleranceMm)
+          ? payload.model.planeToleranceMm
+          : DEFAULT_STATE.modelSurfacePlaneToleranceMm,
   };
   state.projectSourceKey = materials && Array.isArray(payload.packedMaterialNames)
     && payload.packedMaterialNames.every(name => typeof name === "string")
@@ -255,47 +400,124 @@ async function prepareRestore(snapshot: ProjectSnapshot, context: ProjectRestore
       state.modelSurfaceSummary = upload.summary;
       state.modelSurfaceCandidates = upload.surface_candidates;
       state.modelSurfaceWarnings = upload.warnings;
-      if (payload.model.faceIndex !== null) {
-        const rotation = payload.model.rotation;
-        const selected = await selectModelSurface(upload.model_file_id, { face_index: payload.model.faceIndex, model_transform: { rotation_deg: { x: rotation.x_deg, y: rotation.y_deg, z: rotation.z_deg } } });
+      const restoredAngle = state.modelSurfaceAngleToleranceDeg;
+      const restoredPlane = state.modelSurfacePlaneToleranceMm;
+      const hasCustomTolerance =
+        restoredAngle !== DEFAULT_STATE.modelSurfaceAngleToleranceDeg ||
+        restoredPlane !== DEFAULT_STATE.modelSurfacePlaneToleranceMm;
+      if (hasCustomTolerance) {
+        const recomputed = await recomputeModelSurfaceCandidates(upload.model_file_id, {
+          angle_tolerance_deg: restoredAngle,
+          plane_tolerance_mm: restoredPlane,
+        });
         assertRestoreIsCurrent(context);
-        state.modelSurfaceSelectionId = selected.selection_id;
-        state.modelSurfaceSelection = selected.selection;
-        state.modelSurfaceFootprint = selected.footprint;
+        state.modelSurfaceCandidates = recomputed.surface_candidates ?? [];
+      }
+      const seed = payload.model.selectionSeed ?? null;
+      const rotation = payload.model.rotation;
+      if (seed && seed.version === 1) {
+        try {
+          const selected = await selectModelSurface(upload.model_file_id, {
+            face_index: seed.seedFaceIndex,
+            ...(seed.mode === "candidate" && seed.candidateId
+              ? { candidate_id: seed.candidateId }
+              : {}),
+            angle_tolerance_deg: seed.angleToleranceDeg,
+            plane_tolerance_mm: seed.planeToleranceMm,
+            model_transform: {
+              rotation_deg: { x: rotation.x_deg, y: rotation.y_deg, z: rotation.z_deg },
+            },
+          });
+          assertRestoreIsCurrent(context);
+          if (restoredSelectionMatchesSeed(selected.selection, seed)) {
+            state.modelSurfaceSelectionId = selected.selection_id;
+            state.modelSurfaceSelection = selected.selection;
+            state.modelSurfaceFootprint = selected.footprint;
+          } else {
+            state.modelSurfaceError = tRuntime("model_surface_restore_reselect_required");
+          }
+        } catch {
+          assertRestoreIsCurrent(context);
+          state.modelSurfaceError = tRuntime("model_surface_restore_reselect_required");
+        }
+      } else if (payload.model.faceIndex !== null) {
+        const removedDegenerate =
+          typeof upload.summary?.cleanup?.removed_degenerate_faces === "number"
+            ? upload.summary.cleanup.removed_degenerate_faces
+            : 0;
+        if (removedDegenerate > 0) {
+          state.modelSurfaceError = tRuntime("model_surface_restore_reselect_required");
+        } else {
+          const selected = await selectModelSurface(upload.model_file_id, {
+            face_index: payload.model.faceIndex,
+            ...(hasCustomTolerance
+              ? {
+                  angle_tolerance_deg: restoredAngle,
+                  plane_tolerance_mm: restoredPlane,
+                }
+              : {}),
+            model_transform: {
+              rotation_deg: { x: rotation.x_deg, y: rotation.y_deg, z: rotation.z_deg },
+            },
+          });
+          assertRestoreIsCurrent(context);
+          state.modelSurfaceSelectionId = selected.selection_id;
+          state.modelSurfaceSelection = selected.selection;
+          state.modelSurfaceFootprint = selected.footprint;
+        }
       }
     }
     if (image && payload.editor.hadPreview) {
-      const source = buildConversionSourceParams(state);
-      if (!source) throw new Error("Project color source is incomplete");
-      const params = buildPreviewParams(state, useSettingsStore.getState(), source, state.replacement_regions);
-      submittedSmooth = params.enable_smooth_vector_preview;
-      const preview = await convertPreview(image, params, undefined, { lut, materials, editor: editorFile });
-      freshSessionId = preview.session_id;
-      assertRestoreIsCurrent(context);
-      state = { ...state, ...previewResultState(state, preview) };
-      if (editorFile) {
-        const receipt = await restoreEditorProject(preview.session_id, editorFile, newProjectIdentity());
-        if (receipt.status !== "committed" || !receipt.result?.preview_url) throw new Error("Project editor restore was not confirmed");
-        state = { ...state, ...editorCommitResultStateFromResponse(state, preview.session_id, receipt.operation, receipt.result), pendingEditorProject: null };
-      } else if (state.free_color_set.size) {
-        await mutateFreeColors(preview.session_id, "replace", Array.from(state.free_color_set));
+      let skipAutoPreviewForMissingForm = false;
+      if (state.workshopForm) {
+        await ensureWorkshopV3Bootstrapped();
+        assertRestoreIsCurrent(context);
+        const guard = evaluateWorkshopFormExportGuard(state.workshopForm);
+        if (!guard.allowed) {
+          // Keep the original workshopForm and project assets intact so the user can inspect
+          // the missing-plugin warning or fork a flat copy, while export remains blocked.
+          skipAutoPreviewForMissingForm = true;
+        }
       }
-      if (document.schemaVersion === 1) state = await replayLegacyConverter(document, state, context);
-      const selection = await getEditorSelection(preview.session_id);
-      state = { ...state, ...selectionStateFromDocument(selection, state.previewBaseImageUrl ?? "") };
-      if (wireMap) {
-        const result = await uploadCloisonneWireMap(wireMap, preview.session_id);
-        state.cloisonneWireMapThumbnailUrl = result.thumbnail_url;
-        state.cloisonneWireMapSessionId = preview.session_id;
-        state.cloisonneWireMapWarning = result.warnings.join(" ") || null;
-        state.syncedWireMap = { sessionId: preview.session_id, file: wireMap,
-          thumbnailUrl: result.thumbnail_url, warning: state.cloisonneWireMapWarning };
-      }
-      if (heightmap && state.enable_relief && state.autoHeightMode === "use-heightmap") {
-        const result = await uploadHeightmap(heightmap, preview.session_id, state.heightmap_max_height);
-        state.heightmapThumbnailUrl = result.thumbnail_url;
-        state.heightmapUploadSessionId = preview.session_id;
-        state.color_height_map = result.color_height_map;
+      if (!skipAutoPreviewForMissingForm) {
+        const source = buildConversionSourceParams(state);
+        if (!source) throw new Error("Project color source is incomplete");
+        const params = await buildPreviewParamsWithWorkshopForm(
+          state,
+          useSettingsStore.getState(),
+          source,
+          state.replacement_regions,
+        );
+        assertRestoreIsCurrent(context);
+        submittedSmooth = params.enable_smooth_vector_preview;
+        const preview = await convertPreview(image, params, undefined, { lut, materials, editor: editorFile });
+        freshSessionId = preview.session_id;
+        assertRestoreIsCurrent(context);
+        state = { ...state, ...previewResultState(state, preview) };
+        if (editorFile) {
+          const receipt = await restoreEditorProject(preview.session_id, editorFile, newProjectIdentity());
+          if (receipt.status !== "committed" || !receipt.result?.preview_url) throw new Error("Project editor restore was not confirmed");
+          state = { ...state, ...editorCommitResultStateFromResponse(state, preview.session_id, receipt.operation, receipt.result), pendingEditorProject: null };
+        } else if (state.free_color_set.size) {
+          await mutateFreeColors(preview.session_id, "replace", Array.from(state.free_color_set));
+        }
+        if (document.schemaVersion === 1) state = await replayLegacyConverter(document, state, context);
+        const selection = await getEditorSelection(preview.session_id);
+        state = { ...state, ...selectionStateFromDocument(selection, state.previewBaseImageUrl ?? "") };
+        if (wireMap) {
+          const result = await uploadCloisonneWireMap(wireMap, preview.session_id);
+          state.cloisonneWireMapThumbnailUrl = result.thumbnail_url;
+          state.cloisonneWireMapSessionId = preview.session_id;
+          state.cloisonneWireMapWarning = result.warnings.join(" ") || null;
+          state.syncedWireMap = { sessionId: preview.session_id, file: wireMap,
+            thumbnailUrl: result.thumbnail_url, warning: state.cloisonneWireMapWarning };
+        }
+        if (heightmap && state.enable_relief && state.autoHeightMode === "use-heightmap") {
+          const result = await uploadHeightmap(heightmap, preview.session_id, state.heightmap_max_height);
+          state.heightmapThumbnailUrl = result.thumbnail_url;
+          state.heightmapUploadSessionId = preview.session_id;
+          state.color_height_map = result.color_height_map;
+        }
       }
     }
     assertRestoreIsCurrent(context);

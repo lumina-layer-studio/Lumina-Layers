@@ -325,7 +325,11 @@ def test_puzzle_layout_preview_artifact_cache_avoids_common_full_hydrate(
             },
         )
 
+    # The patched hydrate raises, so a 200 proves the artifact-only path ran.
     assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["overlay_url"].startswith("/api/files/")
+    assert (body["piece_count"], body["grid_rows"], body["grid_cols"]) == (6, 2, 3)
 
 
 def test_puzzle_layout_preview_reuses_cached_layout_and_overlay() -> None:
@@ -1358,8 +1362,10 @@ def test_generate_puzzle_reuses_cached_layout_after_preview() -> None:
     _mock_pool.submit = AsyncMock(side_effect=_submit_stub)
 
     preview_response = client.post("/api/convert/puzzle-layout-preview", json=preview_body)
-    assert preview_response.status_code == 200
+    assert preview_response.status_code == 200, preview_response.text
+    assert preview_response.json()["piece_count"] == 6
 
+    # build_puzzle_layout raises if called, so success means the preview layout was reused.
     with patch("api.routers.converter.puzzle.build_puzzle_layout", side_effect=AssertionError("layout cache missed")), patch(
         "api.routers.converter.puzzle.assemble_puzzle_3mf",
         side_effect=_assemble_stub,
@@ -1369,7 +1375,10 @@ def test_generate_puzzle_reuses_cached_layout_after_preview() -> None:
             json=_build_generate_body(session_id),
         )
 
-    assert generate_response.status_code == 200
+    assert generate_response.status_code == 200, generate_response.text
+    body = generate_response.json()
+    assert body["piece_count"] == 6
+    assert body["download_url"].startswith("/api/files/")
 
 
 def test_generate_puzzle_rejects_unimplemented_back_label_engraving() -> None:

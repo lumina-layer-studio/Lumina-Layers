@@ -518,7 +518,6 @@ def test_disconnected_inward_buffer_returns_none_when_vector_buffer_fails(
         geos_buffer_fast,
         "shapely_buffer",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("forced")),
-        raising=False,
     )
 
     assert geos_buffer_fast.try_disconnected_inward_buffer(_dense_geometry(2)) is None

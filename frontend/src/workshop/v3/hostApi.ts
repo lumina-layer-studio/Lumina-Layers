@@ -1,0 +1,450 @@
+import { workshopSerialCoordinator } from "../serial/serialBridge";
+import type { SerialLeaseHandle } from "../serial/types";
+import type { V3UiContribution } from "./registry";
+import { workshopV3Registry } from "./registry";
+import type { WorkflowProvider, WorkflowSnapshot } from "./workflowTypes";
+
+export interface MaterialBackupRecord {
+  readonly materialId: string;
+  readonly backupKey: string;
+  readonly savedAt: string;
+  readonly data: Record<string, unknown>;
+}
+
+export interface V3HostSerialApi {
+  connectDirect(options?: { baudRate?: number }): Promise<SerialLeaseHandle>;
+  getActiveLeases(): readonly SerialLeaseHandle[];
+  releaseAll(): Promise<void>;
+}
+
+export interface V3HostMaterialsApi {
+  list(): Promise<readonly Record<string, unknown>[]>;
+  saveWithBackup(materialId: string, payload: Record<string, unknown>): Promise<{ backupKey: string | null }>;
+  listBackups(materialId: string): Promise<readonly MaterialBackupRecord[]>;
+}
+
+export interface V3HostOpticalApi {
+  getModelVersion(): string;
+  predictBatch(
+    inputs: readonly { r: number; g: number; b: number }[],
+    options?: { thicknessMm?: number },
+  ): Promise<readonly { r: number; g: number; b: number }[]>;
+}
+
+export interface V3HostUiApi {
+  register(contribution: V3UiContribution): () => void;
+  notify(level: "info" | "success" | "warning" | "error", message: string): void;
+}
+
+export interface V3HostStorageApi {
+  get<T = unknown>(key: string): Promise<T | null>;
+  set(key: string, value: unknown): Promise<void>;
+  delete(key: string): Promise<void>;
+}
+
+export interface V3HostWorkflowApi {
+  snapshot(): WorkflowSnapshot;
+  subscribe(listener: (snapshot: WorkflowSnapshot) => void): () => void;
+  registerProvider(id: string, provider: WorkflowProvider): () => void;
+}
+
+export interface V3PluginHostApi {
+  readonly apiVersion: string;
+  readonly instanceKey: string;
+  readonly moduleId: string;
+  readonly version: string;
+  readonly serial: V3HostSerialApi;
+  readonly materials: V3HostMaterialsApi;
+  readonly optical: V3HostOpticalApi;
+  readonly ui: V3HostUiApi;
+  readonly storage: V3HostStorageApi;
+  readonly workflow?: V3HostWorkflowApi;
+  createObjectUrl(blob: Blob): string;
+}
+
+export interface CreateV3HostApiOptions {
+  instanceKey: string;
+  moduleId: string;
+  version: string;
+  grantedCapabilities: ReadonlySet<string>;
+  apiBaseUrl?: string;
+  fetchImpl?: typeof fetch;
+  getWorkflowSnapshot?: () => WorkflowSnapshot;
+  subscribeWorkflowSnapshot?: (listener: (snapshot: WorkflowSnapshot) => void) => () => void;
+  onNotify?: (level: "info" | "success" | "warning" | "error", message: string) => void;
+}
+
+export interface ManagedV3HostApi {
+  api: V3PluginHostApi;
+  hasCapability(capability: string): boolean;
+  bindDesktopSerialOwner(ownerInstanceId: string): void;
+  adoptSerialLease(lease: SerialLeaseHandle): void;
+  releaseSerialLease(lease: SerialLeaseHandle): Promise<void>;
+  revokePermissionsAndRegistrations(): void;
+  closeResources(): Promise<void>;
+  revokeAndCleanup(): Promise<void>;
+}
+
+function validateMaterialPayload(payload: Record<string, unknown>): void {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new Error("Material payload must be a JSON object");
+  }
+  if (typeof payload.name !== "string" || payload.name.trim().length === 0) {
+    throw new Error("Material payload requires a non-empty name");
+  }
+  if (payload.reflectance !== undefined) {
+    if (!Array.isArray(payload.reflectance)) {
+      throw new Error("Material reflectance must be an array");
+    }
+    for (const val of payload.reflectance) {
+      if (typeof val !== "number" || !Number.isFinite(val) || val < 0) {
+        throw new Error("Material reflectance entries must be finite non-negative numbers");
+      }
+      // Values > 1.0 (fluorescence) are explicitly preserved and NEVER clamped.
+    }
+  }
+}
+
+export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostApi {
+  const { instanceKey, moduleId, version, grantedCapabilities } = options;
+  const apiBase = (options.apiBaseUrl ?? "/api/workshop/v1").replace(/\/+$/, "");
+  const doFetch = options.fetchImpl ?? (typeof fetch === "function" ? fetch.bind(globalThis) : null);
+
+  let revoked = false;
+  let opticalModelVersion = "kubelka-munk-two-flux-v1";
+  let boundDesktopSerialOwnerId: string | null = null;
+  const activeLeases = new Set<SerialLeaseHandle>();
+  const objectUrls = new Set<string>();
+  const unsubscribers = new Set<() => void>();
+
+  const assertActive = (requiredCapability?: string) => {
+    if (revoked) {
+      throw new Error(`Workshop v3 host API revoked for ${instanceKey}`);
+    }
+    if (requiredCapability && !grantedCapabilities.has(requiredCapability)) {
+      throw new Error(`Capability "${requiredCapability}" not granted to ${moduleId}`);
+    }
+  };
+
+  const requireFetch = (): typeof fetch => {
+    if (!doFetch) {
+      throw new Error("Host persistence/optical HTTP transport is unavailable");
+    }
+    return doFetch;
+  };
+
+  const effectiveSerialOwnerId = (): string => boundDesktopSerialOwnerId ?? instanceKey;
+
+  const serialApi: V3HostSerialApi = {
+    async connectDirect(connectOptions) {
+      assertActive("serial");
+      const ownerId = effectiveSerialOwnerId();
+      const res = await workshopSerialCoordinator.connectDirect(ownerId, connectOptions);
+      if (res.status !== "connected") {
+        throw new Error(res.status === "cancelled" ? "user_cancelled" : res.error);
+      }
+      // Re-check revocation & ownership AFTER async port selection resolves!
+      if (revoked || !grantedCapabilities.has("serial") || res.lease.ownerInstanceId !== ownerId) {
+        await res.lease.close().catch(() => {});
+        throw new Error(`Workshop v3 host API revoked for ${instanceKey}`);
+      }
+      activeLeases.add(res.lease);
+      return res.lease;
+    },
+    getActiveLeases() {
+      assertActive("serial");
+      return Array.from(activeLeases);
+    },
+    async releaseAll() {
+      const toClose = Array.from(activeLeases);
+      activeLeases.clear();
+      await Promise.all(toClose.map((l) => l.close().catch(() => {})));
+      if (boundDesktopSerialOwnerId) {
+        await workshopSerialCoordinator.releaseOwnerLeases(boundDesktopSerialOwnerId);
+      }
+      await workshopSerialCoordinator.releaseOwnerLeases(instanceKey);
+    },
+  };
+
+  const materialsApi: V3HostMaterialsApi = {
+    async list() {
+      assertActive("materials");
+      const resp = await requireFetch()(`${apiBase}/v3/materials`, { method: "GET" });
+      if (!resp.ok) {
+        throw new Error(`Failed to list materials (${resp.status})`);
+      }
+      const data = (await resp.json()) as { materials?: Record<string, unknown>[] };
+      return Array.isArray(data.materials) ? data.materials : [];
+    },
+    async saveWithBackup(materialId, payload) {
+      assertActive("materials");
+      if (!/^[a-zA-Z0-9._-]{1,96}$/.test(materialId)) {
+        throw new Error("Invalid materialId");
+      }
+      validateMaterialPayload(payload);
+      const resp = await requireFetch()(
+        `${apiBase}/v3/materials/${encodeURIComponent(materialId)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        },
+      );
+      if (!resp.ok) {
+        throw new Error(`Failed to save material ${materialId} (${resp.status})`);
+      }
+      const data = (await resp.json()) as { backupKey?: string | null };
+      return { backupKey: data.backupKey ?? null };
+    },
+    async listBackups(materialId) {
+      assertActive("materials");
+      if (!/^[a-zA-Z0-9._-]{1,96}$/.test(materialId)) {
+        throw new Error("Invalid materialId");
+      }
+      const resp = await requireFetch()(
+        `${apiBase}/v3/materials/${encodeURIComponent(materialId)}/backups`,
+        { method: "GET" },
+      );
+      if (!resp.ok) {
+        throw new Error(`Failed to list material backups (${resp.status})`);
+      }
+      const data = (await resp.json()) as { backups?: MaterialBackupRecord[] };
+      return Array.isArray(data.backups) ? data.backups : [];
+    },
+  };
+
+  const opticalApi: V3HostOpticalApi = {
+    getModelVersion() {
+      assertActive("optical");
+      return opticalModelVersion;
+    },
+    async predictBatch(inputs, predictOptions) {
+      assertActive("optical");
+      const resp = await requireFetch()(`${apiBase}/v3/optical/predict`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          inputs,
+          thicknessMm: predictOptions?.thicknessMm ?? 0.4,
+        }),
+      });
+      if (!resp.ok) {
+        throw new Error(`Optical prediction failed (${resp.status})`);
+      }
+      const data = (await resp.json()) as {
+        modelVersion?: string;
+        predictions?: { r: number; g: number; b: number }[];
+      };
+      if (typeof data.modelVersion === "string" && data.modelVersion) {
+        opticalModelVersion = data.modelVersion;
+      }
+      if (!Array.isArray(data.predictions)) {
+        throw new Error("Invalid optical prediction response");
+      }
+      return data.predictions;
+    },
+  };
+
+  const uiApi: V3HostUiApi = {
+    register(contribution) {
+      assertActive("ui");
+      const unreg = workshopV3Registry.registerContribution(
+        instanceKey,
+        moduleId,
+        version,
+        contribution,
+      );
+      unsubscribers.add(unreg);
+      return () => {
+        unreg();
+        unsubscribers.delete(unreg);
+      };
+    },
+    notify(level, message) {
+      assertActive("ui");
+      options.onNotify?.(level, String(message).slice(0, 240));
+    },
+  };
+
+  const storageApi: V3HostStorageApi = {
+    async get<T = unknown>(key: string): Promise<T | null> {
+      assertActive("storage");
+      const resp = await requireFetch()(
+        `${apiBase}/v3/storage/${encodeURIComponent(moduleId)}/${encodeURIComponent(key)}`,
+        { method: "GET" },
+      );
+      if (!resp.ok) {
+        throw new Error(`Storage read failed (${resp.status})`);
+      }
+      const data = (await resp.json()) as { value?: T | null };
+      return data.value === undefined ? null : (data.value as T | null);
+    },
+    async set(key: string, value: unknown): Promise<void> {
+      assertActive("storage");
+      const resp = await requireFetch()(
+        `${apiBase}/v3/storage/${encodeURIComponent(moduleId)}/${encodeURIComponent(key)}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ value }),
+        },
+      );
+      if (!resp.ok) {
+        throw new Error(`Storage write failed (${resp.status})`);
+      }
+    },
+    async delete(key: string): Promise<void> {
+      assertActive("storage");
+      const resp = await requireFetch()(
+        `${apiBase}/v3/storage/${encodeURIComponent(moduleId)}/${encodeURIComponent(key)}`,
+        { method: "DELETE" },
+      );
+      if (!resp.ok) {
+        throw new Error(`Storage delete failed (${resp.status})`);
+      }
+    },
+  };
+
+  let workflowApi: V3HostWorkflowApi | undefined;
+  if (grantedCapabilities.has("workflow/1") && options.getWorkflowSnapshot) {
+    const getSnap = options.getWorkflowSnapshot;
+    const subSnap = options.subscribeWorkflowSnapshot;
+    workflowApi = {
+      snapshot() {
+        assertActive("workflow/1");
+        return getSnap();
+      },
+      subscribe(listener) {
+        assertActive("workflow/1");
+        if (!subSnap) return () => {};
+        const unsub = subSnap((snap) => {
+          if (!revoked) listener(snap);
+        });
+        unsubscribers.add(unsub);
+        return () => {
+          unsub();
+          unsubscribers.delete(unsub);
+        };
+      },
+      registerProvider(id, provider) {
+        assertActive("workflow/1");
+        const normalized: WorkflowProvider = { ...provider, id };
+        const unreg = workshopV3Registry.registerWorkflowProvider(
+          instanceKey,
+          moduleId,
+          version,
+          normalized,
+        );
+        unsubscribers.add(unreg);
+        return () => {
+          unreg();
+          unsubscribers.delete(unreg);
+        };
+      },
+    };
+  }
+
+  const api: V3PluginHostApi = Object.freeze({
+    apiVersion: "1.0.0",
+    instanceKey,
+    moduleId,
+    version,
+    serial: Object.freeze(serialApi),
+    materials: Object.freeze(materialsApi),
+    optical: Object.freeze(opticalApi),
+    ui: Object.freeze(uiApi),
+    storage: Object.freeze(storageApi),
+    ...(workflowApi ? { workflow: Object.freeze(workflowApi) } : {}),
+    createObjectUrl(blob: Blob) {
+      assertActive();
+      const url = URL.createObjectURL(blob);
+      objectUrls.add(url);
+      return url;
+    },
+  });
+
+  const revokePermissionsAndRegistrations = () => {
+    if (revoked) return;
+    revoked = true;
+    workshopV3Registry.revokeInstance(instanceKey);
+    for (const unsub of Array.from(unsubscribers)) {
+      try {
+        unsub();
+      } catch {
+        // Best-effort cleanup.
+      }
+    }
+    unsubscribers.clear();
+  };
+
+  const closeResources = async () => {
+    const leases = Array.from(activeLeases);
+    activeLeases.clear();
+    await Promise.all(leases.map((lease) => lease.close().catch(() => {})));
+    const desktopOwner = boundDesktopSerialOwnerId;
+    boundDesktopSerialOwnerId = null;
+    if (desktopOwner) {
+      await workshopSerialCoordinator.releaseOwner(desktopOwner);
+      const desktopBridge =
+        typeof window !== "undefined"
+          ? (window as unknown as {
+              luminaDesktop?: {
+                workshopSerial?: {
+                  revokeOwner?: (ownerInstanceId: string) => Promise<unknown> | unknown;
+                };
+              };
+            }).luminaDesktop?.workshopSerial
+          : undefined;
+      if (desktopBridge?.revokeOwner) {
+        await Promise.resolve(desktopBridge.revokeOwner(desktopOwner)).catch(() => {});
+      }
+    }
+    await workshopSerialCoordinator.releaseOwner(instanceKey);
+
+    for (const url of Array.from(objectUrls)) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Ignore already revoked URLs.
+      }
+    }
+    objectUrls.clear();
+  };
+
+  return {
+    api,
+    hasCapability(capability: string): boolean {
+      return !revoked && grantedCapabilities.has(capability);
+    },
+    bindDesktopSerialOwner(ownerInstanceId: string): void {
+      if (revoked) return;
+      boundDesktopSerialOwnerId = ownerInstanceId;
+    },
+    adoptSerialLease(lease: SerialLeaseHandle) {
+      const ownerMatches =
+        lease.ownerInstanceId === instanceKey
+        || (boundDesktopSerialOwnerId !== null && lease.ownerInstanceId === boundDesktopSerialOwnerId);
+      if (revoked || !grantedCapabilities.has("serial") || !ownerMatches) {
+        void lease.close();
+        throw new Error(
+          !grantedCapabilities.has("serial")
+            ? `Capability "serial" not granted to ${moduleId}`
+            : !ownerMatches
+              ? `Serial lease owner mismatch for ${instanceKey}`
+              : `Cannot adopt lease into revoked instance ${instanceKey}`,
+        );
+      }
+      activeLeases.add(lease);
+    },
+    async releaseSerialLease(lease: SerialLeaseHandle) {
+      activeLeases.delete(lease);
+      await lease.close().catch(() => {});
+    },
+    revokePermissionsAndRegistrations,
+    closeResources,
+    async revokeAndCleanup() {
+      revokePermissionsAndRegistrations();
+      await closeResources();
+    },
+  };
+}

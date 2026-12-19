@@ -191,14 +191,19 @@ def test_release_chain_rejects_seed_identity_drift_from_registry(
 
 
 def test_release_chain_workflow_adopts_the_offline_verifier() -> None:
-    workflow = (
-        Path(".github/workflows/workshop-release-chain.yml")
-        .read_text(encoding="utf-8")
+    root = Path(__file__).resolve().parents[1]
+    workflow = (root / ".github" / "workflows" / "workshop-release-chain.yml").read_text(
+        encoding="utf-8",
     )
+    package_manager = json.loads((root / "package.json").read_text(encoding="utf-8"))[
+        "packageManager"
+    ]
+    pnpm_version = package_manager.removeprefix("pnpm@")
 
+    assert package_manager == f"pnpm@{pnpm_version}"
     assert "pull_request:" in workflow
     assert "pnpm/action-setup@" in workflow
-    assert "version: 10.33.2" in workflow
+    assert f"version: {pnpm_version}" in workflow
     assert '"hypothesis>=' in workflow
     assert "verify_workshop_release_chain.py" in workflow
     assert "--sdk-archive" in workflow

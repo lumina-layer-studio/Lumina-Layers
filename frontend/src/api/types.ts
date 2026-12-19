@@ -122,6 +122,7 @@ export type ConvertPreviewRequest = ConvertSourceSelection & {
   surface_footprint_json?: string;
   surface_placement_json?: string;
   surface_model_transform_json?: string;
+  workshop_form_plan?: Record<string, unknown> | null;
 };
 
 export interface KeychainAnchorRequest {
@@ -218,6 +219,7 @@ export type ConvertGenerateRequest = ConvertPreviewRequest & {
   external_spool_material?: string;
   enable_base_layer_height_modifier?: boolean;
   enable_wipe_tower_auto_placement?: boolean;
+  workshop_form_plan?: Record<string, unknown> | null;
   use_cached_matched_rgb?: boolean;
   /** Exact committed visible-content revision used for generation. */
   editor_content_revision?: number;
@@ -580,6 +582,12 @@ export interface GenerateResponse {
   selection_revision?: number | null;
 }
 
+export interface ModelSurfaceCleanupReport {
+  welded_vertices: number;
+  removed_degenerate_faces: number;
+  repaired_winding: boolean;
+}
+
 export interface ModelSurfaceMeshSummary {
   vertex_count: number;
   face_count: number;
@@ -590,6 +598,7 @@ export interface ModelSurfaceMeshSummary {
   is_winding_consistent: boolean;
   body_count: number;
   unit_warning: string | null;
+  cleanup?: ModelSurfaceCleanupReport | null;
 }
 
 export interface ModelSurfaceUploadResponse {
@@ -637,6 +646,14 @@ export interface ModelSurfaceSelectResponse {
   selection: Record<string, unknown>;
   footprint: Record<string, unknown>;
   warnings: string[];
+}
+
+export interface ModelSurfaceCandidatesResponse {
+  status: string;
+  model_file_id: string;
+  angle_tolerance_deg: number;
+  plane_tolerance_mm: number;
+  surface_candidates: ModelSurfaceCandidate[];
 }
 
 export interface LutListResponse {
@@ -2131,6 +2148,7 @@ export interface WarningEntry {
     | "preview-limited"
     | "wipe_tower_manual_adjustment_required"
     | "anycubic_save_copy_fine_layer_notice"
+    | "coating_stepped_roof_alignment_conflict"
     | (string & {});
   /** Server-rendered human-readable text; only used as fallback. */
   message: string;
@@ -2233,6 +2251,7 @@ export interface BatchConvertParams {
   external_spool_material?: string;
   enable_base_layer_height_modifier?: boolean;
   enable_wipe_tower_auto_placement?: boolean;
+  workshop_form_plan?: Record<string, unknown> | null;
 }
 
 // ========== Five-Color Query Models ==========
@@ -2688,36 +2707,15 @@ export interface SlicerListResponse {
 
 // ========== Vectorizer Models ==========
 
+/** Panel controls supported by the server's v0.3 compatibility mapping. */
 export interface VectorizeParams {
-  // Core
   num_colors: number;
   smoothness: number;
   detail_level: number;
-  // Output enhancement
-  svg_enable_stroke: boolean;
-  svg_stroke_width: number;
-  thin_line_max_radius: number;
-  enable_coverage_fix: boolean;
-  min_coverage_ratio: number;
-  // Preprocessing
-  smoothing_spatial: number;
-  smoothing_color: number;
   max_working_pixels: number;
-  // Segmentation
-  slic_region_size: number;
-  edge_sensitivity: number;
-  refine_passes: number;
-  enable_antialias_detect: boolean;
-  aa_tolerance: number;
-  // Curve fitting
   curve_fit_error: number;
   contour_simplify: number;
-  merge_segment_tolerance: number;
-  // Filtering
   min_region_area: number;
-  max_merge_color_dist: number;
-  min_contour_area: number;
-  min_hole_area: number;
 }
 
 export interface VectorizeResponse {

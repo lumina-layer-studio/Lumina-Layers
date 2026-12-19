@@ -380,6 +380,7 @@ def convert_image_to_3d(
     cached_raster_pixel_scale: float | None = None,
     managed_download: dict[str, str] | None = None,
     material_backing_material_dir_name: str | None = None,
+    workshop_form_plan: dict | None = None,
 ) -> tuple[str | None, str | None, Image.Image | None, str, str | None]:
     """Main conversion function: Convert image to 3D model.
     主要转换函数：将图像转换为 3D 模型。
@@ -559,6 +560,7 @@ def convert_image_to_3d(
         "selected_materials": selected_materials,
         "materials_dir": materials_dir,
         "material_backing_material_dir_name": material_backing_material_dir_name,
+        "workshop_form_plan": workshop_form_plan,
         "material_layer_count": material_layer_count,
         "material_layer_height_mm": material_layer_height_mm,
         "material_grid_resolution": material_grid_resolution,
@@ -638,6 +640,7 @@ def generate_preview_cached(
     svg_hole_max_width_mm: float = 0.1,
     materials_dir: str | None = None,
     material_backing_material_dir_name: str | None = None,
+    workshop_form_plan: dict | None = None,
 ) -> tuple[Image.Image | None, dict | None, str]:
     """Generate preview and cache data. Thin wrapper, delegates to coordinator.
     生成预览图和缓存数据。薄包装函数，委托给 coordinator。
@@ -669,6 +672,7 @@ def generate_preview_cached(
     ctx = {
         "materials_dir": materials_dir,
         "material_backing_material_dir_name": material_backing_material_dir_name,
+        "workshop_form_plan": workshop_form_plan,
         "image_path": image_path,
         "lut_path": lut_path,
         "target_width_mm": target_width_mm,
@@ -864,6 +868,7 @@ def generate_final_model(
     cached_raster_pixel_scale: float | None = None,
     managed_download: dict[str, str] | None = None,
     material_backing_material_dir_name: str | None = None,
+    workshop_form_plan: dict | None = None,
 ) -> tuple[str | None, str | None, Image.Image | None, str, str | None]:
     """Wrapper function for generating final model.
     包装函数，用于生成最终模型。
@@ -1086,6 +1091,7 @@ def generate_final_model(
         material_source=material_source,
         materials_dir=materials_dir,
         material_backing_material_dir_name=material_backing_material_dir_name,
+        workshop_form_plan=workshop_form_plan,
         cached_raster_pixel_scale=cached_raster_pixel_scale,
         selected_materials=selected_materials,
         material_layer_count=material_layer_count,

@@ -130,7 +130,7 @@ def test_columnar_cache_exactly_preserves_legacy_rows(monkeypatch, count, layers
 @pytest.mark.parametrize("cutoff", [0., .5])
 def test_mitm_small_workspace_preserves_every_recipe_and_tie(monkeypatch, cutoff):
     budget = 8192
-    monkeypatch.setattr(solver, "MITM_WORKSPACE_BYTES", budget, raising=False)
+    monkeypatch.setattr(solver, "MITM_WORKSPACE_BYTES", budget)
     norm = np.linalg.norm
     observed = []
     def bounded_norm(values, *args, **kwargs):

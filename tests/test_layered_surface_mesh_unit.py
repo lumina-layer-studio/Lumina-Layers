@@ -68,12 +68,11 @@ def test_rectangle_merging_uses_the_compiled_exact_kernel(monkeypatch) -> None:
         calls.append(candidate)
         return expected.copy()
 
-    monkeypatch.setattr(layered_meshing, "_NUMBA_AVAILABLE", True, raising=False)
+    monkeypatch.setattr(layered_meshing, "_NUMBA_AVAILABLE", True)
     monkeypatch.setattr(
         layered_meshing,
         "_greedy_rectangles_numba",
         compiled_kernel,
-        raising=False,
     )
 
     actual = layered_meshing.merge_boolean_rectangles(mask)
@@ -153,7 +152,6 @@ def test_patch_edge_splitting_uses_the_compiled_exact_kernel(monkeypatch) -> Non
         layered_meshing,
         "_split_patch_edges_numba",
         compiled_kernel,
-        raising=False,
     )
 
     actual = layered_meshing._split_patch_edges(
@@ -950,6 +948,73 @@ def test_compiled_plane_batches_match_ordered_reference_corners(seed, monkeypatc
     actual, exposed = layered_meshing._component_patches(component, shell_id=3, origin=(8, 3, 1))
     monkeypatch.setattr(layered_meshing, "_NUMBA_AVAILABLE", False)
     expected, expected_exposed = layered_meshing._component_patches(component, shell_id=3, origin=(8, 3, 1))
+    assert exposed == expected_exposed
+    for field in ("shell_ids", "normals", "corners"):
+        np.testing.assert_array_equal(getattr(actual, field), getattr(expected, field))
+
+
+def _topological_singularity(name: str) -> np.ndarray:
+    """Hand-built voxel components that random Bernoulli volumes rarely hit."""
+    if name == "checkerboard-3x3x3":
+        # 14 voxels touching only along edges: 6-disconnected, 18-connected.
+        z, y, x = np.indices((3, 3, 3))
+        return (x + y + z) % 2 == 0
+    if name == "pinched-columns":
+        # Two 4-voxel columns sharing one vertical non-manifold edge.
+        occupied = np.zeros((4, 2, 2), dtype=bool)
+        occupied[:, 0, 0] = True
+        occupied[:, 1, 1] = True
+        return occupied
+    if name == "l-shaped-cavity":
+        # A fully enclosed air pocket bending across two layers.
+        occupied = np.ones((4, 5, 5), dtype=bool)
+        occupied[1:3, 2, 1:4] = False
+        occupied[2, 1, 1] = False
+        return occupied
+    if name == "full-span-ridge-with-notch":
+        # An 8-voxel collinear ridge broken by a single-voxel notch.
+        occupied = np.zeros((2, 3, 8), dtype=bool)
+        occupied[0] = True
+        occupied[1, 1, :] = True
+        occupied[1, 1, 4] = False
+        return occupied
+    raise AssertionError(name)
+
+
+@pytest.mark.parametrize(
+    "name, volume, shell_count, edge_pairs, point_pairs",
+    [
+        ("checkerboard-3x3x3", 14.0, 14, 36, 0),
+        ("pinched-columns", 8.0, 2, 4, 6),
+        ("l-shaped-cavity", 93.0, 2, 0, 0),
+        ("full-span-ridge-with-notch", 31.0, 1, 0, 0),
+    ],
+)
+def test_topological_singularities_mesh_closed_and_match_reference_paths(
+    name, volume, shell_count, edge_pairs, point_pairs, monkeypatch,
+):
+    component = _topological_singularity(name)
+    labels = np.where(component, 1, -1).astype(np.int16)
+
+    mesh = build_labeled_surface_mesh(labels, material_id=1, height_px=labels.shape[1])
+
+    assert mesh is not None
+    _assert_exact_closed_mesh(mesh, volume=volume, shell_count=shell_count)
+    assert mesh.is_winding_consistent
+    stats = mesh.metadata["layered_mesh_stats"]
+    assert stats["source_contact_edge_pair_count"] == edge_pairs
+    assert stats["source_contact_point_pair_count"] == point_pairs
+
+    monkeypatch.setattr(layered_meshing, "DENSE_SPLIT_TABLE_MAX_BYTES", 0)
+    sparse = build_labeled_surface_mesh(labels, material_id=1, height_px=labels.shape[1])
+    assert sparse.vertices.tobytes() == mesh.vertices.tobytes()
+    assert sparse.faces.tobytes() == mesh.faces.tobytes()
+
+    actual, exposed = layered_meshing._component_patches(component, shell_id=3, origin=(8, 3, 1))
+    monkeypatch.setattr(layered_meshing, "_NUMBA_AVAILABLE", False)
+    expected, expected_exposed = layered_meshing._component_patches(
+        component, shell_id=3, origin=(8, 3, 1),
+    )
     assert exposed == expected_exposed
     for field in ("shell_ids", "normals", "corners"):
         np.testing.assert_array_equal(getattr(actual, field), getattr(expected, field))

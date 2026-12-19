@@ -1,7 +1,5 @@
 """Calibration board layout and backing-layer contracts in ``core.calibration``."""
 
-from pathlib import Path
-
 import numpy as np
 import pytest
 
@@ -14,48 +12,42 @@ from config import PrinterConfig
 from core import calibration
 
 
-def _capture_board_matrix(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, np.ndarray]:
-    """Stub mesh, 3MF and preview output; keep the voxel matrix passed to the previews."""
-    captured: dict[str, np.ndarray] = {}
-
-    def _capture_previews(full_matrix: np.ndarray, *_args: object, **_kwargs: object) -> list[object]:
-        captured["matrix"] = full_matrix.copy()
-        return []
-
-    monkeypatch.setattr(calibration, "MODELS_DIR", str(tmp_path))
-    monkeypatch.setattr(calibration, "_generate_voxel_mesh", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(calibration, "_generate_layer_previews", _capture_previews)
-    monkeypatch.setattr(calibration, "export_scene_with_bambu_metadata", lambda **_kwargs: None)
-    monkeypatch.setattr(calibration.Stats, "increment", lambda *_args, **_kwargs: None)
-    return captured
-
-
+@pytest.mark.parametrize(("page_index", "page_mark"), [(0, 1), (1, 2)])
 def test_8color_board_grid_uses_one_voxel_gap_below_nozzle_width(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+    page_index: int,
+    page_mark: int,
 ) -> None:
     """The smallest gap (0.4 mm < 0.42 mm nozzle) still separates blocks by one voxel.
 
     3.0 mm blocks are 7 voxels wide, so the 39x39 physical grid has a stride of 8.
     """
-    captured = _capture_board_matrix(monkeypatch, tmp_path)
+    stacks = np.tile(np.array([[6, 7, 3, 2, 1]], dtype=np.int32), (4, 1))
 
-    calibration.generate_8color_board(
-        page_index=0,
+    matrix = calibration.build_8color_board_matrix(
+        stacks=stacks,
+        page_index=page_index,
         block_size_mm=3.0,
         gap_mm=0.4,
         backing_thickness_mm=PrinterConfig.LAYER_HEIGHT,
     )
 
-    matrix = captured["matrix"]
     stride = 7 + 1
     assert calibration.EIGHT_COLOR_TOTAL_DIM == 39
     assert matrix.shape == (5 + 1, 39 * stride, 39 * stride)
-    # Bottom-right corner marker (material 5) fills its 7x7 block on all five colour layers,
-    # and the one-voxel gap column after the top-left marker stays empty.
-    corner = 38 * stride
-    assert np.all(matrix[:5, corner:corner + 7, corner:corner + 7] == 5)
-    assert np.all(matrix[:5, 0:7, 7] == 0)
+    # Corner markers fill their 7x7 blocks on all five colour layers: TL=0,
+    # TR=page ID, BR=5, BL=4. The TL block and the one-voxel gap after it
+    # (column 7) are both empty.
+    last = 38 * stride
+    assert np.all(matrix[:5, last:last + 7, last:last + 7] == 5)
+    assert np.all(matrix[:5, last:last + 7, 0:7] == 4)
+    assert np.all(matrix[:5, 0:7, last:last + 7] == page_mark)
+    assert np.all(matrix[:5, 0:7, 0:8] == 0)
+    # The four data cells follow a one-cell padding along the first data row
+    # (37 data columns inside the 39-cell frame) and keep their layer order.
+    first_layer = matrix[0, ::stride, ::stride]
+    assert np.argwhere(first_layer == 6).tolist() == [[1, 1], [1, 2], [1, 3], [1, 4]]
+    assert matrix[:5, stride, stride].tolist() == stacks[0].tolist()
+    assert np.all(matrix[5:] == 0)
 
 
 @pytest.mark.parametrize(
@@ -83,16 +75,12 @@ def test_default_backing_thickness_constant_matches_printer_config() -> None:
     assert DEFAULT_BACKING_THICKNESS_MM == PrinterConfig.BACKING_MM
 
 
-def test_5color_page1_generation_uses_equalized_physical_board_layout(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
+def test_5color_page1_uses_equalized_physical_board_layout() -> None:
     """5-Color Page 1 uses a 40x40 physical frame like Page 2.
 
     The data area remains 32x32, but it is centered with four physical
     padding cells so Page 1 and Page 2 honor the same custom size envelope.
     """
-    captured = _capture_board_matrix(monkeypatch, tmp_path)
     block_size_mm = 4.2
     gap_mm = 0.42
     px_blk = max(1, int(block_size_mm / PrinterConfig.NOZZLE_WIDTH))
@@ -101,14 +89,12 @@ def test_5color_page1_generation_uses_equalized_physical_board_layout(
     expected_physical_dim = 40
     expected_padding = 4
 
-    calibration.generate_5color_extended_board(
+    matrix = calibration.build_5color_base_page_matrix(
         block_size_mm=block_size_mm,
         gap_mm=gap_mm,
-        page_index=0,
         backing_thickness_mm=PrinterConfig.LAYER_HEIGHT,
     )
 
-    matrix = captured["matrix"]
     assert matrix.shape[1:] == (
         expected_physical_dim * stride,
         expected_physical_dim * stride,

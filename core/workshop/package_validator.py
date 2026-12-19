@@ -58,6 +58,7 @@ from .models import (
     WorkshopManifestV2,
     parse_workshop_manifest,
 )
+from .v3_models import WORKSHOP_V3_MANIFEST_VERSION, WorkshopManifestV3
 
 
 _READ_CHUNK_BYTES = 1024 * 1024
@@ -362,7 +363,26 @@ def _json_object_without_duplicates(
     return value
 
 
-def _parse_manifest(value: bytes) -> WorkshopManifest:
+_V3_ALLOWED_SUFFIXES = frozenset(
+    {
+        ".js",
+        ".mjs",
+        ".css",
+        ".json",
+        ".wasm",
+        ".glb",
+        ".svg",
+        ".png",
+        ".webp",
+        ".jpg",
+        ".jpeg",
+        ".md",
+        ".txt",
+    }
+)
+
+
+def _parse_manifest_raw(value: bytes) -> dict[str, Any]:
     text = _decode_utf8("manifest.json", value)
     try:
         raw = json.loads(
@@ -375,10 +395,67 @@ def _parse_manifest(value: bytes) -> WorkshopManifest:
         raise WorkshopPackageError("invalid manifest JSON") from exc
     if not isinstance(raw, dict):
         raise WorkshopPackageError("invalid manifest: root must be an object")
+    return raw
+
+
+def _parse_manifest(value: bytes) -> WorkshopManifest:
+    raw = _parse_manifest_raw(value)
     try:
         return parse_workshop_manifest(raw)
     except ValidationError as exc:
         raise WorkshopPackageError(f"invalid manifest: {exc}") from exc
+
+
+def _inspect_v3_open_zip(
+    package: ZipFile,
+    *,
+    members_by_name: dict[str, ZipInfo],
+    manifest_bytes: bytes,
+    raw_manifest: dict[str, Any],
+    archive_path: Path,
+    compressed_bytes: int,
+    unpacked_bytes: int,
+    archive_sha256: str,
+) -> InspectedWorkshopPackage:
+    try:
+        manifest = WorkshopManifestV3.model_validate(raw_manifest)
+    except ValidationError as exc:
+        raise WorkshopPackageError(f"invalid v3 manifest: {exc}") from exc
+
+    if manifest.entry not in members_by_name:
+        raise WorkshopPackageError(
+            f"v3 package missing declared entry {manifest.entry!r}"
+        )
+
+    for name, info in members_by_name.items():
+        if name in {"manifest.json", "LICENSE", "README.md"}:
+            continue
+        suffix = Path(name).suffix.casefold()
+        if suffix not in _V3_ALLOWED_SUFFIXES:
+            raise WorkshopPackageError(
+                f"v3 package contains unsupported file type: {name!r}"
+            )
+        if info.file_size > MAX_FILE_BYTES:
+            raise WorkshopPackageError(f"v3 file exceeds size limit: {name!r}")
+
+    entry_bytes = _read_member(package, members_by_name[manifest.entry])
+    _decode_utf8(manifest.entry, entry_bytes)
+
+    if "README.md" in members_by_name:
+        _decode_utf8("README.md", _read_member(package, members_by_name["README.md"]))
+    if "LICENSE" in members_by_name:
+        _decode_utf8("LICENSE", _read_member(package, members_by_name["LICENSE"]))
+
+    return InspectedWorkshopPackage(
+        archive_path=archive_path,
+        manifest=manifest,
+        entry_html=manifest.entry,
+        compressed_bytes=compressed_bytes,
+        unpacked_bytes=unpacked_bytes,
+        archive_sha256=archive_sha256,
+        manifest_sha256=hashlib.sha256(manifest_bytes).hexdigest(),
+        member_names=tuple(sorted(members_by_name)),
+    )
 
 
 def _is_inline_resource(value: str) -> bool:
@@ -631,18 +708,36 @@ def _inspect_open_zip(
         members,
         max_ratio=max_ratio,
     )
+    if "manifest.json" not in members_by_name:
+        raise WorkshopPackageError("package is missing manifest.json")
+    manifest_bytes = _read_member(package, members_by_name["manifest.json"])
+    raw_manifest = _parse_manifest_raw(manifest_bytes)
+    if raw_manifest.get("manifestVersion") == WORKSHOP_V3_MANIFEST_VERSION:
+        return _inspect_v3_open_zip(
+            package,
+            members_by_name=members_by_name,
+            manifest_bytes=manifest_bytes,
+            raw_manifest=raw_manifest,
+            archive_path=archive_path,
+            compressed_bytes=compressed_bytes,
+            unpacked_bytes=unpacked_bytes,
+            archive_sha256=archive_sha256,
+        )
+
     gallery_names, backend_names = _validate_package_file_set(
         set(members_by_name)
     )
     _validate_specific_declared_limits(members_by_name, gallery_names)
 
-    manifest_bytes = _read_member(package, members_by_name["manifest.json"])
     runtime_html = _read_member(package, members_by_name["ui/index.html"])
     icon_bytes = _read_member(package, members_by_name["assets/icon.png"])
     readme_bytes = _read_member(package, members_by_name["README.md"])
     license_bytes = _read_member(package, members_by_name["LICENSE"])
 
-    manifest = _parse_manifest(manifest_bytes)
+    try:
+        manifest = parse_workshop_manifest(raw_manifest)
+    except ValidationError as exc:
+        raise WorkshopPackageError(f"invalid manifest: {exc}") from exc
     if isinstance(manifest, WorkshopManifestV2):
         _validate_backend_files(
             package,

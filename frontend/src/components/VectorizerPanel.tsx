@@ -21,7 +21,6 @@ import {
 } from "../api/client";
 import ImageUpload from "./ui/ImageUpload";
 import Slider from "./ui/Slider";
-import Checkbox from "./ui/Checkbox";
 import Switch from "./ui/Switch";
 import Button from "./ui/Button";
 import Accordion from "./ui/Accordion";
@@ -300,63 +299,6 @@ export default function VectorizerPanel() {
           )}
         </div>
 
-        {/* ===== Output Enhancement ===== */}
-        <Accordion title={t("vec.output_enhance")}>
-          <div className="flex flex-col gap-3 pt-1">
-            <Checkbox
-              label={t("vec.svg_enable_stroke")}
-              tooltip={t("vec.hint_svg_enable_stroke")}
-              wikiPath={WIKI_DOCS.vectorizerOutputEnhancement}
-              checked={params.svg_enable_stroke}
-              onChange={(v) => setParam("svg_enable_stroke", v)}
-            />
-            {params.svg_enable_stroke && (
-              <Slider
-                label={t("vec.svg_stroke_width")}
-                tooltip={t("vec.hint_svg_stroke_width")}
-                wikiPath={WIKI_DOCS.vectorizerOutputEnhancement}
-                value={params.svg_stroke_width}
-                min={0}
-                max={20}
-                step={0.1}
-                onChange={(v) => setParam("svg_stroke_width", v)}
-              />
-            )}
-
-            <Slider
-              label={t("vec.thin_line_max_radius")}
-              tooltip={t("vec.hint_thin_line_max_radius")}
-              wikiPath={WIKI_DOCS.vectorizerOutputEnhancement}
-              value={params.thin_line_max_radius}
-              min={0.5}
-              max={10}
-              step={0.1}
-              unit="px"
-              onChange={(v) => setParam("thin_line_max_radius", v)}
-            />
-
-            <Checkbox
-              label={t("vec.enable_coverage_fix")}
-              tooltip={t("vec.hint_enable_coverage_fix")}
-              wikiPath={WIKI_DOCS.vectorizerOutputEnhancement}
-              checked={params.enable_coverage_fix}
-              onChange={(v) => setParam("enable_coverage_fix", v)}
-            />
-            {params.enable_coverage_fix && (
-              <Slider
-                label={t("vec.min_coverage_ratio")}
-                tooltip={t("vec.hint_min_coverage_ratio")}
-                wikiPath={WIKI_DOCS.vectorizerOutputEnhancement}
-                value={params.min_coverage_ratio}
-                min={0}
-                max={1}
-                step={0.001}
-                onChange={(v) => setParam("min_coverage_ratio", v)}
-              />
-            )}
-          </div>
-        </Accordion>
-
         {/* Submit Button */}
         <Button
           label={isProcessing ? t("vec.processing") : t("vec.submit")}
@@ -379,183 +321,49 @@ export default function VectorizerPanel() {
 
         {/* ===== Advanced Parameters ===== */}
         <Accordion title={t("vec.advanced_params")}>
-          <div className="flex flex-col gap-1">
-            {/* Preprocessing */}
-            <Accordion title={t("vec.adv_preprocess")}>
-              <div className="flex flex-col gap-3 pt-1">
-                <Slider
-                  label={t("vec.smoothing_spatial")}
-                  tooltip={t("vec.hint_smoothing_spatial")}
-                  wikiPath={WIKI_DOCS.vectorizerPreprocessing}
-                  value={params.smoothing_spatial}
-                  min={0}
-                  max={50}
-                  step={0.5}
-                  onChange={(v) => setParam("smoothing_spatial", v)}
-                />
-                <Slider
-                  label={t("vec.smoothing_color")}
-                  tooltip={t("vec.hint_smoothing_color")}
-                  wikiPath={WIKI_DOCS.vectorizerPreprocessing}
-                  value={params.smoothing_color}
-                  min={0}
-                  max={80}
-                  step={0.5}
-                  onChange={(v) => setParam("smoothing_color", v)}
-                />
-                <Slider
-                  label={t("vec.max_working_pixels")}
-                  tooltip={t("vec.hint_max_working_pixels")}
-                  wikiPath={WIKI_DOCS.vectorizerPreprocessing}
-                  value={params.max_working_pixels}
-                  min={100000}
-                  max={10000000}
-                  step={100000}
-                  onChange={(v) => setParam("max_working_pixels", v)}
-                />
-              </div>
-            </Accordion>
-
-            {/* Segmentation */}
-            <Accordion title={t("vec.adv_segmentation")}>
-              <div className="flex flex-col gap-3 pt-1">
-                <Slider
-                  label={t("vec.slic_region_size")}
-                  tooltip={t("vec.hint_slic_region_size")}
-                  wikiPath={WIKI_DOCS.vectorizerSegmentation}
-                  value={params.slic_region_size}
-                  min={5}
-                  max={100}
-                  step={1}
-                  onChange={(v) => setParam("slic_region_size", v)}
-                />
-                <Slider
-                  label={t("vec.edge_sensitivity")}
-                  tooltip={t("vec.hint_edge_sensitivity")}
-                  wikiPath={WIKI_DOCS.vectorizerSegmentation}
-                  value={params.edge_sensitivity}
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  onChange={(v) => setParam("edge_sensitivity", v)}
-                />
-                <Slider
-                  label={t("vec.refine_passes")}
-                  tooltip={t("vec.hint_refine_passes")}
-                  wikiPath={WIKI_DOCS.vectorizerSegmentation}
-                  value={params.refine_passes}
-                  min={0}
-                  max={20}
-                  step={1}
-                  onChange={(v) => setParam("refine_passes", v)}
-                />
-                <Checkbox
-                  label={t("vec.enable_antialias_detect")}
-                  tooltip={t("vec.hint_enable_antialias_detect")}
-                  wikiPath={WIKI_DOCS.vectorizerSegmentation}
-                  checked={params.enable_antialias_detect}
-                  onChange={(v) => setParam("enable_antialias_detect", v)}
-                />
-                {params.enable_antialias_detect && (
-                  <Slider
-                    label={t("vec.aa_tolerance")}
-                    tooltip={t("vec.hint_aa_tolerance")}
-                    wikiPath={WIKI_DOCS.vectorizerSegmentation}
-                    value={params.aa_tolerance}
-                    min={1}
-                    max={50}
-                    step={1}
-                    onChange={(v) => setParam("aa_tolerance", v)}
-                  />
-                )}
-              </div>
-            </Accordion>
-
-            {/* Curve Fitting */}
-            <Accordion title={t("vec.adv_curve_fitting")}>
-              <div className="flex flex-col gap-3 pt-1">
-                <Slider
-                  label={t("vec.curve_fit_error")}
-                  tooltip={t("vec.hint_curve_fit_error")}
-                  wikiPath={WIKI_DOCS.vectorizerCurveAndFiltering}
-                  value={params.curve_fit_error}
-                  min={0.1}
-                  max={5}
-                  step={0.1}
-                  unit="px"
-                  onChange={(v) => setParam("curve_fit_error", v)}
-                />
-                <Slider
-                  label={t("vec.contour_simplify")}
-                  tooltip={t("vec.hint_contour_simplify")}
-                  wikiPath={WIKI_DOCS.vectorizerCurveAndFiltering}
-                  value={params.contour_simplify}
-                  min={0}
-                  max={2}
-                  step={0.05}
-                  onChange={(v) => setParam("contour_simplify", v)}
-                />
-                <Slider
-                  label={t("vec.merge_segment_tolerance")}
-                  tooltip={t("vec.hint_merge_segment_tolerance")}
-                  wikiPath={WIKI_DOCS.vectorizerCurveAndFiltering}
-                  value={params.merge_segment_tolerance}
-                  min={0}
-                  max={0.5}
-                  step={0.01}
-                  onChange={(v) => setParam("merge_segment_tolerance", v)}
-                />
-              </div>
-            </Accordion>
-
-            {/* Filtering */}
-            <Accordion title={t("vec.adv_filtering")}>
-              <div className="flex flex-col gap-3 pt-1">
-                <Slider
-                  label={t("vec.min_region_area")}
-                  tooltip={t("vec.hint_min_region_area")}
-                  wikiPath={WIKI_DOCS.vectorizerCurveAndFiltering}
-                  value={params.min_region_area}
-                  min={0}
-                  max={1000}
-                  step={1}
-                  unit="px²"
-                  onChange={(v) => setParam("min_region_area", v)}
-                />
-                <Slider
-                  label={t("vec.max_merge_color_dist")}
-                  tooltip={t("vec.hint_max_merge_color_dist")}
-                  wikiPath={WIKI_DOCS.vectorizerCurveAndFiltering}
-                  value={params.max_merge_color_dist}
-                  min={0}
-                  max={500}
-                  step={10}
-                  onChange={(v) => setParam("max_merge_color_dist", v)}
-                />
-                <Slider
-                  label={t("vec.min_contour_area")}
-                  tooltip={t("vec.hint_min_contour_area")}
-                  wikiPath={WIKI_DOCS.vectorizerCurveAndFiltering}
-                  value={params.min_contour_area}
-                  min={0}
-                  max={500}
-                  step={1}
-                  unit="px²"
-                  onChange={(v) => setParam("min_contour_area", v)}
-                />
-                <Slider
-                  label={t("vec.min_hole_area")}
-                  tooltip={t("vec.hint_min_hole_area")}
-                  wikiPath={WIKI_DOCS.vectorizerCurveAndFiltering}
-                  value={params.min_hole_area}
-                  min={0}
-                  max={100}
-                  step={0.5}
-                  unit="px²"
-                  onChange={(v) => setParam("min_hole_area", v)}
-                />
-              </div>
-            </Accordion>
+          <div className="flex flex-col gap-3 pt-1">
+            <Slider
+              label={t("vec.max_working_pixels")}
+              tooltip={t("vec.hint_max_working_pixels")}
+              wikiPath={WIKI_DOCS.vectorizerPreprocessing}
+              value={params.max_working_pixels}
+              min={100000}
+              max={10000000}
+              step={100000}
+              onChange={(v) => setParam("max_working_pixels", v)}
+            />
+            <Slider
+              label={t("vec.curve_fit_error")}
+              tooltip={t("vec.hint_curve_fit_error")}
+              wikiPath={WIKI_DOCS.vectorizerCurveAndFiltering}
+              value={params.curve_fit_error}
+              min={0.1}
+              max={5}
+              step={0.1}
+              unit="px"
+              onChange={(v) => setParam("curve_fit_error", v)}
+            />
+            <Slider
+              label={t("vec.contour_simplify")}
+              tooltip={t("vec.hint_contour_simplify")}
+              wikiPath={WIKI_DOCS.vectorizerCurveAndFiltering}
+              value={params.contour_simplify}
+              min={0}
+              max={2}
+              step={0.05}
+              onChange={(v) => setParam("contour_simplify", v)}
+            />
+            <Slider
+              label={t("vec.min_region_area")}
+              tooltip={t("vec.hint_min_region_area")}
+              wikiPath={WIKI_DOCS.vectorizerCurveAndFiltering}
+              value={params.min_region_area}
+              min={0}
+              max={1000}
+              step={1}
+              unit="px²"
+              onChange={(v) => setParam("min_region_area", v)}
+            />
           </div>
         </Accordion>
 

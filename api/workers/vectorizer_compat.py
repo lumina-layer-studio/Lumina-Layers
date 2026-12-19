@@ -12,8 +12,8 @@ class UnsupportedVectorizerOptions(ValueError):
 
 
 def _v3_options(params: dict[str, Any], native: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
-    # The frontend sends all 23 legacy fields. Only changes from its defaults
-    # should steer V3. Its auto classifier, palette and tuning are independent.
+    # Older clients send every V2 field. Only overrides should steer V3 or
+    # trigger unsupported-option errors, leaving automatic tuning intact.
     defaults = VectorizeParams().model_dump()
     changed = {
         key: params[key] for key, default in defaults.items()

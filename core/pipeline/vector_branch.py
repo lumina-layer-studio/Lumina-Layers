@@ -41,6 +41,7 @@ from api.structured_logging import get_logger
 from api.worker_diagnostics import report_worker_stage
 from config import BedManager
 from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm, resolve_export_plan, resolve_vector_line_width_mm
+from core.pipeline.workshop_form_assembly import assemble_workshop_form_scene
 from core.errors import CachedPreviewAnalysisError, CoreError
 from core.color_similarity import parse_hex_color, rgb_to_hex
 from core.geometry_utils import create_keychain_loop
@@ -2385,6 +2386,17 @@ def _run_vector_branch(ctx: dict) -> dict:
             return ctx
 
         plan = resolve_export_plan(ctx)
+        if ctx.get("workshop_form_plan") is not None:
+            from config import get_printer_profile
+            _printer_profile = get_printer_profile(ctx.get("printer_id", "bambu-h2d"))
+            assemble_workshop_form_scene(
+                scene,
+                ctx,
+                valid_slot_names=vec_slot_list,
+                export_slot_names=vec_slot_names,
+                preview_colors=vec_preview_colors,
+                bed_bounds_mm=(float(_printer_profile.bed_width), float(_printer_profile.bed_depth)),
+            )
         vec_print_settings = plan.layer_settings(vector_line_width=resolve_vector_line_width_mm(ctx.get("nozzle_size")))
 
         # ------------------------------------------------------------------
@@ -2505,19 +2517,31 @@ def _run_vector_branch(ctx: dict) -> dict:
         _report_progress(ctx, 0.82, "\u5b8c\u6210\u751f\u6210\u4e2d... | Finalizing generation...")
         glb_path = None
         glb_t0 = time.perf_counter()
-        reusable_glb_path = ctx.get("preview_glb_path")
-        if (
-            isinstance(reusable_glb_path, str)
-            and os.path.isfile(reusable_glb_path)
-        ):
-            glb_path = reusable_glb_path
-            log.debug(
-                "Vector preview GLB reused",
-                extra={
-                    "event": "vector_glb_reused",
-                    "path": str(glb_path),
-                },
+        if ctx.get("workshop_form_plan") is not None and ctx.get("_workshop_form_assembled"):
+            from uuid import uuid4
+            from core.pipeline.workshop_form_assembly import export_workshop_form_preview_glb
+            from config import OUTPUT_DIR
+            wf_glb_path = os.path.join(OUTPUT_DIR, f"workshop_form_vec_{uuid4().hex}.glb")
+            glb_path = export_workshop_form_preview_glb(
+                scene,
+                wf_glb_path,
+                preview_colors=vec_preview_colors,
+                valid_slot_names=vec_slot_list,
             )
+        else:
+            reusable_glb_path = ctx.get("preview_glb_path")
+            if (
+                isinstance(reusable_glb_path, str)
+                and os.path.isfile(reusable_glb_path)
+            ):
+                glb_path = reusable_glb_path
+                log.debug(
+                    "Vector preview GLB reused",
+                    extra={
+                        "event": "vector_glb_reused",
+                        "path": str(glb_path),
+                    },
+                )
         vector_timing["export_glb_s"] = time.perf_counter() - glb_t0
 
         # 4. 2D preview from analyzed geometry (same data as 3MF)

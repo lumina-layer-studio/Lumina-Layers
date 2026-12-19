@@ -41,6 +41,18 @@ import { BackendStatusRow } from "./backend/BackendStatusRow";
 import { StorageOverview } from "./backend/StorageOverview";
 import { UninstallReportDialog } from "./backend/UninstallReportDialog";
 import { DownloadProgressDetails } from "./DownloadProgressDetails";
+import { evaluateWorkshopVersionPolicy } from "./v3/policy";
+import {
+  HardwareConnectBar,
+  verifyV3ModuleBeforeHandoff,
+  type CandidateSelectionResult,
+  type HardwareMatchCandidateDto,
+} from "./v3/HardwareConnectBar";
+import { V3PluginErrorBoundary } from "./v3/V3PluginErrorBoundary";
+import { ensureWorkshopV3Bootstrapped } from "./v3/bootstrap";
+import { workshopV3Runtime } from "./v3/loader";
+import { workshopSerialCoordinator } from "./serial/serialBridge";
+import type { DesktopSerialIpcBridge, HelloProbeOutcome } from "./serial/types";
 import Button from "../components/ui/Button";
 import { retainWorkshopProject } from "../project/workshopRuntime";
 import CloseButton from "../components/ui/CloseButton";
@@ -126,6 +138,39 @@ interface BackendSetupAttempt {
 function moduleHasBackend(module: InstalledWorkshopModule): boolean {
   return module.version_details.some((detail) => Boolean(detail.backend));
 }
+
+const V3PluginMountHost: React.FC<{ pluginId: string; instanceKey: string }> = ({
+  pluginId,
+  instanceKey,
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [mountError, setMountError] = useState<Error | null>(null);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    let unmount: (() => void) | undefined;
+    try {
+      unmount = workshopV3Runtime.mount(pluginId, "workspace.tab", el);
+    } catch (err) {
+      setMountError(err instanceof Error ? err : new Error(String(err)));
+      return;
+    }
+    return () => {
+      try {
+        unmount?.();
+      } catch {
+        // Best-effort cleanup on unmount.
+      }
+    };
+  }, [pluginId, instanceKey]);
+
+  if (mountError) {
+    throw mountError;
+  }
+
+  return <div ref={containerRef} />;
+};
 
 function moduleDisplayName(
   module: InstalledWorkshopModule,
@@ -234,14 +279,21 @@ function moduleAuditStatus(
         .find((item) => item.module_id === module.module_id)
         ?.versions.find((item) => item.version === version)
     : undefined;
-  if (
-    catalogVersion?.state === "blocked" ||
-    (catalogVersion?.revocation !== null &&
-      catalogVersion?.revocation !== undefined)
-  ) {
+  const installedIntact = module.integrity_verified !== false;
+  if (!installedIntact) {
     return "blocked";
   }
-  if (catalogVersion?.state === "deprecated") {
+  const policy = evaluateWorkshopVersionPolicy({
+    state: catalogVersion?.state,
+    revocationReasonCode: catalogVersion?.revocation?.reason_code,
+    revocationSeverity: catalogVersion?.revocation?.severity,
+    operation: "run_existing",
+    installedIntact,
+  });
+  if (!policy.allowed) {
+    return "blocked";
+  }
+  if (policy.discontinuedNotice || catalogVersion?.state === "deprecated") {
     return "deprecated";
   }
   if (catalogVersion?.state === "active") {
@@ -287,12 +339,21 @@ function canOpenModule(
   const catalogVersion = catalogModule?.versions.find(
     (candidate) => candidate.version === version,
   );
-  if (
-    module.source === "registry" &&
-    (catalogVersion?.state === "blocked" ||
-      catalogVersion?.revocation != null)
-  ) {
+  const installedIntact = module.integrity_verified !== false;
+  if (!installedIntact) {
     return false;
+  }
+  if (module.source === "registry") {
+    const policy = evaluateWorkshopVersionPolicy({
+      state: catalogVersion?.state,
+      revocationReasonCode: catalogVersion?.revocation?.reason_code,
+      revocationSeverity: catalogVersion?.revocation?.severity,
+      operation: "run_existing",
+      installedIntact,
+    });
+    if (!policy.allowed) {
+      return false;
+    }
   }
   return canRunWorkshopInBrowser(
     module.source,
@@ -599,6 +660,300 @@ export function WorkshopPanel({
   FrameComponent = WorkshopFrame,
 }: WorkshopPanelProps) {
   const { t } = useI18n();
+  const [activeV3PluginId, setActiveV3PluginId] = useState<string | null>(null);
+  const [activeV3InstanceKey, setActiveV3InstanceKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    void ensureWorkshopV3Bootstrapped();
+  }, []);
+
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const timer = window.setInterval(() => {
+      for (const inst of workshopV3Runtime.listActiveInstances()) {
+        if (inst.manifest.source === "local-dev") {
+          void workshopV3Runtime.checkLocalDevReload(inst.manifest).catch(() => {});
+        }
+      }
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const desktopSerialOwnerIdsRef = useRef<Map<string, string>>(new Map());
+  const moduleInstanceKeyRef = useRef<Map<string, string>>(new Map());
+
+  const revokeDesktopSerialOwner = useCallback(async (ownerId: string | null | undefined) => {
+    if (!ownerId) return;
+    await workshopSerialCoordinator.releaseOwner(ownerId).catch(() => {});
+    const desktopSerial = (
+      window as unknown as {
+        electronAPI?: {
+          serial?: DesktopSerialIpcBridge & {
+            revokePluginOwner?: (ownerInstanceId: string) => Promise<unknown> | unknown;
+          };
+        };
+      }
+    ).electronAPI?.serial;
+    if (desktopSerial && typeof desktopSerial.revokePluginOwner === "function") {
+      await Promise.resolve(desktopSerial.revokePluginOwner(ownerId)).catch(() => {});
+    }
+  }, []);
+
+  const revokeV3ModuleRuntime = useCallback(
+    async (moduleId: string) => {
+      const active = workshopV3Runtime.getActiveInstance(moduleId);
+      const trackedKey = moduleInstanceKeyRef.current.get(moduleId) ?? active?.instanceKey ?? null;
+      const boundOwnerId = trackedKey
+        ? desktopSerialOwnerIdsRef.current.get(trackedKey) ?? trackedKey
+        : null;
+      if (trackedKey) {
+        desktopSerialOwnerIdsRef.current.delete(trackedKey);
+      }
+      moduleInstanceKeyRef.current.delete(moduleId);
+      setActiveV3PluginId((cur) => (cur === moduleId ? null : cur));
+      setActiveV3InstanceKey((cur) => (trackedKey && cur === trackedKey ? null : cur));
+      await workshopV3Runtime.dispose(moduleId);
+      await revokeDesktopSerialOwner(boundOwnerId);
+    },
+    [revokeDesktopSerialOwner],
+  );
+
+  const registerDesktopSerialOwnerIfPresent = useCallback(
+    async (
+      instanceKey: string,
+      moduleId: string,
+      version: string,
+      capabilities: string[],
+    ): Promise<string> => {
+      const prevInstanceKey = moduleInstanceKeyRef.current.get(moduleId);
+      if (prevInstanceKey && prevInstanceKey !== instanceKey) {
+        const prevOwner = desktopSerialOwnerIdsRef.current.get(prevInstanceKey);
+        desktopSerialOwnerIdsRef.current.delete(prevInstanceKey);
+        await revokeDesktopSerialOwner(prevOwner);
+      }
+      moduleInstanceKeyRef.current.set(moduleId, instanceKey);
+
+      const desktopSerial = (
+        window as unknown as { electronAPI?: { serial?: DesktopSerialIpcBridge } }
+      ).electronAPI?.serial;
+      if (desktopSerial && typeof desktopSerial.registerPluginOwner === "function") {
+        const existingBound = desktopSerialOwnerIdsRef.current.get(instanceKey);
+        if (existingBound) {
+          workshopV3Runtime.bindDesktopSerialOwner(moduleId, existingBound);
+          return existingBound;
+        }
+        const res = await desktopSerial.registerPluginOwner({
+          ownerInstanceId: instanceKey,
+          moduleId,
+          version,
+          capabilities,
+        });
+        if (!res.ok) {
+          throw new Error(res.error || "serial_owner_unauthorized");
+        }
+        const boundOwnerId = res.ownerInstanceId || instanceKey;
+        desktopSerialOwnerIdsRef.current.set(instanceKey, boundOwnerId);
+        workshopV3Runtime.bindDesktopSerialOwner(moduleId, boundOwnerId);
+        return boundOwnerId;
+      }
+      return instanceKey;
+    },
+    [revokeDesktopSerialOwner],
+  );
+
+  const handleDisposeActiveV3Plugin = useCallback(async () => {
+    if (!activeV3PluginId) return;
+    await revokeV3ModuleRuntime(activeV3PluginId);
+  }, [activeV3PluginId, revokeV3ModuleRuntime]);
+
+  const handleDisposeV3Click = useCallback(() => {
+    void handleDisposeActiveV3Plugin();
+  }, [handleDisposeActiveV3Plugin]);
+
+  const handleSelectHardwareCandidate = useCallback(
+    async (
+      candidate: HardwareMatchCandidateDto,
+      probe: Extract<HelloProbeOutcome, { status: "identified" }>,
+    ): Promise<CandidateSelectionResult> => {
+      const isZh = useSettingsStore.getState().language === "zh";
+
+      if (candidate.action === "install_and_connect" || candidate.action === "update_and_connect") {
+        await probe.release();
+        await api.installRegistry(candidate.module_id, candidate.version);
+        if (typeof api.activateModule === "function") {
+          await api.activateModule(candidate.module_id, candidate.version);
+        }
+        const verified = await verifyV3ModuleBeforeHandoff(
+          candidate.module_id,
+          candidate.version,
+        );
+        if (!verified.ok) {
+          await revokeV3ModuleRuntime(candidate.module_id);
+          throw new Error(
+            isZh
+              ? `插件安全复核未通过（${verified.reason || "invalid"}），已中止激活。`
+              : `Plugin verification failed (${verified.reason || "invalid"}); activation aborted.`,
+          );
+        }
+        const instanceKey = await workshopV3Runtime.activate({
+          manifestVersion: 3,
+          id: candidate.module_id,
+          version: candidate.version,
+          entry: verified.entry ?? "index.js",
+          nativeApi: verified.nativeApi ?? { min: "1.0.0", maxExclusive: "2.0.0" },
+          requiredCapabilities: candidate.required_capabilities,
+          source: "registry",
+        });
+        await registerDesktopSerialOwnerIfPresent(
+          instanceKey,
+          candidate.module_id,
+          candidate.version,
+          candidate.required_capabilities,
+        );
+        setActiveV3PluginId(candidate.module_id);
+        setActiveV3InstanceKey(instanceKey);
+        return {
+          clearProbe: true,
+          message: isZh
+            ? `已安装并激活 ${candidate.module_id} v${candidate.version}，请点击「已知插件，直接连接」重新选择串口。`
+            : `Installed & activated ${candidate.module_id} v${candidate.version}. Click Direct Connect to select the serial port.`,
+        };
+      }
+
+      if (candidate.action === "enable_and_connect") {
+        await api.setModuleEnabled(candidate.module_id, true);
+      }
+
+      let active = workshopV3Runtime.getActiveInstance(candidate.module_id);
+      // P0-01: Live server re-verification of exact version, digest, integrity & revocations BEFORE handoff!
+      const verified = await verifyV3ModuleBeforeHandoff(
+        candidate.module_id,
+        candidate.version,
+        active?.manifest.version ?? null,
+      );
+      if (!verified.ok) {
+        await revokeV3ModuleRuntime(candidate.module_id);
+        await probe.release();
+        throw new Error(
+          isZh
+            ? `插件版本或撤销状态复核失败（${verified.reason || "revoked"}），已卸载失效实例并中止移交。`
+            : `Plugin re-verification failed (${verified.reason || "revoked"}); disposed instance and aborted handoff.`,
+        );
+      }
+
+      if (!active || active.manifest.version !== candidate.version) {
+        const instanceKey = await workshopV3Runtime.activate({
+          manifestVersion: 3,
+          id: candidate.module_id,
+          version: candidate.version,
+          entry: verified.entry ?? "index.js",
+          nativeApi: verified.nativeApi ?? { min: "1.0.0", maxExclusive: "2.0.0" },
+          requiredCapabilities: candidate.required_capabilities,
+          source: "registry",
+        });
+        active = { instanceKey, manifest: workshopV3Runtime.getActiveInstance(candidate.module_id)!.manifest };
+      }
+
+      const boundOwnerId = await registerDesktopSerialOwnerIfPresent(
+        active.instanceKey,
+        candidate.module_id,
+        candidate.version,
+        candidate.required_capabilities,
+      );
+      const lease = await probe.handoffTo(boundOwnerId);
+      await workshopV3Runtime.attachSerialLease(candidate.module_id, lease);
+      setActiveV3PluginId(candidate.module_id);
+      setActiveV3InstanceKey(active.instanceKey);
+      return {
+        clearProbe: true,
+        message: isZh
+          ? `已将串口连接移交给 ${candidate.module_id} v${candidate.version}。`
+          : `Handed off serial connection to ${candidate.module_id} v${candidate.version}.`,
+      };
+    },
+    [api, registerDesktopSerialOwnerIfPresent, revokeV3ModuleRuntime],
+  );
+
+  const handleDirectConnectHardware = useCallback(async () => {
+    const isZh = useSettingsStore.getState().language === "zh";
+    if (!activeV3PluginId) {
+      return {
+        error: isZh
+          ? "请先安装并激活支持串口的插件，再点击直接连接。"
+          : "Install and activate a serial-capable plugin before direct connecting.",
+      };
+    }
+    const active = workshopV3Runtime.getActiveInstance(activeV3PluginId);
+    if (!active) {
+      return {
+        error: isZh
+          ? "当前插件实例未就绪，请重新激活插件后再试。"
+          : "Active plugin instance is not ready. Re-activate the plugin and try again.",
+      };
+    }
+    const verified = await verifyV3ModuleBeforeHandoff(
+      active.manifest.id,
+      active.manifest.version,
+      active.manifest.version,
+    );
+    if (!verified.ok) {
+      await revokeV3ModuleRuntime(active.manifest.id);
+      return {
+        error: isZh
+          ? `插件安全复核失败（${verified.reason || "revoked"}），已停用插件并中止串口直连。`
+          : `Plugin verification failed (${verified.reason || "revoked"}); disposed plugin and aborted direct connect.`,
+      };
+    }
+    let boundOwnerId: string;
+    try {
+      boundOwnerId = await registerDesktopSerialOwnerIfPresent(
+        active.instanceKey,
+        active.manifest.id,
+        active.manifest.version,
+        [...(active.manifest.requiredCapabilities ?? [])],
+      );
+    } catch (err) {
+      const code = err instanceof Error ? err.message : "serial_owner_unauthorized";
+      return {
+        error: isZh
+          ? `串口直连授权失败（${code}），请确认该插件已在签名清单中声明串口能力。`
+          : `Serial direct connect authorization failed (${code}). Verify the plugin declares serial capability.`,
+      };
+    }
+    const conn = await workshopSerialCoordinator.connectDirect(boundOwnerId);
+    if (conn.status === "connected") {
+      await workshopV3Runtime.attachSerialLease(active.manifest.id, conn.lease);
+      return {
+        message: isZh
+          ? `已将串口直连至 ${active.manifest.id} v${active.manifest.version}。`
+          : `Connected serial port directly to ${active.manifest.id} v${active.manifest.version}.`,
+      };
+    }
+    if (conn.status === "cancelled") {
+      return {
+        message: isZh ? "已取消串口选择。" : "Serial port selection cancelled.",
+      };
+    }
+    if (conn.error === "serial_no_ports") {
+      return {
+        error: isZh
+          ? "未检测到可用串口设备（serial_no_ports），请先接入测色硬件并检查 USB 线缆或系统驱动后重试。"
+          : "No serial devices detected (serial_no_ports). Connect your colorimeter and check the USB cable or driver, then retry.",
+      };
+    }
+    if (conn.error === "serial_all_ports_busy") {
+      return {
+        error: isZh
+          ? "当前检测到的串口均已被占用（serial_all_ports_busy），请先释放占用中的串口后重试。"
+          : "All detected serial ports are currently busy (serial_all_ports_busy). Release an occupied port and retry.",
+      };
+    }
+    return {
+      error: isZh
+        ? `串口直连失败（${conn.error}），请确认插件已获串口授权并重新选择空闲串口。`
+        : `Direct serial connection failed (${conn.error}). Verify plugin serial permission and pick an idle port.`,
+    };
+  }, [activeV3PluginId, registerDesktopSerialOwnerIfPresent, revokeV3ModuleRuntime]);
   const language = useSettingsStore((state) => state.language);
   const lang = language;
   const theme = useSettingsStore((state) => state.theme);
@@ -1322,6 +1677,7 @@ export function WorkshopPanel({
     const { module, deleteProjects, deleteTaskData, retainModels } =
       uninstallPrompt;
     setUninstallPrompt(null);
+    await revokeV3ModuleRuntime(module.module_id);
     const result = await runModuleMutation(module.module_id, async () => {
       if (!moduleHasBackend(module)) {
         return api.uninstallModule(module.module_id, deleteProjects);
@@ -1351,6 +1707,7 @@ export function WorkshopPanel({
     api,
     applyMutation,
     projectStorage,
+    revokeV3ModuleRuntime,
     runModuleMutation,
     uninstallPrompt,
   ]);
@@ -1540,6 +1897,37 @@ export function WorkshopPanel({
           description={t("workshop.manager.description")}
         />
 
+        <V3PluginErrorBoundary pluginId="workshop-v3-hardware">
+          <HardwareConnectBar
+            language={language === "zh" ? "zh" : "en"}
+            onDirectConnect={handleDirectConnectHardware}
+            onSelectCandidate={handleSelectHardwareCandidate}
+          />
+          {activeV3PluginId && activeV3InstanceKey ? (
+            <div className="mt-3 rounded-[10px] border border-[var(--surface-card-outline)] bg-[var(--surface-card)] p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--text-primary)]">
+                  {language === "zh"
+                    ? `已激活工坊 v3 插件：${activeV3PluginId}`
+                    : `Active Workshop v3 plugin: ${activeV3PluginId}`}
+                </span>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleDisposeV3Click}
+                  label={language === "zh" ? "停用并释放插件" : "Dispose Plugin"}
+                />
+              </div>
+              <V3PluginErrorBoundary key={activeV3InstanceKey} pluginId={activeV3PluginId}>
+                <V3PluginMountHost
+                  pluginId={activeV3PluginId}
+                  instanceKey={activeV3InstanceKey}
+                />
+              </V3PluginErrorBoundary>
+            </div>
+          ) : null}
+        </V3PluginErrorBoundary>
+
         <nav
           aria-label={t("workshop.manager.navigation")}
           className="inline-flex w-fit rounded-2xl border border-[color:var(--surface-outline)] bg-[color:var(--surface-section-muted)] p-1"
@@ -1644,17 +2032,21 @@ export function WorkshopPanel({
                     requestUpdate(module, version)
                   }
                   onRollback={() =>
-                    void runModuleMutation(module.module_id, () =>
-                      api.rollbackModule(module.module_id),
-                    )
+                    void runModuleMutation(module.module_id, async () => {
+                      await revokeV3ModuleRuntime(module.module_id);
+                      return api.rollbackModule(module.module_id);
+                    })
                   }
                   onToggle={() =>
-                    void runModuleMutation(module.module_id, () =>
-                      api.setModuleEnabled(
+                    void runModuleMutation(module.module_id, async () => {
+                      if (module.enabled) {
+                        await revokeV3ModuleRuntime(module.module_id);
+                      }
+                      return api.setModuleEnabled(
                         module.module_id,
                         !module.enabled,
-                      ),
-                    )
+                      );
+                    })
                   }
                   onUninstall={() =>
                     setUninstallPrompt({

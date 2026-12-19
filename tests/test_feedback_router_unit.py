@@ -245,6 +245,8 @@ def client(
     monkeypatch.setenv("LUMINA_FEEDBACK_STARTUP_CLEANUP", "false")
     # Never reach the real feedback server from unit tests.
     monkeypatch.delenv("LUMINA_FEEDBACK_SERVER_URL", raising=False)
+    # Session archives include the solver cache; never package the developer's real one.
+    monkeypatch.setenv("LUMINA_RUNTIME_CACHE_DIR", str(feedback_root.parent / "solver-cache"))
     app = create_app()
     return TestClient(app)
 

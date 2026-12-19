@@ -6,6 +6,7 @@ import { captureConversionParameters, selectPresetParameters, presetMatchesCurre
 import { useConverterStore } from "../../stores/converter";
 import { StructureMode } from "../../api/types";
 import { useI18n } from "../../i18n/context";
+import { useTopModalEscape } from "../../hooks/useTopModalEscape";
 import Dropdown from "../ui/Dropdown";
 import Button from "../ui/Button";
 import CloseButton from "../ui/CloseButton";
@@ -47,12 +48,13 @@ export default function ConversionPresets() {
 
   const closeDialog = useCallback(() => { setDialogMode(null); saveRef.current?.focus(); }, []);
 
+  useTopModalEscape(open, closeDialog);
+
   useEffect(() => {
     if (!open) return;
     const dialog = dialogRef.current;
     dialog?.querySelector<HTMLElement>("input,button")?.focus();
     const keydown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { closeDialog(); }
       if (event.key !== "Tab" || !dialog) return;
       const elements = Array.from(dialog.querySelectorAll<HTMLElement>("input,button:not(:disabled)"));
       if (event.shiftKey && document.activeElement === elements[0]) {

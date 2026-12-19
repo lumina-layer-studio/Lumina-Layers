@@ -129,7 +129,11 @@ export const WidgetPanel = React.memo(function WidgetPanel({
     setContentHidden(false);
 
     let timer: ReturnType<typeof setTimeout> | null = null;
+    const isPlaceholderActive = () =>
+      Boolean(el.querySelector('[data-lazy-placeholder="true"]'));
+
     const update = () => {
+      if (isPlaceholderActive()) return;
       const h = el.scrollHeight;
       if (h > 0) setExpandedHeight(widgetId, COLLAPSED_HEIGHT + h);
     };
@@ -142,8 +146,21 @@ export const WidgetPanel = React.memo(function WidgetPanel({
       timer = setTimeout(update, 80);
     });
     observer.observe(el);
+
+    const mutationObserver =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(() => {
+            if (!isPlaceholderActive()) {
+              if (timer) clearTimeout(timer);
+              timer = setTimeout(update, 80);
+            }
+          })
+        : null;
+    mutationObserver?.observe(el, { childList: true, subtree: true });
+
     return () => {
       observer.disconnect();
+      mutationObserver?.disconnect();
       if (timer) clearTimeout(timer);
     };
   }, [widgetId, widget?.visible, widget?.collapsed, isActiveDragWidget, setExpandedHeight]);

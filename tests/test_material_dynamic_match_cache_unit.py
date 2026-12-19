@@ -252,7 +252,7 @@ def test_single_request_above_retention_limit_still_returns_every_exact_target(
 
     targets = np.asarray([[205, 70, 55], [75, 85, 180], [170, 140, 160]], dtype=np.uint8)
     expected = _solve(targets, tmp_path / "reference")
-    monkeypatch.setattr(cache, "_MAX_TARGET_ROWS", 2, raising=False)
+    monkeypatch.setattr(cache, "_MAX_TARGET_ROWS", 2)
     result = _solve(targets, tmp_path / "bounded")
     assert result == expected
     with np.load(_match_files(tmp_path / "bounded")[0], allow_pickle=False) as saved:
@@ -268,7 +268,7 @@ def test_namespace_budget_evicts_only_derived_matches(
     expected = _solve(targets, tmp_path)
     candidate_paths = sorted((default_cache_directory(tmp_path) / "dynamic-catalogs").glob("*.npz"))
     candidates_before = {path: path.read_bytes() for path in candidate_paths}
-    monkeypatch.setattr(cache, "_MAX_CACHE_BYTES", 1, raising=False)
+    monkeypatch.setattr(cache, "_MAX_CACHE_BYTES", 1)
     result = _solve(targets, tmp_path, config=solver.DynamicMaterialSolveConfig(5, 7, 0.6))
     assert result.matches[0].best_range == expected.matches[0].best_range
     assert _match_files(tmp_path) == [], "the namespace must enforce its byte limit"

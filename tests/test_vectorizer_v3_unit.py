@@ -178,6 +178,39 @@ def test_v3_legacy_controls_and_print_defaults(client, v3_binding):
     assert response.json()["palette"] == ["#123abc"]
 
 
+def test_v3_accepts_all_panel_controls_together(client, v3_binding):
+    options, _, _ = v3_binding
+    response = _post(client, {
+        "num_colors": 8, "smoothness": 0.25, "detail_level": 0.75,
+        "max_working_pixels": 4000000, "curve_fit_error": 1.3,
+        "contour_simplify": 0.7, "min_region_area": 25,
+    })
+    assert response.status_code == 200, response.text
+    assert options == [{
+        "method": "abutting", "seam_strategy": "none", "detect_gradients": False,
+        "palette": "limited", "max_colors": 8, "path_fidelity": 80,
+        "max_working_dim": 2000, "noise_min_area": 25,
+    }]
+
+
+def test_v3_names_unsupported_legacy_controls_before_tracing(client, v3_binding):
+    options, _, _ = v3_binding
+    legacy = {
+        "svg_enable_stroke": False, "svg_stroke_width": 1, "thin_line_max_radius": 3,
+        "enable_coverage_fix": False, "min_coverage_ratio": 0.9,
+        "smoothing_spatial": 12, "smoothing_color": 20, "slic_region_size": 12,
+        "edge_sensitivity": 0.5, "refine_passes": 2, "enable_antialias_detect": True,
+        "aa_tolerance": 4, "merge_segment_tolerance": 0.1, "max_merge_color_dist": 30,
+        "min_contour_area": 8, "min_hole_area": 2,
+    }
+    response = _post(client, legacy)
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert all(field in detail for field in legacy)
+    assert "恢复默认值" in detail and "Reset" in detail
+    assert options == []
+
+
 def test_v3_legacy_curve_knobs_steer_fidelity(client, v3_binding):
     options, _, _ = v3_binding
     assert _post(client, {"curve_fit_error": 0.3, "contour_simplify": 0.2}).status_code == 200

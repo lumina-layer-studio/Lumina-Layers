@@ -40,7 +40,7 @@ def test_prepare_unions_overlapping_watertight_bodies() -> None:
 def test_prepare_model_surface_union_memory_error_is_fatal(monkeypatch) -> None:
     left = trimesh.creation.box(extents=(4.0, 4.0, 2.0))
     right = trimesh.creation.box(extents=(4.0, 4.0, 2.0))
-    right.apply_translation((8.0, 0.0, 0.0))
+    right.apply_translation((2.0, 0.0, 0.0))
     source = trimesh.util.concatenate((left, right))
     monkeypatch.setattr(
         "core.model_surface.validation.trimesh.boolean.union",

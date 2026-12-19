@@ -69,7 +69,7 @@ def main() -> int:
                 "run",
                 "src/__tests__/api-client.property.test.ts",
                 "src/__tests__/PuzzleSettings.test.tsx",
-                "src/__tests__/converter-store-cleanup.test.ts",
+                "src/stores/__tests__/converter-cleanup.test.ts",
                 "src/__tests__/recipe-export.test.ts",
                 "src/__tests__/recipe-import.test.ts",
                 "src/__tests__/recipe-roundtrip.property.test.ts",

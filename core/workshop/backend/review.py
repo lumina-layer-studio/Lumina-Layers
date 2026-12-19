@@ -24,6 +24,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from ..errors import WorkshopRegistryError
 from ..models import MODULE_ID_PATTERN, RegistryIndex, validate_semver
+from ..policy import (
+    PolicyOperation,
+    VersionPolicyDecision,
+    evaluate_workshop_version_policy,
+)
 from ..registry_client import (
     MAX_SIGNATURE_METADATA_BYTES,
     RegistryFetchResponse,
@@ -203,6 +208,33 @@ def registry_version_state(
     if entry is None:
         return None, None, module.official
     return entry.state, entry.sha256, module.official
+
+
+def registry_version_policy(
+    context: ReviewContext,
+    module_id: str,
+    version: str,
+    *,
+    operation: PolicyOperation = "run_existing",
+    installed_intact: bool = True,
+) -> VersionPolicyDecision:
+    """Evaluate shared version policy for a Registry module version."""
+
+    if context.registry is None:
+        return VersionPolicyDecision(allowed=True, discontinued_notice=False, reason="no-registry")
+    module = next((item for item in context.registry.modules if item.module_id == module_id), None)
+    if module is None:
+        return VersionPolicyDecision(allowed=True, discontinued_notice=False, reason="unlisted")
+    entry = next((item for item in module.versions if item.version == version), None)
+    if entry is None:
+        return VersionPolicyDecision(allowed=True, discontinued_notice=False, reason="unlisted-version")
+    return evaluate_workshop_version_policy(
+        state=entry.state,
+        revocation_reason_code=entry.revocation.reason_code if entry.revocation else None,
+        revocation_severity=entry.revocation.severity if entry.revocation else None,
+        operation=operation,
+        installed_intact=installed_intact,
+    )
 
 
 def determine_review_level(

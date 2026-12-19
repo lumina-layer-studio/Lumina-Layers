@@ -180,6 +180,271 @@ def test_stepped_face_up_3mf_schedules_both_films_and_keeps_the_body_layer(coat_
     )} <= boundaries
 
 
+@pytest.mark.parametrize("nozzle_size", ["0.2", "0.4"])
+@pytest.mark.parametrize(
+    "coat_height,expected_deviation,expected_nearest_recommendations",
+    [
+        (0.14, 0.02, (0.12, 0.16)),
+        (0.18, -0.02, (0.16, 0.20)),
+    ],
+)
+def test_stepped_face_up_016_step_reports_local_endpoint_conflict_and_recommendations(
+    nozzle_size, coat_height, expected_deviation, expected_nearest_recommendations, tmp_path, monkeypatch,
+):
+    from api.routers.converter.generate import _batch_export_notices
+    from utils.bambu_3mf_writer import (
+        COATING_ALIGNMENT_METADATA_PATH,
+        read_export_warnings,
+        read_wipe_tower_placement_warnings,
+    )
+
+    monkeypatch.setattr(s09_export_3mf, "MODELS_DIR", str(tmp_path))
+    ctx = _raster_context(0.08, coat_height, tmp_path)
+    ctx["color_mode"] = "5-Color Extended"
+    ctx["printer_id"] = "bambu-p1s"
+    ctx["nozzle_size"] = nozzle_size
+    ctx["material_matrix"][:, :2, :2] = -1
+    for stage in (s06_voxel_building, s07_mesh_generation, s08_auxiliary_meshes, s09_export_3mf):
+        ctx = stage.run(ctx)
+        assert not ctx.get("error")
+
+    with ZipFile(ctx["out_path"]) as archive:
+        project = json.loads(archive.read("Metadata/project_settings.config"))
+        assert COATING_ALIGNMENT_METADATA_PATH in archive.namelist()
+        alignment = json.loads(archive.read(COATING_ALIGNMENT_METADATA_PATH))
+
+    # Physical minimum and optical layers remain untouched.
+    assert float(project["min_layer_height"][0]) >= 0.04 - 1e-9
+    assert float(project["layer_height"]) == pytest.approx(0.08)
+
+    # Real exported 3MF carries exact conflict details and surfaces through read_export_warnings.
+    assert alignment["requested_thickness_mm"] == pytest.approx(coat_height)
+    assert len(alignment["conflicts"]) == 1
+    conflict = alignment["conflicts"][0]
+    assert conflict["deviation_mm"] == pytest.approx(expected_deviation)
+    assert alignment["recommended_thicknesses_mm"][:2] == pytest.approx(expected_nearest_recommendations)
+    assert {0.16, 0.20} <= set(alignment["recommended_thicknesses_mm"])
+
+    rec_str = ",".join(f"{v:.2f}" for v in expected_nearest_recommendations)
+    expected_warning = (
+        f"coating_stepped_roof_alignment_conflict:"
+        f"target={coat_height:.2f};deviation={expected_deviation:+.2f};recommended={rec_str}"
+    )
+    assert read_export_warnings(ctx["out_path"]) == [expected_warning]
+    assert read_wipe_tower_placement_warnings(ctx["out_path"]) == []
+
+    batch_notices = _batch_export_notices([Path(ctx["out_path"])])
+    assert len(batch_notices) == 1
+    assert batch_notices[0].code == expected_warning
+    assert f"{coat_height:.2f} mm" in batch_notices[0].message
+    assert f"{expected_deviation:+.2f} mm" in batch_notices[0].message
+    for rec in expected_nearest_recommendations:
+        assert f"{rec:.2f} mm" in batch_notices[0].message
+
+
+@pytest.mark.parametrize("nozzle_size", ["0.2", "0.4"])
+@pytest.mark.parametrize("coat_height", [0.16, 0.20])
+def test_stepped_face_up_016_step_exact_recommendations_align_without_conflicts(
+    nozzle_size, coat_height, tmp_path, monkeypatch,
+):
+    from api.routers.converter.generate import _batch_export_notices
+    from utils.bambu_3mf_writer import (
+        COATING_ALIGNMENT_METADATA_PATH,
+        read_export_warnings,
+    )
+
+    monkeypatch.setattr(s09_export_3mf, "MODELS_DIR", str(tmp_path))
+    ctx = _raster_context(0.08, coat_height, tmp_path)
+    ctx["color_mode"] = "5-Color Extended"
+    ctx["printer_id"] = "bambu-p1s"
+    ctx["nozzle_size"] = nozzle_size
+    ctx["material_matrix"][:, :2, :2] = -1
+    for stage in (s06_voxel_building, s07_mesh_generation, s08_auxiliary_meshes, s09_export_3mf):
+        ctx = stage.run(ctx)
+        assert not ctx.get("error")
+
+    with ZipFile(ctx["out_path"]) as archive:
+        assert COATING_ALIGNMENT_METADATA_PATH not in archive.namelist()
+    assert read_export_warnings(ctx["out_path"]) == []
+    assert _batch_export_notices([Path(ctx["out_path"])]) == []
+
+
+def test_stepped_coating_conflict_propagates_through_real_single_and_batch_api_responses(
+    tmp_path, monkeypatch,
+):
+    from io import BytesIO
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from fastapi.testclient import TestClient
+    from PIL import Image
+    from api.app import app
+    from api.dependencies import get_file_registry, get_session_store, get_worker_pool
+    from api.file_registry import FileRegistry
+    from api.session_store import SessionStore
+    from utils.bambu_3mf_writer import read_export_warnings
+
+    def _export_stepped_3mf(coat_height: float, subdir: str) -> Path:
+        out_dir = tmp_path / subdir
+        out_dir.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setattr(s09_export_3mf, "MODELS_DIR", str(out_dir))
+        ctx = _raster_context(0.08, coat_height, out_dir)
+        ctx["color_mode"] = "5-Color Extended"
+        ctx["printer_id"] = "bambu-p1s"
+        ctx["nozzle_size"] = "0.4"
+        ctx["material_matrix"][:, :2, :2] = -1
+        for stage in (s06_voxel_building, s07_mesh_generation, s08_auxiliary_meshes, s09_export_3mf):
+            ctx = stage.run(ctx)
+            assert not ctx.get("error")
+        return Path(ctx["out_path"])
+
+    conflict_3mf = _export_stepped_3mf(0.14, "conflict")
+    aligned_3mf = _export_stepped_3mf(0.16, "aligned")
+    expected_warning = (
+        "coating_stepped_roof_alignment_conflict:target=0.14;deviation=+0.02;recommended=0.12,0.16"
+    )
+
+    source_png = tmp_path / "source.png"
+    Image.new("RGB", (4, 4), (128, 128, 128)).save(source_png)
+    lut_file = tmp_path / "test_lut.npy"
+    np.save(lut_file, np.zeros((2, 3), dtype=np.uint8))
+
+    store = SessionStore(ttl=1800)
+    registry = FileRegistry()
+    pool = MagicMock()
+    prev_overrides = dict(app.dependency_overrides)
+    app.dependency_overrides[get_session_store] = lambda: store
+    app.dependency_overrides[get_file_registry] = lambda: registry
+    app.dependency_overrides[get_worker_pool] = lambda: pool
+
+    try:
+        client = TestClient(app)
+
+        # 1. Real single-export endpoint (/api/convert/generate) with real exported 3MFs.
+        for label, threemf_path, expected in [
+            ("conflict", conflict_3mf, [expected_warning]),
+            ("aligned", aligned_3mf, []),
+        ]:
+            sid = store.create()
+            store.put(
+                sid,
+                "preview_cache",
+                {"target_w": 4, "target_h": 4, "target_width_mm": 10.0},
+            )
+            store.put(sid, "image_path", str(source_png))
+            store.put(sid, "source_basename", label)
+            store.put(sid, "lut_path", str(lut_file))
+            worker_result = {
+                "threemf_path": str(threemf_path),
+                "glb_path": None,
+                "status_msg": "ok",
+            }
+            pool.submit = AsyncMock(return_value=worker_result)
+            pool.submit_timed = AsyncMock(
+                return_value=(
+                    worker_result,
+                    {"queue_wait_s": 0.0, "worker_execution_s": 0.0, "result_delivery_s": 0.0},
+                )
+            )
+            with patch("api.routers.converter.generate.LUTManager.get_lut_path", return_value=str(lut_file)):
+                resp = client.post(
+                    "/api/convert/generate",
+                    json={
+                        "session_id": sid,
+                        "params": {"lut_name": "test_lut", "modeling_mode": "high-fidelity"},
+                    },
+                )
+            assert resp.status_code == 200, resp.text
+            assert resp.json()["warnings"] == expected
+
+        # 2. Real batch-export endpoint (/api/convert/batch) with real MergedBambu3MFWriter merge.
+        def _png_upload(name: str):
+            buf = BytesIO()
+            Image.new("RGB", (4, 4), (128, 128, 128)).save(buf, format="PNG")
+            buf.seek(0)
+            return ("images", (name, buf, "image/png"))
+
+        for label, src_path, expect_warning in [
+            ("conflict", conflict_3mf, True),
+            ("aligned", aligned_3mf, False),
+        ]:
+            # Copy source 3MF because batch cleanup removes intermediate worker outputs.
+            worker_copy = tmp_path / f"batch_worker_{label}.3mf"
+            worker_copy.write_bytes(src_path.read_bytes())
+            glb_copy = tmp_path / f"batch_worker_{label}.glb"
+            glb_copy.write_bytes(b"glb")
+            sidecar_path = tmp_path / f"batch_sidecar_{label}.json"
+            with ZipFile(src_path) as archive:
+                proj = json.loads(archive.read("Metadata/project_settings.config"))
+            colors = proj.get("filament_colour") or ["#FFFFFF", "#000000"]
+            sidecar_slots = [
+                {
+                    "slot_id": idx,
+                    "slot_name": f"Slot {idx}",
+                    "preview_color": color if isinstance(color, str) and color.startswith("#") else "#808080",
+                    "material_id": f"MAT{idx:02d}",
+                }
+                for idx, color in enumerate(colors)
+            ]
+            sidecar_path.write_text(
+                json.dumps({
+                    "schema_version": 1,
+                    "source_filename": f"{label}.png",
+                    "xy_bbox_mm": {"width_mm": 10.0, "depth_mm": 10.0},
+                    "slots": sidecar_slots,
+                }),
+                encoding="utf-8",
+            )
+            pool.submit = AsyncMock(
+                return_value={
+                    "threemf_path": str(worker_copy),
+                    "preview_glb_path": str(glb_copy),
+                    "metadata_sidecar_path": str(sidecar_path),
+                    "xy_bbox_mm": (10.0, 10.0),
+                    "status_msg": "OK",
+                }
+            )
+            with (
+                patch("api.routers.converter.generate.LUTManager.get_lut_path", return_value=str(lut_file)),
+                patch("api.routers.converter.generate.ensure_png_tempfile", new=AsyncMock(return_value=str(source_png))),
+            ):
+                resp = client.post(
+                    "/api/convert/batch",
+                    files=[_png_upload(f"{label}.png")],
+                    data={
+                        "lut_name": "test_lut",
+                        "printer_id": "bambu-p1s",
+                        "nozzle_size": "0.4",
+                    },
+                )
+            assert resp.status_code == 200, resp.text
+            body = resp.json()
+            assert body["download_url"] is not None
+            download_id = body["download_url"].rsplit("/", 1)[-1]
+            resolved = registry.resolve(download_id)
+            assert resolved is not None
+            merged_path = resolved[0]
+            try:
+                if expect_warning:
+                    assert read_export_warnings(merged_path) == [expected_warning]
+                    coating_warnings = [
+                        w for w in body["warnings"]
+                        if w["code"] == expected_warning
+                    ]
+                    assert len(coating_warnings) == 1
+                    assert "0.14 mm" in coating_warnings[0]["message"]
+                    assert "+0.02 mm" in coating_warnings[0]["message"]
+                    assert "0.12 mm" in coating_warnings[0]["message"]
+                    assert "0.16 mm" in coating_warnings[0]["message"]
+                else:
+                    assert read_export_warnings(merged_path) == []
+                    assert body["warnings"] == []
+            finally:
+                registry.cleanup_file(download_id)
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(prev_overrides)
+        registry.clear_all()
+
+
 def test_raster_004_quantizes_magnet_depth_on_the_authored_lattice(tmp_path):
     ctx = _raster_context(0.04, None, tmp_path)
     ctx.update(spacer_thick=0.4, enable_fridge_magnet=True, fridge_magnets=[{
@@ -243,7 +508,7 @@ def test_vector_route_writes_exact_native_coating(tmp_path, monkeypatch, main_he
         project = json.loads(archive.read("Metadata/project_settings.config"))
         ranges = ElementTree.fromstring(archive.read("Metadata/layer_config_ranges.xml"))
     assert float(project["layer_height"]) == pytest.approx(main_height)
-    assert float(project["initial_layer_print_height"]) == pytest.approx(0.04)
+    assert float(project["initial_layer_print_height"]) == pytest.approx(coat_height)
     top = max(ranges.iter("range"), key=lambda span: float(span.get("max_z")))
     assert float(top.get("max_z")) - float(top.get("min_z")) == pytest.approx(coat_height)
     assert float(top.findtext("option[@opt_key='layer_height']")) == pytest.approx(0.04)

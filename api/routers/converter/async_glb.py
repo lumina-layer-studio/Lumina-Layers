@@ -36,7 +36,8 @@ import threading
 import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
-from typing import Literal, NamedTuple, NoReturn, TypedDict
+from pathlib import Path
+from typing import Any, Literal, NamedTuple, NoReturn, TypedDict
 
 from fastapi import HTTPException
 
@@ -292,6 +293,7 @@ def _try_build_analytic_vector_glb(
         getattr(source.svg_coordinate_domain, "source_units_per_unit", 1.0),
         render_inputs, cache.get("target_width_mm"),
         PrinterConfig.NOZZLE_WIDTH, PrinterConfig.LAYER_HEIGHT,
+        cache.get("workshop_form_plan"),
     )
 
     def build() -> str | None:
@@ -302,7 +304,34 @@ def _try_build_analytic_vector_glb(
         if not parts:
             return None
         check_task_cancelled()
-        path = export_vector_quick_preview_glb(parts, output_path=output_path)
+        workshop_plan = cache.get("workshop_form_plan")
+
+        def _assemble_before_quantize(scene: Any) -> None:
+            from core.pipeline.workshop_form_assembly import assemble_workshop_form_scene
+
+            slot_names = list(
+                cache.get("slot_names")
+                or cache.get("valid_slot_names")
+                or ["White", "Red", "Yellow", "Blue"]
+            )
+            assemble_workshop_form_scene(
+                scene,
+                {"workshop_form_plan": workshop_plan},
+                valid_slot_names=slot_names,
+                preview_colors=cache.get("preview_colors"),
+            )
+
+        if workshop_plan is not None:
+            path = export_vector_quick_preview_glb(
+                parts,
+                output_path=output_path,
+                post_process_scene=_assemble_before_quantize,
+            )
+        else:
+            path = export_vector_quick_preview_glb(
+                parts,
+                output_path=output_path,
+            )
         if path:
             cache["color_contours"] = extract_color_contours(
                 render_inputs["matched_rgb"], render_inputs["mask_solid"],
@@ -371,11 +400,187 @@ def _build_preview_glb(
         cache.get("backing_mask"), cache.get("target_width_mm"), cache.get("glb_max_meshes"),
         material_inputs, PrinterConfig.NOZZLE_WIDTH, PrinterConfig.LAYER_HEIGHT,
         _resolve_kernel_choice(),
+        cache.get("workshop_form_plan"),
     )
+    def _build_segmented() -> str:
+        built = generate_segmented_glb(cache, output_path=output_path)
+        if built and cache.get("workshop_form_plan") is not None:
+            _attach_workshop_form_to_glb(built, cache)
+        return built
+
     path = _RECENT_MESH.render(
-        key, cache, output_path, lambda: generate_segmented_glb(cache, output_path=output_path),
+        key, cache, output_path, _build_segmented,
     )
     return _GlbBuildResult(path, "segmented", fallback_reason)
+
+
+def _load_glb_scene_mm(glb_path: str) -> Any:
+    """Load a GLB into a trimesh.Scene in true millimeter space, decoding normalized integer POSITION accessors."""
+    import json
+    import struct
+    import numpy as np
+    import trimesh
+
+    raw = Path(glb_path).read_bytes()
+    if len(raw) < 20 or raw[:4] != b"glTF":
+        loaded = trimesh.load(glb_path, file_type="glb")
+        return loaded if isinstance(loaded, trimesh.Scene) else trimesh.Scene(loaded)
+
+    json_len, json_type = struct.unpack_from("<II", raw, 12)
+    if json_type != 0x4E4F534A:
+        loaded = trimesh.load(glb_path, file_type="glb")
+        return loaded if isinstance(loaded, trimesh.Scene) else trimesh.Scene(loaded)
+
+    gltf = json.loads(raw[20 : 20 + json_len].decode("utf-8"))
+    accessors = gltf.get("accessors") or []
+    has_normalized_position = any(
+        isinstance(acc, dict)
+        and acc.get("normalized") is True
+        and acc.get("type") == "VEC3"
+        and acc.get("componentType") in (5120, 5121, 5122, 5123)
+        for acc in accessors
+    )
+    if not has_normalized_position:
+        loaded = trimesh.load(glb_path, file_type="glb")
+        return loaded if isinstance(loaded, trimesh.Scene) else trimesh.Scene(loaded)
+
+    bin_offset = 20 + json_len
+    bin_len, bin_type = struct.unpack_from("<II", raw, bin_offset)
+    bin_data = raw[bin_offset + 8 : bin_offset + 8 + bin_len] if bin_type == 0x004E4942 else b""
+    buffer_views = gltf.get("bufferViews") or []
+
+    comp_dtypes = {
+        5120: (np.int8, 127.0),
+        5121: (np.uint8, 255.0),
+        5122: (np.int16, 32767.0),
+        5123: (np.uint16, 65535.0),
+        5125: (np.uint32, 1.0),
+        5126: (np.float32, 1.0),
+    }
+    type_counts = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
+
+    def _read_accessor(idx: int) -> np.ndarray:
+        acc = accessors[idx]
+        bv = buffer_views[acc["bufferView"]]
+        dtype, norm_div = comp_dtypes[acc["componentType"]]
+        n_comp = type_counts[acc["type"]]
+        count = int(acc["count"])
+        offset = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
+        stride = int(bv.get("byteStride") or (np.dtype(dtype).itemsize * n_comp))
+        if stride == np.dtype(dtype).itemsize * n_comp:
+            arr = np.frombuffer(bin_data, dtype=dtype, count=count * n_comp, offset=offset)
+            arr = arr.reshape((count, n_comp)) if n_comp > 1 else arr.copy()
+        else:
+            out = np.empty((count, n_comp), dtype=dtype)
+            item_bytes = np.dtype(dtype).itemsize * n_comp
+            for i in range(count):
+                row_off = offset + i * stride
+                out[i] = np.frombuffer(bin_data[row_off : row_off + item_bytes], dtype=dtype, count=n_comp)
+            arr = out if n_comp > 1 else out[:, 0]
+        if acc.get("normalized") is True and norm_div != 1.0:
+            arr = np.clip(arr.astype(np.float64) / norm_div, -1.0, 1.0)
+        return arr
+
+    def _node_matrix(node: dict) -> np.ndarray:
+        if "matrix" in node:
+            return np.asarray(node["matrix"], dtype=np.float64).reshape((4, 4)).T
+        mat = np.eye(4, dtype=np.float64)
+        if "scale" in node:
+            sx, sy, sz = (float(v) for v in node["scale"])
+            s = np.diag([sx, sy, sz, 1.0])
+            mat = s @ mat
+        if "rotation" in node:
+            x, y, z, w = (float(v) for v in node["rotation"])
+            rot = trimesh.transformations.quaternion_matrix([w, x, y, z])
+            mat = rot @ mat
+        if "translation" in node:
+            tx, ty, tz = (float(v) for v in node["translation"])
+            t = np.eye(4, dtype=np.float64)
+            t[:3, 3] = [tx, ty, tz]
+            mat = t @ mat
+        return mat
+
+    nodes = gltf.get("nodes") or []
+    meshes = gltf.get("meshes") or []
+    materials = gltf.get("materials") or []
+    scene = trimesh.Scene()
+
+    def _visit(node_idx: int, parent_mat: np.ndarray) -> None:
+        node = nodes[node_idx]
+        world_mat = parent_mat @ _node_matrix(node)
+        mesh_idx = node.get("mesh")
+        if mesh_idx is not None:
+            mesh_def = meshes[mesh_idx]
+            base_name = str(node.get("name") or mesh_def.get("name") or f"mesh_{mesh_idx}")
+            for prim_idx, prim in enumerate(mesh_def.get("primitives") or []):
+                attrs = prim.get("attributes") or {}
+                if "POSITION" not in attrs:
+                    continue
+                verts = _read_accessor(attrs["POSITION"]).astype(np.float64)
+                if "indices" in prim:
+                    indices = _read_accessor(prim["indices"]).astype(np.int64).reshape((-1, 3))
+                else:
+                    indices = np.arange(len(verts), dtype=np.int64).reshape((-1, 3))
+                m = trimesh.Trimesh(vertices=verts, faces=indices, process=False)
+                if not np.allclose(world_mat, np.eye(4)):
+                    m.apply_transform(world_mat)
+                if "COLOR_0" in attrs:
+                    vcols = _read_accessor(attrs["COLOR_0"])
+                    if vcols.ndim == 2 and len(vcols) == len(verts):
+                        if np.issubdtype(vcols.dtype, np.floating):
+                            vcols_u8 = np.clip(np.round(vcols * 255.0), 0, 255).astype(np.uint8)
+                        else:
+                            vcols_u8 = np.clip(vcols, 0, 255).astype(np.uint8)
+                        if vcols_u8.shape[1] == 3:
+                            alpha = np.full((len(vcols_u8), 1), 255, dtype=np.uint8)
+                            vcols_u8 = np.hstack([vcols_u8, alpha])
+                        m.visual = trimesh.visual.ColorVisuals(mesh=m, vertex_colors=vcols_u8)
+                else:
+                    mat_idx = prim.get("material")
+                    if mat_idx is not None and mat_idx < len(materials):
+                        pbr = materials[mat_idx].get("pbrMetallicRoughness") or {}
+                        bcf = pbr.get("baseColorFactor")
+                        if isinstance(bcf, list) and len(bcf) == 4:
+                            rgba = np.clip(np.round(np.asarray(bcf, dtype=np.float64) * 255.0), 0, 255).astype(np.uint8)
+                            m.visual = trimesh.visual.ColorVisuals(
+                                mesh=m,
+                                face_colors=np.tile(rgba, (len(m.faces), 1)),
+                            )
+                gname = base_name if prim_idx == 0 else f"{base_name}_{prim_idx}"
+                scene.add_geometry(m, node_name=gname, geom_name=gname)
+        for child_idx in node.get("children") or []:
+            _visit(child_idx, world_mat)
+
+    scene_idx = int(gltf.get("scene", 0))
+    scenes = gltf.get("scenes") or []
+    root_nodes = (scenes[scene_idx].get("nodes") if scene_idx < len(scenes) else None) or list(range(len(nodes)))
+    for root_idx in root_nodes:
+        _visit(root_idx, np.eye(4, dtype=np.float64))
+    return scene
+
+
+def _attach_workshop_form_to_glb(glb_path: str, cache: dict) -> None:
+    """Apply a frozen Workshop v3 creative form plan onto a preview GLB so preview matches 3MF."""
+    from core.pipeline.workshop_form_assembly import (
+        assemble_workshop_form_scene,
+        export_workshop_form_preview_glb,
+    )
+
+    scene = _load_glb_scene_mm(glb_path)
+    slot_names = list(cache.get("slot_names") or cache.get("valid_slot_names") or ["White", "Red", "Yellow", "Blue"])
+    temp_ctx = {"workshop_form_plan": cache.get("workshop_form_plan")}
+    assemble_workshop_form_scene(
+        scene,
+        temp_ctx,
+        valid_slot_names=slot_names,
+        preview_colors=cache.get("preview_colors"),
+    )
+    export_workshop_form_preview_glb(
+        scene,
+        glb_path,
+        preview_colors=cache.get("preview_colors"),
+        valid_slot_names=slot_names,
+    )
 
 
 # Module-level executor shared by every session. ``max_workers=2`` keeps the

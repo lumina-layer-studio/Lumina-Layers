@@ -22,6 +22,98 @@ class Violation:
     message: str
 
 
+TEST_FILE_LINE_CEILING = 2500
+# Existing larger test modules keep 50 lines of headroom for focused fixes; split them by
+# domain rather than raising these caps.
+TEST_FILE_LINE_BASELINE = {
+    "tests/test_bambu_3mf_writer_unit.py": 3157,
+    "tests/test_converter_preview_unit.py": 3373,
+    "tests/test_converter_recipe_override_unit.py": 3116,
+    "tests/test_converter_replace_integration_unit.py": 2565,
+    "tests/test_five_color_api_unit.py": 3259,
+    "tests/test_material_sync_api_unit.py": 3849,
+    "tests/test_pipeline_step_modules_unit.py": 2858,
+    "tests/test_vector_engine_fixes_unit.py": 3735,
+    "tests/test_vector_matched_rgb_overrides_unit.py": 2559,
+}
+# raising=False hides a renamed or misspelled target, so it is kept only where the
+# attribute is genuinely absent: a platform-only constant, a PyInstaller flag or a builtin shadow.
+RAISING_FALSE_ALLOWLIST = {
+    ("tests/test_material_library_validation_unit.py", "CREATE_NO_WINDOW"),
+    ("tests/test_resource_paths_unit.py", "_MEIPASS"),
+    ("tests/test_source_dependencies_unit.py", "frozen"),
+    ("tests/test_task_parallelism_runtime_unit.py", "open"),
+}
+SEEDED_RANDOM_CONSTRUCTORS = {"default_rng", "RandomState", "Random"}
+NUMPY_RANDOM_TYPES = {"Generator", "SeedSequence", "BitGenerator", "PCG64", "PCG64DXSM", "Philox", "SFC64", "MT19937"}
+APPLICATION_PACKAGES = {"api", "core", "utils"}
+DICT_MUTATORS = {"update", "setdefault", "pop", "popitem", "clear", "__setitem__", "__delitem__"}
+
+
+def check_test_hygiene(path: str, tree: ast.Module, line_count: int) -> list[Violation]:
+    """Reject import-time state, unseeded randomness, hidden skips and unbounded test modules."""
+    failures = []
+    if PurePosixPath(path).name.startswith("test_"):
+        ceiling = TEST_FILE_LINE_BASELINE.get(path, TEST_FILE_LINE_CEILING)
+        if line_count > ceiling:
+            failures.append(Violation(path, ceiling + 1, "test_file_size",
+                                      f"Test modules stay within {ceiling} lines; split this one by domain with shared helpers."))
+    module_scope = [tree]
+    while module_scope:
+        for node in ast.iter_child_nodes(module_scope.pop()):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                continue
+            module_scope.append(node)
+            target = node.func if isinstance(node, ast.Call) else None
+            targets = node.targets if isinstance(node, (ast.Assign, ast.Delete)) else [node.target] if isinstance(node, ast.AugAssign) else []
+            if isinstance(target, ast.Attribute) and target.attr in DICT_MUTATORS:
+                targets = [target.value]
+            if any(isinstance(sub, ast.Attribute) and sub.attr == "dependency_overrides"
+                   for item in targets for sub in ast.walk(item)):
+                failures.append(Violation(path, node.lineno, "test_import_state",
+                                          "Install app.dependency_overrides in a fixture that restores them."))
+            if isinstance(target, ast.Name) and target.id in {"setup_module", "teardown_module"}:
+                failures.append(Violation(path, node.lineno, "test_import_state",
+                                          "Let pytest call module setup; use a fixture for shared state."))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            parts = ast.unparse(func).split(".")
+            unseeded = parts[-1] in SEEDED_RANDOM_CONSTRUCTORS and not node.args and not node.keywords
+            legacy = (len(parts) >= 3 and parts[-3] in {"np", "numpy"} and parts[-2] == "random"
+                      and parts[-1] not in SEEDED_RANDOM_CONSTRUCTORS | NUMPY_RANDOM_TYPES)
+            if unseeded or legacy or parts[-1] == "urandom":
+                failures.append(Violation(path, node.lineno, "unseeded_random",
+                                          "Use a seeded generator, such as np.random.default_rng(0), so failures reproduce."))
+            if isinstance(func, ast.Attribute) and func.attr == "setattr" and any(
+                keyword.arg == "raising" and isinstance(keyword.value, ast.Constant) and keyword.value.value is False
+                for keyword in node.keywords
+            ):
+                literal = [arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else None
+                           for arg in node.args]
+                # setattr("pkg.mod.attr", value) names a dotted path; setattr(obj, "attr", value) a name.
+                if len(literal) == 2 and literal[0] is not None:
+                    attribute = literal[0].rsplit(".", 1)[-1]
+                else:
+                    attribute = literal[1] if len(literal) >= 3 and literal[1] is not None else ""
+                if (path, attribute) not in RAISING_FALSE_ALLOWLIST:
+                    failures.append(Violation(path, node.lineno, "monkeypatch_raising_false",
+                                              "Patch an existing attribute; raising=False hides renamed targets."))
+        elif isinstance(node, ast.Try):
+            modules = [alias.name for item in node.body if isinstance(item, ast.Import) for alias in item.names]
+            modules += [item.module or "" for item in node.body if isinstance(item, ast.ImportFrom) and not item.level]
+            if not any(module.split(".")[0] in APPLICATION_PACKAGES for module in modules):
+                continue
+            for handler in node.handlers:
+                caught = ast.unparse(handler.type) if handler.type is not None else ""
+                skips = any(isinstance(call, ast.Call) and ast.unparse(call.func).split(".")[-1] == "skip"
+                            for call in ast.walk(handler))
+                if skips and ("ImportError" in caught or "ModuleNotFoundError" in caught):
+                    failures.append(Violation(path, node.lineno, "application_import_skip",
+                                              "Import application code directly; a broken import must fail, not skip."))
+    return failures
+
+
 def check_changed_annotations(path: str, before: str, after: str) -> list[Violation]:
     if Path(path).parts[0] not in {"api", "core"} or not path.endswith(".py"):
         return []
@@ -95,6 +187,8 @@ def check_file(path: str, data: bytes) -> list[Violation]:
     except SyntaxError as exc:
         failures.append(Violation(path, exc.lineno or 1, "python_syntax", "Python source must parse."))
         return failures
+    if name.parts[0] == "tests":
+        failures.extend(check_test_hygiene(path, tree, source.count("\n") + (not source.endswith("\n"))))
     print_names = {"print"}
     builtin_names = {"builtins"}
     for node in ast.walk(tree):

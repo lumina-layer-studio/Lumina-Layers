@@ -1745,6 +1745,14 @@ class LibraryStore:
                 raise LibraryObjectConflictError(
                     f"op_id {existing.op_id} is already bound to different content bytes"
                 )
+        else:
+            committed_identity = self._extract_valid_source_identity(
+                existing.summary.get("sourceIdentity") if isinstance(existing.summary, dict) else None
+            )
+            if committed_identity is None:
+                raise LibraryObjectConflictError(
+                    f"op_id {existing.op_id} committed digestless delivery lacks persisted sourceIdentity evidence"
+                )
         return existing
 
     @staticmethod
@@ -3675,31 +3683,34 @@ class LibraryStore:
                     committed_identity = self._extract_valid_source_identity(
                         existing.summary.get("sourceIdentity") if isinstance(existing.summary, dict) else None
                     )
-                    if committed_identity is not None:
-                        disk_identity = self._extract_valid_source_identity(
-                            self._capture_external_source_identity_fd(ext_fh.fileno(), post_ext_st)
+                    if committed_identity is None:
+                        raise LibraryObjectConflictError(
+                            f"op_id {resolved_op_id} committed digestless delivery lacks persisted sourceIdentity evidence"
                         )
-                        post_id_st = os.fstat(ext_fh.fileno())
-                        if (
-                            (post_id_st.st_dev, post_id_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
-                            or post_id_st.st_size != ext_st.st_size
-                            or post_id_st.st_mtime_ns != ext_st.st_mtime_ns
-                        ):
-                            raise LibraryObjectConflictError(
-                                f"op_id {resolved_op_id} external source handle changed during digestless retry verification"
-                            )
-                        self._assert_path_lstat_matches_stat(
-                            resolved,
-                            post_id_st,
-                            resolved_op_id,
-                            "external source post-read digestless retry verification",
+                    disk_identity = self._extract_valid_source_identity(
+                        self._capture_external_source_identity_fd(ext_fh.fileno(), post_ext_st)
+                    )
+                    post_id_st = os.fstat(ext_fh.fileno())
+                    if (
+                        (post_id_st.st_dev, post_id_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
+                        or post_id_st.st_size != ext_st.st_size
+                        or post_id_st.st_mtime_ns != ext_st.st_mtime_ns
+                    ):
+                        raise LibraryObjectConflictError(
+                            f"op_id {resolved_op_id} external source handle changed during digestless retry verification"
                         )
-                        if disk_identity is None or not self._source_identities_match(
-                            disk_identity, committed_identity
-                        ):
-                            raise LibraryObjectConflictError(
-                                f"op_id {resolved_op_id} external source conflicts with committed digestless delivery evidence"
-                            )
+                    self._assert_path_lstat_matches_stat(
+                        resolved,
+                        post_id_st,
+                        resolved_op_id,
+                        "external source post-read digestless retry verification",
+                    )
+                    if disk_identity is None or not self._source_identities_match(
+                        disk_identity, committed_identity
+                    ):
+                        raise LibraryObjectConflictError(
+                            f"op_id {resolved_op_id} external source conflicts with committed digestless delivery evidence"
+                        )
                 if validated_expected and (sha256 is None or sha256.lower() != validated_expected):
                     raise LibraryObjectConflictError(
                         "External file SHA-256 does not match expected digest"
@@ -3880,6 +3891,21 @@ class LibraryStore:
                             raise LibraryObjectConflictError(
                                 f"op_id {resolved_op_id} external source identity does not match pending intent"
                             )
+                        post_prior_st = os.fstat(ext_fh.fileno())
+                        if (
+                            (post_prior_st.st_dev, post_prior_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
+                            or post_prior_st.st_size != ext_st.st_size
+                            or post_prior_st.st_mtime_ns != ext_st.st_mtime_ns
+                        ):
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} external source handle changed during prior pending identity verification"
+                            )
+                        self._assert_path_lstat_matches_stat(
+                            resolved,
+                            post_prior_st,
+                            resolved_op_id,
+                            "external source post-read prior pending verification",
+                        )
                         if snapshot_fh is not None:
                             exp_head_sha = prior_source_identity.get("headSha256")
                             if isinstance(exp_head_sha, str) and exp_head_sha:
@@ -3906,15 +3932,28 @@ class LibraryStore:
                     preserved_source_identity = _validate_prior_external_pending(prior_pending)
 
                 effective_expected_sha = validated_expected or sha256
-                effective_source_identity: dict[str, Any] | None = (
-                    preserved_source_identity
-                    if preserved_source_identity is not None
-                    else (
-                        self._capture_external_source_identity_fd(ext_fh.fileno(), ext_st)
-                        if effective_expected_sha is None
-                        else None
+                effective_source_identity: dict[str, Any] | None = None
+                if preserved_source_identity is not None:
+                    effective_source_identity = preserved_source_identity
+                elif effective_expected_sha is None:
+                    effective_source_identity = self._capture_external_source_identity_fd(
+                        ext_fh.fileno(), ext_st
                     )
-                )
+                    post_cap_st = os.fstat(ext_fh.fileno())
+                    if (
+                        (post_cap_st.st_dev, post_cap_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
+                        or post_cap_st.st_size != ext_st.st_size
+                        or post_cap_st.st_mtime_ns != ext_st.st_mtime_ns
+                    ):
+                        raise LibraryObjectConflictError(
+                            f"op_id {resolved_op_id} external source handle changed during identity capture"
+                        )
+                    self._assert_path_lstat_matches_stat(
+                        resolved,
+                        post_cap_st,
+                        resolved_op_id,
+                        "external source post-read identity capture",
+                    )
 
                 pending_record_payload: dict[str, Any] = {
                     "protocol": 1,
@@ -3943,7 +3982,7 @@ class LibraryStore:
                     pending_record_payload["sourceIdentity"] = effective_source_identity
 
                 def _verify_external_handle_and_path_intact(*, rehash: bool) -> None:
-                    def _check_stat_and_identity() -> None:
+                    def _assert_fd_and_path_bound(stage: str) -> os.stat_result:
                         post_fd_st = os.fstat(ext_fh.fileno())
                         if (
                             (post_fd_st.st_dev, post_fd_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
@@ -3951,13 +3990,13 @@ class LibraryStore:
                             or post_fd_st.st_mtime_ns != ext_st.st_mtime_ns
                         ):
                             raise LibraryObjectConflictError(
-                                f"op_id {resolved_op_id} external file changed on open handle before commit"
+                                f"op_id {resolved_op_id} external file changed on open handle before commit ({stage})"
                             )
                         try:
                             post_path_st = os.lstat(resolved)
                         except OSError as exc:
                             raise LibraryObjectConflictError(
-                                f"op_id {resolved_op_id} external path disappeared before commit: {exc}"
+                                f"op_id {resolved_op_id} external path disappeared before commit ({stage}): {exc}"
                             ) from exc
                         if (
                             _stat_is_reparse_or_symlink(post_path_st)
@@ -3967,8 +4006,12 @@ class LibraryStore:
                             or post_path_st.st_mtime_ns != ext_st.st_mtime_ns
                         ):
                             raise LibraryObjectConflictError(
-                                f"op_id {resolved_op_id} external path was replaced before commit"
+                                f"op_id {resolved_op_id} external path was replaced before commit ({stage})"
                             )
+                        return post_fd_st
+
+                    def _check_stat_and_identity() -> None:
+                        post_fd_st = _assert_fd_and_path_bound("pre-identity")
                         if effective_source_identity is not None:
                             if not self._verify_external_source_identity_fd(
                                 ext_fh.fileno(),
@@ -3978,6 +4021,9 @@ class LibraryStore:
                                 raise LibraryObjectConflictError(
                                     f"op_id {resolved_op_id} external source identity changed before commit"
                                 )
+                            # R17 P1-1: Re-bind post-read fstat(fd) and lstat(resolved) AFTER os.pread
+                            # completes so an atomic rename replacement right before os.pread is caught.
+                            _assert_fd_and_path_bound("post-identity")
 
                     _check_stat_and_identity()
                     if rehash and sha256 is not None:
@@ -3990,8 +4036,9 @@ class LibraryStore:
                             raise LibraryObjectConflictError(
                                 f"op_id {resolved_op_id} external file content digest changed before commit"
                             )
-                        # R10 P1-1: Re-check open fd & target path identity AFTER the full rehash
-                        # read completes so an atomic replacement during rehash is never committed.
+                        # R10 P1-1 & R17 P1-1: Re-check open fd & target path identity AFTER full rehash
+                        # (including post-read fstat/lstat after any sourceIdentity os.pread) so an
+                        # atomic replacement during rehash or head sampling is never committed.
                         _check_stat_and_identity()
 
                 if not pending_exists:
@@ -4022,17 +4069,20 @@ class LibraryStore:
                                         if isinstance(existing_race.summary, dict)
                                         else None
                                     )
-                                    if race_committed_id is not None:
-                                        race_disk_id = self._extract_valid_source_identity(
-                                            self._capture_external_source_identity_fd(ext_fh.fileno(), ext_st)
+                                    if race_committed_id is None:
+                                        raise LibraryObjectConflictError(
+                                            f"op_id {resolved_op_id} concurrently committed digestless delivery lacks persisted sourceIdentity evidence"
                                         )
-                                        _verify_external_handle_and_path_intact(rehash=False)
-                                        if race_disk_id is None or not self._source_identities_match(
-                                            race_disk_id, race_committed_id
-                                        ):
-                                            raise LibraryObjectConflictError(
-                                                f"op_id {resolved_op_id} external source conflicts with concurrently committed digestless delivery"
-                                            )
+                                    race_disk_id = self._extract_valid_source_identity(
+                                        self._capture_external_source_identity_fd(ext_fh.fileno(), ext_st)
+                                    )
+                                    _verify_external_handle_and_path_intact(rehash=False)
+                                    if race_disk_id is None or not self._source_identities_match(
+                                        race_disk_id, race_committed_id
+                                    ):
+                                        raise LibraryObjectConflictError(
+                                            f"op_id {resolved_op_id} external source conflicts with concurrently committed digestless delivery"
+                                        )
                                 return self._verify_idempotent_delivery(
                                     existing_race,
                                     ownership="external",
@@ -5141,7 +5191,27 @@ class LibraryStore:
         except (OSError, ValueError):
             return False
         try:
-            return cls._verify_external_source_identity_fd(fd, st, source_identity)
+            if not cls._verify_external_source_identity_fd(fd, st, source_identity):
+                return False
+            post_st = os.fstat(fd)
+            if (
+                (post_st.st_dev, post_st.st_ino) != (st.st_dev, st.st_ino)
+                or post_st.st_size != st.st_size
+                or post_st.st_mtime_ns != st.st_mtime_ns
+            ):
+                return False
+            path_st = os.lstat(source_path)
+            if (
+                _stat_is_reparse_or_symlink(path_st)
+                or not stat.S_ISREG(path_st.st_mode)
+                or (path_st.st_dev, path_st.st_ino) != (post_st.st_dev, post_st.st_ino)
+                or path_st.st_size != post_st.st_size
+                or path_st.st_mtime_ns != post_st.st_mtime_ns
+            ):
+                return False
+            return True
+        except OSError:
+            return False
         finally:
             os.close(fd)
 

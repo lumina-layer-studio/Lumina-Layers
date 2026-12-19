@@ -503,3 +503,274 @@ def test_r16_p2_unreadable_or_missing_source_on_existing_or_pending_returns_409_
         assert pending_file.is_file()
         assert pending_file.read_text(encoding="utf-8") == pending_payload
         assert (pending_file.lstat().st_dev, pending_file.lstat().st_ino) == pending_id
+
+
+# ---------------------------------------------------------------------------
+# R17 P1-1: Atomic rename right before final os.pread inside _commit MUST
+# roll back, return HTTP 409 on active retry (preserving pending), and
+# quarantine on independent reconcile_pending (zero deliveries committed).
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("file_size", [356, _LARGE_EXTERNAL_BYTES])
+def test_r17_p1_1_commit_final_pread_atomic_rename_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    file_size: int,
+) -> None:
+    token = "r17-p1-1-token"
+    store, client, headers = _make_library_test_client(monkeypatch, tmp_path, token)
+
+    def _make_source_identity(p: Path, head_sha: str, head_len: int) -> dict[str, Any]:
+        st = p.stat()
+        return {
+            "size": st.st_size,
+            "mtimeMs": float(st.st_mtime * 1000.0),
+            "mtimeNs": str(st.st_mtime_ns),
+            "ino": str(st.st_ino),
+            "dev": str(st.st_dev),
+            "headSampleBytes": head_len,
+            "headSha256": head_sha,
+        }
+
+    # --- Sub-case A: Active retry returns HTTP 409, preserves pending, commits nothing ---
+    work_a = tmp_path / f"r17_p1_1_retry_{file_size}.stl"
+    alt_b = tmp_path / f"r17_p1_1_retry_B_{file_size}.stl"
+    _, head_a, head_len = _write_sized_stl(work_a, file_size, b"AAAA")
+    _write_sized_stl(alt_b, file_size, b"BBBB")
+    source_id_a = _make_source_identity(work_a, head_a, head_len)
+
+    op_id_retry = str(uuid.uuid4())
+    pending_retry = store.pending_dir / f"{op_id_retry}.json"
+    pending_retry_payload = json.dumps(
+        {
+            "protocol": 1,
+            "opId": op_id_retry,
+            "ownership": "external",
+            "via": "electron_download",
+            "sourcePath": str(work_a.resolve()),
+            "expectedSha256": None,
+            "bytes": file_size,
+            "format": "stl",
+            "title": "r17_p1_1_retry",
+            "sourceIdentity": source_id_a,
+            "createdAt": "2026-12-19T00:00:00.000Z",
+        }
+    )
+    _publish_pending_via_node(pending_retry, pending_retry_payload)
+
+    # For 356 B, _commit runs 2 os.preads (pre-rehash + post-rehash final sample).
+    # For >256 MiB digestless, _commit runs 1 os.pread (the sole final sample).
+    target_commit_pread = 2 if file_size <= 268_435_456 else 1
+    orig_run_write_tx = LibraryStore._run_write_tx
+    orig_pread = os.pread
+    state = {"in_commit": False, "commit_preads": 0, "swapped": False}
+
+    def _wrapped_run_write_tx(self_store: LibraryStore, fn: Any, *args: Any, **kwargs: Any) -> Any:
+        state["in_commit"] = True
+        try:
+            return orig_run_write_tx(self_store, fn, *args, **kwargs)
+        finally:
+            state["in_commit"] = False
+
+    def _wrapped_pread(fd: int, n: int, offset: int) -> bytes:
+        if state["in_commit"]:
+            state["commit_preads"] += 1
+            if state["commit_preads"] == target_commit_pread and not state["swapped"]:
+                state["swapped"] = True
+                _atomic_rename_via_node(alt_b, work_a)
+        return orig_pread(fd, n, offset)
+
+    monkeypatch.setattr(LibraryStore, "_run_write_tx", _wrapped_run_write_tx)
+    monkeypatch.setattr(os, "pread", _wrapped_pread)
+    try:
+        r_retry = client.post(
+            "/api/library/deliveries/index-external",
+            headers=headers,
+            json={
+                "external_path": str(work_a),
+                "via": "electron_download",
+                "op_id": op_id_retry,
+                "format_hint": "stl",
+            },
+        )
+    finally:
+        monkeypatch.setattr(os, "pread", orig_pread)
+        monkeypatch.setattr(LibraryStore, "_run_write_tx", orig_run_write_tx)
+
+    assert state["swapped"] is True, "Hook must fire right before final os.pread inside _commit"
+    assert r_retry.status_code == 409, f"Expected 409, got {r_retry.status_code}: {r_retry.text}"
+    assert r_retry.json().get("code") == "library_object_conflict"
+    assert store.get_delivery(op_id_retry) is None
+    assert pending_retry.is_file(), "Pending record must be preserved on 409 conflict"
+    assert json.loads(pending_retry.read_text(encoding="utf-8")).get("sourceIdentity") == source_id_a
+
+    # Clean up Sub-case A pending so Sub-case B reconcile_pending sees only its own pending item
+    pending_retry.unlink()
+
+    # --- Sub-case B: Independent reconcile_pending quarantines & commits 0 ---
+    work_rec = tmp_path / f"r17_p1_1_rec_{file_size}.stl"
+    alt_b_rec = tmp_path / f"r17_p1_1_rec_B_{file_size}.stl"
+    _, head_rec, head_rec_len = _write_sized_stl(work_rec, file_size, b"AAAA")
+    _write_sized_stl(alt_b_rec, file_size, b"BBBB")
+    source_id_rec = _make_source_identity(work_rec, head_rec, head_rec_len)
+
+    op_id_rec = str(uuid.uuid4())
+    pending_rec = store.pending_dir / f"{op_id_rec}.json"
+    pending_rec_payload = json.dumps(
+        {
+            "protocol": 1,
+            "opId": op_id_rec,
+            "ownership": "external",
+            "via": "electron_download",
+            "sourcePath": str(work_rec.resolve()),
+            "expectedSha256": None,
+            "bytes": file_size,
+            "format": "stl",
+            "title": "r17_p1_1_rec",
+            "sourceIdentity": source_id_rec,
+            "createdAt": "2026-12-19T00:00:00.000Z",
+        }
+    )
+    _publish_pending_via_node(pending_rec, pending_rec_payload)
+
+    state_rec = {"in_commit": False, "commit_preads": 0, "swapped": False}
+
+    def _wrapped_run_write_tx_rec(self_store: LibraryStore, fn: Any, *args: Any, **kwargs: Any) -> Any:
+        state_rec["in_commit"] = True
+        try:
+            return orig_run_write_tx(self_store, fn, *args, **kwargs)
+        finally:
+            state_rec["in_commit"] = False
+
+    def _wrapped_pread_rec(fd: int, n: int, offset: int) -> bytes:
+        if state_rec["in_commit"]:
+            state_rec["commit_preads"] += 1
+            if state_rec["commit_preads"] == target_commit_pread and not state_rec["swapped"]:
+                state_rec["swapped"] = True
+                _atomic_rename_via_node(alt_b_rec, work_rec)
+        return orig_pread(fd, n, offset)
+
+    monkeypatch.setattr(LibraryStore, "_run_write_tx", _wrapped_run_write_tx_rec)
+    monkeypatch.setattr(os, "pread", _wrapped_pread_rec)
+    try:
+        stats = store.reconcile_pending()
+    finally:
+        monkeypatch.setattr(os, "pread", orig_pread)
+        monkeypatch.setattr(LibraryStore, "_run_write_tx", orig_run_write_tx)
+
+    assert state_rec["swapped"] is True, "Reconcile hook must fire right before final os.pread inside _commit"
+    assert stats["reconciled_deliveries"] == 0, stats
+    assert stats["unrecoverable_pending"] == 1, stats
+    assert store.get_delivery(op_id_rec) is None
+    assert not pending_rec.exists()
+
+
+# ---------------------------------------------------------------------------
+# R17 P1-2: Legacy digestless delivery (sha256=NULL, summary_json without
+# sourceIdentity, no pending) MUST fail closed with HTTP 409
+# library_object_conflict on all retry variants.
+# ---------------------------------------------------------------------------
+
+
+def test_r17_p1_2_legacy_digestless_without_persisted_identity_fail_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    token = "r17-p1-2-token"
+    store, client, headers = _make_library_test_client(monkeypatch, tmp_path, token)
+
+    work_path = tmp_path / "r17_p1_2_legacy_large.stl"
+    _write_sized_stl(work_path, _LARGE_EXTERNAL_BYTES, b"AAAA")
+
+    op_id = str(uuid.uuid4())
+    r1 = client.post(
+        "/api/library/deliveries/index-external",
+        headers=headers,
+        json={
+            "external_path": str(work_path),
+            "via": "electron_download",
+            "op_id": op_id,
+            "format_hint": "stl",
+        },
+    )
+    assert r1.status_code == 200, r1.text
+    delivery = store.get_delivery(op_id)
+    assert delivery is not None
+    asset_id = delivery.asset_id
+    assert delivery.sha256 is None
+    assert not (store.pending_dir / f"{op_id}.json").exists()
+
+    # Simulate legacy c47c5361a committed row: sha256=NULL and summary_json has NO sourceIdentity
+    with sqlite3.connect(str(store.db_path)) as conn:
+        row = conn.execute("SELECT summary_json FROM asset WHERE id = ?", (asset_id,)).fetchone()
+        assert row is not None
+        summary_obj = json.loads(row[0] or "{}")
+        summary_obj.pop("sourceIdentity", None)
+        conn.execute(
+            "UPDATE asset SET summary_json = ? WHERE id = ?",
+            (json.dumps(summary_obj), asset_id),
+        )
+        conn.commit()
+
+    # Variant 1: In-place edit byte 7 (keeping new mtimeNs), retry omitting expected_sha256 -> 409
+    with open(work_path, "r+b") as fh:
+        fh.seek(7)
+        fh.write(b"Z")
+        fh.flush()
+        os.fsync(fh.fileno())
+
+    r_var1 = client.post(
+        "/api/library/deliveries/index-external",
+        headers=headers,
+        json={
+            "external_path": str(work_path),
+            "via": "electron_download",
+            "op_id": op_id,
+            "format_hint": "stl",
+        },
+    )
+    assert r_var1.status_code == 409, f"Expected 409 for Variant 1, got {r_var1.status_code}: {r_var1.text}"
+    assert r_var1.json().get("code") == "library_object_conflict"
+
+    # Variant 2: Explicitly pass modified B's full SHA-256 -> 409
+    hasher_b = hashlib.sha256()
+    with open(work_path, "rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            hasher_b.update(chunk)
+    sha_b = hasher_b.hexdigest().lower()
+
+    r_var2 = client.post(
+        "/api/library/deliveries/index-external",
+        headers=headers,
+        json={
+            "external_path": str(work_path),
+            "via": "electron_download",
+            "op_id": op_id,
+            "expected_sha256": sha_b,
+            "format_hint": "stl",
+        },
+    )
+    assert r_var2.status_code == 409, f"Expected 409 for Variant 2, got {r_var2.status_code}: {r_var2.text}"
+    assert r_var2.json().get("code") == "library_object_conflict"
+
+    # Variant 3: Replace with a different-inode 356 B file -> 409 (both omitting and passing digest)
+    small_path = tmp_path / "r17_p1_2_small_356.stl"
+    sha_small, _, _ = _write_sized_stl(small_path, 356, b"CCCC")
+    _atomic_rename_via_node(small_path, work_path)
+
+    for exp_sha in (None, sha_small):
+        body: dict[str, Any] = {
+            "external_path": str(work_path),
+            "via": "electron_download",
+            "op_id": op_id,
+            "format_hint": "stl",
+        }
+        if exp_sha is not None:
+            body["expected_sha256"] = exp_sha
+        r_var3 = client.post("/api/library/deliveries/index-external", headers=headers, json=body)
+        assert r_var3.status_code == 409, f"Expected 409 for Variant 3 ({exp_sha}), got {r_var3.status_code}: {r_var3.text}"
+        assert r_var3.json().get("code") == "library_object_conflict"

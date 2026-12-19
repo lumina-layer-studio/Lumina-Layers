@@ -2801,6 +2801,11 @@ class LibraryStore:
         asset_kind = _infer_asset_kind(fmt, kind)
         now = _utc_now_iso()
         effective_source_name = (source_name or src.stem).strip() or "Untitled"
+        normalized_expected_source_sha256 = (
+            validate_sha256(expected_source_sha256)
+            if expected_source_sha256 is not None
+            else None
+        )
 
         # 1) Copy to staging (or reuse verified precomputed staging during recovery) OUTSIDE tx
         staging_dir_id = self._verify_dir(self.staging_dir)
@@ -2838,7 +2843,7 @@ class LibraryStore:
                             )
                         self._assert_pending_consistent_with_committed(existing, prior_pending)
                     src_sha, _ = _hash_open_fd(src_fd)
-                    if expected_source_sha256 is not None and src_sha != expected_source_sha256:
+                    if normalized_expected_source_sha256 is not None and src_sha != normalized_expected_source_sha256:
                         raise LibrarySourceReplacedError(
                             f"op_id {resolved_op_id} source file digest changed before retry verification"
                         )
@@ -2951,6 +2956,10 @@ class LibraryStore:
                 if pending_exists or prior_reserved_sha is not None:
                     incoming_sha, incoming_size = _hash_open_fd(src_fd)
                     assert incoming_sha is not None
+                    if normalized_expected_source_sha256 is not None and incoming_sha != normalized_expected_source_sha256:
+                        raise LibrarySourceReplacedError(
+                            f"op_id {resolved_op_id} source file digest changed before retry verification"
+                        )
                     if pending_exists and prior_pending is None:
                         # Corrupt existing pending JSON -> preserve staging in quarantine, refuse overwrite!
                         self._quarantine_op_artifacts(resolved_op_id, "corrupt_retry")
@@ -3107,6 +3116,8 @@ class LibraryStore:
                         "summary": summary or {},
                         "createdAt": now,
                     }
+                    if normalized_expected_source_sha256 is not None:
+                        pending_payload["expectedSha256"] = normalized_expected_source_sha256
                     if frozen_expected_sha is None:
                         if prior_pending_id is None:
                             # R13 P1-2: First publish MUST be atomically exclusive (link + unlink),
@@ -3185,20 +3196,23 @@ class LibraryStore:
                             root=self.root,
                             dest_identity=staging_dir_id,
                         )
-                        if expected_source_sha256 is not None:
+                        if normalized_expected_source_sha256 is not None:
                             post_copy_st = os.fstat(src_fd)
                             if (
-                                sha256 != expected_source_sha256
+                                sha256 != normalized_expected_source_sha256
                                 or (post_copy_st.st_dev, post_copy_st.st_ino) != (src_st.st_dev, src_st.st_ino)
                             ):
                                 if prior_pending_id is None and owned_pending_id is not None:
                                     try:
-                                        self._remove_pending_record(resolved_op_id)
+                                        self._remove_pending_record(
+                                            resolved_op_id,
+                                            expected_file_identity=owned_pending_id,
+                                        )
                                     except Exception:
                                         pass
                                 raise LibrarySourceReplacedError(
                                     f"op_id {resolved_op_id} source file content changed during staging "
-                                    f"(expected {expected_source_sha256[:12]}, got {sha256[:12]})"
+                                    f"(expected {normalized_expected_source_sha256[:12]}, got {sha256[:12]})"
                                 )
                         # P0-2: If this op_id already had a frozen digest A (re-staging after missing staging),
                         # verify the copied candidate matches A byte-for-byte BEFORE publishing or touching pending!

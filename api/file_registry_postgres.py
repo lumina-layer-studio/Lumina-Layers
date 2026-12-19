@@ -21,8 +21,10 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator, Optional, Tuple
 
-from sqlalchemy import Boolean, CheckConstraint, Column, DateTime, Index, Integer, JSON, MetaData, Table, Text, delete, func, insert, inspect, or_, select, text, update
+from sqlalchemy import Boolean, CheckConstraint, Column, DateTime, Index, Integer, JSON, MetaData, Table, Text, delete, func, insert, or_, select, update
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.engine import Row
+from sqlalchemy.exc import SQLAlchemyError
 
 from api.file_paths import compute_fd_sha256, compute_file_sha256
 from api.file_registry import BoundReadLease, FileIdentityMismatchError, FileRegistry, SourceFileUnreadableError
@@ -82,10 +84,8 @@ class PostgresFileRegistryBackend(FileRegistry):
         self._local_pending_unlinks: dict[str, set[str]] = {}
         self._lease_ttl_seconds: int = 600
         self._lease_heartbeat_seconds: float = 60.0
-        self._has_content_sha256_col: bool = True
         if engine is not None:
             self._engine = engine
-            self._ensure_content_sha256_column()
             return
         try:
             self._engine = create_engine_from_env()
@@ -100,39 +100,21 @@ class PostgresFileRegistryBackend(FileRegistry):
                 },
             )
             raise
-        self._ensure_content_sha256_column()
 
-    def _ensure_content_sha256_column(self) -> None:
-        """Smoothly backfill ``files.content_sha256`` on pre-006 schemas when possible."""
-        try:
-            inspector = inspect(self._engine)
-            if not inspector.has_table("files"):
-                return
-            col_names = {col["name"] for col in inspector.get_columns("files")}
-            if "content_sha256" in col_names:
-                self._has_content_sha256_col = True
-                return
-            with self._engine.begin() as conn:
-                if conn.dialect.name == "postgresql":
-                    conn.execute(text("ALTER TABLE files ADD COLUMN IF NOT EXISTS content_sha256 TEXT"))
-                else:
-                    conn.execute(text("ALTER TABLE files ADD COLUMN content_sha256 TEXT"))
-            self._has_content_sha256_col = True
-        except Exception as exc:  # noqa: BLE001 — non-fatal compatibility fallback
-            _log.warning(
-                "Could not ensure files.content_sha256 column; falling back without persisted digest",
-                extra={
-                    "event": "postgres_file_registry_digest_column_fallback",
-                    "error_type": type(exc).__name__,
-                    "error_message": str(exc),
-                },
-            )
-            self._has_content_sha256_col = False
-
-    def _file_columns(self) -> tuple[Column[Any], ...]:
-        if self._has_content_sha256_col:
-            return tuple(_FILES.c)
-        return tuple(col for col in _FILES.c if col.name != "content_sha256")
+    @staticmethod
+    def _raise_if_missing_digest_column(exc: SQLAlchemyError) -> None:
+        """Raise an explicit schema-migration error instead of silently dropping content_sha256."""
+        msg = str(exc).lower()
+        if "content_sha256" in msg and (
+            "does not exist" in msg
+            or "no such column" in msg
+            or "no column named" in msg
+            or "undefinedcolumn" in msg
+        ):
+            raise RuntimeError(
+                "Database table 'files' is missing required column 'content_sha256'. "
+                "Run Alembic migration 006 ('alembic upgrade head') before starting the service."
+            ) from exc
 
     def register_path(
         self,
@@ -156,7 +138,10 @@ class PostgresFileRegistryBackend(FileRegistry):
             key = self._path_key(path)
             self._lock_path(conn, key)
             self._require_current_file(path, key)
-            content_sha256 = compute_file_sha256(path, expected_key=key)
+            try:
+                content_sha256: str | None = compute_file_sha256(path, expected_key=key)
+            except FileNotFoundError:
+                content_sha256 = None
             if not self._session_exists(conn, session_uuid):
                 session_uuid_for_fk = None
             else:
@@ -169,6 +154,7 @@ class PostgresFileRegistryBackend(FileRegistry):
                 "storage_key": path,
                 "physical_path": os.path.normcase(os.path.realpath(path)),
                 "physical_key": key,
+                "content_sha256": content_sha256,
                 "filename": filename,
                 "lifecycle": lifecycle,
                 "delete_on_cleanup": delete_on_cleanup,
@@ -178,9 +164,11 @@ class PostgresFileRegistryBackend(FileRegistry):
                 "expires_at": expires_at,
                 "ttl_seconds": ttl_seconds,
             }
-            if self._has_content_sha256_col:
-                values["content_sha256"] = content_sha256
-            conn.execute(insert(_FILES).values(**values))
+            try:
+                conn.execute(insert(_FILES).values(**values))
+            except SQLAlchemyError as exc:
+                self._raise_if_missing_digest_column(exc)
+                raise
         return str(file_id)
 
     def resolve(self, file_id: str) -> Optional[Tuple[str, str]]:
@@ -272,7 +260,11 @@ class PostgresFileRegistryBackend(FileRegistry):
         返回指定 session 拥有的所有条目的浅拷贝。
         """
         with self._engine.begin() as conn:
-            rows = conn.execute(select(*self._file_columns()).where(self._owner_clause(session_id))).all()
+            try:
+                rows = conn.execute(select(*_FILES.c).where(self._owner_clause(session_id))).all()
+            except SQLAlchemyError as exc:
+                self._raise_if_missing_digest_column(exc)
+                raise
             return {str(row._mapping["id"]): self._entry_from_row(row) for row in rows}
 
     def cleanup_expired(self) -> int:
@@ -454,6 +446,10 @@ class PostgresFileRegistryBackend(FileRegistry):
                 )
             key = registered_key
             effective_sha256 = registered_sha256 or expected_sha256
+            if not isinstance(effective_sha256, str) or not effective_sha256.strip():
+                raise FileIdentityMismatchError(
+                    f"Registered file {file_id} is missing a verified content digest; regenerate and retry"
+                )
         elif expected_key is not None:
             key = expected_key
         else:
@@ -495,6 +491,10 @@ class PostgresFileRegistryBackend(FileRegistry):
                             )
                         if effective_sha256 is None:
                             effective_sha256 = current_sha256
+                        if not isinstance(effective_sha256, str) or not effective_sha256.strip():
+                            raise FileIdentityMismatchError(
+                                f"Registered file {file_id} is missing a verified content digest; regenerate and retry"
+                            )
                     open_flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
                     try:
                         bound_fd = os.open(path, open_flags)
@@ -542,6 +542,7 @@ class PostgresFileRegistryBackend(FileRegistry):
                         "storage_key": path,
                         "physical_path": os.path.normcase(os.path.realpath(path)),
                         "physical_key": key,
+                        "content_sha256": effective_sha256,
                         "pending_unlinks": [],
                         "filename": os.path.basename(path) or "lease",
                         "lifecycle": "ephemeral",
@@ -552,9 +553,11 @@ class PostgresFileRegistryBackend(FileRegistry):
                         "expires_at": self._expiry_from(now, lease_ttl_seconds),
                         "ttl_seconds": lease_ttl_seconds,
                     }
-                    if self._has_content_sha256_col:
-                        lease_values["content_sha256"] = effective_sha256
-                    conn.execute(insert(_FILES).values(**lease_values))
+                    try:
+                        conn.execute(insert(_FILES).values(**lease_values))
+                    except SQLAlchemyError as exc:
+                        self._raise_if_missing_digest_column(exc)
+                        raise
             except BaseException:
                 if bound_fd is not None:
                     try:
@@ -751,8 +754,12 @@ class PostgresFileRegistryBackend(FileRegistry):
                     conn.execute(update(_FILES).where(_FILES.c.id == file_uuid).values(expires_at=self._now()))
         return removed
 
-    def _select_file(self, conn: Any, file_uuid: uuid.UUID):
-        return conn.execute(select(*self._file_columns()).where(_FILES.c.id == file_uuid)).first()
+    def _select_file(self, conn: Any, file_uuid: uuid.UUID) -> Row[Any] | None:
+        try:
+            return conn.execute(select(*_FILES.c).where(_FILES.c.id == file_uuid)).first()
+        except SQLAlchemyError as exc:
+            self._raise_if_missing_digest_column(exc)
+            raise
 
     def _entry_from_row(self, row: Any) -> dict:
         mapping = row._mapping

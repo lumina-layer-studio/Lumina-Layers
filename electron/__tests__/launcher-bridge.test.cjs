@@ -1882,3 +1882,125 @@ test('R19 N3: flushPendingWrites drains late terminal receipts enqueued during i
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('R20 N3: slow save exhausting fast budget + urgentFlush still drains late opened receipts before quit', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-r20-n3-mixed-'));
+  const realOpen = fs.promises.open;
+  try {
+    const appData = path.join(tmp, 'appdata');
+    const libV1 = path.join(tmp, 'library', 'v1');
+    fs.mkdirSync(appData, { recursive: true });
+    fs.mkdirSync(libV1, { recursive: true });
+    const env = {
+      LUMINA_MANAGED_RUNTIME: '1',
+      LUMINA_MANAGED_RUNTIME_KEY: 'rk-r20-n3',
+      LUMINA_MANAGED_USER_DATA: appData,
+      LUMINA_LIBRARY_ROOT: libV1,
+    };
+    const fakeWin = {
+      isDestroyed: () => false,
+      webContents: { isLoadingMainFrame: () => false, send: () => {} },
+    };
+
+    const launcherHost = createLauncherBridgeHost({
+      app: { getPath: () => appData },
+      ipcMain: { handle: () => {} },
+      getWindow: () => fakeWin,
+      getTrustedUrl: () => 'http://127.0.0.1:4187/',
+      getBackendOrigin: () => null,
+      env,
+    });
+    const { createProjectsHost } = require('../projects.cjs');
+    const projectsHost = createProjectsHost({
+      app: { getPath: () => appData, on: () => {} },
+      ipcMain: { handle: () => {} },
+      dialog: {},
+      getWindow: () => fakeWin,
+      getTrustedUrl: () => 'http://127.0.0.1:4187/',
+      env,
+      getInstanceId: () => launcherHost.instanceId,
+      getLibraryId: () => launcherHost.getLibraryId(),
+    });
+
+    const reqId = '22222222-3333-4444-8555-666666666666';
+    const receiptPath = path.join(appData, 'projects', 'open-requests', `${reqId}.json`);
+    const externalSaved = path.join(tmp, 'slow-save.3mf');
+    fs.writeFileSync(externalSaved, 'PK\x03\x04slow');
+    const urgentOpId = '33333333-4444-4555-8666-777777777777';
+
+    // 1) Slow pending write exhausts first fast budget (65% of 600ms = 390ms -> clamped to 100ms),
+    //    triggers urgentFlush (succeeds), then enqueues late 'opened' receipt while resolving before total deadline.
+    let resolveSlowSave;
+    const slowSavePromise = new Promise((resolve) => {
+      resolveSlowSave = resolve;
+    });
+    let urgentCalled = false;
+    launcherHost.trackPendingWrite(slowSavePromise, {
+      onUrgentFlush: async () => {
+        urgentCalled = true;
+        await launcherHost.writePendingExternalRecord({
+          externalPath: externalSaved,
+          via: 'electron_download',
+          opId: urgentOpId,
+          title: 'slow-save',
+        });
+      },
+    });
+
+    // Write initial 'opening' receipt first
+    projectsHost.broker.emit('state', { requestId: reqId, state: 'opening' });
+    await projectsHost.flushReceipts();
+    assert.equal(JSON.parse(fs.readFileSync(receiptPath, 'utf8')).state, 'opening');
+
+    // Intercept the late 'opened' receipt write briefly to prove flush waits for it after urgentFlush
+    let releaseOpenedWrite;
+    let blockedOpened = false;
+    const openedEntered = new Promise((resolve) => {
+      fs.promises.open = async (targetPath, ...rest) => {
+        if (!blockedOpened && typeof targetPath === 'string' && targetPath.includes('.staging') && targetPath.includes('open-requests')) {
+          blockedOpened = true;
+          resolve();
+          await new Promise((done) => {
+            releaseOpenedWrite = done;
+          });
+        }
+        return realOpen.call(fs.promises, targetPath, ...rest);
+      };
+    });
+
+    const flushPromise = launcherHost.flushPendingWrites({
+      timeoutMs: 1600,
+      extraFlushers: [
+        {
+          flush: () => projectsHost.flushReceipts(),
+          hasPending: () => projectsHost.hasPendingReceipts(),
+        },
+      ],
+      onError: () => {},
+    });
+
+    // Wait until urgentFlush has run (after fast budget), then enqueue 'opened' and resolve slowSave
+    const waitStart = Date.now();
+    while (!urgentCalled && Date.now() - waitStart < 1200) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(urgentCalled, true, 'urgentFlush must run after first fast budget expires');
+
+    projectsHost.broker.emit('state', { requestId: reqId, state: 'opened' });
+    await openedEntered;
+    resolveSlowSave();
+
+    // Release late 'opened' write 50ms later; flush MUST wait for it instead of breaking early
+    setTimeout(() => releaseOpenedWrite(), 50);
+
+    const res = await flushPromise;
+    assert.equal(res.ok, true, `Expected ok=true after draining late receipt, got failures: ${res.failures.map((e) => e.message).join('; ')}`);
+    assert.equal(res.timedOut, false);
+    assert.equal(projectsHost.hasPendingReceipts(), false);
+    assert.equal(launcherHost.hasPendingWrites(), false);
+    assert.equal(JSON.parse(fs.readFileSync(receiptPath, 'utf8')).state, 'opened');
+  } finally {
+    fs.promises.open = realOpen;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

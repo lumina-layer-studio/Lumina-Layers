@@ -9,8 +9,20 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.add_column("files", sa.Column("content_sha256", sa.Text(), nullable=True))
+    bind = op.get_bind()
+    inspector = sa.inspect(bind)
+    if not inspector.has_table("files"):
+        return
+    col_names = {col["name"] for col in inspector.get_columns("files")}
+    if "content_sha256" not in col_names:
+        op.add_column("files", sa.Column("content_sha256", sa.Text(), nullable=True))
 
 
 def downgrade() -> None:
-    op.drop_column("files", "content_sha256")
+    bind = op.get_bind()
+    inspector = sa.inspect(bind)
+    if not inspector.has_table("files"):
+        return
+    col_names = {col["name"] for col in inspector.get_columns("files")}
+    if "content_sha256" in col_names:
+        op.drop_column("files", "content_sha256")

@@ -1359,8 +1359,8 @@ def _make_equal_length_valid_3mf_pair() -> tuple[bytes, bytes]:
     return bytes_a, bytes_b
 
 
-def _make_pre_006_pg_compat_registry(db_path: Path):
-    """Build a PostgresFileRegistryBackend on a pre-006 SQLite schema to verify smooth column backfill."""
+def _make_migrated_006_pg_compat_registry(db_path: Path):
+    """Build a PostgresFileRegistryBackend on a migrated 006 SQLite schema."""
     pytest.importorskip("sqlalchemy")
     from sqlalchemy import create_engine, text
     from api.file_registry_postgres import PostgresFileRegistryBackend
@@ -1385,6 +1385,7 @@ def _make_pre_006_pg_compat_registry(db_path: Path):
                     storage_key TEXT NOT NULL,
                     physical_path TEXT,
                     physical_key TEXT,
+                    content_sha256 TEXT,
                     pending_unlinks JSON,
                     filename TEXT NOT NULL,
                     lifecycle TEXT NOT NULL,
@@ -1430,8 +1431,7 @@ def test_r19_n1_in_place_same_inode_overwrite_rejected_memory_and_pg_compat(
     if backend_kind == "memory":
         registry: FileRegistry = FileRegistry()
     else:
-        registry = _make_pre_006_pg_compat_registry(tmp_path / "pg_compat.sqlite3")
-        assert registry._has_content_sha256_col is True
+        registry = _make_migrated_006_pg_compat_registry(tmp_path / "pg_compat.sqlite3")
 
     monkeypatch.setattr(slicer_router, "OUTPUT_DIR", str(out_dir))
     monkeypatch.setattr(slicer_router, "SLICER_WORKING_COPY_DIR", str(wc_dir))
@@ -1708,3 +1708,292 @@ def test_r19_n5_disabled_library_launch_copy_failure_no_double_close_ebadf(
         assert list(wc_dir.iterdir()) == []
     finally:
         real_close(src_fd)
+
+
+def test_r20_n1a_enospc_and_inplace_overwrite_quarantined_by_reconcile(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R20 N1-a: First pending JSON must persist lease expectedSha256 before copying so
+    ENOSPC + in-place overwrite with B causes reconcile_pending() to quarantine instead of committing B."""
+    import errno
+    import json
+    import core.library.store as store_mod
+
+    out_dir = tmp_path / "output"
+    out_dir.mkdir(parents=True)
+    lib_root = tmp_path / "lib" / "v1"
+    cache_root = tmp_path / "cache"
+    store = LibraryStore(lib_root, cache_root=cache_root, forbidden_roots=[out_dir])
+
+    bytes_a, bytes_b = _make_equal_length_valid_3mf_pair()
+    sha_a = hashlib.sha256(bytes_a).hexdigest()
+    target = out_dir / "enospc_inplace.3mf"
+    target.write_bytes(bytes_a)
+
+    op_id = str(uuid.uuid4())
+
+    def _enospc_after_overwrite(*args, **kwargs):
+        with open(target, "r+b") as fh:
+            fh.seek(0)
+            fh.write(bytes_b)
+            fh.flush()
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(store_mod, "_stream_copy_fd_and_hash", _enospc_after_overwrite)
+
+    with pytest.raises(OSError) as exc_info:
+        store.record_managed_delivery(
+            str(target),
+            via="slicer_direct",
+            op_id=op_id,
+            format_hint="3mf",
+            kind="model",
+            expected_source_sha256=sha_a,
+        )
+    assert exc_info.value.errno == errno.ENOSPC
+
+    pending_file = lib_root / "pending" / f"{op_id}.json"
+    assert pending_file.is_file()
+    pending_data = json.loads(pending_file.read_text(encoding="utf-8"))
+    assert pending_data.get("expectedSha256") == sha_a
+
+    # Restore normal I/O, reopen store, and run reconcile_pending -> must quarantine, never commit B
+    monkeypatch.undo()
+    reopened = LibraryStore(lib_root, cache_root=cache_root, forbidden_roots=[out_dir])
+    report = reopened.reconcile_pending()
+    assert report["reconciled_deliveries"] == 0
+    assert report["unrecoverable_pending"] >= 1
+    assert reopened.get_delivery(op_id) is None
+
+
+def test_r20_n1b_missing_digest_rejected_and_unmigrated_005_fails_loudly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R20 N1-b: Historical 005 rows with NULL content_sha256 (and digest-less mock entries)
+    must be rejected with 409 source_file_replaced on both launch and archive; unmigrated 005
+    schemas must NOT be auto-ALTERed and must fail loudly without issuing digest-less IDs."""
+    pytest.importorskip("sqlalchemy")
+    from datetime import datetime, timezone
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy import create_engine, inspect as sa_inspect, text
+    import api.dependencies as deps
+    import api.routers.library as lib_router
+    import api.routers.slicer as slicer_router
+    from api.file_registry import FileRegistry
+    from api.file_registry_postgres import PostgresFileRegistryBackend
+    from core.slicer import DetectedSlicer
+
+    out_dir = tmp_path / "output"
+    out_dir.mkdir(parents=True)
+    wc_dir = tmp_path / "wc"
+    wc_dir.mkdir(parents=True)
+    lib_root = tmp_path / "lib" / "v1"
+    cache_root = tmp_path / "cache"
+    store = LibraryStore(lib_root, cache_root=cache_root)
+
+    monkeypatch.setattr(slicer_router, "OUTPUT_DIR", str(out_dir))
+    monkeypatch.setattr(slicer_router, "SLICER_WORKING_COPY_DIR", str(wc_dir))
+    monkeypatch.setattr(lib_router, "SLICER_WORKING_COPY_DIR", str(wc_dir))
+    monkeypatch.setattr(
+        slicer_router,
+        "resolve_available_slicers",
+        lambda sid, spath=None: ([DetectedSlicer(id="bambu_studio", display_name="Bambu Studio", exe_path="/bin/true", source="detected")], True),
+    )
+    monkeypatch.setattr(slicer_router, "launch_slicer", lambda *a, **kw: (True, "launched"))
+
+    bytes_a, _ = _make_equal_length_valid_3mf_pair()
+
+    # 1) Unmigrated 005 DB: instantiation must NOT run ALTER TABLE, register_path must raise RuntimeError
+    engine_005 = create_engine(f"sqlite:///{tmp_path / 'unmigrated_005.sqlite3'}")
+    with engine_005.begin() as conn:
+        conn.execute(text("CREATE TABLE sessions (id TEXT PRIMARY KEY);"))
+        conn.execute(
+            text(
+                """
+                CREATE TABLE files (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT,
+                    owner_id TEXT,
+                    storage_kind TEXT NOT NULL,
+                    storage_key TEXT NOT NULL,
+                    physical_path TEXT,
+                    physical_key TEXT,
+                    pending_unlinks JSON,
+                    filename TEXT NOT NULL,
+                    lifecycle TEXT NOT NULL,
+                    delete_on_cleanup BOOLEAN NOT NULL,
+                    is_public BOOLEAN NOT NULL,
+                    purpose TEXT,
+                    created_at TIMESTAMP NOT NULL,
+                    expires_at TIMESTAMP,
+                    ttl_seconds INTEGER
+                );
+                """
+            )
+        )
+    pg_005 = PostgresFileRegistryBackend(engine=engine_005)
+    try:
+        cols_after_init = {c["name"] for c in sa_inspect(engine_005).get_columns("files")}
+        assert "content_sha256" not in cols_after_init, "Startup must not auto-ALTER files table"
+        sample = out_dir / "unmigrated.3mf"
+        sample.write_bytes(bytes_a)
+        with pytest.raises(RuntimeError, match="content_sha256"):
+            pg_005.register_path(session_id="s-005", path=str(sample), filename=sample.name)
+    finally:
+        pg_005.dispose()
+
+    # 2) Migrated 006 DB with historical NULL content_sha256 row -> both launch and archive return 409
+    pg_006 = _make_migrated_006_pg_compat_registry(tmp_path / "migrated_006_null.sqlite3")
+    try:
+        legacy_file = out_dir / "legacy_005_row.3mf"
+        legacy_file.write_bytes(bytes_a)
+        legacy_id = uuid.uuid4()
+        with pg_006._engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO files (
+                        id, session_id, owner_id, storage_kind, storage_key, physical_path,
+                        physical_key, content_sha256, pending_unlinks, filename, lifecycle,
+                        delete_on_cleanup, is_public, purpose, created_at, expires_at, ttl_seconds
+                    ) VALUES (
+                        :id, NULL, 'legacy-sess', 'local', :path, :path,
+                        :pkey, NULL, NULL, :fname, 'session_bound',
+                        0, 1, NULL, :created_at, NULL, NULL
+                    )
+                    """
+                ),
+                {
+                    "id": legacy_id.hex,
+                    "path": str(legacy_file),
+                    "pkey": pg_006._path_key(str(legacy_file)),
+                    "fname": legacy_file.name,
+                    "created_at": datetime.now(timezone.utc),
+                },
+            )
+
+        # Also test in-memory registry entry with content_sha256=None
+        mem_reg = FileRegistry()
+        mem_file = out_dir / "mem_null_digest.3mf"
+        mem_file.write_bytes(bytes_a)
+        mem_fid = mem_reg.register_path(session_id="s-mem", path=str(mem_file), filename=mem_file.name)
+        mem_reg._registry[mem_fid]["content_sha256"] = None
+
+        for label, reg, fid in (("pg_null", pg_006, str(legacy_id)), ("mem_null", mem_reg, mem_fid)):
+            app = FastAPI()
+            app.include_router(slicer_router.router)
+            app.include_router(lib_router.router)
+
+            def _bind_reg(target_reg: FileRegistry):
+                return lambda: target_reg
+
+            app.dependency_overrides[deps.get_file_registry] = _bind_reg(reg)
+            app.dependency_overrides[deps.get_library_store] = lambda: store
+            client = TestClient(app, raise_server_exceptions=True)
+
+            r_launch = client.post(
+                "/api/slicer/launch",
+                json={"slicer_id": "bambu_studio", "download_url": f"/api/files/{fid}", "op_id": str(uuid.uuid4())},
+            )
+            assert r_launch.status_code == 409, f"{label} launch expected 409, got {r_launch.status_code}: {r_launch.text}"
+            assert r_launch.json().get("code") == "source_file_replaced"
+
+            r_arch = client.post(
+                "/api/library/deliveries/archive",
+                json={"download_url": f"/api/files/{fid}", "op_id": str(uuid.uuid4())},
+            )
+            assert r_arch.status_code == 409, f"{label} archive expected 409, got {r_arch.status_code}: {r_arch.text}"
+            assert r_arch.json().get("code") == "source_file_replaced"
+    finally:
+        pg_006.dispose()
+
+
+def test_r20_migration_006_upgrade_is_idempotent(tmp_path: Path) -> None:
+    """R20: Alembic migration 006 upgrade() must add content_sha256 on 005 schemas and succeed
+    idempotently without DuplicateColumn when the column already exists."""
+    pytest.importorskip("sqlalchemy")
+    alembic_runtime = pytest.importorskip("alembic.runtime.migration")
+    alembic_ops = pytest.importorskip("alembic.operations")
+    import importlib.util
+    from sqlalchemy import create_engine, inspect as sa_inspect, text
+
+    mig_path = Path(__file__).resolve().parent.parent / "api" / "migrations" / "versions" / "006_file_content_sha256.py"
+    spec = importlib.util.spec_from_file_location("mig_006_mod", mig_path)
+    assert spec is not None and spec.loader is not None
+    mig_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mig_mod)
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'mig_006_idempotent.sqlite3'}")
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("CREATE TABLE files (id TEXT PRIMARY KEY, storage_key TEXT NOT NULL);"))
+        # First upgrade: adds column
+        with engine.begin() as conn:
+            ctx = alembic_runtime.MigrationContext.configure(conn)
+            with alembic_ops.Operations.context(ctx):
+                mig_mod.upgrade()
+        assert "content_sha256" in {c["name"] for c in sa_inspect(engine).get_columns("files")}
+
+        # Second upgrade on already-present column: must NOT raise DuplicateColumn
+        with engine.begin() as conn:
+            ctx = alembic_runtime.MigrationContext.configure(conn)
+            with alembic_ops.Operations.context(ctx):
+                mig_mod.upgrade()
+        assert "content_sha256" in {c["name"] for c in sa_inspect(engine).get_columns("files")}
+    finally:
+        engine.dispose()
+
+
+def test_r20_digest_mismatch_cleanup_preserves_foreign_pending_inode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R20 P2: When staging detects a source digest mismatch, pending cleanup must pass
+    expected_file_identity so a concurrently replaced foreign pending record is never deleted."""
+    import json
+    import core.library.store as store_mod
+    from core.library.store import LibrarySourceReplacedError
+
+    out_dir = tmp_path / "output"
+    out_dir.mkdir(parents=True)
+    lib_root = tmp_path / "lib" / "v1"
+    cache_root = tmp_path / "cache"
+    store = LibraryStore(lib_root, cache_root=cache_root, forbidden_roots=[out_dir])
+
+    bytes_a, bytes_b = _make_equal_length_valid_3mf_pair()
+    sha_a = hashlib.sha256(bytes_a).hexdigest()
+    target = out_dir / "foreign_pending.3mf"
+    target.write_bytes(bytes_a)
+    op_id = str(uuid.uuid4())
+    pending_path = lib_root / "pending" / f"{op_id}.json"
+
+    orig_stream_copy = store_mod._stream_copy_fd_and_hash
+
+    def _swap_source_and_foreign_pending(*args, **kwargs):
+        with open(target, "r+b") as fh:
+            fh.seek(0)
+            fh.write(bytes_b)
+            fh.flush()
+        # Atomically replace pending/<op_id>.json with a new inode belonging to another writer
+        foreign_tmp = lib_root / "pending" / f".foreign-{uuid.uuid4().hex}.tmp"
+        foreign_tmp.write_text(json.dumps({"opId": op_id, "title": "foreign-writer"}), encoding="utf-8")
+        os.replace(foreign_tmp, pending_path)
+        return orig_stream_copy(*args, **kwargs)
+
+    monkeypatch.setattr(store_mod, "_stream_copy_fd_and_hash", _swap_source_and_foreign_pending)
+
+    with pytest.raises(LibrarySourceReplacedError):
+        store.record_managed_delivery(
+            str(target),
+            via="slicer_direct",
+            op_id=op_id,
+            format_hint="3mf",
+            kind="model",
+            expected_source_sha256=sha_a,
+        )
+
+    assert pending_path.is_file(), "Foreign pending record with different inode must survive cleanup"
+    assert json.loads(pending_path.read_text(encoding="utf-8")).get("title") == "foreign-writer"

@@ -82,7 +82,10 @@ class FileRegistry:
         key = self._path_key(path)
         with self._path_lock(key), self._lock:
             self._require_current_file(path, key)
-            content_sha256 = compute_file_sha256(path, expected_key=key)
+            try:
+                content_sha256: str | None = compute_file_sha256(path, expected_key=key)
+            except FileNotFoundError:
+                content_sha256 = None
             self._path_references[key] = self._path_references.get(key, 0) + 1
             self._registry[file_id] = {
                 "path": path,
@@ -571,6 +574,10 @@ class FileRegistry:
                 )
             key = registered_key
             effective_sha256 = registered_sha256 or expected_sha256
+            if not isinstance(effective_sha256, str) or not effective_sha256.strip():
+                raise FileIdentityMismatchError(
+                    f"Registered file {file_id} is missing a verified content digest; regenerate and retry"
+                )
         elif expected_key is not None:
             key = expected_key
         else:
@@ -593,6 +600,10 @@ class FileRegistry:
                     )
                 if effective_sha256 is None:
                     effective_sha256 = current_sha256
+                if not isinstance(effective_sha256, str) or not effective_sha256.strip():
+                    raise FileIdentityMismatchError(
+                        f"Registered file {file_id} is missing a verified content digest; regenerate and retry"
+                    )
             open_flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
             try:
                 bound_fd = os.open(path, open_flags)

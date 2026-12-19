@@ -228,7 +228,7 @@ def archive_to_library(
             content={
                 **LibraryDeliveryResponse(
                     status="error",
-                    message="源文件已被并发替换，请刷新后重试。",
+                    message="源文件已被并发替换或缺少内容校验摘要，请刷新或重新生成后重试。",
                 ).model_dump(),
                 "code": "source_file_replaced",
             },

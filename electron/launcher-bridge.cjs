@@ -1391,7 +1391,7 @@ function createLauncherBridgeHost({
           }
         });
 
-      let timedOut = false;
+      let overallTimedOut = false;
       let ranUrgentFlush = false;
       const deadline = typeof timeoutMs === 'number' && timeoutMs > 0 ? Date.now() + timeoutMs : null;
 
@@ -1399,28 +1399,29 @@ function createLauncherBridgeHost({
         if (pendingWrites.size > 0) {
           if (deadline !== null) {
             const remainingForWrites = Math.max(0, deadline - Date.now());
-            const writeBudget = ranUrgentFlush
-              ? remainingForWrites
-              : Math.min(
+            const canRunUrgent = !ranUrgentFlush && urgentFlushers.size > 0;
+            const writeBudget = canRunUrgent
+              ? Math.min(
                   remainingForWrites,
                   Math.max(100, Math.min(timeoutMs - 1000, Math.floor(timeoutMs * 0.65))),
-                );
+                )
+              : remainingForWrites;
             const initialRace = await raceWithTimeout(Promise.allSettled([...pendingWrites]), writeBudget);
-            if (initialRace.timedOut) {
-              timedOut = true;
-            } else if (Array.isArray(initialRace.value)) {
+            const writeRaceTimedOut = Boolean(initialRace.timedOut);
+            if (!writeRaceTimedOut && Array.isArray(initialRace.value)) {
               for (const outcome of initialRace.value) {
                 if (outcome.status === 'rejected') {
                   recordFailure(outcome.reason);
                 }
               }
             }
-            if (timedOut && !ranUrgentFlush && urgentFlushers.size > 0) {
+            if (writeRaceTimedOut && canRunUrgent) {
               ranUrgentFlush = true;
               const flushTasks = [...urgentFlushers.values()].map((fn) => Promise.resolve().then(() => fn()));
               const urgentBudget = Math.max(0, deadline - Date.now());
               const urgentRace = await raceWithTimeout(Promise.allSettled(flushTasks), urgentBudget);
               if (urgentRace.timedOut || !Array.isArray(urgentRace.value)) {
+                overallTimedOut = true;
                 recordFailure(new Error('Urgent pending write flush timed out before quit'), 'Urgent pending write flush timed out:');
                 break;
               }
@@ -1429,7 +1430,9 @@ function createLauncherBridgeHost({
                   recordFailure(outcome.reason, 'Urgent pending write flush failed:');
                 }
               }
-            } else if (timedOut) {
+            } else if (writeRaceTimedOut) {
+              overallTimedOut = true;
+              recordFailure(new Error('Pending write flush timed out before quit'), 'Pending write flush timed out:');
               break;
             }
           } else {
@@ -1454,7 +1457,7 @@ function createLauncherBridgeHost({
           const receiptBudget = Math.max(0, deadline - Date.now());
           const receiptRace = await raceWithTimeout(Promise.allSettled(receiptTasks), receiptBudget);
           if (receiptRace.timedOut || !Array.isArray(receiptRace.value)) {
-            timedOut = true;
+            overallTimedOut = true;
             recordFailure(new Error('Receipt queue flush timed out before quit'), 'Receipt queue flush timed out:');
             break;
           }
@@ -1485,16 +1488,23 @@ function createLauncherBridgeHost({
           break;
         }
         if (deadline !== null && Date.now() >= deadline) {
-          timedOut = true;
+          overallTimedOut = true;
           recordFailure(new Error('Receipt queue flush timed out before quit'), 'Receipt queue flush timed out:');
           break;
         }
       }
 
       drainRecentFailures();
+      const hasAnyPendingAtExit =
+        pendingWrites.size > 0 ||
+        pendingReceiptCount > 0 ||
+        normalizedExtraFlushers.some((entry) => Boolean(entry.hasPending && entry.hasPending()));
+      if (overallTimedOut && failures.length === 0) {
+        recordFailure(new Error('Pending library write flush timed out before quit'), 'Pending library write flush timed out:');
+      }
       return {
-        ok: failures.length === 0,
-        timedOut,
+        ok: failures.length === 0 && !overallTimedOut && !hasAnyPendingAtExit,
+        timedOut: overallTimedOut,
         failures,
       };
     },

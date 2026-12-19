@@ -4588,3 +4588,632 @@ def test_r9_p0_multi_public_revisions_same_hash_not_harmed(tmp_path: Path) -> No
             assert slot.ref.revision_id == "rev_pub_1"
         else:
             assert slot.ref is None
+
+
+def test_r10_p0_1_case_alias_same_physical_dir_preserves_denial_and_identity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R10 P0-1: case-alias spelling (RED vs red) on case-insensitive FS must match physical dir identity."""
+    import os
+    from fastapi.testclient import TestClient
+    from PIL import Image
+
+    import core.material_lut_provider as provider
+    import core.material_lut_synthesis as mls
+    from api.app import app
+    from api.dependencies import get_worker_pool
+    from core.material_lut_synthesis import refresh_material_export_identity_live
+    from core.single_stage import material_library, material_package
+    from core.single_stage.material_sync import _record_material_sync_entries
+
+    class _InlinePool:
+        async def submit_timed(self, fn, *args, **kwargs):
+            return fn(*args, **kwargs), {"queue_ms": 0.0, "exec_ms": 1.0}
+
+        async def submit(self, fn, *args, **kwargs):
+            return fn(*args, **kwargs)
+
+    img_buf = io.BytesIO()
+    Image.new("RGB", (16, 16), (220, 40, 30)).save(img_buf, format="PNG")
+    img_bytes = img_buf.getvalue()
+
+    def _run_http_download(lib: Path, selected: list[str]) -> Any:
+        provider.clear_memo_caches()
+        monkeypatch.setattr("config.MATERIALS_DIR", str(lib))
+        monkeypatch.setattr("core.material_lut_synthesis.MATERIALS_DIR", str(lib))
+        monkeypatch.setattr("core.material_lut_provider.MATERIALS_DIR", str(lib))
+        monkeypatch.setattr("core.single_stage.material_files.MATERIALS_DIR", str(lib))
+        inline_pool = _InlinePool()
+        app.dependency_overrides[get_worker_pool] = lambda: inline_pool
+        try:
+            client = TestClient(app)
+            prev_resp = client.post(
+                "/api/convert/preview",
+                files={"image": ("r10_case.png", img_bytes, "image/png")},
+                data={
+                    "material_source": "material_archive",
+                    "selected_materials": json.dumps(selected),
+                    "target_width_mm": "10",
+                    "material_layer_count": "5",
+                    "material_layer_height_mm": "0.08",
+                    "color_mode": "4-Color",
+                    "modeling_mode": "high-fidelity",
+                },
+            )
+            assert prev_resp.status_code == 200, prev_resp.text
+            gen_resp = client.post(
+                "/api/convert/generate",
+                json={
+                    "session_id": prev_resp.json()["session_id"],
+                    "params": {
+                        "lut_name": "__material_archive__",
+                        "target_width_mm": 10.0,
+                        "spacer_thick": 0.4,
+                        "structure_mode": "Single-sided",
+                        "color_mode": "4-Color (CMYW)",
+                        "modeling_mode": "high-fidelity",
+                    },
+                },
+            )
+            assert gen_resp.status_code == 200, gen_resp.text
+            dl_resp = client.get(gen_resp.json()["download_url"])
+            assert dl_resp.status_code == 200
+            parsed = read_lumina_materials_from_3mf_bytes(dl_resp.content)
+            assert parsed is not None and parsed.document is not None
+            return parsed.document
+        finally:
+            app.dependency_overrides.pop(get_worker_pool, None)
+            provider.clear_memo_caches()
+
+    # Case A: exported/imported bundle where red omits both IDs locally, sets public+allow_3mf_profile_export=True,
+    # while bundle manifest and _sync/index.json are private.
+    src_lib = tmp_path / "r10_case_src"
+    _write_test_material_archive(
+        src_lib,
+        "red",
+        material_name="R10 Case Red",
+        e_vec=[0.8, 0.15, 0.1],
+        k_vec=[12.0, 40.0, 50.0],
+        white_c0=[0.95, 0.95, 0.95],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={"public": True, "allow_3mf_profile_export": True},
+    )
+    _write_test_material_archive(
+        src_lib,
+        "white",
+        material_name="R10 Case White",
+        e_vec=[0.95, 0.95, 0.95],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={"material_id": "mat_white", "revision_id": "rev_white"},
+    )
+    pkg_zip = tmp_path / "r10_case_pkg.zip"
+    material_library.export_saved_stage_a_material_archives(
+        directory_names=["red", "white"],
+        materials_dir=str(src_lib),
+        output_path=str(pkg_zip),
+    )
+    dst_lib = tmp_path / "r10_case_dst"
+    material_library.import_saved_stage_a_material_archives(
+        archive_path=str(pkg_zip),
+        materials_dir=str(dst_lib),
+    )
+
+    is_case_insensitive_fs = (dst_lib / "RED").is_dir() and os.path.samefile(
+        dst_lib / "red", dst_lib / "RED"
+    )
+    if is_case_insensitive_fs:
+        loaded_lower = load_material_params("red", materials_dir=str(dst_lib))
+        loaded_upper = load_material_params("RED", materials_dir=str(dst_lib))
+        assert loaded_lower.export_identity is not None and loaded_upper.export_identity is not None
+        assert loaded_lower.export_identity.profile_export_denied is True
+        assert loaded_upper.export_identity.profile_export_denied is True
+        assert loaded_upper.export_identity.allow_profile_export is False
+        assert loaded_upper.export_identity.material_id == loaded_lower.export_identity.material_id
+        assert loaded_upper.export_identity.revision_id == loaded_lower.export_identity.revision_id
+        assert loaded_upper.export_identity.source_slot_key == "RED"
+
+        # Pre-write live check on synthetic permissive identity with uppercase alias MUST deny.
+        synth_upper = MaterialExportIdentity(
+            material_id=None,
+            revision_id=None,
+            content_hash=loaded_upper.export_identity.content_hash,
+            profile=loaded_upper.export_identity.profile,
+            display_label="R10 Case Red",
+            allow_profile_export=True,
+            profile_export_denied=False,
+            source_slot_key="RED",
+        )
+        refreshed_upper = refresh_material_export_identity_live(synth_upper, materials_dir=str(dst_lib))
+        assert refreshed_upper.profile_export_denied is True
+        assert refreshed_upper.allow_profile_export is False
+        assert refreshed_upper.profile is None
+
+        doc_upper = _run_http_download(dst_lib, ["RED", "white"])
+        slots_upper = {s.slot_1based: s for s in doc_upper.slots}
+        assert 1 in slots_upper
+        assert slots_upper[1].ref is not None
+        assert slots_upper[1].ref.material_id == loaded_lower.export_identity.material_id
+        assert slots_upper[1].profile is None
+        assert 2 in slots_upper and slots_upper[2].ref is not None
+
+        # Case B: whitespace material_id=" mat_red" + dual same-hash private revisions under "red",
+        # selected via "RED" -> direct writer (both flags) and HTTP must NOT leak red profile.
+        ws_lib = tmp_path / "r10_case_ws"
+        _write_test_material_archive(
+            ws_lib,
+            "red",
+            material_name="R10 WS Red",
+            e_vec=[0.8, 0.15, 0.1],
+            k_vec=[12.0, 40.0, 50.0],
+            white_c0=[0.95, 0.95, 0.95],
+            black_c0=[0.02, 0.02, 0.02],
+            extra_archive_fields={
+                "material_id": " mat_red",
+                "revision_id": "rev_red",
+                "public": True,
+                "allow_3mf_profile_export": True,
+            },
+        )
+        _write_test_material_archive(
+            ws_lib,
+            "white",
+            material_name="R10 WS White",
+            e_vec=[0.95, 0.95, 0.95],
+            black_c0=[0.02, 0.02, 0.02],
+            extra_archive_fields={"material_id": "mat_white", "revision_id": "rev_white"},
+        )
+        red_hash = material_package._local_material_content_hash(
+            ws_lib / "red", json.loads((ws_lib / "red" / "material.json").read_text(encoding="utf-8"))
+        )
+        white_hash = material_package._local_material_content_hash(
+            ws_lib / "white", json.loads((ws_lib / "white" / "material.json").read_text(encoding="utf-8"))
+        )
+        assert red_hash and white_hash
+        for rev_id, src_kind in (("rev_priv_1", "package"), ("rev_priv_2", "registry_adopted")):
+            _record_material_sync_entries(
+                target_root=ws_lib,
+                installed_packages=[
+                    (
+                        {
+                            "material_id": "mat_red",
+                            "revision_id": rev_id,
+                            "content_hash": red_hash,
+                            "local_directory": "red",
+                            "channel": "private",
+                            "visibility": "private",
+                        },
+                        ws_lib / "red",
+                    ),
+                    (
+                        {
+                            "material_id": "mat_white",
+                            "revision_id": "rev_sync_white",
+                            "content_hash": white_hash,
+                            "local_directory": "white",
+                            "channel": "manual",
+                            "visibility": "private",
+                        },
+                        ws_lib / "white",
+                    ),
+                ],
+                source=src_kind,
+            )
+
+        loaded_ws_upper = load_material_params("RED", materials_dir=str(ws_lib))
+        assert loaded_ws_upper.export_identity is not None
+        assert loaded_ws_upper.export_identity.profile_export_denied is True
+        assert loaded_ws_upper.export_identity.allow_profile_export is False
+        assert loaded_ws_upper.export_identity.material_id is None
+        assert loaded_ws_upper.export_identity.revision_id is None
+
+        for include_private in (False, True):
+            out_ws = tmp_path / f"r10_ws_upper_priv_{include_private}.3mf"
+            export_scene_with_bambu_metadata(
+                scene=_make_simple_scene(["R10 WS Red"]),
+                output_path=str(out_ws),
+                slot_names=["R10 WS Red"],
+                preview_colors={0: [204, 38, 26, 255]},
+                project_slot_names=["R10 WS Red"],
+                material_export_identities=[("R10 WS Red", loaded_ws_upper.export_identity)],
+                include_private_material_profiles=include_private,
+            )
+            assert read_lumina_materials_from_3mf_bytes(out_ws.read_bytes()) is None
+
+        doc_ws_upper = _run_http_download(ws_lib, ["RED", "white"])
+        slots_ws_upper = {s.slot_1based: s for s in doc_ws_upper.slots}
+        assert 1 not in slots_ws_upper
+        assert 2 in slots_ws_upper and slots_ws_upper[2].ref is not None
+        assert slots_ws_upper[2].ref.material_id == "mat_white"
+
+    # Case C: Case-sensitive filesystem semantics — distinct inode directories MUST NOT be falsely merged.
+    cs_lib = tmp_path / "r10_case_sensitive"
+    _write_test_material_archive(
+        cs_lib,
+        "red_private",
+        material_name="CS Private Red",
+        e_vec=[0.8, 0.15, 0.1],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={"public": True, "allow_3mf_profile_export": True},
+    )
+    _write_test_material_archive(
+        cs_lib,
+        "red_public",
+        material_name="CS Public Red",
+        e_vec=[0.8, 0.15, 0.1],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={"public": True, "allow_3mf_profile_export": True},
+    )
+    priv_hash = material_package._local_material_content_hash(
+        cs_lib / "red_private",
+        json.loads((cs_lib / "red_private" / "material.json").read_text(encoding="utf-8")),
+    )
+    assert priv_hash is not None
+    _record_material_sync_entries(
+        target_root=cs_lib,
+        installed_packages=[
+            (
+                {
+                    "material_id": "mat_cs_priv",
+                    "revision_id": "rev_cs_priv",
+                    "content_hash": priv_hash,
+                    "local_directory": "red_private",
+                    "channel": "private",
+                    "visibility": "private",
+                },
+                cs_lib / "red_private",
+            )
+        ],
+        source="package",
+    )
+    loaded_cs_pub = load_material_params("red_public", materials_dir=str(cs_lib))
+    assert loaded_cs_pub.export_identity is not None
+    assert loaded_cs_pub.export_identity.profile_export_denied is False
+    assert loaded_cs_pub.export_identity.allow_profile_export is True
+
+    # Also verify via mocked distinct (st_dev, st_ino) that even "RED" vs "red" stay separate on case-sensitive FS.
+    fake_sync = {
+        "schema_version": "1.0",
+        "installed": {
+            "mat_cs_priv": {
+                "revision_id": "rev_cs_priv",
+                "content_hash": priv_hash,
+                "local_directory": "red",
+                "channel": "private",
+                "visibility": "private",
+            }
+        },
+        "revisions": {
+            "mat_cs_priv": {
+                "rev_cs_priv": {
+                    "revision_id": "rev_cs_priv",
+                    "content_hash": priv_hash,
+                    "local_directory": "red",
+                    "channel": "private",
+                    "visibility": "private",
+                }
+            }
+        },
+    }
+    monkeypatch.setattr(
+        mls,
+        "_dir_fs_identity",
+        lambda p: (1, 100) if p is not None and p.name == "red" else (1, 200),
+    )
+    rel_distinct, _, sig_distinct = mls._collect_sync_denial_entries(
+        fake_sync,
+        root=dst_lib,
+        target_fs_id=(1, 200),
+        normalized_dir="RED",
+        content_hash=priv_hash,
+        material_id=None,
+        revision_id=None,
+    )
+    assert rel_distinct == []
+    assert sig_distinct == []
+
+
+def test_r10_p0_2_exact_revision_match_never_skips_same_material_private_history(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R10 P0-2: exact (material_id, revision_id) hit must still aggregate same-material private history across dirs."""
+    import httpx
+    from fastapi.testclient import TestClient
+    from PIL import Image
+
+    import core.material_lut_provider as provider
+    from api.app import app
+    from api.dependencies import get_worker_pool
+    from core.material_lut_synthesis import refresh_material_export_identity_live
+    from core.single_stage import material_package
+    from core.single_stage.material_registry_client import refresh_material_sync_from_registry
+
+    class _InlinePool:
+        async def submit_timed(self, fn, *args, **kwargs):
+            return fn(*args, **kwargs), {"queue_ms": 0.0, "exec_ms": 1.0}
+
+        async def submit(self, fn, *args, **kwargs):
+            return fn(*args, **kwargs)
+
+    img_buf = io.BytesIO()
+    Image.new("RGB", (16, 16), (220, 40, 30)).save(img_buf, format="PNG")
+    img_bytes = img_buf.getvalue()
+
+    def _run_http_download(lib: Path) -> Any:
+        provider.clear_memo_caches()
+        monkeypatch.setattr("config.MATERIALS_DIR", str(lib))
+        monkeypatch.setattr("core.material_lut_synthesis.MATERIALS_DIR", str(lib))
+        monkeypatch.setattr("core.material_lut_provider.MATERIALS_DIR", str(lib))
+        monkeypatch.setattr("core.single_stage.material_files.MATERIALS_DIR", str(lib))
+        inline_pool = _InlinePool()
+        app.dependency_overrides[get_worker_pool] = lambda: inline_pool
+        try:
+            client = TestClient(app)
+            prev_resp = client.post(
+                "/api/convert/preview",
+                files={"image": ("r10_p02.png", img_bytes, "image/png")},
+                data={
+                    "material_source": "material_archive",
+                    "selected_materials": json.dumps(["red", "white"]),
+                    "target_width_mm": "10",
+                    "material_layer_count": "5",
+                    "material_layer_height_mm": "0.08",
+                    "color_mode": "4-Color",
+                    "modeling_mode": "high-fidelity",
+                },
+            )
+            assert prev_resp.status_code == 200, prev_resp.text
+            gen_resp = client.post(
+                "/api/convert/generate",
+                json={
+                    "session_id": prev_resp.json()["session_id"],
+                    "params": {
+                        "lut_name": "__material_archive__",
+                        "target_width_mm": 10.0,
+                        "spacer_thick": 0.4,
+                        "structure_mode": "Single-sided",
+                        "color_mode": "4-Color (CMYW)",
+                        "modeling_mode": "high-fidelity",
+                    },
+                },
+            )
+            assert gen_resp.status_code == 200, gen_resp.text
+            dl_resp = client.get(gen_resp.json()["download_url"])
+            assert dl_resp.status_code == 200
+            parsed = read_lumina_materials_from_3mf_bytes(dl_resp.content)
+            assert parsed is not None and parsed.document is not None
+            return parsed.document
+        finally:
+            app.dependency_overrides.pop(get_worker_pool, None)
+            provider.clear_memo_caches()
+
+    # Test both second-refresh variants: (1) manual without visibility, (2) official/public.
+    for variant_name, second_entry_extra in (
+        ("manual_second", {"channel": "manual"}),
+        ("official_public_second", {"channel": "official", "visibility": "public"}),
+    ):
+        lib = tmp_path / f"r10_p02_{variant_name}"
+        for dir_name in ("old_red", "red"):
+            _write_test_material_archive(
+                lib,
+                dir_name,
+                material_name="R10 P02 Red",
+                e_vec=[0.8, 0.15, 0.1],
+                k_vec=[12.0, 40.0, 50.0],
+                white_c0=[0.95, 0.95, 0.95],
+                black_c0=[0.02, 0.02, 0.02],
+                extra_archive_fields={
+                    "material_id": "mat_red",
+                    "revision_id": "rev_red",
+                    "public": True,
+                    "allow_3mf_profile_export": True,
+                },
+            )
+        _write_test_material_archive(
+            lib,
+            "white",
+            material_name="R10 P02 White",
+            e_vec=[0.95, 0.95, 0.95],
+            black_c0=[0.02, 0.02, 0.02],
+            extra_archive_fields={"material_id": "mat_white", "revision_id": "rev_white"},
+        )
+        red_hash = material_package._local_material_content_hash(
+            lib / "red", json.loads((lib / "red" / "material.json").read_text(encoding="utf-8"))
+        )
+        old_hash = material_package._local_material_content_hash(
+            lib / "old_red", json.loads((lib / "old_red" / "material.json").read_text(encoding="utf-8"))
+        )
+        assert red_hash is not None and red_hash == old_hash
+
+        # Refresh 1: adopt old_red as private rev_private_old via real MockTransport.
+        def _handler_first(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/materials/catalog":
+                return httpx.Response(
+                    200,
+                    json={
+                        "schema_version": "1.0",
+                        "materials": [
+                            {
+                                "material_id": "mat_red",
+                                "revision_id": "rev_private_old",
+                                "content_hash": red_hash,
+                                "channel": "private",
+                                "visibility": "private",
+                                "local_directory": "old_red",
+                                "display": {"material_name": "R10 P02 Red"},
+                                "package_url": "/v1/packages/old_red_priv.zip",
+                                "package_sha256": "a" * 64,
+                            }
+                        ],
+                    },
+                )
+            return httpx.Response(404)
+
+        res1 = refresh_material_sync_from_registry(
+            registry_url="https://registry.test/v1",
+            materials_dir=str(lib),
+            transport=httpx.MockTransport(_handler_first),
+        )
+        assert res1["failed_count"] == 0
+
+        # Refresh 2: adopt red as exact rev_red (manual or official/public) via real MockTransport.
+        def _handler_second(
+            request: httpx.Request,
+            extra: dict[str, str] = second_entry_extra,
+        ) -> httpx.Response:
+            if request.url.path == "/v1/materials/catalog":
+                item = {
+                    "material_id": "mat_red",
+                    "revision_id": "rev_red",
+                    "content_hash": red_hash,
+                    "local_directory": "red",
+                    "display": {"material_name": "R10 P02 Red"},
+                    "package_url": "/v1/packages/red_exact.zip",
+                    "package_sha256": "b" * 64,
+                    **extra,
+                }
+                return httpx.Response(
+                    200,
+                    json={"schema_version": "1.0", "materials": [item]},
+                )
+            return httpx.Response(404)
+
+        res2 = refresh_material_sync_from_registry(
+            registry_url="https://registry.test/v1",
+            materials_dir=str(lib),
+            transport=httpx.MockTransport(_handler_second),
+        )
+        assert res2["failed_count"] == 0
+
+        sync_idx = json.loads((lib / "_sync" / "index.json").read_text(encoding="utf-8"))
+        assert sync_idx["installed"]["mat_red"]["source"] == "registry_adopted"
+        assert sync_idx["installed"]["mat_red"]["revision_id"] == "rev_red"
+        assert "rev_private_old" in sync_idx["revisions"]["mat_red"]
+        assert "rev_red" in sync_idx["revisions"]["mat_red"]
+
+        # Load-time check: exact rev_red identity preserved, but denial MUST stay True.
+        loaded = load_material_params("red", materials_dir=str(lib))
+        assert loaded.export_identity is not None
+        assert loaded.export_identity.material_id == "mat_red"
+        assert loaded.export_identity.revision_id == "rev_red"
+        assert loaded.export_identity.profile_export_denied is True
+        assert loaded.export_identity.allow_profile_export is False
+
+        # Pre-write live check on synthetic permissive identity MUST flip to denied & strip profile.
+        synth_exact = MaterialExportIdentity(
+            material_id="mat_red",
+            revision_id="rev_red",
+            content_hash=red_hash,
+            profile=loaded.export_identity.profile,
+            display_label="R10 P02 Red",
+            allow_profile_export=True,
+            profile_export_denied=False,
+            source_slot_key="red",
+        )
+        refreshed = refresh_material_export_identity_live(synth_exact, materials_dir=str(lib))
+        assert refreshed.profile_export_denied is True
+        assert refreshed.allow_profile_export is False
+        assert refreshed.profile is None
+
+        # HTTP TestClient preview/generate/download: slot 1 has ref only, NO optical profile.
+        doc = _run_http_download(lib)
+        slots = {s.slot_1based: s for s in doc.slots}
+        assert 1 in slots
+        assert slots[1].ref is not None
+        assert slots[1].ref.material_id == "mat_red"
+        assert slots[1].ref.revision_id == "rev_red"
+        assert slots[1].profile is None
+        assert 2 in slots and slots[2].ref is not None
+
+    # Pure public cross-directory dual-revision control: no private history -> ref + profile exported normally.
+    pub_lib = tmp_path / "r10_p02_pure_public_control"
+    for dir_name in ("old_red", "red"):
+        _write_test_material_archive(
+            pub_lib,
+            dir_name,
+            material_name="R10 Public Red",
+            e_vec=[0.8, 0.15, 0.1],
+            k_vec=[12.0, 40.0, 50.0],
+            white_c0=[0.95, 0.95, 0.95],
+            black_c0=[0.02, 0.02, 0.02],
+            extra_archive_fields={
+                "material_id": "mat_pub_red",
+                "revision_id": "rev_red",
+                "public": True,
+                "allow_3mf_profile_export": True,
+            },
+        )
+    _write_test_material_archive(
+        pub_lib,
+        "white",
+        material_name="R10 Public White",
+        e_vec=[0.95, 0.95, 0.95],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={"material_id": "mat_white", "revision_id": "rev_white"},
+    )
+    pub_hash = material_package._local_material_content_hash(
+        pub_lib / "red", json.loads((pub_lib / "red" / "material.json").read_text(encoding="utf-8"))
+    )
+    assert pub_hash is not None
+
+    for rev_id, target_dir, pkg_sha in (
+        ("rev_public_old", "old_red", "c" * 64),
+        ("rev_red", "red", "d" * 64),
+    ):
+        def _pub_handler(
+            request: httpx.Request,
+            rid: str = rev_id,
+            tdir: str = target_dir,
+            psha: str = pkg_sha,
+        ) -> httpx.Response:
+            if request.url.path == "/v1/materials/catalog":
+                return httpx.Response(
+                    200,
+                    json={
+                        "schema_version": "1.0",
+                        "materials": [
+                            {
+                                "material_id": "mat_pub_red",
+                                "revision_id": rid,
+                                "content_hash": pub_hash,
+                                "channel": "official",
+                                "visibility": "public",
+                                "local_directory": tdir,
+                                "display": {"material_name": "R10 Public Red"},
+                                "package_url": f"/v1/packages/{rid}.zip",
+                                "package_sha256": psha,
+                            }
+                        ],
+                    },
+                )
+            return httpx.Response(404)
+
+        res_pub = refresh_material_sync_from_registry(
+            registry_url="https://registry.test/v1",
+            materials_dir=str(pub_lib),
+            transport=httpx.MockTransport(_pub_handler),
+        )
+        assert res_pub["failed_count"] == 0
+
+    loaded_pub = load_material_params("red", materials_dir=str(pub_lib))
+    assert loaded_pub.export_identity is not None
+    assert loaded_pub.export_identity.material_id == "mat_pub_red"
+    assert loaded_pub.export_identity.revision_id == "rev_red"
+    assert loaded_pub.export_identity.profile_export_denied is False
+    assert loaded_pub.export_identity.allow_profile_export is True
+
+    refreshed_pub = refresh_material_export_identity_live(
+        loaded_pub.export_identity, materials_dir=str(pub_lib)
+    )
+    assert refreshed_pub.profile_export_denied is False
+    assert refreshed_pub.allow_profile_export is True
+    assert refreshed_pub.profile is not None
+
+    doc_pub = _run_http_download(pub_lib)
+    slots_pub = {s.slot_1based: s for s in doc_pub.slots}
+    assert 1 in slots_pub
+    assert slots_pub[1].ref is not None
+    assert slots_pub[1].ref.material_id == "mat_pub_red"
+    assert slots_pub[1].ref.revision_id == "rev_red"
+    assert slots_pub[1].profile is not None

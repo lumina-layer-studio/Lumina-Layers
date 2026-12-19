@@ -17,9 +17,10 @@ import json
 import logging
 import math
 import re
+import stat
 from dataclasses import replace
 from pathlib import Path, PureWindowsPath
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 import numpy as np
 
@@ -304,9 +305,75 @@ def _extract_optional_black_c0(stage_a: Any) -> tuple[float, float, float] | Non
 _SYNC_INDEX_UNSET = object()
 
 
+def _dir_fs_identity(path: Path | None) -> tuple[int, int] | None:
+    """Return physical directory identity ``(st_dev, st_ino)`` for samefile matching."""
+    if path is None:
+        return None
+    try:
+        st = path.stat()
+        if not stat.S_ISDIR(st.st_mode):
+            return None
+        return (st.st_dev, st.st_ino)
+    except OSError:
+        return None
+
+
+def _sync_entry_dir_and_hash(entry: dict[str, Any]) -> tuple[str | None, str | None]:
+    """Extract normalized ``(local_directory, content_hash)`` from a sync index record."""
+    from core.single_stage import material_files
+
+    raw_dir = str(entry.get("local_directory") or "").strip()
+    norm_entry_dir: str | None = None
+    if raw_dir:
+        try:
+            norm_entry_dir = material_files._normalize_relative_directory_name(raw_dir)
+        except ValueError:
+            norm_entry_dir = None
+    raw_hash = str(entry.get("content_hash") or "").strip()
+    return norm_entry_dir, (raw_hash or None)
+
+
+def _make_dir_matcher(
+    *,
+    root: Path | None,
+    normalized_dir: str | None,
+    target_fs_id: tuple[int, int] | None,
+) -> Callable[[str | None], bool]:
+    """Match a sync record's ``local_directory`` by exact name or physical samefile identity.
+
+    - Exact normalized name match always succeeds (covers deleted/migrated dirs and project aliases).
+    - Otherwise, when ``root`` and ``target_fs_id`` are available, resolves ``root / entry_dir``
+      and compares ``(st_dev, st_ino)`` (equivalent to ``os.path.samefile``), so case-insensitive
+      filesystems (macOS APFS / Windows NTFS) match aliases like ``RED`` vs ``red`` while
+      case-sensitive filesystems keep distinct directories separate.
+    """
+    from core.single_stage import material_files
+
+    fs_cache: dict[str, tuple[int, int] | None] = {}
+
+    def _matches(entry_dir: str | None) -> bool:
+        if entry_dir is None:
+            return False
+        if normalized_dir is not None and entry_dir == normalized_dir:
+            return True
+        if root is None or target_fs_id is None:
+            return False
+        if entry_dir not in fs_cache:
+            try:
+                resolved = material_files.resolve_saved_material_dir(root, entry_dir)
+                fs_cache[entry_dir] = _dir_fs_identity(resolved)
+            except (FileNotFoundError, OSError, ValueError):
+                fs_cache[entry_dir] = None
+        return fs_cache[entry_dir] == target_fs_id
+
+    return _matches
+
+
 def _collect_sync_denial_entries(
     sync_index: dict[str, Any],
     *,
+    root: Path | None = None,
+    target_fs_id: tuple[int, int] | None = None,
     normalized_dir: str | None,
     content_hash: str | None,
     material_id: str | None,
@@ -315,13 +382,13 @@ def _collect_sync_denial_entries(
     """Collect all related sync records across revisions and installed without mutual exclusion.
 
     Returns ``(all_related_entries, id_matched_entries, sig_matched_entries)`` where:
-    - ``all_related_entries`` is the union of signature-matched, (material_id, revision_id)-matched,
-      and material_id-level entries used for monotonic OR denial aggregation.
-    - ``id_matched_entries`` holds exact (material_id, revision_id) matches (revisions first, installed last).
-    - ``sig_matched_entries`` holds all (normalized_dir, content_hash) matches (revisions first, installed last).
+    - ``all_related_entries`` is the monotonic union of physical-directory-matched entries
+      (matching ``content_hash`` or missing ``content_hash``) and ALL ``revisions``/``installed``
+      records for ``material_id`` and any ``material_id`` matched by physical directory.
+      Never short-circuited when an exact ``(material_id, revision_id)`` exists.
+    - ``id_matched_entries`` holds exact ``(material_id, revision_id)`` matches (revisions first, installed last).
+    - ``sig_matched_entries`` holds all ``(physical_dir, content_hash)`` matches (revisions first, installed last).
     """
-    from core.single_stage import material_sync
-
     revisions_map = sync_index.get("revisions")
     installed = sync_index.get("installed")
 
@@ -335,52 +402,73 @@ def _collect_sync_denial_entries(
                 seen_ids.add(obj_id)
                 all_related.append(entry)
 
+    dir_matches = _make_dir_matcher(
+        root=root,
+        normalized_dir=normalized_dir,
+        target_fs_id=target_fs_id,
+    )
+
     sig_matched: list[dict[str, Any]] = []
-    if normalized_dir is not None and content_hash is not None:
-        sig = (normalized_dir, content_hash)
+    associated_mids: set[str] = set()
+    if isinstance(material_id, str) and material_id:
+        associated_mids.add(material_id)
+
+    def _inspect_dir_entry(cand_mid: Any, raw_entry: Any) -> None:
+        if not isinstance(raw_entry, dict):
+            return
+        entry_dir, entry_hash = _sync_entry_dir_and_hash(raw_entry)
+        if not dir_matches(entry_dir):
+            return
+        if content_hash is not None and entry_hash is not None:
+            if entry_hash == content_hash:
+                sig_matched.append(raw_entry)
+                _add_related(raw_entry)
+                if isinstance(cand_mid, str) and cand_mid:
+                    associated_mids.add(cand_mid)
+        elif entry_hash is None:
+            _add_related(raw_entry)
+            if isinstance(cand_mid, str) and cand_mid:
+                associated_mids.add(cand_mid)
+
+    if normalized_dir is not None or target_fs_id is not None:
         if isinstance(revisions_map, dict):
-            for mat_revs in revisions_map.values():
+            for cand_mid, mat_revs in revisions_map.items():
                 if not isinstance(mat_revs, dict):
                     continue
                 for raw_entry in mat_revs.values():
-                    if isinstance(raw_entry, dict) and material_sync._material_sync_signature(raw_entry) == sig:
-                        sig_matched.append(raw_entry)
-                        _add_related(raw_entry)
+                    _inspect_dir_entry(cand_mid, raw_entry)
         if isinstance(installed, dict):
-            for raw_entry in installed.values():
-                if isinstance(raw_entry, dict) and material_sync._material_sync_signature(raw_entry) == sig:
-                    sig_matched.append(raw_entry)
-                    _add_related(raw_entry)
+            for cand_mid, raw_entry in installed.items():
+                _inspect_dir_entry(cand_mid, raw_entry)
 
     id_matched: list[dict[str, Any]] = []
-    if isinstance(material_id, str) and material_id:
+    for mid in associated_mids:
         if isinstance(revisions_map, dict):
-            mat_revs = revisions_map.get(material_id)
+            mat_revs = revisions_map.get(mid)
             if isinstance(mat_revs, dict):
-                exact_rev_found = False
-                if isinstance(revision_id, str) and revision_id:
+                if mid == material_id and isinstance(revision_id, str) and revision_id:
                     direct_entry = mat_revs.get(revision_id)
                     if isinstance(direct_entry, dict):
-                        exact_rev_found = True
                         id_matched.append(direct_entry)
-                        _add_related(direct_entry)
                     for rev_key, raw_entry in mat_revs.items():
                         if not isinstance(raw_entry, dict):
                             continue
-                        if rev_key == revision_id or raw_entry.get("revision_id") == revision_id:
-                            exact_rev_found = True
-                            if raw_entry not in id_matched:
-                                id_matched.append(raw_entry)
-                            _add_related(raw_entry)
-                if not exact_rev_found:
-                    for raw_entry in mat_revs.values():
-                        _add_related(raw_entry)
+                        if (
+                            (rev_key == revision_id or raw_entry.get("revision_id") == revision_id)
+                            and raw_entry not in id_matched
+                        ):
+                            id_matched.append(raw_entry)
+                # Monotonic denial: ALWAYS aggregate ALL revisions for this material_id
+                # across all directories/histories regardless of exact revision hit.
+                for raw_entry in mat_revs.values():
+                    _add_related(raw_entry)
         if isinstance(installed, dict):
-            inst_entry = installed.get(material_id)
+            inst_entry = installed.get(mid)
             if isinstance(inst_entry, dict):
                 _add_related(inst_entry)
                 if (
-                    isinstance(revision_id, str)
+                    mid == material_id
+                    and isinstance(revision_id, str)
                     and revision_id
                     and isinstance(inst_entry.get("revision_id"), str)
                     and inst_entry.get("revision_id") == revision_id
@@ -465,9 +553,13 @@ def _resolve_material_export_identity(
         normalized_dir = material_files._normalize_relative_directory_name(directory_name)
     except ValueError:
         normalized_dir = None
+    target_fs_id = _dir_fs_identity(material_dir)
 
     sync_index: dict[str, Any] = {}
-    if (content_hash is not None and normalized_dir is not None) or local_mid is not None:
+    if (
+        (content_hash is not None and (normalized_dir is not None or target_fs_id is not None))
+        or local_mid is not None
+    ):
         if sync_index_bytes is _SYNC_INDEX_UNSET:
             sync_index = material_sync._load_material_sync_index(root)
         else:
@@ -480,6 +572,8 @@ def _resolve_material_export_identity(
     if isinstance(sync_index, dict) and sync_index:
         related_sync_entries, _id_matched, _sig_matched = _collect_sync_denial_entries(
             sync_index,
+            root=root,
+            target_fs_id=target_fs_id,
             normalized_dir=normalized_dir,
             content_hash=content_hash,
             material_id=local_mid,
@@ -492,7 +586,16 @@ def _resolve_material_export_identity(
 
     # 2. Separate identity selection across installed and full revision history.
     candidates_by_key: dict[tuple[str, str], tuple[str | None, bool, bool]] = {}
-    if content_hash is not None and normalized_dir is not None and isinstance(sync_index, dict):
+    if (
+        content_hash is not None
+        and (normalized_dir is not None or target_fs_id is not None)
+        and isinstance(sync_index, dict)
+    ):
+        dir_matches = _make_dir_matcher(
+            root=root,
+            normalized_dir=normalized_dir,
+            target_fs_id=target_fs_id,
+        )
 
         def _record_sync_candidate(
             cand_mid: Any,
@@ -508,7 +611,8 @@ def _resolve_material_export_identity(
                 or not cand_rev.strip()
             ):
                 return
-            if material_sync._material_sync_signature(raw_entry) != (normalized_dir, content_hash):
+            entry_dir, entry_hash = _sync_entry_dir_and_hash(raw_entry)
+            if entry_hash != content_hash or not dir_matches(entry_dir):
                 return
             raw_pkg_val = raw_entry.get("package_sha256")
             raw_pkg_sha = (
@@ -633,6 +737,8 @@ def _resolve_material_export_identity(
     ):
         adopted_related, _, _ = _collect_sync_denial_entries(
             sync_index,
+            root=root,
+            target_fs_id=target_fs_id,
             normalized_dir=normalized_dir,
             content_hash=content_hash,
             material_id=material_id,
@@ -933,19 +1039,28 @@ def refresh_material_export_identity_live(
     live_archive_deny = False
     live_explicit_share = False
 
+    # Resolve physical directory identity once for both live sync matching and archive inspection.
+    norm_dir: str | None = None
+    material_dir: Path | None = None
+    if identity.source_slot_key:
+        try:
+            norm_dir = material_files._normalize_relative_directory_name(identity.source_slot_key)
+        except ValueError:
+            norm_dir = None
+        try:
+            material_dir = material_files.resolve_saved_material_dir(root, identity.source_slot_key)
+        except (FileNotFoundError, OSError, ValueError):
+            material_dir = None
+    target_fs_id = _dir_fs_identity(material_dir)
+
     # 1. Re-read live sync index from disk and aggregate ALL related records by BOTH
-    # (dir, content_hash) AND (material_id, revision_id) / material_id without mutual exclusion.
+    # (physical_dir, content_hash) AND (material_id, revision_id) / material_id without mutual exclusion.
     sync_index = material_sync._load_material_sync_index(root)
     if isinstance(sync_index, dict):
-        norm_dir: str | None = None
-        if identity.source_slot_key:
-            try:
-                norm_dir = material_files._normalize_relative_directory_name(identity.source_slot_key)
-            except ValueError:
-                norm_dir = None
-
         all_related, id_matched, sig_matched = _collect_sync_denial_entries(
             sync_index,
+            root=root,
+            target_fs_id=target_fs_id,
             normalized_dir=norm_dir,
             content_hash=identity.content_hash,
             material_id=identity.material_id,
@@ -973,9 +1088,8 @@ def refresh_material_export_identity_live(
                 live_public_catalog = False
 
     # 2. Re-read live material.json from disk for explicit archive visibility/share/deny flags.
-    if identity.source_slot_key:
+    if material_dir is not None:
         try:
-            material_dir = material_files.resolve_saved_material_dir(root, identity.source_slot_key)
             archive_path = material_dir / "material.json"
             if archive_path.is_file():
                 archive = material_files._load_json_object(

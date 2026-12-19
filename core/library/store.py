@@ -1826,7 +1826,8 @@ class LibraryStore:
                     )
 
             prior_source_identity = pending.get("sourceIdentity")
-            if isinstance(prior_source_identity, dict):
+            has_source_identity = isinstance(prior_source_identity, dict)
+            if has_source_identity:
                 id_size = prior_source_identity.get("size")
                 if isinstance(id_size, int) and not isinstance(id_size, bool) and id_size != existing.bytes:
                     raise LibraryObjectConflictError(
@@ -1875,49 +1876,66 @@ class LibraryStore:
                         raise LibraryObjectConflictError(
                             f"op_id {existing.op_id} external source identity does not match pending intent"
                         )
-                    # R13 P1-1: Before clearing a digestless/concurrent pending record, ALSO re-verify
-                    # that the current on-disk file still matches the committed digest A in a single pass.
-                    if (verify_current_disk_digest or prior_sha_raw is None) and existing.sha256:
-                        verify_path_raw = (
-                            prior_source_path
-                            if isinstance(prior_source_path, str) and prior_source_path.strip()
-                            else existing.external_path
-                        )
-                        if not verify_path_raw:
+
+            # R14 P1-2: Digestless pending verification (expectedSha256 is None) MUST run
+            # unconditionally — even when Electron could not capture sourceIdentity — for both
+            # active retries and independent reconcile_pending before any pending cleanup.
+            needs_disk_source_identity = has_source_identity and (ext_fh is None or ext_st is None)
+            needs_disk_digest = bool((verify_current_disk_digest or prior_sha_raw is None) and existing.sha256)
+            if needs_disk_source_identity or needs_disk_digest or (prior_sha_raw is None and not has_source_identity):
+                verify_path_raw = (
+                    prior_source_path
+                    if isinstance(prior_source_path, str) and prior_source_path.strip()
+                    else existing.external_path
+                )
+                if not verify_path_raw:
+                    raise LibraryObjectConflictError(
+                        f"op_id {existing.op_id} external pending cannot be verified without sourcePath"
+                    )
+                try:
+                    cur_fd, cur_st = open_verified_regular_file(Path(verify_path_raw).expanduser())
+                except (OSError, ValueError) as exc:
+                    raise LibraryObjectConflictError(
+                        f"op_id {existing.op_id} external source file is unavailable or unverifiable for pending verification"
+                    ) from exc
+                try:
+                    if ext_st is not None:
+                        if (
+                            (cur_st.st_dev, cur_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
+                            or cur_st.st_size != ext_st.st_size
+                            or cur_st.st_mtime_ns != ext_st.st_mtime_ns
+                        ):
                             raise LibraryObjectConflictError(
-                                f"op_id {existing.op_id} external pending sourceIdentity cannot be verified without sourcePath"
+                                f"op_id {existing.op_id} external source file on disk changed before pending cleanup"
                             )
-                        try:
-                            cur_fd, cur_st = open_verified_regular_file(Path(verify_path_raw).expanduser())
-                        except (OSError, ValueError) as exc:
+                    if needs_disk_source_identity:
+                        if not self._verify_external_source_identity_fd(
+                            cur_fd,
+                            cur_st,
+                            prior_source_identity,
+                        ):
                             raise LibraryObjectConflictError(
-                                f"op_id {existing.op_id} external source file is unavailable for pending verification"
-                            ) from exc
-                        try:
-                            if (
-                                (cur_st.st_dev, cur_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
-                                or cur_st.st_size != ext_st.st_size
-                                or cur_st.st_mtime_ns != ext_st.st_mtime_ns
-                            ):
-                                raise LibraryObjectConflictError(
-                                    f"op_id {existing.op_id} external source file on disk changed before pending cleanup"
-                                )
-                            cur_res = _hash_open_fd(cur_fd, max_bytes=None)
-                            cur_sha, cur_size = cur_res
-                            cur_head = getattr(cur_res, "head_sha256", None)
-                            cur_head_len = getattr(cur_res, "head_sample_bytes", None)
-                            post_cur_st = os.fstat(cur_fd)
-                            if (
-                                cur_sha is None
-                                or cur_sha.lower() != existing.sha256.lower()
-                                or cur_size != existing.bytes
-                                or (post_cur_st.st_dev, post_cur_st.st_ino) != (cur_st.st_dev, cur_st.st_ino)
-                                or post_cur_st.st_size != cur_st.st_size
-                                or post_cur_st.st_mtime_ns != cur_st.st_mtime_ns
-                            ):
-                                raise LibraryObjectConflictError(
-                                    f"op_id {existing.op_id} external source content on disk conflicts with committed delivery digest"
-                                )
+                                f"op_id {existing.op_id} external source identity does not match pending intent"
+                            )
+                    if needs_disk_digest:
+                        cur_res = _hash_open_fd(cur_fd, max_bytes=None)
+                        cur_sha, cur_size = cur_res
+                        cur_head = getattr(cur_res, "head_sha256", None)
+                        cur_head_len = getattr(cur_res, "head_sample_bytes", None)
+                        post_cur_st = os.fstat(cur_fd)
+                        if (
+                            cur_sha is None
+                            or cur_sha.lower() != existing.sha256.lower()
+                            or cur_size != existing.bytes
+                            or (post_cur_st.st_dev, post_cur_st.st_ino) != (cur_st.st_dev, cur_st.st_ino)
+                            or post_cur_st.st_size != cur_st.st_size
+                            or post_cur_st.st_mtime_ns != cur_st.st_mtime_ns
+                        ):
+                            raise LibraryObjectConflictError(
+                                f"op_id {existing.op_id} external source content on disk conflicts with committed delivery digest"
+                            )
+                        if has_source_identity:
+                            exp_head_sha = prior_source_identity.get("headSha256")
                             if isinstance(exp_head_sha, str) and exp_head_sha:
                                 sample_bytes = prior_source_identity.get("headSampleBytes")
                                 expected_sample_len = (
@@ -1935,74 +1953,12 @@ class LibraryStore:
                                     raise LibraryObjectConflictError(
                                         f"op_id {existing.op_id} external source head on disk conflicts with pending intent"
                                     )
-                        finally:
-                            os.close(cur_fd)
-                else:
-                    # R12 P1-1: Callers without an open source handle (such as reconcile_pending)
-                    # MUST still open the source file handle and verify full sourceIdentity
-                    # (including mtimeNs and headSha256), plus full digest when the pending record
-                    # carries no expectedSha256, before allowing cleanup.
-                    verify_path_raw = (
-                        prior_source_path
-                        if isinstance(prior_source_path, str) and prior_source_path.strip()
-                        else existing.external_path
-                    )
-                    if not verify_path_raw:
+                    elif prior_sha_raw is None and not existing.sha256 and not has_source_identity:
                         raise LibraryObjectConflictError(
-                            f"op_id {existing.op_id} external pending sourceIdentity cannot be verified without sourcePath"
+                            f"op_id {existing.op_id} digestless external pending without sourceIdentity cannot be verified against digestless committed delivery"
                         )
-                    try:
-                        v_fd, v_st = open_verified_regular_file(Path(verify_path_raw).expanduser())
-                    except (OSError, ValueError) as exc:
-                        raise LibraryObjectConflictError(
-                            f"op_id {existing.op_id} external source file is unavailable or unverifiable for pending sourceIdentity"
-                        ) from exc
-                    try:
-                        if not self._verify_external_source_identity_fd(
-                            v_fd,
-                            v_st,
-                            prior_source_identity,
-                        ):
-                            raise LibraryObjectConflictError(
-                                f"op_id {existing.op_id} external source identity does not match pending intent"
-                            )
-                        if prior_sha_raw is None and existing.sha256:
-                            actual_res = _hash_open_fd(v_fd, max_bytes=None)
-                            actual_sha, actual_size = actual_res
-                            actual_head = getattr(actual_res, "head_sha256", None)
-                            actual_head_len = getattr(actual_res, "head_sample_bytes", None)
-                            post_v_st = os.fstat(v_fd)
-                            if (
-                                actual_sha is None
-                                or actual_sha.lower() != existing.sha256.lower()
-                                or actual_size != existing.bytes
-                                or (post_v_st.st_dev, post_v_st.st_ino) != (v_st.st_dev, v_st.st_ino)
-                                or post_v_st.st_size != v_st.st_size
-                                or post_v_st.st_mtime_ns != v_st.st_mtime_ns
-                            ):
-                                raise LibraryObjectConflictError(
-                                    f"op_id {existing.op_id} external source content conflicts with committed delivery digest"
-                                )
-                            exp_head_sha = prior_source_identity.get("headSha256")
-                            if isinstance(exp_head_sha, str) and exp_head_sha:
-                                sample_bytes = prior_source_identity.get("headSampleBytes")
-                                expected_sample_len = (
-                                    int(sample_bytes)
-                                    if isinstance(sample_bytes, int)
-                                    and not isinstance(sample_bytes, bool)
-                                    and sample_bytes >= 0
-                                    else min(v_st.st_size, _HEAD_SAMPLE_BYTES)
-                                )
-                                if (
-                                    actual_head is None
-                                    or actual_head_len != expected_sample_len
-                                    or actual_head.lower() != exp_head_sha.lower()
-                                ):
-                                    raise LibraryObjectConflictError(
-                                        f"op_id {existing.op_id} external source head conflicts with pending intent"
-                                    )
-                    finally:
-                        os.close(v_fd)
+                finally:
+                    os.close(cur_fd)
 
     def _verify_existing_object_on_disk(self, relpath: str, expected_sha256: str, expected_bytes: int) -> tuple[bool, os.stat_result | None]:
         """Verify canonical object bytes + bound handle identity + permissions + reparse boundary OUTSIDE SQLite transactions."""
@@ -3703,85 +3659,6 @@ class LibraryStore:
                 if effective_source_identity is not None:
                     pending_record_payload["sourceIdentity"] = effective_source_identity
 
-                if not pending_exists:
-                    # R13 P1-2: First publish MUST be atomically exclusive (link + unlink),
-                    # never silently replacing a concurrently published pending/<op_id>.json.
-                    try:
-                        self._publish_pending_record(
-                            resolved_op_id,
-                            pending_record_payload,
-                            exclusive=True,
-                        )
-                        owned_pending_id = self._written_pending_identities.pop(resolved_op_id, None)
-                    except FileExistsError:
-                        race_exists, race_pending, race_pending_id = self._read_pending_record_with_identity(
-                            resolved_op_id
-                        )
-                        if not race_exists:
-                            existing_race = self.get_delivery(resolved_op_id)
-                            if existing_race is not None:
-                                return self._verify_idempotent_delivery(
-                                    existing_race,
-                                    ownership="external",
-                                    via=via,
-                                    fmt=fmt,
-                                    sha256=sha256,
-                                    explicit_work_id=explicit_work_id,
-                                )
-                            raise LibraryObjectConflictError(
-                                f"op_id {resolved_op_id} pending record changed concurrently during publish"
-                            ) from None
-                        race_preserved_id = _validate_prior_external_pending(race_pending)
-                        pending_record_payload["workId"] = resolved_work_id
-                        pending_record_payload["expectedSha256"] = validated_expected or sha256
-                        pending_record_payload["bytes"] = byte_size
-                        if race_preserved_id is not None:
-                            pending_record_payload["sourceIdentity"] = race_preserved_id
-                        try:
-                            self._publish_pending_record(
-                                resolved_op_id,
-                                pending_record_payload,
-                                exclusive=False,
-                                expected_existing_identity=race_pending_id,
-                            )
-                            owned_pending_id = self._written_pending_identities.pop(resolved_op_id, None)
-                        except (FileExistsError, FileNotFoundError) as exc:
-                            raise LibraryObjectConflictError(
-                                f"op_id {resolved_op_id} pending record changed concurrently during rewrite"
-                            ) from exc
-                else:
-                    try:
-                        self._publish_pending_record(
-                            resolved_op_id,
-                            pending_record_payload,
-                            exclusive=False,
-                            expected_existing_identity=prior_pending_id,
-                        )
-                        owned_pending_id = self._written_pending_identities.pop(resolved_op_id, None)
-                    except (FileExistsError, FileNotFoundError) as exc:
-                        raise LibraryObjectConflictError(
-                            f"op_id {resolved_op_id} pending record changed concurrently during retry rewrite"
-                        ) from exc
-
-                # Extract metadata strictly from the immutable snapshot when <= 256 MiB,
-                # or from the open handle for > 256 MiB files.
-                if snapshot_fh is not None:
-                    snapshot_fh.seek(0)
-                    extracted = extract_artifact_metadata(
-                        resolved,
-                        format_hint=fmt,
-                        source_name=resolved.stem,
-                        fileobj=snapshot_fh,
-                    )
-                else:
-                    ext_fh.seek(0)
-                    extracted = extract_artifact_metadata(
-                        resolved,
-                        format_hint=fmt,
-                        source_name=resolved.stem,
-                        fileobj=ext_fh,
-                    )
-
                 def _verify_external_handle_and_path_intact(*, rehash: bool) -> None:
                     def _check_stat_and_identity() -> None:
                         post_fd_st = os.fstat(ext_fh.fileno())
@@ -3833,6 +3710,92 @@ class LibraryStore:
                         # R10 P1-1: Re-check open fd & target path identity AFTER the full rehash
                         # read completes so an atomic replacement during rehash is never committed.
                         _check_stat_and_identity()
+
+                if not pending_exists:
+                    # R13 P1-2: First publish MUST be atomically exclusive (link + unlink),
+                    # never silently replacing a concurrently published pending/<op_id>.json.
+                    try:
+                        self._publish_pending_record(
+                            resolved_op_id,
+                            pending_record_payload,
+                            exclusive=True,
+                        )
+                        owned_pending_id = self._written_pending_identities.pop(resolved_op_id, None)
+                    except FileExistsError:
+                        race_exists, race_pending, race_pending_id = self._read_pending_record_with_identity(
+                            resolved_op_id
+                        )
+                        if not race_exists:
+                            existing_race = self.get_delivery(resolved_op_id)
+                            if existing_race is not None:
+                                return self._verify_idempotent_delivery(
+                                    existing_race,
+                                    ownership="external",
+                                    via=via,
+                                    fmt=fmt,
+                                    sha256=sha256,
+                                    explicit_work_id=explicit_work_id,
+                                )
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} pending record changed concurrently during publish"
+                            ) from None
+                        race_preserved_id = _validate_prior_external_pending(race_pending)
+                        if race_preserved_id is not None:
+                            effective_source_identity = race_preserved_id
+                            pending_record_payload["sourceIdentity"] = race_preserved_id
+                        pending_record_payload["workId"] = resolved_work_id
+                        pending_record_payload["expectedSha256"] = validated_expected or sha256
+                        pending_record_payload["bytes"] = byte_size
+                        # R14 P1-1: Before rewriting/replacing a concurrently published pending record
+                        # (e.g. digestless pending B whose head matches A), re-verify the full on-disk
+                        # file digest against A so B's original bytes and inode stay 100% intact on conflict.
+                        _verify_external_handle_and_path_intact(rehash=True)
+                        try:
+                            self._publish_pending_record(
+                                resolved_op_id,
+                                pending_record_payload,
+                                exclusive=False,
+                                expected_existing_identity=race_pending_id,
+                            )
+                            owned_pending_id = self._written_pending_identities.pop(resolved_op_id, None)
+                        except (FileExistsError, FileNotFoundError) as exc:
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} pending record changed concurrently during rewrite"
+                            ) from exc
+                else:
+                    if isinstance(prior_pending, dict) and prior_pending.get("expectedSha256") is None:
+                        _verify_external_handle_and_path_intact(rehash=True)
+                    try:
+                        self._publish_pending_record(
+                            resolved_op_id,
+                            pending_record_payload,
+                            exclusive=False,
+                            expected_existing_identity=prior_pending_id,
+                        )
+                        owned_pending_id = self._written_pending_identities.pop(resolved_op_id, None)
+                    except (FileExistsError, FileNotFoundError) as exc:
+                        raise LibraryObjectConflictError(
+                            f"op_id {resolved_op_id} pending record changed concurrently during retry rewrite"
+                        ) from exc
+
+                # Extract metadata strictly from the immutable snapshot when <= 256 MiB,
+                # or from the open handle for > 256 MiB files.
+                if snapshot_fh is not None:
+                    snapshot_fh.seek(0)
+                    extracted = extract_artifact_metadata(
+                        resolved,
+                        format_hint=fmt,
+                        source_name=resolved.stem,
+                        fileobj=snapshot_fh,
+                    )
+                else:
+                    ext_fh.seek(0)
+                    extracted = extract_artifact_metadata(
+                        resolved,
+                        format_hint=fmt,
+                        source_name=resolved.stem,
+                        fileobj=ext_fh,
+                    )
 
                 _verify_external_handle_and_path_intact(rehash=True)
 

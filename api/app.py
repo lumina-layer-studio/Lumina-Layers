@@ -113,6 +113,7 @@ from core.workshop import WorkshopError
 from core.errors import CoreError
 from core.material_dynamic_solver import DynamicMaterialCandidateError, DynamicMaterialSolverError
 from core.workshop.errors import WorkshopBackendError
+from api.routers.library import router as library_router
 from api.routers.projects import router as projects_router
 
 log = get_logger(__name__)
@@ -500,6 +501,50 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             },
         )
 
+    async def _reconcile_library_background() -> None:
+        try:
+            from api.dependencies import get_library_store
+
+            store = await asyncio.to_thread(get_library_store)
+            if store is None:
+                return
+            cursor: str | None = None
+            for batch_idx in range(8):
+                is_last_batch = batch_idx == 7
+                stats = await asyncio.to_thread(
+                    store.reconcile_pending,
+                    max_items=32,
+                    cursor=cursor,
+                    include_housekeeping=is_last_batch,
+                )
+                if not stats.get("has_more"):
+                    if not is_last_batch:
+                        # Run one housekeeping pass after pending batches complete
+                        await asyncio.to_thread(
+                            store.reconcile_pending,
+                            max_items=1,
+                            cursor="\uffff",
+                            include_housekeeping=True,
+                        )
+                    break
+                next_cursor = stats.get("next_cursor")
+                if not next_cursor or next_cursor == cursor:
+                    break
+                cursor = str(next_cursor)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.warning(
+                "Local library startup reconciliation skipped",
+                extra={
+                    "event": "library_startup_reconcile_failed",
+                    "error_type": type(exc).__name__,
+                    "error_message": str(exc),
+                },
+            )
+
+    library_reconcile_task = asyncio.create_task(_reconcile_library_background())
+
     async def _cleanup_loop() -> None:
         """Periodically clean up expired sessions and their registered files.
         定期清理过期会话及其注册文件。
@@ -542,9 +587,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
 
     # --- Shutdown ---
+    library_reconcile_task.cancel()
     cleanup_task.cancel()
     contribution_task.cancel()
-    await asyncio.gather(contribution_task, return_exceptions=True)
+    await asyncio.gather(library_reconcile_task, contribution_task, return_exceptions=True)
     await cancel_material_sync_auto_refresh_tasks(material_sync_refresh_tasks)
     # Module backends end with their unfinished tasks; Job Objects (Windows)
     # and the control-pipe EOF also cover abrupt termination of this process.
@@ -620,6 +666,50 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
         expose_headers=["X-Request-ID", "X-Lumina-Job"],
     )
+
+    from core.library.store import (
+        LibraryBoundaryError,
+        LibraryError,
+        LibraryVersionIncompatibleError,
+    )
+
+    @app.exception_handler(LibraryError)
+    async def _handle_library_error(
+        request: Request, exc: LibraryError
+    ) -> JSONResponse:
+        """Convert library init/corruption/version failures into actionable structured responses."""
+        if isinstance(exc, LibraryVersionIncompatibleError):
+            status_code = 409
+            code = "library_version_incompatible"
+            recovery_hint = "请升级 Lumina Studio 至最新版本以写入该作品库，或使用「另存为」保留当前作品。"
+        elif isinstance(exc, LibraryBoundaryError):
+            status_code = 400
+            code = "library_boundary_error"
+            recovery_hint = "请检查作品库目录是否存在符号链接或越界路径，修复后重试。"
+        else:
+            status_code = 503
+            code = "library_corrupted"
+            recovery_hint = "本地作品库 library.json 或索引已损坏且已保留现场未覆盖；请备份并修复/移走损坏文件，或使用「另存为」紧急保存当前作品。"
+        log.warning(
+            "Local library operation unavailable",
+            extra={
+                "event": "library_error_response",
+                "code": code,
+                "path": request.url.path,
+                "error_type": type(exc).__name__,
+                "error_message": _truncate_log_message(str(exc), _VALIDATION_LOG_MESSAGE_LIMIT),
+            },
+        )
+        return JSONResponse(
+            status_code=status_code,
+            content={
+                "status": "error",
+                "code": code,
+                "recoverable": True,
+                "message": str(exc),
+                "recovery_hint": recovery_hint,
+            },
+        )
 
     @app.exception_handler(StarletteHTTPException)
     async def _log_http_exception(
@@ -725,6 +815,7 @@ def create_app() -> FastAPI:
         )
 
     app.include_router(converter_router)
+    app.include_router(library_router)
     app.include_router(projects_router)
     app.include_router(extractor_router)
     app.include_router(feedback_router)

@@ -135,6 +135,7 @@ const ConverterWorkshopFormInner: React.FC = () => {
       entry: liveProjectUi.entry,
       name: liveProjectUi.name,
       draftId: liveProjectUi.draftId,
+      activeWorkId: liveProjectUi.activeWorkId,
       limited: [...liveProjectUi.limited],
     };
 
@@ -152,6 +153,7 @@ const ConverterWorkshopFormInner: React.FC = () => {
               entry: preservedUiBinding.entry,
               name: preservedUiBinding.name,
               draftId: preservedUiBinding.draftId,
+              activeWorkId: preservedUiBinding.activeWorkId,
               limited: preservedUiBinding.limited,
             });
           },

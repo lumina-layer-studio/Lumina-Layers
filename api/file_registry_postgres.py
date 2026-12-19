@@ -10,16 +10,24 @@ local filesystem.
 
 from __future__ import annotations
 
+import errno
 import os
+import socket
+import stat
+import threading
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional, Tuple
+from typing import Any, Iterator, Optional, Tuple
 
 from sqlalchemy import Boolean, CheckConstraint, Column, DateTime, Index, Integer, JSON, MetaData, Table, Text, delete, func, insert, or_, select, update
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.engine import Row
+from sqlalchemy.exc import SQLAlchemyError
 
-from api.file_registry import FileRegistry
+from api.file_paths import compute_fd_sha256, compute_file_sha256
+from api.file_registry import BoundReadLease, FileIdentityMismatchError, FileRegistry, SourceFileUnreadableError
 from api.postgres_db import create_engine_from_env
 from api.structured_logging import get_logger
 
@@ -37,6 +45,7 @@ _FILES = Table(
     Column("storage_key", Text, nullable=False),
     Column("physical_path", Text),
     Column("physical_key", Text),
+    Column("content_sha256", Text, nullable=True),
     Index("idx_files_physical_key", "physical_key"),
     Column("pending_unlinks", JSON),
     Index("idx_files_physical_path", "physical_path"),
@@ -69,6 +78,12 @@ class PostgresFileRegistryBackend(FileRegistry):
     """
 
     def __init__(self, engine: Any | None = None) -> None:
+        self._lock = threading.Lock()
+        self._path_locks = [threading.Lock() for _ in range(64)]
+        self._local_leases: dict[str, int] = {}
+        self._local_pending_unlinks: dict[str, set[str]] = {}
+        self._lease_ttl_seconds: int = 600
+        self._lease_heartbeat_seconds: float = 60.0
         if engine is not None:
             self._engine = engine
             return
@@ -85,6 +100,21 @@ class PostgresFileRegistryBackend(FileRegistry):
                 },
             )
             raise
+
+    @staticmethod
+    def _raise_if_missing_digest_column(exc: SQLAlchemyError) -> None:
+        """Raise an explicit schema-migration error instead of silently dropping content_sha256."""
+        msg = str(exc).lower()
+        if "content_sha256" in msg and (
+            "does not exist" in msg
+            or "no such column" in msg
+            or "no column named" in msg
+            or "undefinedcolumn" in msg
+        ):
+            raise RuntimeError(
+                "Database table 'files' is missing required column 'content_sha256'. "
+                "Run Alembic migration 006 ('alembic upgrade head') before starting the service."
+            ) from exc
 
     def register_path(
         self,
@@ -108,29 +138,37 @@ class PostgresFileRegistryBackend(FileRegistry):
             key = self._path_key(path)
             self._lock_path(conn, key)
             self._require_current_file(path, key)
+            try:
+                content_sha256: str | None = compute_file_sha256(path, expected_key=key)
+            except FileNotFoundError:
+                content_sha256 = None
             if not self._session_exists(conn, session_uuid):
                 session_uuid_for_fk = None
             else:
                 session_uuid_for_fk = session_uuid
-            conn.execute(
-                insert(_FILES).values(
-                    id=file_id,
-                    session_id=session_uuid_for_fk,
-                    owner_id=session_id,
-                    storage_kind="local",
-                    storage_key=path,
-                    physical_path=os.path.normcase(os.path.realpath(path)),
-                    physical_key=key,
-                    filename=filename,
-                    lifecycle=lifecycle,
-                    delete_on_cleanup=delete_on_cleanup,
-                    is_public=bool(is_public),
-                    purpose=purpose,
-                    created_at=now,
-                    expires_at=expires_at,
-                    ttl_seconds=ttl_seconds,
-                )
-            )
+            values: dict[str, Any] = {
+                "id": file_id,
+                "session_id": session_uuid_for_fk,
+                "owner_id": session_id,
+                "storage_kind": "local",
+                "storage_key": path,
+                "physical_path": os.path.normcase(os.path.realpath(path)),
+                "physical_key": key,
+                "content_sha256": content_sha256,
+                "filename": filename,
+                "lifecycle": lifecycle,
+                "delete_on_cleanup": delete_on_cleanup,
+                "is_public": bool(is_public),
+                "purpose": purpose,
+                "created_at": now,
+                "expires_at": expires_at,
+                "ttl_seconds": ttl_seconds,
+            }
+            try:
+                conn.execute(insert(_FILES).values(**values))
+            except SQLAlchemyError as exc:
+                self._raise_if_missing_digest_column(exc)
+                raise
         return str(file_id)
 
     def resolve(self, file_id: str) -> Optional[Tuple[str, str]]:
@@ -222,14 +260,23 @@ class PostgresFileRegistryBackend(FileRegistry):
         返回指定 session 拥有的所有条目的浅拷贝。
         """
         with self._engine.begin() as conn:
-            rows = conn.execute(select(_FILES).where(self._owner_clause(session_id))).all()
+            try:
+                rows = conn.execute(select(*_FILES.c).where(self._owner_clause(session_id))).all()
+            except SQLAlchemyError as exc:
+                self._raise_if_missing_digest_column(exc)
+                raise
             return {str(row._mapping["id"]): self._entry_from_row(row) for row in rows}
 
     def cleanup_expired(self) -> int:
-        """删除所有已过期条目及磁盘文件，返回清理数量。"""
+        """删除所有已过期条目及磁盘文件，返回清理数量（保留状态未知的 slicer_working_copy）。"""
         now = self._now()
         with self._engine.begin() as conn:
-            rows = conn.execute(select(_FILES.c.id).where(_FILES.c.expires_at.is_not(None)).where(_FILES.c.expires_at <= now)).all()
+            rows = conn.execute(
+                select(_FILES.c.id)
+                .where(_FILES.c.expires_at.is_not(None))
+                .where(_FILES.c.expires_at <= now)
+                .where(or_(_FILES.c.purpose.is_(None), _FILES.c.purpose != "slicer_working_copy"))
+            ).all()
             file_ids = [str(row._mapping["id"]) for row in rows]
         return self._cleanup_entries(file_ids, expired_only=True)
 
@@ -262,10 +309,32 @@ class PostgresFileRegistryBackend(FileRegistry):
         """
         return self._cleanup_entries([file_id], expire_failed_session_bound=True)
 
-    def clear_all(self) -> int:
-        """清除所有注册文件并删除磁盘文件，返回清理数量。"""
+    def clear_all(self, *, include_slicer_working_copies: bool = False) -> int:
+        """清除所有注册文件并删除磁盘文件，返回清理数量（默认保留状态未知的切片副本与活跃读租约）。"""
+        now = self._now()
         with self._engine.begin() as conn:
-            rows = conn.execute(select(_FILES.c.id)).all()
+            query = select(_FILES.c.id).where(
+                or_(
+                    _FILES.c.purpose.is_(None),
+                    _FILES.c.purpose != "read_lease",
+                    _FILES.c.expires_at.is_(None),
+                    _FILES.c.expires_at <= now,
+                )
+            )
+            if not include_slicer_working_copies:
+                query = query.where(
+                    or_(_FILES.c.purpose.is_(None), _FILES.c.purpose != "slicer_working_copy")
+                )
+            rows = conn.execute(query).all()
+            file_ids = [str(row._mapping["id"]) for row in rows]
+        return self._cleanup_entries(file_ids)
+
+    def cleanup_slicer_working_copies(self) -> int:
+        """显式整理无活租约的切片器工作副本（仅由用户或归档维护显式触发）。"""
+        with self._engine.begin() as conn:
+            rows = conn.execute(
+                select(_FILES.c.id).where(_FILES.c.purpose == "slicer_working_copy")
+            ).all()
             file_ids = [str(row._mapping["id"]) for row in rows]
         return self._cleanup_entries(file_ids)
 
@@ -310,25 +379,330 @@ class PostgresFileRegistryBackend(FileRegistry):
             if key in keys:
                 yield key, row
 
-    def unlink_if_unreferenced(self, path: str) -> bool:
+    @staticmethod
+    def _lease_owner_id() -> str:
+        return f"host:{socket.gethostname()}:pid:{os.getpid()}"
+
+    @staticmethod
+    def _is_local_owner_alive(owner_id: str | None) -> bool:
+        if not owner_id or not isinstance(owner_id, str):
+            return False
+        prefix = f"host:{socket.gethostname()}:pid:"
+        if not owner_id.startswith(prefix):
+            return False
+        try:
+            pid = int(owner_id[len(prefix):])
+        except ValueError:
+            return False
+        if pid <= 0:
+            return False
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+
+    @contextmanager
+    def read_lease(
+        self,
+        path: str,
+        *,
+        file_id: str | None = None,
+        expected_key: str | None = None,
+        expected_sha256: str | None = None,
+    ) -> Iterator[BoundReadLease]:
+        """Hold a cross-instance DB-backed read lease on *path* bound to its physical key and digest.
+
+        Holds the PostgreSQL advisory lock across entry verification AND final unlinking,
+        and renews ``expires_at`` via a background heartbeat so long reads never expire prematurely.
+        """
+        file_uuid: uuid.UUID | None = None
+        effective_sha256 = expected_sha256
+        if file_id is not None:
+            file_uuid = self._file_uuid_or_none(file_id)
+            if file_uuid is None:
+                raise FileNotFoundError(f"Registered file {file_id} is invalid")
+            with self._engine.begin() as conn:
+                row = self._select_file(conn, file_uuid)
+            if row is None:
+                raise FileNotFoundError(f"Registered file {file_id} is no longer available")
+            registered_key = row.physical_key or self._path_key(str(row._mapping["storage_key"]))
+            registered_sha256 = row._mapping.get("content_sha256")
+            if expected_key is not None and registered_key != expected_key:
+                raise FileIdentityMismatchError(
+                    f"Registered file {file_id} physical identity mismatch"
+                )
+            if (
+                expected_sha256 is not None
+                and registered_sha256 is not None
+                and registered_sha256 != expected_sha256
+            ):
+                raise FileIdentityMismatchError(
+                    f"Registered file {file_id} content digest mismatch"
+                )
+            key = registered_key
+            effective_sha256 = registered_sha256 or expected_sha256
+            if not isinstance(effective_sha256, str) or not effective_sha256.strip():
+                raise FileIdentityMismatchError(
+                    f"Registered file {file_id} is missing a verified content digest; regenerate and retry"
+                )
+        elif expected_key is not None:
+            key = expected_key
+        else:
+            key = self._path_key(path)
+
+        lease_uuid = uuid.uuid4()
+        now = self._now()
+        lease_ttl_seconds = max(1, int(self._lease_ttl_seconds))
+        owner_id = self._lease_owner_id()
+        bound_fd: int | None = None
+
+        with self._path_lock(key):
+            with self._lock:
+                self._local_leases[key] = self._local_leases.get(key, 0) + 1
+            try:
+                with self._engine.begin() as conn:
+                    self._lock_path(conn, key)
+                    if file_uuid is not None:
+                        current_row = self._select_file(conn, file_uuid)
+                        if current_row is None:
+                            raise FileNotFoundError(
+                                f"Registered file {file_id} was removed before read lease"
+                            )
+                        current_key = current_row.physical_key or self._path_key(
+                            str(current_row._mapping["storage_key"])
+                        )
+                        if current_key != key:
+                            raise FileIdentityMismatchError(
+                                f"Registered file {file_id} changed identity before read lease"
+                            )
+                        current_sha256 = current_row._mapping.get("content_sha256")
+                        if (
+                            effective_sha256 is not None
+                            and current_sha256 is not None
+                            and current_sha256 != effective_sha256
+                        ):
+                            raise FileIdentityMismatchError(
+                                f"Registered file {file_id} changed digest before read lease"
+                            )
+                        if effective_sha256 is None:
+                            effective_sha256 = current_sha256
+                        if not isinstance(effective_sha256, str) or not effective_sha256.strip():
+                            raise FileIdentityMismatchError(
+                                f"Registered file {file_id} is missing a verified content digest; regenerate and retry"
+                            )
+                    open_flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+                    try:
+                        bound_fd = os.open(path, open_flags)
+                    except FileNotFoundError:
+                        raise
+                    except OSError as exc:
+                        if isinstance(exc, PermissionError) or exc.errno in (errno.EACCES, errno.EPERM):
+                            if key.startswith("inode:") and self._path_key(path) != key:
+                                raise FileIdentityMismatchError(
+                                    f"Source file at {path} was replaced by an unreadable file"
+                                ) from exc
+                            raise SourceFileUnreadableError(
+                                f"Source file at {path} is not readable"
+                            ) from exc
+                        raise
+                    st = os.fstat(bound_fd)
+                    if not stat.S_ISREG(st.st_mode):
+                        raise FileIdentityMismatchError(f"Source path {path} is not a regular file")
+                    if key.startswith("inode:") and f"inode:{st.st_dev}:{st.st_ino}" != key:
+                        raise FileIdentityMismatchError(
+                            f"Source file at {path} was replaced before read lease"
+                        )
+                    self._require_current_file(path, key)
+                    if effective_sha256 is not None:
+                        try:
+                            actual_sha256 = compute_fd_sha256(bound_fd)
+                        except ValueError as exc:
+                            raise FileIdentityMismatchError(
+                                f"Source file at {path} changed while verifying digest"
+                            ) from exc
+                        if actual_sha256 != effective_sha256:
+                            raise FileIdentityMismatchError(
+                                f"Source file at {path} was modified in place before read lease"
+                            )
+                        post_st = os.fstat(bound_fd)
+                        if key.startswith("inode:") and f"inode:{post_st.st_dev}:{post_st.st_ino}" != key:
+                            raise FileIdentityMismatchError(
+                                f"Source file at {path} physical identity changed after digest check"
+                            )
+                    lease_values: dict[str, Any] = {
+                        "id": lease_uuid,
+                        "session_id": None,
+                        "owner_id": owner_id,
+                        "storage_kind": "local",
+                        "storage_key": path,
+                        "physical_path": os.path.normcase(os.path.realpath(path)),
+                        "physical_key": key,
+                        "content_sha256": effective_sha256,
+                        "pending_unlinks": [],
+                        "filename": os.path.basename(path) or "lease",
+                        "lifecycle": "ephemeral",
+                        "delete_on_cleanup": False,
+                        "is_public": False,
+                        "purpose": "read_lease",
+                        "created_at": now,
+                        "expires_at": self._expiry_from(now, lease_ttl_seconds),
+                        "ttl_seconds": lease_ttl_seconds,
+                    }
+                    try:
+                        conn.execute(insert(_FILES).values(**lease_values))
+                    except SQLAlchemyError as exc:
+                        self._raise_if_missing_digest_column(exc)
+                        raise
+            except BaseException:
+                if bound_fd is not None:
+                    try:
+                        os.close(bound_fd)
+                    except OSError:
+                        pass
+                    bound_fd = None
+                with self._lock:
+                    count = self._local_leases.get(key, 0)
+                    if count <= 1:
+                        self._local_leases.pop(key, None)
+                    else:
+                        self._local_leases[key] = count - 1
+                raise
+
+        stop_heartbeat = threading.Event()
+        heartbeat_interval = max(0.05, min(float(self._lease_heartbeat_seconds), lease_ttl_seconds / 3.0))
+
+        def _heartbeat_loop() -> None:
+            while not stop_heartbeat.wait(heartbeat_interval):
+                try:
+                    renew_now = self._now()
+                    with self._engine.begin() as conn:
+                        conn.execute(
+                            update(_FILES)
+                            .where(_FILES.c.id == lease_uuid)
+                            .values(expires_at=self._expiry_from(renew_now, lease_ttl_seconds))
+                        )
+                except Exception:
+                    # Best-effort renewal; local PID liveness also protects same-host leases
+                    pass
+
+        heartbeat_thread = threading.Thread(
+            target=_heartbeat_loop,
+            name=f"pg-lease-heartbeat-{lease_uuid.hex[:8]}",
+            daemon=True,
+        )
+        heartbeat_thread.start()
+
+        try:
+            yield BoundReadLease(
+                path=path,
+                physical_key=key,
+                fd=bound_fd,
+                content_sha256=effective_sha256,
+            )
+        finally:
+            if bound_fd is not None:
+                try:
+                    os.close(bound_fd)
+                except OSError:
+                    pass
+            stop_heartbeat.set()
+            pending_to_unlink: set[str] = set()
+            with self._path_lock(key):
+                with self._lock:
+                    count = self._local_leases.get(key, 0)
+                    if count <= 1:
+                        self._local_leases.pop(key, None)
+                        local_deferred = self._local_pending_unlinks.pop(key, None)
+                        if local_deferred:
+                            pending_to_unlink.update(local_deferred)
+                        still_locally_leased = False
+                    else:
+                        self._local_leases[key] = count - 1
+                        still_locally_leased = True
+
+                with self._engine.begin() as conn:
+                    self._lock_path(conn, key)
+                    lease_row = self._select_file(conn, lease_uuid)
+                    if lease_row is not None:
+                        db_pending = set(lease_row._mapping["pending_unlinks"] or ())
+                        pending_to_unlink.update(db_pending)
+                    sibling = next(self._reference_rows(conn, {key}, exclude=lease_uuid), None)
+                    if sibling and pending_to_unlink:
+                        other = sibling[1]
+                        conn.execute(
+                            update(_FILES)
+                            .where(_FILES.c.id == other.id)
+                            .values(
+                                pending_unlinks=sorted(
+                                    pending_to_unlink.union(other.pending_unlinks or ())
+                                ),
+                            )
+                        )
+                    elif still_locally_leased and pending_to_unlink:
+                        with self._lock:
+                            self._local_pending_unlinks.setdefault(key, set()).update(pending_to_unlink)
+                    elif pending_to_unlink:
+                        # Strictly unlink WHILE STILL HOLDING pg_advisory_xact_lock so no concurrent
+                        # read_lease / register_path can attach to a file that is about to be unlinked!
+                        self._unlink_registered_names(pending_to_unlink, key)
+                    conn.execute(delete(_FILES).where(_FILES.c.id == lease_uuid))
+
+    def try_delete_unreferenced(self, path: str) -> bool:
+        """Delete *path* only when unprotected and unreferenced by both local leases and DB."""
+        if not self._should_delete_path(path):
+            return False
         key = self._path_key(path)
-        with self._engine.begin() as conn:
-            self._lock_path(conn, key)
-            sibling = next(self._reference_rows(conn, {key}), None)
-            if sibling:
-                owner = sibling[1]
-                pending = set(owner.pending_unlinks or ())
-                if path not in pending:
-                    conn.execute(update(_FILES).where(_FILES.c.id == owner.id).values(
-                        pending_unlinks=sorted(pending | {path}),
-                    ))
-                return True
-            return self._unlink_registered_names({path}, key)
+        with self._path_lock(key):
+            with self._lock:
+                if key in self._local_leases:
+                    self._local_pending_unlinks.setdefault(key, set()).add(path)
+                    return False
+            with self._engine.begin() as conn:
+                self._lock_path(conn, key)
+                sibling = next(self._reference_rows(conn, {key}), None)
+                if sibling:
+                    owner = sibling[1]
+                    pending = set(owner.pending_unlinks or ())
+                    if path not in pending:
+                        conn.execute(update(_FILES).where(_FILES.c.id == owner.id).values(
+                            pending_unlinks=sorted(pending | {path}),
+                        ))
+                    return False
+                if os.path.exists(path) and self._path_key(path) != key:
+                    return False
+                return self._delete_path_with_key(path, key)
+
+    def unlink_if_unreferenced(self, path: str, *, expected_key: str | None = None) -> bool:
+        key = expected_key or self._path_key(path)
+        with self._path_lock(key):
+            with self._lock:
+                if key in self._local_leases:
+                    self._local_pending_unlinks.setdefault(key, set()).add(path)
+                    return True
+            with self._engine.begin() as conn:
+                self._lock_path(conn, key)
+                sibling = next(self._reference_rows(conn, {key}), None)
+                if sibling:
+                    owner = sibling[1]
+                    pending = set(owner.pending_unlinks or ())
+                    if path not in pending:
+                        conn.execute(update(_FILES).where(_FILES.c.id == owner.id).values(
+                            pending_unlinks=sorted(pending | {path}),
+                        ))
+                    return True
+                return self._unlink_registered_names({path}, key)
 
     def referenced_paths(self, candidates: set[str]) -> set[str]:
         by_path = {path: self._path_key(path) for path in candidates}
+        with self._lock:
+            local_refs = set(self._local_leases.keys())
         with self._engine.begin() as conn:
-            referenced = {key for key, _ in self._reference_rows(conn, set(by_path.values()))}
+            referenced = local_refs | {key for key, _ in self._reference_rows(conn, set(by_path.values()))}
         return {path for path, key in by_path.items() if key in referenced}
 
     def _cleanup_entries(
@@ -352,24 +726,40 @@ class PostgresFileRegistryBackend(FileRegistry):
                 entry = self._entry_from_row(row)
                 if expired_only and (entry["expires_at"] is None or entry["expires_at"] > self._timestamp(self._now())):
                     continue
+                if entry.get("purpose") == "read_lease" and self._is_local_owner_alive(row._mapping["owner_id"]):
+                    # Active read lease held by a live local process: refresh expiry and NEVER evict!
+                    conn.execute(
+                        update(_FILES)
+                        .where(_FILES.c.id == file_uuid)
+                        .values(expires_at=self._expiry_from(self._now(), max(1, int(self._lease_ttl_seconds))))
+                    )
+                    continue
                 owned = set(row._mapping["pending_unlinks"] or ())
                 if entry["delete_on_cleanup"]:
                     owned.add(path)
+                with self._lock:
+                    locally_leased = key in self._local_leases
+                    if locally_leased and owned:
+                        self._local_pending_unlinks.setdefault(key, set()).update(owned)
                 sibling = next(self._reference_rows(conn, {key}, exclude=file_uuid), None)
                 if sibling and owned:
                     other = sibling[1]
                     conn.execute(update(_FILES).where(_FILES.c.id == other.id).values(
                         pending_unlinks=sorted(owned.union(other.pending_unlinks or ())),
                     ))
-                if sibling or self._unlink_registered_names(owned, key):
+                if locally_leased or sibling or self._unlink_registered_names(owned, key):
                     conn.execute(delete(_FILES).where(_FILES.c.id == file_uuid))
                     removed += 1
                 elif expire_failed_session_bound and entry["lifecycle"] == "session_bound":
                     conn.execute(update(_FILES).where(_FILES.c.id == file_uuid).values(expires_at=self._now()))
         return removed
 
-    def _select_file(self, conn: Any, file_uuid: uuid.UUID):
-        return conn.execute(select(_FILES).where(_FILES.c.id == file_uuid)).first()
+    def _select_file(self, conn: Any, file_uuid: uuid.UUID) -> Row[Any] | None:
+        try:
+            return conn.execute(select(*_FILES.c).where(_FILES.c.id == file_uuid)).first()
+        except SQLAlchemyError as exc:
+            self._raise_if_missing_digest_column(exc)
+            raise
 
     def _entry_from_row(self, row: Any) -> dict:
         mapping = row._mapping
@@ -387,6 +777,8 @@ class PostgresFileRegistryBackend(FileRegistry):
             "delete_on_cleanup": bool(mapping["delete_on_cleanup"]),
             "is_public": bool(mapping["is_public"]),
             "purpose": mapping["purpose"],
+            "physical_key": mapping["physical_key"],
+            "content_sha256": mapping.get("content_sha256"),
         }
 
     def _session_exists(self, conn: Any, session_uuid: uuid.UUID) -> bool:

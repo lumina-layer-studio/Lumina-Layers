@@ -5,22 +5,26 @@ vi.mock("../api/system", () => ({
   saveSettings: vi.fn(),
 }));
 
-vi.mock("../stores/generatedArtifactInvalidation", () => ({
-  invalidateGeneratedArtifacts: vi.fn(),
-  registerGeneratedArtifactInvalidator: vi.fn(),
-  captureGeneratedArtifactIdentity: vi.fn(
-    (deviceProfileId: string, buildPlateId: string) => ({
-      revision: 0,
-      deviceProfileId,
-      buildPlateId,
-    }),
-  ),
-  isGeneratedArtifactIdentityCurrent: vi.fn(() => true),
-  invalidatePreviewArtifacts: vi.fn(),
-  registerPreviewArtifactInvalidator: vi.fn(),
-  invalidateSingleItemDownload: vi.fn(),
-  registerSingleItemDownloadInvalidator: vi.fn(),
-}));
+vi.mock("../stores/generatedArtifactInvalidation", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../stores/generatedArtifactInvalidation")>();
+  return {
+    ...actual,
+    invalidateGeneratedArtifacts: vi.fn(),
+    registerGeneratedArtifactInvalidator: vi.fn(),
+    captureGeneratedArtifactIdentity: vi.fn(
+      (deviceProfileId: string, buildPlateId: string) => ({
+        revision: 0,
+        deviceProfileId,
+        buildPlateId,
+      }),
+    ),
+    isGeneratedArtifactIdentityCurrent: vi.fn(() => true),
+    invalidatePreviewArtifacts: vi.fn(),
+    registerPreviewArtifactInvalidator: vi.fn(),
+    invalidateSingleItemDownload: vi.fn(),
+    registerSingleItemDownloadInvalidator: vi.fn(),
+  };
+});
 
 vi.mock("../api/converter", () => ({
   fetchLutList: vi.fn(),

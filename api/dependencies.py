@@ -28,6 +28,8 @@ from api.file_registry import FileRegistry
 from api.session_store import SessionStore
 from api.worker_pool import WorkerPoolManager
 from config import WorkerPoolConfig
+from core.library.paths import is_library_disabled, resolve_library_root
+from core.library.store import LibraryStore
 
 
 _VALID_BACKENDS: tuple[str, ...] = ("memory", "postgres")
@@ -150,6 +152,97 @@ def get_file_registry() -> FileRegistry:
     FastAPI 依赖注入: 返回全局 FileRegistry 单例.
     """
     return file_registry
+
+
+_library_store_lock = __import__("threading").Lock()
+_library_store_cache: tuple[str, LibraryStore] | None = None
+
+
+def _raise_library_http_error(exc: Exception) -> None:
+    """Translate library domain errors into structured HTTP 400/409/503 responses (zero unhandled 500s)."""
+    from fastapi import HTTPException
+    from core.library.store import (
+        LibraryBoundaryError,
+        LibraryCorruptedError,
+        LibraryDisabledError,
+        LibraryError,
+        LibraryVersionIncompatibleError,
+        is_sqlite_corruption_error,
+    )
+
+    if isinstance(exc, LibraryVersionIncompatibleError):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "status": "error",
+                "code": "library_version_incompatible",
+                "recoverable": True,
+                "message": str(exc),
+                "recovery_hint": "请升级 Lumina Studio 至最新版本以访问或写入该作品库，或使用「另存为」保留当前作品。",
+            },
+        ) from exc
+    if isinstance(exc, LibraryDisabledError):
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "status": "error",
+                "code": "library_disabled",
+                "recoverable": True,
+                "message": str(exc),
+                "recovery_hint": "本地作品库已被配置禁用；如需恢复请重新启用或使用「另存为」。",
+            },
+        ) from exc
+    if isinstance(exc, LibraryBoundaryError):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "status": "error",
+                "code": "library_boundary_error",
+                "recoverable": True,
+                "message": str(exc),
+                "recovery_hint": "请检查作品库目录是否存在符号链接或越界路径，修复后重试。",
+            },
+        ) from exc
+    if isinstance(exc, (LibraryCorruptedError, LibraryError)) or is_sqlite_corruption_error(exc):
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "status": "error",
+                "code": "library_corrupted",
+                "recoverable": True,
+                "message": str(exc),
+                "recovery_hint": "本地作品库 library.json 或索引已损坏且已保留现场未覆盖；请备份并修复/移走损坏文件，或使用「另存为」紧急保存当前作品。",
+            },
+        ) from exc
+    raise exc
+
+
+def get_library_store() -> LibraryStore | None:
+    """FastAPI dependency: return the local LibraryStore or None when disabled.
+    FastAPI 依赖注入：返回本地作品库实例；当显式禁用时返回 None。
+
+    Live-checks library.json metadata on every request (even when cached) and
+    converts corrupted metadata, disabled config, or incompatible schema versions
+    into structured actionable HTTP 503/409 responses instead of unhandled 500s.
+    """
+    global _library_store_cache
+    if is_library_disabled():
+        return None
+    root = str(resolve_library_root())
+    with _library_store_lock:
+        if _library_store_cache is not None and _library_store_cache[0] == root:
+            store = _library_store_cache[1]
+            try:
+                store.validate_live_metadata(require_writable=False)
+            except Exception as exc:
+                _raise_library_http_error(exc)
+            return store
+        try:
+            store = LibraryStore(root)
+        except Exception as exc:
+            _raise_library_http_error(exc)
+        _library_store_cache = (root, store)
+        return store
 
 
 def get_worker_pool() -> WorkerPoolManager:

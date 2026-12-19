@@ -30,6 +30,7 @@ export interface ProjectFileEntry {
 }
 export interface NativeProjectOpen {
   requestId?: string;
+  workId?: string;
   state: string;
   error?: string;
   result?: { bytes: Uint8Array; path: string };
@@ -49,7 +50,7 @@ interface NativeProjects {
   onOpen(listener: (value: NativeProjectOpen) => void): () => void;
 }
 export const nativeProjects = (window as unknown as { electronAPI?: { projects?: NativeProjects } }).electronAPI?.projects;
-export interface OpenedProjectFile { bytes: Uint8Array; entry?: ProjectFileEntry; requestId?: string; handle?: ProjectFileHandle }
+export interface OpenedProjectFile { bytes: Uint8Array; entry?: ProjectFileEntry; requestId?: string; workId?: string; handle?: ProjectFileHandle }
 
 async function database(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -82,7 +83,11 @@ export async function updateProjectFile(entry: ProjectFileEntry, change: "pin" |
 export function nativeOpenedFile(value: NativeProjectOpen): OpenedProjectFile | null {
   if (value.state === "cancelled") return null;
   if (value.state !== "opening" || !value.result?.bytes) throw new Error(value.error || "Project file could not be opened");
-  return { bytes: new Uint8Array(value.result.bytes), requestId: value.requestId };
+  return {
+    bytes: new Uint8Array(value.result.bytes),
+    requestId: value.requestId,
+    ...(typeof value.workId === "string" && value.workId.trim() ? { workId: value.workId.trim() } : {}),
+  };
 }
 export async function pickProject(): Promise<OpenedProjectFile | null> {
   if (nativeProjects) return nativeOpenedFile(await nativeProjects.open(newProjectIdentity()));
@@ -160,11 +165,17 @@ export async function prepareProjectSave(entry: ProjectFileEntry | null, saveAs:
   if (handle && await handle.requestPermission({ mode: "readwrite" }) !== "granted") throw new Error("Write access to this project file was denied");
   return handle;
 }
-export async function saveProjectFile(snapshot: ProjectSnapshot, entry: ProjectFileEntry | null, saveAs: boolean, handle?: ProjectFileHandle): Promise<{ persisted: boolean; entry: ProjectFileEntry } | null> {
+export async function saveProjectFile(snapshot: ProjectSnapshot, entry: ProjectFileEntry | null, saveAs: boolean, handle?: ProjectFileHandle, workId?: string | null): Promise<{ persisted: boolean; entry: ProjectFileEntry } | null> {
   const bytes = await serializeProject(snapshot);
   const suggestedName = `${snapshot.manifest.name.replace(/[\\/:*?"<>|]/g, "-") || "Untitled"}.lum`;
   if (nativeProjects) {
-    const result = await nativeProjects.save({ bytes, fileEntryId: saveAs ? undefined : entry?.fileEntryId, suggestedName, metadata: await metadata(snapshot) });
+    const meta = await metadata(snapshot);
+    const result = await nativeProjects.save({
+      bytes,
+      fileEntryId: saveAs ? undefined : entry?.fileEntryId,
+      suggestedName,
+      metadata: workId ? { ...meta, workId } : meta,
+    });
     if (result.state === "cancelled") return null;
     if (result.state !== "saved" || !result.entry) throw new Error("Project could not be saved");
     return { persisted: true, entry: result.entry };

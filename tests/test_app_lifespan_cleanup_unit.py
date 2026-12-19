@@ -39,10 +39,20 @@ def test_cleanup_pass_reclaims_registry_files_for_expired_closing_session() -> N
 
         file_id = registry.register_path(session_id, registry_path, "preview.glb")
 
-        def _remove(path: str) -> None:
+        blocked_ino = os.stat(blocked_path).st_ino
+
+        def _remove(path: str, *, dir_fd: int | None = None) -> None:
             if path == blocked_path:
                 raise PermissionError("locked")
-            os.unlink(path)
+            if dir_fd is not None:
+                try:
+                    if os.stat(path, dir_fd=dir_fd, follow_symlinks=False).st_ino == blocked_ino:
+                        raise PermissionError("locked")
+                except FileNotFoundError:
+                    pass
+                os.unlink(path, dir_fd=dir_fd)
+            else:
+                os.unlink(path)
 
         with patch("api.session_store.time.time", return_value=111.0), patch(
             "api.session_store.os.remove",
@@ -76,12 +86,15 @@ def test_cleanup_pass_reclaims_registry_files_for_retired_session_after_close_ro
         file_id = registry.register_path(session_id, registry_path, "result.3mf")
         attempts = 0
 
-        def _remove(path: str) -> None:
+        def _remove(path: str, *, dir_fd: int | None = None) -> None:
             nonlocal attempts
             attempts += 1
-            if path == registry_path and attempts == 1:
+            if (path == registry_path or dir_fd is not None) and attempts == 1:
                 raise PermissionError("locked")
-            os.unlink(path)
+            if dir_fd is not None:
+                os.unlink(path, dir_fd=dir_fd)
+            else:
+                os.unlink(path)
 
         with patch("api.file_registry.os.remove", side_effect=_remove):
             response = client.post("/api/session/close", json={"session_id": session_id})

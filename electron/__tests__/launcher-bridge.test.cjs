@@ -1789,3 +1789,96 @@ test('R18 P1 & P2: receipt-only flush is detected, bounded by timeoutMs, and dup
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('R19 N3: flushPendingWrites drains late terminal receipts enqueued during in-flight quit flush', async () => {
+  const { createProjectsHost } = require('../projects.cjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-r19-n3-'));
+  const realOpen = fs.promises.open;
+  try {
+    const appData = path.join(tmp, 'appData');
+    fs.mkdirSync(appData, { recursive: true });
+    const runtimeKey = 'rk-r19-n3';
+    const env = {
+      LUMINA_MANAGED_RUNTIME: '1',
+      LUMINA_MANAGED_RUNTIME_KEY: runtimeKey,
+      LUMINA_MANAGED_USER_DATA: appData,
+      LUMINA_LIBRARY_ROOT: path.join(tmp, 'library', 'v1'),
+    };
+    const fakeIpc = { handle() {} };
+    const fakeWin = {
+      isDestroyed: () => false,
+      webContents: { send() {}, once() {}, removeListener() {} },
+    };
+
+    const fakeApp = { getPath: () => appData, on() {} };
+    const launcherHost = createLauncherBridgeHost({
+      app: fakeApp,
+      ipcMain: fakeIpc,
+      dialog: {},
+      getWindow: () => fakeWin,
+      getTrustedUrl: () => 'http://127.0.0.1:4187/',
+      env,
+    });
+    const projectsHost = createProjectsHost({
+      app: fakeApp,
+      ipcMain: fakeIpc,
+      dialog: {},
+      getWindow: () => fakeWin,
+      getTrustedUrl: () => 'http://127.0.0.1:4187/',
+      env,
+      getInstanceId: () => launcherHost.instanceId,
+      getLibraryId: () => launcherHost.getLibraryId(),
+    });
+
+    const reqId = '11111111-2222-4333-8444-555555555555';
+    const receiptPath = path.join(appData, 'projects', 'open-requests', `${reqId}.json`);
+    let blockedFirstWrite = false;
+    let releaseFirstWrite;
+    const firstWriteEntered = new Promise((resolve) => {
+      fs.promises.open = async (targetPath, ...rest) => {
+        if (!blockedFirstWrite && typeof targetPath === 'string' && targetPath.includes('.staging')) {
+          blockedFirstWrite = true;
+          resolve();
+          await new Promise((done) => {
+            releaseFirstWrite = done;
+          });
+        }
+        return realOpen.call(fs.promises, targetPath, ...rest);
+      };
+    });
+
+    // Emit initial 'opening' receipt, which blocks inside its .staging write
+    projectsHost.broker.emit('state', { requestId: reqId, state: 'opening' });
+    await firstWriteEntered;
+    assert.equal(projectsHost.hasPendingReceipts(), true);
+
+    // Start quit flush while 'opening' is blocked
+    const flushPromise = launcherHost.flushPendingWrites({
+      timeoutMs: 5500,
+      extraFlushers: [
+        {
+          flush: () => projectsHost.flushReceipts(),
+          hasPending: () => projectsHost.hasPendingReceipts(),
+        },
+      ],
+      onError: () => {},
+    });
+
+    // Enqueue terminal 'opened' receipt AFTER quit flush has already started
+    projectsHost.broker.emit('state', { requestId: reqId, state: 'opened' });
+
+    // Release the first blocked write; flush must NOT return until 'opened' is also persisted
+    releaseFirstWrite();
+    const res = await flushPromise;
+    assert.equal(res.ok, true, `Expected flush ok=true, got failures: ${res.failures.map((e) => e.message).join('; ')}`);
+    assert.equal(res.timedOut, false);
+    assert.equal(projectsHost.hasPendingReceipts(), false);
+    assert.equal(launcherHost.hasPendingWrites(), false);
+
+    const persisted = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+    assert.equal(persisted.state, 'opened', `Expected final persisted state 'opened', got '${persisted.state}'`);
+  } finally {
+    fs.promises.open = realOpen;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

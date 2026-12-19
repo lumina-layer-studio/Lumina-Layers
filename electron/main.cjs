@@ -1350,7 +1350,12 @@ app.on("before-quit", (event) => {
     void launcherBridge
       .flushPendingWrites({
         timeoutMs: 5500,
-        extraFlushers: [() => projectsHost.flushReceipts()],
+        extraFlushers: [
+          {
+            flush: () => projectsHost.flushReceipts(),
+            hasPending: () => projectsHost.hasPendingReceipts(),
+          },
+        ],
         onError: (err) => logErr(`Pending library write flush error before quit: ${err?.message || err}`),
       })
       .then((result) => {

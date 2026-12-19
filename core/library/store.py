@@ -269,6 +269,10 @@ class LibraryTransientConflictError(LibraryObjectConflictError):
     """Raised when an object is transiently owned by another live writer and should be retried."""
 
 
+class LibrarySourceReplacedError(LibraryObjectConflictError):
+    """Raised when a leased source file's content digest or physical identity changed before commit."""
+
+
 @dataclass(frozen=True)
 class DeliveryRecordResult:
     """Result returned after committing a managed or external delivery."""
@@ -1117,7 +1121,7 @@ class LibraryStore:
         # tampered SQLite library_id / schema_version / min_reader_version / min_writer_version
         # are detected immediately even on cached stores (returning structured 503/409, never 200/500).
         if getattr(self, "_db_identity", None) is not None or self.db_path.exists():
-            conn = self._connect(_BUSY_TIMEOUT_MS)
+            conn = self._connect(_BUSY_TIMEOUT_MS, read_only=True)
             try:
                 self._validate_sqlite_meta_conn(
                     conn,
@@ -1167,7 +1171,7 @@ class LibraryStore:
     def _assert_write_permitted(self) -> None:
         """Verify write version compatibility in both library.json and SQLite BEFORE any file writes."""
         self.validate_live_metadata(require_writable=True)
-        conn = self._connect(_BUSY_TIMEOUT_MS)
+        conn = self._connect(_BUSY_TIMEOUT_MS, read_only=True)
         try:
             self._assert_writer_version_conn(conn)
             self._assert_reader_version_conn(conn)
@@ -1288,18 +1292,18 @@ class LibraryStore:
                     writer_compatible = True
                     if not allow_create:
                         try:
-                            row = conn.execute(
-                                "SELECT value FROM library_meta WHERE key = 'min_writer_version'"
-                            ).fetchone()
-                            if row is not None:
-                                parsed_min_writer = self._parse_sqlite_version_int(
-                                    str(row["value"]),
-                                    key="min_writer_version",
-                                )
-                                if parsed_min_writer > SUPPORTED_WRITER_VERSION:
-                                    writer_compatible = False
-                        except (sqlite3.OperationalError, LibraryCorruptedError):
-                            pass
+                            self._validate_sqlite_meta_conn(
+                                conn,
+                                require_writable=True,
+                                expected_library_id=getattr(self, "library_id", None),
+                                allow_uninitialized=True,
+                            )
+                        except (
+                            LibraryVersionIncompatibleError,
+                            LibraryCorruptedError,
+                            sqlite3.OperationalError,
+                        ):
+                            writer_compatible = False
                     if writer_compatible:
                         conn.execute("PRAGMA journal_mode = WAL;")
                         conn.execute("PRAGMA synchronous = FULL;")
@@ -1512,7 +1516,7 @@ class LibraryStore:
                     allow_uninitialized=False,
                 )
                 try:
-                    self.validate_live_metadata(require_writable=True)
+                    self._validate_library_json_only(require_writable=True)
                     self._validate_sqlite_meta_conn(
                         conn,
                         require_writable=True,
@@ -2648,6 +2652,7 @@ class LibraryStore:
         dispatch_state: str = "saved",
         source_name: str | None = None,
         source_fd: int | None = None,
+        expected_source_sha256: str | None = None,
         _already_claimed: bool = False,
         _precomputed_staging: tuple[Path, str, int] | None = None,
     ) -> DeliveryRecordResult:
@@ -2680,6 +2685,7 @@ class LibraryStore:
                 dispatch_state=dispatch_state,
                 source_name=source_name,
                 source_fd=source_fd,
+                expected_source_sha256=expected_source_sha256,
                 precomputed_staging=_precomputed_staging,
                 wait_for_publishing_s=0.0,
             )
@@ -2709,6 +2715,7 @@ class LibraryStore:
                 dispatch_state=dispatch_state,
                 source_name=source_name,
                 source_fd=source_fd,
+                expected_source_sha256=expected_source_sha256,
                 precomputed_staging=_precomputed_staging,
                 wait_for_publishing_s=2.0,
             )
@@ -2783,6 +2790,7 @@ class LibraryStore:
         source_name: str | None,
         precomputed_staging: tuple[Path, str, int] | None,
         source_fd: int | None = None,
+        expected_source_sha256: str | None = None,
         wait_for_publishing_s: float = 2.0,
     ) -> DeliveryRecordResult:
         src = Path(source_path).resolve()
@@ -2830,6 +2838,10 @@ class LibraryStore:
                             )
                         self._assert_pending_consistent_with_committed(existing, prior_pending)
                     src_sha, _ = _hash_open_fd(src_fd)
+                    if expected_source_sha256 is not None and src_sha != expected_source_sha256:
+                        raise LibrarySourceReplacedError(
+                            f"op_id {resolved_op_id} source file digest changed before retry verification"
+                        )
                     post_src_st = os.fstat(src_fd)
                     if (
                         (post_src_st.st_dev, post_src_st.st_ino) != (src_st.st_dev, src_st.st_ino)
@@ -3173,6 +3185,21 @@ class LibraryStore:
                             root=self.root,
                             dest_identity=staging_dir_id,
                         )
+                        if expected_source_sha256 is not None:
+                            post_copy_st = os.fstat(src_fd)
+                            if (
+                                sha256 != expected_source_sha256
+                                or (post_copy_st.st_dev, post_copy_st.st_ino) != (src_st.st_dev, src_st.st_ino)
+                            ):
+                                if prior_pending_id is None and owned_pending_id is not None:
+                                    try:
+                                        self._remove_pending_record(resolved_op_id)
+                                    except Exception:
+                                        pass
+                                raise LibrarySourceReplacedError(
+                                    f"op_id {resolved_op_id} source file content changed during staging "
+                                    f"(expected {expected_source_sha256[:12]}, got {sha256[:12]})"
+                                )
                         # P0-2: If this op_id already had a frozen digest A (re-staging after missing staging),
                         # verify the copied candidate matches A byte-for-byte BEFORE publishing or touching pending!
                         if frozen_expected_sha is not None:

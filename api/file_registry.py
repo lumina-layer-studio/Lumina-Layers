@@ -1,3 +1,4 @@
+import errno
 import logging
 import os
 import stat
@@ -9,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator, Optional, Tuple
 
-from api.file_paths import physical_file_key
+from api.file_paths import compute_fd_sha256, compute_file_sha256, physical_file_key
 from config import MATERIALS_DIR, TEMP_DIR
 from core.library.paths import is_protected_library_path
 
@@ -18,16 +19,21 @@ _TRASH_DIR_LOCK = threading.Lock()
 
 
 class FileIdentityMismatchError(FileNotFoundError):
-    """Raised when a registered file path was replaced by a different physical file."""
+    """Raised when a registered file path was replaced or modified in place."""
+
+
+class SourceFileUnreadableError(PermissionError):
+    """Raised when a registered source file cannot be opened due to permissions."""
 
 
 @dataclass(frozen=True)
 class BoundReadLease:
-    """Verified read-lease handle bound to the opened file descriptor and physical key."""
+    """Verified read-lease handle bound to the opened file descriptor, physical key, and content digest."""
 
     path: str
     physical_key: str
     fd: int | None = None
+    content_sha256: str | None = None
 
 
 def _write_all(fd: int, data: bytes) -> None:
@@ -76,10 +82,12 @@ class FileRegistry:
         key = self._path_key(path)
         with self._path_lock(key), self._lock:
             self._require_current_file(path, key)
+            content_sha256 = compute_file_sha256(path, expected_key=key)
             self._path_references[key] = self._path_references.get(key, 0) + 1
             self._registry[file_id] = {
                 "path": path,
                 "_path_key": key,
+                "content_sha256": content_sha256,
                 "filename": filename,
                 "session_id": session_id,
                 "created_at": now,
@@ -532,24 +540,37 @@ class FileRegistry:
         *,
         file_id: str | None = None,
         expected_key: str | None = None,
+        expected_sha256: str | None = None,
     ) -> Iterator[BoundReadLease]:
         """Hold a transient read lease on *path* so concurrent cleanups defer unlinking.
 
-        When *file_id* or *expected_key* is supplied, binds the lease to the originally
-        registered physical identity and an opened read-only file descriptor so a
-        same-name replacement or concurrent cleanup cannot silently swap the payload.
+        When *file_id*, *expected_key*, or *expected_sha256* is supplied, binds the lease
+        to the originally registered physical identity, content digest, and an opened
+        read-only file descriptor so a same-name replacement, in-place overwrite, or
+        concurrent cleanup cannot silently swap the payload.
         """
+        effective_sha256 = expected_sha256
         if file_id is not None:
             with self._lock:
                 entry = self._registry.get(file_id)
                 if entry is None:
                     raise FileNotFoundError(f"Registered file {file_id} is no longer available")
                 registered_key = entry["_path_key"]
+                registered_sha256 = entry.get("content_sha256")
             if expected_key is not None and registered_key != expected_key:
                 raise FileIdentityMismatchError(
                     f"Registered file {file_id} physical identity mismatch"
                 )
+            if (
+                expected_sha256 is not None
+                and registered_sha256 is not None
+                and registered_sha256 != expected_sha256
+            ):
+                raise FileIdentityMismatchError(
+                    f"Registered file {file_id} content digest mismatch"
+                )
             key = registered_key
+            effective_sha256 = registered_sha256 or expected_sha256
         elif expected_key is not None:
             key = expected_key
         else:
@@ -565,10 +586,27 @@ class FileRegistry:
                     raise FileIdentityMismatchError(
                         f"Registered file {file_id} changed identity before read lease"
                     )
+                current_sha256 = current.get("content_sha256")
+                if effective_sha256 is not None and current_sha256 is not None and current_sha256 != effective_sha256:
+                    raise FileIdentityMismatchError(
+                        f"Registered file {file_id} changed digest before read lease"
+                    )
+                if effective_sha256 is None:
+                    effective_sha256 = current_sha256
             open_flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
             try:
                 bound_fd = os.open(path, open_flags)
             except FileNotFoundError:
+                raise
+            except OSError as exc:
+                if isinstance(exc, PermissionError) or exc.errno in (errno.EACCES, errno.EPERM):
+                    if key.startswith("inode:") and self._path_key(path) != key:
+                        raise FileIdentityMismatchError(
+                            f"Source file at {path} was replaced by an unreadable file"
+                        ) from exc
+                    raise SourceFileUnreadableError(
+                        f"Source file at {path} is not readable"
+                    ) from exc
                 raise
             try:
                 st = os.fstat(bound_fd)
@@ -579,6 +617,22 @@ class FileRegistry:
                         f"Source file at {path} was replaced before read lease"
                     )
                 self._require_current_file(path, key)
+                if effective_sha256 is not None:
+                    try:
+                        actual_sha256 = compute_fd_sha256(bound_fd)
+                    except ValueError as exc:
+                        raise FileIdentityMismatchError(
+                            f"Source file at {path} changed while verifying digest"
+                        ) from exc
+                    if actual_sha256 != effective_sha256:
+                        raise FileIdentityMismatchError(
+                            f"Source file at {path} was modified in place before read lease"
+                        )
+                    post_st = os.fstat(bound_fd)
+                    if key.startswith("inode:") and f"inode:{post_st.st_dev}:{post_st.st_ino}" != key:
+                        raise FileIdentityMismatchError(
+                            f"Source file at {path} physical identity changed after digest check"
+                        )
             except BaseException:
                 try:
                     os.close(bound_fd)
@@ -588,7 +642,12 @@ class FileRegistry:
                 raise
             self._path_references[key] = self._path_references.get(key, 0) + 1
         try:
-            yield BoundReadLease(path=path, physical_key=key, fd=bound_fd)
+            yield BoundReadLease(
+                path=path,
+                physical_key=key,
+                fd=bound_fd,
+                content_sha256=effective_sha256,
+            )
         finally:
             if bound_fd is not None:
                 try:

@@ -1167,7 +1167,7 @@ def test_r18_p1_slicer_and_archive_reject_same_name_replacement_with_409_never_s
     app.include_router(lib_router.router)
     app.dependency_overrides[deps.get_file_registry] = lambda: registry
     app.dependency_overrides[deps.get_library_store] = lambda: store
-    client = TestClient(app, raise_server_exceptions=False)
+    client = TestClient(app, raise_server_exceptions=True)
 
     op_launch = str(uuid.uuid4())
     r_launch = client.post(
@@ -1277,7 +1277,7 @@ def test_r18_p1_slicer_and_archive_return_410_never_500_when_registry_cleared_be
     app.include_router(lib_router.router)
     app.dependency_overrides[deps.get_file_registry] = lambda: registry
     app.dependency_overrides[deps.get_library_store] = lambda: store
-    client = TestClient(app, raise_server_exceptions=False)
+    client = TestClient(app, raise_server_exceptions=True)
 
     r_launch = client.post(
         "/api/slicer/launch",
@@ -1337,3 +1337,374 @@ def test_r18_p2_cold_start_high_min_writer_version_preserves_delete_journal_mode
     with sqlite3.connect(f"{db_path.absolute().as_uri()}?mode=ro", uri=True) as conn:
         mode_after_reconcile = str(conn.execute("PRAGMA journal_mode;").fetchone()[0]).lower()
     assert mode_after_reconcile == "delete", f"Rejected write must not switch journal_mode to WAL (got {mode_after_reconcile})"
+
+
+def _make_equal_length_valid_3mf_pair() -> tuple[bytes, bytes]:
+    """Create two distinct, valid 3MF ZIP payloads with identical byte length."""
+    import io
+    import zipfile
+
+    buf_a = io.BytesIO()
+    with zipfile.ZipFile(buf_a, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("[Content_Types].xml", "<Types/>")
+        zf.writestr("3D/3dmodel.model", "<model>PAYLOAD_AAAA_1111</model>")
+    buf_b = io.BytesIO()
+    with zipfile.ZipFile(buf_b, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("[Content_Types].xml", "<Types/>")
+        zf.writestr("3D/3dmodel.model", "<model>PAYLOAD_BBBB_2222</model>")
+    bytes_a = buf_a.getvalue()
+    bytes_b = buf_b.getvalue()
+    assert len(bytes_a) == len(bytes_b)
+    assert hashlib.sha256(bytes_a).hexdigest() != hashlib.sha256(bytes_b).hexdigest()
+    return bytes_a, bytes_b
+
+
+def _make_pre_006_pg_compat_registry(db_path: Path):
+    """Build a PostgresFileRegistryBackend on a pre-006 SQLite schema to verify smooth column backfill."""
+    pytest.importorskip("sqlalchemy")
+    from sqlalchemy import create_engine, text
+    from api.file_registry_postgres import PostgresFileRegistryBackend
+
+    engine = create_engine(f"sqlite:///{db_path}")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                CREATE TABLE sessions (id TEXT PRIMARY KEY);
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE files (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT,
+                    owner_id TEXT,
+                    storage_kind TEXT NOT NULL,
+                    storage_key TEXT NOT NULL,
+                    physical_path TEXT,
+                    physical_key TEXT,
+                    pending_unlinks JSON,
+                    filename TEXT NOT NULL,
+                    lifecycle TEXT NOT NULL,
+                    delete_on_cleanup BOOLEAN NOT NULL,
+                    is_public BOOLEAN NOT NULL,
+                    purpose TEXT,
+                    created_at TIMESTAMP NOT NULL,
+                    expires_at TIMESTAMP,
+                    ttl_seconds INTEGER
+                );
+                """
+            )
+        )
+    return PostgresFileRegistryBackend(engine=engine)
+
+
+@pytest.mark.parametrize("backend_kind", ["memory", "postgres_compat"])
+def test_r19_n1_in_place_same_inode_overwrite_rejected_memory_and_pg_compat(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    backend_kind: str,
+) -> None:
+    """R19 N1: Same-path, same-inode equal-length in-place overwrite with valid 3MF B
+    must be rejected with HTTP 409 source_file_replaced on both launch and archive,
+    and on both memory and Postgres-compatible registries, while control and after-open
+    rename still deliver A."""
+    import api.dependencies as deps
+    import api.routers.library as lib_router
+    import api.routers.slicer as slicer_router
+    from api.file_registry import FileRegistry
+    from core.slicer import DetectedSlicer
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    out_dir = tmp_path / "output"
+    out_dir.mkdir(parents=True)
+    wc_dir = tmp_path / "wc"
+    wc_dir.mkdir(parents=True)
+    lib_root = tmp_path / "lib" / "v1"
+    cache_root = tmp_path / "cache"
+    store = LibraryStore(lib_root, cache_root=cache_root)
+
+    if backend_kind == "memory":
+        registry: FileRegistry = FileRegistry()
+    else:
+        registry = _make_pre_006_pg_compat_registry(tmp_path / "pg_compat.sqlite3")
+        assert registry._has_content_sha256_col is True
+
+    monkeypatch.setattr(slicer_router, "OUTPUT_DIR", str(out_dir))
+    monkeypatch.setattr(slicer_router, "SLICER_WORKING_COPY_DIR", str(wc_dir))
+    monkeypatch.setattr(lib_router, "SLICER_WORKING_COPY_DIR", str(wc_dir))
+    monkeypatch.setattr(
+        slicer_router,
+        "resolve_available_slicers",
+        lambda sid, spath=None: ([DetectedSlicer(id="bambu_studio", display_name="Bambu Studio", exe_path="/bin/true", source="detected")], True),
+    )
+
+    launched_digests: list[str] = []
+
+    def _fake_launch(slicer_id: str, file_path: str, custom_path=None):
+        launched_digests.append(hashlib.sha256(Path(file_path).read_bytes()).hexdigest())
+        return True, "launched"
+
+    monkeypatch.setattr(slicer_router, "launch_slicer", _fake_launch)
+
+    bytes_a, bytes_b = _make_equal_length_valid_3mf_pair()
+    sha_a = hashlib.sha256(bytes_a).hexdigest()
+
+    app = FastAPI()
+    app.include_router(slicer_router.router)
+    app.include_router(lib_router.router)
+    app.dependency_overrides[deps.get_file_registry] = lambda: registry
+    app.dependency_overrides[deps.get_library_store] = lambda: store
+    client = TestClient(app, raise_server_exceptions=True)
+
+    orig_resolve = slicer_router.resolve_output_artifact_source
+
+    # 1) In-place equal-length overwrite after resolve and before read_lease -> 409 on both endpoints
+    for endpoint_kind in ("launch", "archive"):
+        target = out_dir / f"inplace_{backend_kind}_{endpoint_kind}.3mf"
+        target.write_bytes(bytes_a)
+        pre_st = target.stat()
+        fid = registry.register_path(session_id=f"s-{backend_kind}-{endpoint_kind}", path=str(target), filename=target.name)
+
+        def _overwrite_in_place(*args, _p=target, **kwargs):
+            res = orig_resolve(*args, **kwargs)
+            with open(_p, "r+b") as fh:
+                fh.seek(0)
+                fh.write(bytes_b)
+                fh.flush()
+            post_st = _p.stat()
+            assert (post_st.st_dev, post_st.st_ino) == (pre_st.st_dev, pre_st.st_ino)
+            assert post_st.st_size == pre_st.st_size
+            return res
+
+        monkeypatch.setattr(slicer_router, "resolve_output_artifact_source", _overwrite_in_place)
+        monkeypatch.setattr(lib_router, "resolve_output_artifact_source", _overwrite_in_place)
+
+        op_id = str(uuid.uuid4())
+        if endpoint_kind == "launch":
+            resp = client.post(
+                "/api/slicer/launch",
+                json={"slicer_id": "bambu_studio", "download_url": f"/api/files/{fid}", "op_id": op_id},
+            )
+        else:
+            resp = client.post(
+                "/api/library/deliveries/archive",
+                json={"download_url": f"/api/files/{fid}", "op_id": op_id},
+            )
+        assert resp.status_code == 409, f"{backend_kind}/{endpoint_kind}: expected 409, got {resp.status_code}: {resp.text}"
+        assert resp.json().get("code") == "source_file_replaced"
+        assert store.get_delivery(op_id) is None
+        assert launched_digests == []
+
+    # 2) Restore normal resolve: control and after-open atomic rename still deliver A
+    monkeypatch.setattr(slicer_router, "resolve_output_artifact_source", orig_resolve)
+    monkeypatch.setattr(lib_router, "resolve_output_artifact_source", orig_resolve)
+
+    ctrl = out_dir / f"ctrl_{backend_kind}.3mf"
+    ctrl.write_bytes(bytes_a)
+    fid_ctrl = registry.register_path(session_id=f"s-ctrl-{backend_kind}", path=str(ctrl), filename=ctrl.name)
+    op_ctrl = str(uuid.uuid4())
+    resp_ctrl = client.post(
+        "/api/slicer/launch",
+        json={"slicer_id": "bambu_studio", "download_url": f"/api/files/{fid_ctrl}", "op_id": op_ctrl},
+    )
+    assert resp_ctrl.status_code == 200, resp_ctrl.text
+    assert launched_digests == [sha_a]
+    assert store.get_delivery(op_ctrl) is not None
+
+    # 3) Disabled library branch: in-place overwrite inside read_lease before copy -> 409 and temp copy removed
+    app.dependency_overrides[deps.get_library_store] = lambda: None
+    disabled_target = out_dir / f"disabled_inplace_{backend_kind}.3mf"
+    disabled_target.write_bytes(bytes_a)
+    fid_dis = registry.register_path(session_id=f"s-dis-{backend_kind}", path=str(disabled_target), filename=disabled_target.name)
+    import shutil
+
+    orig_copyfileobj = shutil.copyfileobj
+
+    def _mutate_during_copy(fsrc, fdst, *args, **kwargs):
+        with open(disabled_target, "r+b") as fh:
+            fh.seek(0)
+            fh.write(bytes_b)
+            fh.flush()
+        fsrc.seek(0)
+        return orig_copyfileobj(fsrc, fdst, *args, **kwargs)
+
+    monkeypatch.setattr(slicer_router.shutil, "copyfileobj", _mutate_during_copy)
+    before_wc = set(wc_dir.iterdir())
+    resp_dis = client.post(
+        "/api/slicer/launch",
+        json={"slicer_id": "bambu_studio", "download_url": f"/api/files/{fid_dis}", "op_id": str(uuid.uuid4())},
+    )
+    assert resp_dis.status_code == 409, f"disabled launch expected 409, got {resp_dis.status_code}: {resp_dis.text}"
+    assert resp_dis.json().get("code") == "source_file_replaced"
+    assert set(wc_dir.iterdir()) == before_wc
+    if backend_kind != "memory":
+        registry.dispose()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX chmod 000 permission test")
+def test_r19_n2_unreadable_source_file_returns_409_never_500(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R19 N2: Revoking read permission (chmod 000) or replacing with a 000 file after resolve
+    must map to structured HTTP 409 (never 500) on both slicer/launch and library/deliveries/archive."""
+    import api.dependencies as deps
+    import api.routers.library as lib_router
+    import api.routers.slicer as slicer_router
+    from api.file_registry import FileRegistry
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("chmod 000 does not block root reads")
+
+    out_dir = tmp_path / "output"
+    out_dir.mkdir(parents=True)
+    lib_root = tmp_path / "lib" / "v1"
+    cache_root = tmp_path / "cache"
+    store = LibraryStore(lib_root, cache_root=cache_root)
+    registry = FileRegistry()
+    monkeypatch.setattr(slicer_router, "OUTPUT_DIR", str(out_dir))
+
+    bytes_a, bytes_b = _make_equal_length_valid_3mf_pair()
+    orig_resolve = slicer_router.resolve_output_artifact_source
+
+    app = FastAPI()
+    app.include_router(slicer_router.router)
+    app.include_router(lib_router.router)
+    app.dependency_overrides[deps.get_file_registry] = lambda: registry
+    app.dependency_overrides[deps.get_library_store] = lambda: store
+    client = TestClient(app, raise_server_exceptions=True)
+
+    for scenario in ("chmod_000", "replace_000"):
+        for endpoint_kind in ("launch", "archive"):
+            target = out_dir / f"{scenario}_{endpoint_kind}.3mf"
+            target.write_bytes(bytes_a)
+            fid = registry.register_path(session_id=f"s-{scenario}-{endpoint_kind}", path=str(target), filename=target.name)
+
+            def _inject(*args, _p=target, _sc=scenario, **kwargs):
+                res = orig_resolve(*args, **kwargs)
+                if _sc == "chmod_000":
+                    os.chmod(_p, 0o000)
+                else:
+                    locked = _p.with_suffix(".locked.3mf")
+                    locked.write_bytes(bytes_b)
+                    os.chmod(locked, 0o000)
+                    os.replace(locked, _p)
+                return res
+
+            monkeypatch.setattr(slicer_router, "resolve_output_artifact_source", _inject)
+            monkeypatch.setattr(lib_router, "resolve_output_artifact_source", _inject)
+            try:
+                if endpoint_kind == "launch":
+                    resp = client.post(
+                        "/api/slicer/launch",
+                        json={"slicer_id": "bambu_studio", "download_url": f"/api/files/{fid}", "op_id": str(uuid.uuid4())},
+                    )
+                else:
+                    resp = client.post(
+                        "/api/library/deliveries/archive",
+                        json={"download_url": f"/api/files/{fid}", "op_id": str(uuid.uuid4())},
+                    )
+                assert resp.status_code == 409, f"{scenario}/{endpoint_kind}: got {resp.status_code}: {resp.text}"
+                expected_code = "source_file_unreadable" if scenario == "chmod_000" else "source_file_replaced"
+                assert resp.json().get("code") == expected_code
+            finally:
+                if target.exists():
+                    os.chmod(target, 0o600)
+
+
+@pytest.mark.parametrize("field_kind", ["user_version", "schema_version"])
+def test_r19_n4_cold_start_high_user_or_schema_version_preserves_delete_journal_mode(
+    tmp_path: Path,
+    field_kind: str,
+) -> None:
+    """R19 N4: Cold-starting LibraryStore against an existing DB whose PRAGMA user_version
+    or library_meta.schema_version exceeds SUPPORTED_WRITER_VERSION must keep journal_mode=DELETE
+    unchanged and reject writes with LibraryVersionIncompatibleError."""
+    from core.library.store import LibraryVersionIncompatibleError
+
+    lib_root = tmp_path / f"lib_{field_kind}" / "v1"
+    cache_root = tmp_path / f"cache_{field_kind}"
+    store = LibraryStore(lib_root, cache_root=cache_root)
+    db_path = store.db_path
+    del store
+
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute("PRAGMA journal_mode = DELETE;")
+        if field_kind == "user_version":
+            conn.execute("PRAGMA user_version = 999;")
+        else:
+            conn.execute("UPDATE library_meta SET value = '999' WHERE key = 'schema_version';")
+        conn.commit()
+        mode_before = str(conn.execute("PRAGMA journal_mode;").fetchone()[0]).lower()
+    assert mode_before == "delete"
+
+    reopened = LibraryStore(lib_root, cache_root=cache_root)
+    with sqlite3.connect(f"{db_path.absolute().as_uri()}?mode=ro", uri=True) as conn:
+        mode_after_open = str(conn.execute("PRAGMA journal_mode;").fetchone()[0]).lower()
+    assert mode_after_open == "delete", f"{field_kind}: cold start switched journal_mode to {mode_after_open}"
+
+    with pytest.raises(LibraryVersionIncompatibleError):
+        reopened.reconcile_pending()
+    with sqlite3.connect(f"{db_path.absolute().as_uri()}?mode=ro", uri=True) as conn:
+        mode_after_reject = str(conn.execute("PRAGMA journal_mode;").fetchone()[0]).lower()
+    assert mode_after_reject == "delete", f"{field_kind}: rejected write switched journal_mode to {mode_after_reject}"
+
+
+def test_r19_n5_disabled_library_launch_copy_failure_no_double_close_ebadf(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R19 N5: When shutil.copyfileobj fails in the disabled-library _create_launch_copy branch,
+    ownership of dup_fd has already transferred to os.fdopen(closefd=True); no duplicate os.close
+    (EBADF) may occur and the caller's source_fd must remain open."""
+    import errno
+    import api.routers.slicer as slicer_router
+    from api.file_registry import FileRegistry
+
+    wc_dir = tmp_path / "wc"
+    wc_dir.mkdir(parents=True)
+    monkeypatch.setattr(slicer_router, "SLICER_WORKING_COPY_DIR", str(wc_dir))
+
+    src_file = tmp_path / "model.3mf"
+    bytes_a, _ = _make_equal_length_valid_3mf_pair()
+    src_file.write_bytes(bytes_a)
+    registry = FileRegistry()
+
+    close_errors: list[int] = []
+    real_close = os.close
+
+    def _tracking_close(fd: int) -> None:
+        try:
+            real_close(fd)
+        except OSError as exc:
+            if exc.errno is not None:
+                close_errors.append(exc.errno)
+            raise
+
+    def _failing_copy(fsrc, fdst, *args, **kwargs):
+        raise OSError("simulated disk full during copy")
+
+    monkeypatch.setattr(slicer_router.os, "close", _tracking_close)
+    monkeypatch.setattr(slicer_router.shutil, "copyfileobj", _failing_copy)
+
+    src_fd = os.open(str(src_file), os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    try:
+        with pytest.raises(OSError, match="simulated disk full"):
+            slicer_router._create_launch_copy(
+                str(src_file),
+                registry,
+                library_store=None,
+                asset_id=None,
+                source_fd=src_fd,
+            )
+        assert errno.EBADF not in close_errors, f"Duplicate os.close triggered EBADF: {close_errors}"
+        assert os.fstat(src_fd).st_size == len(bytes_a)
+        assert list(wc_dir.iterdir()) == []
+    finally:
+        real_close(src_fd)

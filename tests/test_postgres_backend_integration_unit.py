@@ -596,3 +596,46 @@ def test_queued_export_download_survives_session_retirement(backend, request, tm
                 if url := result.json().get(key):
                     registry.cleanup_file(url.rsplit("/", 1)[1])
     client.close()
+
+
+@pytest.mark.integration
+def test_postgres_file_registry_in_place_overwrite_and_unreadable_blocked(
+    postgres_engine: object,
+    tmp_path: Path,
+) -> None:
+    """PostgresFileRegistryBackend must reject same-inode in-place overwrites with
+    FileIdentityMismatchError and chmod 000 with SourceFileUnreadableError."""
+    from api.file_registry import FileIdentityMismatchError, SourceFileUnreadableError
+    from api.file_registry_postgres import PostgresFileRegistryBackend
+
+    registry = PostgresFileRegistryBackend(engine=postgres_engine)
+    target = tmp_path / "pg_inplace.3mf"
+    payload_a = b"PK\x03\x04_PAYLOAD_AAAA_1111"
+    payload_b = b"PK\x03\x04_PAYLOAD_BBBB_2222"
+    assert len(payload_a) == len(payload_b)
+    target.write_bytes(payload_a)
+
+    fid = registry.register_path(session_id="pg-n1-n2", path=str(target), filename="pg_inplace.3mf")
+    entry = registry.get_entry(fid)
+    assert entry is not None and entry.get("content_sha256") is not None
+
+    with open(target, "r+b") as fh:
+        fh.seek(0)
+        fh.write(payload_b)
+        fh.flush()
+
+    with pytest.raises(FileIdentityMismatchError):
+        with registry.read_lease(str(target), file_id=fid):
+            pass
+
+    if os.name != "nt" and (not hasattr(os, "geteuid") or os.geteuid() != 0):
+        target2 = tmp_path / "pg_unreadable.3mf"
+        target2.write_bytes(payload_a)
+        fid2 = registry.register_path(session_id="pg-n2", path=str(target2), filename="pg_unreadable.3mf")
+        os.chmod(target2, 0o000)
+        try:
+            with pytest.raises(SourceFileUnreadableError):
+                with registry.read_lease(str(target2), file_id=fid2):
+                    pass
+        finally:
+            os.chmod(target2, 0o600)

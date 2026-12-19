@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
 
 from api.dependencies import get_file_registry, get_library_store
-from api.file_registry import FileIdentityMismatchError, FileRegistry
+from api.file_registry import FileIdentityMismatchError, FileRegistry, SourceFileUnreadableError
 from api.local_origin_guard import require_local_app_origin
 from api.routers.slicer import (
     _safe_update_dispatch_state,
@@ -58,6 +58,7 @@ from core.library.store import (
     LibraryDisabledError,
     LibraryError,
     LibraryObjectConflictError,
+    LibrarySourceReplacedError,
     LibraryStore,
     LibraryVersionIncompatibleError,
 )
@@ -166,10 +167,12 @@ def archive_to_library(
 
     file_id = extract_file_id_from_download_url(request.download_url) if request.download_url else None
     expected_key: str | None = None
+    expected_sha256: str | None = None
     if file_id is not None:
         initial_entry = registry.get_entry(file_id)
         if initial_entry is not None:
             expected_key = initial_entry.get("_path_key") or initial_entry.get("physical_key")
+            expected_sha256 = initial_entry.get("content_sha256")
 
     source_path, validation_error = resolve_output_artifact_source(
         download_url=request.download_url,
@@ -198,6 +201,7 @@ def archive_to_library(
             source_path,
             file_id=file_id,
             expected_key=expected_key,
+            expected_sha256=expected_sha256,
         ) as lease:
             delivery = store.record_managed_delivery(
                 source_path,
@@ -216,8 +220,9 @@ def archive_to_library(
                 summary=request.summary,
                 dispatch_state="saved",
                 source_fd=lease.fd if lease is not None else None,
+                expected_source_sha256=lease.content_sha256 if lease is not None else expected_sha256,
             )
-    except FileIdentityMismatchError:
+    except (FileIdentityMismatchError, LibrarySourceReplacedError):
         return JSONResponse(
             status_code=409,
             content={
@@ -226,6 +231,17 @@ def archive_to_library(
                     message="源文件已被并发替换，请刷新后重试。",
                 ).model_dump(),
                 "code": "source_file_replaced",
+            },
+        )
+    except SourceFileUnreadableError:
+        return JSONResponse(
+            status_code=409,
+            content={
+                **LibraryDeliveryResponse(
+                    status="error",
+                    message="源文件当前不可读或权限已变更，请刷新或重新生成后重试。",
+                ).model_dump(),
+                "code": "source_file_unreadable",
             },
         )
     except FileNotFoundError:

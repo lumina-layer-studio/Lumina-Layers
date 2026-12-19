@@ -10,6 +10,7 @@ local filesystem.
 
 from __future__ import annotations
 
+import errno
 import os
 import socket
 import stat
@@ -20,10 +21,11 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator, Optional, Tuple
 
-from sqlalchemy import Boolean, CheckConstraint, Column, DateTime, Index, Integer, JSON, MetaData, Table, Text, delete, func, insert, or_, select, update
+from sqlalchemy import Boolean, CheckConstraint, Column, DateTime, Index, Integer, JSON, MetaData, Table, Text, delete, func, insert, inspect, or_, select, text, update
 from sqlalchemy.dialects import postgresql
 
-from api.file_registry import BoundReadLease, FileIdentityMismatchError, FileRegistry
+from api.file_paths import compute_fd_sha256, compute_file_sha256
+from api.file_registry import BoundReadLease, FileIdentityMismatchError, FileRegistry, SourceFileUnreadableError
 from api.postgres_db import create_engine_from_env
 from api.structured_logging import get_logger
 
@@ -41,6 +43,7 @@ _FILES = Table(
     Column("storage_key", Text, nullable=False),
     Column("physical_path", Text),
     Column("physical_key", Text),
+    Column("content_sha256", Text, nullable=True),
     Index("idx_files_physical_key", "physical_key"),
     Column("pending_unlinks", JSON),
     Index("idx_files_physical_path", "physical_path"),
@@ -79,8 +82,10 @@ class PostgresFileRegistryBackend(FileRegistry):
         self._local_pending_unlinks: dict[str, set[str]] = {}
         self._lease_ttl_seconds: int = 600
         self._lease_heartbeat_seconds: float = 60.0
+        self._has_content_sha256_col: bool = True
         if engine is not None:
             self._engine = engine
+            self._ensure_content_sha256_column()
             return
         try:
             self._engine = create_engine_from_env()
@@ -95,6 +100,39 @@ class PostgresFileRegistryBackend(FileRegistry):
                 },
             )
             raise
+        self._ensure_content_sha256_column()
+
+    def _ensure_content_sha256_column(self) -> None:
+        """Smoothly backfill ``files.content_sha256`` on pre-006 schemas when possible."""
+        try:
+            inspector = inspect(self._engine)
+            if not inspector.has_table("files"):
+                return
+            col_names = {col["name"] for col in inspector.get_columns("files")}
+            if "content_sha256" in col_names:
+                self._has_content_sha256_col = True
+                return
+            with self._engine.begin() as conn:
+                if conn.dialect.name == "postgresql":
+                    conn.execute(text("ALTER TABLE files ADD COLUMN IF NOT EXISTS content_sha256 TEXT"))
+                else:
+                    conn.execute(text("ALTER TABLE files ADD COLUMN content_sha256 TEXT"))
+            self._has_content_sha256_col = True
+        except Exception as exc:  # noqa: BLE001 — non-fatal compatibility fallback
+            _log.warning(
+                "Could not ensure files.content_sha256 column; falling back without persisted digest",
+                extra={
+                    "event": "postgres_file_registry_digest_column_fallback",
+                    "error_type": type(exc).__name__,
+                    "error_message": str(exc),
+                },
+            )
+            self._has_content_sha256_col = False
+
+    def _file_columns(self) -> tuple[Column[Any], ...]:
+        if self._has_content_sha256_col:
+            return tuple(_FILES.c)
+        return tuple(col for col in _FILES.c if col.name != "content_sha256")
 
     def register_path(
         self,
@@ -118,29 +156,31 @@ class PostgresFileRegistryBackend(FileRegistry):
             key = self._path_key(path)
             self._lock_path(conn, key)
             self._require_current_file(path, key)
+            content_sha256 = compute_file_sha256(path, expected_key=key)
             if not self._session_exists(conn, session_uuid):
                 session_uuid_for_fk = None
             else:
                 session_uuid_for_fk = session_uuid
-            conn.execute(
-                insert(_FILES).values(
-                    id=file_id,
-                    session_id=session_uuid_for_fk,
-                    owner_id=session_id,
-                    storage_kind="local",
-                    storage_key=path,
-                    physical_path=os.path.normcase(os.path.realpath(path)),
-                    physical_key=key,
-                    filename=filename,
-                    lifecycle=lifecycle,
-                    delete_on_cleanup=delete_on_cleanup,
-                    is_public=bool(is_public),
-                    purpose=purpose,
-                    created_at=now,
-                    expires_at=expires_at,
-                    ttl_seconds=ttl_seconds,
-                )
-            )
+            values: dict[str, Any] = {
+                "id": file_id,
+                "session_id": session_uuid_for_fk,
+                "owner_id": session_id,
+                "storage_kind": "local",
+                "storage_key": path,
+                "physical_path": os.path.normcase(os.path.realpath(path)),
+                "physical_key": key,
+                "filename": filename,
+                "lifecycle": lifecycle,
+                "delete_on_cleanup": delete_on_cleanup,
+                "is_public": bool(is_public),
+                "purpose": purpose,
+                "created_at": now,
+                "expires_at": expires_at,
+                "ttl_seconds": ttl_seconds,
+            }
+            if self._has_content_sha256_col:
+                values["content_sha256"] = content_sha256
+            conn.execute(insert(_FILES).values(**values))
         return str(file_id)
 
     def resolve(self, file_id: str) -> Optional[Tuple[str, str]]:
@@ -232,7 +272,7 @@ class PostgresFileRegistryBackend(FileRegistry):
         返回指定 session 拥有的所有条目的浅拷贝。
         """
         with self._engine.begin() as conn:
-            rows = conn.execute(select(_FILES).where(self._owner_clause(session_id))).all()
+            rows = conn.execute(select(*self._file_columns()).where(self._owner_clause(session_id))).all()
             return {str(row._mapping["id"]): self._entry_from_row(row) for row in rows}
 
     def cleanup_expired(self) -> int:
@@ -381,13 +421,15 @@ class PostgresFileRegistryBackend(FileRegistry):
         *,
         file_id: str | None = None,
         expected_key: str | None = None,
+        expected_sha256: str | None = None,
     ) -> Iterator[BoundReadLease]:
-        """Hold a cross-instance DB-backed read lease on *path* bound to its original physical key.
+        """Hold a cross-instance DB-backed read lease on *path* bound to its physical key and digest.
 
         Holds the PostgreSQL advisory lock across entry verification AND final unlinking,
         and renews ``expires_at`` via a background heartbeat so long reads never expire prematurely.
         """
         file_uuid: uuid.UUID | None = None
+        effective_sha256 = expected_sha256
         if file_id is not None:
             file_uuid = self._file_uuid_or_none(file_id)
             if file_uuid is None:
@@ -397,11 +439,21 @@ class PostgresFileRegistryBackend(FileRegistry):
             if row is None:
                 raise FileNotFoundError(f"Registered file {file_id} is no longer available")
             registered_key = row.physical_key or self._path_key(str(row._mapping["storage_key"]))
+            registered_sha256 = row._mapping.get("content_sha256")
             if expected_key is not None and registered_key != expected_key:
                 raise FileIdentityMismatchError(
                     f"Registered file {file_id} physical identity mismatch"
                 )
+            if (
+                expected_sha256 is not None
+                and registered_sha256 is not None
+                and registered_sha256 != expected_sha256
+            ):
+                raise FileIdentityMismatchError(
+                    f"Registered file {file_id} content digest mismatch"
+                )
             key = registered_key
+            effective_sha256 = registered_sha256 or expected_sha256
         elif expected_key is not None:
             key = expected_key
         else:
@@ -432,8 +484,32 @@ class PostgresFileRegistryBackend(FileRegistry):
                             raise FileIdentityMismatchError(
                                 f"Registered file {file_id} changed identity before read lease"
                             )
+                        current_sha256 = current_row._mapping.get("content_sha256")
+                        if (
+                            effective_sha256 is not None
+                            and current_sha256 is not None
+                            and current_sha256 != effective_sha256
+                        ):
+                            raise FileIdentityMismatchError(
+                                f"Registered file {file_id} changed digest before read lease"
+                            )
+                        if effective_sha256 is None:
+                            effective_sha256 = current_sha256
                     open_flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
-                    bound_fd = os.open(path, open_flags)
+                    try:
+                        bound_fd = os.open(path, open_flags)
+                    except FileNotFoundError:
+                        raise
+                    except OSError as exc:
+                        if isinstance(exc, PermissionError) or exc.errno in (errno.EACCES, errno.EPERM):
+                            if key.startswith("inode:") and self._path_key(path) != key:
+                                raise FileIdentityMismatchError(
+                                    f"Source file at {path} was replaced by an unreadable file"
+                                ) from exc
+                            raise SourceFileUnreadableError(
+                                f"Source file at {path} is not readable"
+                            ) from exc
+                        raise
                     st = os.fstat(bound_fd)
                     if not stat.S_ISREG(st.st_mode):
                         raise FileIdentityMismatchError(f"Source path {path} is not a regular file")
@@ -442,26 +518,43 @@ class PostgresFileRegistryBackend(FileRegistry):
                             f"Source file at {path} was replaced before read lease"
                         )
                     self._require_current_file(path, key)
-                    conn.execute(
-                        insert(_FILES).values(
-                            id=lease_uuid,
-                            session_id=None,
-                            owner_id=owner_id,
-                            storage_kind="local",
-                            storage_key=path,
-                            physical_path=os.path.normcase(os.path.realpath(path)),
-                            physical_key=key,
-                            pending_unlinks=[],
-                            filename=os.path.basename(path) or "lease",
-                            lifecycle="ephemeral",
-                            delete_on_cleanup=False,
-                            is_public=False,
-                            purpose="read_lease",
-                            created_at=now,
-                            expires_at=self._expiry_from(now, lease_ttl_seconds),
-                            ttl_seconds=lease_ttl_seconds,
-                        )
-                    )
+                    if effective_sha256 is not None:
+                        try:
+                            actual_sha256 = compute_fd_sha256(bound_fd)
+                        except ValueError as exc:
+                            raise FileIdentityMismatchError(
+                                f"Source file at {path} changed while verifying digest"
+                            ) from exc
+                        if actual_sha256 != effective_sha256:
+                            raise FileIdentityMismatchError(
+                                f"Source file at {path} was modified in place before read lease"
+                            )
+                        post_st = os.fstat(bound_fd)
+                        if key.startswith("inode:") and f"inode:{post_st.st_dev}:{post_st.st_ino}" != key:
+                            raise FileIdentityMismatchError(
+                                f"Source file at {path} physical identity changed after digest check"
+                            )
+                    lease_values: dict[str, Any] = {
+                        "id": lease_uuid,
+                        "session_id": None,
+                        "owner_id": owner_id,
+                        "storage_kind": "local",
+                        "storage_key": path,
+                        "physical_path": os.path.normcase(os.path.realpath(path)),
+                        "physical_key": key,
+                        "pending_unlinks": [],
+                        "filename": os.path.basename(path) or "lease",
+                        "lifecycle": "ephemeral",
+                        "delete_on_cleanup": False,
+                        "is_public": False,
+                        "purpose": "read_lease",
+                        "created_at": now,
+                        "expires_at": self._expiry_from(now, lease_ttl_seconds),
+                        "ttl_seconds": lease_ttl_seconds,
+                    }
+                    if self._has_content_sha256_col:
+                        lease_values["content_sha256"] = effective_sha256
+                    conn.execute(insert(_FILES).values(**lease_values))
             except BaseException:
                 if bound_fd is not None:
                     try:
@@ -502,7 +595,12 @@ class PostgresFileRegistryBackend(FileRegistry):
         heartbeat_thread.start()
 
         try:
-            yield BoundReadLease(path=path, physical_key=key, fd=bound_fd)
+            yield BoundReadLease(
+                path=path,
+                physical_key=key,
+                fd=bound_fd,
+                content_sha256=effective_sha256,
+            )
         finally:
             if bound_fd is not None:
                 try:
@@ -654,7 +752,7 @@ class PostgresFileRegistryBackend(FileRegistry):
         return removed
 
     def _select_file(self, conn: Any, file_uuid: uuid.UUID):
-        return conn.execute(select(_FILES).where(_FILES.c.id == file_uuid)).first()
+        return conn.execute(select(*self._file_columns()).where(_FILES.c.id == file_uuid)).first()
 
     def _entry_from_row(self, row: Any) -> dict:
         mapping = row._mapping
@@ -673,6 +771,7 @@ class PostgresFileRegistryBackend(FileRegistry):
             "is_public": bool(mapping["is_public"]),
             "purpose": mapping["purpose"],
             "physical_key": mapping["physical_key"],
+            "content_sha256": mapping.get("content_sha256"),
         }
 
     def _session_exists(self, conn: Any, session_uuid: uuid.UUID) -> bool:

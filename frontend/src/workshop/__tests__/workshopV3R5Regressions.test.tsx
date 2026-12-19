@@ -230,10 +230,12 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
       savedRevisionId: null,
       dirty: true,
     });
+    const origWorkId = "11111111-2222-4333-8444-555555555555";
     useProjectUi.setState({
       name: origSnapshot.manifest.name,
       entry: originalEntry,
       draftId: origSnapshot.project.projectId,
+      activeWorkId: origWorkId,
     });
     useConverterStore.setState({
       target_width_mm: 40,
@@ -254,12 +256,14 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
     fireEvent.click(screen.getByRole("button", { name: "复制为基础平面项目" }));
     expect(useConverterStore.getState().workshopForm?.formId).toBe("thirdparty.missing-frame");
     expect(useProjectUi.getState().entry).toBe(originalEntry);
+    expect(useProjectUi.getState().activeWorkId).toBe(origWorkId);
 
     // 2. Click open flat copy -> detached from original handle, independent name, epoch incremented
     fireEvent.click(screen.getByRole("button", { name: "打开新建的基础平面副本" }));
     expect(useProjectSessionStore.getState().activeProjectId).toMatch(/^flat-copy-/);
     expect(useProjectSessionStore.getState().runtimeEpoch).toBe(epochBefore + 1);
     expect(useProjectUi.getState().entry).toBeNull();
+    expect(useProjectUi.getState().activeWorkId).toBeNull();
     expect(useProjectUi.getState().name).toContain("基础平面副本");
     expect(useConverterStore.getState().workshopForm).toBeNull();
 
@@ -282,6 +286,7 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
     expect(useConverterStore.getState().target_width_mm).toBe(40);
     expect(useConverterStore.getState().workshopForm?.formId).toBe("thirdparty.missing-frame");
     expect(useProjectUi.getState().entry).toBe(originalEntry);
+    expect(useProjectUi.getState().activeWorkId).toBe(origWorkId);
 
     const recaptured = await converterAdapter.capture();
     const recapturedPayload = recaptured.document.payload as Record<string, unknown>;
@@ -829,10 +834,12 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
       savedRevisionId: null,
       dirty: true,
     });
+    const origWorkId = "11111111-2222-4333-8444-555555555555";
     useProjectUi.setState({
       name: origSnapshot.manifest.name,
       entry: originalEntry,
       draftId: origSnapshot.project.projectId,
+      activeWorkId: origWorkId,
     });
     useConverterStore.setState({
       target_width_mm: 40,
@@ -865,6 +872,7 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
     fireEvent.click(openCopyBtn);
     expect(useProjectSessionStore.getState().activeProjectId).toBe("orig-r6-proj");
     expect(useProjectUi.getState().entry).toBe(originalEntry);
+    expect(useProjectUi.getState().activeWorkId).toBe(origWorkId);
 
     const forkedSnap = makeOriginalMissingFormSnapshot("flat-copy-forced");
     expect(activateForkedProjectCopy(forkedSnap)).toBe(false);

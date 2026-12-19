@@ -24,6 +24,16 @@ contextBridge.exposeInMainWorld("electronAPI", {
       return () => ipcRenderer.removeListener('project-open', forward);
     },
   },
+  libraryBridge: {
+    ready: () => ipcRenderer.invoke('library-bridge-ready'),
+    progress: (requestId, state) => ipcRenderer.invoke('library-image-import-progress', requestId, state),
+    complete: (requestId, state, detail) => ipcRenderer.invoke('library-image-import-complete', requestId, state, detail),
+    onImageImport: (listener) => {
+      const forward = (_event, value) => listener(value);
+      ipcRenderer.on('library-image-import', forward);
+      return () => ipcRenderer.removeListener('library-image-import', forward);
+    },
+  },
   alignTrafficLights: (centerY, controlsHeight) => ipcRenderer.invoke("align-traffic-lights", centerY, controlsHeight),
   setTitlebarTheme: (theme, scrimmed) => ipcRenderer.send("set-titlebar-theme", theme, scrimmed === true),
   setApplicationMenuState: (state) => ipcRenderer.send("application-menu-state", state),

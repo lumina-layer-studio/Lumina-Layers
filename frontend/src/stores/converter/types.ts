@@ -499,10 +499,21 @@ export interface ConverterRuntimeState {
   originalPreviewUrl: string | null;
   previewBaseImageUrl: string | null;
 
-  // 切片集成：3MF 路径
+  // 切片集成：3MF 路径与产物冻结来源
   threemfDiskPath: string | null;
   downloadUrl: string | null;
   downloadFormat: GeneratedArtifactFormat | null;
+  generatedArtifactSource: {
+    artifactSource: string;
+    title?: string;
+    mode?: string;
+    workId?: string;
+    taskId?: string;
+    projectId?: string;
+    revisionId?: string;
+    baseRevisionId?: string;
+    dirtyDraft?: boolean;
+  } | null;
 
   // 分层预览
   layerImages: { layer_index: number; name: string; url: string }[];

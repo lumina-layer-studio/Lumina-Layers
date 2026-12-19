@@ -8,7 +8,8 @@ import { useSettingsStore } from "../../stores/settingsStore";
 import { subTabRowJustifyClass } from "../widget/headerNavLayout";
 import { projectAdapterRegistry } from "../../project/adapters/registry";
 import { parseProject } from "../../project/archive";
-import { activeWorkflow, exportCurrentProject, markProjectChanged, newProject, openProjectFile, PROJECT_TABS, recoverProject, refreshProjects, saveCurrentProject, startProjectTracking, useProjectUi } from "../../project/controller";
+import { activeWorkflow, exportCurrentProject, markProjectChanged, newProject, openDraftFromImage, openProjectFile, PROJECT_TABS, recoverProject, refreshProjects, saveCurrentProject, startProjectTracking, useProjectUi } from "../../project/controller";
+import { attachLauncherImageImportBridge } from "../../project/launcherBridge";
 import { nativeOpenedFile, nativeProjects, openProjectEntry, pickProject, updateProjectFile, type OpenedProjectFile } from "../../project/files";
 import type { ProjectSnapshot } from "../../project/types";
 import Button from "../ui/Button";
@@ -156,6 +157,17 @@ export default function ProjectWorkspace({ children, className = "px-4", style }
     }).catch(error);
     return () => { disposed = true; unsubscribe?.(); };
   }, [acceptFile]);
+  useEffect(() => attachLauncherImageImportBridge({
+    hasUnsavedChanges: () => useProjectSessionStore.getState().dirty,
+    runProtectedImport: async (_payload, execute) => {
+      let result: { workId?: string } | void = undefined;
+      const accepted = await guard(async () => {
+        result = await execute();
+      });
+      return { accepted, result };
+    },
+    openDraftFromImage: async (payload) => openDraftFromImage(payload),
+  }), [guard]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.repeat || busy || electronAPI?.platform === "darwin") return;

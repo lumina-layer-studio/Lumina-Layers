@@ -31,6 +31,12 @@ const { chooseDownloadPath, saveGeneratedFile } = require("./generated-file-save
 const { createApplicationMenu } = require("./application-menu.cjs");
 const { createProjectsHost, projectOpenFromArgv } = require("./projects.cjs");
 const {
+  captureSourceFileIdentitySync,
+  createLauncherBridgeHost,
+  createLibrarySessionToken,
+  parseImageImportFromArgv,
+} = require("./launcher-bridge.cjs");
+const {
   createGeneratedFileDirectoryState,
   pickGeneratedFileDirectory,
   setGeneratedFileDirectory,
@@ -106,6 +112,7 @@ const ROOT_DIR = path.join(__dirname, "..");
 const IS_WIN = process.platform === "win32";
 const IS_MAC = process.platform === "darwin";
 const workshopSessionToken = createWorkshopSessionToken();
+const librarySessionToken = createLibrarySessionToken();
 let workshopSafeMode = false;
 
 bypassDesktopLoopback(app.commandLine);
@@ -394,6 +401,8 @@ function backendRuntimeEnv() {
       "workshop",
     ),
     LUMINA_WORKSHOP_DESKTOP_TOKEN: workshopSessionToken,
+    LUMINA_LIBRARY_ROOT: launcherBridge.libraryRoot,
+    LUMINA_LIBRARY_DESKTOP_TOKEN: librarySessionToken,
     LUMINA_API_HOST: "127.0.0.1",
     LUMINA_API_PORT: String(backendEndpoint.port),
     LUMINA_DESKTOP_INSTANCE_ID: backendEndpoint.instanceId,
@@ -409,13 +418,24 @@ function backendRuntimeEnv() {
 
 // Chromium can move switches ahead of their values in the second-instance argv.
 const launchProject = projectOpenFromArgv(process.argv);
-const gotLock = app.requestSingleInstanceLock({ projectOpen: launchProject });
+const launchImageImport = parseImageImportFromArgv(process.argv);
+const gotLock = app.requestSingleInstanceLock({
+  projectOpen: launchProject,
+  imageImport: launchImageImport,
+});
+let instanceLivenessReady = false;
 if (!gotLock) {
   app.quit();
 } else {
   app.on("second-instance", (_event, argv, _cwd, data) => {
-    if (data?.projectOpen === undefined) projectsHost.enqueueArgv(argv);
-    else projectsHost.enqueueProject(data.projectOpen);
+    if (!instanceLivenessReady) {
+      logErr("Refusing second-instance launcher handoff because instance liveness is unavailable (fail-closed)");
+    } else {
+      if (data?.projectOpen === undefined) void projectsHost.enqueueArgv(argv, { isColdStart: false });
+      else void projectsHost.enqueueProject(data.projectOpen, { isColdStart: false });
+      if (data?.imageImport === undefined) void launcherBridge.enqueueArgv(argv, { isColdStart: false });
+      else if (data.imageImport) void launcherBridge.processImageImportRequest(data.imageImport, { isColdStart: false });
+    }
     if (win) {
       if (win.isMinimized()) win.restore();
       win.focus();
@@ -437,8 +457,38 @@ let splashController = null;
 let isQuitting = false;
 let quitConfirmationPending = false;
 let trustedMainFrameUrl = null;
-const projectsHost = createProjectsHost({ app, ipcMain, dialog, shell, getWindow: () => win, getTrustedUrl: () => trustedMainFrameUrl });
-if (gotLock) projectsHost.enqueueProject(launchProject);
+const launcherBridge = createLauncherBridgeHost({
+  app,
+  ipcMain,
+  getWindow: () => win,
+  getTrustedUrl: () => trustedMainFrameUrl,
+  getBackendOrigin: () => backendEndpoint?.origin ?? null,
+  getInstanceId: () => backendEndpoint?.instanceId ?? null,
+  librarySessionToken,
+  forbiddenSaveDirs: [
+    path.join(ROOT_DIR, "output"),
+    ...(app.isPackaged ? [path.dirname(process.execPath), process.resourcesPath] : []),
+  ].filter(Boolean),
+  allowedImageRoots: [
+    app.getPath("userData"),
+    app.getPath("home"),
+    ...(process.env.LUMINA_MANAGED_USER_DATA ? [process.env.LUMINA_MANAGED_USER_DATA] : []),
+  ].filter((root) => typeof root === "string" && path.isAbsolute(root)),
+  fetchImpl: (...args) => electronNet.fetch(...args),
+});
+const projectsHost = createProjectsHost({
+  app,
+  ipcMain,
+  dialog,
+  shell,
+  getWindow: () => win,
+  getTrustedUrl: () => trustedMainFrameUrl,
+  getInstanceId: () => backendEndpoint?.instanceId ?? null,
+  getSessionNonce: () => launcherBridge.sessionNonce,
+  getLibraryId: () => launcherBridge.getLibraryId(),
+  isForbiddenSaveTarget: (target) => launcherBridge.isForbiddenSaveTarget(target),
+  onExternalSaved: (payload) => launcherBridge.indexExternalSave(payload),
+});
 
 async function confirmQuit() {
   if (isQuitting || quitConfirmationPending) return;
@@ -723,7 +773,112 @@ function createWindow() {
       }) === 1,
     });
     if (savePath) {
+      if (launcherBridge.isForbiddenSaveTarget(savePath)) {
+        event.preventDefault();
+        dialog.showErrorBox(
+          "Lumina Studio",
+          currentLang === "zh"
+            ? "不能将文件保存到作品库受管目录或程序临时清理目录，请选择其他位置。"
+            : "Cannot save files inside the managed library or transient workspace directory. Please choose another location.",
+        );
+        return;
+      }
       item.setSavePath(savePath);
+      const downloadUrl = item.getURL();
+      const suggestedFilename = item.getFilename();
+      let isTrustedAppDownload = false;
+      let downloadFileId = null;
+      try {
+        const parsedUrl = downloadUrl.startsWith("blob:")
+          ? new URL(downloadUrl.slice(5))
+          : new URL(downloadUrl);
+        if (
+          (backendEndpoint?.origin && parsedUrl.origin === backendEndpoint.origin) ||
+          parsedUrl.origin === FRONTEND_URL
+        ) {
+          isTrustedAppDownload = true;
+          const fileMatch = /^\/api\/files\/([A-Za-z0-9_-]+)$/.exec(parsedUrl.pathname);
+          if (fileMatch) downloadFileId = fileMatch[1];
+        }
+      } catch (_) {
+        isTrustedAppDownload = false;
+      }
+      if (isTrustedAppDownload) {
+        item.once("done", (_doneEvent, state) => {
+          if (state !== "completed") return;
+          const finalPath = item.getSavePath() || savePath;
+          const { createHash, randomUUID } = require("node:crypto");
+          const downloadOpId = randomUUID();
+          const downloadTitle = path.basename(
+            suggestedFilename || finalPath,
+            path.extname(suggestedFilename || finalPath),
+          );
+          let indexedOrPersisted = false;
+          const sourceIdentity = captureSourceFileIdentitySync(finalPath);
+          const basePayload = {
+            externalPath: finalPath,
+            via: "electron_download",
+            opId: downloadOpId,
+            title: downloadTitle,
+            ...(sourceIdentity ? { sourceIdentity } : {}),
+            ...(downloadFileId ? { summary: { downloadFileId } } : {}),
+          };
+          // Freeze content identity immediately upon download completion via single-fd streaming SHA-256
+          // and synchronously register into launcherBridge pendingWrites with an urgent fast-persist fallback
+          // so before-quit atomically persists pending metadata even if large-file hashing/network exceeds 6s.
+          const indexJob = (async () => {
+            let expectedSha256 = null;
+            try {
+              const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+              const fh = await fs.promises.open(finalPath, flags);
+              try {
+                const st = await fh.stat();
+                if (st.isFile()) {
+                  const hasher = createHash("sha256");
+                  const buf = Buffer.allocUnsafe(Math.min(st.size || 1, 1024 * 1024));
+                  let pos = 0;
+                  while (pos < st.size) {
+                    const { bytesRead } = await fh.read(buf, 0, Math.min(buf.length, st.size - pos), pos);
+                    if (bytesRead <= 0) break;
+                    hasher.update(buf.subarray(0, bytesRead));
+                    pos += bytesRead;
+                  }
+                  if (pos === st.size) {
+                    expectedSha256 = hasher.digest("hex");
+                  }
+                }
+              } finally {
+                await fh.close();
+              }
+            } catch (_) {
+              expectedSha256 = null;
+            }
+            if (indexedOrPersisted) return;
+            indexedOrPersisted = true;
+            try {
+              await launcherBridge.indexExternalSave({
+                ...basePayload,
+                ...(expectedSha256 ? { expectedSha256 } : {}),
+              });
+            } catch (err) {
+              logErr(`Download library indexing/pending persistence failed for ${downloadOpId}: ${err?.message || err}`);
+              throw err;
+            }
+          })();
+          launcherBridge.trackPendingWrite(indexJob, {
+            onUrgentFlush: async () => {
+              if (indexedOrPersisted) return;
+              indexedOrPersisted = true;
+              try {
+                await launcherBridge.writePendingExternalRecord(basePayload);
+              } catch (err) {
+                logErr(`Urgent pending download record persistence failed for ${downloadOpId}: ${err?.message || err}`);
+                throw err;
+              }
+            },
+          });
+        });
+      }
     } else {
       event.preventDefault();
     }
@@ -935,6 +1090,14 @@ ipcMain.handle("save-generated-file", (event, payload) => saveGeneratedFile({
   payload,
   showSaveDialog: (owner, options) => dialog.showSaveDialog(owner, options),
   defaultDirectory: generatedFileDirectory.get(),
+  isForbiddenSaveTarget: (target) => launcherBridge.isForbiddenSaveTarget(target),
+  onSaved: ({ filePath, purpose, format, expectedSha256 }) => launcherBridge.indexExternalSave({
+    externalPath: filePath,
+    via: "native_save",
+    formatHint: format,
+    expectedSha256,
+    kind: purpose === "svg" ? "image" : "attachment",
+  }),
 }));
 
 ipcMain.handle("set-generated-file-directory", (event, directory) =>
@@ -1025,10 +1188,6 @@ ipcMain.handle("pick-workshop-image", async (event) => {
   }
   return loadWorkshopImageFile(result.filePaths[0]);
 });
-
-// ═══════════════════════════════════════════════════════════
-//  App lifecycle
-// ═══════════════════════════════════════════════════════════
 
 const pickNativeSerialPort = createNativeSerialPortPicker({
   getLang: () => currentLang,
@@ -1169,16 +1328,56 @@ ipcMain.handle("workshop-serial-revoke-owner", async (event, ownerInstanceId) =>
   return { ok: true };
 });
 
+// ═══════════════════════════════════════════════════════════
+//  App lifecycle
+// ═══════════════════════════════════════════════════════════
+
+let quitFlushInFlight = false;
+let quitFlushCompleted = false;
 app.on("before-quit", (event) => {
   if (!isQuitting && win && !win.isDestroyed()) {
     event.preventDefault();
     void confirmQuit();
+    return;
+  }
+  if (quitFlushInFlight) {
+    event.preventDefault();
+    return;
+  }
+  if (!quitFlushCompleted && (launcherBridge.hasPendingWrites() || projectsHost.hasPendingReceipts())) {
+    event.preventDefault();
+    quitFlushInFlight = true;
+    void launcherBridge
+      .flushPendingWrites({
+        timeoutMs: 5500,
+        extraFlushers: [
+          {
+            flush: () => projectsHost.flushReceipts(),
+            hasPending: () => projectsHost.hasPendingReceipts(),
+          },
+        ],
+        onError: (err) => logErr(`Pending library write flush error before quit: ${err?.message || err}`),
+      })
+      .then((result) => {
+        if (result && !result.ok) {
+          logErr(`Pending library write flush completed with ${result.failures.length} failure(s) before quit`);
+        }
+      })
+      .catch((err) => {
+        logErr(`Pending library write flush failed before quit: ${err?.message || err}`);
+      })
+      .finally(() => {
+        quitFlushInFlight = false;
+        quitFlushCompleted = true;
+        app.quit();
+      });
   }
 });
 
 app.on("will-quit", () => {
   void nativeSerialBridge?.dispose();
   killAllChildren();
+  launcherBridge.removeInstanceLivenessSync();
   void communityVault?.close();
 });
 
@@ -1278,6 +1477,21 @@ app.whenReady().then(async () => {
       portFile: path.join(app.getPath("userData"), "backend-port.json"),
       endpoint: backendEndpoint,
     });
+    try {
+      await launcherBridge.publishInstanceLiveness();
+      instanceLivenessReady = true;
+    } catch (error) {
+      instanceLivenessReady = false;
+      logErr(`Library instance liveness publish failed (fail-closed): ${error.message}`);
+    }
+    if (instanceLivenessReady) {
+      if (launchProject) {
+        void projectsHost.enqueueProject(launchProject, { isColdStart: true });
+      }
+      if (launchImageImport) {
+        void launcherBridge.processImageImportRequest(launchImageImport, { isColdStart: true });
+      }
+    }
   } catch (err) {
     const failureCode = ["startup_backend_timeout", "startup_backend_exited"].includes(err.message)
       ? err.message : "startup_failed";

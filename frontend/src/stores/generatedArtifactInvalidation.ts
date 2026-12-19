@@ -83,6 +83,46 @@ export function registerSingleItemDownloadInvalidator(
   invalidateSingleItemDownloadHandler = handler;
 }
 
+export interface ProjectUiProvenanceSnapshot {
+  activeWorkId: string | null;
+  name: string;
+}
+
+export interface FrozenArtifactSourceSnapshot {
+  artifactSource: string;
+  title?: string;
+  mode?: string;
+  workId?: string;
+  taskId?: string;
+  projectId?: string;
+  revisionId?: string;
+  baseRevisionId?: string;
+  dirtyDraft?: boolean;
+}
+
+let projectUiProvenanceReader: (() => ProjectUiProvenanceSnapshot) | null = null;
+let converterArtifactSourceReader: (() => FrozenArtifactSourceSnapshot | null) | null = null;
+
+export function registerProjectUiProvenanceReader(
+  reader: () => ProjectUiProvenanceSnapshot,
+): void {
+  projectUiProvenanceReader = reader;
+}
+
+export function readProjectUiProvenance(): ProjectUiProvenanceSnapshot {
+  return projectUiProvenanceReader?.() ?? { activeWorkId: null, name: "" };
+}
+
+export function registerConverterArtifactSourceReader(
+  reader: () => FrozenArtifactSourceSnapshot | null,
+): void {
+  converterArtifactSourceReader = reader;
+}
+
+export function readConverterArtifactSource(): FrozenArtifactSourceSnapshot | null {
+  return converterArtifactSourceReader?.() ?? null;
+}
+
 export function invalidateSingleItemDownload(): void {
   invalidateSingleItemDownloadHandler?.();
 }

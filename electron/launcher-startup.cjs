@@ -1,11 +1,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { validateRuntimeKey } = require('./project-protocol.cjs');
 
 function createLauncherStartup(env = process.env) {
   const shared = env.LUMINA_MANAGED_USER_DATA;
-  const key = env.LUMINA_MANAGED_RUNTIME_KEY;
+  const key = validateRuntimeKey(env.LUMINA_MANAGED_RUNTIME_KEY);
   const launchId = env.LUMINA_MANAGED_LAUNCH_ID;
-  const enabled = !!shared && /^[a-zA-Z0-9_-]+$/.test(key || '') && /^[a-zA-Z0-9-]+$/.test(launchId || '');
+  const enabled = !!shared && path.isAbsolute(shared) && !!key && /^[a-zA-Z0-9-]+$/.test(launchId || '');
   const directory = enabled ? path.join(shared, 'logs', key, `launch-${launchId}`) : null;
   let ready = false;
   function report(state, checkpoint, errorCode) {

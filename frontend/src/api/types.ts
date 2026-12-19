@@ -2073,16 +2073,46 @@ export interface SlicerDetectResponse {
   slicers: SlicerInfo[];
 }
 
+export interface LibraryDeliverySummary {
+  op_id: string;
+  work_id: string;
+  asset_id: string;
+  location_id: string;
+  generation_id: string;
+  ownership: "managed" | "external";
+  via: string;
+  dispatch_state: string;
+  format: string;
+  sha256: string | null;
+  bytes: number;
+  managed_relpath: string | null;
+  external_path: string | null;
+  thumbnail_relpath: string | null;
+  deduplicated: boolean;
+  summary: Record<string, unknown>;
+}
+
 export interface SlicerLaunchRequest {
   slicer_id: string;
   file_path?: string;
   download_url?: string;
   slicer_path?: string;
+  op_id?: string;
+  title?: string;
+  mode?: string;
+  work_id?: string;
+  task_id?: string;
+  project_id?: string;
+  revision_id?: string;
+  base_revision_id?: string;
+  dirty_draft?: boolean;
+  summary?: Record<string, unknown>;
 }
 
 export interface SlicerLaunchResponse {
   status: string;
   message: string;
+  library_delivery?: LibraryDeliverySummary | null;
 }
 
 export interface SlicerCustomPathRequest {

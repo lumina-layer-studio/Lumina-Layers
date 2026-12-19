@@ -19,6 +19,9 @@ os.makedirs(OUTPUT_DIR, exist_ok=True)
 TEMP_DIR = os.path.join(OUTPUT_DIR, "temp")
 os.makedirs(TEMP_DIR, exist_ok=True)
 
+SLICER_WORKING_COPY_DIR = os.path.join(OUTPUT_DIR, "slicer_working_copies")
+os.makedirs(SLICER_WORKING_COPY_DIR, exist_ok=True)
+
 # Bounded image previews used by workflows that must not return full-size
 # source images to the browser.
 IMAGE_PREVIEW_MAX_EDGE = 1600

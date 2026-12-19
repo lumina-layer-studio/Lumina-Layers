@@ -459,6 +459,31 @@ def detect_installed_slicers() -> list[DetectedSlicer]:
     return slicers
 
 
+_SENSITIVE_CHILD_ENV_EXACT = frozenset(
+    {
+        "LUMINA_LIBRARY_DESKTOP_TOKEN",
+        "LUMINA_WORKSHOP_DESKTOP_TOKEN",
+        "LUMINA_DESKTOP_INSTANCE_ID",
+        "LUMINA_MANAGED_LAUNCH_ID",
+    }
+)
+
+
+def _build_slicer_child_env() -> dict[str, str]:
+    """Return a sanitized environment for external slicer child processes."""
+    sanitized: dict[str, str] = {}
+    for key, value in os.environ.items():
+        upper = key.upper()
+        if upper in _SENSITIVE_CHILD_ENV_EXACT:
+            continue
+        if upper.startswith("LUMINA_") and (
+            upper.endswith("_TOKEN") or upper.endswith("_SECRET") or upper.endswith("_KEY")
+        ):
+            continue
+        sanitized[key] = value
+    return sanitized
+
+
 def launch_slicer(
     slicer_id: str,
     file_path: str,
@@ -493,11 +518,15 @@ def launch_slicer(
     if target is None:
         return False, f"Slicer not found: {slicer_id}"
 
+    child_env = _build_slicer_child_env()
+    popen_kwargs: dict[str, object] = {}
+    if len(child_env) != len(os.environ):
+        popen_kwargs["env"] = child_env
     try:
         if platform.system() == "Darwin" and target.exe_path.lower().endswith(".app"):
-            subprocess.Popen(["open", "-a", target.exe_path, file_path])
+            subprocess.Popen(["open", "-a", target.exe_path, file_path], **popen_kwargs)
         else:
-            subprocess.Popen([target.exe_path, file_path])
+            subprocess.Popen([target.exe_path, file_path], env=child_env)
         return True, f"Opened in {target.display_name}"
     except (OSError, subprocess.SubprocessError) as exc:
         return False, f"Failed to launch {target.display_name}: {exc}"

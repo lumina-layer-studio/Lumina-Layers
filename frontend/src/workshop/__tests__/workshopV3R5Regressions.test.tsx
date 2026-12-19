@@ -1568,4 +1568,142 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
 
     await bridge.dispose();
   });
+
+  // -------------------------------------------------------------------------
+  // R8 P2: HardwareConnectBar release mutex + sessionEpoch guard
+  // -------------------------------------------------------------------------
+  it("R8 P2: double-clicking end session disables end/candidate buttons during release and re-identifying a new port stays isolated", async () => {
+    let releaseCalls = 0;
+    let resolveFirstRelease: (() => void) | null = null;
+    let identifyRound = 0;
+
+    vi.spyOn(workshopSerialCoordinator, "detectTransport").mockResolvedValue({
+      transport: "web_serial",
+      available: true,
+    });
+    vi.spyOn(workshopSerialCoordinator, "identifyHardwareOnDemand").mockImplementation(async () => {
+      identifyRound += 1;
+      if (identifyRound === 1) {
+        return {
+          status: "identified",
+          identity: {
+            deviceModel: "CM-R8-1",
+            pluginIdHint: "lab.meter.r8",
+          },
+          release: async () => {
+            releaseCalls += 1;
+            await new Promise<void>((resolve) => {
+              resolveFirstRelease = resolve;
+            });
+          },
+          handoffTo: vi.fn(),
+        } as unknown as Awaited<ReturnType<typeof workshopSerialCoordinator.identifyHardwareOnDemand>>;
+      }
+      return {
+        status: "identified",
+        identity: {
+          deviceModel: "CM-R8-2",
+          pluginIdHint: "lab.meter.r8",
+        },
+        release: async () => {},
+        handoffTo: vi.fn(),
+      } as unknown as Awaited<ReturnType<typeof workshopSerialCoordinator.identifyHardwareOnDemand>>;
+    });
+
+    const catalog: V3CatalogResponseDto = {
+      verified: true,
+      last_verified_at: "2026-12-19T00:00:00Z",
+      host_native_api: "1.0.0",
+      host_lumina_version: "2.0.1",
+      effective_revocations: {},
+      index: {
+        schemaVersion: 3,
+        sequence: 2,
+        modules: [
+          {
+            moduleId: "lab.meter.r8",
+            publisher: "Lab",
+            name: { "zh-CN": "R8 测色仪", "en-US": "R8 Meter" },
+            summary: { "zh-CN": "R8", "en-US": "R8" },
+            versions: [
+              {
+                version: "1.0.0",
+                state: "active",
+                sha256: "a".repeat(64),
+                manifestSha256: "b".repeat(64),
+                platforms: ["darwin", "win32", "linux", "web"],
+                luminaVersion: { min: "2.0.0" },
+                nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
+                reviewScope: ["native-frontend", "hardware-match"],
+                requiredCapabilities: ["ui", "serial"],
+                hardwareMatch: { device_models: ["CM-R8-1", "CM-R8-2"] },
+                revocation: null,
+              },
+            ],
+          },
+        ],
+      },
+      installed: {
+        "lab.meter.r8": {
+          module_id: "lab.meter.r8",
+          version: "1.0.0",
+          source: "registry",
+          enabled: true,
+          intact: true,
+          package_sha256: "a".repeat(64),
+          manifest_sha256: "b".repeat(64),
+        },
+      },
+    };
+    globalThis.fetch = vi.fn(async () =>
+      new Response(JSON.stringify(catalog), { status: 200 }),
+    ) as typeof fetch;
+
+    const onSelectCandidate = vi.fn(async (_candidate, probe) => ({
+      message: `已连接 ${probe.identity.deviceModel}`,
+    }));
+
+    render(<HardwareConnectBar language="zh" onSelectCandidate={onSelectCandidate} />);
+
+    const identifyBtn = await screen.findByRole("button", { name: /连接 \/ 识别测色硬件/ });
+    await waitFor(() => expect(identifyBtn).not.toBeDisabled());
+
+    // Round 1: identify CM-R8-1
+    fireEvent.click(identifyBtn);
+    const candidateBtn = await screen.findByRole("button", { name: "直接连接" });
+    const endBtn = screen.getByRole("button", { name: "结束当前连接" });
+
+    // Double-click "结束当前连接" while release is still in flight
+    fireEvent.click(endBtn);
+    fireEvent.click(endBtn);
+    expect(releaseCalls).toBe(1);
+
+    await waitFor(() => {
+      expect((endBtn as HTMLButtonElement).disabled).toBe(true);
+      expect((candidateBtn as HTMLButtonElement).disabled).toBe(true);
+      expect((identifyBtn as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    // Clicking candidate button during release must be ignored
+    fireEvent.click(candidateBtn);
+    expect(onSelectCandidate).not.toHaveBeenCalled();
+
+    // Finish first release cleanly
+    resolveFirstRelease?.();
+    await waitFor(() => {
+      expect(screen.getByRole("status").textContent).toBe("已释放当前识别会话。");
+      expect((identifyBtn as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    // Round 2: identify new port CM-R8-2 and connect cleanly
+    fireEvent.click(identifyBtn);
+    await screen.findByText(/设备型号：CM-R8-2/);
+    const round2CandidateBtn = await screen.findByRole("button", { name: "直接连接" });
+    fireEvent.click(round2CandidateBtn);
+
+    await waitFor(() => {
+      expect(onSelectCandidate).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("status").textContent).toBe("已连接 CM-R8-2");
+    });
+  });
 });

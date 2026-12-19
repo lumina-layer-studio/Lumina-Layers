@@ -190,12 +190,14 @@ def is_safe_label(value: str) -> bool:
 
 
 def is_safe_ref_id(value: str) -> bool:
-    """Return True when ``value`` is a safe material_id or revision_id (no paths, URLs, query fragments, control chars, or surrogates)."""
+    """Return True when ``value`` is a safe material_id or revision_id (no paths, URLs, query fragments, whitespace, control chars, or surrogates)."""
     if not isinstance(value, str):
         return False
     if not (1 <= len(value) <= MAX_ID_LENGTH):
         return False
     if not _is_utf8_encodable(value):
+        return False
+    if value != value.strip() or any(ch.isspace() for ch in value):
         return False
     if "/" in value or "\\" in value or ".." in value or "?" in value:
         return False

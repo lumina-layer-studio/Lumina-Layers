@@ -452,25 +452,37 @@ def _resolve_material_export_identity(
                 (cand_mid, cand_rev), (cand_pkg_sha, is_public_catalog, sync_explicit_deny) = next(
                     iter(candidates_by_key.items())
                 )
-                if not has_invalid_explicit_archive_id:
+                try:
+                    material_package._validate_material_package_id(cand_mid, field_name="material_id")
+                    material_package._validate_material_package_id(cand_rev, field_name="revision_id")
+                    has_valid_sync_id = True
+                except ValueError:
+                    has_valid_sync_id = False
+                if not has_invalid_explicit_archive_id and has_valid_sync_id:
                     material_id = cand_mid
                     revision_id = cand_rev
                     package_sha256 = cand_pkg_sha
 
     # 2. Fall back to explicit material_id / revision_id stored directly in material.json.
-    # Preserve raw type and exact text (no str()/strip() coercion) so non-strings and control chars
-    # are never rewritten into valid IDs. Never trust unverified local package_sha256.
-    if material_id is None or revision_id is None:
-        raw_mid = archive.get("material_id")
-        raw_rev = archive.get("revision_id")
-        if (
-            isinstance(raw_mid, str)
-            and isinstance(raw_rev, str)
-            and raw_mid.strip()
-            and raw_rev.strip()
-        ):
-            material_id = raw_mid
-            revision_id = raw_rev
+    # Block fallback whenever local archive carries any explicit invalid ID (including leading/trailing
+    # whitespace, non-strings, empty/blank strings, or unsafe characters), and require both fields to
+    # pass strict ID validation without str()/strip() coercion. Never trust unverified local package_sha256.
+    if not has_invalid_explicit_archive_id and (material_id is None or revision_id is None):
+        if "material_id" in archive and "revision_id" in archive:
+            try:
+                validated_mid = material_package._validate_material_package_id(
+                    archive["material_id"],
+                    field_name="material_id",
+                )
+                validated_rev = material_package._validate_material_package_id(
+                    archive["revision_id"],
+                    field_name="revision_id",
+                )
+            except ValueError:
+                pass
+            else:
+                material_id = validated_mid
+                revision_id = validated_rev
 
     # 3. Optional Stage A optical profile snapshot (skipped entirely when export is disabled).
     profile_disabled_reason: str | None = None

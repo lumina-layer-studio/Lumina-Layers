@@ -2413,12 +2413,10 @@ def test_r4_p1_1_ref_id_preserves_raw_type_and_control_chars_without_stripping(t
         )
         loaded = load_material_params(dir_name, materials_dir=str(tmp_path))
         assert loaded.export_identity is not None
-        if isinstance(bad_rev, str):
-            # Must preserve raw control chars instead of stripping them into "revBAD".
-            assert loaded.export_identity.revision_id == bad_rev
-        else:
-            # Non-string JSON types must never be coerced via str().
-            assert loaded.export_identity.revision_id is None
+        # Invalid explicit IDs (control chars or non-strings) MUST be rejected at load time
+        # without stripping into "revBAD" or coercing via str().
+        assert loaded.export_identity.material_id is None
+        assert loaded.export_identity.revision_id is None
 
         out_path = tmp_path / f"bad_rev_{idx}.3mf"
         export_scene_with_bambu_metadata(
@@ -3860,3 +3858,248 @@ def test_r7_p2_concatenated_zip_preflight_and_zipfile_start_dir_must_match(
     with pytest.raises(ValidationError) as exc_start_dir:
         read_lumina_materials_from_3mf_bytes(zip_a)
     assert exc_start_dir.value.code == "zip_directory_mismatch"
+
+
+def test_r8_p1_untrimmed_explicit_archive_ids_omit_ref_and_preserve_denial_via_testclient(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R8 P1: installed archives with leading/trailing whitespace in explicit IDs must omit ref without bypassing private denial."""
+    from fastapi.testclient import TestClient
+    from PIL import Image
+
+    import core.material_lut_provider as provider
+    from api.app import app
+    from api.dependencies import get_worker_pool
+    from core.lumina_3mf_metadata import is_safe_ref_id, parse_lumina_materials_bytes
+    from core.single_stage import material_package
+    from core.single_stage.material_sync import _record_material_sync_entries
+
+    # 1. Protocol-level guard: is_safe_ref_id and strict parser reject any whitespace in ref IDs.
+    for bad_ws_id in (" mat_red", "mat_red ", " mat_red ", "mat red", "\tmat_red", "mat_red\n", "   "):
+        assert is_safe_ref_id(bad_ws_id) is False
+        doc = _valid_v2_doc_dict()
+        doc["slots"][0]["ref"]["material_id"] = bad_ws_id
+        with pytest.raises(ValidationError) as exc_ws:
+            parse_lumina_materials_bytes(json.dumps(doc).encode("utf-8"))
+        assert exc_ws.value.code == "unsafe_ref_id"
+    assert is_safe_ref_id("mat_red") is True
+    assert is_safe_ref_id("rev_46982dd24b23feba6c317d3292") is True
+
+    # 2. Real TestClient preview -> generate -> download loop for all 6 whitespace cases + 2 normal controls.
+    class _InlinePool:
+        async def submit_timed(self, fn, *args, **kwargs):
+            return fn(*args, **kwargs), {"queue_ms": 0.0, "exec_ms": 1.0}
+
+        async def submit(self, fn, *args, **kwargs):
+            return fn(*args, **kwargs)
+
+    whitespace_cases: list[tuple[str, str, str]] = [
+        ("mid_leading", " mat_red", "rev_red"),
+        ("mid_trailing", "mat_red ", "rev_red"),
+        ("mid_both", " mat_red ", "rev_red"),
+        ("rev_leading", "mat_red", " rev_red"),
+        ("rev_trailing", "mat_red", "rev_red "),
+        ("rev_both", "mat_red", " rev_red "),
+    ]
+    normal_controls: list[tuple[str, dict[str, Any]]] = [
+        ("ctrl_explicit_clean", {"material_id": "mat_red", "revision_id": "rev_red"}),
+        ("ctrl_absent_keys", {}),
+    ]
+
+    img_buf = io.BytesIO()
+    Image.new("RGB", (16, 16), (220, 40, 30)).save(img_buf, format="PNG")
+    img_bytes = img_buf.getvalue()
+
+    def _run_testclient_download(lib: Path) -> Any:
+        provider.clear_memo_caches()
+        monkeypatch.setattr("config.MATERIALS_DIR", str(lib))
+        monkeypatch.setattr("core.material_lut_synthesis.MATERIALS_DIR", str(lib))
+        monkeypatch.setattr("core.material_lut_provider.MATERIALS_DIR", str(lib))
+        monkeypatch.setattr("core.single_stage.material_files.MATERIALS_DIR", str(lib))
+        inline_pool = _InlinePool()
+        app.dependency_overrides[get_worker_pool] = lambda: inline_pool
+        try:
+            client = TestClient(app)
+            prev_resp = client.post(
+                "/api/convert/preview",
+                files={"image": ("r8.png", img_bytes, "image/png")},
+                data={
+                    "material_source": "material_archive",
+                    "selected_materials": json.dumps(["red", "white"]),
+                    "target_width_mm": "10",
+                    "material_layer_count": "5",
+                    "material_layer_height_mm": "0.08",
+                    "color_mode": "4-Color",
+                    "modeling_mode": "high-fidelity",
+                },
+            )
+            assert prev_resp.status_code == 200, prev_resp.text
+            sid = prev_resp.json()["session_id"]
+
+            gen_resp = client.post(
+                "/api/convert/generate",
+                json={
+                    "session_id": sid,
+                    "params": {
+                        "lut_name": "__material_archive__",
+                        "target_width_mm": 10.0,
+                        "spacer_thick": 0.4,
+                        "structure_mode": "Single-sided",
+                        "color_mode": "4-Color (CMYW)",
+                        "modeling_mode": "high-fidelity",
+                    },
+                },
+            )
+            assert gen_resp.status_code == 200, gen_resp.text
+            dl_resp = client.get(gen_resp.json()["download_url"])
+            assert dl_resp.status_code == 200
+            parsed = read_lumina_materials_from_3mf_bytes(dl_resp.content)
+            assert parsed is not None and parsed.document is not None
+            return parsed.document
+        finally:
+            app.dependency_overrides.pop(get_worker_pool, None)
+            provider.clear_memo_caches()
+
+    def _install_dual_lib(name: str, red_extra: dict[str, Any], *, red_visibility: str = "private") -> Path:
+        lib = tmp_path / name
+        _write_test_material_archive(
+            lib,
+            "red",
+            material_name="R8 Red",
+            e_vec=[0.8, 0.15, 0.1],
+            black_c0=[0.02, 0.02, 0.02],
+            extra_archive_fields=red_extra,
+        )
+        _write_test_material_archive(
+            lib,
+            "white",
+            material_name="R8 White",
+            e_vec=[0.95, 0.95, 0.95],
+            black_c0=[0.02, 0.02, 0.02],
+            extra_archive_fields={"material_id": "mat_white", "revision_id": "rev_white"},
+        )
+        red_payload = json.loads((lib / "red" / "material.json").read_text(encoding="utf-8"))
+        white_payload = json.loads((lib / "white" / "material.json").read_text(encoding="utf-8"))
+        red_hash = material_package._local_material_content_hash(lib / "red", red_payload)
+        white_hash = material_package._local_material_content_hash(lib / "white", white_payload)
+        assert red_hash and white_hash
+        _record_material_sync_entries(
+            target_root=lib,
+            installed_packages=[
+                (
+                    {
+                        "material_id": "mat_sync_red",
+                        "revision_id": "rev_sync_red",
+                        "content_hash": red_hash,
+                        "local_directory": "red",
+                        "channel": "manual",
+                        "visibility": red_visibility,
+                    },
+                    lib / "red",
+                ),
+                (
+                    {
+                        "material_id": "mat_white",
+                        "revision_id": "rev_sync_white",
+                        "content_hash": white_hash,
+                        "local_directory": "white",
+                        "channel": "manual",
+                        "visibility": "private",
+                    },
+                    lib / "white",
+                ),
+            ],
+            source="package",
+        )
+        return lib
+
+    for label, mid, rev in whitespace_cases:
+        lib = _install_dual_lib(f"r8_ws_{label}", {"material_id": mid, "revision_id": rev})
+        doc = _run_testclient_download(lib)
+        slots_by_num = {s.slot_1based: s for s in doc.slots}
+        assert 1 not in slots_by_num or slots_by_num[1].ref is None, (
+            f"Case {label} ({mid!r}, {rev!r}) must omit slot 1 ref completely"
+        )
+        assert 2 in slots_by_num and slots_by_num[2].ref is not None
+        assert slots_by_num[2].ref.material_id == "mat_white"
+        assert slots_by_num[2].ref.revision_id == "rev_sync_white"
+
+    for label, red_extra in normal_controls:
+        lib = _install_dual_lib(f"r8_{label}", red_extra)
+        doc = _run_testclient_download(lib)
+        slots_by_num = {s.slot_1based: s for s in doc.slots}
+        assert 1 in slots_by_num and slots_by_num[1].ref is not None
+        assert slots_by_num[1].ref.material_id == "mat_sync_red"
+        assert slots_by_num[1].ref.revision_id == "rev_sync_red"
+        assert 2 in slots_by_num and slots_by_num[2].ref is not None
+        assert slots_by_num[2].ref.material_id == "mat_white"
+        assert slots_by_num[2].ref.revision_id == "rev_sync_white"
+
+    # 3. Private channel denial MUST NOT be bypassed when ref is omitted due to invalid whitespace ID.
+    priv_lib = _install_dual_lib(
+        "r8_ws_private_deny",
+        {
+            "material_id": " mat_red",
+            "revision_id": "rev_red",
+            "public": True,
+            "allow_3mf_profile_export": True,
+        },
+        red_visibility="private",
+    )
+    loaded_priv = load_material_params("red", materials_dir=str(priv_lib))
+    assert loaded_priv.export_identity is not None
+    assert loaded_priv.export_identity.material_id is None
+    assert loaded_priv.export_identity.revision_id is None
+    assert loaded_priv.export_identity.profile_export_denied is True
+    assert loaded_priv.export_identity.allow_profile_export is False
+
+    out_priv = tmp_path / "r8_ws_private_deny.3mf"
+    export_scene_with_bambu_metadata(
+        scene=_make_simple_scene(["R8 Red"]),
+        output_path=str(out_priv),
+        slot_names=["R8 Red"],
+        preview_colors={0: [204, 38, 26, 255]},
+        project_slot_names=["R8 Red"],
+        material_export_identities=[("R8 Red", loaded_priv.export_identity)],
+        include_private_material_profiles=True,
+    )
+    assert read_lumina_materials_from_3mf_bytes(out_priv.read_bytes()) is None
+
+    # 4. Corrupted _sync/index.json with untrimmed ID + private denial: omit ref AND preserve denial.
+    corrupt_sync_lib = tmp_path / "r8_corrupt_sync_id"
+    _write_test_material_archive(
+        corrupt_sync_lib,
+        "red",
+        material_name="R8 Corrupt Sync Red",
+        e_vec=[0.8, 0.15, 0.1],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={"public": True, "allow_3mf_profile_export": True},
+    )
+    corrupt_payload = json.loads((corrupt_sync_lib / "red" / "material.json").read_text(encoding="utf-8"))
+    corrupt_hash = material_package._local_material_content_hash(corrupt_sync_lib / "red", corrupt_payload)
+    assert corrupt_hash is not None
+    (corrupt_sync_lib / "_sync").mkdir(parents=True, exist_ok=True)
+    bad_sync_entry = {
+        "revision_id": " rev_bad_sync",
+        "content_hash": corrupt_hash,
+        "local_directory": "red",
+        "channel": "private",
+        "visibility": "private",
+    }
+    (corrupt_sync_lib / "_sync" / "index.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "installed": {" mat_bad_sync": bad_sync_entry},
+                "revisions": {" mat_bad_sync": {" rev_bad_sync": bad_sync_entry}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded_corrupt_sync = load_material_params("red", materials_dir=str(corrupt_sync_lib))
+    assert loaded_corrupt_sync.export_identity is not None
+    assert loaded_corrupt_sync.export_identity.material_id is None
+    assert loaded_corrupt_sync.export_identity.revision_id is None
+    assert loaded_corrupt_sync.export_identity.profile_export_denied is True
+    assert loaded_corrupt_sync.export_identity.allow_profile_export is False

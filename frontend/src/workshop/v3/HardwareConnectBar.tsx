@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Button from "../../components/ui/Button";
 import { workshopSerialCoordinator } from "../serial/serialBridge";
 import type { HelloProbeOutcome, SerialErrorCode, SerialTransportKind } from "../serial/types";
@@ -407,12 +407,17 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
   const [transport, setTransport] = useState<SerialTransportKind>("unavailable");
   const [transportError, setTransportError] = useState<SerialErrorCode | null>(null);
   const [probing, setProbing] = useState(false);
+  const [handoffInProgress, setHandoffInProgress] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [probeResult, setProbeResult] = useState<Extract<HelloProbeOutcome, { status: "identified" }> | null>(null);
   const [candidates, setCandidates] = useState<HardwareMatchCandidateDto[]>([]);
   const [lastVerifiedAt, setLastVerifiedAt] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const sessionEpochRef = useRef(0);
+  const handoffInFlightRef = useRef(false);
 
   useEffect(() => {
+    mountedRef.current = true;
     let active = true;
     void workshopSerialCoordinator.detectTransport().then((res) => {
       if (!active) return;
@@ -421,12 +426,19 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
     });
     return () => {
       active = false;
+      mountedRef.current = false;
+      sessionEpochRef.current += 1;
+      handoffInFlightRef.current = false;
     };
   }, []);
 
   const handleReleaseCurrent = useCallback(async () => {
     if (!probeResult) return;
+    sessionEpochRef.current += 1;
+    handoffInFlightRef.current = false;
+    setHandoffInProgress(false);
     await probeResult.release();
+    if (!mountedRef.current) return;
     setProbeResult(null);
     setCandidates([]);
     setStatusMessage(isZh ? "已释放当前识别会话。" : "Released current identification session.");
@@ -445,6 +457,9 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
       return;
     }
     setProbing(true);
+    sessionEpochRef.current += 1;
+    handoffInFlightRef.current = false;
+    setHandoffInProgress(false);
     setCandidates([]);
     setStatusMessage(null);
     try {
@@ -623,9 +638,18 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
           <div className="grid gap-2 sm:grid-cols-2">
             {candidates.map((item) => {
               const handleSelect = () => {
-                if (!onSelectCandidate) return;
-                void Promise.resolve(onSelectCandidate(item, probeResult))
+                if (!onSelectCandidate || handoffInFlightRef.current || !probeResult) return;
+                const currentProbe = probeResult;
+                const handoffEpoch = ++sessionEpochRef.current;
+                handoffInFlightRef.current = true;
+                setHandoffInProgress(true);
+                void Promise.resolve(onSelectCandidate(item, currentProbe))
                   .then((res) => {
+                    if (!mountedRef.current || sessionEpochRef.current !== handoffEpoch) {
+                      return;
+                    }
+                    handoffInFlightRef.current = false;
+                    setHandoffInProgress(false);
                     if (!res || res.clearProbe !== false) {
                       setProbeResult(null);
                       setCandidates([]);
@@ -635,10 +659,18 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
                     }
                   })
                   .catch(async (err: unknown) => {
+                    if (!mountedRef.current || sessionEpochRef.current !== handoffEpoch) {
+                      return;
+                    }
+                    handoffInFlightRef.current = false;
+                    setHandoffInProgress(false);
                     try {
-                      await probeResult.release();
+                      await currentProbe.release();
                     } catch {
                       // Best-effort cleanup so failed handoff never leaves the probe lease occupied.
+                    }
+                    if (!mountedRef.current || sessionEpochRef.current !== handoffEpoch) {
+                      return;
                     }
                     setProbeResult(null);
                     setCandidates([]);
@@ -680,7 +712,7 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
                     <Button
                       variant="primary"
                       size="sm"
-                      disabled={item.action === "offline_install_later"}
+                      disabled={item.action === "offline_install_later" || handoffInProgress}
                       onClick={handleSelect}
                       label={candidateActionLabel(item.action, isZh)}
                     />

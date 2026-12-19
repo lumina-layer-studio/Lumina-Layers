@@ -727,6 +727,13 @@ function createNativeSerialBridge({
     const { lease, error } = validateLeaseAccess(event, leaseHandle);
     if (error) return { status: "error", error };
 
+    const sourceHandle = leaseHandle;
+    const isStillSourceLease = () =>
+      !lease.closing
+      && !lease.released
+      && leasesByHandle.get(sourceHandle) === lease
+      && lease.handle === sourceHandle;
+
     const auth = await checkOwnerAuthorized({
       event,
       ownerInstanceId: nextOwnerInstanceId,
@@ -735,17 +742,19 @@ function createNativeSerialBridge({
       authContext,
     });
     if (!auth.ok) {
-      await releaseLeaseRecord(lease, auth.error || "serial_owner_unauthorized", { notify: true });
+      if (isStillSourceLease()) {
+        await releaseLeaseRecord(lease, auth.error || "serial_owner_unauthorized", { notify: true });
+      }
       return { status: "error", error: auth.error };
     }
     if (!isOwnerStillActiveSync(event, nextOwnerInstanceId)) {
-      await releaseLeaseRecord(lease, "owner_revoked", { notify: true });
+      if (isStillSourceLease()) {
+        await releaseLeaseRecord(lease, "owner_revoked", { notify: true });
+      }
       return { status: "error", error: "serial_owner_unauthorized" };
     }
     if (
-      lease.closing
-      || lease.released
-      || leasesByHandle.get(leaseHandle) !== lease
+      !isStillSourceLease()
       || !isTrustedIpcSender(event)
       || event.sender !== lease.webContents
     ) {

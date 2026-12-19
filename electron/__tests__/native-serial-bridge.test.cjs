@@ -1149,3 +1149,158 @@ test("R6 P1-02: revoking owner while async catalog re-verification is pending bl
   assert.equal((await bridge.getStatus(event)).activeLeaseCount, 0);
   await bridge.dispose();
 });
+
+test("R8 P1: concurrent handoff A failure after B takes over never closes or releases B's lease (all revoke and auth-failure timings)", async () => {
+  const { wc, win, event } = makeTrustedWindowAndEvent(62);
+  const pendingVerifies = new Map();
+  let holdModuleId = null;
+  let workerCloseCount = 0;
+
+  const authorizer = createHostSerialOwnerAuthorizer({
+    issueHostOwnerId: true,
+    verifyPluginOwner: async ({ moduleId }) => {
+      if (holdModuleId && moduleId === holdModuleId) {
+        holdModuleId = null;
+        return await new Promise((resolve) => {
+          const entry = pendingVerifies.get(moduleId);
+          pendingVerifies.set(moduleId, { resolve, onEntered: entry?.onEntered });
+          entry?.onEntered?.();
+        });
+      }
+      return { ok: true, grantedCapabilities: ["serial", "ui"] };
+    },
+  });
+
+  const bridge = createNativeSerialBridge({
+    isTrustedIpcSender: (ev) => isTrustedMainFrameSender(ev, win, TRUSTED_URL),
+    authorizeOwner: authorizer.authorizeOwner,
+    pickPort: async () => "/dev/ttyUSB62",
+    spawnWorker: () => {
+      const child = new FakeChildProcess((msg, c) => {
+        if (msg.command === "list") {
+          queueMicrotask(() => c.emit("message", {
+            requestId: msg.requestId,
+            command: "list",
+            ok: true,
+            value: [{ path: "/dev/ttyUSB62", manufacturer: "Lab" }],
+          }));
+        } else if (msg.command === "open") {
+          queueMicrotask(() => c.emit("message", { requestId: msg.requestId, command: "open", ok: true }));
+        } else if (msg.command === "write") {
+          queueMicrotask(() => c.emit("message", { requestId: msg.requestId, command: "write", ok: true }));
+        } else if (msg.command === "close") {
+          workerCloseCount += 1;
+          queueMicrotask(() => c.emit("message", { requestId: msg.requestId, command: "close", ok: true }));
+        }
+      });
+      queueMicrotask(() => child.emit("message", { type: "ready" }));
+      return child;
+    },
+  });
+
+  async function runConcurrentScenario({ revokeBeforeB, aVerifyResult }) {
+    wc.sent.length = 0;
+    workerCloseCount = 0;
+
+    const regA = await authorizer.registerOwner({
+      moduleId: "lab.meter.a",
+      version: "1.0.0",
+      webContentsId: event.sender.id,
+    });
+    const regB = await authorizer.registerOwner({
+      moduleId: "lab.meter.b",
+      version: "1.0.0",
+      webContentsId: event.sender.id,
+    });
+    assert.equal(regA.ok, true);
+    assert.equal(regB.ok, true);
+
+    const probeLease = await bridge.requestLease(event, { ownerInstanceId: "host.hardware-probe" });
+    assert.equal(probeLease.status, "leased");
+    assert.equal((await bridge.openLease(event, probeLease.leaseHandle, { baudRate: 115200 })).status, "ok");
+    assert.equal((await bridge.pauseLease(event, probeLease.leaseHandle)).status, "ok");
+
+    // 1. Start A handoff and suspend its catalog re-verification.
+    let onEnteredA = null;
+    const enteredA = new Promise((r) => { onEnteredA = r; });
+    pendingVerifies.set("lab.meter.a", { onEntered: onEnteredA, resolve: null });
+    holdModuleId = "lab.meter.a";
+    const handoffAPromise = bridge.handoffLease(event, probeLease.leaseHandle, {
+      nextOwnerInstanceId: regA.ownerInstanceId,
+    });
+    await enteredA;
+
+    if (revokeBeforeB) {
+      // Timing 2: revoke A BEFORE B takes over.
+      assert.equal(authorizer.revokeOwner(regA.ownerInstanceId, { webContentsId: event.sender.id }).ok, true);
+      await bridge.releaseOwnerByHost(regA.ownerInstanceId, "owner_revoked");
+    }
+
+    // 2. B takes over the same probe lease, resumes, and writes successfully.
+    const handoffB = await bridge.handoffLease(event, probeLease.leaseHandle, {
+      nextOwnerInstanceId: regB.ownerInstanceId,
+    });
+    assert.equal(handoffB.status, "ok");
+    assert.ok(handoffB.leaseHandle);
+    assert.equal((await bridge.resumeLease(event, handoffB.leaseHandle)).status, "ok");
+    assert.equal(
+      (await bridge.writeLease(event, handoffB.leaseHandle, new Uint8Array([0x11, 0x22]))).status,
+      "ok",
+    );
+
+    if (!revokeBeforeB) {
+      // Timing 1: revoke A AFTER B has taken over and written.
+      assert.equal(authorizer.revokeOwner(regA.ownerInstanceId, { webContentsId: event.sender.id }).ok, true);
+      await bridge.releaseOwnerByHost(regA.ownerInstanceId, "owner_revoked");
+      assert.equal(
+        (await bridge.writeLease(event, handoffB.leaseHandle, new Uint8Array([0x33]))).status,
+        "ok",
+      );
+    }
+
+    // 3. Resolve A's suspended catalog verification.
+    pendingVerifies.get("lab.meter.a").resolve(aVerifyResult);
+    const handoffARes = await handoffAPromise;
+    assert.equal(handoffARes.status, "error");
+    assert.equal(handoffARes.error, "serial_owner_unauthorized");
+
+    // 4. B's lease MUST remain alive, activeLeaseCount === 1, 0 worker close, no closed event on B, B still writable.
+    assert.equal((await bridge.getStatus(event)).activeLeaseCount, 1);
+    assert.equal(workerCloseCount, 0);
+    const bChannel = leaseEventChannel(handoffB.leaseHandle);
+    const bClosedEvents = wc.sent.filter(
+      (item) => item.channel === bChannel && item.payload?.type === "closed",
+    );
+    assert.equal(bClosedEvents.length, 0, "B must never receive closed from A's late failure");
+    assert.equal(
+      (await bridge.writeLease(event, handoffB.leaseHandle, new Uint8Array([0x44, 0x55]))).status,
+      "ok",
+      "B must remain writable after A's late failure",
+    );
+
+    // Cleanup for next scenario
+    assert.equal((await bridge.closeLease(event, handoffB.leaseHandle)).status, "ok");
+    assert.equal((await bridge.getStatus(event)).activeLeaseCount, 0);
+    authorizer.revokeOwner(regB.ownerInstanceId, { webContentsId: event.sender.id });
+  }
+
+  // Timing 1: A suspended -> B takes over & writes -> revoke A -> A valid catalog returns
+  await runConcurrentScenario({
+    revokeBeforeB: false,
+    aVerifyResult: { ok: true, grantedCapabilities: ["serial", "ui"] },
+  });
+
+  // Timing 2: A suspended -> revoke A -> B takes over & writes -> A valid catalog returns
+  await runConcurrentScenario({
+    revokeBeforeB: true,
+    aVerifyResult: { ok: true, grantedCapabilities: ["serial", "ui"] },
+  });
+
+  // Timing 3: A suspended -> B takes over & writes -> A catalog returns !auth.ok
+  await runConcurrentScenario({
+    revokeBeforeB: false,
+    aVerifyResult: { ok: false, error: "serial_owner_unauthorized" },
+  });
+
+  await bridge.dispose();
+});

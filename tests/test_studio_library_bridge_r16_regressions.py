@@ -774,3 +774,317 @@ def test_r17_p1_2_legacy_digestless_without_persisted_identity_fail_closed(
         r_var3 = client.post("/api/library/deliveries/index-external", headers=headers, json=body)
         assert r_var3.status_code == 409, f"Expected 409 for Variant 3 ({exp_sha}), got {r_var3.status_code}: {r_var3.text}"
         assert r_var3.json().get("code") == "library_object_conflict"
+
+
+def test_r18_p1_1_spoofed_legacy_committed_identity_vs_location_columns_fails_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R18 P1-1: Persisted sourceIdentity MUST cross-check against committed location.file_id/size/mtime
+    and caller summary.sourceIdentity MUST NEVER be trusted or persisted."""
+    token = "r18-p1-1-token"
+    store, client, headers = _make_library_test_client(monkeypatch, tmp_path, token)
+
+    file_a = tmp_path / "r18_p1_1_large_a.stl"
+    file_b = tmp_path / "r18_p1_1_small_b.stl"
+    _, head_a, sample_a = _write_sized_stl(file_a, _LARGE_EXTERNAL_BYTES, b"AAAA")
+    sha_b, head_b, sample_b = _write_sized_stl(file_b, 356, b"BBBB")
+
+    st_a = file_a.stat()
+    st_b = file_b.stat()
+    b_identity = {
+        "dev": str(st_b.st_dev),
+        "ino": str(st_b.st_ino),
+        "size": int(st_b.st_size),
+        "mtimeNs": str(st_b.st_mtime_ns),
+        "headSampleBytes": sample_b,
+        "headSha256": head_b,
+    }
+
+    # 1) New registration passing spoofed summary.sourceIdentity=B MUST ignore caller spoofing
+    #    and persist A's real 6-field sourceIdentity.
+    op_id = str(uuid.uuid4())
+    r1 = client.post(
+        "/api/library/deliveries/index-external",
+        headers=headers,
+        json={
+            "external_path": str(file_a),
+            "via": "electron_download",
+            "op_id": op_id,
+            "format_hint": "stl",
+            "summary": {"sourceIdentity": b_identity, "downloadFileId": "dl_A"},
+        },
+    )
+    assert r1.status_code == 200, r1.text
+    delivery = store.get_delivery(op_id)
+    assert delivery is not None
+    assert delivery.sha256 is None
+    assert delivery.file_id == f"{st_a.st_dev}:{st_a.st_ino}"
+    assert delivery.location_size == _LARGE_EXTERNAL_BYTES
+    persisted_id = delivery.summary.get("sourceIdentity")
+    assert isinstance(persisted_id, dict)
+    assert persisted_id["ino"] == str(st_a.st_ino)
+    assert persisted_id["size"] == _LARGE_EXTERNAL_BYTES
+    assert persisted_id["headSha256"] == head_a
+    assert persisted_id["headSampleBytes"] == sample_a
+    assert delivery.summary.get("downloadFileId") == "dl_A"
+
+    # 2) Simulate legacy c47c5361a row where summary_json.sourceIdentity was spoofed to B
+    #    while location.file_id / location.size / location.mtime belong to A.
+    with sqlite3.connect(str(store.db_path)) as conn:
+        row = conn.execute("SELECT summary_json FROM asset WHERE id = ?", (delivery.asset_id,)).fetchone()
+        assert row is not None
+        summary_obj = json.loads(row[0] or "{}")
+        summary_obj["sourceIdentity"] = dict(b_identity)
+        conn.execute(
+            "UPDATE asset SET summary_json = ? WHERE id = ?",
+            (json.dumps(summary_obj), delivery.asset_id),
+        )
+        conn.commit()
+
+    # Overwrite A with B (different inode, 356 B)
+    _atomic_rename_via_node(file_b, file_a)
+
+    # Active retries (omitting digest AND explicitly passing B's digest) MUST return 409
+    for exp_sha in (None, sha_b):
+        body: dict[str, Any] = {
+            "external_path": str(file_a),
+            "via": "electron_download",
+            "op_id": op_id,
+            "format_hint": "stl",
+        }
+        if exp_sha is not None:
+            body["expected_sha256"] = exp_sha
+        r_retry = client.post("/api/library/deliveries/index-external", headers=headers, json=body)
+        assert r_retry.status_code == 409, f"Expected 409 ({exp_sha}), got {r_retry.status_code}: {r_retry.text}"
+        assert r_retry.json().get("code") == "library_object_conflict"
+
+    # Publish pending for B and run independent reconcile_pending -> MUST quarantine B (never clear)
+    pending_b_payload = {
+        "protocol": 1,
+        "opId": op_id,
+        "ownership": "external",
+        "via": "electron_download",
+        "sourcePath": str(file_a),
+        "expectedSha256": None,
+        "sourceIdentity": b_identity,
+        "format": "stl",
+        "title": "b-override",
+        "mode": "",
+        "source": "lumina",
+        "summary": {},
+        "createdAt": "2026-12-19T00:00:00.000Z",
+    }
+    _publish_pending_via_node(store.pending_dir / f"{op_id}.json", json.dumps(pending_b_payload))
+    stats = store.reconcile_pending()
+    assert stats["unrecoverable_pending"] == 1
+    assert stats["cleared_already_committed"] == 0
+    assert not (store.pending_dir / f"{op_id}.json").exists()
+    assert any(p.name.startswith(f"committed_conflict_{op_id}") for p in store.quarantine_dir.iterdir())
+
+
+@pytest.mark.parametrize("mode", ["active", "reconcile"])
+def test_r18_p1_2_partial_pending_source_identity_resamples_complete_6_fields_and_retries_200(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+) -> None:
+    """R18 P1-2: Incomplete pending sourceIdentity (missing headSha256/headSampleBytes) MUST still
+    verify provided fields, MUST re-sample a complete 6-field sourceIdentity before persisting,
+    and subsequent retries on the unchanged file MUST succeed with HTTP 200."""
+    token = f"r18-p1-2-{mode}-token"
+    store, client, headers = _make_library_test_client(monkeypatch, tmp_path, token)
+
+    file_a = tmp_path / f"r18_p1_2_{mode}.stl"
+    _, head_a, sample_a = _write_sized_stl(file_a, _LARGE_EXTERNAL_BYTES, b"AAAA")
+    st_a = file_a.stat()
+
+    op_id = str(uuid.uuid4())
+    partial_identity = {
+        "size": int(st_a.st_size),
+        "mtimeNs": str(st_a.st_mtime_ns),
+        "mtimeMs": float(st_a.st_mtime * 1000.0),
+        "ino": str(st_a.st_ino),
+        "dev": str(st_a.st_dev),
+        # Intentionally omitting headSha256 and headSampleBytes
+    }
+    pending_payload = {
+        "protocol": 1,
+        "opId": op_id,
+        "ownership": "external",
+        "via": "electron_download",
+        "sourcePath": str(file_a),
+        "expectedSha256": None,
+        "sourceIdentity": partial_identity,
+        "format": "stl",
+        "title": "partial-original",
+        "mode": "",
+        "source": "lumina",
+        "summary": {"downloadFileId": "dl_partial"},
+        "createdAt": "2026-12-19T00:00:00.000Z",
+    }
+    _publish_pending_via_node(store.pending_dir / f"{op_id}.json", json.dumps(pending_payload))
+
+    if mode == "active":
+        r_first = client.post(
+            "/api/library/deliveries/index-external",
+            headers=headers,
+            json={
+                "external_path": str(file_a),
+                "via": "electron_download",
+                "op_id": op_id,
+                "format_hint": "stl",
+            },
+        )
+        assert r_first.status_code == 200, r_first.text
+    else:
+        stats = store.reconcile_pending()
+        assert stats["reconciled_deliveries"] == 1
+        assert stats["unrecoverable_pending"] == 0
+
+    delivery = store.get_delivery(op_id)
+    assert delivery is not None
+    assert delivery.sha256 is None
+    persisted_id = delivery.summary.get("sourceIdentity")
+    assert isinstance(persisted_id, dict)
+    assert persisted_id == {
+        "dev": str(st_a.st_dev),
+        "ino": str(st_a.st_ino),
+        "size": int(st_a.st_size),
+        "mtimeNs": str(st_a.st_mtime_ns),
+        "headSampleBytes": sample_a,
+        "headSha256": head_a,
+    }
+    assert delivery.summary.get("downloadFileId") == "dl_partial"
+
+    # Subsequent retry on unchanged A MUST return HTTP 200 and the same asset_id
+    r_retry = client.post(
+        "/api/library/deliveries/index-external",
+        headers=headers,
+        json={
+            "external_path": str(file_a),
+            "via": "electron_download",
+            "op_id": op_id,
+            "format_hint": "stl",
+        },
+    )
+    assert r_retry.status_code == 200, r_retry.text
+    assert r_retry.json()["delivery"]["asset_id"] == delivery.asset_id
+
+
+@pytest.mark.parametrize("file_size", [356, _LARGE_EXTERNAL_BYTES])
+def test_r18_p2_commit_conflict_preserves_pending_title_and_summary_download_id(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    file_size: int,
+) -> None:
+    """R18 P2: Active retry omitting title/summary that hits 409 during _commit MUST NOT clobber
+    existing pending/<opId>.json title or summary.downloadFileId; restoring A and reconciling
+    MUST commit title='saved-original' and summary.downloadFileId='dl_A'."""
+    token = f"r18-p2-{file_size}-token"
+    store, client, headers = _make_library_test_client(monkeypatch, tmp_path, token)
+
+    work_path = tmp_path / "part.stl"
+    backup_a = tmp_path / "backup_a.stl"
+    file_b = tmp_path / "swap_b.stl"
+    _, head_a, sample_a = _write_sized_stl(work_path, file_size, b"AAAA")
+    _write_sized_stl(file_b, file_size, b"BBBB")
+
+    # Keep a hardlink to A's original inode to restore the exact same inode + bytes + mtimeNs
+    os.link(work_path, backup_a)
+    st_a = work_path.stat()
+    orig_identity = {
+        "dev": str(st_a.st_dev),
+        "ino": str(st_a.st_ino),
+        "size": int(st_a.st_size),
+        "mtimeNs": str(st_a.st_mtime_ns),
+        "mtimeMs": float(st_a.st_mtime * 1000.0),
+        "headSampleBytes": sample_a,
+        "headSha256": head_a,
+    }
+
+    op_id = str(uuid.uuid4())
+    pending_payload = {
+        "protocol": 1,
+        "opId": op_id,
+        "ownership": "external",
+        "via": "electron_download",
+        "sourcePath": str(work_path),
+        "expectedSha256": None,
+        "sourceIdentity": orig_identity,
+        "format": "stl",
+        "title": "saved-original",
+        "mode": "",
+        "source": "lumina",
+        "summary": {"downloadFileId": "dl_A"},
+        "createdAt": "2026-12-19T00:00:00.000Z",
+    }
+    pending_path = store.pending_dir / f"{op_id}.json"
+    _publish_pending_via_node(pending_path, json.dumps(pending_payload))
+
+    # Inject atomic swap B -> work_path right before the final os.pread inside _commit
+    in_write_tx = {"active": False}
+    swapped = {"done": False}
+    orig_run_write_tx = LibraryStore._run_write_tx
+    orig_pread = os.pread
+
+    def _wrapped_run_write_tx(self_store: LibraryStore, fn: Any, *args: Any, **kwargs: Any) -> Any:
+        in_write_tx["active"] = True
+        try:
+            return orig_run_write_tx(self_store, fn, *args, **kwargs)
+        finally:
+            in_write_tx["active"] = False
+
+    def _wrapped_pread(fd: int, n: int, offset: int) -> bytes:
+        if in_write_tx["active"] and not swapped["done"] and offset == 0:
+            swapped["done"] = True
+            _atomic_rename_via_node(file_b, work_path)
+        return orig_pread(fd, n, offset)
+
+    monkeypatch.setattr(LibraryStore, "_run_write_tx", _wrapped_run_write_tx)
+    monkeypatch.setattr(os, "pread", _wrapped_pread)
+
+    # Active retry OMITTING title and summary -> MUST fail with 409
+    try:
+        r_conflict = client.post(
+            "/api/library/deliveries/index-external",
+            headers=headers,
+            json={
+                "external_path": str(work_path),
+                "via": "electron_download",
+                "op_id": op_id,
+                "format_hint": "stl",
+            },
+        )
+    finally:
+        monkeypatch.setattr(LibraryStore, "_run_write_tx", orig_run_write_tx)
+        monkeypatch.setattr(os, "pread", orig_pread)
+    assert swapped["done"] is True
+    assert r_conflict.status_code == 409, r_conflict.text
+    assert r_conflict.json().get("code") == "library_object_conflict"
+    assert store.get_delivery(op_id) is None
+
+    # On-disk pending/<opId>.json MUST retain original title, summary.downloadFileId, and sourceIdentity
+    assert pending_path.exists()
+    surviving_pending = json.loads(pending_path.read_text(encoding="utf-8"))
+    assert surviving_pending["title"] == "saved-original"
+    assert surviving_pending["summary"]["downloadFileId"] == "dl_A"
+    assert surviving_pending["sourceIdentity"] == orig_identity
+
+    # Restore original A inode and reconcile -> committed DB row MUST preserve title & downloadFileId
+    _atomic_rename_via_node(backup_a, work_path)
+    os.utime(work_path, ns=(st_a.st_atime_ns, st_a.st_mtime_ns))
+
+    stats = store.reconcile_pending()
+    assert stats["reconciled_deliveries"] == 1
+    assert stats["unrecoverable_pending"] == 0
+    assert not pending_path.exists()
+
+    committed = store.get_delivery(op_id)
+    assert committed is not None
+    assert committed.summary.get("downloadFileId") == "dl_A"
+    with sqlite3.connect(str(store.db_path)) as conn:
+        row = conn.execute("SELECT title, summary_json FROM asset WHERE id = ?", (committed.asset_id,)).fetchone()
+        assert row is not None
+        assert row[0] == "saved-original"
+        assert json.loads(row[1] or "{}").get("downloadFileId") == "dl_A"

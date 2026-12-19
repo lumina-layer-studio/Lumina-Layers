@@ -6,6 +6,7 @@ const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 
 const {
+  captureSourceFileIdentitySync,
   createLauncherBridgeHost,
   detectImageFormatFromBytes,
   parseImageImportFromArgv,
@@ -1551,6 +1552,95 @@ test('R11 P1-4: managed offline pending write enforces 0700 dirs under umask 022
     assert.equal(fs.lstatSync(path.join(legacyPending, `${opLegacy}.json`)).mode & 0o777, 0o600);
   } finally {
     process.umask(prevUmask);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('R18 P1-2: captureSourceFileIdentitySync omits incomplete identity on premature EOF or post-read stat change', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-r18-eof-'));
+  const origReadSync = fs.readSync;
+  const origFstatSync = fs.fstatSync;
+  try {
+    const sampleFile = path.join(tmp, 'sample.stl');
+    fs.writeFileSync(sampleFile, Buffer.alloc(1024, 0x41));
+
+    // 1) Normal capture returns complete 6-field identity with headSha256 and headSampleBytes
+    const normalId = captureSourceFileIdentitySync(sampleFile);
+    assert.ok(normalId);
+    assert.equal(normalId.size, 1024);
+    assert.equal(normalId.headSampleBytes, 1024);
+    assert.match(normalId.headSha256, /^[0-9a-f]{64}$/);
+
+    // 2) Truncated to 0 between fstatSync and readSync (premature EOF) -> MUST return null
+    let truncatedOnce = false;
+    fs.readSync = function patchedReadSync(fd, buffer, offset, length, position) {
+      if (!truncatedOnce) {
+        truncatedOnce = true;
+        fs.truncateSync(sampleFile, 0);
+      }
+      return origReadSync.call(fs, fd, buffer, offset, length, position);
+    };
+    const eofId = captureSourceFileIdentitySync(sampleFile);
+    assert.equal(truncatedOnce, true);
+    assert.equal(eofId, null);
+    fs.readSync = origReadSync;
+
+    // Restore file bytes and verify post-read fstat change also returns null
+    fs.writeFileSync(sampleFile, Buffer.alloc(1024, 0x42));
+    let fstatCount = 0;
+    fs.fstatSync = function patchedFstatSync(fd, options) {
+      const st = origFstatSync.call(fs, fd, options);
+      fstatCount += 1;
+      if (fstatCount === 2) {
+        return {
+          ...st,
+          isFile: () => true,
+          dev: st.dev,
+          ino: st.ino,
+          size: st.size + 1n,
+          mtimeNs: st.mtimeNs + 1000n,
+        };
+      }
+      return st;
+    };
+    const changedId = captureSourceFileIdentitySync(sampleFile);
+    assert.equal(fstatCount, 2);
+    assert.equal(changedId, null);
+    fs.fstatSync = origFstatSync;
+
+    // 3) writePendingExternalRecord MUST omit an incomplete payload.sourceIdentity (missing headSha256/headSampleBytes)
+    const userData = path.join(tmp, 'user-data');
+    fs.mkdirSync(userData, { recursive: true });
+    const host = createLauncherBridgeHost({
+      app: { getPath: () => userData },
+      ipcMain: { handle: () => {} },
+      getWindow: () => null,
+      getTrustedUrl: () => null,
+      getBackendOrigin: () => null,
+      env: {},
+    });
+    const opId = randomUUID();
+    const res = await host.writePendingExternalRecord({
+      externalPath: sampleFile,
+      via: 'electron_download',
+      opId,
+      formatHint: 'stl',
+      sourceIdentity: {
+        size: 1024,
+        mtimeNs: '1700000000000000000',
+        mtimeMs: 1700000000000,
+        ino: '12345',
+        dev: '1',
+      },
+    });
+    assert.equal(res.status, 'pending');
+    const pendingJson = JSON.parse(
+      fs.readFileSync(path.join(userData, 'library', 'v1', 'pending', `${opId}.json`), 'utf8'),
+    );
+    assert.equal('sourceIdentity' in pendingJson, false);
+  } finally {
+    fs.readSync = origReadSync;
+    fs.fstatSync = origFstatSync;
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

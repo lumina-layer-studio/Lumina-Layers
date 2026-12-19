@@ -28,6 +28,18 @@ const MAX_TOTAL_QUEUED_BYTES = 128 * 1024 * 1024;
 const INDEX_EXTERNAL_TIMEOUT_MS = 5000;
 const HEAD_IDENTITY_SAMPLE_BYTES = 64 * 1024;
 
+function isCompleteSourceIdentity(identity) {
+  if (!identity || typeof identity !== 'object') return false;
+  if (typeof identity.size !== 'number' || !Number.isInteger(identity.size) || identity.size < 0) return false;
+  if (typeof identity.headSampleBytes !== 'number' || !Number.isInteger(identity.headSampleBytes)) return false;
+  if (identity.headSampleBytes !== Math.min(identity.size, HEAD_IDENTITY_SAMPLE_BYTES)) return false;
+  if (typeof identity.headSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(identity.headSha256)) return false;
+  if (identity.dev === undefined || identity.dev === null || String(identity.dev).trim() === '') return false;
+  if (identity.ino === undefined || identity.ino === null || String(identity.ino).trim() === '') return false;
+  if (identity.mtimeNs === undefined || identity.mtimeNs === null || String(identity.mtimeNs).trim() === '') return false;
+  return true;
+}
+
 function captureSourceFileIdentitySync(filePath) {
   if (typeof filePath !== 'string' || !filePath) return null;
   let fd = null;
@@ -47,11 +59,22 @@ function captureSourceFileIdentitySync(filePath) {
         if (bytesRead <= 0) break;
         offset += bytesRead;
       }
-      if (offset === sampleLen) {
-        headSha256 = createHash('sha256').update(buf.subarray(0, offset)).digest('hex');
+      if (offset !== sampleLen) {
+        return null;
       }
+      headSha256 = createHash('sha256').update(buf.subarray(0, offset)).digest('hex');
     } else {
       headSha256 = createHash('sha256').update(Buffer.alloc(0)).digest('hex');
+    }
+    const postSt = fs.fstatSync(fd, { bigint: true });
+    if (
+      !postSt.isFile() ||
+      postSt.dev !== st.dev ||
+      postSt.ino !== st.ino ||
+      postSt.size !== st.size ||
+      postSt.mtimeNs !== st.mtimeNs
+    ) {
+      return null;
     }
     return {
       size,
@@ -59,7 +82,8 @@ function captureSourceFileIdentitySync(filePath) {
       mtimeMs: Number(st.mtimeMs),
       ino: String(st.ino),
       dev: String(st.dev),
-      ...(headSha256 ? { headSha256, headSampleBytes: sampleLen } : {}),
+      headSha256,
+      headSampleBytes: sampleLen,
     };
   } catch (_) {
     return null;
@@ -725,9 +749,10 @@ function createLauncherBridgeHost({
     }
     const pendingDir = path.join(libraryRoot, 'pending');
     const opId = payload.opId ? validateUuid(payload.opId, 'opId') : randomUUID();
-    const sourceIdentity =
+    const rawSourceIdentity =
       payload.sourceIdentity ||
       (!payload.expectedSha256 ? captureSourceFileIdentitySync(payload.externalPath) : null);
+    const sourceIdentity = isCompleteSourceIdentity(rawSourceIdentity) ? rawSourceIdentity : null;
     const record = {
       protocol: 1,
       opId,

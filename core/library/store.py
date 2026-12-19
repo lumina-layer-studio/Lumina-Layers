@@ -9,6 +9,7 @@ import errno
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -83,6 +84,7 @@ _PROTECTED_SUMMARY_KEYS = frozenset(
         "dimensionsMm",
         "dimensionsSource",
         "viewBoxUnits",
+        "sourceIdentity",
     }
 )
 
@@ -288,6 +290,8 @@ class DeliveryRecordResult:
     deduplicated: bool
     summary: dict[str, Any]
     file_id: str | None = None
+    location_size: int | None = None
+    location_mtime: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1746,12 +1750,10 @@ class LibraryStore:
                     f"op_id {existing.op_id} is already bound to different content bytes"
                 )
         else:
-            committed_identity = self._extract_valid_source_identity(
-                existing.summary.get("sourceIdentity") if isinstance(existing.summary, dict) else None
-            )
+            committed_identity = self._extract_committed_source_identity(existing)
             if committed_identity is None:
                 raise LibraryObjectConflictError(
-                    f"op_id {existing.op_id} committed digestless delivery lacks persisted sourceIdentity evidence"
+                    f"op_id {existing.op_id} committed digestless delivery lacks valid consistent sourceIdentity evidence"
                 )
         return existing
 
@@ -1783,7 +1785,7 @@ class LibraryStore:
 
     @staticmethod
     def _extract_valid_source_identity(raw: Any) -> dict[str, Any] | None:
-        """Validate and normalize a persisted or pending sourceIdentity evidence dict."""
+        """Validate and normalize a complete 6-field persisted or pending sourceIdentity dict."""
         if not isinstance(raw, dict):
             return None
         dev = raw.get("dev")
@@ -1807,12 +1809,14 @@ class LibraryStore:
             or size < 0
             or not isinstance(head_sample_bytes, int)
             or isinstance(head_sample_bytes, bool)
-            or head_sample_bytes < 0
+            or head_sample_bytes != min(size, 64 * 1024)
             or not isinstance(head_sha256_raw, str)
-            or not head_sha256_raw.strip()
+            or head_sha256_raw != head_sha256_raw.lower()
         ):
             return None
+        mtime_ns_str = str(mtime_ns).strip()
         try:
+            int(mtime_ns_str)
             head_sha256 = validate_sha256(head_sha256_raw)
         except ValueError:
             return None
@@ -1820,9 +1824,136 @@ class LibraryStore:
             "dev": str(dev).strip(),
             "ino": str(ino).strip(),
             "size": int(size),
-            "mtimeNs": str(mtime_ns).strip(),
+            "mtimeNs": mtime_ns_str,
             "headSampleBytes": int(head_sample_bytes),
             "headSha256": head_sha256,
+        }
+
+    @classmethod
+    def _is_complete_source_identity(cls, raw: Any) -> bool:
+        """Return True iff *raw* is a complete, valid 6-field sourceIdentity dict."""
+        return cls._extract_valid_source_identity(raw) is not None
+
+    @classmethod
+    def _extract_committed_source_identity(cls, existing: DeliveryRecordResult) -> dict[str, Any] | None:
+        """Validate persisted sourceIdentity and cross-check against committed location columns."""
+        ident = cls._extract_valid_source_identity(
+            existing.summary.get("sourceIdentity") if isinstance(existing.summary, dict) else None
+        )
+        if ident is None:
+            return None
+        if not existing.file_id or f"{ident['dev']}:{ident['ino']}" != str(existing.file_id):
+            return None
+        if existing.location_size is None or int(ident["size"]) != int(existing.location_size):
+            return None
+        if existing.location_mtime is not None:
+            try:
+                loc_mtime = float(existing.location_mtime)
+                ident_mtime_s = int(ident["mtimeNs"]) / 1_000_000_000.0
+            except (TypeError, ValueError):
+                return None
+            if not math.isfinite(loc_mtime) or abs(ident_mtime_s - loc_mtime) > 1e-3:
+                return None
+        return ident
+
+    def _capture_verified_source_identity_fd(
+        self,
+        ext_fh: Any,
+        ext_st: os.stat_result,
+        resolved: Path,
+        op_id: str,
+        context: str,
+    ) -> dict[str, Any]:
+        """Capture a complete 6-field sourceIdentity from *ext_fh* and bind post-read fstat/lstat."""
+        raw_identity = self._capture_external_source_identity_fd(ext_fh.fileno(), ext_st)
+        post_cap_st = os.fstat(ext_fh.fileno())
+        if (
+            (post_cap_st.st_dev, post_cap_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
+            or post_cap_st.st_size != ext_st.st_size
+            or post_cap_st.st_mtime_ns != ext_st.st_mtime_ns
+        ):
+            raise LibraryObjectConflictError(
+                f"op_id {op_id} external source handle changed during identity capture ({context})"
+            )
+        self._assert_path_lstat_matches_stat(
+            resolved,
+            post_cap_st,
+            op_id,
+            context,
+        )
+        valid_identity = self._extract_valid_source_identity(raw_identity)
+        if valid_identity is None:
+            raise LibraryObjectConflictError(
+                f"op_id {op_id} captured incomplete sourceIdentity during {context}"
+            )
+        return valid_identity
+
+    @staticmethod
+    def _merge_external_pending_metadata(
+        cand_pending: dict[str, Any] | None,
+        *,
+        title: str | None,
+        mode: str | None,
+        task_id: str | None,
+        project_id: str | None,
+        revision_id: str | None,
+        base_revision_id: str | None,
+        dirty_draft: bool,
+        summary: dict[str, Any] | None,
+        now: str,
+    ) -> dict[str, Any]:
+        """Non-destructively merge caller metadata with an existing pending record."""
+        pending = cand_pending if isinstance(cand_pending, dict) else {}
+        caller_title = title.strip() if isinstance(title, str) and title.strip() else None
+        prior_title_raw = pending.get("title")
+        prior_title = (
+            prior_title_raw.strip()
+            if isinstance(prior_title_raw, str) and prior_title_raw.strip()
+            else None
+        )
+        merged_title = caller_title or prior_title
+
+        caller_mode = mode.strip() if isinstance(mode, str) and mode.strip() else None
+        prior_mode_raw = pending.get("mode")
+        prior_mode = (
+            prior_mode_raw.strip()
+            if isinstance(prior_mode_raw, str) and prior_mode_raw.strip()
+            else None
+        )
+        merged_mode = caller_mode or prior_mode
+
+        merged_summary: dict[str, Any] = {}
+        prior_summary = pending.get("summary")
+        if isinstance(prior_summary, dict):
+            for key, value in prior_summary.items():
+                if key != "sourceIdentity" and value is not None:
+                    merged_summary[key] = value
+        if isinstance(summary, dict):
+            for key, value in summary.items():
+                if key == "sourceIdentity" or value is None:
+                    continue
+                if isinstance(value, str) and not value.strip() and key in merged_summary:
+                    continue
+                merged_summary[key] = value
+
+        prior_created_at = pending.get("createdAt")
+        merged_created_at = (
+            prior_created_at
+            if isinstance(prior_created_at, str) and prior_created_at.strip()
+            else now
+        )
+        return {
+            "title": merged_title,
+            "mode": merged_mode,
+            "task_id": task_id if task_id is not None else pending.get("taskId"),
+            "project_id": project_id if project_id is not None else pending.get("projectId"),
+            "revision_id": revision_id if revision_id is not None else pending.get("revisionId"),
+            "base_revision_id": (
+                base_revision_id if base_revision_id is not None else pending.get("baseRevisionId")
+            ),
+            "dirty_draft": bool(dirty_draft) or bool(pending.get("dirtyDraft", False)),
+            "summary": merged_summary,
+            "created_at": merged_created_at,
         }
 
     @staticmethod
@@ -1929,12 +2060,10 @@ class LibraryStore:
             # and verify three-way equality: committed A vs pending declaration vs current disk fd
             # + post-read lstat(source_path).
             if not existing.sha256:
-                committed_identity = self._extract_valid_source_identity(
-                    existing.summary.get("sourceIdentity") if isinstance(existing.summary, dict) else None
-                )
+                committed_identity = self._extract_committed_source_identity(existing)
                 if committed_identity is None:
                     raise LibraryObjectConflictError(
-                        f"op_id {existing.op_id} committed digestless delivery lacks persisted sourceIdentity evidence"
+                        f"op_id {existing.op_id} committed digestless delivery lacks valid consistent sourceIdentity evidence"
                     )
                 if has_source_identity:
                     pending_identity = self._extract_valid_source_identity(prior_source_identity)
@@ -2472,6 +2601,9 @@ class LibraryStore:
             thumbnail_relpath=thumb_relpath,
             deduplicated=deduplicated,
             summary=merged_summary,
+            file_id=file_id_str,
+            location_size=byte_size,
+            location_mtime=mtime,
         )
 
     def record_managed_delivery(
@@ -3680,12 +3812,10 @@ class LibraryStore:
                     "external source post-read retry verification",
                 )
                 if not existing.sha256:
-                    committed_identity = self._extract_valid_source_identity(
-                        existing.summary.get("sourceIdentity") if isinstance(existing.summary, dict) else None
-                    )
+                    committed_identity = self._extract_committed_source_identity(existing)
                     if committed_identity is None:
                         raise LibraryObjectConflictError(
-                            f"op_id {resolved_op_id} committed digestless delivery lacks persisted sourceIdentity evidence"
+                            f"op_id {resolved_op_id} committed digestless delivery lacks valid consistent sourceIdentity evidence"
                         )
                     disk_identity = self._extract_valid_source_identity(
                         self._capture_external_source_identity_fd(ext_fh.fileno(), post_ext_st)
@@ -3878,10 +4008,17 @@ class LibraryStore:
                             raise LibraryObjectConflictError(
                                 f"op_id {resolved_op_id} already has a pending external record for different content bytes"
                             )
-                    # R10 P1-2: Independently verify & preserve sourceIdentity whenever present in
-                    # prior_pending, regardless of whether expectedSha256 has already been persisted,
-                    # so secondary crashes never drop sourceIdentity and same-bytes inode swaps fail.
+                    # R10 P1-2 & R17 P1-2: Independently verify & preserve sourceIdentity whenever
+                    # present in prior_pending, regardless of whether expectedSha256 has already
+                    # been persisted. If prior_pending contains a partial sourceIdentity (e.g.
+                    # missing headSha256/headSampleBytes), verify all provided fields against the
+                    # open handle, then return None so the caller re-captures a complete 6-field
+                    # identity from the verified handle before persisting.
                     prior_source_identity = cand_pending.get("sourceIdentity")
+                    if prior_source_identity is not None and not isinstance(prior_source_identity, dict):
+                        raise LibraryObjectConflictError(
+                            f"op_id {resolved_op_id} pending sourceIdentity has invalid format"
+                        )
                     if isinstance(prior_source_identity, dict):
                         if not self._verify_external_source_identity_fd(
                             ext_fh.fileno(),
@@ -3912,7 +4049,9 @@ class LibraryStore:
                                 sample_bytes = prior_source_identity.get("headSampleBytes")
                                 sample_len = (
                                     int(sample_bytes)
-                                    if isinstance(sample_bytes, int) and sample_bytes >= 0
+                                    if isinstance(sample_bytes, int)
+                                    and not isinstance(sample_bytes, bool)
+                                    and sample_bytes >= 0
                                     else min(byte_size, 64 * 1024)
                                 )
                                 snapshot_fh.seek(0)
@@ -3925,32 +4064,41 @@ class LibraryStore:
                                     raise LibraryObjectConflictError(
                                         f"op_id {resolved_op_id} external snapshot head does not match pending intent"
                                     )
-                        return dict(prior_source_identity)
+                        valid_prior_identity = self._extract_valid_source_identity(prior_source_identity)
+                        if valid_prior_identity is not None:
+                            return dict(prior_source_identity)
+                        return None
                     return None
 
+                had_prior_source_identity = False
                 if pending_exists:
                     preserved_source_identity = _validate_prior_external_pending(prior_pending)
+                    had_prior_source_identity = isinstance(prior_pending, dict) and isinstance(
+                        prior_pending.get("sourceIdentity"), dict
+                    )
+
+                merged_pending_meta = self._merge_external_pending_metadata(
+                    prior_pending if pending_exists and isinstance(prior_pending, dict) else None,
+                    title=title,
+                    mode=mode,
+                    task_id=task_id,
+                    project_id=project_id,
+                    revision_id=revision_id,
+                    base_revision_id=base_revision_id,
+                    dirty_draft=dirty_draft,
+                    summary=summary,
+                    now=now,
+                )
 
                 effective_expected_sha = validated_expected or sha256
                 effective_source_identity: dict[str, Any] | None = None
                 if preserved_source_identity is not None:
                     effective_source_identity = preserved_source_identity
-                elif effective_expected_sha is None:
-                    effective_source_identity = self._capture_external_source_identity_fd(
-                        ext_fh.fileno(), ext_st
-                    )
-                    post_cap_st = os.fstat(ext_fh.fileno())
-                    if (
-                        (post_cap_st.st_dev, post_cap_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
-                        or post_cap_st.st_size != ext_st.st_size
-                        or post_cap_st.st_mtime_ns != ext_st.st_mtime_ns
-                    ):
-                        raise LibraryObjectConflictError(
-                            f"op_id {resolved_op_id} external source handle changed during identity capture"
-                        )
-                    self._assert_path_lstat_matches_stat(
+                elif effective_expected_sha is None or had_prior_source_identity:
+                    effective_source_identity = self._capture_verified_source_identity_fd(
+                        ext_fh,
+                        ext_st,
                         resolved,
-                        post_cap_st,
                         resolved_op_id,
                         "external source post-read identity capture",
                     )
@@ -3966,17 +4114,17 @@ class LibraryStore:
                     "sourceFileId": file_id_str,
                     "format": fmt,
                     "kind": asset_kind,
-                    "title": title or resolved.stem,
-                    "mode": mode or "",
+                    "title": merged_pending_meta["title"] or resolved.stem,
+                    "mode": merged_pending_meta["mode"] or "",
                     "workId": resolved_work_id,
-                    "taskId": task_id,
-                    "projectId": project_id,
-                    "revisionId": revision_id,
-                    "baseRevisionId": base_revision_id,
-                    "dirtyDraft": bool(dirty_draft),
+                    "taskId": merged_pending_meta["task_id"],
+                    "projectId": merged_pending_meta["project_id"],
+                    "revisionId": merged_pending_meta["revision_id"],
+                    "baseRevisionId": merged_pending_meta["base_revision_id"],
+                    "dirtyDraft": bool(merged_pending_meta["dirty_draft"]),
                     "source": source,
-                    "summary": summary or {},
-                    "createdAt": now,
+                    "summary": dict(merged_pending_meta["summary"]),
+                    "createdAt": merged_pending_meta["created_at"],
                 }
                 if effective_source_identity is not None:
                     pending_record_payload["sourceIdentity"] = effective_source_identity
@@ -4064,14 +4212,10 @@ class LibraryStore:
                                     race_sha, _ = _hash_open_fd(ext_fh.fileno(), max_bytes=None)
                                     _verify_external_handle_and_path_intact(rehash=False)
                                 if not existing_race.sha256:
-                                    race_committed_id = self._extract_valid_source_identity(
-                                        existing_race.summary.get("sourceIdentity")
-                                        if isinstance(existing_race.summary, dict)
-                                        else None
-                                    )
+                                    race_committed_id = self._extract_committed_source_identity(existing_race)
                                     if race_committed_id is None:
                                         raise LibraryObjectConflictError(
-                                            f"op_id {resolved_op_id} concurrently committed digestless delivery lacks persisted sourceIdentity evidence"
+                                            f"op_id {resolved_op_id} concurrently committed digestless delivery lacks valid consistent sourceIdentity evidence"
                                         )
                                     race_disk_id = self._extract_valid_source_identity(
                                         self._capture_external_source_identity_fd(ext_fh.fileno(), ext_st)
@@ -4095,15 +4239,50 @@ class LibraryStore:
                                 f"op_id {resolved_op_id} pending record changed concurrently during publish"
                             ) from None
                         race_preserved_id = _validate_prior_external_pending(race_pending)
+                        race_had_source_id = isinstance(race_pending, dict) and isinstance(
+                            race_pending.get("sourceIdentity"), dict
+                        )
                         if race_preserved_id is not None:
                             effective_source_identity = race_preserved_id
-                            pending_record_payload["sourceIdentity"] = race_preserved_id
+                        elif effective_source_identity is None and (
+                            (validated_expected or sha256) is None or race_had_source_id
+                        ):
+                            effective_source_identity = self._capture_verified_source_identity_fd(
+                                ext_fh,
+                                ext_st,
+                                resolved,
+                                resolved_op_id,
+                                "external source post-read race identity capture",
+                            )
+                        merged_pending_meta = self._merge_external_pending_metadata(
+                            race_pending if isinstance(race_pending, dict) else None,
+                            title=title,
+                            mode=mode,
+                            task_id=task_id,
+                            project_id=project_id,
+                            revision_id=revision_id,
+                            base_revision_id=base_revision_id,
+                            dirty_draft=dirty_draft,
+                            summary=summary,
+                            now=now,
+                        )
                         pending_record_payload["workId"] = resolved_work_id
                         pending_record_payload["expectedSha256"] = validated_expected or sha256
                         pending_record_payload["bytes"] = byte_size
-                        # R14 P1-1: Before rewriting/replacing a concurrently published pending record
-                        # (e.g. digestless pending B whose head matches A), re-verify the full on-disk
-                        # file digest against A so B's original bytes and inode stay 100% intact on conflict.
+                        pending_record_payload["title"] = merged_pending_meta["title"] or resolved.stem
+                        pending_record_payload["mode"] = merged_pending_meta["mode"] or ""
+                        pending_record_payload["taskId"] = merged_pending_meta["task_id"]
+                        pending_record_payload["projectId"] = merged_pending_meta["project_id"]
+                        pending_record_payload["revisionId"] = merged_pending_meta["revision_id"]
+                        pending_record_payload["baseRevisionId"] = merged_pending_meta["base_revision_id"]
+                        pending_record_payload["dirtyDraft"] = bool(merged_pending_meta["dirty_draft"])
+                        pending_record_payload["summary"] = dict(merged_pending_meta["summary"])
+                        pending_record_payload["createdAt"] = merged_pending_meta["created_at"]
+                        if effective_source_identity is not None:
+                            pending_record_payload["sourceIdentity"] = effective_source_identity
+                        # R14 P1-1 & R17 P2: Before rewriting/replacing a concurrently published pending
+                        # record, re-verify the full on-disk file digest and preserve all existing
+                        # title/summary/sourceIdentity fields non-destructively.
                         _verify_external_handle_and_path_intact(rehash=True)
                         try:
                             self._publish_pending_record(
@@ -4154,15 +4333,33 @@ class LibraryStore:
 
                 _verify_external_handle_and_path_intact(rehash=True)
 
-                merged_summary = self._merge_summary(extracted, summary)
+                merged_summary = self._merge_summary(extracted, merged_pending_meta["summary"])
                 merged_summary.pop("sourceIdentity", None)
                 if effective_source_identity is not None:
-                    merged_summary["sourceIdentity"] = dict(effective_source_identity)
+                    validated_effective_identity = self._extract_valid_source_identity(effective_source_identity)
+                    if validated_effective_identity is None:
+                        raise LibraryObjectConflictError(
+                            f"op_id {resolved_op_id} cannot persist incomplete sourceIdentity evidence"
+                        )
+                    merged_summary["sourceIdentity"] = validated_effective_identity
+                elif sha256 is None:
+                    raise LibraryObjectConflictError(
+                        f"op_id {resolved_op_id} digestless external delivery requires complete sourceIdentity evidence"
+                    )
                 thumb_relpath = self._save_thumbnail_if_any(sha256, extracted, merged_summary)
-                effective_title = (title or extracted.title or resolved.stem).strip() or "Untitled"
-                effective_mode = (mode or extracted.craft_mode or "").strip()
-                effective_project_id = project_id or extracted.project_id
-                effective_revision_id = None if dirty_draft else (revision_id or extracted.revision_id)
+                effective_title = (
+                    merged_pending_meta["title"] or extracted.title or resolved.stem
+                ).strip() or "Untitled"
+                effective_mode = (merged_pending_meta["mode"] or extracted.craft_mode or "").strip()
+                effective_task_id = merged_pending_meta["task_id"]
+                effective_project_id = merged_pending_meta["project_id"] or extracted.project_id
+                effective_dirty_draft = bool(merged_pending_meta["dirty_draft"])
+                effective_revision_id = (
+                    None
+                    if effective_dirty_draft
+                    else (merged_pending_meta["revision_id"] or extracted.revision_id)
+                )
+                effective_base_revision_id = merged_pending_meta["base_revision_id"]
 
                 asset_id = str(uuid.uuid4())
                 location_id = str(uuid.uuid4())
@@ -4201,11 +4398,11 @@ class LibraryStore:
                         asset_kind=asset_kind,
                         title=effective_title,
                         mode=effective_mode,
-                        task_id=task_id,
+                        task_id=effective_task_id,
                         project_id=effective_project_id,
                         revision_id=effective_revision_id,
-                        base_revision_id=base_revision_id,
-                        dirty_draft=dirty_draft,
+                        base_revision_id=effective_base_revision_id,
+                        dirty_draft=effective_dirty_draft,
                         params_digest=None,
                         merged_summary=merged_summary,
                         thumb_relpath=thumb_relpath,
@@ -4428,7 +4625,7 @@ class LibraryStore:
                 SELECT
                     d.op_id, d.generation_id, d.asset_id, d.location_id, d.via, d.dispatch_state,
                     a.format, a.summary_json, a.thumbnail_relpath,
-                    l.ownership, l.path, l.sha256, l.size, l.file_id,
+                    l.ownership, l.path, l.sha256, l.size, l.file_id, l.mtime,
                     g.work_id
                 FROM delivery d
                 JOIN asset a ON a.id = d.asset_id
@@ -4460,6 +4657,8 @@ class LibraryStore:
                 deduplicated=False,
                 summary=summary,
                 file_id=row["file_id"],
+                location_size=int(row["size"]) if row["size"] is not None else None,
+                location_mtime=float(row["mtime"]) if row["mtime"] is not None else None,
             )
         finally:
             conn.close()
@@ -5151,8 +5350,9 @@ class LibraryStore:
         """Verify an already-open external file fd against its captured stat + head sample identity."""
         try:
             exp_size = source_identity.get("size")
-            if isinstance(exp_size, int) and st.st_size != exp_size:
-                return False
+            if exp_size is not None:
+                if not isinstance(exp_size, int) or isinstance(exp_size, bool) or st.st_size != exp_size:
+                    return False
             exp_ino = source_identity.get("ino")
             if exp_ino is not None and str(st.st_ino) != str(exp_ino):
                 return False
@@ -5162,10 +5362,23 @@ class LibraryStore:
             exp_mtime_ns = source_identity.get("mtimeNs")
             if exp_mtime_ns is not None and str(st.st_mtime_ns) != str(exp_mtime_ns):
                 return False
+            sample_bytes = source_identity.get("headSampleBytes")
+            if sample_bytes is not None:
+                if (
+                    not isinstance(sample_bytes, int)
+                    or isinstance(sample_bytes, bool)
+                    or sample_bytes != min(st.st_size, 64 * 1024)
+                ):
+                    return False
             exp_head_sha = source_identity.get("headSha256")
-            if isinstance(exp_head_sha, str) and exp_head_sha:
-                sample_bytes = source_identity.get("headSampleBytes")
-                sample_len = int(sample_bytes) if isinstance(sample_bytes, int) and sample_bytes >= 0 else min(st.st_size, 64 * 1024)
+            if exp_head_sha is not None:
+                if not isinstance(exp_head_sha, str) or exp_head_sha != exp_head_sha.lower():
+                    return False
+                try:
+                    valid_head_sha = validate_sha256(exp_head_sha)
+                except ValueError:
+                    return False
+                sample_len = min(st.st_size, 64 * 1024)
                 if hasattr(os, "pread"):
                     buf = os.pread(fd, sample_len, 0)
                 else:
@@ -5177,7 +5390,7 @@ class LibraryStore:
                         os.lseek(fd, prev_pos, os.SEEK_SET)
                 if len(buf) != sample_len:
                     return False
-                if hashlib.sha256(buf).hexdigest().lower() != exp_head_sha.lower():
+                if hashlib.sha256(buf).hexdigest().lower() != valid_head_sha:
                     return False
             return True
         except (OSError, ValueError):

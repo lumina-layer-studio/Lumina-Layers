@@ -1866,8 +1866,14 @@ async def convert_preview(
                 material_delta_e00_tolerance,
             )
             if material_source == "material_archive":
+                # Always take the revision lock directly from the preview worker's actual
+                # in-memory materials instead of re-reading disk after the worker returns.
+                _locked_revisions = result.get("selected_material_revisions")
+                if not isinstance(_locked_revisions, list):
+                    _locked_revisions = []
                 store.put(session_id, "material_backing_material_dir_name", independent)
                 store.put(session_id, "selected_materials", _selected_mats or [])
+                store.put(session_id, "selected_material_revisions", _locked_revisions)
                 store.put(session_id, "material_layer_count", material_layer_count)
                 store.put(session_id, "material_layer_height_mm", material_layer_height_mm)
                 store.put(

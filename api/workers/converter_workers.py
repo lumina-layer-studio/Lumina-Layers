@@ -692,6 +692,7 @@ def worker_generate_preview(
         "response_palette": None,
         "gradient_groups": None,
         "gradient_region_id_map_path": None,
+        "selected_material_revisions": None,
     }
 
     if preview_img is None:
@@ -749,6 +750,9 @@ def worker_generate_preview(
         if cache_data is not None:
             vector_parse_clip_cache_blob = None
             if isinstance(cache_data, dict):
+                result["selected_material_revisions"] = cache_data.get(
+                    "selected_material_revisions"
+                )
                 vector_parse_clip_cache_blob = cache_data.pop(
                     "vector_parse_clip_cache_blob",
                     None,
@@ -1133,6 +1137,7 @@ def worker_batch_convert_item(
         outline_width=outline_width,
         **(cloisonne_options or {}),
         batch_preview=True,
+        embed_lumina_materials_metadata=False,
         managed_download={},
     )
 

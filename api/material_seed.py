@@ -235,8 +235,12 @@ def _material_seed_entries(
                 if package["path"].casefold() in payload_paths:
                     raise ValueError("Material collection contains duplicate package paths")
                 payload_paths.add(package["path"].casefold())
+                merged_package = material_sync._merge_profile_export_policy_monotonic(
+                    original,
+                    material_sync._extract_profile_export_policy(package),
+                )
                 with zipfile.ZipFile(io.BytesIO(payload)) as bundle:
-                    row = _material_catalog_row(bundle, {**original, "display": package.get("display", original.get("display", {}))})
+                    row = _material_catalog_row(bundle, {**merged_package, "display": package.get("display", original.get("display", {}))})
                 entries.append((package, row))
             else:
                 entries.append((package, _material_catalog_row(archive, package)))
@@ -294,11 +298,15 @@ def _import_seed_entry(path: Path, package: dict[str, Any], row: dict[str, Any],
                 payload, _ = _nested_package(archive, package)
             selected_path = Path(temporary) / "selected.zip"
             selected_path.write_bytes(payload)
+        selected_policy = material_sync._extract_profile_export_policy(package)
         return import_saved_stage_a_material_archives(
             archive_path=str(selected_path), materials_dir=str(target_root),
             selected_material_id=row["resource_id"], selected_revision_id=row["revision_id"],
             selected_display=row["display"],
             selected_channel=package.get("channel"),
+            selected_policy=selected_policy or None,
+            verified_public_catalog=not material_sync.has_explicit_profile_export_denial(package),
+            verified_package_sha256=hashlib.sha256(selected_path.read_bytes()).hexdigest(),
         )
 
 
@@ -322,6 +330,8 @@ def _install_material_seed(target_root: Path) -> dict[str, Any] | None:
             result = import_saved_stage_a_material_archives(
                 archive_path=str(seed_path),
                 materials_dir=str(target_root),
+                verified_public_catalog=True,
+                verified_package_sha256=hashlib.sha256(seed_path.read_bytes()).hexdigest(),
             )
         return {
             "seed_source": seed_source,

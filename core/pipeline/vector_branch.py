@@ -2451,6 +2451,29 @@ def _run_vector_branch(ctx: dict) -> dict:
             or ctx.get("cover_source_path")
             or ctx.get("image_path")
         )
+        from core.material_lut_synthesis import refresh_material_export_identities_for_export
+        from core.pipeline._input_validation_common import is_lumina_materials_metadata_eligible
+
+        _lumina_metadata_eligible = is_lumina_materials_metadata_eligible(
+            ctx,
+            plan=plan,
+            piece_path=ctx.get("export_only_3mf_path"),
+        )
+        _lumina_metadata_kwargs: dict[str, Any] = {}
+        if ctx.get("material_export_identities"):
+            if _lumina_metadata_eligible:
+                _lumina_metadata_kwargs["material_export_identities"] = (
+                    refresh_material_export_identities_for_export(
+                        ctx["material_export_identities"],
+                        materials_dir=ctx.get("materials_dir"),
+                    )
+                )
+                _lumina_metadata_kwargs["embed_lumina_materials_metadata"] = True
+                _lumina_metadata_kwargs["lumina_materials_dir"] = ctx.get("materials_dir")
+                _lumina_metadata_kwargs["lumina_materials_live_verify"] = True
+            else:
+                _lumina_metadata_kwargs["embed_lumina_materials_metadata"] = False
+
         exported_path = export_scene_with_bambu_metadata(
             scene=scene,
             output_path=out_path,
@@ -2466,6 +2489,7 @@ def _run_vector_branch(ctx: dict) -> dict:
             backing_output="separate_project" if plan.split_backing else "same_project",
             external_spool_material=ctx.get("external_spool_material"),
             native_filament_profiles=ctx.get("native_filament_profiles"),
+            **_lumina_metadata_kwargs,
             enable_base_layer_height_modifier=plan.backing.layer_modifier,
             enable_wipe_tower_auto_placement=bool(
                 ctx.get("enable_wipe_tower_auto_placement", True)

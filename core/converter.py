@@ -381,6 +381,8 @@ def convert_image_to_3d(
     managed_download: dict[str, str] | None = None,
     material_backing_material_dir_name: str | None = None,
     workshop_form_plan: dict | None = None,
+    selected_material_revisions: Optional[List[Dict[str, object]]] = None,
+    embed_lumina_materials_metadata: bool = True,
 ) -> tuple[str | None, str | None, Image.Image | None, str, str | None]:
     """Main conversion function: Convert image to 3D model.
     主要转换函数：将图像转换为 3D 模型。
@@ -558,6 +560,8 @@ def convert_image_to_3d(
         "fridge_magnets": fridge_magnets,
         "material_source": material_source,
         "selected_materials": selected_materials,
+        "selected_material_revisions": selected_material_revisions,
+        "embed_lumina_materials_metadata": embed_lumina_materials_metadata,
         "materials_dir": materials_dir,
         "material_backing_material_dir_name": material_backing_material_dir_name,
         "workshop_form_plan": workshop_form_plan,
@@ -716,7 +720,10 @@ def generate_preview_cached(
     _raise_dynamic_material_pipeline_error(ctx)
     if ctx.get("error"):
         return None, None, ctx["error"]
-    return ctx.get("display_image"), ctx.get("cache"), ctx.get("status_msg", "[OK]")
+    cache = ctx.get("cache")
+    if isinstance(cache, dict) and ctx.get("selected_material_revisions_captured") is not None:
+        cache["selected_material_revisions"] = ctx["selected_material_revisions_captured"]
+    return ctx.get("display_image"), cache, ctx.get("status_msg", "[OK]")
 
 
 # ========== Preview Helper Functions ==========
@@ -869,6 +876,8 @@ def generate_final_model(
     managed_download: dict[str, str] | None = None,
     material_backing_material_dir_name: str | None = None,
     workshop_form_plan: dict | None = None,
+    selected_material_revisions: Optional[List[Dict[str, object]]] = None,
+    embed_lumina_materials_metadata: bool = True,
 ) -> tuple[str | None, str | None, Image.Image | None, str, str | None]:
     """Wrapper function for generating final model.
     包装函数，用于生成最终模型。
@@ -1094,6 +1103,8 @@ def generate_final_model(
         workshop_form_plan=workshop_form_plan,
         cached_raster_pixel_scale=cached_raster_pixel_scale,
         selected_materials=selected_materials,
+        selected_material_revisions=selected_material_revisions,
+        embed_lumina_materials_metadata=embed_lumina_materials_metadata,
         material_layer_count=material_layer_count,
         material_layer_height_mm=material_layer_height_mm,
         material_grid_resolution=material_grid_resolution,

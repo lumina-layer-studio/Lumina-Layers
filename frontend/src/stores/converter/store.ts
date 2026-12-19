@@ -1,5 +1,6 @@
 import { normalizeCoatingHeightMm } from "../../constants/coating";
 import { generatedSceneInputsChanged } from "./document";
+import { evaluateWorkshopFormExportGuard } from "../../workshop/v3/workflowBridge";
 import { create, type StateCreator } from "zustand";
 import { invalidatePreviewRequest } from "../previewRequestCoordinator";
 import { boundProjectResources, captureProjectSettings, resolveConverterSettings, withCurrentConverterCatalogs } from "./project";
@@ -161,7 +162,7 @@ import {
   type PreviewCommitGuard,
   type PreviewCommitOwner,
 } from "./previewCommitGuard";
-import { buildMissingAutoReliefHeightMap,buildPreviewParams } from "./requests";
+import { buildMissingAutoReliefHeightMap, buildPreviewParams, buildPreviewParamsWithWorkshopForm } from "./requests";
 import {
   effectiveConverterLayerHeight,
   converterWireProcess,
@@ -1993,6 +1994,7 @@ export const DEFAULT_STATE: ConverterState = {
   preferredSizeAxis: "width",
   conversionParameterContext: "defaults",
   workshopSource: null,
+  workshopForm: null,
   modelSurfaceEnabled: false,
   modelSurfaceFile: null,
   modelSurfacePreviewUrl: null,
@@ -2638,6 +2640,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           imagePreviewUrl: null,
           aspectRatio: null,
           workshopSource: null,
+  workshopForm: null,
           ...modelSurfaceArtworkReset,
           modeling_mode: currentMode === ModelingModeEnum.VECTOR
             ? ModelingModeEnum.HIGH_FIDELITY
@@ -2654,6 +2657,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           imagePreviewUrl: null,
           aspectRatio: null,
           workshopSource: null,
+  workshopForm: null,
           ...modelSurfaceArtworkReset,
           modeling_mode: currentState.modeling_mode === ModelingModeEnum.VECTOR
             ? ModelingModeEnum.HIGH_FIDELITY
@@ -2711,6 +2715,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         imagePreviewUrl: previewUrl,
         aspectRatio: null,
         workshopSource: null,
+  workshopForm: null,
         ...(isSvg ? loadSvgHoleCompensationSettings() : { svg_hole_compensation_enabled: false }),
         ...modelSurfaceArtworkReset,
         modeling_mode: modelingMode,
@@ -2796,6 +2801,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         imagePreviewUrl: previewUrl,
         aspectRatio: null,
         workshopSource: null,
+  workshopForm: null,
         ...modelSurfaceArtworkReset,
         ...buildPreviewSessionResetState(currentState),
         modeling_mode: ModelingModeEnum.VECTOR,
@@ -7464,7 +7470,22 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           });
           return;
         }
-        const previewParams = buildPreviewParams(state, useSettingsStore.getState(), sourceParams, previewReplacementRegions);
+        const previewSettings = useSettingsStore.getState();
+        const previewParams = state.workshopForm
+          ? await buildPreviewParamsWithWorkshopForm(
+              state,
+              previewSettings,
+              sourceParams,
+              previewReplacementRegions,
+              signal,
+              () => _get(),
+            )
+          : buildPreviewParams(
+              state,
+              previewSettings,
+              sourceParams,
+              previewReplacementRegions,
+            );
         _logPreviewTimer("request sent");
         _previewClientLog("preview: request sent", {
           source_kind: sourceParams.source_kind,
@@ -7900,6 +7921,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       set((state) => ({
         batchFiles: [...state.batchFiles, ...valid],
         workshopSource: null,
+        workshopForm: null,
         hasManualPreview: false,
         previewAutoRefreshPending: false,
         previewRequestRevision: state.previewRequestRevision + 1,
@@ -7925,6 +7947,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
             imagePreviewUrl: null,
             aspectRatio: null,
             workshopSource: null,
+  workshopForm: null,
             batchMode: false,
             hasManualPreview: false,
             previewAutoRefreshPending: false,
@@ -7970,6 +7993,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
             imagePreviewUrl: previewUrl,
             aspectRatio: null,
             workshopSource: null,
+  workshopForm: null,
             batchMode: false,
             hasManualPreview: false,
             previewAutoRefreshPending: false,
@@ -7987,6 +8011,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           imagePreviewUrl: null,
           aspectRatio: null,
           workshopSource: null,
+          workshopForm: null,
           originalPreviewUrl: null,
           sessionId: null,
           isLoading: false,
@@ -8006,6 +8031,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         set({
           batchFiles: remaining,
           workshopSource: null,
+          workshopForm: null,
           hasManualPreview: false,
           previewAutoRefreshPending: false,
           previewRequestRevision: nextPreviewRevision,
@@ -8020,6 +8046,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       set({
         batchFiles: [],
         workshopSource: null,
+        workshopForm: null,
         ...EMPTY_LUT_MATCH_STATE,
         puzzleEnabled: false,
         previewPerformanceTiming: null,
@@ -8058,6 +8085,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         set({
           batchFiles: [...state.batchFiles, ...validFiles],
           workshopSource: null,
+  workshopForm: null,
           modeling_mode: compatibleModelingMode,
           batchMode: true,
           hasManualPreview: false,
@@ -8084,6 +8112,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
             imagePreviewUrl: null,
             aspectRatio: null,
             workshopSource: null,
+  workshopForm: null,
             previewImageUrl: null,
             previewBaseImageUrl: null,
             sessionId: null,
@@ -8123,6 +8152,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
             imagePreviewUrl: null,
             aspectRatio: null,
             workshopSource: null,
+  workshopForm: null,
             previewImageUrl: null,
             previewBaseImageUrl: null,
             sessionId: null,
@@ -8192,6 +8222,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           imagePreviewUrl: previewUrl,
           aspectRatio: null,
           workshopSource: null,
+  workshopForm: null,
           previewImageUrl: null,
           previewBaseImageUrl: null,
           sessionId: null,
@@ -8242,6 +8273,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         imagePreviewUrl: null,
         aspectRatio: null,
         workshopSource: null,
+  workshopForm: null,
         previewImageUrl: null,
         previewBaseImageUrl: null,
         sessionId: null,
@@ -8376,6 +8408,15 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       if (state.largeFormatEnabled && state.modelSurfaceEnabled) {
         set({ error: CONVERTER_ERROR_KEYS.largeFormatModelSurfaceConflict });
         return null;
+      }
+
+      // P1-10: Block missing Workshop creative-form plugin BEFORE firing any preview request.
+      if (state.workshopForm) {
+        const formGuard = evaluateWorkshopFormExportGuard(state.workshopForm);
+        if (!formGuard.allowed) {
+          set({ error: formGuard.message });
+          return null;
+        }
       }
 
       // 步骤 1：如果没有 sessionId，先执行预览

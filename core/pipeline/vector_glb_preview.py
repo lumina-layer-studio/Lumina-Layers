@@ -2733,6 +2733,7 @@ def export_vector_quick_preview_glb(
     parts: list[VectorPreviewPart],
     *,
     output_path: str,
+    post_process_scene: Callable[[trimesh.Scene], None] | None = None,
 ) -> str:
     """Export a display-only GLB from analytic Vector footprints."""
 
@@ -2785,6 +2786,8 @@ def export_vector_quick_preview_glb(
 
     if not glb_scene.geometry:
         raise RuntimeError("Analytic Vector GLB export has no geometry")
+    if post_process_scene is not None:
+        post_process_scene(glb_scene)
     result = _write_glb_scene(
         glb_scene,
         output_path,

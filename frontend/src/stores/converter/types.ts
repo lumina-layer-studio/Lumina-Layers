@@ -47,6 +47,7 @@ import type {
 } from "../../api/types";
 import { type ImageRotationDegrees } from "../../utils/imageRotation";
 import type { WorkshopRecipeSource } from "../../workshop/types";
+import type { WorkshopFormSelection } from "../../workshop/v3/workflowTypes";
 
 // ========== Selection Mode Types ==========
 
@@ -162,6 +163,7 @@ export interface ConverterDocumentState {
   nativeFilamentProfileScope: NativeFilamentProfileScope | null;
   imageFile: File | null;
   workshopSource: WorkshopRecipeSource | null;
+  workshopForm: WorkshopFormSelection | null;
   modelSurfaceEnabled: boolean;
   modelSurfaceFile: File | null;
   modelSurfaceSelection: Record<string, unknown> | null;

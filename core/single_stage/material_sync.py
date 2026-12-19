@@ -112,22 +112,46 @@ def _empty_material_sync_index() -> dict[str, Any]:
     }
 
 
+def _strict_json_object_pairs_hook(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"Duplicate JSON object key in sync index: {key!r}")
+        obj[key] = value
+    return obj
+
+
 def _parse_material_sync_index_bytes(raw_bytes: bytes | None) -> tuple[dict[str, Any], str]:
     if raw_bytes is None:
         return _empty_material_sync_index(), "missing"
     try:
-        index = json.loads(raw_bytes.decode("utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError):
+        index = json.loads(
+            raw_bytes.decode("utf-8"),
+            object_pairs_hook=_strict_json_object_pairs_hook,
+        )
+    except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
         return _empty_material_sync_index(), "invalid"
     if not isinstance(index, dict):
         return _empty_material_sync_index(), "invalid"
     for mapping_key in ("registries", "installed", "revisions", "local_overrides", "catalog_validators"):
-        value = index.get(mapping_key)
-        if value is not None and not isinstance(value, dict):
+        if mapping_key in index and not isinstance(index[mapping_key], dict):
             return _empty_material_sync_index(), "invalid"
+    installed_map = index.get("installed")
+    if isinstance(installed_map, dict):
+        for installed_entry in installed_map.values():
+            if not isinstance(installed_entry, dict):
+                return _empty_material_sync_index(), "invalid"
+    revisions_map = index.get("revisions")
+    if isinstance(revisions_map, dict):
+        for material_revisions in revisions_map.values():
+            if not isinstance(material_revisions, dict):
+                return _empty_material_sync_index(), "invalid"
+            for revision_entry in material_revisions.values():
+                if not isinstance(revision_entry, dict):
+                    return _empty_material_sync_index(), "invalid"
     index.setdefault("schema_version", _MATERIAL_SYNC_INDEX_SCHEMA_VERSION)
     for mapping_key in ("registries", "installed", "revisions", "local_overrides", "catalog_validators"):
-        if index.get(mapping_key) is None:
+        if mapping_key not in index:
             index[mapping_key] = {}
     return index, "ready"
 

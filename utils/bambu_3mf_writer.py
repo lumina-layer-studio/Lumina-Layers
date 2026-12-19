@@ -1648,11 +1648,14 @@ class Slicer3MFWriter:
         if slot_count <= 0:
             return
 
+        resolved_identities = _apply_cross_slot_monotonic_denials(
+            self._material_export_identities
+        )
         slot_entries: list[SlotMetadata] = []
         for slot_index_0based, (material_name, _rgb) in enumerate(material_palette):
             if slot_index_0based >= slot_count:
                 break
-            identity = self._material_export_identities.get(material_name)
+            identity = resolved_identities.get(material_name)
             if identity is None:
                 continue
             native = _extract_native_slot_fields(project_settings, slot_index_0based)
@@ -2586,6 +2589,68 @@ def _register_material_identity(
             existing.profile_disabled_reason or identity.profile_disabled_reason
         ),
     )
+
+
+def _material_identity_match_keys(
+    identity: MaterialExportIdentity,
+) -> set[tuple[str, ...]]:
+    """Return canonical non-empty identity keys used for cross-slot denial aggregation."""
+    keys: set[tuple[str, ...]] = set()
+    mid = str(identity.material_id or "").strip()
+    rev = str(identity.revision_id or "").strip()
+    ch = str(identity.content_hash or "").strip().lower()
+    pkg = str(identity.package_sha256 or "").strip().lower()
+    src = str(identity.source_slot_key or "").strip()
+    if mid and rev:
+        keys.add(("material_revision", mid, rev))
+    if ch:
+        keys.add(("content_hash", ch))
+    if pkg:
+        keys.add(("package_sha256", pkg))
+    if src:
+        keys.add(("source_slot_key", src))
+    return keys
+
+
+def _apply_cross_slot_monotonic_denials(
+    identities: Mapping[str, MaterialExportIdentity],
+) -> dict[str, MaterialExportIdentity]:
+    """Propagate explicit profile_export_denied monotonically across all slots sharing a material identity."""
+    denied_keys: set[tuple[str, ...]] = set()
+    for identity in identities.values():
+        if identity.profile_export_denied:
+            denied_keys.update(_material_identity_match_keys(identity))
+    if not denied_keys:
+        return dict(identities)
+
+    resolved: dict[str, MaterialExportIdentity] = dict(identities)
+    changed = True
+    while changed:
+        changed = False
+        for slot_name, identity in list(resolved.items()):
+            slot_keys = _material_identity_match_keys(identity)
+            if slot_keys & denied_keys:
+                if (
+                    not identity.profile_export_denied
+                    or identity.allow_profile_export
+                    or identity.profile is not None
+                ):
+                    resolved[slot_name] = replace(
+                        identity,
+                        profile=None,
+                        allow_profile_export=False,
+                        profile_export_denied=True,
+                        profile_disabled_reason=(
+                            identity.profile_disabled_reason
+                            or "cross_slot_profile_export_denied"
+                        ),
+                    )
+                    changed = True
+                before = len(denied_keys)
+                denied_keys.update(slot_keys)
+                if len(denied_keys) > before:
+                    changed = True
+    return resolved
 
 
 def _determine_native_slot_count(project_settings: Mapping[str, Any]) -> int:

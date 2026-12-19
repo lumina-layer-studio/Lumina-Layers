@@ -732,3 +732,254 @@ def test_p2_non_nfc_native_fields_canonicalize_identically_on_first_build_and_ro
     )
     assert over_by_one.payload_bytes is None
     assert over_by_one.omitted_reason == "exceeds_max_bytes"
+
+
+def test_p1_a_corrupted_sync_index_duplicate_keys_and_non_dict_entries_fail_closed_and_block_etag_write(
+    tmp_path: Path,
+) -> None:
+    """Duplicate JSON keys or malformed installed/revisions entries must fail-closed and reject ETag writes."""
+    clear_caches()
+    materials_root = tmp_path / "materials"
+    red_dir, _white_dir, red_hash, _white_hash = _setup_red_white_public_materials(materials_root)
+    png_path = _write_16x16_png(tmp_path / "sample.png")
+
+    assert material_sync._sync_installed_revision_policy(
+        target_root=materials_root,
+        package={
+            "material_id": "mat_r2_red",
+            "revision_id": "rev_r2_red",
+            "content_hash": red_hash,
+            "visibility": "private",
+            "public": False,
+            "allow_3mf_profile_export": False,
+            "profile_export_denied": True,
+        },
+        material_dir=red_dir,
+    )
+
+    index_path = materials_root / "_sync" / "index.json"
+    healthy_bytes = index_path.read_bytes()
+
+    # Baseline healthy state: Red stripped, White kept (01).
+    slots_healthy = _slots_by_material_id(_convert_bitmap_3mf(png_path, materials_root))
+    assert slots_healthy["mat_r2_red"].profile is None
+    assert slots_healthy["mat_r2_white"].profile is not None
+
+    # 1. Duplicate keys in _sync/index.json: ,"installed":{},"revisions":{} before final }.
+    healthy_text = healthy_bytes.decode("utf-8").rstrip()
+    assert healthy_text.endswith("}")
+    dup_bytes = (healthy_text[:-1] + ',"installed":{},"revisions":{}}').encode("utf-8")
+
+    # 2. Malformed list entries in installed and revisions.
+    malformed_obj = json.loads(healthy_bytes.decode("utf-8"))
+    malformed_obj["installed"]["mat_r2_red"] = [malformed_obj["installed"]["mat_r2_red"]]
+    malformed_obj["revisions"]["mat_r2_red"]["rev_r2_red"] = [
+        malformed_obj["revisions"]["mat_r2_red"]["rev_r2_red"]
+    ]
+    list_entry_bytes = json.dumps(malformed_obj, ensure_ascii=False).encode("utf-8")
+
+    try:
+        for case_name, corrupt_bytes in (
+            ("duplicate_maps", dup_bytes),
+            ("red_entries_are_lists", list_entry_bytes),
+        ):
+            clear_caches()
+            index_path.write_bytes(corrupt_bytes)
+
+            _idx, state = material_sync._load_material_sync_index_with_state(
+                materials_root,
+                strict=False,
+            )
+            assert state == "invalid", case_name
+            with pytest.raises(ValueError):
+                material_sync._load_material_sync_index_with_state(
+                    materials_root,
+                    strict=True,
+                )
+
+            # Real bitmap 3MF export must retain both safe refs and strip ALL profiles (00).
+            slots_corrupt = _slots_by_material_id(_convert_bitmap_3mf(png_path, materials_root))
+            assert set(slots_corrupt.keys()) == {"mat_r2_red", "mat_r2_white"}
+            assert slots_corrupt["mat_r2_red"].profile is None, case_name
+            assert slots_corrupt["mat_r2_white"].profile is None, case_name
+
+            # Strict ETag refresh write must fail and leave original corrupted bytes untouched.
+            with pytest.raises(ValueError):
+                material_sync._record_material_registry_refresh(
+                    target_root=materials_root,
+                    registry_url="https://registry.example.test",
+                    channels=["official"],
+                    cursor="cur-1",
+                    checked_count=1,
+                    installed_count=0,
+                    skipped_count=1,
+                    failed_count=0,
+                    catalog_validator={
+                        "etag": '"etag-should-not-write"',
+                        "local_state_hash": "sha256:" + "0" * 64,
+                        "checked_count": 1,
+                    },
+                )
+            assert index_path.read_bytes() == corrupt_bytes, case_name
+
+        # Scalar / None structural corruption checks on _parse_material_sync_index_bytes.
+        for bad_json in (
+            b'{"installed": null, "revisions": {}}',
+            b'{"installed": {}, "revisions": null}',
+            b'{"installed": {"m1": "scalar"}, "revisions": {}}',
+            b'{"installed": {}, "revisions": {"m1": ["not-a-dict"]}}',
+            b'{"installed": {}, "revisions": {"m1": {"r1": 123}}}',
+        ):
+            _, bad_state = material_sync._parse_material_sync_index_bytes(bad_json)
+            assert bad_state == "invalid"
+    finally:
+        index_path.write_bytes(healthy_bytes)
+        clear_caches()
+
+    # Recovery: healthy index restores 01 profiles and allows ETag refresh.
+    slots_recovered = _slots_by_material_id(_convert_bitmap_3mf(png_path, materials_root))
+    assert slots_recovered["mat_r2_red"].profile is None
+    assert slots_recovered["mat_r2_white"].profile is not None
+    material_sync._record_material_registry_refresh(
+        target_root=materials_root,
+        registry_url="https://registry.example.test",
+        channels=["official"],
+        cursor="cur-2",
+        checked_count=2,
+        installed_count=0,
+        skipped_count=2,
+        failed_count=0,
+        catalog_validator={
+            "etag": '"etag-healthy"',
+            "local_state_hash": "sha256:" + "1" * 64,
+            "checked_count": 2,
+        },
+    )
+    refreshed_idx, refreshed_state = material_sync._load_material_sync_index_with_state(
+        materials_root,
+        strict=True,
+    )
+    assert refreshed_state == "ready"
+    assert refreshed_idx["installed"]["mat_r2_red"]["visibility"] == "private"
+    clear_caches()
+
+
+def test_p1_b_cross_slot_name_same_material_identity_monotonic_denial_and_public_control(
+    tmp_path: Path,
+) -> None:
+    """Same material identity bound across distinct slot names must deny all matching slots in both orders."""
+    clear_caches()
+    materials_root = tmp_path / "materials"
+    red_dir, _white_dir, red_hash, _white_hash = _setup_red_white_public_materials(materials_root)
+
+    # Load real public snapshots for Red and White while disk is still public.
+    loaded_public = load_materials(["pub/red", "pub/white"], materials_dir=str(materials_root))
+    red_public_id = loaded_public[0].export_identity
+    white_public_id = loaded_public[1].export_identity
+    assert red_public_id is not None and white_public_id is not None
+    assert red_public_id.allow_profile_export is True and red_public_id.profile is not None
+
+    # Synthetic denied copy of Red while disk is STILL public.
+    red_denied_copy = MaterialExportIdentity(
+        material_id=red_public_id.material_id,
+        revision_id=red_public_id.revision_id,
+        content_hash=red_public_id.content_hash,
+        package_sha256=red_public_id.package_sha256,
+        profile=None,
+        display_label=red_public_id.display_label,
+        allow_profile_export=False,
+        profile_export_denied=True,
+        source_slot_key=red_public_id.source_slot_key,
+    )
+
+    for order_name, pairs in (
+        ("AD", [("Red", red_public_id), ("Red Copy", red_denied_copy), ("White", white_public_id)]),
+        ("DA", [("Red Copy", red_denied_copy), ("Red", red_public_id), ("White", white_public_id)]),
+    ):
+        for live_verify in (False, True):
+            out_3mf = tmp_path / f"cross_{order_name}_live_{live_verify}.3mf"
+            export_scene_with_bambu_metadata(
+                scene=_make_simple_scene(["Red", "Red Copy", "White"]),
+                output_path=str(out_3mf),
+                slot_names=["Red", "Red Copy", "White"],
+                preview_colors={
+                    "Red": [220, 40, 40, 255],
+                    "Red Copy": [220, 40, 40, 255],
+                    "White": [240, 240, 240, 255],
+                },
+                material_export_identities=pairs,
+                embed_lumina_materials_metadata=True,
+                lumina_materials_dir=str(materials_root) if live_verify else None,
+                lumina_materials_live_verify=live_verify,
+            )
+            parsed = read_lumina_materials_from_3mf_bytes(out_3mf.read_bytes())
+            assert parsed is not None and parsed.format_version == "v2" and parsed.document is not None
+            assert len(parsed.document.slots) == 3
+            s_red, s_copy, s_white = parsed.document.slots
+            assert s_red.ref == s_copy.ref and s_red.ref is not None
+            assert s_red.profile is None, f"{order_name} live={live_verify} leaked Red profile"
+            assert s_copy.profile is None, f"{order_name} live={live_verify} leaked Red Copy profile"
+            assert s_white.profile is not None, f"{order_name} live={live_verify} harmed unrelated White"
+
+    # Public repackaged control: same content_hash, different package_sha256, both public -> 11.
+    repacked_public = MaterialExportIdentity(
+        material_id=red_public_id.material_id,
+        revision_id=red_public_id.revision_id,
+        content_hash=red_public_id.content_hash,
+        package_sha256="b" * 64,
+        profile=red_public_id.profile,
+        display_label=red_public_id.display_label,
+        allow_profile_export=True,
+        profile_export_denied=False,
+        source_slot_key=red_public_id.source_slot_key,
+    )
+    out_ctrl = tmp_path / "public_repack_control.3mf"
+    export_scene_with_bambu_metadata(
+        scene=_make_simple_scene(["Red", "Red Copy"]),
+        output_path=str(out_ctrl),
+        slot_names=["Red", "Red Copy"],
+        preview_colors={"Red": [220, 40, 40, 255], "Red Copy": [220, 40, 40, 255]},
+        material_export_identities=[("Red", red_public_id), ("Red Copy", repacked_public)],
+        embed_lumina_materials_metadata=True,
+    )
+    parsed_ctrl = read_lumina_materials_from_3mf_bytes(out_ctrl.read_bytes())
+    assert parsed_ctrl is not None and parsed_ctrl.format_version == "v2" and parsed_ctrl.document is not None
+    assert [s.profile is not None for s in parsed_ctrl.document.slots] == [True, True]
+
+    # Real pre/post revocation snapshots across Red and Red Copy -> 00 even with live_verify=False.
+    with material_sync._MaterialSyncRefreshFileLock(materials_root):
+        assert material_sync._sync_installed_revision_policy(
+            target_root=materials_root,
+            package={
+                "material_id": "mat_r2_red",
+                "revision_id": "rev_r2_red",
+                "content_hash": red_hash,
+                "visibility": "private",
+                "public": False,
+                "allow_3mf_profile_export": False,
+                "profile_export_denied": True,
+            },
+            material_dir=red_dir,
+        )
+    clear_caches()
+    red_revoked_id = load_materials(["pub/red"], materials_dir=str(materials_root))[0].export_identity
+    assert red_revoked_id is not None and red_revoked_id.profile_export_denied is True
+
+    for order_name, pairs in (
+        ("real_AD", [("Red", red_public_id), ("Red Copy", red_revoked_id)]),
+        ("real_DA", [("Red Copy", red_revoked_id), ("Red", red_public_id)]),
+    ):
+        out_real = tmp_path / f"{order_name}.3mf"
+        export_scene_with_bambu_metadata(
+            scene=_make_simple_scene(["Red", "Red Copy"]),
+            output_path=str(out_real),
+            slot_names=["Red", "Red Copy"],
+            preview_colors={"Red": [220, 40, 40, 255], "Red Copy": [220, 40, 40, 255]},
+            material_export_identities=pairs,
+            embed_lumina_materials_metadata=True,
+            lumina_materials_live_verify=False,
+        )
+        parsed_real = read_lumina_materials_from_3mf_bytes(out_real.read_bytes())
+        assert parsed_real is not None and parsed_real.format_version == "v2" and parsed_real.document is not None
+        assert [s.profile is not None for s in parsed_real.document.slots] == [False, False], order_name
+    clear_caches()

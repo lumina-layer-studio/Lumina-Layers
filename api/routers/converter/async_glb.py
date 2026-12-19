@@ -321,11 +321,17 @@ def _try_build_analytic_vector_glb(
                 preview_colors=cache.get("preview_colors"),
             )
 
-        path = export_vector_quick_preview_glb(
-            parts,
-            output_path=output_path,
-            post_process_scene=_assemble_before_quantize if workshop_plan is not None else None,
-        )
+        if workshop_plan is not None:
+            path = export_vector_quick_preview_glb(
+                parts,
+                output_path=output_path,
+                post_process_scene=_assemble_before_quantize,
+            )
+        else:
+            path = export_vector_quick_preview_glb(
+                parts,
+                output_path=output_path,
+            )
         if path:
             cache["color_contours"] = extract_color_contours(
                 render_inputs["matched_rgb"], render_inputs["mask_solid"],
@@ -518,16 +524,28 @@ def _load_glb_scene_mm(glb_path: str) -> Any:
                 m = trimesh.Trimesh(vertices=verts, faces=indices, process=False)
                 if not np.allclose(world_mat, np.eye(4)):
                     m.apply_transform(world_mat)
-                mat_idx = prim.get("material")
-                if mat_idx is not None and mat_idx < len(materials):
-                    pbr = materials[mat_idx].get("pbrMetallicRoughness") or {}
-                    bcf = pbr.get("baseColorFactor")
-                    if isinstance(bcf, list) and len(bcf) == 4:
-                        rgba = np.clip(np.round(np.asarray(bcf, dtype=np.float64) * 255.0), 0, 255).astype(np.uint8)
-                        m.visual = trimesh.visual.ColorVisuals(
-                            mesh=m,
-                            face_colors=np.tile(rgba, (len(m.faces), 1)),
-                        )
+                if "COLOR_0" in attrs:
+                    vcols = _read_accessor(attrs["COLOR_0"])
+                    if vcols.ndim == 2 and len(vcols) == len(verts):
+                        if np.issubdtype(vcols.dtype, np.floating):
+                            vcols_u8 = np.clip(np.round(vcols * 255.0), 0, 255).astype(np.uint8)
+                        else:
+                            vcols_u8 = np.clip(vcols, 0, 255).astype(np.uint8)
+                        if vcols_u8.shape[1] == 3:
+                            alpha = np.full((len(vcols_u8), 1), 255, dtype=np.uint8)
+                            vcols_u8 = np.hstack([vcols_u8, alpha])
+                        m.visual = trimesh.visual.ColorVisuals(mesh=m, vertex_colors=vcols_u8)
+                else:
+                    mat_idx = prim.get("material")
+                    if mat_idx is not None and mat_idx < len(materials):
+                        pbr = materials[mat_idx].get("pbrMetallicRoughness") or {}
+                        bcf = pbr.get("baseColorFactor")
+                        if isinstance(bcf, list) and len(bcf) == 4:
+                            rgba = np.clip(np.round(np.asarray(bcf, dtype=np.float64) * 255.0), 0, 255).astype(np.uint8)
+                            m.visual = trimesh.visual.ColorVisuals(
+                                mesh=m,
+                                face_colors=np.tile(rgba, (len(m.faces), 1)),
+                            )
                 gname = base_name if prim_idx == 0 else f"{base_name}_{prim_idx}"
                 scene.add_geometry(m, node_name=gname, geom_name=gname)
         for child_idx in node.get("children") or []:
@@ -561,6 +579,7 @@ def _attach_workshop_form_to_glb(glb_path: str, cache: dict) -> None:
         scene,
         glb_path,
         preview_colors=cache.get("preview_colors"),
+        valid_slot_names=slot_names,
     )
 
 

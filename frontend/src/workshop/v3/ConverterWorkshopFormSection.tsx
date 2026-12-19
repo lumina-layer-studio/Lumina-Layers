@@ -194,7 +194,18 @@ const ConverterWorkshopFormInner: React.FC = () => {
 
   const handleReopenPreservedOriginal = () => {
     if (!preservedSourceProjectId || projectOperationBusy) return;
-    reopenPreservedProject(preservedSourceProjectId);
+    const session = useProjectSessionStore.getState();
+    reopenPreservedProject(preservedSourceProjectId, {
+      confirmDiscard: () => {
+        if (!session.dirty) return true;
+        if (typeof window === "undefined" || typeof window.confirm !== "function") return true;
+        return window.confirm(
+          isZh
+            ? "当前基础平面副本有未保存的修改。是否仍切换回原项目？（副本快照会保留在会话中）"
+            : "The current flat copy has unsaved changes. Switch back to the original project anyway? (A snapshot of the flat copy will be preserved in this session.)",
+        );
+      },
+    });
   };
 
   const selectForm = (formId: string) => {
@@ -202,7 +213,7 @@ const ConverterWorkshopFormInner: React.FC = () => {
     if (!provider) return;
     setWorkshopForm({
       formId: provider.provider.formId,
-      providerId: provider.provider.id,
+      providerId: provider.qualifiedId,
       providerVersion: provider.provider.version,
       schemaVersion: provider.provider.schemaVersion,
       params: { ...provider.provider.defaultParams },
@@ -253,13 +264,14 @@ const ConverterWorkshopFormInner: React.FC = () => {
         {formContributions.map((item) => {
           const active = workshopForm?.formId === item.qualifiedId;
           const handlePickForm = () => selectForm(item.qualifiedId);
+          const localizedLabel = item.titleByLocale?.[isZh ? "zh" : "en"] ?? item.title;
           return (
             <Button
               key={item.qualifiedId}
               variant={active ? "primary" : "secondary"}
               size="sm"
               onClick={handlePickForm}
-              label={item.title}
+              label={localizedLabel}
             />
           );
         })}
@@ -318,7 +330,10 @@ const ConverterWorkshopFormInner: React.FC = () => {
         </div>
       ) : null}
 
-      {isFrameActive && workshopForm?.providerId === BUILTIN_FRAME_PROVIDER_ID ? (
+      {isFrameActive && (
+        workshopForm?.providerId === BUILTIN_FRAME_PROVIDER_ID
+        || workshopForm?.providerId === "mounted-frame-v1"
+      ) ? (
         <div className="grid grid-cols-2 gap-2 text-xs">
           <label className="flex flex-col gap-1 text-[var(--text-secondary)]">
             <span>{isZh ? "边宽 (mm)" : "Border (mm)"}</span>
@@ -374,8 +389,8 @@ const ConverterWorkshopFormInner: React.FC = () => {
       {controlContributions.length > 0 ? (
         <div className="text-[11px] text-[var(--text-secondary)]">
           {isZh
-            ? `已注册附加控件：${controlContributions.map((c) => c.title).join("、")}`
-            : `Controls: ${controlContributions.map((c) => c.title).join(", ")}`}
+            ? `已注册附加控件：${controlContributions.map((c) => c.titleByLocale?.zh ?? c.title).join("、")}`
+            : `Controls: ${controlContributions.map((c) => c.titleByLocale?.en ?? c.title).join(", ")}`}
         </div>
       ) : null}
 

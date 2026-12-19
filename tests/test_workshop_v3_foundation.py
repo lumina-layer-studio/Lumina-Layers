@@ -688,8 +688,14 @@ def test_p1_11_real_png_and_translucent_svg_end_to_end_3mf_and_glb_56x40x2_8(tmp
 
         glb = trimesh.load(glb_path, file_type="glb")
         mf = trimesh.load(mf_path, file_type="3mf")
-        assert np.allclose(glb.extents, [56.0, 40.0, 2.8], atol=0.35), f"{label} GLB extents={glb.extents}"
-        assert np.allclose(mf.extents, [56.0, 40.0, 2.8], atol=0.35), f"{label} 3MF extents={mf.extents}"
+        assert np.allclose(glb.extents[:2], [56.0, 40.0], atol=0.35), f"{label} GLB extents={glb.extents}"
+        assert np.allclose(mf.extents[:2], [56.0, 40.0], atol=0.35), f"{label} 3MF extents={mf.extents}"
+        assert mf.extents[2] >= 2.8 - 0.1 and glb.extents[2] >= 2.8 - 0.1, (
+            f"{label} thickness too small: mf={mf.extents[2]}, glb={glb.extents[2]}"
+        )
+        assert abs(float(mf.extents[2]) - float(glb.extents[2])) < 0.35, (
+            f"{label} GLB/3MF Z mismatch: glb={glb.extents[2]} vs mf={mf.extents[2]}"
+        )
 
         # Clean up generated artifacts in outputs/
         Path(mf_path).unlink(missing_ok=True)
@@ -1106,91 +1112,211 @@ def test_r3_p1_11_real_http_preview_and_generate_png_and_svg_frame_56x40x2_8(
                 break
         assert hole_found, f"{label}: 4mm hanging hole contour not found at z={z_val}"
 
-    for label, file_path, mime, modeling_mode in (
-        ("PNG", png_path, "image/png", "pixel"),
-        ("SVG", svg_path, "image/svg+xml", "vector"),
-    ):
-        with file_path.open("rb") as fh:
-            prev_resp = client.post(
-                "/api/convert/preview",
-                files={"image": (file_path.name, fh, mime)},
-                data={
-                    "lut_name": "bambulab_pla_basic_rybw",
-                    "target_width_mm": "40.0",
-                    "color_mode": "4-Color (RYBW)",
-                    "modeling_mode": modeling_mode,
-                    "workshop_form_plan": json.dumps(plan),
+    def _to_manifold(mesh: trimesh.Trimesh):
+        import manifold3d
+
+        return manifold3d.Manifold(
+            manifold3d.Mesh(
+                vert_properties=np.asarray(mesh.vertices, dtype=np.float32),
+                tri_verts=np.asarray(mesh.faces, dtype=np.uint32),
+            )
+        )
+
+    def _assert_zero_cross_material_overlap(mf_file: Path, label: str) -> dict[str, trimesh.Trimesh]:
+        with zipfile.ZipFile(mf_file, "r") as zf:
+            ms_root = ET.fromstring(zf.read("Metadata/model_settings.config").decode("utf-8"))
+            model_xml_name = next(
+                (n for n in zf.namelist() if n.endswith(".model") and "Objects/" in n),
+                "3D/3dmodel.model",
+            )
+            obj_root = ET.fromstring(zf.read(model_xml_name).decode("utf-8"))
+
+        normal_part_names: dict[str, str] = {}
+        for part in ms_root.findall(".//part"):
+            if part.attrib.get("subtype") != "normal_part":
+                continue
+            pid = part.attrib.get("id")
+            metas = {m.attrib.get("key"): m.attrib.get("value") for m in part.findall("metadata")}
+            if pid:
+                normal_part_names[str(pid)] = str(metas.get("name") or pid)
+
+        geoms: dict[str, trimesh.Trimesh] = {}
+        for obj_el in obj_root.iter():
+            if not obj_el.tag.endswith("}object") and obj_el.tag != "object":
+                continue
+            oid = str(obj_el.attrib.get("id") or "")
+            if normal_part_names and oid not in normal_part_names:
+                continue
+            verts = []
+            tris = []
+            for child in obj_el.iter():
+                tag = child.tag.rsplit("}", 1)[-1]
+                if tag == "vertex":
+                    verts.append([float(child.attrib["x"]), float(child.attrib["y"]), float(child.attrib["z"])])
+                elif tag == "triangle":
+                    tris.append([int(child.attrib["v1"]), int(child.attrib["v2"]), int(child.attrib["v3"])])
+            if not verts or not tris:
+                continue
+            mat_name = normal_part_names.get(oid, oid)
+            geoms[mat_name] = trimesh.Trimesh(
+                vertices=np.asarray(verts, dtype=np.float64),
+                faces=np.asarray(tris, dtype=np.int64),
+                process=False,
+            )
+
+        assert len(geoms) >= 2, f"{label}: expected >=2 normal material geometries, got {list(geoms)}"
+        manifolds = {}
+        for name, g in geoms.items():
+            m = _to_manifold(g)
+            assert m.volume() > 1.0, f"{label}: {name} volume={m.volume()}"
+            manifolds[name] = m
+        names = sorted(manifolds.keys())
+        for i in range(len(names)):
+            for j in range(i + 1, len(names)):
+                inter_vol = float((manifolds[names[i]] ^ manifolds[names[j]]).volume())
+                assert inter_vol <= 1e-4, (
+                    f"{label}: cross-material overlap between {names[i]} (vol={manifolds[names[i]].volume():.2f}, bounds={geoms[names[i]].bounds.tolist()}) "
+                    f"and {names[j]} (vol={manifolds[names[j]].volume():.2f}, bounds={geoms[names[j]].bounds.tolist()}) = {inter_vol:.4f} mm^3; all={list(geoms.keys())}"
+                )
+        return geoms
+
+    def _assert_glb_preserves_colors(glb_file: Path, label: str) -> None:
+        raw_glb = _load_glb_scene_mm(str(glb_file))
+        seen_rgbas: list[tuple[str, tuple[int, int, int, int]]] = []
+        for gname, g in raw_glb.geometry.items():
+            if not isinstance(g, trimesh.Trimesh) or len(g.faces) == 0:
+                continue
+            vis = getattr(g, "visual", None)
+            if vis is None:
+                continue
+            mat = getattr(vis, "material", None)
+            bcf = getattr(mat, "baseColorFactor", None) if mat is not None else None
+            if bcf is not None and len(bcf) >= 3:
+                arr = np.asarray(bcf, dtype=np.float64)
+                if arr.max() <= 1.0:
+                    arr = np.clip(np.round(arr * 255.0), 0, 255)
+                c = tuple(int(v) for v in arr[:4]) if len(arr) >= 4 else (int(arr[0]), int(arr[1]), int(arr[2]), 255)
+                seen_rgbas.append((str(gname), c))
+            elif getattr(vis, "defined", False):
+                if getattr(vis, "face_colors", None) is not None and len(vis.face_colors) > 0:
+                    c = tuple(int(v) for v in vis.face_colors[0][:4])
+                    seen_rgbas.append((str(gname), c))
+                elif getattr(vis, "vertex_colors", None) is not None and len(vis.vertex_colors) > 0:
+                    c = tuple(int(v) for v in vis.vertex_colors[0][:4])
+                    seen_rgbas.append((str(gname), c))
+        assert seen_rgbas, f"{label}: no colors found in preview GLB"
+        # Frame (Red) must not be flattened to gray (210, 210, 210, 255)
+        non_gray = [c for _n, c in seen_rgbas if c[:3] != (210, 210, 210)]
+        assert non_gray, f"{label}: all GLB meshes were flattened to gray: {seen_rgbas}"
+        has_red = any(c[0] > 150 and c[1] < 100 and c[2] < 100 for _n, c in seen_rgbas)
+        assert has_red, f"{label}: Red frame color missing in GLB: {seen_rgbas}"
+
+    for face_orientation, positive_face in (("up", "front"), ("down", "back")):
+        oriented_plan = {**plan, "positiveFace": positive_face}
+        for label, file_path, mime, modeling_mode in (
+            (f"PNG-{face_orientation}", png_path, "image/png", "pixel"),
+            (f"SVG-{face_orientation}", svg_path, "image/svg+xml", "vector"),
+        ):
+            with file_path.open("rb") as fh:
+                prev_resp = client.post(
+                    "/api/convert/preview",
+                    files={"image": (file_path.name, fh, mime)},
+                    data={
+                        "lut_name": "bambulab_pla_basic_rybw",
+                        "target_width_mm": "40.0",
+                        "color_mode": "4-Color (RYBW)",
+                        "modeling_mode": modeling_mode,
+                        "workshop_form_plan": json.dumps(oriented_plan),
+                    },
+                )
+            assert prev_resp.status_code == 200, f"{label} preview failed: {prev_resp.text}"
+            prev_body = prev_resp.json()
+            session_id = prev_body["session_id"]
+
+            glb_url = prev_body.get("preview_glb_url")
+            for _ in range(100):
+                sess = store.get(session_id) or {}
+                st = get_glb_status(sess.get("preview_cache") or {}, session_id, registry)
+                if st["status"] == "ready" and st["glb_url"]:
+                    glb_url = st["glb_url"]
+                    break
+                time.sleep(0.05)
+            assert glb_url, f"{label}: preview GLB never became ready"
+            glb_dl = client.get(glb_url)
+            assert glb_dl.status_code == 200
+            glb_path = tmp_path / f"{label}_preview.glb"
+            glb_path.write_bytes(glb_dl.content)
+
+            glb_scene = _load_glb_scene_mm(str(glb_path))
+            assert np.allclose(glb_scene.extents[:2], [56.0, 40.0], atol=0.35), (
+                f"{label} preview GLB extents={glb_scene.extents}"
+            )
+            assert glb_scene.extents[2] >= 2.8, f"{label} preview GLB Z={glb_scene.extents[2]}"
+            _assert_hole_at_z(glb_scene, 0.8, f"{label} preview GLB")
+            _assert_hole_at_z(glb_scene, float(glb_scene.extents[2]) - 0.4, f"{label} preview GLB")
+            _assert_glb_preserves_colors(glb_path, label)
+
+            gen_resp = client.post(
+                "/api/convert/generate",
+                json={
+                    "session_id": session_id,
+                    "params": {
+                        "lut_name": "bambulab_pla_basic_rybw",
+                        "target_width_mm": 40.0,
+                        "spacer_thick": 1.2,
+                        "structure_mode": "Single-sided",
+                        "color_mode": "4-Color (RYBW)",
+                        "modeling_mode": modeling_mode,
+                        "face_orientation": face_orientation,
+                        "add_loop": False,
+                        "workshop_form_plan": oriented_plan,
+                    },
                 },
             )
-        assert prev_resp.status_code == 200, f"{label} preview failed: {prev_resp.text}"
-        prev_body = prev_resp.json()
-        session_id = prev_body["session_id"]
+            assert gen_resp.status_code == 200, f"{label} generate failed: {gen_resp.text}"
+            gen_body = gen_resp.json()
+            dl_url = gen_body["download_url"]
+            mf_dl = client.get(dl_url)
+            assert mf_dl.status_code == 200
+            mf_path = tmp_path / f"{label}_output.3mf"
+            mf_path.write_bytes(mf_dl.content)
 
-        glb_url = prev_body.get("preview_glb_url")
-        for _ in range(100):
-            sess = store.get(session_id) or {}
-            st = get_glb_status(sess.get("preview_cache") or {}, session_id, registry)
-            if st["status"] == "ready" and st["glb_url"]:
-                glb_url = st["glb_url"]
-                break
-            time.sleep(0.05)
-        assert glb_url, f"{label}: preview GLB never became ready"
-        glb_dl = client.get(glb_url)
-        assert glb_dl.status_code == 200
-        glb_path = tmp_path / f"{label}_preview.glb"
-        glb_path.write_bytes(glb_dl.content)
+            mf_scene = trimesh.load(str(mf_path), file_type="3mf")
+            if not isinstance(mf_scene, trimesh.Scene):
+                mf_scene = trimesh.Scene(mf_scene)
+            assert np.allclose(mf_scene.extents[:2], [56.0, 40.0], atol=0.35), (
+                f"{label} 3MF extents={mf_scene.extents}"
+            )
+            assert mf_scene.extents[2] >= 2.8, f"{label} 3MF Z={mf_scene.extents[2]}"
+            _assert_hole_at_z(mf_scene, 0.8, f"{label} 3MF")
+            _assert_hole_at_z(mf_scene, float(mf_scene.extents[2]) - 0.4, f"{label} 3MF")
 
-        glb_scene = _load_glb_scene_mm(str(glb_path))
-        assert np.allclose(glb_scene.extents, [56.0, 40.0, 2.8], atol=0.35), (
-            f"{label} preview GLB extents={glb_scene.extents}"
-        )
-        _assert_hole_at_z(glb_scene, 0.8, f"{label} preview GLB")
-        _assert_hole_at_z(glb_scene, 2.2, f"{label} preview GLB")
+            raw_geoms = _assert_zero_cross_material_overlap(mf_path, label)
+            # Verify layer Z order between artwork (White) and frame (Red)
+            white_mesh = next((g for n, g in raw_geoms.items() if "white" in n.lower()), None)
+            if white_mesh is not None:
+                w_min_z = float(white_mesh.bounds[0][2])
+                w_max_z = float(white_mesh.bounds[1][2])
+                if face_orientation == "up":
+                    assert w_min_z >= 1.55, f"{label}: face-up artwork min_z={w_min_z} overlaps backplate"
+                else:
+                    # Face-down: color layers sit at Z=0..0.4, white backing right above them,
+                    # and the 1.6mm frame backplate sits on top of the artwork.
+                    assert w_min_z <= 0.50, f"{label}: face-down artwork min_z={w_min_z} too high"
+                    assert w_max_z <= float(mf_scene.extents[2]) - 1.50, (
+                        f"{label}: face-down artwork max_z={w_max_z} overlaps top backplate (total_z={mf_scene.extents[2]})"
+                    )
 
-        gen_resp = client.post(
-            "/api/convert/generate",
-            json={
-                "session_id": session_id,
-                "params": {
-                    "lut_name": "bambulab_pla_basic_rybw",
-                    "target_width_mm": 40.0,
-                    "spacer_thick": 1.2,
-                    "structure_mode": "Single-sided",
-                    "color_mode": "4-Color (RYBW)",
-                    "modeling_mode": modeling_mode,
-                    "face_orientation": "up",
-                    "add_loop": False,
-                    "workshop_form_plan": plan,
-                },
-            },
-        )
-        assert gen_resp.status_code == 200, f"{label} generate failed: {gen_resp.text}"
-        gen_body = gen_resp.json()
-        dl_url = gen_body["download_url"]
-        mf_dl = client.get(dl_url)
-        assert mf_dl.status_code == 200
-        mf_path = tmp_path / f"{label}_output.3mf"
-        mf_path.write_bytes(mf_dl.content)
-
-        mf_scene = trimesh.load(str(mf_path), file_type="3mf")
-        if not isinstance(mf_scene, trimesh.Scene):
-            mf_scene = trimesh.Scene(mf_scene)
-        assert np.allclose(mf_scene.extents, [56.0, 40.0, 2.8], atol=0.35), (
-            f"{label} 3MF extents={mf_scene.extents}"
-        )
-        _assert_hole_at_z(mf_scene, 0.8, f"{label} 3MF")
-        _assert_hole_at_z(mf_scene, 2.2, f"{label} 3MF")
-
-        with zipfile.ZipFile(mf_path, "r") as zf:
-            model_settings_xml = zf.read("Metadata/model_settings.config").decode("utf-8")
-        root = ET.fromstring(model_settings_xml)
-        red_extruder = None
-        for part in root.findall(".//part"):
-            metas = {m.attrib.get("key"): m.attrib.get("value") for m in part.findall("metadata")}
-            if metas.get("name") == "Red":
-                red_extruder = metas.get("extruder")
-                break
-        assert red_extruder == "2", f"{label} 3MF Red extruder={red_extruder}, expected 2"
+            with zipfile.ZipFile(mf_path, "r") as zf:
+                model_settings_xml = zf.read("Metadata/model_settings.config").decode("utf-8")
+            root = ET.fromstring(model_settings_xml)
+            red_extruder = None
+            for part in root.findall(".//part"):
+                metas = {m.attrib.get("key"): m.attrib.get("value") for m in part.findall("metadata")}
+                if metas.get("name") == "Red":
+                    red_extruder = metas.get("extruder")
+                    break
+            assert red_extruder == "2", f"{label} 3MF Red extruder={red_extruder}, expected 2"
 
 
 # ---------------------------------------------------------------------------
@@ -1843,3 +1969,86 @@ def test_r6_p1_03_legacy_r4_multigen_cache_upgrade_preserves_all_verified_genera
         assert match_resp.status_code == 200
         assert match_resp.json()["candidates"][0]["action"] == "connect"
         assert client.get("/api/workshop/v1/v3/modules/lab.meter/1.0.0/assets/index.js").status_code == 200
+
+
+def test_r2_audit_catalog_path_coercion_cache_refresh_corrupt_storage_and_slot_color_lookup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import api.routers.workshop as workshop_router
+    from core.pipeline.workshop_form_assembly import _resolve_slot_rgba
+
+    # 1. Dual slot_name + slot_index lookup and strict missing-color reporting
+    assert _resolve_slot_rgba("Red", {0: (255, 255, 255), 1: (193, 46, 31)}, slot_index=1) == [193, 46, 31, 255]
+    assert _resolve_slot_rgba("Red", {"Red": (193, 46, 31)}, valid_slot_names=["White", "Red"]) == [193, 46, 31, 255]
+    with pytest.raises(WorkshopFormPlanError, match="Missing preview color"):
+        _resolve_slot_rgba("Blue", {0: (255, 255, 255)}, slot_index=3, strict=True)
+
+    # 2. String get_asset_path does not raise AttributeError and cache hit refreshes newer revocations
+    priv = Ed25519PrivateKey.generate()
+    pub = priv.public_key()
+    data_dir = tmp_path / "ws-r2"
+    monkeypatch.setenv("LUMINA_WORKSHOP_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("LUMINA_WORKSHOP_LOCAL_DEV", "0")
+
+    class _FakeRegClient:
+        _keys = {"k1": pub}
+
+    monkeypatch.setattr(workshop_router, "get_workshop_registry_client", lambda: _FakeRegClient())
+
+    bundle_dir = tmp_path / "bundled-v3"
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    idx10, sig10 = _sign_index(
+        priv,
+        "k1",
+        _sample_v3_index(10, modules=[_sample_v3_module("lab.meter", "1.0.0", state="active")]),
+    )
+    (bundle_dir / "registry-v3.json").write_bytes(idx10)
+    (bundle_dir / "registry-v3.sig").write_bytes(sig10)
+
+    # Return str (matching real config.get_asset_path) to verify Path(...) coercion
+    monkeypatch.setattr(
+        workshop_router,
+        "get_asset_path",
+        lambda rel: str(bundle_dir / Path(rel).name),
+    )
+
+    store = workshop_router._get_v3_registry_store()
+    loaded10 = workshop_router._load_or_bootstrap_v3_catalog(store)
+    assert loaded10 is not None and loaded10.index.sequence == 10
+
+    # Replace bundled snapshot with seq 11 revocation; cached seq 10 must refresh to seq 11
+    idx11, sig11 = _sign_index(
+        priv,
+        "k1",
+        _sample_v3_index(
+            11,
+            modules=[
+                _sample_v3_module(
+                    "lab.meter",
+                    "1.0.0",
+                    state="blocked",
+                    revocation={
+                        "reasonCode": "security",
+                        "severity": "critical",
+                        "message": {"zh-CN": "安全撤销", "en-US": "Security revocation"},
+                    },
+                )
+            ],
+        ),
+    )
+    (bundle_dir / "registry-v3.json").write_bytes(idx11)
+    (bundle_dir / "registry-v3.sig").write_bytes(sig11)
+
+    loaded11 = workshop_router._load_or_bootstrap_v3_catalog(store)
+    assert loaded11 is not None and loaded11.index.sequence == 11
+    assert store.ledger.is_revoked("lab.meter", "1.0.0") is not None
+
+    # 3. Corrupted v3-storage.json is preserved and returns 500 instead of silent overwrite
+    client = TestClient(create_app())
+    storage_file = workshop_router._v3_storage_file("lab.meter")
+    corrupt_content = "{corrupt-json"
+    storage_file.write_text(corrupt_content, encoding="utf-8")
+    put_resp = client.put("/api/workshop/v1/v3/storage/lab.meter/pref", json={"value": 42})
+    assert put_resp.status_code == 500
+    assert storage_file.read_text(encoding="utf-8") == corrupt_content

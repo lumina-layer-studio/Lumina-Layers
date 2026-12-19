@@ -134,6 +134,8 @@ export function compareSemver(a: string, b: string): number {
 export interface LiveHandoffVerificationResult {
   ok: boolean;
   reason?: string;
+  entry?: string;
+  nativeApi?: { min: string; maxExclusive: string };
 }
 
 /**
@@ -181,6 +183,11 @@ export async function verifyV3ModuleBeforeHandoff(
       return { ok: false, reason: `module_revoked_${ledgerRev.reasonCode}` };
     }
   }
+  let verifiedEntry: string | undefined =
+    typeof (inst as { entry?: unknown }).entry === "string"
+      ? (inst as { entry?: string }).entry
+      : undefined;
+  let verifiedNativeApi: { min: string; maxExclusive: string } | undefined;
   if (inst.source === "registry") {
     if (!catalog.verified || !catalog.index) {
       return { ok: false, reason: "catalog_unverified" };
@@ -206,8 +213,17 @@ export async function verifyV3ModuleBeforeHandoff(
     if (!policy.allowed) {
       return { ok: false, reason: "module_blocked_by_policy" };
     }
+    if (typeof (regVer as { entry?: unknown }).entry === "string") {
+      verifiedEntry = (regVer as { entry?: string }).entry;
+    }
+    if (regVer.nativeApi && typeof regVer.nativeApi.min === "string") {
+      verifiedNativeApi = {
+        min: regVer.nativeApi.min,
+        maxExclusive: regVer.nativeApi.maxExclusive || "2.0.0",
+      };
+    }
   }
-  return { ok: true };
+  return { ok: true, entry: verifiedEntry, nativeApi: verifiedNativeApi };
 }
 
 function versionInRange(hostVersion: string, range: { min: string; maxExclusive?: string | null }): boolean {
@@ -418,6 +434,13 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
   const handoffInFlightRef = useRef(false);
   const releasingRef = useRef(false);
 
+  const catalogAbortRef = useRef<AbortController | null>(null);
+  const activeProbeRef = useRef<Extract<HelloProbeOutcome, { status: "identified" }> | null>(null);
+
+  useEffect(() => {
+    activeProbeRef.current = probeResult;
+  }, [probeResult]);
+
   useEffect(() => {
     mountedRef.current = true;
     let active = true;
@@ -430,6 +453,13 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
       active = false;
       mountedRef.current = false;
       sessionEpochRef.current += 1;
+      catalogAbortRef.current?.abort();
+      catalogAbortRef.current = null;
+      const pendingProbe = activeProbeRef.current;
+      activeProbeRef.current = null;
+      if (pendingProbe) {
+        void pendingProbe.release().catch(() => {});
+      }
       handoffInFlightRef.current = false;
       releasingRef.current = false;
     };
@@ -480,7 +510,12 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
       // Invoke serial port selection directly in the user click gesture
       // without awaiting any catalog network request first!
       const outcome = await workshopSerialCoordinator.identifyHardwareOnDemand();
-      if (!mountedRef.current || sessionEpochRef.current !== identifyEpoch) return;
+      if (!mountedRef.current || sessionEpochRef.current !== identifyEpoch) {
+        if (outcome.status === "identified") {
+          await outcome.release().catch(() => {});
+        }
+        return;
+      }
       if (outcome.status === "cancelled") {
         setStatusMessage(isZh ? "已取消串口选择。" : "Serial port selection cancelled.");
         return;
@@ -519,9 +554,20 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
       }
 
       setProbeResult(outcome);
+      activeProbeRef.current = outcome;
       // Download generic verified v3 catalog and match device_model locally on device
       // (NEVER transmit device_model or plugin_id_hint to a remote endpoint).
-      const response = await fetch("/api/workshop/v1/v3/catalog", { method: "GET" });
+      catalogAbortRef.current?.abort();
+      const controller = new AbortController();
+      catalogAbortRef.current = controller;
+      const response = await fetch("/api/workshop/v1/v3/catalog", {
+        method: "GET",
+        signal: controller.signal,
+      });
+      if (!mountedRef.current || sessionEpochRef.current !== identifyEpoch) {
+        await outcome.release().catch(() => {});
+        return;
+      }
       if (!response.ok) {
         setStatusMessage(
           isZh
@@ -531,6 +577,10 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
         return;
       }
       const catalog = (await response.json()) as V3CatalogResponseDto;
+      if (!mountedRef.current || sessionEpochRef.current !== identifyEpoch) {
+        await outcome.release().catch(() => {});
+        return;
+      }
       const platform = detectClientPlatform();
       const online = typeof navigator === "undefined" ? true : navigator.onLine !== false;
       const list = matchHardwareCandidatesLocally(
@@ -544,6 +594,8 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
       setLastVerifiedAt(catalog.last_verified_at ?? null);
       if (list.length === 0) {
         await outcome.release();
+        if (!mountedRef.current || sessionEpochRef.current !== identifyEpoch) return;
+        activeProbeRef.current = null;
         setProbeResult(null);
         setStatusMessage(
           isZh
@@ -551,8 +603,15 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
             : `Identified ${outcome.identity.deviceModel}. No matching plugin in catalog; choose manually.`,
         );
       }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return;
+      }
+      throw err;
     } finally {
-      setProbing(false);
+      if (mountedRef.current && sessionEpochRef.current === identifyEpoch) {
+        setProbing(false);
+      }
     }
   }, [isZh, probeResult, probing]);
 
@@ -710,7 +769,7 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
                         {isZh ? item.name["zh-CN"] : item.name["en-US"]}
                       </div>
                       <div className="text-xs text-[var(--text-secondary)]">
-                        {item.publisher} · v{item.version}
+                        {`${item.publisher} · v${item.version}`}
                       </div>
                     </div>
                     {item.device_hint_match ? (

@@ -2526,6 +2526,7 @@ def _run_vector_branch(ctx: dict) -> dict:
                 scene,
                 wf_glb_path,
                 preview_colors=vec_preview_colors,
+                valid_slot_names=vec_slot_list,
             )
         else:
             reusable_glb_path = ctx.get("preview_glb_path")

@@ -2,6 +2,7 @@ import type { WorkflowProvider, WorkshopFormSelection } from "./workflowTypes";
 
 export type V3ContributionSlot =
   | "workspace.tab"
+  /** Registration-only in v3 foundation phase; materials tab mounting ships in a follow-up PR. */
   | "materials.tab"
   | "converter.form"
   | "converter.controls";
@@ -10,6 +11,7 @@ export interface V3UiContribution {
   readonly id: string;
   readonly slot: V3ContributionSlot;
   readonly title: string;
+  readonly titleByLocale?: Readonly<Record<"zh" | "en", string>>;
   readonly requiredCapabilities?: readonly string[];
   readonly supportedInputs?: readonly ("raster" | "svg")[];
   readonly paramsSchemaVersion?: number;
@@ -98,7 +100,9 @@ export class WorkshopV3ContributionRegistry {
     version: string,
     provider: WorkflowProvider,
   ): () => void {
-    const qualifiedId = `${moduleId}/${provider.id}`;
+    const qualifiedId = provider.id.startsWith(`${moduleId}/`)
+      ? provider.id
+      : `${moduleId}/${provider.id}`;
     if (this.providers.has(qualifiedId)) {
       throw new Error(`Duplicate Workshop v3 workflow provider id: ${qualifiedId}`);
     }
@@ -150,18 +154,32 @@ export class WorkshopV3ContributionRegistry {
   }
 
   /**
-   * Strict match verifying formId, providerId, providerVersion, and paramsSchemaVersion.
-   * Never silently substitutes an incompatible provider or version.
+   * Strict match verifying formId, full module-qualified providerId, providerVersion,
+   * and paramsSchemaVersion. Never silently substitutes another module's provider or version.
    */
   getMatchingProvider(selection: WorkshopFormSelection): RegisteredWorkflowProvider | null {
     const matches = Array.from(this.providers.values())
-      .filter(
-        (item) =>
-          item.provider.formId === selection.formId
-          && (item.provider.id === selection.providerId || item.qualifiedId === selection.providerId)
-          && item.provider.version === selection.providerVersion
-          && item.provider.schemaVersion === selection.schemaVersion,
-      )
+      .filter((item) => {
+        if (
+          item.provider.formId !== selection.formId
+          || item.provider.version !== selection.providerVersion
+          || item.provider.schemaVersion !== selection.schemaVersion
+        ) {
+          return false;
+        }
+        if (item.qualifiedId === selection.providerId) {
+          return true;
+        }
+        // Legacy compatibility for bare short providerId only when formId explicitly scopes to the same module.
+        if (
+          !selection.providerId.includes("/")
+          && selection.formId.startsWith(`${item.moduleId}/`)
+          && item.provider.id === selection.providerId
+        ) {
+          return true;
+        }
+        return false;
+      })
       .sort((a, b) => a.qualifiedId.localeCompare(b.qualifiedId));
     return matches[0] ?? null;
   }

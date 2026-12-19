@@ -1,9 +1,41 @@
+import { useProjectSessionStore } from "../../stores/projectSessionStore";
 import { workshopV3Registry } from "./registry";
 import type {
   WorkflowGenerationPlan,
   WorkflowSnapshot,
   WorkshopFormSelection,
 } from "./workflowTypes";
+
+let fallbackWorkflowRevision = 0;
+let lastWorkflowSignature = "";
+
+/**
+ * Compute a real positive document revision number from project session state
+ * and converter/form content so workflow plans never hardcode revision = 1.
+ */
+export function resolveConverterWorkflowRevision(state?: {
+  workshopForm?: WorkshopFormSelection | null;
+  target_width_mm?: number;
+  face_orientation?: string;
+  layer_height_mm?: number | null;
+  imageFile?: File | null;
+}): number {
+  const sessionSeq = useProjectSessionStore.getState().changeSequence;
+  const sig = state
+    ? JSON.stringify({
+        w: state.target_width_mm ?? 0,
+        f: state.face_orientation ?? "",
+        lh: state.layer_height_mm ?? 0,
+        img: state.imageFile ? `${state.imageFile.name}:${state.imageFile.size}:${state.imageFile.lastModified}` : "",
+        wf: state.workshopForm ?? null,
+      })
+    : "";
+  if (sig !== lastWorkflowSignature) {
+    lastWorkflowSignature = sig;
+    fallbackWorkflowRevision += 1;
+  }
+  return Math.max(1, sessionSeq + fallbackWorkflowRevision);
+}
 
 export interface ConverterWorkflowStateView {
   imageFile: File | null;
@@ -94,6 +126,7 @@ export function buildWorkflowSnapshotFromConverter(
 export async function generateActiveFormPlan(
   snapshot: WorkflowSnapshot,
   signal: AbortSignal,
+  options: { getCurrentRevision?: () => number } = {},
 ): Promise<WorkflowGenerationPlan | null> {
   const activeForm = snapshot.activeForm;
   if (!activeForm) return null;
@@ -107,10 +140,30 @@ export async function generateActiveFormPlan(
       `No matching provider for form "${activeForm.formId}" (${activeForm.providerId}@${activeForm.providerVersion})`,
     );
   }
+  const expectedInstanceKey = registered.instanceKey;
   const plan = await registered.provider.generatePlan(snapshot, activeForm.params, signal);
+  if (signal.aborted) {
+    throw new DOMException("Aborted", "AbortError");
+  }
+  // Re-verify provider instance and document revision after async yield.
+  const currentProvider = workshopV3Registry.getMatchingProvider(activeForm);
+  if (!currentProvider || currentProvider.instanceKey !== expectedInstanceKey) {
+    throw new Error(
+      `Provider instance for "${activeForm.formId}" was revoked or replaced during plan generation`,
+    );
+  }
+  if (options.getCurrentRevision && options.getCurrentRevision() !== snapshot.revision) {
+    throw new Error(
+      `Document revision changed while generating form plan for "${activeForm.formId}"`,
+    );
+  }
+  const providerIdMatches =
+    plan.providerId === activeForm.providerId
+    || plan.providerId === registered.qualifiedId
+    || (!activeForm.providerId.includes("/") && plan.providerId === registered.provider.id);
   if (
     plan.formId !== activeForm.formId
-    || plan.providerId !== activeForm.providerId
+    || !providerIdMatches
     || plan.providerVersion !== activeForm.providerVersion
     || plan.sourceRevision !== snapshot.revision
   ) {

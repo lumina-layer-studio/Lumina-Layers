@@ -19,6 +19,8 @@ import { previewResultState } from "../../stores/converter/previewResult";
 import { startPublishedPreviewGlb } from "../../stores/converter/previewArtifacts";
 import { externalSpoolPaletteKey } from "../../stores/converter/nativeMaterialSelection";
 import { editorMutationPending } from "../../stores/converter/editorRuntime";
+import { ensureWorkshopV3Bootstrapped } from "../../workshop/v3/bootstrap";
+import { evaluateWorkshopFormExportGuard } from "../../workshop/v3/workflowBridge";
 import { buildPreviewParamsWithWorkshopForm } from "../../stores/converter/requests";
 import { buildConversionSourceParams } from "../../stores/converter/sources";
 import type { ConverterState } from "../../stores/converter/types";
@@ -466,43 +468,56 @@ async function prepareRestore(snapshot: ProjectSnapshot, context: ProjectRestore
       }
     }
     if (image && payload.editor.hadPreview) {
-      const source = buildConversionSourceParams(state);
-      if (!source) throw new Error("Project color source is incomplete");
-      const params = await buildPreviewParamsWithWorkshopForm(
-        state,
-        useSettingsStore.getState(),
-        source,
-        state.replacement_regions,
-      );
-      assertRestoreIsCurrent(context);
-      submittedSmooth = params.enable_smooth_vector_preview;
-      const preview = await convertPreview(image, params, undefined, { lut, materials, editor: editorFile });
-      freshSessionId = preview.session_id;
-      assertRestoreIsCurrent(context);
-      state = { ...state, ...previewResultState(state, preview) };
-      if (editorFile) {
-        const receipt = await restoreEditorProject(preview.session_id, editorFile, newProjectIdentity());
-        if (receipt.status !== "committed" || !receipt.result?.preview_url) throw new Error("Project editor restore was not confirmed");
-        state = { ...state, ...editorCommitResultStateFromResponse(state, preview.session_id, receipt.operation, receipt.result), pendingEditorProject: null };
-      } else if (state.free_color_set.size) {
-        await mutateFreeColors(preview.session_id, "replace", Array.from(state.free_color_set));
+      let skipAutoPreviewForMissingForm = false;
+      if (state.workshopForm) {
+        await ensureWorkshopV3Bootstrapped();
+        assertRestoreIsCurrent(context);
+        const guard = evaluateWorkshopFormExportGuard(state.workshopForm);
+        if (!guard.allowed) {
+          // Keep the original workshopForm and project assets intact so the user can inspect
+          // the missing-plugin warning or fork a flat copy, while export remains blocked.
+          skipAutoPreviewForMissingForm = true;
+        }
       }
-      if (document.schemaVersion === 1) state = await replayLegacyConverter(document, state, context);
-      const selection = await getEditorSelection(preview.session_id);
-      state = { ...state, ...selectionStateFromDocument(selection, state.previewBaseImageUrl ?? "") };
-      if (wireMap) {
-        const result = await uploadCloisonneWireMap(wireMap, preview.session_id);
-        state.cloisonneWireMapThumbnailUrl = result.thumbnail_url;
-        state.cloisonneWireMapSessionId = preview.session_id;
-        state.cloisonneWireMapWarning = result.warnings.join(" ") || null;
-        state.syncedWireMap = { sessionId: preview.session_id, file: wireMap,
-          thumbnailUrl: result.thumbnail_url, warning: state.cloisonneWireMapWarning };
-      }
-      if (heightmap && state.enable_relief && state.autoHeightMode === "use-heightmap") {
-        const result = await uploadHeightmap(heightmap, preview.session_id, state.heightmap_max_height);
-        state.heightmapThumbnailUrl = result.thumbnail_url;
-        state.heightmapUploadSessionId = preview.session_id;
-        state.color_height_map = result.color_height_map;
+      if (!skipAutoPreviewForMissingForm) {
+        const source = buildConversionSourceParams(state);
+        if (!source) throw new Error("Project color source is incomplete");
+        const params = await buildPreviewParamsWithWorkshopForm(
+          state,
+          useSettingsStore.getState(),
+          source,
+          state.replacement_regions,
+        );
+        assertRestoreIsCurrent(context);
+        submittedSmooth = params.enable_smooth_vector_preview;
+        const preview = await convertPreview(image, params, undefined, { lut, materials, editor: editorFile });
+        freshSessionId = preview.session_id;
+        assertRestoreIsCurrent(context);
+        state = { ...state, ...previewResultState(state, preview) };
+        if (editorFile) {
+          const receipt = await restoreEditorProject(preview.session_id, editorFile, newProjectIdentity());
+          if (receipt.status !== "committed" || !receipt.result?.preview_url) throw new Error("Project editor restore was not confirmed");
+          state = { ...state, ...editorCommitResultStateFromResponse(state, preview.session_id, receipt.operation, receipt.result), pendingEditorProject: null };
+        } else if (state.free_color_set.size) {
+          await mutateFreeColors(preview.session_id, "replace", Array.from(state.free_color_set));
+        }
+        if (document.schemaVersion === 1) state = await replayLegacyConverter(document, state, context);
+        const selection = await getEditorSelection(preview.session_id);
+        state = { ...state, ...selectionStateFromDocument(selection, state.previewBaseImageUrl ?? "") };
+        if (wireMap) {
+          const result = await uploadCloisonneWireMap(wireMap, preview.session_id);
+          state.cloisonneWireMapThumbnailUrl = result.thumbnail_url;
+          state.cloisonneWireMapSessionId = preview.session_id;
+          state.cloisonneWireMapWarning = result.warnings.join(" ") || null;
+          state.syncedWireMap = { sessionId: preview.session_id, file: wireMap,
+            thumbnailUrl: result.thumbnail_url, warning: state.cloisonneWireMapWarning };
+        }
+        if (heightmap && state.enable_relief && state.autoHeightMode === "use-heightmap") {
+          const result = await uploadHeightmap(heightmap, preview.session_id, state.heightmap_max_height);
+          state.heightmapThumbnailUrl = result.thumbnail_url;
+          state.heightmapUploadSessionId = preview.session_id;
+          state.color_height_map = result.color_height_map;
+        }
       }
     }
     assertRestoreIsCurrent(context);

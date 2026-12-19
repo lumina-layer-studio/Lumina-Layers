@@ -1,8 +1,10 @@
 import { generatedSceneInputsChanged } from "./document";
+import { ensureWorkshopV3Bootstrapped } from "../../workshop/v3/bootstrap";
 import {
   buildWorkflowSnapshotFromConverter,
   evaluateWorkshopFormExportGuard,
   generateActiveFormPlan,
+  resolveConverterWorkflowRevision,
 } from "../../workshop/v3/workflowBridge";
 import { trackLuminaEvent } from "../../analytics/umami";
 import { freezeGenerationProject } from "../../project/generationExport";
@@ -708,6 +710,8 @@ export function createGenerationActions(
         }
         const baseParams: ConvertGenerateRequest = buildGenerateParams(state, generateSettings, sourceParams, mergedReplacements, editor.confirmedEditorRevision(sessionId));
         if (state.workshopForm) {
+          await ensureWorkshopV3Bootstrapped();
+          const revision = resolveConverterWorkflowRevision(state);
           const snapshot = buildWorkflowSnapshotFromConverter(
             {
               imageFile: state.imageFile,
@@ -723,7 +727,7 @@ export function createGenerationActions(
                 name: `Slot ${idx + 1}`,
               })),
             },
-            Math.max(1, Number.parseInt(String(state.source_version || "1"), 10) || 1),
+            revision,
           );
           const plan = await generateActiveFormPlan(snapshot, new AbortController().signal);
           if (plan) {

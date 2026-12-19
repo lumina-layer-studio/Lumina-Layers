@@ -211,8 +211,21 @@ class WorkshopInstaller:
             return None
         return raw
 
-    def verify_version_integrity(self, module_id: str, version: str) -> bool:
-        """Recompute and verify all installed files against the recorded signed package digests."""
+    def verify_version_integrity(
+        self,
+        module_id: str,
+        version: str,
+        *,
+        expected_manifest_sha256: str | None = None,
+        expected_package_sha256: str | None = None,
+    ) -> bool:
+        """Recompute and verify all installed files against the recorded signed package digests.
+
+        When ``expected_manifest_sha256`` (from a signature-verified catalog) is supplied,
+        the on-disk ``manifest.json`` digest is checked directly against it so a locally
+        tampered integrity record cannot bypass manifest verification. If a matching
+        trusted archive is cached locally, per-file digests are also cross-checked against it.
+        """
 
         record = self.get_version_integrity_record(module_id, version)
         if record is None:
@@ -227,7 +240,35 @@ class WorkshopInstaller:
             actual_files = self._compute_tree_file_digests(root)
         except (OSError, WorkshopInstallError):
             return False
-        return actual_files == expected_files
+        if actual_files != expected_files:
+            return False
+        if expected_manifest_sha256 is not None:
+            if actual_files.get("manifest.json") != expected_manifest_sha256:
+                return False
+        elif record.get("manifestSha256") and actual_files.get("manifest.json") != record.get("manifestSha256"):
+            return False
+        if expected_package_sha256 is not None:
+            archive_candidates = [
+                self.data_dir / "archives" / f"{module_id}-{version}.zip",
+                self.data_dir / "cache" / f"{expected_package_sha256}.zip",
+            ]
+            for archive_path in archive_candidates:
+                if archive_path.is_file() and not archive_path.is_symlink():
+                    if _sha256_file(archive_path) == expected_package_sha256:
+                        try:
+                            archive_digests: dict[str, str] = {}
+                            with zipfile.ZipFile(archive_path, "r") as zf:
+                                for info in zf.infolist():
+                                    if info.is_dir():
+                                        continue
+                                    rel = info.filename.lstrip("/")
+                                    archive_digests[rel] = hashlib.sha256(zf.read(info.filename)).hexdigest()
+                            if archive_digests and actual_files != archive_digests:
+                                return False
+                        except (OSError, zipfile.BadZipFile):
+                            return False
+                        break
+        return True
 
     def reconcile_legacy_integrity_from_archive(
         self,

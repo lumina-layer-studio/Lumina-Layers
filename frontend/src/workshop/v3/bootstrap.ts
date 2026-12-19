@@ -5,9 +5,13 @@ import {
   frameReferencePluginExports,
 } from "./builtin/frameReferencePlugin";
 import { workshopV3Runtime } from "./loader";
-import { buildWorkflowSnapshotFromConverter } from "./workflowBridge";
+import {
+  buildWorkflowSnapshotFromConverter,
+  resolveConverterWorkflowRevision,
+} from "./workflowBridge";
 
 let bootstrapped = false;
+let bootstrapPromise: Promise<void> | null = null;
 
 function readConverterWorkflowSnapshot() {
   const s = useConverterStore.getState();
@@ -25,34 +29,49 @@ function readConverterWorkflowSnapshot() {
         name: `Slot ${idx + 1}`,
       })),
     },
-    Math.max(1, Number.parseInt(String(s.source_version || "1"), 10) || 1),
+    resolveConverterWorkflowRevision(s),
   );
 }
 
 /**
  * Idempotently bootstrap the Workshop v3 runtime, workflow bridge, and built-in
  * reference creative-form plugin (`builtin.picture-frame`).
+ * Returns a promise that resolves once the built-in plugin activation settles.
  */
-export function ensureWorkshopV3Bootstrapped(): void {
-  if (bootstrapped) return;
-  bootstrapped = true;
+export function ensureWorkshopV3Bootstrapped(): Promise<void> {
+  if (!bootstrapped) {
+    bootstrapped = true;
 
-  workshopV3Runtime.configureWorkflowBridge(
-    readConverterWorkflowSnapshot,
-    (listener) =>
-      useConverterStore.subscribe(() => {
-        listener(readConverterWorkflowSnapshot());
-      }),
-  );
+    workshopV3Runtime.configureWorkflowBridge(
+      readConverterWorkflowSnapshot,
+      (listener) =>
+        useConverterStore.subscribe(() => {
+          listener(readConverterWorkflowSnapshot());
+        }),
+    );
 
-  workshopV3Runtime.registerBuiltinModule(
-    BUILTIN_FRAME_PLUGIN_ID,
-    frameReferencePluginExports,
-  );
+    workshopV3Runtime.registerBuiltinModule(
+      BUILTIN_FRAME_PLUGIN_ID,
+      frameReferencePluginExports,
+    );
+  }
 
   if (!workshopV3Runtime.getActiveInstance(BUILTIN_FRAME_PLUGIN_ID)) {
-    void workshopV3Runtime.activate(BUILTIN_FRAME_MANIFEST).catch(() => {
-      // Built-in activation error is surfaced via error boundary / runtime diagnostics.
-    });
+    if (!bootstrapPromise) {
+      bootstrapPromise = workshopV3Runtime
+        .activate(BUILTIN_FRAME_MANIFEST)
+        .then(() => undefined)
+        .catch(() => {
+          // Built-in activation error is surfaced via error boundary / runtime diagnostics.
+        })
+        .finally(() => {
+          if (!workshopV3Runtime.getActiveInstance(BUILTIN_FRAME_PLUGIN_ID)) {
+            bootstrapPromise = null;
+          }
+        });
+    }
+    return bootstrapPromise;
   }
+
+  return bootstrapPromise ?? Promise.resolve();
 }

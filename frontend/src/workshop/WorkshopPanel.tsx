@@ -139,6 +139,39 @@ function moduleHasBackend(module: InstalledWorkshopModule): boolean {
   return module.version_details.some((detail) => Boolean(detail.backend));
 }
 
+const V3PluginMountHost: React.FC<{ pluginId: string; instanceKey: string }> = ({
+  pluginId,
+  instanceKey,
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [mountError, setMountError] = useState<Error | null>(null);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    let unmount: (() => void) | undefined;
+    try {
+      unmount = workshopV3Runtime.mount(pluginId, "workspace.tab", el);
+    } catch (err) {
+      setMountError(err instanceof Error ? err : new Error(String(err)));
+      return;
+    }
+    return () => {
+      try {
+        unmount?.();
+      } catch {
+        // Best-effort cleanup on unmount.
+      }
+    };
+  }, [pluginId, instanceKey]);
+
+  if (mountError) {
+    throw mountError;
+  }
+
+  return <div ref={containerRef} />;
+};
+
 function moduleDisplayName(
   module: InstalledWorkshopModule,
   version: string,
@@ -628,23 +661,11 @@ export function WorkshopPanel({
 }: WorkshopPanelProps) {
   const { t } = useI18n();
   const [activeV3PluginId, setActiveV3PluginId] = useState<string | null>(null);
-  const v3MountContainerRef = useRef<HTMLDivElement | null>(null);
+  const [activeV3InstanceKey, setActiveV3InstanceKey] = useState<string | null>(null);
 
   useEffect(() => {
-    ensureWorkshopV3Bootstrapped();
+    void ensureWorkshopV3Bootstrapped();
   }, []);
-
-  useEffect(() => {
-    if (!activeV3PluginId || !v3MountContainerRef.current) return;
-    const unmount = workshopV3Runtime.mount(
-      activeV3PluginId,
-      "workspace.tab",
-      v3MountContainerRef.current,
-    );
-    return () => {
-      unmount?.();
-    };
-  }, [activeV3PluginId]);
 
   useEffect(() => {
     if (!import.meta.env.DEV) return;
@@ -659,6 +680,43 @@ export function WorkshopPanel({
   }, []);
 
   const desktopSerialOwnerIdsRef = useRef<Map<string, string>>(new Map());
+  const moduleInstanceKeyRef = useRef<Map<string, string>>(new Map());
+
+  const revokeDesktopSerialOwner = useCallback(async (ownerId: string | null | undefined) => {
+    if (!ownerId) return;
+    await workshopSerialCoordinator.releaseOwner(ownerId).catch(() => {});
+    const desktopSerial = (
+      window as unknown as {
+        electronAPI?: {
+          serial?: DesktopSerialIpcBridge & {
+            revokePluginOwner?: (ownerInstanceId: string) => Promise<unknown> | unknown;
+          };
+        };
+      }
+    ).electronAPI?.serial;
+    if (desktopSerial && typeof desktopSerial.revokePluginOwner === "function") {
+      await Promise.resolve(desktopSerial.revokePluginOwner(ownerId)).catch(() => {});
+    }
+  }, []);
+
+  const revokeV3ModuleRuntime = useCallback(
+    async (moduleId: string) => {
+      const active = workshopV3Runtime.getActiveInstance(moduleId);
+      const trackedKey = moduleInstanceKeyRef.current.get(moduleId) ?? active?.instanceKey ?? null;
+      const boundOwnerId = trackedKey
+        ? desktopSerialOwnerIdsRef.current.get(trackedKey) ?? trackedKey
+        : null;
+      if (trackedKey) {
+        desktopSerialOwnerIdsRef.current.delete(trackedKey);
+      }
+      moduleInstanceKeyRef.current.delete(moduleId);
+      setActiveV3PluginId((cur) => (cur === moduleId ? null : cur));
+      setActiveV3InstanceKey((cur) => (trackedKey && cur === trackedKey ? null : cur));
+      await workshopV3Runtime.dispose(moduleId);
+      await revokeDesktopSerialOwner(boundOwnerId);
+    },
+    [revokeDesktopSerialOwner],
+  );
 
   const registerDesktopSerialOwnerIfPresent = useCallback(
     async (
@@ -667,12 +725,21 @@ export function WorkshopPanel({
       version: string,
       capabilities: string[],
     ): Promise<string> => {
+      const prevInstanceKey = moduleInstanceKeyRef.current.get(moduleId);
+      if (prevInstanceKey && prevInstanceKey !== instanceKey) {
+        const prevOwner = desktopSerialOwnerIdsRef.current.get(prevInstanceKey);
+        desktopSerialOwnerIdsRef.current.delete(prevInstanceKey);
+        await revokeDesktopSerialOwner(prevOwner);
+      }
+      moduleInstanceKeyRef.current.set(moduleId, instanceKey);
+
       const desktopSerial = (
         window as unknown as { electronAPI?: { serial?: DesktopSerialIpcBridge } }
       ).electronAPI?.serial;
       if (desktopSerial && typeof desktopSerial.registerPluginOwner === "function") {
-        const existingBound = desktopSerialOwnerIdsRef.current.get(moduleId);
+        const existingBound = desktopSerialOwnerIdsRef.current.get(instanceKey);
         if (existingBound) {
+          workshopV3Runtime.bindDesktopSerialOwner(moduleId, existingBound);
           return existingBound;
         }
         const res = await desktopSerial.registerPluginOwner({
@@ -685,27 +752,19 @@ export function WorkshopPanel({
           throw new Error(res.error || "serial_owner_unauthorized");
         }
         const boundOwnerId = res.ownerInstanceId || instanceKey;
-        desktopSerialOwnerIdsRef.current.set(moduleId, boundOwnerId);
+        desktopSerialOwnerIdsRef.current.set(instanceKey, boundOwnerId);
         workshopV3Runtime.bindDesktopSerialOwner(moduleId, boundOwnerId);
         return boundOwnerId;
       }
       return instanceKey;
     },
-    [],
+    [revokeDesktopSerialOwner],
   );
 
   const handleDisposeActiveV3Plugin = useCallback(async () => {
     if (!activeV3PluginId) return;
-    const targetId = activeV3PluginId;
-    const active = workshopV3Runtime.getActiveInstance(targetId);
-    const boundOwnerId = desktopSerialOwnerIdsRef.current.get(targetId) ?? active?.instanceKey ?? null;
-    desktopSerialOwnerIdsRef.current.delete(targetId);
-    setActiveV3PluginId(null);
-    await workshopV3Runtime.dispose(targetId);
-    if (boundOwnerId) {
-      await workshopSerialCoordinator.releaseOwner(boundOwnerId);
-    }
-  }, [activeV3PluginId]);
+    await revokeV3ModuleRuntime(activeV3PluginId);
+  }, [activeV3PluginId, revokeV3ModuleRuntime]);
 
   const handleDisposeV3Click = useCallback(() => {
     void handleDisposeActiveV3Plugin();
@@ -729,8 +788,7 @@ export function WorkshopPanel({
           candidate.version,
         );
         if (!verified.ok) {
-          await workshopV3Runtime.dispose(candidate.module_id);
-          setActiveV3PluginId((cur) => (cur === candidate.module_id ? null : cur));
+          await revokeV3ModuleRuntime(candidate.module_id);
           throw new Error(
             isZh
               ? `插件安全复核未通过（${verified.reason || "invalid"}），已中止激活。`
@@ -741,8 +799,8 @@ export function WorkshopPanel({
           manifestVersion: 3,
           id: candidate.module_id,
           version: candidate.version,
-          entry: "index.js",
-          nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
+          entry: verified.entry ?? "index.js",
+          nativeApi: verified.nativeApi ?? { min: "1.0.0", maxExclusive: "2.0.0" },
           requiredCapabilities: candidate.required_capabilities,
           source: "registry",
         });
@@ -753,6 +811,7 @@ export function WorkshopPanel({
           candidate.required_capabilities,
         );
         setActiveV3PluginId(candidate.module_id);
+        setActiveV3InstanceKey(instanceKey);
         return {
           clearProbe: true,
           message: isZh
@@ -773,8 +832,7 @@ export function WorkshopPanel({
         active?.manifest.version ?? null,
       );
       if (!verified.ok) {
-        await workshopV3Runtime.dispose(candidate.module_id);
-        setActiveV3PluginId((cur) => (cur === candidate.module_id ? null : cur));
+        await revokeV3ModuleRuntime(candidate.module_id);
         await probe.release();
         throw new Error(
           isZh
@@ -788,8 +846,8 @@ export function WorkshopPanel({
           manifestVersion: 3,
           id: candidate.module_id,
           version: candidate.version,
-          entry: "index.js",
-          nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
+          entry: verified.entry ?? "index.js",
+          nativeApi: verified.nativeApi ?? { min: "1.0.0", maxExclusive: "2.0.0" },
           requiredCapabilities: candidate.required_capabilities,
           source: "registry",
         });
@@ -805,6 +863,7 @@ export function WorkshopPanel({
       const lease = await probe.handoffTo(boundOwnerId);
       await workshopV3Runtime.attachSerialLease(candidate.module_id, lease);
       setActiveV3PluginId(candidate.module_id);
+      setActiveV3InstanceKey(active.instanceKey);
       return {
         clearProbe: true,
         message: isZh
@@ -812,7 +871,7 @@ export function WorkshopPanel({
           : `Handed off serial connection to ${candidate.module_id} v${candidate.version}.`,
       };
     },
-    [api, registerDesktopSerialOwnerIfPresent],
+    [api, registerDesktopSerialOwnerIfPresent, revokeV3ModuleRuntime],
   );
 
   const handleDirectConnectHardware = useCallback(async () => {
@@ -838,11 +897,7 @@ export function WorkshopPanel({
       active.manifest.version,
     );
     if (!verified.ok) {
-      const boundOwnerId = desktopSerialOwnerIdsRef.current.get(active.manifest.id) ?? active.instanceKey;
-      desktopSerialOwnerIdsRef.current.delete(active.manifest.id);
-      await workshopV3Runtime.dispose(active.manifest.id);
-      await workshopSerialCoordinator.releaseOwner(boundOwnerId);
-      setActiveV3PluginId(null);
+      await revokeV3ModuleRuntime(active.manifest.id);
       return {
         error: isZh
           ? `插件安全复核失败（${verified.reason || "revoked"}），已停用插件并中止串口直连。`
@@ -898,7 +953,7 @@ export function WorkshopPanel({
         ? `串口直连失败（${conn.error}），请确认插件已获串口授权并重新选择空闲串口。`
         : `Direct serial connection failed (${conn.error}). Verify plugin serial permission and pick an idle port.`,
     };
-  }, [activeV3PluginId, registerDesktopSerialOwnerIfPresent]);
+  }, [activeV3PluginId, registerDesktopSerialOwnerIfPresent, revokeV3ModuleRuntime]);
   const language = useSettingsStore((state) => state.language);
   const lang = language;
   const theme = useSettingsStore((state) => state.theme);
@@ -1622,6 +1677,7 @@ export function WorkshopPanel({
     const { module, deleteProjects, deleteTaskData, retainModels } =
       uninstallPrompt;
     setUninstallPrompt(null);
+    await revokeV3ModuleRuntime(module.module_id);
     const result = await runModuleMutation(module.module_id, async () => {
       if (!moduleHasBackend(module)) {
         return api.uninstallModule(module.module_id, deleteProjects);
@@ -1651,6 +1707,7 @@ export function WorkshopPanel({
     api,
     applyMutation,
     projectStorage,
+    revokeV3ModuleRuntime,
     runModuleMutation,
     uninstallPrompt,
   ]);
@@ -1846,7 +1903,7 @@ export function WorkshopPanel({
             onDirectConnect={handleDirectConnectHardware}
             onSelectCandidate={handleSelectHardwareCandidate}
           />
-          {activeV3PluginId ? (
+          {activeV3PluginId && activeV3InstanceKey ? (
             <div className="mt-3 rounded-[10px] border border-[var(--surface-card-outline)] bg-[var(--surface-card)] p-3 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-[var(--text-primary)]">
@@ -1861,7 +1918,12 @@ export function WorkshopPanel({
                   label={language === "zh" ? "停用并释放插件" : "Dispose Plugin"}
                 />
               </div>
-              <div ref={v3MountContainerRef} />
+              <V3PluginErrorBoundary key={activeV3InstanceKey} pluginId={activeV3PluginId}>
+                <V3PluginMountHost
+                  pluginId={activeV3PluginId}
+                  instanceKey={activeV3InstanceKey}
+                />
+              </V3PluginErrorBoundary>
             </div>
           ) : null}
         </V3PluginErrorBoundary>
@@ -1970,17 +2032,21 @@ export function WorkshopPanel({
                     requestUpdate(module, version)
                   }
                   onRollback={() =>
-                    void runModuleMutation(module.module_id, () =>
-                      api.rollbackModule(module.module_id),
-                    )
+                    void runModuleMutation(module.module_id, async () => {
+                      await revokeV3ModuleRuntime(module.module_id);
+                      return api.rollbackModule(module.module_id);
+                    })
                   }
                   onToggle={() =>
-                    void runModuleMutation(module.module_id, () =>
-                      api.setModuleEnabled(
+                    void runModuleMutation(module.module_id, async () => {
+                      if (module.enabled) {
+                        await revokeV3ModuleRuntime(module.module_id);
+                      }
+                      return api.setModuleEnabled(
                         module.module_id,
                         !module.enabled,
-                      ),
-                    )
+                      );
+                    })
                   }
                   onUninstall={() =>
                     setUninstallPrompt({

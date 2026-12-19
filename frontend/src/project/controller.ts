@@ -283,6 +283,7 @@ export function activateForkedProjectCopy(forkedSnapshot: ProjectSnapshot): bool
       downloadUrl: null,
       threemfDiskPath: null,
     });
+    converterDocumentHistory.reset();
     establishDocumentBaseline();
     touched.clear();
     touched.add("converter");
@@ -298,16 +299,59 @@ export function activateForkedProjectCopy(forkedSnapshot: ProjectSnapshot): bool
   } finally { suppressed = false; }
 }
 /** Reopen a previously preserved original project, restoring its workflow state, save point, and file binding. */
-export function reopenPreservedProject(projectId: string): ProjectSnapshot | null {
-  const status = useProjectSessionStore.getState().status;
+export function reopenPreservedProject(
+  projectId: string,
+  options?: { confirmDiscard?: () => boolean },
+): ProjectSnapshot | null {
+  const sessionState = useProjectSessionStore.getState();
+  const status = sessionState.status;
   if (operation || status === "saving" || status === "opening" || status === "recovering") {
+    return null;
+  }
+  if (sessionState.dirty && options?.confirmDiscard && !options.confirmDiscard()) {
     return null;
   }
   for (const adapter of projectAdapterRegistry.all()) adapter.assertReadyToReplace?.();
   suppressed = true;
   try {
+    // Snapshot the current active (flat copy) project before switching so dirty edits remain recoverable.
+    if (sessionState.snapshot && sessionState.activeProjectId && sessionState.activeProjectId !== projectId) {
+      const liveConverter = useConverterStore.getState();
+      const preservedFlatConverter: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(liveConverter)) {
+        if (typeof v !== "function") preservedFlatConverter[k] = v;
+      }
+      const liveUi = useProjectUi.getState();
+      const preservedFlatUi = {
+        entry: liveUi.entry,
+        name: liveUi.name,
+        draftId: liveUi.draftId,
+        limited: [...liveUi.limited],
+      };
+      const currentId = sessionState.activeProjectId;
+      useProjectSessionStore.setState((s) => ({
+        preservedSnapshots: {
+          ...s.preservedSnapshots,
+          [currentId]: structuredClone(sessionState.snapshot!),
+        },
+        preservedMeta: {
+          ...s.preservedMeta,
+          [currentId]: {
+            dirty: s.dirty,
+            savedRevisionId: s.savedRevisionId,
+            documentVersions: { ...s.documentVersions },
+            savedDocumentVersions: s.savedDocumentVersions ? { ...s.savedDocumentVersions } : null,
+            restoreWorkflow: () => {
+              useConverterStore.setState(preservedFlatConverter as Partial<typeof liveConverter>);
+              useProjectUi.setState(preservedFlatUi);
+            },
+          },
+        },
+      }));
+    }
     const restored = useProjectSessionStore.getState().reopenPreservedProject(projectId);
     if (restored) {
+      converterDocumentHistory.reset();
       touched.clear();
       useWidgetStore.getState().setActiveTab("converter");
     }

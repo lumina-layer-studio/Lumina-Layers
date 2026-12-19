@@ -79,6 +79,7 @@ export interface ManagedV3HostApi {
   hasCapability(capability: string): boolean;
   bindDesktopSerialOwner(ownerInstanceId: string): void;
   adoptSerialLease(lease: SerialLeaseHandle): void;
+  releaseSerialLease(lease: SerialLeaseHandle): Promise<void>;
   revokePermissionsAndRegistrations(): void;
   closeResources(): Promise<void>;
   revokeAndCleanup(): Promise<void>;
@@ -111,6 +112,7 @@ export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostA
 
   let revoked = false;
   let opticalModelVersion = "kubelka-munk-two-flux-v1";
+  let boundDesktopSerialOwnerId: string | null = null;
   const activeLeases = new Set<SerialLeaseHandle>();
   const objectUrls = new Set<string>();
   const unsubscribers = new Set<() => void>();
@@ -131,15 +133,18 @@ export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostA
     return doFetch;
   };
 
+  const effectiveSerialOwnerId = (): string => boundDesktopSerialOwnerId ?? instanceKey;
+
   const serialApi: V3HostSerialApi = {
     async connectDirect(connectOptions) {
       assertActive("serial");
-      const res = await workshopSerialCoordinator.connectDirect(instanceKey, connectOptions);
+      const ownerId = effectiveSerialOwnerId();
+      const res = await workshopSerialCoordinator.connectDirect(ownerId, connectOptions);
       if (res.status !== "connected") {
         throw new Error(res.status === "cancelled" ? "user_cancelled" : res.error);
       }
       // Re-check revocation & ownership AFTER async port selection resolves!
-      if (revoked || !grantedCapabilities.has("serial") || res.lease.ownerInstanceId !== instanceKey) {
+      if (revoked || !grantedCapabilities.has("serial") || res.lease.ownerInstanceId !== ownerId) {
         await res.lease.close().catch(() => {});
         throw new Error(`Workshop v3 host API revoked for ${instanceKey}`);
       }
@@ -154,6 +159,9 @@ export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostA
       const toClose = Array.from(activeLeases);
       activeLeases.clear();
       await Promise.all(toClose.map((l) => l.close().catch(() => {})));
+      if (boundDesktopSerialOwnerId) {
+        await workshopSerialCoordinator.releaseOwner(boundDesktopSerialOwnerId);
+      }
       await workshopSerialCoordinator.releaseOwner(instanceKey);
     },
   };
@@ -373,6 +381,24 @@ export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostA
     const leases = Array.from(activeLeases);
     activeLeases.clear();
     await Promise.all(leases.map((lease) => lease.close().catch(() => {})));
+    const desktopOwner = boundDesktopSerialOwnerId;
+    boundDesktopSerialOwnerId = null;
+    if (desktopOwner) {
+      await workshopSerialCoordinator.releaseOwner(desktopOwner);
+      const desktopBridge =
+        typeof window !== "undefined"
+          ? (window as unknown as {
+              luminaDesktop?: {
+                workshopSerial?: {
+                  revokeOwner?: (ownerInstanceId: string) => Promise<unknown> | unknown;
+                };
+              };
+            }).luminaDesktop?.workshopSerial
+          : undefined;
+      if (desktopBridge?.revokeOwner) {
+        await Promise.resolve(desktopBridge.revokeOwner(desktopOwner)).catch(() => {});
+      }
+    }
     await workshopSerialCoordinator.releaseOwner(instanceKey);
 
     for (const url of Array.from(objectUrls)) {
@@ -384,8 +410,6 @@ export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostA
     }
     objectUrls.clear();
   };
-
-  let boundDesktopSerialOwnerId: string | null = null;
 
   return {
     api,
@@ -411,6 +435,10 @@ export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostA
         );
       }
       activeLeases.add(lease);
+    },
+    async releaseSerialLease(lease: SerialLeaseHandle) {
+      activeLeases.delete(lease);
+      await lease.close().catch(() => {});
     },
     revokePermissionsAndRegistrations,
     closeResources,

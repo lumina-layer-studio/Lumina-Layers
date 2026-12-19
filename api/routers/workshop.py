@@ -10,6 +10,7 @@ import json
 import mimetypes
 import os
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Annotated, NoReturn
@@ -1058,23 +1059,25 @@ def workshop_rollback_module(
     installer = get_workshop_installer()
     existing = installer.get(module_id)
     if existing is not None and existing.previous_version is not None:
-        if not installer.verify_version_integrity(module_id, existing.previous_version):
-            _raise_workshop_http_error(
-                event="workshop_module_rollback_failed",
-                exc=WorkshopInstallError(
-                    "Workshop rollback target failed file integrity verification"
-                ),
-                status_code=409,
-                detail="The Workshop rollback target failed file integrity verification.",
+        target_version = existing.previous_version
+        target_root = installer.version_path(module_id, target_version)
+        is_v3_target = _load_installed_v3_manifest(target_root) is not None
+        if is_v3_target:
+            _verify_v3_runtime_status(
+                existing,
                 module_id=module_id,
-                version=existing.previous_version,
+                version=target_version,
+                installer=installer,
+                operation="rollback_reinstall",
             )
-        _verify_registry_runtime_status(
-            existing,
-            module_id=module_id,
-            version=existing.previous_version,
-            installer=installer,
-        )
+        else:
+            _verify_registry_runtime_status(
+                existing,
+                module_id=module_id,
+                version=target_version,
+                installer=installer,
+                operation="rollback_reinstall",
+            )
     state = _run_install_mutation(
         event="workshop_module_rollback_failed",
         module_id=module_id,
@@ -1490,6 +1493,7 @@ def _verify_registry_runtime_status(
     module_id: str,
     version: str,
     installer: WorkshopInstaller | None = None,
+    operation: str = "run_existing",
 ) -> None:
     active_installer = installer or get_workshop_installer()
     registry_result: RegistryRefreshResult | None = None
@@ -1561,7 +1565,7 @@ def _verify_registry_runtime_status(
                 if registry_version.revocation is not None
                 else None
             ),
-            operation="run_existing",
+            operation=operation,
             installed_intact=installed_intact,
         )
         if not decision.allowed:
@@ -1949,11 +1953,9 @@ def _get_v3_registry_store() -> WorkshopV3RegistryStore:
 def _load_or_bootstrap_v3_catalog(
     store: WorkshopV3RegistryStore,
 ) -> V3RegistryLoadResult | None:
-    """Load verified cached v3 catalog, or ingest a configured/bundled signed snapshot on cold start."""
+    """Load verified cached v3 catalog, ingesting newer configured/bundled signed snapshots when present."""
 
     cached = store.load_cached()
-    if cached is not None:
-        return cached
 
     seed_candidates: list[tuple[Path, Path]] = []
     env_snapshot = os.getenv("LUMINA_WORKSHOP_V3_SNAPSHOT_PATH", "").strip()
@@ -1964,20 +1966,30 @@ def _load_or_bootstrap_v3_catalog(
         seed_candidates.append((idx_path, sig_path))
 
     try:
-        bundled_idx = get_asset_path("workshop-registry/registry-v3.json")
-        bundled_sig = get_asset_path("workshop-registry/registry-v3.sig")
+        bundled_idx = Path(get_asset_path("workshop-registry/registry-v3.json"))
+        bundled_sig = Path(get_asset_path("workshop-registry/registry-v3.sig"))
         seed_candidates.append((bundled_idx, bundled_sig))
     except FileNotFoundError:
         pass
 
     for idx_path, sig_path in seed_candidates:
-        if idx_path.is_file() and sig_path.is_file():
-            return store.ingest_signed_snapshot(
-                index_bytes=idx_path.read_bytes(),
-                signature_bytes=sig_path.read_bytes(),
-                source="bundled",
-            )
-    return None
+        if not (idx_path.is_file() and sig_path.is_file()):
+            continue
+        raw_bytes = idx_path.read_bytes()
+        if cached is not None:
+            try:
+                parsed = json.loads(raw_bytes.decode("utf-8"))
+                cand_seq = int(parsed.get("sequence", -1)) if isinstance(parsed, dict) else -1
+            except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError):
+                cand_seq = -1
+            if cand_seq <= cached.index.sequence:
+                continue
+        return store.ingest_signed_snapshot(
+            index_bytes=raw_bytes,
+            signature_bytes=sig_path.read_bytes(),
+            source="bundled",
+        )
+    return cached
 
 
 def _inspect_installed_v3_manifest(module_root: Path) -> tuple[WorkshopManifestV3 | None, bool]:
@@ -2071,6 +2083,7 @@ def _verify_v3_runtime_status(
     module_id: str,
     version: str,
     installer: WorkshopInstaller,
+    operation: str = "run_existing",
 ) -> dict[str, object]:
     record = installer.get_version_integrity_record(module_id, version)
     intact = installer.verify_version_integrity(module_id, version)
@@ -2082,6 +2095,11 @@ def _verify_v3_runtime_status(
 
     store = _get_v3_registry_store()
     try:
+        cached = _load_or_bootstrap_v3_catalog(store)
+    except WorkshopRegistryError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    try:
         rev = store.ledger.is_revoked(module_id, version)
     except WorkshopRegistryError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -2091,7 +2109,7 @@ def _verify_v3_runtime_status(
             state="blocked",
             revocation_reason_code=str(rev.get("reasonCode") or ""),
             revocation_severity=str(rev.get("severity") or ""),
-            operation="run_existing",
+            operation=operation,
             installed_intact=intact,
         )
         if not decision.allowed:
@@ -2109,10 +2127,6 @@ def _verify_v3_runtime_status(
             )
         return record
 
-    try:
-        cached = _load_or_bootstrap_v3_catalog(store)
-    except WorkshopRegistryError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
     if cached is None:
         raise HTTPException(
             status_code=403,
@@ -2137,6 +2151,17 @@ def _verify_v3_runtime_status(
             status_code=409,
             detail="Workshop v3 module package digest does not match verified catalog.",
         )
+    # Cross-check on-disk manifest.json and cached trusted archive directly against signed catalog digests.
+    if not installer.verify_version_integrity(
+        module_id,
+        version,
+        expected_manifest_sha256=reg_ver.manifest_sha256,
+        expected_package_sha256=reg_ver.sha256,
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Workshop v3 module files do not match signed catalog digests.",
+        )
     decision = evaluate_workshop_version_policy(
         state=reg_ver.state,
         revocation_reason_code=(
@@ -2145,7 +2170,7 @@ def _verify_v3_runtime_status(
         revocation_severity=(
             reg_ver.revocation.severity if reg_ver.revocation else None
         ),
-        operation="run_existing",
+        operation=operation,
         installed_intact=intact,
     )
     if not decision.allowed:
@@ -2197,8 +2222,15 @@ def workshop_v3_module_asset(
             detail="Workshop v3 asset is not part of the verified package manifest.",
         )
 
+    asset_bytes = candidate.read_bytes()
+    if hashlib.sha256(asset_bytes).hexdigest() != verified_files[rel_posix]:
+        raise HTTPException(
+            status_code=409,
+            detail="Workshop v3 asset digest failed verification before serving.",
+        )
+
     return Response(
-        content=candidate.read_bytes(),
+        content=asset_bytes,
         media_type=_v3_media_type(candidate),
         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
     )
@@ -2434,6 +2466,19 @@ def workshop_v3_hardware_match(payload: dict[str, object]) -> dict[str, object]:
     }
 
 
+_V3_STORAGE_LOCKS_GUARD = threading.Lock()
+_V3_STORAGE_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _v3_storage_lock(module_id: str) -> threading.Lock:
+    with _V3_STORAGE_LOCKS_GUARD:
+        lock = _V3_STORAGE_LOCKS.get(module_id)
+        if lock is None:
+            lock = threading.Lock()
+            _V3_STORAGE_LOCKS[module_id] = lock
+        return lock
+
+
 def _v3_storage_file(module_id: str) -> Path:
     installer = get_workshop_installer()
     root = installer.project_data_path(module_id)
@@ -2447,20 +2492,32 @@ def _read_v3_storage_map(module_id: str) -> dict[str, object]:
         return {}
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        return raw if isinstance(raw, dict) else {}
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return {}
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Workshop module storage file is corrupted; original file preserved.",
+        ) from exc
+    if not isinstance(raw, dict):
+        raise HTTPException(
+            status_code=500,
+            detail="Workshop module storage file has invalid root type; original file preserved.",
+        )
+    return raw
 
 
 def _write_v3_storage_map(module_id: str, data: dict[str, object]) -> None:
     path = _v3_storage_file(module_id)
-    tmp = path.with_suffix(".tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     encoded = json.dumps(data, ensure_ascii=False, sort_keys=True).encode("utf-8")
-    with tmp.open("wb") as handle:
-        handle.write(encoded)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(tmp, path)
+    try:
+        with tmp.open("wb") as handle:
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 @router.get("/v3/storage/{module_id}/{key}")
@@ -2468,7 +2525,8 @@ def workshop_v3_storage_get(module_id: str, key: str) -> dict[str, object]:
     if not re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", key):
         raise HTTPException(status_code=422, detail="Invalid storage key.")
     try:
-        data = _read_v3_storage_map(module_id)
+        with _v3_storage_lock(module_id):
+            data = _read_v3_storage_map(module_id)
     except WorkshopInstallError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"key": key, "value": data.get(key)}
@@ -2483,9 +2541,10 @@ def workshop_v3_storage_set(
     if not re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", key):
         raise HTTPException(status_code=422, detail="Invalid storage key.")
     try:
-        data = _read_v3_storage_map(module_id)
-        data[key] = payload.get("value")
-        _write_v3_storage_map(module_id, data)
+        with _v3_storage_lock(module_id):
+            data = _read_v3_storage_map(module_id)
+            data[key] = payload.get("value")
+            _write_v3_storage_map(module_id, data)
     except WorkshopInstallError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"key": key, "saved": True}
@@ -2496,9 +2555,10 @@ def workshop_v3_storage_delete(module_id: str, key: str) -> dict[str, object]:
     if not re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", key):
         raise HTTPException(status_code=422, detail="Invalid storage key.")
     try:
-        data = _read_v3_storage_map(module_id)
-        data.pop(key, None)
-        _write_v3_storage_map(module_id, data)
+        with _v3_storage_lock(module_id):
+            data = _read_v3_storage_map(module_id)
+            data.pop(key, None)
+            _write_v3_storage_map(module_id, data)
     except WorkshopInstallError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"key": key, "deleted": True}

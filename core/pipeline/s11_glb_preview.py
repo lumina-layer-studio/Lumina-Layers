@@ -2087,6 +2087,7 @@ def run(ctx: dict) -> dict:
                 ctx["scene"],
                 path,
                 preview_colors=ctx.get("preview_colors"),
+                valid_slot_names=ctx.get("slot_names") or ctx.get("valid_slot_names"),
             )
         except (OSError, ValueError, RuntimeError, TypeError):
             if os.path.isfile(path):

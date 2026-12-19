@@ -8,7 +8,7 @@ import {
 
 export const BUILTIN_FRAME_PLUGIN_ID = "builtin.picture-frame";
 export const BUILTIN_FRAME_FORM_ID = "builtin.picture-frame/mounted-frame";
-export const BUILTIN_FRAME_PROVIDER_ID = "mounted-frame-v1";
+export const BUILTIN_FRAME_PROVIDER_ID = "builtin.picture-frame/mounted-frame-v1";
 
 export interface FrameFormParams {
   borderWidthMm: number;
@@ -154,7 +154,11 @@ export const frameReferencePluginExports: V3PluginModuleExports = {
     host.ui.register({
       id: "mounted-frame",
       slot: "converter.form",
-      title: "装裱画框",
+      title: "Mounted Picture Frame",
+      titleByLocale: {
+        zh: "装裱画框",
+        en: "Mounted Picture Frame",
+      },
       requiredCapabilities: ["ui", "workflow/1"],
       supportedInputs: ["raster", "svg"],
       paramsSchemaVersion: 1,

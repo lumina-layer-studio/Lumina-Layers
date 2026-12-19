@@ -6,6 +6,7 @@ import { ensureWorkshopV3Bootstrapped } from "../../workshop/v3/bootstrap";
 import {
   buildWorkflowSnapshotFromConverter,
   generateActiveFormPlan,
+  resolveConverterWorkflowRevision,
 } from "../../workshop/v3/workflowBridge";
 import type { SettingsState } from "../settingsStore";
 import { newestEditorContentRevision } from "./editorRevision";
@@ -166,7 +167,8 @@ export async function buildPreviewParamsWithWorkshopForm(
   if (!state.workshopForm) {
     return basePreviewParams;
   }
-  ensureWorkshopV3Bootstrapped();
+  await ensureWorkshopV3Bootstrapped();
+  const revision = resolveConverterWorkflowRevision(state);
   const formSnapshot = buildWorkflowSnapshotFromConverter(
     {
       imageFile: state.imageFile,
@@ -182,7 +184,7 @@ export async function buildPreviewParamsWithWorkshopForm(
         name: `Slot ${idx + 1}`,
       })),
     },
-    Math.max(1, Number.parseInt(String(state.source_version || "1"), 10) || 1),
+    revision,
   );
   const plan = await generateActiveFormPlan(
     formSnapshot,

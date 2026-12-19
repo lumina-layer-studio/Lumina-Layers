@@ -239,7 +239,7 @@ class DesktopSerialLeaseHandle implements SerialLeaseHandle {
   async handoffTo(nextOwnerInstanceId: string, trailingBytes?: Uint8Array): Promise<SerialLeaseHandle> {
     if (!this.open) throw new Error("lease_not_open");
     // Step 1: Pause emission on the old handle in main process so new worker bytes
-    // buffer in main's handoffQueue while we drain any in-flight IPC events on the old channel.
+    // buffer in main's handoffQueue. Drain in-flight IPC events on the old channel.
     if (typeof this.bridge.pauseLease === "function") {
       const paused = await this.bridge.pauseLease(this._leaseId);
       if (paused.status !== "ok") {

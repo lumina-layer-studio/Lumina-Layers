@@ -312,7 +312,12 @@ export class WorkshopV3Runtime {
       throw new Error(`Serial lease owner mismatch for ${moduleId}`);
     }
     inst.managedHost.adoptSerialLease(lease);
-    await inst.exports.onSerialLease?.(lease);
+    try {
+      await inst.exports.onSerialLease?.(lease);
+    } catch (err) {
+      await inst.managedHost.releaseSerialLease(lease).catch(() => {});
+      throw err;
+    }
   }
 
   private async disposeInstance(inst: ActivePluginInstance): Promise<void> {

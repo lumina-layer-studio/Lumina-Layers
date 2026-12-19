@@ -1747,6 +1747,88 @@ class LibraryStore:
                 )
         return existing
 
+    @staticmethod
+    def _assert_path_lstat_matches_stat(
+        path: Path,
+        expected_st: os.stat_result,
+        op_id: str,
+        context: str,
+    ) -> None:
+        """Verify that *path*'s current directory entry (lstat) is a regular non-symlink file
+        with the exact same (st_dev, st_ino, st_size, st_mtime_ns) as *expected_st*."""
+        try:
+            path_st = os.lstat(path)
+        except OSError as exc:
+            raise LibraryObjectConflictError(
+                f"op_id {op_id} {context}: path unavailable ({exc})"
+            ) from exc
+        if (
+            _stat_is_reparse_or_symlink(path_st)
+            or not stat.S_ISREG(path_st.st_mode)
+            or (path_st.st_dev, path_st.st_ino) != (expected_st.st_dev, expected_st.st_ino)
+            or path_st.st_size != expected_st.st_size
+            or path_st.st_mtime_ns != expected_st.st_mtime_ns
+        ):
+            raise LibraryObjectConflictError(
+                f"op_id {op_id} {context}: path identity changed or replaced"
+            )
+
+    @staticmethod
+    def _extract_valid_source_identity(raw: Any) -> dict[str, Any] | None:
+        """Validate and normalize a persisted or pending sourceIdentity evidence dict."""
+        if not isinstance(raw, dict):
+            return None
+        dev = raw.get("dev")
+        ino = raw.get("ino")
+        mtime_ns = raw.get("mtimeNs")
+        size = raw.get("size")
+        head_sample_bytes = raw.get("headSampleBytes")
+        head_sha256_raw = raw.get("headSha256")
+        if (
+            dev is None
+            or isinstance(dev, bool)
+            or not str(dev).strip()
+            or ino is None
+            or isinstance(ino, bool)
+            or not str(ino).strip()
+            or mtime_ns is None
+            or isinstance(mtime_ns, bool)
+            or not str(mtime_ns).strip()
+            or not isinstance(size, int)
+            or isinstance(size, bool)
+            or size < 0
+            or not isinstance(head_sample_bytes, int)
+            or isinstance(head_sample_bytes, bool)
+            or head_sample_bytes < 0
+            or not isinstance(head_sha256_raw, str)
+            or not head_sha256_raw.strip()
+        ):
+            return None
+        try:
+            head_sha256 = validate_sha256(head_sha256_raw)
+        except ValueError:
+            return None
+        return {
+            "dev": str(dev).strip(),
+            "ino": str(ino).strip(),
+            "size": int(size),
+            "mtimeNs": str(mtime_ns).strip(),
+            "headSampleBytes": int(head_sample_bytes),
+            "headSha256": head_sha256,
+        }
+
+    @staticmethod
+    def _source_identities_match(left: dict[str, Any], right: dict[str, Any]) -> bool:
+        """Return True iff two normalized sourceIdentity evidence dicts match on every field."""
+        return (
+            str(left["dev"]) == str(right["dev"])
+            and str(left["ino"]) == str(right["ino"])
+            and int(left["size"]) == int(right["size"])
+            and str(left["mtimeNs"]) == str(right["mtimeNs"])
+            and int(left["headSampleBytes"]) == int(right["headSampleBytes"])
+            and str(left["headSha256"]).lower() == str(right["headSha256"]).lower()
+        )
+
     def _assert_pending_consistent_with_committed(
         self,
         existing: DeliveryRecordResult,
@@ -1825,8 +1907,83 @@ class LibraryStore:
                         f"op_id {existing.op_id} pending sourcePath conflicts with committed external path"
                     )
 
+            verify_path_raw = (
+                prior_source_path
+                if isinstance(prior_source_path, str) and prior_source_path.strip()
+                else existing.external_path
+            )
             prior_source_identity = pending.get("sourceIdentity")
             has_source_identity = isinstance(prior_source_identity, dict)
+
+            # R16 P1-2: When committed delivery A has no full sha256 (e.g. >256 MiB digestless
+            # first registration), NEVER accept pending B merely because B matches itself on disk.
+            # Require persisted verifiable A evidence in committed summary, fail closed if absent,
+            # and verify three-way equality: committed A vs pending declaration vs current disk fd
+            # + post-read lstat(source_path).
+            if not existing.sha256:
+                committed_identity = self._extract_valid_source_identity(
+                    existing.summary.get("sourceIdentity") if isinstance(existing.summary, dict) else None
+                )
+                if committed_identity is None:
+                    raise LibraryObjectConflictError(
+                        f"op_id {existing.op_id} committed digestless delivery lacks persisted sourceIdentity evidence"
+                    )
+                if has_source_identity:
+                    pending_identity = self._extract_valid_source_identity(prior_source_identity)
+                    if pending_identity is None or not self._source_identities_match(
+                        pending_identity, committed_identity
+                    ):
+                        raise LibraryObjectConflictError(
+                            f"op_id {existing.op_id} pending sourceIdentity conflicts with committed delivery evidence"
+                        )
+                if not verify_path_raw:
+                    raise LibraryObjectConflictError(
+                        f"op_id {existing.op_id} external pending cannot be verified without sourcePath"
+                    )
+                verify_path = Path(verify_path_raw).expanduser()
+                try:
+                    cur_fd, cur_st = open_verified_regular_file(verify_path)
+                except (OSError, ValueError) as exc:
+                    raise LibraryObjectConflictError(
+                        f"op_id {existing.op_id} external source file is unavailable or unverifiable for pending verification"
+                    ) from exc
+                try:
+                    if ext_st is not None:
+                        if (
+                            (cur_st.st_dev, cur_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
+                            or cur_st.st_size != ext_st.st_size
+                            or cur_st.st_mtime_ns != ext_st.st_mtime_ns
+                        ):
+                            raise LibraryObjectConflictError(
+                                f"op_id {existing.op_id} external source file on disk changed before pending cleanup"
+                            )
+                    disk_identity_raw = self._capture_external_source_identity_fd(cur_fd, cur_st)
+                    post_cur_st = os.fstat(cur_fd)
+                    if (
+                        (post_cur_st.st_dev, post_cur_st.st_ino) != (cur_st.st_dev, cur_st.st_ino)
+                        or post_cur_st.st_size != cur_st.st_size
+                        or post_cur_st.st_mtime_ns != cur_st.st_mtime_ns
+                    ):
+                        raise LibraryObjectConflictError(
+                            f"op_id {existing.op_id} external source handle changed during digestless pending verification"
+                        )
+                    self._assert_path_lstat_matches_stat(
+                        verify_path,
+                        post_cur_st,
+                        existing.op_id,
+                        "external source post-read digestless pending verification",
+                    )
+                    disk_identity = self._extract_valid_source_identity(disk_identity_raw)
+                    if disk_identity is None or not self._source_identities_match(
+                        disk_identity, committed_identity
+                    ):
+                        raise LibraryObjectConflictError(
+                            f"op_id {existing.op_id} external source on disk conflicts with committed digestless delivery evidence"
+                        )
+                finally:
+                    os.close(cur_fd)
+                return
+
             if has_source_identity:
                 id_size = prior_source_identity.get("size")
                 if isinstance(id_size, int) and not isinstance(id_size, bool) and id_size != existing.bytes:
@@ -1876,24 +2033,37 @@ class LibraryStore:
                         raise LibraryObjectConflictError(
                             f"op_id {existing.op_id} external source identity does not match pending intent"
                         )
+                    post_ext_fd_st = os.fstat(ext_fh.fileno())
+                    if (
+                        (post_ext_fd_st.st_dev, post_ext_fd_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
+                        or post_ext_fd_st.st_size != ext_st.st_size
+                        or post_ext_fd_st.st_mtime_ns != ext_st.st_mtime_ns
+                    ):
+                        raise LibraryObjectConflictError(
+                            f"op_id {existing.op_id} external source handle changed during pending verification"
+                        )
+                    if verify_path_raw:
+                        self._assert_path_lstat_matches_stat(
+                            Path(verify_path_raw).expanduser(),
+                            post_ext_fd_st,
+                            existing.op_id,
+                            "external source post-read handle verification",
+                        )
 
-            # R14 P1-2: Digestless pending verification (expectedSha256 is None) MUST run
+            # R14 P1-2 & R16 P1-1: Digestless pending verification (expectedSha256 is None) MUST run
             # unconditionally — even when Electron could not capture sourceIdentity — for both
-            # active retries and independent reconcile_pending before any pending cleanup.
+            # active retries and independent reconcile_pending before any pending cleanup, and MUST
+            # bind post-read fstat(cur_fd) to post-read lstat(source_path) to catch atomic rename swaps.
             needs_disk_source_identity = has_source_identity and (ext_fh is None or ext_st is None)
             needs_disk_digest = bool((verify_current_disk_digest or prior_sha_raw is None) and existing.sha256)
             if needs_disk_source_identity or needs_disk_digest or (prior_sha_raw is None and not has_source_identity):
-                verify_path_raw = (
-                    prior_source_path
-                    if isinstance(prior_source_path, str) and prior_source_path.strip()
-                    else existing.external_path
-                )
                 if not verify_path_raw:
                     raise LibraryObjectConflictError(
                         f"op_id {existing.op_id} external pending cannot be verified without sourcePath"
                     )
+                verify_path = Path(verify_path_raw).expanduser()
                 try:
-                    cur_fd, cur_st = open_verified_regular_file(Path(verify_path_raw).expanduser())
+                    cur_fd, cur_st = open_verified_regular_file(verify_path)
                 except (OSError, ValueError) as exc:
                     raise LibraryObjectConflictError(
                         f"op_id {existing.op_id} external source file is unavailable or unverifiable for pending verification"
@@ -1953,10 +2123,21 @@ class LibraryStore:
                                     raise LibraryObjectConflictError(
                                         f"op_id {existing.op_id} external source head on disk conflicts with pending intent"
                                     )
-                    elif prior_sha_raw is None and not existing.sha256 and not has_source_identity:
+                    post_verify_st = os.fstat(cur_fd)
+                    if (
+                        (post_verify_st.st_dev, post_verify_st.st_ino) != (cur_st.st_dev, cur_st.st_ino)
+                        or post_verify_st.st_size != cur_st.st_size
+                        or post_verify_st.st_mtime_ns != cur_st.st_mtime_ns
+                    ):
                         raise LibraryObjectConflictError(
-                            f"op_id {existing.op_id} digestless external pending without sourceIdentity cannot be verified against digestless committed delivery"
+                            f"op_id {existing.op_id} external source handle changed after disk verification"
                         )
+                    self._assert_path_lstat_matches_stat(
+                        verify_path,
+                        post_verify_st,
+                        existing.op_id,
+                        "external source post-read disk verification",
+                    )
                 finally:
                     os.close(cur_fd)
 
@@ -2475,6 +2656,21 @@ class LibraryStore:
                             )
                         self._assert_pending_consistent_with_committed(existing, prior_pending)
                     src_sha, _ = _hash_open_fd(src_fd)
+                    post_src_st = os.fstat(src_fd)
+                    if (
+                        (post_src_st.st_dev, post_src_st.st_ino) != (src_st.st_dev, src_st.st_ino)
+                        or post_src_st.st_size != src_st.st_size
+                        or post_src_st.st_mtime_ns != src_st.st_mtime_ns
+                    ):
+                        raise LibraryObjectConflictError(
+                            f"op_id {resolved_op_id} managed source handle changed during retry verification"
+                        )
+                    self._assert_path_lstat_matches_stat(
+                        src,
+                        post_src_st,
+                        resolved_op_id,
+                        "managed source post-read retry verification",
+                    )
                     return self._verify_idempotent_delivery(
                         existing,
                         ownership="managed",
@@ -2740,6 +2936,21 @@ class LibraryStore:
                                     existing_race = self.get_delivery(resolved_op_id)
                                     if existing_race is not None:
                                         src_sha_race, _ = _hash_open_fd(src_fd)
+                                        post_src_race_st = os.fstat(src_fd)
+                                        if (
+                                            (post_src_race_st.st_dev, post_src_race_st.st_ino) != (src_st.st_dev, src_st.st_ino)
+                                            or post_src_race_st.st_size != src_st.st_size
+                                            or post_src_race_st.st_mtime_ns != src_st.st_mtime_ns
+                                        ):
+                                            raise LibraryObjectConflictError(
+                                                f"op_id {resolved_op_id} managed source handle changed during race retry verification"
+                                            )
+                                        self._assert_path_lstat_matches_stat(
+                                            src,
+                                            post_src_race_st,
+                                            resolved_op_id,
+                                            "managed source post-read race retry verification",
+                                        )
                                         return self._verify_idempotent_delivery(
                                             existing_race,
                                             ownership="managed",
@@ -3360,9 +3571,22 @@ class LibraryStore:
         target = Path(external_path).expanduser()
         if not target.is_absolute():
             raise LibraryBoundaryError("External saved path must be absolute")
-        resolved = target.resolve()
-        if not resolved.is_file():
-            raise FileNotFoundError(f"External file not found: {external_path}")
+
+        # R16 P2: If this opId already has a committed delivery or an existing pending record,
+        # an unreadable (000 / PermissionError) or missing (FileNotFoundError) source file is an
+        # unverifiable conflict (HTTP 409 library_object_conflict) that MUST preserve pending/<opId>.json.
+        existing_pre = self.get_delivery(resolved_op_id)
+        pending_pre_exists, _, _ = self._read_pending_record_with_identity(resolved_op_id)
+        has_existing_or_pending = (existing_pre is not None) or pending_pre_exists
+
+        try:
+            resolved = target.resolve()
+        except OSError as exc:
+            if has_existing_or_pending:
+                raise LibraryObjectConflictError(
+                    f"op_id {resolved_op_id} external source path is inaccessible for verification: {exc}"
+                ) from exc
+            raise
 
         if is_path_inside_root(resolved, self.root):
             raise LibraryBoundaryError(
@@ -3374,6 +3598,13 @@ class LibraryStore:
                     f"Refusing to register transient workspace path as an external file: {resolved}"
                 )
 
+        if not resolved.is_file():
+            if has_existing_or_pending:
+                raise LibraryObjectConflictError(
+                    f"op_id {resolved_op_id} external source file is missing or not a regular file for verification"
+                )
+            raise FileNotFoundError(f"External file not found: {external_path}")
+
         fmt, _ext = _normalize_format(resolved, format_hint)
         asset_kind = _infer_asset_kind(fmt, kind)
         now = _utc_now_iso()
@@ -3382,7 +3613,14 @@ class LibraryStore:
         # post-read & pre-commit handle/path re-verification.
         # When expected_sha256 is provided on >256 MiB files, stream-verify in constant 1 MiB chunks.
         hash_limit = None if validated_expected else _MAX_EXTERNAL_HASH_BYTES
-        ext_fd, ext_st = open_verified_regular_file(resolved)
+        try:
+            ext_fd, ext_st = open_verified_regular_file(resolved)
+        except (FileNotFoundError, PermissionError, IsADirectoryError, OSError, ValueError) as exc:
+            if has_existing_or_pending:
+                raise LibraryObjectConflictError(
+                    f"op_id {resolved_op_id} external source file is unreadable or unverifiable: {exc}"
+                ) from exc
+            raise
         file_id_str = f"{ext_st.st_dev}:{ext_st.st_ino}"
         mtime = ext_st.st_mtime
         with os.fdopen(ext_fd, "rb", closefd=True) as ext_fh:
@@ -3417,6 +3655,51 @@ class LibraryStore:
                 sha256, byte_size = hash_res
                 pass_head_sha256 = getattr(hash_res, "head_sha256", None)
                 pass_head_sample_bytes = getattr(hash_res, "head_sample_bytes", None)
+                # R16 P1-1: Bind post-read fstat(ext_fh) to post-read lstat(resolved) on every retry.
+                post_ext_st = os.fstat(ext_fh.fileno())
+                if (
+                    (post_ext_st.st_dev, post_ext_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
+                    or post_ext_st.st_size != ext_st.st_size
+                    or post_ext_st.st_mtime_ns != ext_st.st_mtime_ns
+                ):
+                    raise LibraryObjectConflictError(
+                        f"op_id {resolved_op_id} external source handle changed during retry verification"
+                    )
+                self._assert_path_lstat_matches_stat(
+                    resolved,
+                    post_ext_st,
+                    resolved_op_id,
+                    "external source post-read retry verification",
+                )
+                if not existing.sha256:
+                    committed_identity = self._extract_valid_source_identity(
+                        existing.summary.get("sourceIdentity") if isinstance(existing.summary, dict) else None
+                    )
+                    if committed_identity is not None:
+                        disk_identity = self._extract_valid_source_identity(
+                            self._capture_external_source_identity_fd(ext_fh.fileno(), post_ext_st)
+                        )
+                        post_id_st = os.fstat(ext_fh.fileno())
+                        if (
+                            (post_id_st.st_dev, post_id_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
+                            or post_id_st.st_size != ext_st.st_size
+                            or post_id_st.st_mtime_ns != ext_st.st_mtime_ns
+                        ):
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} external source handle changed during digestless retry verification"
+                            )
+                        self._assert_path_lstat_matches_stat(
+                            resolved,
+                            post_id_st,
+                            resolved_op_id,
+                            "external source post-read digestless retry verification",
+                        )
+                        if disk_identity is None or not self._source_identities_match(
+                            disk_identity, committed_identity
+                        ):
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} external source conflicts with committed digestless delivery evidence"
+                            )
                 if validated_expected and (sha256 is None or sha256.lower() != validated_expected):
                     raise LibraryObjectConflictError(
                         "External file SHA-256 does not match expected digest"
@@ -3728,12 +4011,34 @@ class LibraryStore:
                         if not race_exists:
                             existing_race = self.get_delivery(resolved_op_id)
                             if existing_race is not None:
+                                _verify_external_handle_and_path_intact(rehash=False)
+                                race_sha = sha256
+                                if existing_race.sha256 and race_sha is None:
+                                    race_sha, _ = _hash_open_fd(ext_fh.fileno(), max_bytes=None)
+                                    _verify_external_handle_and_path_intact(rehash=False)
+                                if not existing_race.sha256:
+                                    race_committed_id = self._extract_valid_source_identity(
+                                        existing_race.summary.get("sourceIdentity")
+                                        if isinstance(existing_race.summary, dict)
+                                        else None
+                                    )
+                                    if race_committed_id is not None:
+                                        race_disk_id = self._extract_valid_source_identity(
+                                            self._capture_external_source_identity_fd(ext_fh.fileno(), ext_st)
+                                        )
+                                        _verify_external_handle_and_path_intact(rehash=False)
+                                        if race_disk_id is None or not self._source_identities_match(
+                                            race_disk_id, race_committed_id
+                                        ):
+                                            raise LibraryObjectConflictError(
+                                                f"op_id {resolved_op_id} external source conflicts with concurrently committed digestless delivery"
+                                            )
                                 return self._verify_idempotent_delivery(
                                     existing_race,
                                     ownership="external",
                                     via=via,
                                     fmt=fmt,
-                                    sha256=sha256,
+                                    sha256=race_sha,
                                     explicit_work_id=explicit_work_id,
                                 )
                             raise LibraryObjectConflictError(
@@ -3800,6 +4105,9 @@ class LibraryStore:
                 _verify_external_handle_and_path_intact(rehash=True)
 
                 merged_summary = self._merge_summary(extracted, summary)
+                merged_summary.pop("sourceIdentity", None)
+                if effective_source_identity is not None:
+                    merged_summary["sourceIdentity"] = dict(effective_source_identity)
                 thumb_relpath = self._save_thumbnail_if_any(sha256, extracted, merged_summary)
                 effective_title = (title or extracted.title or resolved.stem).strip() or "Untitled"
                 effective_mode = (mode or extracted.craft_mode or "").strip()

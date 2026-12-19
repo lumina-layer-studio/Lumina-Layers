@@ -19,7 +19,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterator, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 from urllib.parse import urljoin, urlsplit
 
 from api.structured_logging import get_logger
@@ -922,6 +922,7 @@ def install_material_registry_package(
     transport: Any = None,
     display: dict[str, Any] | None = None,
     channel: str | None = None,
+    policy: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Join identical in-flight installs without holding the library lock."""
     key = (os.path.normcase(str(Path(materials_dir or material_files.MATERIALS_DIR).resolve())),
@@ -945,7 +946,7 @@ def install_material_registry_package(
             package_url=package_url, package_sha256=package_sha256,
             material_id=material_id, revision_id=revision_id, registry_url=registry_url,
             token=token, materials_dir=materials_dir, timeout_s=timeout_s,
-            transport=transport, display=display, channel=channel,
+            transport=transport, display=display, channel=channel, policy=policy,
         )
         future.set_result(result)
         return copy.deepcopy(result)
@@ -970,6 +971,7 @@ def _install_material_registry_package(
     transport: Any = None,
     display: dict[str, Any] | None = None,
     channel: str | None = None,
+    policy: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Install one selected Registry package into the local material library.
     将用户选择的单个 Registry 耗材包安装到本地耗材库。
@@ -1038,6 +1040,7 @@ def _install_material_registry_package(
                 import_result = prepared.install(
                     materials_dir=str(target_root), selected_display=display,
                     selected_channel=channel,
+                    selected_policy=policy,
                     verified_public_catalog=True,
                     verified_package_sha256=expected_package_sha256,
                 )
@@ -1305,6 +1308,11 @@ def refresh_material_sync_from_registry(
                         include_revision_history=True,
                     )
                     if installed_path is not None:
+                        material_sync._sync_installed_revision_policy(
+                            target_root=target_root,
+                            package=entry,
+                            material_dir=installed_path,
+                        )
                         if (
                             material_id in unlinked_material_ids
                             and material_id not in ambiguous_material_ids
@@ -1366,6 +1374,7 @@ def refresh_material_sync_from_registry(
                                     entry.get("calibration_provenance"),
                                 ),
                                 selected_channel=entry.get("channel"),
+                                selected_policy=material_sync._extract_profile_export_policy(entry),
                                 verified_public_catalog=True,
                                 verified_package_sha256=expected_package_sha256,
                             )

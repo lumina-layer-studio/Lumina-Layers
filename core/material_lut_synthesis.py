@@ -20,7 +20,7 @@ import re
 import stat
 from dataclasses import replace
 from pathlib import Path, PureWindowsPath
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
@@ -369,6 +369,41 @@ def _make_dir_matcher(
     return _matches
 
 
+def _extract_policy_material_ids_from_archive(
+    archive: Mapping[str, Any],
+) -> tuple[str, ...]:
+    """Extract candidate material_ids from local archive strictly for denial/policy aggregation.
+
+    Never used for emitting 3MF ``ref``. Preserves a valid ``material_id`` even when
+    ``revision_id`` is invalid, and also includes ``raw.strip()`` when ``material_id`` is
+    invalid solely due to surrounding whitespace.
+    """
+    from core.single_stage import material_package
+
+    raw_mid = archive.get("material_id")
+    if not isinstance(raw_mid, str):
+        return ()
+    candidates: list[str] = []
+    try:
+        valid_mid = material_package._validate_material_package_id(
+            raw_mid,
+            field_name="material_id",
+        )
+        candidates.append(valid_mid)
+    except ValueError:
+        stripped = raw_mid.strip()
+        if stripped:
+            try:
+                valid_stripped = material_package._validate_material_package_id(
+                    stripped,
+                    field_name="material_id",
+                )
+                candidates.append(valid_stripped)
+            except ValueError:
+                pass
+    return tuple(dict.fromkeys(candidates))
+
+
 def _collect_sync_denial_entries(
     sync_index: dict[str, Any],
     *,
@@ -378,6 +413,7 @@ def _collect_sync_denial_entries(
     content_hash: str | None,
     material_id: str | None,
     revision_id: str | None,
+    extra_material_ids: Sequence[str] = (),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """Collect all related sync records across revisions and installed without mutual exclusion.
 
@@ -412,6 +448,9 @@ def _collect_sync_denial_entries(
     associated_mids: set[str] = set()
     if isinstance(material_id, str) and material_id:
         associated_mids.add(material_id)
+    for extra_mid in extra_material_ids:
+        if isinstance(extra_mid, str) and extra_mid:
+            associated_mids.add(extra_mid)
 
     def _inspect_dir_entry(cand_mid: Any, raw_entry: Any) -> None:
         if not isinstance(raw_entry, dict):
@@ -549,6 +588,11 @@ def _resolve_material_export_identity(
             except ValueError:
                 local_rev = None
 
+    # Extract policy-only candidate material_ids unconditionally (even when explicit archive
+    # IDs are invalid for 3MF ref emission) so cross-directory/cross-revision denial checks
+    # are never bypassed by an invalid revision_id or whitespace-padded material_id.
+    policy_material_ids = _extract_policy_material_ids_from_archive(archive)
+
     try:
         normalized_dir = material_files._normalize_relative_directory_name(directory_name)
     except ValueError:
@@ -559,6 +603,7 @@ def _resolve_material_export_identity(
     if (
         (content_hash is not None and (normalized_dir is not None or target_fs_id is not None))
         or local_mid is not None
+        or bool(policy_material_ids)
     ):
         if sync_index_bytes is _SYNC_INDEX_UNSET:
             sync_index = material_sync._load_material_sync_index(root)
@@ -578,6 +623,7 @@ def _resolve_material_export_identity(
             content_hash=content_hash,
             material_id=local_mid,
             revision_id=local_rev,
+            extra_material_ids=policy_material_ids,
         )
         sync_explicit_deny = any(
             material_sync.has_explicit_profile_export_denial(entry)
@@ -1053,8 +1099,33 @@ def refresh_material_export_identity_live(
             material_dir = None
     target_fs_id = _dir_fs_identity(material_dir)
 
-    # 1. Re-read live sync index from disk and aggregate ALL related records by BOTH
-    # (physical_dir, content_hash) AND (material_id, revision_id) / material_id without mutual exclusion.
+    # 1. Re-read live material.json from disk first for explicit archive visibility/share/deny
+    # flags and policy-only candidate material_ids (even when explicit archive IDs are invalid
+    # for 3MF ref emission).
+    live_policy_material_ids: tuple[str, ...] = ()
+    if material_dir is not None:
+        try:
+            archive_path = material_dir / "material.json"
+            if archive_path.is_file():
+                archive = material_files._load_json_object(
+                    archive_path,
+                    "Material archive unreadable during live permission re-check",
+                )
+                found_live_evidence = True
+                live_policy_material_ids = _extract_policy_material_ids_from_archive(archive)
+                live_archive_deny = material_sync.has_explicit_profile_export_denial(archive)
+                live_explicit_share = bool(
+                    not live_archive_deny
+                    and (
+                        archive.get("allow_3mf_profile_export") is True
+                        or archive.get("public") is True
+                    )
+                )
+        except (FileNotFoundError, OSError, ValueError):
+            pass
+
+    # 2. Re-read live sync index from disk and aggregate ALL related records by BOTH
+    # (physical_dir, content_hash) AND (material_id, revision_id) / policy material_ids without mutual exclusion.
     sync_index = material_sync._load_material_sync_index(root)
     if isinstance(sync_index, dict):
         all_related, id_matched, sig_matched = _collect_sync_denial_entries(
@@ -1065,6 +1136,7 @@ def refresh_material_export_identity_live(
             content_hash=identity.content_hash,
             material_id=identity.material_id,
             revision_id=identity.revision_id,
+            extra_material_ids=live_policy_material_ids,
         )
 
         if all_related:
@@ -1086,27 +1158,6 @@ def refresh_material_export_identity_live(
                 )
             else:
                 live_public_catalog = False
-
-    # 2. Re-read live material.json from disk for explicit archive visibility/share/deny flags.
-    if material_dir is not None:
-        try:
-            archive_path = material_dir / "material.json"
-            if archive_path.is_file():
-                archive = material_files._load_json_object(
-                    archive_path,
-                    "Material archive unreadable during live permission re-check",
-                )
-                found_live_evidence = True
-                live_archive_deny = material_sync.has_explicit_profile_export_denial(archive)
-                live_explicit_share = bool(
-                    not live_archive_deny
-                    and (
-                        archive.get("allow_3mf_profile_export") is True
-                        or archive.get("public") is True
-                    )
-                )
-        except (FileNotFoundError, OSError, ValueError):
-            pass
 
     if not found_live_evidence:
         return identity

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import wraps
 from pathlib import Path
-from typing import Any, Callable, Iterator, ParamSpec, Sequence, TypeVar
+from typing import Any, Callable, Iterator, Mapping, ParamSpec, Sequence, TypeVar
 
 from api.structured_logging import get_logger
 from core.errors import MaterialSyncBusyError
@@ -772,6 +772,7 @@ class PreparedMaterialArchive:
         self, *, materials_dir: str | None = None,
         selected_display: dict[str, Any] | None = None,
         selected_channel: str | None = None,
+        selected_policy: Mapping[str, Any] | None = None,
         preserve_internal_paths: bool = False,
         verified_public_catalog: bool = False,
         verified_package_sha256: str | None = None,
@@ -798,6 +799,13 @@ class PreparedMaterialArchive:
                 )
                 package = package_by_directory.get(relative_directory_name)
                 if package is not None:
+                    incoming_policy = (
+                        dict(selected_policy)
+                        if isinstance(selected_policy, Mapping)
+                        else {}
+                    )
+                    if selected_channel and "channel" not in incoming_policy:
+                        incoming_policy["channel"] = selected_channel
                     installed_dir = material_sync._installed_material_bundle_revision_path(
                         target_root=target_root,
                         package=package,
@@ -808,6 +816,19 @@ class PreparedMaterialArchive:
                             material_files._relative_directory_name(target_root, installed_dir),
                         )
                     ):
+                        merged_for_sync = (
+                            material_sync._merge_profile_export_policy_monotonic(
+                                package,
+                                incoming_policy,
+                            )
+                            if incoming_policy
+                            else package
+                        )
+                        material_sync._sync_installed_revision_policy(
+                            target_root=target_root,
+                            package=merged_for_sync,
+                            material_dir=installed_dir,
+                        )
                         continue
                 material_archive_path = staged_material_dir / "material.json"
                 if not material_archive_path.is_file():
@@ -857,8 +878,18 @@ class PreparedMaterialArchive:
                     if selected_material_id:
                         if selected_display:
                             package = {**package, "display": {**filament_display(package.get("display")), **filament_display(selected_display)}}
-                        if selected_channel:
-                            package = {**package, "channel": selected_channel}
+                        incoming_policy = (
+                            dict(selected_policy)
+                            if isinstance(selected_policy, Mapping)
+                            else {}
+                        )
+                        if selected_channel and "channel" not in incoming_policy:
+                            incoming_policy["channel"] = selected_channel
+                        if incoming_policy:
+                            package = material_sync._merge_profile_export_policy_monotonic(
+                                package,
+                                incoming_policy,
+                            )
                     installed_packages.append((package, destination_dir))
                 imported_materials.append(
                     _material_summary_from_saved_archive(
@@ -1016,6 +1047,7 @@ def import_saved_stage_a_material_archives(
     selected_revision_id: str | None = None,
     selected_display: dict[str, Any] | None = None,
     selected_channel: str | None = None,
+    selected_policy: Mapping[str, Any] | None = None,
     preserve_internal_paths: bool = False,
     verified_public_catalog: bool = False,
     verified_package_sha256: str | None = None,
@@ -1029,7 +1061,9 @@ def import_saved_stage_a_material_archives(
     ) as prepared:
         return prepared.install(
             materials_dir=str(target_root), selected_display=selected_display,
-            selected_channel=selected_channel, preserve_internal_paths=preserve_internal_paths,
+            selected_channel=selected_channel,
+            selected_policy=selected_policy,
+            preserve_internal_paths=preserve_internal_paths,
             verified_public_catalog=verified_public_catalog,
             verified_package_sha256=verified_package_sha256,
         )

@@ -155,9 +155,87 @@ def has_explicit_profile_export_denial(entry: Mapping[str, Any]) -> bool:
     visibility = str(entry.get("visibility") or "").strip().lower()
     if visibility == "private":
         return True
-    if entry.get("public") is False or entry.get("allow_3mf_profile_export") is False:
+    if (
+        entry.get("public") is False
+        or entry.get("allow_3mf_profile_export") is False
+        or entry.get("profile_export_denied") is True
+    ):
         return True
     return False
+
+
+def _extract_profile_export_policy(entry: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Extract normalized 3MF profile export policy and visibility fields from a catalog/package entry."""
+    if not isinstance(entry, Mapping):
+        return {}
+    policy: dict[str, Any] = {}
+    channel = str(entry.get("channel") or "").strip().lower()
+    if channel:
+        policy["channel"] = channel
+    visibility = str(entry.get("visibility") or "").strip().lower()
+    if visibility:
+        policy["visibility"] = visibility
+    if isinstance(entry.get("public"), bool):
+        policy["public"] = entry["public"]
+    if isinstance(entry.get("allow_3mf_profile_export"), bool):
+        policy["allow_3mf_profile_export"] = entry["allow_3mf_profile_export"]
+    if isinstance(entry.get("profile_export_denied"), bool):
+        policy["profile_export_denied"] = entry["profile_export_denied"]
+    return policy
+
+
+def _merge_profile_export_policy_monotonic(
+    base: Mapping[str, Any],
+    incoming: Mapping[str, Any] | None,
+    *,
+    allow_channel_override: bool = True,
+) -> dict[str, Any]:
+    """Merge incoming policy/visibility fields into ``base`` with strictest-wins monotonicity.
+
+    Any explicit denial or private marker in either ``base`` or ``incoming`` always wins and
+    can never be relaxed or whitewashed by missing or permissive fields.
+    """
+    merged = dict(base)
+    if not isinstance(incoming, Mapping):
+        return merged
+
+    base_denied = has_explicit_profile_export_denial(base)
+    base_channel = str(base.get("channel") or "").strip().lower()
+    incoming_channel = str(incoming.get("channel") or "").strip().lower()
+    if base_channel == "private" or incoming_channel == "private":
+        merged["channel"] = "private"
+    elif allow_channel_override and incoming_channel and not base_denied:
+        merged["channel"] = incoming_channel
+
+    base_visibility = str(base.get("visibility") or "").strip().lower()
+    incoming_visibility = str(incoming.get("visibility") or "").strip().lower()
+    if base_visibility == "private" or incoming_visibility == "private":
+        merged["visibility"] = "private"
+    elif incoming_visibility and not base_denied:
+        merged["visibility"] = incoming_visibility
+
+    if base.get("public") is False or incoming.get("public") is False:
+        merged["public"] = False
+    elif isinstance(incoming.get("public"), bool) and not base_denied:
+        merged["public"] = incoming["public"]
+
+    if (
+        base.get("allow_3mf_profile_export") is False
+        or incoming.get("allow_3mf_profile_export") is False
+    ):
+        merged["allow_3mf_profile_export"] = False
+    elif isinstance(incoming.get("allow_3mf_profile_export"), bool) and not base_denied:
+        merged["allow_3mf_profile_export"] = incoming["allow_3mf_profile_export"]
+
+    if (
+        base.get("profile_export_denied") is True
+        or incoming.get("profile_export_denied") is True
+    ):
+        merged["profile_export_denied"] = True
+    elif isinstance(incoming.get("profile_export_denied"), bool) and not base_denied:
+        merged["profile_export_denied"] = incoming["profile_export_denied"]
+
+    return merged
 
 
 def is_verified_public_catalog_revision(entry: Mapping[str, Any]) -> bool:
@@ -289,6 +367,18 @@ def _material_sync_binding_projection(index: dict[str, Any]) -> dict[str, Any]:
             "source": str(raw_entry.get("source") or ""),
             "catalog_source": catalog_material_source(raw_entry),
             "local_directory": str(raw_entry.get("local_directory") or ""),
+            "visibility": str(raw_entry.get("visibility") or ""),
+            "public": raw_entry.get("public") if isinstance(raw_entry.get("public"), bool) else None,
+            "allow_3mf_profile_export": (
+                raw_entry.get("allow_3mf_profile_export")
+                if isinstance(raw_entry.get("allow_3mf_profile_export"), bool)
+                else None
+            ),
+            "profile_export_denied": (
+                raw_entry.get("profile_export_denied")
+                if isinstance(raw_entry.get("profile_export_denied"), bool)
+                else None
+            ),
         }
 
     installed = index.get("installed")
@@ -751,6 +841,27 @@ def _record_material_sync_entries(
             next_entry["public"] = package["public"]
         if isinstance(package.get("allow_3mf_profile_export"), bool):
             next_entry["allow_3mf_profile_export"] = package["allow_3mf_profile_export"]
+        if isinstance(package.get("profile_export_denied"), bool):
+            next_entry["profile_export_denied"] = package["profile_export_denied"]
+
+        # Monotonically preserve any stricter denial/private flags already recorded for
+        # this exact (material_id, revision_id) so re-recording never relaxes policy.
+        existing_same_rev = material_revisions.get(revision_id)
+        if isinstance(existing_same_rev, dict):
+            next_entry = _merge_profile_export_policy_monotonic(
+                next_entry,
+                _extract_profile_export_policy(existing_same_rev),
+                allow_channel_override=False,
+            )
+        if (
+            isinstance(previous_entry, dict)
+            and str(previous_entry.get("revision_id") or "") == revision_id
+        ):
+            next_entry = _merge_profile_export_policy_monotonic(
+                next_entry,
+                _extract_profile_export_policy(previous_entry),
+                allow_channel_override=False,
+            )
 
         trusted_pkg_sha = cleaned_verified_sha
         if not trusted_pkg_sha and is_verified_catalog and source == "registry_adopted":
@@ -1031,6 +1142,103 @@ def _material_sync_revision_entry_path(
     return None
 
 
+def _sync_installed_revision_policy(
+    *,
+    target_root: Path,
+    package: Mapping[str, Any],
+    material_dir: Path,
+) -> bool:
+    """Monotonically sync remote catalog policy/visibility flags onto an already-installed revision.
+
+    Called before skipping download on an already-installed ``(material_id, revision_id, content_hash)``
+    so policy tightening (``allow_3mf_profile_export=False``, ``visibility="private"``,
+    ``channel="private"``, ``public=False``, ``profile_export_denied=True``) is immediately
+    persisted to both ``installed`` and ``revisions`` in ``_sync/index.json``.
+    """
+    incoming_policy = _extract_profile_export_policy(package)
+    if not incoming_policy:
+        return False
+    material_id = str(package.get("material_id") or "").strip()
+    revision_id = str(package.get("revision_id") or "").strip()
+    content_hash = str(package.get("content_hash") or "").strip()
+    if not material_id or not revision_id or not content_hash:
+        return False
+
+    index = _load_material_sync_index(target_root)
+    installed = index.get("installed")
+    revisions = index.get("revisions")
+    pkg_match = {
+        "material_id": material_id,
+        "revision_id": revision_id,
+        "content_hash": content_hash,
+    }
+    now = material_files._now_iso()
+    changed = False
+
+    def _apply_to_entry(entry: dict[str, Any]) -> bool:
+        allow_ch = catalog_material_source(entry) is not None
+        merged = _merge_profile_export_policy_monotonic(
+            entry,
+            incoming_policy,
+            allow_channel_override=allow_ch,
+        )
+        if merged == entry:
+            return False
+        entry.clear()
+        entry.update(merged)
+        entry["updated_at"] = now
+        return True
+
+    if isinstance(installed, dict):
+        inst_entry = installed.get(material_id)
+        if (
+            isinstance(inst_entry, dict)
+            and _material_sync_revision_entry_path(
+                target_root=target_root,
+                entry=inst_entry,
+                package=pkg_match,
+            )
+            == material_dir
+        ):
+            if _apply_to_entry(inst_entry):
+                changed = True
+
+    if isinstance(revisions, dict):
+        mat_revs = revisions.get(material_id)
+        if isinstance(mat_revs, dict):
+            seen_ids: set[int] = set()
+            direct_rev = mat_revs.get(revision_id)
+            candidates: list[dict[str, Any]] = []
+            if isinstance(direct_rev, dict):
+                seen_ids.add(id(direct_rev))
+                candidates.append(direct_rev)
+            for raw_entry in mat_revs.values():
+                if (
+                    isinstance(raw_entry, dict)
+                    and id(raw_entry) not in seen_ids
+                    and str(raw_entry.get("revision_id") or "") == revision_id
+                    and str(raw_entry.get("content_hash") or "") == content_hash
+                ):
+                    seen_ids.add(id(raw_entry))
+                    candidates.append(raw_entry)
+            for rev_entry in candidates:
+                if (
+                    _material_sync_revision_entry_path(
+                        target_root=target_root,
+                        entry=rev_entry,
+                        package=pkg_match,
+                    )
+                    == material_dir
+                ):
+                    if _apply_to_entry(rev_entry):
+                        changed = True
+
+    if changed:
+        index["last_sync_at"] = now
+        _write_material_sync_index(target_root, index)
+    return changed
+
+
 def _link_existing_catalog_revisions(
     *, target_root: Path, matches: list[tuple[dict[str, Any], Path]],
 ) -> None:
@@ -1052,15 +1260,30 @@ def _link_existing_catalog_revisions(
             or _material_sync_revision_entry_path(target_root=target_root, entry=entry, package=package) != material_dir
         ):
             continue
-        fields = {
-            "source": "registry_adopted",
-            "channel": str(package.get("channel") or entry.get("channel") or "manual"),
-        }
-        entry.update(fields)
+        incoming_policy = _extract_profile_export_policy(package)
+        merged_entry = _merge_profile_export_policy_monotonic(
+            entry,
+            incoming_policy,
+            allow_channel_override=True,
+        )
+        merged_entry["source"] = "registry_adopted"
+        if not str(merged_entry.get("channel") or "").strip():
+            merged_entry["channel"] = "manual"
+        entry.clear()
+        entry.update(merged_entry)
         if isinstance(revisions, dict) and isinstance(history := revisions.get(material_id), dict):
             previous = history.get(str(package["revision_id"]))
             if isinstance(previous, dict) and _material_sync_signature(previous) == _material_sync_signature(entry):
-                previous.update(fields)
+                merged_prev = _merge_profile_export_policy_monotonic(
+                    previous,
+                    incoming_policy,
+                    allow_channel_override=True,
+                )
+                merged_prev["source"] = "registry_adopted"
+                if not str(merged_prev.get("channel") or "").strip():
+                    merged_prev["channel"] = "manual"
+                previous.clear()
+                previous.update(merged_prev)
         changed = True
     if changed:
         _write_material_sync_index(target_root, index)

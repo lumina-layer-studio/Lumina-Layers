@@ -96,13 +96,12 @@ def _empty_material_sync_index() -> dict[str, Any]:
     }
 
 
-def _load_material_sync_index_with_state(target_root: Path) -> tuple[dict[str, Any], str]:
-    index_path = target_root / "_sync" / "index.json"
-    if not index_path.is_file():
+def _parse_material_sync_index_bytes(raw_bytes: bytes | None) -> tuple[dict[str, Any], str]:
+    if raw_bytes is None:
         return _empty_material_sync_index(), "missing"
     try:
-        index = json.loads(index_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        index = json.loads(raw_bytes.decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError):
         return _empty_material_sync_index(), "invalid"
     if not isinstance(index, dict):
         return _empty_material_sync_index(), "invalid"
@@ -113,6 +112,17 @@ def _load_material_sync_index_with_state(target_root: Path) -> tuple[dict[str, A
     index.setdefault("local_overrides", {})
     index.setdefault("catalog_validators", {})
     return index, "ready"
+
+
+def _load_material_sync_index_with_state(target_root: Path) -> tuple[dict[str, Any], str]:
+    index_path = target_root / "_sync" / "index.json"
+    if not index_path.is_file():
+        return _empty_material_sync_index(), "missing"
+    try:
+        raw_bytes = index_path.read_bytes()
+    except OSError:
+        return _empty_material_sync_index(), "invalid"
+    return _parse_material_sync_index_bytes(raw_bytes)
 
 
 def _load_material_sync_index(target_root: Path) -> dict[str, Any]:

@@ -165,6 +165,9 @@ def _material_content_hash_from_file_records(
     return f"sha256:{_sha256_bytes(chr(10).join(logical_lines).encode('utf-8'))}"
 
 
+_UNSET_PACKAGE_ID = object()
+
+
 def _validate_material_package_id(value: Any, *, field_name: str) -> str:
     """Validate a raw material_id or revision_id without string/strip coercion."""
     if not isinstance(value, str):
@@ -179,15 +182,21 @@ def _material_package_identity(
     relative_directory_name: str,
     material_name: str,
     content_hash: str,
-    existing_material_id: Any = None,
+    existing_material_id: Any = _UNSET_PACKAGE_ID,
+    existing_revision_id: Any = _UNSET_PACKAGE_ID,
 ) -> tuple[str, str]:
-    if existing_material_id is None or existing_material_id == "":
+    if existing_material_id is _UNSET_PACKAGE_ID:
         material_seed = f"{relative_directory_name}\n{material_name}"
         material_id = f"mat_{_sha256_bytes(material_seed.encode('utf-8'))[:26]}"
     else:
         material_id = _validate_material_package_id(
             existing_material_id,
             field_name="material_id",
+        )
+    if existing_revision_id is not _UNSET_PACKAGE_ID:
+        _validate_material_package_id(
+            existing_revision_id,
+            field_name="revision_id",
         )
     revision_id = f"rev_{content_hash.removeprefix('sha256:')[:26]}"
     return material_id, revision_id
@@ -314,7 +323,16 @@ def bundle_package_manifest(
         relative_directory_name=relative_directory_name,
         material_name=display["material_name"],
         content_hash=content_hash,
-        existing_material_id=archive_payload.get("material_id"),
+        existing_material_id=(
+            archive_payload["material_id"]
+            if "material_id" in archive_payload
+            else _UNSET_PACKAGE_ID
+        ),
+        existing_revision_id=(
+            archive_payload["revision_id"]
+            if "revision_id" in archive_payload
+            else _UNSET_PACKAGE_ID
+        ),
     )
     return {
         "material_id": material_id,

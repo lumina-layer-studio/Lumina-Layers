@@ -17,6 +17,7 @@ the memo automatically.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import threading
 from dataclasses import replace
@@ -74,6 +75,7 @@ if TYPE_CHECKING:
 
 _materials_lock = threading.Lock()
 _materials_memo: dict[tuple, list[MaterialParams]] = {}
+_DEFAULT_LOAD_MULTIPLE_MATERIALS = _material_lut_synthesis.load_multiple_materials
 
 
 def _material_archive_state(
@@ -137,10 +139,35 @@ def _material_archive_state(
     try:
         st = sync_index_path.stat()
         raw_index = sync_index_path.read_bytes()
-        states.append(("_sync/index.json", st.st_mtime_ns, st.st_size, hashlib.sha256(raw_index).digest()))
+        states.append(
+            ("_sync/index.json", st.st_mtime_ns, st.st_size, hashlib.sha256(raw_index).digest(), raw_index)
+        )
     except OSError:
         states.append(("_sync/index.json", None))
     return tuple(states)
+
+
+def _sync_index_bytes_from_materials_key(key: tuple) -> bytes | None:
+    """Return the exact ``_sync/index.json`` raw bytes (or ``None`` if absent) captured in ``key``."""
+    archive_state = key[3] if len(key) >= 4 and isinstance(key[3], tuple) else ()
+    for entry in archive_state:
+        if isinstance(entry, tuple) and entry and entry[0] == "_sync/index.json":
+            if len(entry) >= 5 and isinstance(entry[4], bytes):
+                return entry[4]
+            return None
+    return None
+
+
+def _loader_accepts_sync_index_bytes(loader: object) -> bool:
+    if loader is _DEFAULT_LOAD_MULTIPLE_MATERIALS:
+        return True
+    try:
+        params = inspect.signature(loader).parameters  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    return "sync_index_bytes" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
 
 
 def _loaded_matches_materials_key(
@@ -234,12 +261,13 @@ def load_materials(
             return cached
 
     try:
+        load_fn = _material_lut_synthesis.load_multiple_materials
         load_kwargs: dict[str, object] = {"materials_dir": materials_dir}
         if not include_profile_snapshot:
             load_kwargs["include_profile_snapshot"] = False
-        loaded = _material_lut_synthesis.load_multiple_materials(
-            directory_names, **load_kwargs
-        )
+        if key is not None and _loader_accepts_sync_index_bytes(load_fn):
+            load_kwargs["sync_index_bytes"] = _sync_index_bytes_from_materials_key(key)
+        loaded = load_fn(directory_names, **load_kwargs)
     except FileNotFoundError as exc:
         raise MaterialArchiveUnavailableError(
             f"{exc} Select an available material or import a complete material archive."

@@ -3104,3 +3104,455 @@ def test_r5_p1_6_zip64_long_comment_and_disk_consistency() -> None:
         with pytest.raises(ValidationError) as exc_disk:
             read_lumina_materials_from_3mf_bytes(_build_z64(**kwargs))
         assert exc_disk.value.code == "zip_directory_mismatch"
+
+
+def test_r6_p1_2_sync_index_swap_and_temp_removal_during_load_never_poisons_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    from fastapi.testclient import TestClient
+    from PIL import Image
+    import core.material_lut_provider as provider
+    from core.single_stage import material_sync
+    from core.single_stage.material_library import (
+        export_saved_stage_a_material_archives,
+        import_saved_stage_a_material_archives,
+    )
+    from api.app import app
+    from api.dependencies import get_worker_pool
+
+    # Build a dual-material bundle, then produce two sync indexes (A: rev_A, B: rev_B) for the exact same files.
+    src_lib = tmp_path / "src_lib"
+    _write_test_material_archive(
+        src_lib,
+        "red",
+        material_name="R6 Red",
+        e_vec=[0.8, 0.15, 0.1],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={"material_id": "mat_r6_red", "revision_id": "rev_red"},
+    )
+    _write_test_material_archive(
+        src_lib,
+        "white",
+        material_name="R6 White",
+        e_vec=[0.95, 0.95, 0.95],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={"material_id": "mat_r6_white", "revision_id": "rev_white"},
+    )
+    base_zip = tmp_path / "base_bundle.zip"
+    export_saved_stage_a_material_archives(
+        directory_names=["red", "white"],
+        output_path=str(base_zip),
+        materials_dir=str(src_lib),
+    )
+
+    def _bundle_with_red_rev(rev_id: str, out_zip: Path) -> None:
+        with zipfile.ZipFile(base_zip, "r") as zin, zipfile.ZipFile(
+            out_zip, "w", zipfile.ZIP_DEFLATED
+        ) as zout:
+            for info in zin.infolist():
+                data = zin.read(info.filename)
+                if info.filename == "lumina_material_bundle.json":
+                    manifest = json.loads(data.decode("utf-8"))
+                    for pkg in manifest["packages"]:
+                        if pkg["local_directory"] == "red":
+                            pkg["revision_id"] = rev_id
+                    data = json.dumps(manifest, ensure_ascii=False).encode("utf-8")
+                zout.writestr(info, data)
+
+    zip_a = tmp_path / "bundle_a.zip"
+    zip_b = tmp_path / "bundle_b.zip"
+    _bundle_with_red_rev("rev_A", zip_a)
+    _bundle_with_red_rev("rev_B", zip_b)
+
+    lib_b_tmp = tmp_path / "lib_b_tmp"
+    import_saved_stage_a_material_archives(archive_path=str(zip_b), materials_dir=str(lib_b_tmp))
+    index_b_bytes = (lib_b_tmp / "_sync" / "index.json").read_bytes()
+
+    for mode in ("swap_a_to_b_to_a", "remove_and_restore_a"):
+        provider.clear_memo_caches()
+        lib_a = tmp_path / f"lib_{mode}"
+        import_saved_stage_a_material_archives(archive_path=str(zip_a), materials_dir=str(lib_a))
+        index_path = lib_a / "_sync" / "index.json"
+        index_a_bytes = index_path.read_bytes()
+        index_a_stat = index_path.stat()
+
+        monkeypatch.setattr("config.MATERIALS_DIR", str(lib_a))
+        monkeypatch.setattr("core.material_lut_synthesis.MATERIALS_DIR", str(lib_a))
+        monkeypatch.setattr("core.material_lut_provider.MATERIALS_DIR", str(lib_a))
+        monkeypatch.setattr("core.single_stage.material_files.MATERIALS_DIR", str(lib_a))
+
+        orig_materials_key = provider._materials_key
+        orig_load_multi = provider._material_lut_synthesis.load_multiple_materials
+        orig_load_sync_index = material_sync._load_material_sync_index
+        state = {"swapped": False, "restored": False, "sync_disk_reads_during_load": 0, "in_load": False}
+
+        def _counting_load_sync_index(*args: Any, **kwargs: Any):
+            if state["in_load"]:
+                state["sync_disk_reads_during_load"] += 1
+            return orig_load_sync_index(*args, **kwargs)
+
+        def _racing_materials_key(*args: Any, **kwargs: Any):
+            result = orig_materials_key(*args, **kwargs)
+            if not state["swapped"]:
+                state["swapped"] = True
+                if mode == "swap_a_to_b_to_a":
+                    index_path.write_bytes(index_b_bytes)
+                else:
+                    index_path.unlink()
+            return result
+
+        def _restoring_load_multi(*args: Any, **kwargs: Any):
+            state["in_load"] = True
+            try:
+                loaded = orig_load_multi(*args, **kwargs)
+            finally:
+                state["in_load"] = False
+            if state["swapped"] and not state["restored"]:
+                state["restored"] = True
+                index_path.write_bytes(index_a_bytes)
+                os.utime(index_path, ns=(index_a_stat.st_atime_ns, index_a_stat.st_mtime_ns))
+            return loaded
+
+        monkeypatch.setattr(material_sync, "_load_material_sync_index", _counting_load_sync_index)
+        monkeypatch.setattr(provider, "_materials_key", _racing_materials_key)
+        monkeypatch.setattr(provider._material_lut_synthesis, "load_multiple_materials", _restoring_load_multi)
+
+        class _InlinePool:
+            async def submit_timed(self, fn, *args, **kwargs):
+                return fn(*args, **kwargs), {"queue_ms": 0.0, "exec_ms": 1.0}
+
+            async def submit(self, fn, *args, **kwargs):
+                return fn(*args, **kwargs)
+
+        inline_pool = _InlinePool()
+        app.dependency_overrides[get_worker_pool] = lambda: inline_pool
+        try:
+            img_buf = io.BytesIO()
+            Image.new("RGB", (16, 16), (220, 40, 30)).save(img_buf, format="PNG")
+            client = TestClient(app)
+
+            prev_resp = client.post(
+                "/api/convert/preview",
+                files={"image": ("test.png", img_buf.getvalue(), "image/png")},
+                data={
+                    "material_source": "material_archive",
+                    "selected_materials": json.dumps(["red", "white"]),
+                    "target_width_mm": "10",
+                    "material_layer_count": "5",
+                    "material_layer_height_mm": "0.08",
+                    "color_mode": "4-Color",
+                    "modeling_mode": "high-fidelity",
+                },
+            )
+            assert prev_resp.status_code == 200, prev_resp.text
+            assert state["swapped"] is True and state["restored"] is True
+            assert state["sync_disk_reads_during_load"] == 0
+            sid = prev_resp.json()["session_id"]
+
+            # Hot cached load MUST hold rev_A (never rev_B or fallback rev_red).
+            hot = provider.load_materials(["red", "white"], materials_dir=str(lib_a), use_cache=True)
+            assert hot[0].export_identity is not None
+            assert hot[0].export_identity.revision_id == "rev_A"
+
+            gen_resp = client.post(
+                "/api/convert/generate",
+                json={
+                    "session_id": sid,
+                    "params": {
+                        "lut_name": "__material_archive__",
+                        "target_width_mm": 10.0,
+                        "spacer_thick": 0.4,
+                        "structure_mode": "Single-sided",
+                        "color_mode": "4-Color (CMYW)",
+                        "modeling_mode": "high-fidelity",
+                    },
+                },
+            )
+            assert gen_resp.status_code == 200, f"{mode}: {gen_resp.text}"
+            dl_url = gen_resp.json()["download_url"]
+            dl_resp = client.get(dl_url)
+            assert dl_resp.status_code == 200
+            parsed = read_lumina_materials_from_3mf_bytes(dl_resp.content)
+            assert parsed is not None and parsed.document is not None
+            assert parsed.document.slots[0].ref is not None
+            assert parsed.document.slots[0].ref.revision_id == "rev_A"
+        finally:
+            app.dependency_overrides.pop(get_worker_pool, None)
+            monkeypatch.setattr(provider, "_materials_key", orig_materials_key)
+            monkeypatch.setattr(provider._material_lut_synthesis, "load_multiple_materials", orig_load_multi)
+            monkeypatch.setattr(material_sync, "_load_material_sync_index", orig_load_sync_index)
+            provider.clear_memo_caches()
+
+
+def test_r6_p1_1_explicit_null_and_empty_ids_rejected_on_export_import_and_convert(
+    tmp_path: Path,
+) -> None:
+    from PIL import Image
+    from config import ModelingMode
+    from core.converter import convert_image_to_3d
+    from core.single_stage.material_library import (
+        export_saved_stage_a_material_archives,
+        import_saved_stage_a_material_archives,
+    )
+
+    empty_like_values: list[Any] = [None, "", "   "]
+
+    # 1. Explicit null / "" / whitespace on material_id or revision_id MUST be rejected on export (no ZIP left).
+    for field_name in ("material_id", "revision_id"):
+        for idx, bad_val in enumerate(empty_like_values):
+            src_lib = tmp_path / f"explicit_empty_{field_name}_{idx}"
+            _write_test_material_archive(
+                src_lib,
+                "red",
+                material_name="R6 red",
+                e_vec=[0.8, 0.15, 0.1],
+                black_c0=[0.02, 0.02, 0.02],
+                extra_archive_fields={field_name: bad_val},
+            )
+            out_zip = tmp_path / f"reject_{field_name}_{idx}.zip"
+            with pytest.raises(ValueError):
+                export_saved_stage_a_material_archives(
+                    directory_names=["red"],
+                    output_path=str(out_zip),
+                    materials_dir=str(src_lib),
+                )
+            assert not out_zip.exists()
+
+    # 2. Direct conversion with explicit null / "" / whitespace material_id or revision_id MUST omit ref (never synthesize).
+    img_path = tmp_path / "r6_empty.png"
+    Image.new("RGB", (16, 16), (220, 40, 30)).save(img_path)
+    for idx, bad_val in enumerate(empty_like_values):
+        conv_lib = tmp_path / f"conv_empty_{idx}"
+        _write_test_material_archive(
+            conv_lib,
+            "red",
+            material_name="R6 red",
+            e_vec=[0.8, 0.15, 0.1],
+            black_c0=[0.02, 0.02, 0.02],
+            extra_archive_fields={"material_id": bad_val, "revision_id": "rev_r6"},
+        )
+        _write_test_material_archive(
+            conv_lib,
+            "white",
+            material_name="R6 white",
+            e_vec=[0.95, 0.95, 0.95],
+            black_c0=[0.02, 0.02, 0.02],
+            extra_archive_fields={"material_id": "mat_w", "revision_id": "rev_w"},
+        )
+        out_3mf, _glb, _prev, status_msg, _recipe = convert_image_to_3d(
+            image_path=str(img_path),
+            lut_path="__material_archive__",
+            target_width_mm=10.0,
+            spacer_thick=0.4,
+            structure_mode="Single-sided",
+            color_mode="4-Color",
+            add_loop=False,
+            loop_width=0,
+            loop_length=0,
+            loop_hole=0,
+            loop_pos=None,
+            modeling_mode=ModelingMode.HIGH_FIDELITY,
+            material_source="material_archive",
+            materials_dir=str(conv_lib),
+            selected_materials=["red", "white"],
+            material_layer_count=5,
+            material_layer_height_mm=0.08,
+        )
+        assert out_3mf and Path(out_3mf).is_file(), status_msg
+        parsed = read_lumina_materials_from_3mf_bytes(Path(out_3mf).read_bytes())
+        assert parsed is not None and parsed.document is not None
+        slots_by_num = {s.slot_1based: s for s in parsed.document.slots}
+        assert 1 not in slots_by_num or slots_by_num[1].ref is None
+        assert 2 in slots_by_num and slots_by_num[2].ref is not None
+        assert slots_by_num[2].ref.material_id == "mat_w"
+
+    # 3. Truly absent material_id/revision_id keys still synthesize on export -> import -> 3MF readback;
+    #    and tampering the bundle manifest to null / "" / whitespace MUST reject import cleanly.
+    absent_src = tmp_path / "absent_src"
+    _write_test_material_archive(
+        absent_src,
+        "red",
+        material_name="R6 red",
+        e_vec=[0.8, 0.15, 0.1],
+        black_c0=[0.02, 0.02, 0.02],
+    )
+    _write_test_material_archive(
+        absent_src,
+        "white",
+        material_name="R6 white",
+        e_vec=[0.95, 0.95, 0.95],
+        black_c0=[0.02, 0.02, 0.02],
+    )
+    valid_zip = tmp_path / "absent_valid.zip"
+    export_saved_stage_a_material_archives(
+        directory_names=["red", "white"],
+        output_path=str(valid_zip),
+        materials_dir=str(absent_src),
+    )
+    valid_dst = tmp_path / "absent_dst"
+    import_saved_stage_a_material_archives(archive_path=str(valid_zip), materials_dir=str(valid_dst))
+    out_3mf, _glb, _prev, status_msg, _recipe = convert_image_to_3d(
+        image_path=str(img_path),
+        lut_path="__material_archive__",
+        target_width_mm=10.0,
+        spacer_thick=0.4,
+        structure_mode="Single-sided",
+        color_mode="4-Color",
+        add_loop=False,
+        loop_width=0,
+        loop_length=0,
+        loop_hole=0,
+        loop_pos=None,
+        modeling_mode=ModelingMode.HIGH_FIDELITY,
+        material_source="material_archive",
+        materials_dir=str(valid_dst),
+        selected_materials=["red", "white"],
+        material_layer_count=5,
+        material_layer_height_mm=0.08,
+    )
+    assert out_3mf and Path(out_3mf).is_file(), status_msg
+    parsed = read_lumina_materials_from_3mf_bytes(Path(out_3mf).read_bytes())
+    assert parsed is not None and parsed.document is not None
+    assert parsed.document.slots[0].ref is not None
+    assert parsed.document.slots[0].ref.material_id.startswith("mat_")
+
+    for field_name in ("material_id", "revision_id"):
+        for idx, bad_val in enumerate(empty_like_values):
+            tampered_zip = tmp_path / f"tampered_empty_{field_name}_{idx}.zip"
+            with zipfile.ZipFile(valid_zip, "r") as zin, zipfile.ZipFile(
+                tampered_zip, "w", zipfile.ZIP_DEFLATED
+            ) as zout:
+                for info in zin.infolist():
+                    data = zin.read(info.filename)
+                    if info.filename == "lumina_material_bundle.json":
+                        manifest = json.loads(data.decode("utf-8"))
+                        manifest["packages"][0][field_name] = bad_val
+                        data = json.dumps(manifest, ensure_ascii=False).encode("utf-8")
+                    zout.writestr(info, data)
+            tampered_dst = tmp_path / f"tampered_empty_dst_{field_name}_{idx}"
+            with pytest.raises(ValueError):
+                import_saved_stage_a_material_archives(
+                    archive_path=str(tampered_zip),
+                    materials_dir=str(tampered_dst),
+                )
+            assert not (tampered_dst / "red").exists()
+
+
+def test_r6_p2_central_directory_member_disk_start_must_be_zero() -> None:
+    import struct
+
+    valid_bytes = json.dumps(_valid_v2_doc_dict()).encode("utf-8")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+        zf.writestr(LUMINA_MATERIALS_PART_PATH, valid_bytes)
+    base_zip = bytearray(buf.getvalue())
+    base_eocd_pos = base_zip.rfind(b"PK\x05\x06")
+    assert base_eocd_pos > 0
+    _d, _cd_d, _de, _te, cd_size, cd_offset, _cl = struct.unpack(
+        "<HHHHIIH", base_zip[base_eocd_pos + 4 : base_eocd_pos + 22]
+    )
+    assert base_zip[cd_offset : cd_offset + 4] == b"PK\x01\x02"
+
+    # Patch member central directory header offset +34 (disk number start) from 0 to 1.
+    cd_disk1 = bytearray(base_zip)
+    struct.pack_into("<H", cd_disk1, cd_offset + 34, 1)
+
+    # 1. Ordinary ZIP with member disk_start=1 MUST be rejected with zip_directory_mismatch.
+    with pytest.raises(ValidationError) as exc_std:
+        read_lumina_materials_from_3mf_bytes(bytes(cd_disk1))
+    assert exc_std.value.code == "zip_directory_mismatch"
+
+    # 2. ZIP64 (no comment and 65,535-byte full comment, non-sentinel & sentinel EOCD) with member disk_start=1 MUST be rejected.
+    prefix_disk1 = bytes(cd_disk1[:base_eocd_pos])
+    z64_eocd_offset = base_eocd_pos
+
+    def _wrap_zip64(
+        prefix: bytes,
+        *,
+        actual_cd_size: int,
+        actual_cd_offset: int,
+        comment_len: int,
+        eocd_sentinels: bool,
+    ) -> bytes:
+        z64_off = len(prefix)
+        z64_eocd = struct.pack(
+            "<4sQHHIIQQQQ",
+            b"PK\x06\x06",
+            44,
+            45,
+            45,
+            0,
+            0,
+            1,
+            1,
+            actual_cd_size,
+            actual_cd_offset,
+        )
+        z64_locator = struct.pack("<4sIQI", b"PK\x06\x07", 0, z64_off, 1)
+        if eocd_sentinels:
+            eocd = struct.pack(
+                "<4sHHHHIIH",
+                b"PK\x05\x06",
+                0xFFFF,
+                0xFFFF,
+                0xFFFF,
+                0xFFFF,
+                0xFFFFFFFF,
+                0xFFFFFFFF,
+                comment_len,
+            )
+        else:
+            eocd = struct.pack(
+                "<4sHHHHIIH",
+                b"PK\x05\x06",
+                0,
+                0,
+                1,
+                1,
+                actual_cd_size,
+                actual_cd_offset,
+                comment_len,
+            )
+        return prefix + z64_eocd + z64_locator + eocd + (b"C" * comment_len)
+
+    for comment_len in (0, 65535):
+        for sentinels in (False, True):
+            z64_bad = _wrap_zip64(
+                prefix_disk1,
+                actual_cd_size=cd_size,
+                actual_cd_offset=cd_offset,
+                comment_len=comment_len,
+                eocd_sentinels=sentinels,
+            )
+            with pytest.raises(ValidationError) as exc_z64:
+                read_lumina_materials_from_3mf_bytes(z64_bad)
+            assert exc_z64.value.code == "zip_directory_mismatch"
+
+    # 3. ZIP64 sentinel member disk_start=0xFFFF with ZIP64 extra field (0x0001):
+    #    disk_start=1 in extra field MUST be rejected; disk_start=0 in extra field MUST pass.
+    orig_cd = bytes(base_zip[cd_offset:base_eocd_pos])
+    name_len, extra_len, entry_comment_len = struct.unpack("<HHH", orig_cd[28:34])
+    for z64_member_disk in (1, 0):
+        z64_extra_block = struct.pack("<HHI", 0x0001, 4, z64_member_disk)
+        patched_cd = bytearray(orig_cd)
+        struct.pack_into("<H", patched_cd, 30, extra_len + len(z64_extra_block))
+        struct.pack_into("<H", patched_cd, 34, 0xFFFF)
+        insert_at = 46 + name_len + extra_len
+        patched_cd[insert_at:insert_at] = z64_extra_block
+        new_prefix = bytes(base_zip[:cd_offset]) + bytes(patched_cd)
+        z64_archive = _wrap_zip64(
+            new_prefix,
+            actual_cd_size=len(patched_cd),
+            actual_cd_offset=cd_offset,
+            comment_len=65535,
+            eocd_sentinels=True,
+        )
+        if z64_member_disk == 1:
+            with pytest.raises(ValidationError) as exc_z64_extra:
+                read_lumina_materials_from_3mf_bytes(z64_archive)
+            assert exc_z64_extra.value.code == "zip_directory_mismatch"
+        else:
+            parsed_ok = read_lumina_materials_from_3mf_bytes(z64_archive)
+            assert parsed_ok is not None and parsed_ok.document is not None

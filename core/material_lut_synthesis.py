@@ -301,6 +301,9 @@ def _extract_optional_black_c0(stage_a: Any) -> tuple[float, float, float] | Non
     return _extract_optional_non_negative_triple(raw_black)
 
 
+_SYNC_INDEX_UNSET = object()
+
+
 def _resolve_material_export_identity(
     *,
     root: Path,
@@ -316,6 +319,7 @@ def _resolve_material_export_identity(
     stage_a_bytes: bytes | None = None,
     stage_a_path: Path | None = None,
     include_profile_snapshot: bool = True,
+    sync_index_bytes: Any = _SYNC_INDEX_UNSET,
 ) -> MaterialExportIdentity:
     """Capture real revision identity and shareable Stage A snapshot at load time.
 
@@ -349,7 +353,12 @@ def _resolve_material_export_identity(
         except ValueError:
             normalized_dir = None
         if normalized_dir is not None:
-            sync_index = material_sync._load_material_sync_index(root)
+            if sync_index_bytes is _SYNC_INDEX_UNSET:
+                sync_index = material_sync._load_material_sync_index(root)
+            else:
+                sync_index, _ = material_sync._parse_material_sync_index_bytes(
+                    sync_index_bytes if isinstance(sync_index_bytes, bytes) else None
+                )
             candidates_by_key: dict[tuple[str, str], tuple[str | None, bool, bool]] = {}
 
             def _record_sync_candidate(
@@ -523,6 +532,7 @@ def load_material_params(
     *,
     materials_dir: str | None = None,
     include_profile_snapshot: bool = True,
+    sync_index_bytes: Any = _SYNC_INDEX_UNSET,
 ) -> MaterialParams:
     """Load a saved material archive and extract Beer-Lambert parameters.
     加载保存的耗材档案并提取 Beer-Lambert 参数。
@@ -614,6 +624,7 @@ def load_material_params(
         stage_a_bytes=stage_a_bytes,
         stage_a_path=stage_a_path,
         include_profile_snapshot=include_profile_snapshot,
+        sync_index_bytes=sync_index_bytes,
     )
 
     return MaterialParams(
@@ -654,6 +665,7 @@ def load_multiple_materials(
     *,
     materials_dir: str | None = None,
     include_profile_snapshot: bool = True,
+    sync_index_bytes: Any = _SYNC_INDEX_UNSET,
 ) -> list[MaterialParams]:
     """Load multiple material archives by directory name.
     批量加载耗材档案。
@@ -675,6 +687,7 @@ def load_multiple_materials(
                 dir_name,
                 materials_dir=materials_dir,
                 include_profile_snapshot=include_profile_snapshot,
+                sync_index_bytes=sync_index_bytes,
             )
         )
     return materials

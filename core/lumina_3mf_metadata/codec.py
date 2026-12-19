@@ -219,6 +219,50 @@ def parse_lumina_materials_bytes(
     )
 
 
+def _resolve_zip64_entry_disk_start(
+    extra_bytes: bytes,
+    *,
+    uncomp_size: int,
+    comp_size: int,
+    header_offset: int,
+) -> int:
+    """Resolve the 32-bit disk start number from a ZIP64 (0x0001) central directory extra field."""
+    need_offset = 0
+    if uncomp_size == 0xFFFFFFFF:
+        need_offset += 8
+    if comp_size == 0xFFFFFFFF:
+        need_offset += 8
+    if header_offset == 0xFFFFFFFF:
+        need_offset += 8
+
+    epos = 0
+    elen = len(extra_bytes)
+    while epos + 4 <= elen:
+        header_id, data_size = struct.unpack("<HH", extra_bytes[epos : epos + 4])
+        data_start = epos + 4
+        data_end = data_start + data_size
+        if data_end > elen:
+            raise ValidationError(
+                "Invalid 3MF ZIP64 archive: truncated central directory extra field",
+                code="invalid_zip",
+            )
+        if header_id == 0x0001:
+            if need_offset + 4 > data_size:
+                raise ValidationError(
+                    "Invalid 3MF ZIP64 archive: missing disk start in ZIP64 extra field",
+                    code="zip_directory_mismatch",
+                )
+            (z64_disk_start,) = struct.unpack(
+                "<I", extra_bytes[data_start + need_offset : data_start + need_offset + 4]
+            )
+            return z64_disk_start
+        epos = data_end
+    raise ValidationError(
+        "Invalid 3MF ZIP64 archive: missing ZIP64 extra field for disk start sentinel",
+        code="zip_directory_mismatch",
+    )
+
+
 def _check_zip_directory_bounds(
     stream: BinaryIO,
     *,
@@ -385,14 +429,29 @@ def _check_zip_directory_bounds(
                     "Invalid 3MF ZIP archive: corrupt central directory entry header",
                     code="invalid_zip",
                 )
-            name_len, extra_len, entry_comment_len = struct.unpack(
-                "<HHH", cd_bytes[pos + 28 : pos + 34]
+            comp_size, uncomp_size = struct.unpack("<II", cd_bytes[pos + 20 : pos + 28])
+            name_len, extra_len, entry_comment_len, entry_disk_start = struct.unpack(
+                "<HHHH", cd_bytes[pos + 28 : pos + 36]
             )
+            (header_offset,) = struct.unpack("<I", cd_bytes[pos + 42 : pos + 46])
             entry_len = 46 + name_len + extra_len + entry_comment_len
             if pos + entry_len > cd_size:
                 raise ValidationError(
                     "Invalid 3MF ZIP archive: central directory entry exceeds directory length",
                     code="invalid_zip",
+                )
+            if entry_disk_start == 0xFFFF:
+                extra_start = pos + 46 + name_len
+                entry_disk_start = _resolve_zip64_entry_disk_start(
+                    cd_bytes[extra_start : extra_start + extra_len],
+                    uncomp_size=uncomp_size,
+                    comp_size=comp_size,
+                    header_offset=header_offset,
+                )
+            if entry_disk_start != 0:
+                raise ValidationError(
+                    f"3MF ZIP central directory member disk number mismatch (disk_start={entry_disk_start})",
+                    code="zip_directory_mismatch",
                 )
             raw_name_bytes = cd_bytes[pos + 46 : pos + 46 + name_len]
             if b"\x00" in raw_name_bytes:

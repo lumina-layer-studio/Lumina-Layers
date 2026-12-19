@@ -45,30 +45,15 @@ class TestHealthEndpoint:
         monkeypatch.setenv("LUMINA_FEEDBACK_SERVER_URL", "off")
         assert client.get("/api/health").json()["feedback_upload_enabled"] is False
 
-    def test_health_returns_200(self) -> None:
+    def test_health_returns_ok_contract(self) -> None:
         response = client.get("/api/health")
         assert response.status_code == 200
-
-    def test_health_contains_required_fields(self) -> None:
-        data: dict = client.get("/api/health").json()
-        assert "status" in data
-        assert "version" in data
-        assert "uptime_seconds" in data
-        assert "worker_pool" in data
-
-    def test_health_status_is_ok(self) -> None:
-        data: dict = client.get("/api/health").json()
+        data: dict = response.json()
         assert data["status"] == "ok"
-
-    def test_health_version_is_2_0(self) -> None:
-        data: dict = client.get("/api/health").json()
         assert data["version"] == "2.0"
-
-    def test_health_uptime_is_non_negative_float(self) -> None:
-        data: dict = client.get("/api/health").json()
-        uptime = data["uptime_seconds"]
-        assert isinstance(uptime, float)
-        assert uptime >= 0.0
+        assert isinstance(data["uptime_seconds"], float)
+        assert data["uptime_seconds"] >= 0.0
+        assert isinstance(data["worker_pool"], dict)
 
     def test_health_worker_pool_contains_required_fields(self) -> None:
         data: dict = client.get("/api/health").json()
@@ -179,24 +164,13 @@ class TestHealthWorkerPoolState:
 class TestLUTListEndpoint:
     """Verify the LUT list endpoint returns correct structure and sorted keys."""
 
-    def test_lut_list_returns_200(self) -> None:
+    def test_lut_list_returns_entries_with_required_fields(self) -> None:
         response = client.get("/api/lut/list")
         assert response.status_code == 200
-
-    def test_lut_list_contains_required_fields(self) -> None:
-        data: dict = client.get("/api/lut/list").json()
-        assert "luts" in data
-
-    def test_lut_list_luts_is_list(self) -> None:
-        data: dict = client.get("/api/lut/list").json()
+        data: dict = response.json()
         assert isinstance(data["luts"], list)
-
-    def test_lut_list_items_have_required_fields(self) -> None:
-        data: dict = client.get("/api/lut/list").json()
         for item in data["luts"]:
-            assert "name" in item
-            assert "color_mode" in item
-            assert "path" in item
+            assert {"name", "color_mode", "path"} <= set(item)
 
     def test_lut_list_names_sorted_alphabetically(self) -> None:
         data: dict = client.get("/api/lut/list").json()

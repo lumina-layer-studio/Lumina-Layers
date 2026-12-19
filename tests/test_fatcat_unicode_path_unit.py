@@ -15,6 +15,7 @@ import pytest
 
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("directory_name", ["ascii", "临时"], ids=["ascii", "chinese"])
 def test_metadata_resources_load_from_relocated_extension(
     tmp_path: Path, directory_name: str,

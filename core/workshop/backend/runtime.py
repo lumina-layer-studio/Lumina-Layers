@@ -62,7 +62,13 @@ from .preview import (
 )
 from .process import BackendLaunch, BackendProcess, kill_recorded_process
 from .protocol import BOOTSTRAP_SOURCE
-from .review import LEVEL_RANK, ReviewContextSource, determine_review_level, registry_version_state
+from .review import (
+    LEVEL_RANK,
+    ReviewContextSource,
+    determine_review_level,
+    registry_version_policy,
+    registry_version_state,
+)
 from .state import (
     BackendAuthorization,
     BackendStateStore,
@@ -419,8 +425,18 @@ class WorkshopBackendRuntime:
             context=context,
             recorded_level=record.authorization.review_level if record.authorization else None,
         )
-        registry_state, _sha, _official = registry_version_state(context, record.module_id, record.version)
-        blocked = state.source == "registry" and registry_state == "blocked"
+        installed_intact = self._installer_factory().verify_version_integrity(
+            record.module_id,
+            record.version,
+        )
+        decision = registry_version_policy(
+            context,
+            record.module_id,
+            record.version,
+            operation="run_existing",
+            installed_intact=installed_intact,
+        )
+        blocked = (state.source == "registry" and not decision.allowed) or not installed_intact
         return level, blocked
 
     def _inheritable_authorization(

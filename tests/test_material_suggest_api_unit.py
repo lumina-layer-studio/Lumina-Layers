@@ -86,7 +86,6 @@ def stub_runtime_miss(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
         "api.routers.single_stage.load_material_candidate_runtime",
         lambda *args, **kwargs: None,
-        raising=False,
     )
 
 
@@ -182,7 +181,6 @@ class TestSuggestColorsCachePath:
             lambda *args, **kwargs: pytest.fail(
                 "runtime must not be loaded when exact cache hits"
             ),
-            raising=False,
         )
 
         client, *_ = _client_with_state()
@@ -238,7 +236,6 @@ class TestSuggestColorsRuntimePath:
         monkeypatch.setattr(
             "api.routers.single_stage.load_material_candidate_runtime",
             lambda *args, **kwargs: _StubRuntime(),
-            raising=False,
         )
         monkeypatch.setattr(
             "api.routers.single_stage.suggest_colors_for_target",

@@ -21,6 +21,7 @@ import zipfile
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
@@ -326,6 +327,7 @@ _SHARED_SLOT_EXAMPLE = [
 # Each example writes two to four real source 3MFs plus the merge, so a few
 # generated cases and one pinned remap case keep the cost bounded; the fixed
 # structural contracts also run in test_merged_3mf_writer_integration.py.
+@pytest.mark.slow
 @settings(max_examples=10, deadline=None)
 @example(items_data=_SHARED_SLOT_EXAMPLE)
 @given(items_data=_merged_items_strategy())

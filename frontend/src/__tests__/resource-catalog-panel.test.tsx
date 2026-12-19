@@ -194,27 +194,33 @@ describe("continuing a resource search between catalogs", () => {
       unobserve() {}
       disconnect() { observers.delete(this.callback); }
     } as unknown as typeof ResizeObserver;
+    // Limit accessible-name computation to the matching card, not every palette on the page.
+    const sampleButton = (name: string) => {
+      const cards = screen.getAllByRole("article").filter((card) => card.textContent?.includes(name));
+      expect(cards).toHaveLength(1);
+      return within(cards[0]).getByRole("button", { name: new RegExp(name) });
+    };
     try {
       render(<ResourceCatalogPanel kind={kind} initialSource="offline" />);
       await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(25));
-      fireEvent.click(screen.getByRole("button", { name: "下一页" }));
-      fireEvent.click(screen.getByRole("button", { name: /Sample 49/ }));
+      fireEvent.click(within(screen.getByRole("navigation")).getByRole("button", { name: "下一页" }));
+      fireEvent.click(sampleButton("Sample 49"));
       for (const [nextColumns, count] of [[7, 28], [1, 24], [9, 27]]) {
         columns = nextColumns;
         act(() => observers.forEach((callback) => callback()));
         expect(screen.getAllByRole("article")).toHaveLength(count);
         expect(within(screen.getByRole("complementary")).getByRole("heading", { name: "Sample 49" })).toBeInTheDocument();
-        expect(screen.getByRole("button", { name: /Sample 49/ })).toHaveAttribute("aria-expanded", "true");
+        expect(sampleButton("Sample 49")).toHaveAttribute("aria-expanded", "true");
       }
-      fireEvent.click(screen.getByRole("button", { name: "第 4 页" }));
+      fireEvent.click(within(screen.getByRole("navigation")).getByRole("button", { name: "第 4 页" }));
       expect(screen.getAllByRole("article")).toHaveLength(1);
-      expect(screen.getByRole("button", { name: /Sample 81/ })).toBeInTheDocument();
+      expect(sampleButton("Sample 81")).toBeInTheDocument();
       expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
       fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Missing" } });
       expect(screen.queryAllByRole("article")).toHaveLength(0);
       fireEvent.click(screen.getByRole("button", { name: "清空搜索" }));
       expect(screen.getAllByRole("article")).toHaveLength(27);
-      expect(screen.getByRole("button", { name: /Sample 00/ })).toBeInTheDocument();
+      expect(sampleButton("Sample 00")).toBeInTheDocument();
       expect(fetchOfflineCatalog).toHaveBeenCalledTimes(1);
       expect(installOfflineResource).not.toHaveBeenCalled();
     } finally {

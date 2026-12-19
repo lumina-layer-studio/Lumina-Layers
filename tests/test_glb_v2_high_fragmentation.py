@@ -9,8 +9,11 @@ input. Asserts only the relative invariants required by spec R11.6:
 * Volume conservation: per-color volume sum equals
   ``count_nonzero(mask_solid) * pixel_scale**2 * total_layers * LAYER_HEIGHT``
   within 0.5 %.
-* XY coverage: per-color projected union area equals
-  ``count_nonzero(mask_solid) * pixel_scale**2`` within 1 %.
+* XY placement: the union of each color mesh's upward-facing triangles,
+  projected onto XY, matches that color's source pixels (and all colors
+  together match ``mask_solid``) with IoU >= 0.999 in world millimetres,
+  and no two color footprints overlap. Shifted, mirrored or stacked meshes
+  fail even when their volumes are right.
 
 This test does NOT compare against the Reference_Image absolute thresholds —
 those are reserved for ``profile_stage3.py`` (task 17). Skipped if v2 deps
@@ -26,7 +29,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import shapely
 import trimesh
+from shapely.geometry import box
 
 
 def _v2_deps_present() -> bool:
@@ -84,6 +89,31 @@ def _build_high_fragmentation_cache(seed: int = 11) -> dict:
     }
 
 
+def _pixel_footprint(mask: np.ndarray, pixel_scale: float):
+    """World-XY polygon of ``mask``; image row 0 is the top (largest world Y)."""
+    height = mask.shape[0]
+    boxes = []
+    for row in range(height):
+        edges = np.diff(np.concatenate(([0], mask[row].astype(np.int8), [0])))
+        starts, stops = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
+        y_low, y_high = (height - row - 1) * pixel_scale, (height - row) * pixel_scale
+        boxes.extend(
+            box(start * pixel_scale, y_low, stop * pixel_scale, y_high)
+            for start, stop in zip(starts, stops)
+        )
+    return shapely.union_all(boxes)
+
+
+def _top_face_footprint(mesh: trimesh.Trimesh):
+    """Union of the mesh's upward-facing triangles projected onto XY."""
+    upward = mesh.face_normals[:, 2] > 0.5
+    return shapely.union_all(shapely.polygons(mesh.triangles[upward][:, :, :2]))
+
+
+def _iou(left, right) -> float:
+    return float(left.intersection(right).area / left.union(right).area)
+
+
 @_skip_no_v2
 def test_high_fragmentation_relative_invariants(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
@@ -120,15 +150,18 @@ def test_high_fragmentation_relative_invariants(
     total_vertex_count = 0
     total_face_count = 0
     color_meshes: list[trimesh.Trimesh] = []
+    color_nodes: list[str] = []
     backing_mesh = None
     # ``nodes_geometry`` excludes the root and transform-only nodes.
     for node in scene.graph.nodes_geometry:
-        _t, geom_name = scene.graph[node]
-        geom = scene.geometry[geom_name]
+        transform, geom_name = scene.graph[node]
+        geom = scene.geometry[geom_name].copy()
+        geom.apply_transform(transform)
         total_vertex_count += int(len(geom.vertices))
         total_face_count += int(len(geom.faces))
         if node.startswith("color_"):
             color_meshes.append(geom)
+            color_nodes.append(node)
         elif node == "backing_plate":
             backing_mesh = geom
 
@@ -174,14 +207,35 @@ def test_high_fragmentation_relative_invariants(
     for m in color_meshes:
         assert m.is_watertight, f"color mesh not watertight: vertices={len(m.vertices)}"
 
-    # R7.3: per-color XY projection union area vs mask.
-    # Approximate: each mesh's XY footprint area = volume / native_z_height.
-    # native_z_height for color mesh = preview_native_layers * layer_height_mm.
-    color_native_z = preview_native_layers * layer_height_mm
-    xy_area_per_color = [float(m.volume) / color_native_z for m in color_meshes]
-    summed_xy = float(sum(xy_area_per_color))
-    expected_xy = mask_pixel_count * (pixel_scale ** 2)
-    xy_diff = abs(summed_xy - expected_xy) / expected_xy
-    assert xy_diff <= 0.01, (
-        f"XY coverage diff {xy_diff:.4%}: got {summed_xy}, expected {expected_xy}"
+    # R7.3: real XY placement. Each color's projected top faces must sit on
+    # exactly that color's source pixels, footprints must not overlap, and
+    # together they must reproduce mask_solid.
+    # Completeness first: every RGB present in mask_solid owns a color node, so
+    # a rare few-pixel colour cannot vanish inside the 0.1% area tolerance below.
+    source_colors = {
+        "%02x%02x%02x" % tuple(int(v) for v in rgb)
+        for rgb in np.unique(cache["matched_rgb"][cache["mask_solid"]], axis=0)
+    }
+    exported_colors = {node.removeprefix("color_")[:6].lower() for node in color_nodes}
+    assert exported_colors == source_colors, (
+        f"missing color nodes: {sorted(source_colors - exported_colors)}; "
+        f"unexpected color nodes: {sorted(exported_colors - source_colors)}"
     )
+    footprints = []
+    for node, mesh in zip(color_nodes, color_meshes):
+        hex_code = node.removeprefix("color_")[:6]
+        rgb = np.array([int(hex_code[i : i + 2], 16) for i in (0, 2, 4)], dtype=np.uint8)
+        source = _pixel_footprint(np.all(cache["matched_rgb"] == rgb, axis=2), pixel_scale)
+        footprint = _top_face_footprint(mesh)
+        assert not source.is_empty, f"{node} has no source pixels of colour {rgb.tolist()}"
+        iou = _iou(footprint, source)
+        assert iou >= 0.999, f"{node} XY footprint IoU vs its source pixels = {iou:.5f}"
+        footprints.append(footprint)
+
+    union = shapely.union_all(footprints)
+    summed_area = float(sum(footprint.area for footprint in footprints))
+    assert summed_area == pytest.approx(union.area, rel=1e-6), "color footprints overlap"
+    expected_xy = _pixel_footprint(cache["mask_solid"], pixel_scale)
+    assert expected_xy.area == pytest.approx(mask_pixel_count * pixel_scale ** 2, rel=1e-9)
+    assert _iou(union, expected_xy) >= 0.999
+    assert union.symmetric_difference(expected_xy).area <= 1e-3 * expected_xy.area

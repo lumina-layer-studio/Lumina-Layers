@@ -236,7 +236,8 @@ class TestApplyColorcheckerCalibration:
     """Tests for applying calibration through the local core."""
 
     def _make_image(self, h: int = 100, w: int = 200) -> np.ndarray:
-        return np.random.randint(0, 256, (h, w, 3), dtype=np.uint8)
+        yy, xx = np.indices((h, w))
+        return np.stack([xx * 255 // (w - 1), yy * 255 // (h - 1), (xx + yy) % 256], axis=-1).astype(np.uint8)
 
     def _make_corners(self) -> list[list[float]]:
         return [[10, 10], [190, 10], [190, 90], [10, 90]]

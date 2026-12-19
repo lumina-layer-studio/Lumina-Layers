@@ -199,6 +199,7 @@ class InstalledWorkshopModuleResponse(WorkshopHttpModel):
     runtime_url: str | None
     icon_url: str | None
     asset_base_url: str | None
+    integrity_verified: bool = True
     version_details: tuple[InstalledWorkshopVersionResponse, ...]
 
 

@@ -10,6 +10,7 @@ const {
   screen,
   session,
   shell,
+  utilityProcess,
   webFrameMain,
 } = require("electron");
 const { spawn, execSync } = require("child_process");
@@ -72,6 +73,12 @@ const {
 const {
   loadWorkshopImageFile,
 } = require("./workshop-file-picker.cjs");
+const {
+  createNativeSerialBridge,
+  createHostSerialOwnerAuthorizer,
+  createNativeSerialPortPicker,
+} = require("./native-serial-bridge.cjs");
+let nativeSerialBridge = null;
 
 // ═══════════════════════════════════════════════════════════
 //  Constants
@@ -548,7 +555,12 @@ function installWorkshopSessionSecurity() {
   );
 
   session.defaultSession.setPermissionRequestHandler(
-    (webContents, _permission, callback, details) => {
+    (webContents, permission, callback, details) => {
+      // Close parallel Web Serial channel while the native serial bridge is active.
+      if (permission === "serial" && nativeSerialBridge?.isNativePathActive()) {
+        callback(false);
+        return;
+      }
       callback(
         isAllowedWorkshopPermission({
           frameUrl:
@@ -564,14 +576,18 @@ function installWorkshopSessionSecurity() {
     },
   );
   session.defaultSession.setPermissionCheckHandler(
-    (webContents, _permission, requestingOrigin, details) =>
-      isAllowedWorkshopPermission({
+    (webContents, permission, requestingOrigin, details) => {
+      if (permission === "serial" && nativeSerialBridge?.isNativePathActive()) {
+        return false;
+      }
+      return isAllowedWorkshopPermission({
         frameUrl:
           details?.requestingUrl ??
           webContents?.getURL() ??
           null,
         requestingOrigin,
-      }),
+      });
+    },
   );
 }
 
@@ -1014,6 +1030,145 @@ ipcMain.handle("pick-workshop-image", async (event) => {
 //  App lifecycle
 // ═══════════════════════════════════════════════════════════
 
+const pickNativeSerialPort = createNativeSerialPortPicker({
+  getLang: () => currentLang,
+  showMessageBox: (options) =>
+    win && !win.isDestroyed()
+      ? dialog.showMessageBox(win, options)
+      : dialog.showMessageBox(options),
+});
+
+async function verifyBackendSerialPluginOwner({ moduleId, version }) {
+  if (!backendEndpoint?.origin) {
+    return { ok: false, error: "backend_unavailable" };
+  }
+  const url = `${backendEndpoint.origin}/api/workshop/v1/v3/catalog`;
+  const catalog = await new Promise((resolve) => {
+    const req = http.get(url, { timeout: 2500 }, (res) => {
+      if (res.statusCode !== 200) {
+        res.resume();
+        resolve(null);
+        return;
+      }
+      const chunks = [];
+      res.on("data", (chunk) => chunks.push(chunk));
+      res.on("end", () => {
+        try {
+          resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        } catch {
+          resolve(null);
+        }
+      });
+    });
+    req.on("error", () => resolve(null));
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(null);
+    });
+  });
+  if (!catalog || typeof catalog !== "object") {
+    return { ok: false, error: "catalog_unavailable" };
+  }
+  const inst = catalog.installed?.[moduleId];
+  if (!inst || !inst.enabled || !inst.intact || inst.version !== version) {
+    return { ok: false, error: "serial_owner_not_active" };
+  }
+  const revKey = `${moduleId}@${version}`;
+  if (catalog.effective_revocations && catalog.effective_revocations[revKey]) {
+    return { ok: false, error: "serial_owner_revoked" };
+  }
+  const installedCaps = Array.isArray(inst.required_capabilities)
+    ? inst.required_capabilities.filter((c) => typeof c === "string")
+    : null;
+  if (inst.source === "registry") {
+    if (!catalog.verified || !catalog.index || !Array.isArray(catalog.index.modules)) {
+      return { ok: false, error: "catalog_unverified" };
+    }
+    const mod = catalog.index.modules.find((m) => m.moduleId === moduleId);
+    const ver = mod?.versions?.find((v) => v.version === version);
+    if (!ver || ver.state === "blocked") {
+      return { ok: false, error: "serial_owner_blocked" };
+    }
+    if (ver.sha256 !== inst.package_sha256 || ver.manifestSha256 !== inst.manifest_sha256) {
+      return { ok: false, error: "serial_owner_digest_mismatch" };
+    }
+    const catalogCaps = Array.isArray(ver.requiredCapabilities)
+      ? ver.requiredCapabilities.filter((c) => typeof c === "string")
+      : [];
+    if (!catalogCaps.includes("serial")) {
+      return { ok: false, error: "serial_capability_not_declared" };
+    }
+    if (installedCaps !== null && !installedCaps.includes("serial")) {
+      return { ok: false, error: "serial_capability_not_declared" };
+    }
+    return { ok: true, grantedCapabilities: catalogCaps };
+  } else if (process.env.LUMINA_WORKSHOP_LOCAL_DEV !== "1") {
+    return { ok: false, error: "serial_owner_unsigned_blocked" };
+  }
+  if (!installedCaps || !installedCaps.includes("serial")) {
+    return { ok: false, error: "serial_capability_not_declared" };
+  }
+  return { ok: true, grantedCapabilities: installedCaps };
+}
+
+const serialOwnerAuthorizer = createHostSerialOwnerAuthorizer({
+  probeOwnerId: "host.hardware-probe",
+  verifyPluginOwner: verifyBackendSerialPluginOwner,
+  issueHostOwnerId: true,
+});
+
+nativeSerialBridge = createNativeSerialBridge({
+  isTrustedIpcSender: (event) => isTrustedMainFrameSender(event, win, trustedMainFrameUrl),
+  authorizeOwner: serialOwnerAuthorizer.authorizeOwner,
+  pickPort: pickNativeSerialPort,
+  spawnWorker: () => utilityProcess.fork(path.join(__dirname, "serial-worker.cjs")),
+});
+nativeSerialBridge.install(ipcMain);
+
+ipcMain.handle("workshop-serial-register-owner", async (event, payload) => {
+  if (!isTrustedMainFrameSender(event, win, trustedMainFrameUrl)) {
+    return { ok: false, error: "untrusted_sender" };
+  }
+  // Host derives capabilities strictly from verified catalog/manifest and mints
+  // a host-bound ownerInstanceId; never trust renderer-claimed capabilities or IDs.
+  return serialOwnerAuthorizer.registerOwner({
+    moduleId: payload?.moduleId,
+    version: payload?.version,
+    webContentsId: event.sender?.id ?? null,
+  });
+});
+
+ipcMain.handle("workshop-serial-request-plugin-lease", async (event, payload) => {
+  if (!isTrustedMainFrameSender(event, win, trustedMainFrameUrl)) {
+    return { status: "error", error: "untrusted_sender" };
+  }
+  const ownerInstanceId = payload?.ownerInstanceId;
+  const senderId = event.sender?.id ?? null;
+  if (
+    typeof ownerInstanceId !== "string"
+    || !ownerInstanceId
+    || ownerInstanceId === "host.hardware-probe"
+    || !serialOwnerAuthorizer.hasOwner(ownerInstanceId, senderId)
+  ) {
+    return { status: "error", error: "serial_owner_unauthorized" };
+  }
+  return nativeSerialBridge.requestLease(event, { ownerInstanceId });
+});
+
+ipcMain.handle("workshop-serial-revoke-owner", async (event, ownerInstanceId) => {
+  if (!isTrustedMainFrameSender(event, win, trustedMainFrameUrl)) {
+    return { ok: false, error: "untrusted_sender" };
+  }
+  const revoked = serialOwnerAuthorizer.revokeOwner(ownerInstanceId, {
+    webContentsId: event.sender?.id ?? null,
+  });
+  if (!revoked.ok) {
+    return revoked;
+  }
+  await nativeSerialBridge.releaseOwnerByHost(ownerInstanceId, "owner_revoked");
+  return { ok: true };
+});
+
 app.on("before-quit", (event) => {
   if (!isQuitting && win && !win.isDestroyed()) {
     event.preventDefault();
@@ -1022,6 +1177,7 @@ app.on("before-quit", (event) => {
 });
 
 app.on("will-quit", () => {
+  void nativeSerialBridge?.dispose();
   killAllChildren();
   void communityVault?.close();
 });

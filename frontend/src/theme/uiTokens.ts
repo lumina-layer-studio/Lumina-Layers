@@ -10,3 +10,23 @@ export const UI_COLOR_TOKENS = {
   fiveColorFallbackHex: "#666666",
 } as const
 
+/** Semantic 3D viewport tokens for the model-surface workflow (light & dark). */
+export const MODEL_SURFACE_3D_TOKENS = {
+  light: {
+    body: "#cbd5e1",
+    edge: "#334155",
+    hoverFill: "#f59e0b",
+    hoverOutline: "#d97706",
+    hemiSky: "#f8fafc",
+    hemiGround: "#334155",
+  },
+  dark: {
+    body: "#8899ae",
+    edge: "#e2e8f0",
+    hoverFill: "#fbbf24",
+    hoverOutline: "#facc15",
+    hemiSky: "#f8fafc",
+    hemiGround: "#334155",
+  },
+} as const
+

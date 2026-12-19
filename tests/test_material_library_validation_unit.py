@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 
 import pytest
+from helpers_fs import symlink_or_skip
 
 from core import material_lut_synthesis
 from core.single_stage import material_files, material_library, material_registry_client
@@ -105,10 +106,7 @@ def test_default_loader_rejects_nested_internal_paths_but_project_root_restores_
     _write_material(tmp_path, internal)
     selected = internal
     if use_alias:
-        try:
-            (tmp_path / "Alias").symlink_to(tmp_path / internal, target_is_directory=True)
-        except (OSError, NotImplementedError):
-            pytest.skip("Directory symlinks are unavailable on this filesystem")
+        symlink_or_skip(tmp_path / "Alias", tmp_path / internal, target_is_directory=True)
         selected = "Alias"
     monkeypatch.setattr(material_lut_synthesis, "MATERIALS_DIR", str(tmp_path))
 

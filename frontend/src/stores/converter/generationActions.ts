@@ -1,4 +1,11 @@
 import { generatedSceneInputsChanged } from "./document";
+import { ensureWorkshopV3Bootstrapped } from "../../workshop/v3/bootstrap";
+import {
+  buildWorkflowSnapshotFromConverter,
+  evaluateWorkshopFormExportGuard,
+  generateActiveFormPlan,
+  resolveConverterWorkflowRevision,
+} from "../../workshop/v3/workflowBridge";
 import { trackLuminaEvent } from "../../analytics/umami";
 import { freezeGenerationProject } from "../../project/generationExport";
 import { useProjectSessionStore } from "../projectSessionStore";
@@ -604,6 +611,15 @@ export function createGenerationActions(
         return null;
       }
 
+      // Workshop v3 creative form guard: hard-block export if plugin/provider is missing or incompatible.
+      if (state.workshopForm) {
+        const formGuard = evaluateWorkshopFormExportGuard(state.workshopForm);
+        if (!formGuard.allowed) {
+          set({ error: formGuard.message });
+          return null;
+        }
+      }
+
       const generateSettings = resolveConverterSettings(state, useSettingsStore.getState());
       const generateIdentity = captureGeneratedArtifactIdentity(
         generateSettings.deviceProfileId,
@@ -693,6 +709,37 @@ export function createGenerationActions(
           return null;
         }
         const baseParams: ConvertGenerateRequest = buildGenerateParams(state, generateSettings, sourceParams, mergedReplacements, editor.confirmedEditorRevision(sessionId));
+        if (state.workshopForm) {
+          await ensureWorkshopV3Bootstrapped();
+          const revision = resolveConverterWorkflowRevision(state);
+          const snapshot = buildWorkflowSnapshotFromConverter(
+            {
+              imageFile: state.imageFile,
+              target_width_mm: state.target_width_mm,
+              target_height_mm: state.aspectRatio
+                ? state.target_width_mm / state.aspectRatio
+                : state.target_width_mm,
+              face_orientation: state.face_orientation === "up" ? "up" : "down",
+              layer_height_mm: state.layer_height_mm ?? 0.08,
+              workshopForm: state.workshopForm,
+              palette: (state.palette ?? []).map((entry, idx) => ({
+                hex: entry.matched_hex || entry.quantized_hex || "",
+                name: `Slot ${idx + 1}`,
+              })),
+            },
+            revision,
+          );
+          const plan = await generateActiveFormPlan(
+            snapshot,
+            new AbortController().signal,
+            {
+              getCurrentRevision: () => resolveConverterWorkflowRevision(_get()),
+            },
+          );
+          if (plan) {
+            baseParams.workshop_form_plan = plan as unknown as Record<string, unknown>;
+          }
+        }
         const colorMode = baseParams.color_mode;
         const projectSequence = useProjectSessionStore.getState().changeSequence;
         preparedParams = baseParams;
@@ -946,6 +993,20 @@ export function createGenerationActions(
       const settings = resolveConverterSettings(state, useSettingsStore.getState());
       if (settings.custom3mfTemplateId) {
         set({ error: CONVERTER_ERROR_KEYS.batchCustomTemplateUnsupported });
+        return;
+      }
+      if (state.workshopForm) {
+        const formGuard = evaluateWorkshopFormExportGuard(state.workshopForm);
+        if (!formGuard.allowed) {
+          set({ error: formGuard.message });
+          return;
+        }
+        // P1-10: Batch export does not compute per-image form plans; block explicitly
+        // instead of silently sending a batch request without workshop_form_plan.
+        set({
+          error:
+            "批量生成暂不支持工坊创作形态插件，请切换为「基础平面」或使用单图生成 / Batch export does not support Workshop creative form plugins; switch to Flat Base or use single-image generation.",
+        });
         return;
       }
       const batchStartTime =

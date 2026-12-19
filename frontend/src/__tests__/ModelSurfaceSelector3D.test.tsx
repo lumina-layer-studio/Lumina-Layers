@@ -95,12 +95,15 @@ import ModelSurfaceSelector3D, {
   createSurfaceArtworkGeometry,
   createSurfaceArtworkInteractionGeometry,
   ensureCameraDepthClipping,
+  assignObjectGlobalTriangleOffsets,
   createSurfaceHitShape,
   findSelectableCandidateFromPointerRay,
+  getPointerFaceIndex,
   insetRingTowardPoint,
   pointToSurfaceLocal,
   prepareStlPreviewGeometry,
   rotateModelPointAroundPivot,
+  sanitizeObjForTrianglePicking,
   SURFACE_ARTWORK_MATERIAL_DEPTH_FLAGS,
   SURFACE_MARKER_MATERIAL_DEPTH_FLAGS,
 } from "../components/ModelSurfaceSelector3D";
@@ -4112,10 +4115,26 @@ describe("ModelSurfaceSelector3D", () => {
     };
     const hitShape = createSurfaceHitShape(surface);
 
-    expect(hitShape.holes).toHaveLength(0);
+    expect(hitShape.holes).toHaveLength(1);
     expect(
       findSelectableCandidateFromModelPoint(
         new THREE.Vector3(0, 0, 1),
+        [candidate],
+        new THREE.Vector3(),
+        new THREE.Euler(),
+      ),
+    ).toBeNull();
+    expect(
+      findSelectableCandidateFromPointerRay(
+        new THREE.Ray(new THREE.Vector3(0, 0, 20), new THREE.Vector3(0, 0, -1)),
+        [candidate],
+        new THREE.Vector3(),
+        new THREE.Euler(),
+      ),
+    ).toBeNull();
+    expect(
+      findSelectableCandidateFromModelPoint(
+        new THREE.Vector3(5, 0, 1),
         [candidate],
         new THREE.Vector3(),
         new THREE.Euler(),
@@ -4123,7 +4142,7 @@ describe("ModelSurfaceSelector3D", () => {
     ).toBe("surface-4");
     expect(
       findSelectableCandidateFromPointerRay(
-        new THREE.Ray(new THREE.Vector3(0, 0, 20), new THREE.Vector3(0, 0, -1)),
+        new THREE.Ray(new THREE.Vector3(5, 0, 20), new THREE.Vector3(0, 0, -1)),
         [candidate],
         new THREE.Vector3(),
         new THREE.Euler(),
@@ -4590,8 +4609,8 @@ describe("ModelSurfaceSelector3D", () => {
         [candidate],
         new THREE.Vector3(),
         new THREE.Euler(),
-      )?.id,
-    ).toBe("surface-4");
+      ),
+    ).toBeNull();
     expect(
       findSelectableCandidateFromModelPoint(
         new THREE.Vector3(5, 0, 1),
@@ -4653,8 +4672,8 @@ describe("ModelSurfaceSelector3D", () => {
         modelOffset,
         modelEuler,
         modelPivot,
-      )?.id,
-    ).toBe("surface-4");
+      ),
+    ).toBeNull();
   });
 
   it("selects grouped candidate planes from model-body clicks after rotation input changes", async () => {
@@ -4787,7 +4806,7 @@ describe("ModelSurfaceSelector3D", () => {
     await waitFor(() => {
       expect(
         document.querySelector('lineSegments[name="model-surface-candidate-outline-surface-4"]'),
-      ).not.toBeNull();
+      ).toBeNull();
     });
   });
 
@@ -5415,13 +5434,13 @@ describe("ModelSurfaceSelector3D", () => {
     await waitFor(() => requireModelSurfaceBody());
 
     expect(colorSetSpy).not.toHaveBeenCalledWith("#89c2ff");
-    expect(colorSetSpy).toHaveBeenCalledWith("#a8b4c4");
+    expect(colorSetSpy).toHaveBeenCalledWith("#cbd5e1");
 
     colorSetSpy.mockClear();
     useSettingsStore.setState({ theme: "dark" });
 
     await waitFor(() => {
-      expect(colorSetSpy).toHaveBeenCalledWith("#64748b");
+      expect(colorSetSpy).toHaveBeenCalledWith("#8899ae");
     });
   });
 
@@ -5471,7 +5490,7 @@ describe("ModelSurfaceSelector3D", () => {
     expect(prepared.getAttribute("position").count).toBe(6);
   });
 
-  it("renders the model body as an unlit opaque depth-writing surface to avoid STL triangle shimmer", async () => {
+  it("renders the model body as a matte shaded opaque depth-writing surface with feature edges", async () => {
     vi.spyOn(THREE.Box3.prototype, "setFromObject").mockImplementation(function (this: THREE.Box3) {
       this.min.set(-10, -5, 0);
       this.max.set(10, 5, 2);
@@ -5483,7 +5502,6 @@ describe("ModelSurfaceSelector3D", () => {
     });
     const file = new File(["solid"], "plate.stl");
     vi.spyOn(file, "arrayBuffer").mockResolvedValue(new ArrayBuffer(16));
-    const basicMaterialSetValuesSpy = vi.spyOn(THREE.MeshBasicMaterial.prototype, "setValues");
     const standardMaterialSetValuesSpy = vi.spyOn(
       THREE.MeshStandardMaterial.prototype,
       "setValues",
@@ -5499,22 +5517,21 @@ describe("ModelSurfaceSelector3D", () => {
     );
 
     await waitFor(() => requireModelSurfaceBody());
-    const bodyMaterialOptions = basicMaterialSetValuesSpy.mock.calls
-      .map(([options]) => options as Partial<THREE.MeshBasicMaterialParameters> | undefined)
-      .find((options) => options?.color === "#a8b4c4");
     const shadedBodyMaterialOptions = standardMaterialSetValuesSpy.mock.calls
       .map(([options]) => options as Partial<THREE.MeshStandardMaterialParameters> | undefined)
-      .filter((options) => options?.color === "#a8b4c4");
+      .find((options) => options?.color === "#cbd5e1");
 
-    expect(bodyMaterialOptions).toMatchObject({
+    expect(shadedBodyMaterialOptions).toMatchObject({
       transparent: false,
       opacity: 1,
+      roughness: 0.78,
+      metalness: 0.04,
       depthTest: true,
       depthWrite: true,
       side: THREE.DoubleSide,
-      toneMapped: false,
+      polygonOffset: true,
     });
-    expect(shadedBodyMaterialOptions).toEqual([]);
+    expect(document.querySelector('[name="model-surface-feature-edges"]')).not.toBeNull();
   });
 
   it("draws rotated inset artwork inside the preview clearance", async () => {
@@ -6634,4 +6651,221 @@ describe("findNearestRotationAxisScreenHit", () => {
       ),
     ).toBeNull();
   });
+});
+
+describe("R2 fixes: OBJ global triangle offsets and direct planeToleranceMm", () => {
+  it("P1-3: maps multi-object OBJ sub-mesh local faceIndex to global triangle index", () => {
+    const root = new THREE.Group();
+    const meshA = new THREE.Mesh(new THREE.BoxGeometry(10, 10, 2));
+    meshA.name = "A";
+    const meshB = new THREE.Mesh(new THREE.BoxGeometry(10, 10, 2));
+    meshB.name = "B";
+    meshB.position.set(20, 0, 0);
+    root.add(meshA, meshB);
+
+    const totalTriangles = assignObjectGlobalTriangleOffsets(root);
+    expect(totalTriangles).toBe(24);
+
+    const hitA = getPointerFaceIndex({
+      stopPropagation: () => undefined,
+      faceIndex: 0,
+      object: meshA,
+    });
+    const hitB = getPointerFaceIndex({
+      stopPropagation: () => undefined,
+      faceIndex: 0,
+      object: meshB,
+    });
+    const hitBThird = getPointerFaceIndex({
+      stopPropagation: () => undefined,
+      faceIndex: 3,
+      object: meshB,
+    });
+
+    expect(hitA).toBe(0);
+    expect(hitB).toBe(12);
+    expect(hitBThird).toBe(15);
+  });
+
+  it("P2-16: findSelectableCandidateFromModelPoint uses planeToleranceMm directly without 1.5mm floor", () => {
+    const candidate = {
+      id: "surface-top",
+      faceIndex: 0,
+      faceCount: 2,
+      areaMm2: 100,
+      surface: {
+        frame: {
+          origin: new THREE.Vector3(0, 0, 2),
+          normal: new THREE.Vector3(0, 0, 1),
+          uAxis: new THREE.Vector3(1, 0, 0),
+          vAxis: new THREE.Vector3(0, 1, 0),
+        },
+        outer: [
+          [-5, -5],
+          [5, -5],
+          [5, 5],
+          [-5, 5],
+        ] as Array<[number, number]>,
+        holes: [] as Array<Array<[number, number]>>,
+        boundsMin: [-5, -5] as [number, number],
+        boundsMax: [5, 5] as [number, number],
+        widthMm: 10,
+        heightMm: 10,
+      },
+    };
+    const zeroOffset = new THREE.Vector3(0, 0, 0);
+    const zeroEuler = new THREE.Euler(0, 0, 0);
+    const zeroPivot = new THREE.Vector3(0, 0, 0);
+
+    // At 0.25 mm tolerance, a point 1.0 mm off the plane must NOT hit; 0.2 mm must hit.
+    expect(
+      findSelectableCandidateFromModelPoint(
+        new THREE.Vector3(0, 0, 3.0),
+        [candidate],
+        zeroOffset,
+        zeroEuler,
+        zeroPivot,
+        0.25,
+      ),
+    ).toBeNull();
+    expect(
+      findSelectableCandidateFromModelPoint(
+        new THREE.Vector3(0, 0, 2.2),
+        [candidate],
+        zeroOffset,
+        zeroEuler,
+        zeroPivot,
+        0.25,
+      )?.id,
+    ).toBe("surface-top");
+
+    // At 2.0 mm tolerance, 1.7 mm hits and 2.1 mm misses.
+    expect(
+      findSelectableCandidateFromModelPoint(
+        new THREE.Vector3(0, 0, 3.7),
+        [candidate],
+        zeroOffset,
+        zeroEuler,
+        zeroPivot,
+        2.0,
+      )?.id,
+    ).toBe("surface-top");
+    expect(
+      findSelectableCandidateFromModelPoint(
+        new THREE.Vector3(0, 0, 4.1),
+        [candidate],
+        zeroOffset,
+        zeroEuler,
+        zeroPivot,
+        2.0,
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("R5 P1-1: OBJ stream sanitization keeps triangle stream aligned with backend", () => {
+  function buildTwoBoxMultiMtlObj(options?: {
+    bom?: boolean;
+    extraBDirective?: string;
+    inlineComment?: boolean;
+  }): string {
+    const vertsA: Array<[number, number, number]> = [
+      [-5, -5, 0],
+      [-5, -5, 2],
+      [-5, 5, 0],
+      [-5, 5, 2],
+      [5, -5, 0],
+      [5, -5, 2],
+      [5, 5, 0],
+      [5, 5, 2],
+    ];
+    const vertsB = vertsA.map(([x, y, z]): [number, number, number] => [x + 20, y, z]);
+    const facesBase: Array<[number, number, number]> = [
+      // Top (+Z) faces first
+      [2, 8, 4],
+      [6, 8, 2],
+      // Remaining 10 box faces
+      [1, 3, 7],
+      [1, 7, 5],
+      [1, 2, 4],
+      [1, 4, 3],
+      [5, 7, 8],
+      [5, 8, 6],
+      [1, 5, 6],
+      [1, 6, 2],
+      [3, 4, 8],
+      [3, 8, 7],
+    ];
+    const lines: string[] = [];
+    for (const [x, y, z] of [...vertsA, ...vertsB]) {
+      lines.push(`v ${x} ${y} ${z}`);
+    }
+    lines.push("o A", "usemtl red");
+    facesBase.forEach(([a, b, c], idx) => {
+      const suffix = options?.inlineComment && idx === 1 ? " # top" : "";
+      lines.push(`f ${a} ${b} ${c}${suffix}`);
+    });
+    lines.push("o B");
+    if (options?.extraBDirective) {
+      lines.push(options.extraBDirective);
+    }
+    lines.push("usemtl blue");
+    for (const [a, b, c] of facesBase) {
+      lines.push(`f ${a + 8} ${b + 8} ${c + 8}`);
+    }
+    const text = `${lines.join("\n")}\n`;
+    return options?.bom ? `\uFEFF${text}` : text;
+  }
+
+  it.each([
+    ["line directive (l 1 2)", { extraBDirective: "l 1 2" }],
+    ["point directive (p 1)", { extraBDirective: "p 1" }],
+    ["UTF-8 BOM", { bom: true }],
+    ["inline # comment on f line", { inlineComment: true }],
+  ])(
+    "parses 24 finite Mesh triangles and maps B top face to global 12 for %s",
+    async (_label, opts) => {
+      const actualObjLoaderMod = await vi.importActual<{
+        OBJLoader: new () => { parse: (text: string) => THREE.Group };
+      }>("three/examples/jsm/loaders/OBJLoader.js");
+      const rawObj = buildTwoBoxMultiMtlObj(opts);
+      const sanitized = sanitizeObjForTrianglePicking(rawObj);
+      const root = new actualObjLoaderMod.OBJLoader().parse(sanitized);
+
+      const meshes: THREE.Mesh[] = [];
+      root.traverse((child) => {
+        expect(child).not.toBeInstanceOf(THREE.LineSegments);
+        expect(child).not.toBeInstanceOf(THREE.Points);
+        if (child instanceof THREE.Mesh) {
+          meshes.push(child);
+          const pos = child.geometry.getAttribute("position");
+          for (let i = 0; i < pos.count; i += 1) {
+            expect(Number.isFinite(pos.getX(i))).toBe(true);
+            expect(Number.isFinite(pos.getY(i))).toBe(true);
+            expect(Number.isFinite(pos.getZ(i))).toBe(true);
+          }
+        }
+      });
+
+      const totalTriangles = assignObjectGlobalTriangleOffsets(root);
+      expect(totalTriangles).toBe(24);
+      expect(meshes).toHaveLength(2);
+
+      // Raycast down onto object B top face at (19, 0, 10) -> must hit global face 12 or 13 (B), never A (0..11).
+      const raycaster = new THREE.Raycaster(
+        new THREE.Vector3(19, 0, 10),
+        new THREE.Vector3(0, 0, -1),
+      );
+      const hits = raycaster.intersectObjects(meshes, false);
+      expect(hits.length).toBeGreaterThan(0);
+      const globalFaceIndex = getPointerFaceIndex({
+        stopPropagation: () => undefined,
+        faceIndex: hits[0].faceIndex ?? undefined,
+        object: hits[0].object,
+      });
+      expect(globalFaceIndex).not.toBeNull();
+      expect(globalFaceIndex!).toBeGreaterThanOrEqual(12);
+      expect(globalFaceIndex!).toBeLessThan(14);
+    },
+  );
 });

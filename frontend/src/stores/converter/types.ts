@@ -47,6 +47,7 @@ import type {
 } from "../../api/types";
 import { type ImageRotationDegrees } from "../../utils/imageRotation";
 import type { WorkshopRecipeSource } from "../../workshop/types";
+import type { WorkshopFormSelection } from "../../workshop/v3/workflowTypes";
 
 // ========== Selection Mode Types ==========
 
@@ -162,6 +163,7 @@ export interface ConverterDocumentState {
   nativeFilamentProfileScope: NativeFilamentProfileScope | null;
   imageFile: File | null;
   workshopSource: WorkshopRecipeSource | null;
+  workshopForm: WorkshopFormSelection | null;
   modelSurfaceEnabled: boolean;
   modelSurfaceFile: File | null;
   modelSurfaceSelection: Record<string, unknown> | null;
@@ -272,6 +274,8 @@ export interface ConverterSourceRuntimeState {
   modelSurfaceSelectionId: string | null;
   modelSurfaceFootprint: Record<string, unknown> | null;
   modelSurfaceCandidates: ModelSurfaceCandidate[];
+  modelSurfaceAngleToleranceDeg: number;
+  modelSurfacePlaneToleranceMm: number;
   selectedLutInfo: LutInfoResponse | null;
   heightmapThumbnailUrl: string | null;
   heightmapUploadSessionId: string | null;
@@ -309,6 +313,7 @@ export interface ConverterRuntimeState {
   // 模型覆面
   modelSurfaceLoading: boolean;
   modelSurfaceSelecting: boolean;
+  modelSurfaceRecomputingCandidates: boolean;
   modelSurfaceError: string | null;
   modelSurfaceWarnings: string[];
 
@@ -568,6 +573,10 @@ export interface ConverterActions {
   uploadModelSurfaceFile: (file: File) => Promise<void>;
   clearModelSurface: () => void;
   selectModelSurfaceFace: (faceIndex: number, candidateId?: string) => Promise<void>;
+  setModelSurfaceTolerances: (updates: {
+    angleToleranceDeg?: number;
+    planeToleranceMm?: number;
+  }) => Promise<void>;
   updateModelSurfacePlacement: (updates: Partial<ModelSurfacePlacement>) => void;
   updateModelSurfaceModelRotation: (updates: Partial<ModelSurfaceModelRotation>) => void;
   fitModelSurfaceArtwork: () => void;

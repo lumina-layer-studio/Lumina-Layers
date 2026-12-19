@@ -122,6 +122,7 @@ export type ConvertPreviewRequest = ConvertSourceSelection & {
   surface_footprint_json?: string;
   surface_placement_json?: string;
   surface_model_transform_json?: string;
+  workshop_form_plan?: Record<string, unknown> | null;
 };
 
 export interface KeychainAnchorRequest {
@@ -218,6 +219,7 @@ export type ConvertGenerateRequest = ConvertPreviewRequest & {
   external_spool_material?: string;
   enable_base_layer_height_modifier?: boolean;
   enable_wipe_tower_auto_placement?: boolean;
+  workshop_form_plan?: Record<string, unknown> | null;
   use_cached_matched_rgb?: boolean;
   /** Exact committed visible-content revision used for generation. */
   editor_content_revision?: number;
@@ -580,6 +582,12 @@ export interface GenerateResponse {
   selection_revision?: number | null;
 }
 
+export interface ModelSurfaceCleanupReport {
+  welded_vertices: number;
+  removed_degenerate_faces: number;
+  repaired_winding: boolean;
+}
+
 export interface ModelSurfaceMeshSummary {
   vertex_count: number;
   face_count: number;
@@ -590,6 +598,7 @@ export interface ModelSurfaceMeshSummary {
   is_winding_consistent: boolean;
   body_count: number;
   unit_warning: string | null;
+  cleanup?: ModelSurfaceCleanupReport | null;
 }
 
 export interface ModelSurfaceUploadResponse {
@@ -637,6 +646,14 @@ export interface ModelSurfaceSelectResponse {
   selection: Record<string, unknown>;
   footprint: Record<string, unknown>;
   warnings: string[];
+}
+
+export interface ModelSurfaceCandidatesResponse {
+  status: string;
+  model_file_id: string;
+  angle_tolerance_deg: number;
+  plane_tolerance_mm: number;
+  surface_candidates: ModelSurfaceCandidate[];
 }
 
 export interface LutListResponse {
@@ -2204,6 +2221,7 @@ export interface BatchConvertParams {
   external_spool_material?: string;
   enable_base_layer_height_modifier?: boolean;
   enable_wipe_tower_auto_placement?: boolean;
+  workshop_form_plan?: Record<string, unknown> | null;
 }
 
 // ========== Five-Color Query Models ==========

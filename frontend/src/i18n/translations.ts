@@ -1007,6 +1007,50 @@ export const translations: Record<string, TranslationEntry> = {
     zh: "图案没有覆盖选中的模型表面。请把图案移到表面上，再预览一次。",
     en: "The artwork does not cover the selected model surface. Move it onto the surface and preview again.",
   },
+  api_error_model_surface_no_planar_region: {
+    zh: "该点击位置无法形成平整或微曲覆面区域。请调大角度/平整度容差，或改点相邻较平的面。",
+    en: "No flat or gently curved patch could be formed at this click point. Increase angle/flatness tolerance or click an adjacent flatter face.",
+  },
+  api_error_model_surface_area_too_small: {
+    zh: "选中的覆面区域面积过小，不足以贴图打印。请调大容差或选择更大的表面。",
+    en: "The selected patch is too small for surface overlay. Increase tolerance or select a larger face.",
+  },
+  api_error_model_surface_invalid_face_index: {
+    zh: "点击的面片编号超出当前模型范围。请重新载入模型后再点击可见表面。",
+    en: "The clicked face index is out of range for this model. Reload the model and click a visible surface again.",
+  },
+  api_error_model_surface_multi_island_unsupported: {
+    zh: "当前单表面覆面暂不支持同时选中多个不连通的同面岛屿，请一次选择一个连通表面。",
+    en: "Disconnected multi-island surface selection is not supported in single-surface mode. Select one connected surface at a time.",
+  },
+  api_error_model_surface_concavity_unsupported: {
+    zh: "所选表面凹陷过深，图案将悬空而无法稳固嵌入。请调小角度/平整度容差，或重新选择更平整的表面。",
+    en: "The selected surface is too concave for the pattern to embed securely without floating. Reduce the angle/flatness tolerance or select a flatter surface.",
+  },
+  api_error_model_surface_selection_too_complex: {
+    zh: "选区或模型面片过多，超出处理预算。请缩小选区、收紧容差或降低模型网格密度。",
+    en: "The selected surface or model exceeds the processing complexity budget. Reduce the selection area, tighten the tolerance, or simplify the mesh.",
+  },
+  model_surface_restore_reselect_required: {
+    zh: "已载入项目模型，但原选区无法唯一对应当前网格，请重新点击选择覆面。",
+    en: "The project model was loaded, but the saved surface selection could not be matched safely. Click the model to select a surface again.",
+  },
+  model_surface_warning_dimensions_look_like_inches: {
+    zh: "模型尺寸偏小（可能以英寸为单位导出），请确认毫米比例是否符合预期。",
+    en: "Model dimensions look very small and may have been exported in inches. Verify the millimeter scale before printing.",
+  },
+  model_surface_warning_dimensions_look_too_large_for_mm: {
+    zh: "模型尺寸过大（超过 1200 mm），请确认导出单位是否为毫米。",
+    en: "Model dimensions exceed 1200 mm and may be scaled incorrectly. Verify that the model was exported in millimeters.",
+  },
+  model_surface_edges_disabled_high_poly: {
+    zh: "模型面数超过 350,000，已自动停用轮廓线以保证交互流畅",
+    en: "Feature edges auto-disabled above 350,000 triangles to keep viewport responsive",
+  },
+  model_surface_recomputing_candidates: {
+    zh: "正在按新容差重新分析可选表面...",
+    en: "Recomputing selectable surfaces with new tolerance...",
+  },
   api_error_http_429: {
     zh: "请求过于频繁，请稍后再试。",
     en: "Too many requests were sent. Please wait and try again.",
@@ -1564,6 +1608,14 @@ export const translations: Record<string, TranslationEntry> = {
     zh: "显示或隐藏视图立方体和坐标轴标签。",
     en: "Show or hide view cube and axis labels.",
   },
+  model_surface_display_feature_edges: {
+    zh: "特征轮廓线",
+    en: "Feature Edges",
+  },
+  model_surface_display_feature_edges_hint: {
+    zh: "显示或隐藏模型的棱边与面界轮廓线，便于分辨各个面片与倒角结构。",
+    en: "Show or hide crease and feature edge outlines to distinguish faces and chamfers.",
+  },
   model_surface_rotate_axis_x: {
     zh: "X 轴旋转",
     en: "Rotate around X",
@@ -1871,6 +1923,34 @@ export const translations: Record<string, TranslationEntry> = {
   model_surface_adjust_in_viewer: {
     zh: "请在右侧 3D 预览中旋转模型、选择或重选面；选好后再移动、旋转或缩放贴图。",
     en: "Rotate the model and select or reselect a surface in the 3D preview, then move, rotate, or scale the artwork.",
+  },
+  model_surface_tolerance_section: {
+    zh: "选面容差设置",
+    en: "Surface Selection Tolerance",
+  },
+  model_surface_angle_tolerance: {
+    zh: "角度容差",
+    en: "Angle tolerance",
+  },
+  model_surface_angle_tolerance_hint: {
+    zh: "允许合并到同一覆面区域的最大法线夹角。调大可兼容带法线抖动或微曲面的模型。",
+    en: "Maximum normal angle difference merged into one surface patch. Increase for noisy or gently curved meshes.",
+  },
+  model_surface_plane_tolerance: {
+    zh: "平整度容差",
+    en: "Flatness tolerance",
+  },
+  model_surface_plane_tolerance_hint: {
+    zh: "允许顶点偏离拟合平面的最大距离（毫米）。调大可兼容轻微翘曲或导角过渡面。",
+    en: "Maximum vertex offset from the fitted plane in mm. Increase for slight camber or export noise.",
+  },
+  model_surface_tolerance_reset: {
+    zh: "恢复默认",
+    en: "Reset defaults",
+  },
+  model_surface_cleanup_repaired: {
+    zh: "已自动修复网格拓扑",
+    en: "Mesh topology auto-repaired",
   },
   bug_report_issue_guide: {
     zh: "先搜索相似问题。新建 Issue 时，请写明复现步骤、预期结果和实际情况。",

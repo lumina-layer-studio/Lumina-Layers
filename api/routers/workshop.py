@@ -4,10 +4,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
+import json
 import mimetypes
 import os
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Annotated, NoReturn
@@ -53,6 +56,23 @@ from api.workshop_runtime_service import (
 )
 from api.workshop_seed import restore_official_workshop_seed
 from config import get_asset_path, get_workshop_data_dir
+from core.workshop.policy import evaluate_workshop_version_policy
+from core.workshop.serial_hello import DEVICE_MODEL_PATTERN, PLUGIN_ID_HINT_PATTERN
+from core.workshop.v3_models import (
+    HOST_NATIVE_API_VERSION,
+    WORKSHOP_V3_MANIFEST_VERSION,
+    RegistryV3Module,
+    RegistryV3Version,
+    WorkshopManifestV3,
+    check_v3_capabilities_supported,
+)
+from core.workshop.v3_registry import (
+    InstalledV3Snapshot,
+    V3RegistryLoadResult,
+    WorkshopV3RegistryStore,
+    match_hardware_candidates,
+    merge_index_with_revocations,
+)
 from core.workshop import (
     InstalledModuleState,
     RegistryClient,
@@ -81,7 +101,10 @@ from core.workshop.models import (
     RegistryRefreshResult,
     RegistryVersion,
     WorkshopManifestV2,
+    compare_semver,
+    parse_workshop_manifest,
     parse_workshop_manifest_json,
+    semver_sort_key,
 )
 from core.workshop.registry_client import select_install_candidate
 
@@ -352,6 +375,11 @@ def _state_response(
             f"/api/workshop/v1/modules/{module_id}/"
             f"{quote(state.active_version, safe='')}/runtime"
         )
+    integrity_verified = (
+        installer.verify_version_integrity(state.module_id, state.active_version)
+        if state.active_version is not None
+        else False
+    )
     return InstalledWorkshopModuleResponse(
         module_id=state.module_id,
         source=state.source,
@@ -367,6 +395,7 @@ def _state_response(
         runtime_url=runtime_url,
         icon_url=icon_url,
         asset_base_url=asset_base_url,
+        integrity_verified=integrity_verified,
         version_details=tuple(
             detail
             for version in state.versions
@@ -669,6 +698,42 @@ def _download_registry_package_with_retry(
     raise RuntimeError("Registry download retry loop exhausted")
 
 
+def _select_v3_install_candidate(
+    v3_mod: RegistryV3Module,
+    *,
+    ledger_is_revoked: object,
+    requested_version: str | None = None,
+) -> RegistryV3Version | None:
+    def _eligible(ver: RegistryV3Version) -> bool:
+        if callable(ledger_is_revoked) and ledger_is_revoked(v3_mod.module_id, ver.version) is not None:
+            return False
+        if not ver.native_api.supports(HOST_NATIVE_API_VERSION):
+            return False
+        if compare_semver(LUMINA_VERSION, ver.lumina_version.minimum) < 0:
+            return False
+        if check_v3_capabilities_supported(ver.required_capabilities):
+            return False
+        decision = evaluate_workshop_version_policy(
+            state=ver.state,
+            revocation_reason_code=(ver.revocation.reason_code if ver.revocation else None),
+            revocation_severity=(ver.revocation.severity if ver.revocation else None),
+            operation="new_install",
+            installed_intact=True,
+        )
+        return decision.allowed
+
+    if requested_version is not None:
+        exact = next((v for v in v3_mod.versions if v.version == requested_version), None)
+        if exact is None or not _eligible(exact):
+            return None
+        return exact
+
+    eligible = [v for v in v3_mod.versions if _eligible(v)]
+    if not eligible:
+        return None
+    return max(eligible, key=lambda v: semver_sort_key(v.version))
+
+
 @router.post(
     "/install/registry",
     response_model=WorkshopModuleMutationResponse,
@@ -677,46 +742,77 @@ def workshop_install_registry(
     payload: RegistryInstallRequest,
     progress: TrackArchiveInstall = None,
 ) -> WorkshopModuleMutationResponse:
-    """Install one exact candidate selected from a trusted Registry.
+    """Install one exact candidate selected from a trusted Registry (v3 verified index or v1 fallback).
 
     安装从可信 Registry 中选出的精确候选版本。
     """
 
     archive_path: Path | None = None
     try:
-        result = get_workshop_registry_client().refresh()
-        module = _find_registry_module(
-            result.index,
-            payload.module_id,
+        v3_store = _get_v3_registry_store()
+        v3_cached = _load_or_bootstrap_v3_catalog(v3_store)
+        v3_module = (
+            next((m for m in v3_cached.index.modules if m.module_id == payload.module_id), None)
+            if v3_cached is not None
+            else None
         )
-        if module is None:
-            raise WorkshopInstallError(
-                "Workshop module is not present in the Registry"
+        if v3_module is not None:
+            v3_candidate = _select_v3_install_candidate(
+                v3_module,
+                ledger_is_revoked=v3_store.ledger.is_revoked,
+                requested_version=payload.version,
             )
-        candidate = select_install_candidate(
-            result.index,
-            payload.module_id,
-            lumina_version=LUMINA_VERSION,
-            workshop_api_version=WORKSHOP_API_VERSION,
-            requested_version=payload.version,
-        )
-        if candidate is None:
-            raise WorkshopInstallError(
-                "No compatible installable Workshop version is available"
+            if v3_candidate is None:
+                raise WorkshopInstallError(
+                    "No compatible unrevoked Workshop v3 version is available"
+                )
+            archive_path = _download_registry_package_with_retry(
+                v3_candidate,  # type: ignore[arg-type]
+                module_id=payload.module_id,
+                progress=progress,
             )
-        archive_path = _download_registry_package_with_retry(
-            candidate,
-            module_id=payload.module_id,
-            progress=progress,
-        )
-        if progress is not None:
-            progress.stage("installing")
-        state = get_workshop_installer().install_candidate(
-            archive_path,
-            source="registry",
-            source_repository=module.repository,
-            official=module.official,
-        )
+            if progress is not None:
+                progress.stage("installing")
+            state = get_workshop_installer().install_candidate(
+                archive_path,
+                source="registry",
+                source_repository=v3_module.repository,
+                official=v3_module.official,
+            )
+        else:
+            result = get_workshop_registry_client().refresh()
+            module = _find_registry_module(
+                result.index,
+                payload.module_id,
+            )
+            if module is None:
+                raise WorkshopInstallError(
+                    "Workshop module is not present in the Registry"
+                )
+            candidate = select_install_candidate(
+                result.index,
+                payload.module_id,
+                lumina_version=LUMINA_VERSION,
+                workshop_api_version=WORKSHOP_API_VERSION,
+                requested_version=payload.version,
+            )
+            if candidate is None:
+                raise WorkshopInstallError(
+                    "No compatible installable Workshop version is available"
+                )
+            archive_path = _download_registry_package_with_retry(
+                candidate,
+                module_id=payload.module_id,
+                progress=progress,
+            )
+            if progress is not None:
+                progress.stage("installing")
+            state = get_workshop_installer().install_candidate(
+                archive_path,
+                source="registry",
+                source_repository=module.repository,
+                official=module.official,
+            )
     except WorkshopRegistryError as exc:
         _raise_workshop_http_error(
             event="workshop_module_install_failed",
@@ -961,6 +1057,27 @@ def workshop_rollback_module(
     module_id: str,
 ) -> WorkshopModuleMutationResponse:
     installer = get_workshop_installer()
+    existing = installer.get(module_id)
+    if existing is not None and existing.previous_version is not None:
+        target_version = existing.previous_version
+        target_root = installer.version_path(module_id, target_version)
+        is_v3_target = _load_installed_v3_manifest(target_root) is not None
+        if is_v3_target:
+            _verify_v3_runtime_status(
+                existing,
+                module_id=module_id,
+                version=target_version,
+                installer=installer,
+                operation="rollback_reinstall",
+            )
+        else:
+            _verify_registry_runtime_status(
+                existing,
+                module_id=module_id,
+                version=target_version,
+                installer=installer,
+                operation="rollback_reinstall",
+            )
     state = _run_install_mutation(
         event="workshop_module_rollback_failed",
         module_id=module_id,
@@ -1288,56 +1405,180 @@ def _verify_runtime_token(
         )
 
 
+def _find_trusted_local_archive(asset_name: str, module_id: str, version: str) -> Path | None:
+    archive_dir_raw = os.getenv("LUMINA_WORKSHOP_TRUSTED_ARCHIVES_DIR", "").strip()
+    if not archive_dir_raw:
+        return None
+    archive_dir = Path(archive_dir_raw)
+    if not archive_dir.is_dir():
+        return None
+    for name in (asset_name, f"{module_id}-{version}.lumina-workshop"):
+        candidate = archive_dir / name
+        if candidate.is_file() and not candidate.is_symlink():
+            return candidate
+    return None
+
+
+def _try_reconcile_legacy_integrity(
+    active_installer: WorkshopInstaller,
+    state: InstalledModuleState,
+    *,
+    module_id: str,
+    version: str,
+    registry_version: RegistryVersion | None,
+) -> bool:
+    """Reconcile a pre-v3 installed directory against a trusted archive without trusting disk files."""
+
+    if state.source == "registry":
+        if registry_version is None:
+            return False
+        manifest_path = active_installer.version_path(module_id, version) / "manifest.json"
+        if not manifest_path.is_file() or manifest_path.is_symlink():
+            return False
+        try:
+            manifest_digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+        except OSError:
+            return False
+        if manifest_digest != registry_version.manifest_sha256:
+            return False
+
+        local_archive = _find_trusted_local_archive(
+            registry_version.asset_name,
+            module_id,
+            version,
+        )
+        if local_archive is not None:
+            return active_installer.reconcile_legacy_integrity_from_archive(
+                module_id,
+                version,
+                local_archive,
+                expected_package_sha256=registry_version.sha256,
+                expected_manifest_sha256=registry_version.manifest_sha256,
+            )
+
+        downloaded_path: Path | None = None
+        try:
+            downloaded_path = download_registry_package(registry_version)
+            return active_installer.reconcile_legacy_integrity_from_archive(
+                module_id,
+                version,
+                downloaded_path,
+                expected_package_sha256=registry_version.sha256,
+                expected_manifest_sha256=registry_version.manifest_sha256,
+            )
+        except (WorkshopReleaseError, WorkshopPackageError, httpx.HTTPError, OSError):
+            return False
+        finally:
+            if downloaded_path is not None:
+                downloaded_path.unlink(missing_ok=True)
+
+    if state.source == "seed":
+        try:
+            seed_dir = get_asset_path("workshop-seeds")
+        except FileNotFoundError:
+            return False
+        seed_archive = seed_dir / f"{module_id}-{version}.lumina-workshop"
+        if seed_archive.is_file() and not seed_archive.is_symlink():
+            return active_installer.reconcile_legacy_integrity_from_archive(
+                module_id,
+                version,
+                seed_archive,
+            )
+    return False
+
+
 def _verify_registry_runtime_status(
     state: InstalledModuleState,
     *,
     module_id: str,
     version: str,
+    installer: WorkshopInstaller | None = None,
+    operation: str = "run_existing",
 ) -> None:
-    if state.source != "registry":
-        return
-    try:
-        result = get_workshop_registry_client().refresh()
-        if not result.verified:
-            raise WorkshopRegistryError(
-                "Workshop Registry result is not verified"
+    active_installer = installer or get_workshop_installer()
+    registry_result: RegistryRefreshResult | None = None
+    registry_version: RegistryVersion | None = None
+
+    if state.source == "registry":
+        try:
+            registry_result = get_workshop_registry_client().refresh()
+            if not registry_result.verified:
+                raise WorkshopRegistryError(
+                    "Workshop Registry result is not verified"
+                )
+        except (WorkshopRegistryError, OSError) as exc:
+            _raise_workshop_http_error(
+                event="workshop_module_runtime_failed",
+                exc=exc,
+                status_code=503,
+                detail="No trusted Creative Workshop catalog is available.",
+                module_id=module_id,
+                version=version,
             )
-    except (WorkshopRegistryError, OSError) as exc:
-        _raise_workshop_http_error(
-            event="workshop_module_runtime_failed",
-            exc=exc,
-            status_code=503,
-            detail="No trusted Creative Workshop catalog is available.",
+        module = _find_registry_module(registry_result.index, module_id)
+        registry_version = (
+            next(
+                (
+                    candidate
+                    for candidate in module.versions
+                    if candidate.version == version
+                ),
+                None,
+            )
+            if module is not None
+            else None
+        )
+
+    if active_installer.get_version_integrity_record(module_id, version) is None:
+        _try_reconcile_legacy_integrity(
+            active_installer,
+            state,
             module_id=module_id,
             version=version,
+            registry_version=registry_version,
         )
-    module = _find_registry_module(result.index, module_id)
-    registry_version = (
-        next(
-            (
-                candidate
-                for candidate in module.versions
-                if candidate.version == version
-            ),
-            None,
-        )
-        if module is not None
-        else None
-    )
-    if registry_version is not None and (
-        registry_version.state == "blocked"
-        or registry_version.revocation is not None
-    ):
+
+    installed_intact = active_installer.verify_version_integrity(module_id, version)
+    if not installed_intact:
         _raise_workshop_http_error(
             event="workshop_module_runtime_failed",
             exc=WorkshopInstallError(
-                "Workshop module version is blocked"
+                "Workshop module files failed integrity verification"
             ),
             status_code=409,
-            detail="The Workshop module version is blocked.",
+            detail="The Workshop module files failed integrity verification.",
             module_id=module_id,
             version=version,
         )
+    if state.source != "registry":
+        return
+    if registry_version is not None:
+        decision = evaluate_workshop_version_policy(
+            state=registry_version.state,
+            revocation_reason_code=(
+                registry_version.revocation.reason_code
+                if registry_version.revocation is not None
+                else None
+            ),
+            revocation_severity=(
+                registry_version.revocation.severity
+                if registry_version.revocation is not None
+                else None
+            ),
+            operation=operation,
+            installed_intact=installed_intact,
+        )
+        if not decision.allowed:
+            _raise_workshop_http_error(
+                event="workshop_module_runtime_failed",
+                exc=WorkshopInstallError(
+                    "Workshop module version is blocked"
+                ),
+                status_code=409,
+                detail="The Workshop module version is blocked.",
+                module_id=module_id,
+                version=version,
+            )
 
 
 @router.post(
@@ -1648,3 +1889,837 @@ def workshop_module_public_asset(
         media_type=media_type,
         headers=_PUBLIC_ASSET_HEADERS,
     )
+
+
+_V3_MIME_OVERRIDES: dict[str, str] = {
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".wasm": "application/wasm",
+    ".glb": "model/gltf-binary",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
+
+_LOCAL_DEV_DIRS: dict[str, Path] = {}
+
+
+def register_v3_local_dev_dir(dev_id: str, directory: Path) -> None:
+    """Register a local development folder for Workshop v3 hot-reload (dev mode only)."""
+
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{1,63}", dev_id):
+        raise ValueError("Invalid local dev id")
+    resolved = Path(directory).resolve()
+    if not resolved.is_dir():
+        raise ValueError("Local dev path must be an existing directory")
+    _LOCAL_DEV_DIRS[dev_id] = resolved
+
+
+def _resolve_safe_subpath(root: Path, rel_path: str) -> Path | None:
+    if not rel_path or rel_path.startswith("/") or "\\" in rel_path:
+        return None
+    parts = [p for p in rel_path.split("/") if p]
+    if not parts or any(p in {".", ".."} for p in parts):
+        return None
+    resolved_root = root.resolve()
+    candidate = (resolved_root / Path(*parts)).resolve()
+    try:
+        candidate.relative_to(resolved_root)
+    except ValueError:
+        return None
+    if not candidate.is_file() or candidate.is_symlink():
+        return None
+    return candidate
+
+
+def _v3_media_type(path: Path) -> str:
+    return _V3_MIME_OVERRIDES.get(
+        path.suffix.lower(),
+        mimetypes.guess_type(path.name)[0] or "application/octet-stream",
+    )
+
+
+def _get_v3_registry_store() -> WorkshopV3RegistryStore:
+    cache_dir = Path(get_workshop_data_dir()) / "v3-registry"
+    client = get_workshop_registry_client()
+    keys = getattr(client, "_keys", None)
+    if keys is None:
+        keys = load_registry_keys(get_asset_path("workshop-registry/keys.json"))
+    return WorkshopV3RegistryStore(keys=keys, cache_dir=cache_dir)
+
+
+def _load_or_bootstrap_v3_catalog(
+    store: WorkshopV3RegistryStore,
+) -> V3RegistryLoadResult | None:
+    """Load verified cached v3 catalog, ingesting newer configured/bundled signed snapshots when present."""
+
+    cached = store.load_cached()
+
+    seed_candidates: list[tuple[Path, Path]] = []
+    env_snapshot = os.getenv("LUMINA_WORKSHOP_V3_SNAPSHOT_PATH", "").strip()
+    if env_snapshot:
+        idx_path = Path(env_snapshot)
+        sig_env = os.getenv("LUMINA_WORKSHOP_V3_SIGNATURE_PATH", "").strip()
+        sig_path = Path(sig_env) if sig_env else idx_path.with_suffix(".sig")
+        seed_candidates.append((idx_path, sig_path))
+
+    try:
+        bundled_idx = Path(get_asset_path("workshop-registry/registry-v3.json"))
+        bundled_sig = Path(get_asset_path("workshop-registry/registry-v3.sig"))
+        seed_candidates.append((bundled_idx, bundled_sig))
+    except FileNotFoundError:
+        pass
+
+    for idx_path, sig_path in seed_candidates:
+        if not (idx_path.is_file() and sig_path.is_file()):
+            continue
+        raw_bytes = idx_path.read_bytes()
+        if cached is not None:
+            try:
+                parsed = json.loads(raw_bytes.decode("utf-8"))
+                cand_seq = int(parsed.get("sequence", -1)) if isinstance(parsed, dict) else -1
+            except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError):
+                cand_seq = -1
+            if cand_seq <= cached.index.sequence:
+                continue
+        return store.ingest_signed_snapshot(
+            index_bytes=raw_bytes,
+            signature_bytes=sig_path.read_bytes(),
+            source="bundled",
+        )
+    return cached
+
+
+def _inspect_installed_v3_manifest(module_root: Path) -> tuple[WorkshopManifestV3 | None, bool]:
+    """Load an installed v3 manifest.
+
+    Returns ``(manifest, is_non_v3_valid)`` so callers can distinguish a valid
+    legacy v1/v2 module (skip) from a corrupted/truncated v3 manifest (MUST keep
+    the installer's recorded version floor with ``intact=False``).
+    """
+
+    manifest_path = module_root / "manifest.json"
+    if not manifest_path.is_file() or manifest_path.is_symlink():
+        return None, False
+    try:
+        raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None, False
+    if not isinstance(raw, dict):
+        return None, False
+    if raw.get("manifestVersion") != WORKSHOP_V3_MANIFEST_VERSION:
+        # Only skip when the manifest actually passes legacy v1/v2 model validation;
+        # empty `{}` or malformed/field-missing JSON objects MUST be treated as corrupted.
+        try:
+            parse_workshop_manifest(raw)
+        except (ValidationError, ValueError):
+            return None, False
+        return None, True
+    try:
+        return WorkshopManifestV3.model_validate(raw), False
+    except ValidationError:
+        return None, False
+
+
+def _load_installed_v3_manifest(module_root: Path) -> WorkshopManifestV3 | None:
+    manifest, _ = _inspect_installed_v3_manifest(module_root)
+    return manifest
+
+
+def _collect_installed_v3_snapshots(
+    installer: WorkshopInstaller,
+) -> dict[str, InstalledV3Snapshot]:
+    snapshots: dict[str, InstalledV3Snapshot] = {}
+    for state in installer.list():
+        version = state.active_version
+        if not version:
+            continue
+        module_root = installer.version_path(state.module_id, version)
+        manifest, is_non_v3_valid = _inspect_installed_v3_manifest(module_root)
+        if is_non_v3_valid:
+            continue
+        record = installer.get_version_integrity_record(state.module_id, version)
+        if manifest is None:
+            # Corrupted/truncated/missing manifest.json: preserve installer's
+            # recorded version floor with intact=False to block downgrade offers.
+            snapshots[state.module_id] = InstalledV3Snapshot(
+                module_id=state.module_id,
+                version=version,
+                source=state.source,
+                enabled=state.enabled,
+                intact=False,
+                package_sha256=str(record.get("packageSha256", "")) if record else "",
+                manifest_sha256=str(record.get("manifestSha256", "")) if record else "",
+                hardware_models=(),
+                last_verified_at=None,
+            )
+            continue
+        intact = installer.verify_version_integrity(state.module_id, version)
+        hw_models = (
+            manifest.hardware_match.device_models
+            if manifest.hardware_match is not None
+            else ()
+        )
+        snapshots[state.module_id] = InstalledV3Snapshot(
+            module_id=state.module_id,
+            version=version,
+            source=state.source,
+            enabled=state.enabled,
+            intact=intact,
+            package_sha256=str(record.get("packageSha256", "")) if record else "",
+            manifest_sha256=str(record.get("manifestSha256", "")) if record else "",
+            hardware_models=hw_models,
+            required_capabilities=manifest.required_capabilities,
+            entry=manifest.entry,
+            last_verified_at=None,
+        )
+    return snapshots
+
+
+def _verify_v3_runtime_status(
+    state: InstalledModuleState,
+    *,
+    module_id: str,
+    version: str,
+    installer: WorkshopInstaller,
+    operation: str = "run_existing",
+) -> dict[str, object]:
+    record = installer.get_version_integrity_record(module_id, version)
+    intact = installer.verify_version_integrity(module_id, version)
+    if not intact or record is None:
+        raise HTTPException(
+            status_code=409,
+            detail="Workshop v3 module failed file integrity verification.",
+        )
+
+    store = _get_v3_registry_store()
+    try:
+        cached = _load_or_bootstrap_v3_catalog(store)
+    except WorkshopRegistryError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    try:
+        rev = store.ledger.is_revoked(module_id, version)
+    except WorkshopRegistryError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    if rev is not None:
+        decision = evaluate_workshop_version_policy(
+            state="blocked",
+            revocation_reason_code=str(rev.get("reasonCode") or ""),
+            revocation_severity=str(rev.get("severity") or ""),
+            operation=operation,
+            installed_intact=intact,
+        )
+        if not decision.allowed:
+            raise HTTPException(
+                status_code=409,
+                detail="Workshop v3 module version is revoked.",
+            )
+
+    local_dev_enabled = os.getenv("LUMINA_WORKSHOP_LOCAL_DEV", "").strip() == "1"
+    if state.source != "registry":
+        if not local_dev_enabled:
+            raise HTTPException(
+                status_code=403,
+                detail="Unsigned local Workshop v3 packages are blocked in production mode.",
+            )
+        return record
+
+    if cached is None:
+        raise HTTPException(
+            status_code=403,
+            detail="No verified Workshop v3 catalog is available to authorize same-origin execution.",
+        )
+    mod = next((m for m in cached.index.modules if m.module_id == module_id), None)
+    reg_ver = (
+        next((v for v in mod.versions if v.version == version), None)
+        if mod is not None
+        else None
+    )
+    if reg_ver is None:
+        raise HTTPException(
+            status_code=403,
+            detail="Workshop v3 module version is not authorized by the verified catalog.",
+        )
+    if (
+        reg_ver.sha256 != record.get("packageSha256")
+        or reg_ver.manifest_sha256 != record.get("manifestSha256")
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Workshop v3 module package digest does not match verified catalog.",
+        )
+    # Cross-check on-disk manifest.json and cached trusted archive directly against signed catalog digests.
+    if not installer.verify_version_integrity(
+        module_id,
+        version,
+        expected_manifest_sha256=reg_ver.manifest_sha256,
+        expected_package_sha256=reg_ver.sha256,
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Workshop v3 module files do not match signed catalog digests.",
+        )
+    decision = evaluate_workshop_version_policy(
+        state=reg_ver.state,
+        revocation_reason_code=(
+            reg_ver.revocation.reason_code if reg_ver.revocation else None
+        ),
+        revocation_severity=(
+            reg_ver.revocation.severity if reg_ver.revocation else None
+        ),
+        operation=operation,
+        installed_intact=intact,
+    )
+    if not decision.allowed:
+        raise HTTPException(
+            status_code=409,
+            detail="Workshop v3 module version is blocked.",
+        )
+    return record
+
+
+@router.get("/v3/modules/{module_id}/{version}/assets/{asset_path:path}")
+def workshop_v3_module_asset(
+    module_id: str,
+    version: str,
+    asset_path: str,
+) -> Response:
+    """Serve multi-file Workshop v3 same-origin ES module & static assets (strictly v3 manifest only)."""
+
+    installer = get_workshop_installer()
+    state = _require_runtime_state(
+        installer,
+        module_id,
+        version,
+        require_enabled=True,
+    )
+    module_root = installer.version_path(module_id, version)
+    manifest = _load_installed_v3_manifest(module_root)
+    if manifest is None:
+        raise HTTPException(
+            status_code=403,
+            detail="Legacy v1/v2 sandbox packages cannot be served from Workshop v3 asset routes.",
+        )
+
+    record = _verify_v3_runtime_status(
+        state,
+        module_id=module_id,
+        version=version,
+        installer=installer,
+    )
+    candidate = _resolve_safe_subpath(module_root, asset_path)
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="Workshop v3 asset not found.")
+
+    rel_posix = candidate.relative_to(module_root.resolve()).as_posix()
+    verified_files = record.get("files")
+    if not isinstance(verified_files, dict) or rel_posix not in verified_files:
+        raise HTTPException(
+            status_code=404,
+            detail="Workshop v3 asset is not part of the verified package manifest.",
+        )
+
+    asset_bytes = candidate.read_bytes()
+    if hashlib.sha256(asset_bytes).hexdigest() != verified_files[rel_posix]:
+        raise HTTPException(
+            status_code=409,
+            detail="Workshop v3 asset digest failed verification before serving.",
+        )
+
+    return Response(
+        content=asset_bytes,
+        media_type=_v3_media_type(candidate),
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+def _compute_local_dev_fingerprint(root: Path) -> str:
+    hasher = hashlib.sha256()
+    resolved = root.resolve()
+    for path in sorted(resolved.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        rel = path.relative_to(resolved).as_posix()
+        stat_res = path.stat()
+        hasher.update(f"{rel}:{stat_res.st_size}:{stat_res.st_mtime_ns}\n".encode("utf-8"))
+    return hasher.hexdigest()
+
+
+@router.post("/v3/local-dev/register")
+def workshop_v3_local_dev_register(payload: dict[str, object]) -> dict[str, object]:
+    """Explicitly register a local development plugin directory when LUMINA_WORKSHOP_LOCAL_DEV=1."""
+
+    if os.getenv("LUMINA_WORKSHOP_LOCAL_DEV", "").strip() != "1":
+        raise HTTPException(
+            status_code=403,
+            detail="Workshop local development mode is disabled.",
+        )
+    dev_id = payload.get("dev_id")
+    directory = payload.get("directory")
+    if not isinstance(dev_id, str) or not isinstance(directory, str):
+        raise HTTPException(status_code=422, detail="dev_id and directory are required.")
+    try:
+        register_v3_local_dev_dir(dev_id, Path(directory))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    root = _LOCAL_DEV_DIRS[dev_id]
+    return {
+        "dev_id": dev_id,
+        "fingerprint": _compute_local_dev_fingerprint(root),
+        "entry_url": f"/api/workshop/v1/v3/local-dev/{quote(dev_id, safe='')}/assets/index.js",
+    }
+
+
+@router.get("/v3/local-dev/{dev_id}/version")
+def workshop_v3_local_dev_version(dev_id: str) -> dict[str, object]:
+    """Return a real file-change fingerprint for local-dev hot reload polling."""
+
+    if os.getenv("LUMINA_WORKSHOP_LOCAL_DEV", "").strip() != "1":
+        raise HTTPException(
+            status_code=403,
+            detail="Workshop local development mode is disabled.",
+        )
+    root = _LOCAL_DEV_DIRS.get(dev_id)
+    if root is None:
+        raise HTTPException(status_code=404, detail="Local dev module not registered.")
+    return {
+        "dev_id": dev_id,
+        "fingerprint": _compute_local_dev_fingerprint(root),
+    }
+
+
+@router.get("/v3/local-dev/{dev_id}/assets/{asset_path:path}")
+def workshop_v3_local_dev_asset(
+    dev_id: str,
+    asset_path: str,
+) -> Response:
+    """Serve arbitrary local development plugin folder assets ONLY when local dev mode is enabled."""
+
+    if os.getenv("LUMINA_WORKSHOP_LOCAL_DEV", "").strip() != "1":
+        raise HTTPException(
+            status_code=403,
+            detail="Workshop local development mode is disabled.",
+        )
+    root = _LOCAL_DEV_DIRS.get(dev_id)
+    if root is None:
+        raise HTTPException(status_code=404, detail="Local dev module not registered.")
+    candidate = _resolve_safe_subpath(root, asset_path)
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="Local dev asset not found.")
+    return Response(
+        content=candidate.read_bytes(),
+        media_type=_v3_media_type(candidate),
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@router.post("/v3/catalog/ingest")
+def workshop_v3_catalog_ingest(payload: dict[str, object]) -> dict[str, object]:
+    """Verify and ingest a signed Workshop v3 catalog snapshot into the monotonic store."""
+
+    index_json = payload.get("index_json")
+    signature_json = payload.get("signature_json")
+    if not isinstance(index_json, str) or not isinstance(signature_json, str):
+        raise HTTPException(
+            status_code=422,
+            detail="index_json and signature_json strings are required.",
+        )
+    store = _get_v3_registry_store()
+    try:
+        result = store.ingest_signed_snapshot(
+            index_bytes=index_json.encode("utf-8"),
+            signature_bytes=signature_json.encode("utf-8"),
+            source="remote",
+        )
+    except WorkshopRegistryError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {
+        "verified": result.verified,
+        "sequence": result.index.sequence,
+        "last_verified_at": result.last_verified_at,
+        "source": result.source,
+    }
+
+
+@router.get("/v3/catalog")
+def workshop_v3_catalog() -> dict[str, object]:
+    """Return the verified signed v3 catalog (merged with effective ledger revocations) & local installed snapshots.
+
+    Web clients MUST download this generic catalog and perform exact ``device_model``
+    matching locally so hardware identifiers never leave the device.
+    """
+
+    installer = get_workshop_installer()
+    store = _get_v3_registry_store()
+    try:
+        cached = _load_or_bootstrap_v3_catalog(store)
+        effective_revocations = store.ledger.list_revocations()
+        merged_index = (
+            merge_index_with_revocations(cached.index, store.ledger)
+            if cached is not None
+            else None
+        )
+    except WorkshopRegistryError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    installed_map = _collect_installed_v3_snapshots(installer)
+    return {
+        "verified": cached.verified if cached else False,
+        "last_verified_at": cached.last_verified_at if cached else None,
+        "host_native_api": HOST_NATIVE_API_VERSION,
+        "host_lumina_version": LUMINA_VERSION,
+        "index": merged_index,
+        "effective_revocations": effective_revocations,
+        "installed": {
+            mod_id: {
+                "module_id": snap.module_id,
+                "version": snap.version,
+                "source": snap.source,
+                "enabled": snap.enabled,
+                "intact": snap.intact,
+                "package_sha256": snap.package_sha256,
+                "manifest_sha256": snap.manifest_sha256,
+                "hardware_models": list(snap.hardware_models),
+                "required_capabilities": list(snap.required_capabilities),
+                "entry": snap.entry,
+                "last_verified_at": snap.last_verified_at,
+            }
+            for mod_id, snap in installed_map.items()
+        },
+    }
+
+
+@router.post("/v3/hardware-match")
+def workshop_v3_hardware_match(payload: dict[str, object]) -> dict[str, object]:
+    """Return neutral, deterministically sorted v3 plugin candidates for an identified device_model."""
+
+    device_model = payload.get("device_model")
+    if (
+        not isinstance(device_model, str)
+        or len(device_model) > 64
+        or DEVICE_MODEL_PATTERN.fullmatch(device_model) is None
+    ):
+        raise HTTPException(status_code=422, detail="Invalid device_model identifier.")
+
+    plugin_id_hint_raw = payload.get("plugin_id_hint")
+    plugin_id_hint: str | None = None
+    if plugin_id_hint_raw is not None:
+        if (
+            not isinstance(plugin_id_hint_raw, str)
+            or len(plugin_id_hint_raw) > 96
+            or PLUGIN_ID_HINT_PATTERN.fullmatch(plugin_id_hint_raw) is None
+        ):
+            raise HTTPException(status_code=422, detail="Invalid plugin_id_hint.")
+        plugin_id_hint = plugin_id_hint_raw
+
+    platform = payload.get("platform")
+    platform_str = platform if isinstance(platform, str) and platform in {"darwin", "win32", "linux", "web"} else "darwin"
+    online = bool(payload.get("online", True))
+
+    installer = get_workshop_installer()
+    store = _get_v3_registry_store()
+    try:
+        cached = _load_or_bootstrap_v3_catalog(store)
+    except WorkshopRegistryError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    installed_map = _collect_installed_v3_snapshots(installer)
+    try:
+        candidates = match_hardware_candidates(
+            device_model=device_model,
+            plugin_id_hint=plugin_id_hint,
+            index=cached.index if cached else None,
+            installed=installed_map,
+            ledger=store.ledger,
+            platform=platform_str,
+            host_native_api=HOST_NATIVE_API_VERSION,
+            host_lumina_version=LUMINA_VERSION,
+            online=online,
+            last_verified_at=cached.last_verified_at if cached else None,
+        )
+    except WorkshopRegistryError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {
+        "device_model": device_model,
+        "last_verified_at": cached.last_verified_at if cached else None,
+        "candidates": [
+            {
+                "module_id": c.module_id,
+                "publisher": c.publisher,
+                "name": {"zh-CN": c.name_zh, "en-US": c.name_en},
+                "summary": {"zh-CN": c.summary_zh, "en-US": c.summary_en},
+                "version": c.version,
+                "installed": c.installed,
+                "installed_version": c.installed_version,
+                "enabled": c.enabled,
+                "update_required": c.update_required,
+                "same_context_code_warning": c.same_context_code_warning,
+                "required_capabilities": list(c.required_capabilities),
+                "device_hint_match": c.device_hint_match,
+                "action": c.action,
+                "last_verified_at": c.last_verified_at,
+            }
+            for c in candidates
+        ],
+    }
+
+
+_V3_STORAGE_LOCKS_GUARD = threading.Lock()
+_V3_STORAGE_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _v3_storage_lock(module_id: str) -> threading.Lock:
+    with _V3_STORAGE_LOCKS_GUARD:
+        lock = _V3_STORAGE_LOCKS.get(module_id)
+        if lock is None:
+            lock = threading.Lock()
+            _V3_STORAGE_LOCKS[module_id] = lock
+        return lock
+
+
+def _v3_storage_file(module_id: str) -> Path:
+    installer = get_workshop_installer()
+    root = installer.project_data_path(module_id)
+    root.mkdir(parents=True, exist_ok=True)
+    return root / "v3-storage.json"
+
+
+def _read_v3_storage_map(module_id: str) -> dict[str, object]:
+    path = _v3_storage_file(module_id)
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Workshop module storage file is corrupted; original file preserved.",
+        ) from exc
+    if not isinstance(raw, dict):
+        raise HTTPException(
+            status_code=500,
+            detail="Workshop module storage file has invalid root type; original file preserved.",
+        )
+    return raw
+
+
+def _write_v3_storage_map(module_id: str, data: dict[str, object]) -> None:
+    path = _v3_storage_file(module_id)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    encoded = json.dumps(data, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    try:
+        with tmp.open("wb") as handle:
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+@router.get("/v3/storage/{module_id}/{key}")
+def workshop_v3_storage_get(module_id: str, key: str) -> dict[str, object]:
+    if not re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", key):
+        raise HTTPException(status_code=422, detail="Invalid storage key.")
+    try:
+        with _v3_storage_lock(module_id):
+            data = _read_v3_storage_map(module_id)
+    except WorkshopInstallError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"key": key, "value": data.get(key)}
+
+
+@router.put("/v3/storage/{module_id}/{key}")
+def workshop_v3_storage_set(
+    module_id: str,
+    key: str,
+    payload: dict[str, object],
+) -> dict[str, object]:
+    if not re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", key):
+        raise HTTPException(status_code=422, detail="Invalid storage key.")
+    try:
+        with _v3_storage_lock(module_id):
+            data = _read_v3_storage_map(module_id)
+            data[key] = payload.get("value")
+            _write_v3_storage_map(module_id, data)
+    except WorkshopInstallError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"key": key, "saved": True}
+
+
+@router.delete("/v3/storage/{module_id}/{key}")
+def workshop_v3_storage_delete(module_id: str, key: str) -> dict[str, object]:
+    if not re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", key):
+        raise HTTPException(status_code=422, detail="Invalid storage key.")
+    try:
+        with _v3_storage_lock(module_id):
+            data = _read_v3_storage_map(module_id)
+            data.pop(key, None)
+            _write_v3_storage_map(module_id, data)
+    except WorkshopInstallError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"key": key, "deleted": True}
+
+
+def _v3_materials_root() -> Path:
+    root = Path(get_workshop_data_dir()) / "v3-materials"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _validate_v3_material_id(material_id: str) -> str:
+    if not re.fullmatch(r"[a-zA-Z0-9._-]{1,96}", material_id):
+        raise HTTPException(status_code=422, detail="Invalid materialId.")
+    return material_id
+
+
+@router.get("/v3/materials")
+def workshop_v3_materials_list() -> dict[str, object]:
+    root = _v3_materials_root()
+    items: list[dict[str, object]] = []
+    for path in sorted(root.glob("*.json")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                items.append(raw)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+    return {"materials": items}
+
+
+@router.post("/v3/materials/{material_id}")
+def workshop_v3_materials_save(
+    material_id: str,
+    payload: dict[str, object],
+) -> dict[str, object]:
+    safe_id = _validate_v3_material_id(material_id)
+    name = payload.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise HTTPException(status_code=422, detail="Material payload requires a non-empty name.")
+    reflectance = payload.get("reflectance")
+    if reflectance is not None:
+        if not isinstance(reflectance, list) or any(
+            isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0
+            for v in reflectance
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="Material reflectance entries must be finite non-negative numbers.",
+            )
+
+    root = _v3_materials_root()
+    target = root / f"{safe_id}.json"
+    backup_key: str | None = None
+    if target.is_file():
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + f"-{time.time_ns() % 1_000_000:06d}"
+        hist_dir = root / ".history" / safe_id
+        hist_dir.mkdir(parents=True, exist_ok=True)
+        hist_file = hist_dir / f"{stamp}.json"
+        prior_bytes = target.read_bytes()
+        tmp_hist = hist_file.with_suffix(".tmp")
+        with tmp_hist.open("wb") as handle:
+            handle.write(prior_bytes)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_hist, hist_file)
+        backup_key = f".history/{safe_id}/{stamp}.json"
+
+    record = dict(payload)
+    record["id"] = safe_id
+    encoded = json.dumps(record, ensure_ascii=False, sort_keys=True, indent=2).encode("utf-8")
+    tmp = target.with_suffix(".tmp")
+    with tmp.open("wb") as handle:
+        handle.write(encoded)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, target)
+    return {"materialId": safe_id, "backupKey": backup_key}
+
+
+@router.get("/v3/materials/{material_id}/backups")
+def workshop_v3_materials_backups(material_id: str) -> dict[str, object]:
+    safe_id = _validate_v3_material_id(material_id)
+    hist_dir = _v3_materials_root() / ".history" / safe_id
+    backups: list[dict[str, object]] = []
+    if hist_dir.is_dir():
+        for path in sorted(hist_dir.glob("*.json")):
+            if not path.is_file() or path.is_symlink():
+                continue
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    backups.append(
+                        {
+                            "materialId": safe_id,
+                            "backupKey": f".history/{safe_id}/{path.name}",
+                            "savedAt": path.stem,
+                            "data": data,
+                        }
+                    )
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                continue
+    return {"backups": backups}
+
+
+def _srgb_to_linear_channel(val: float) -> float:
+    c = max(0.0, min(1.0, val / 255.0))
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def _linear_to_srgb_channel(val: float) -> float:
+    c = max(0.0, min(1.0, val))
+    srgb = 12.92 * c if c <= 0.0031308 else 1.055 * (c ** (1.0 / 2.4)) - 0.055
+    return round(srgb * 255.0, 4)
+
+
+@router.post("/v3/optical/predict")
+def workshop_v3_optical_predict(payload: dict[str, object]) -> dict[str, object]:
+    """Two-flux Kubelka-Munk optical reflectance prediction for sRGB/linear reflectance samples."""
+
+    inputs = payload.get("inputs")
+    if not isinstance(inputs, list) or len(inputs) > 4096:
+        raise HTTPException(status_code=422, detail="inputs must be a bounded list of color samples.")
+
+    thickness_mm = payload.get("thicknessMm", 0.4)
+    if isinstance(thickness_mm, bool) or not isinstance(thickness_mm, (int, float)) or thickness_mm <= 0:
+        raise HTTPException(status_code=422, detail="thicknessMm must be a positive number.")
+    thickness = float(thickness_mm)
+
+    results: list[dict[str, float]] = []
+    for sample in inputs:
+        if not isinstance(sample, dict):
+            raise HTTPException(status_code=422, detail="Each optical sample must be an object.")
+        out_channels: dict[str, float] = {}
+        for ch in ("r", "g", "b"):
+            raw = sample.get(ch)
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                raise HTTPException(status_code=422, detail=f"Sample channel {ch} must be numeric.")
+            r_inf = max(1e-4, min(0.9999, _srgb_to_linear_channel(float(raw))))
+            # Kubelka-Munk K/S = (1 - R_inf)^2 / (2 * R_inf), finite-thickness reflectance over white backing (R_g = 0.92)
+            ks = ((1.0 - r_inf) ** 2) / (2.0 * r_inf)
+            s_coeff = 1.6  # nominal scattering per mm for translucent PLA
+            a = 1.0 + ks
+            b = (a * a - 1.0) ** 0.5
+            r_g = 0.92
+            exp_term = (2.0 * b * s_coeff * thickness)
+            # Bounded sinh/cosh for numerical stability
+            import math
+            sinh_bs = math.sinh(min(exp_term * 0.5, 20.0))
+            cosh_bs = math.cosh(min(exp_term * 0.5, 20.0))
+            denom = a * sinh_bs + b * cosh_bs - r_g * sinh_bs
+            r_pred = (r_g * (b * cosh_bs - a * sinh_bs) + sinh_bs) / max(denom, 1e-9)
+            out_channels[ch] = _linear_to_srgb_channel(r_pred)
+        results.append(out_channels)
+
+    return {
+        "modelVersion": "kubelka-munk-two-flux-v1",
+        "thicknessMm": thickness,
+        "predictions": results,
+    }

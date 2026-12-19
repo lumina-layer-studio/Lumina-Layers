@@ -179,11 +179,17 @@ def test_real_unhandled_exception_traceback_is_packaged(client, feedback_root: P
     assert client.get("/test-feedback-crash").status_code == 500
     assert client.post("/api/feedback/bug-report", json=_payload()).status_code == 200
     ticket = next(feedback_root.glob("*/*/ticket.json")).parent
+    records = []
     with zipfile.ZipFile(ticket / "backend-logs.zip") as archive:
-        records = [
-            json.loads(line) for name in archive.namelist()
-            for line in archive.read(name).decode("utf-8").splitlines()
-        ]
+        for name in archive.namelist():
+            for line in archive.read(name).decode("utf-8", errors="replace").splitlines():
+                # The archive includes the shared repo logs/ directory. Parallel
+                # test processes can interleave partial lines there; only this
+                # test's own record has to be intact.
+                try:
+                    records.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
     record = next(item for item in records if item.get("error_message") == marker)
     assert "Traceback" in record["exception"]
     assert "raise RuntimeError(marker)" in record["exception"]
@@ -254,7 +260,7 @@ def test_finalize_uses_the_installed_material_library(
     source = material_root / "selected-material" / "profile.json"
     source.parent.mkdir(parents=True)
     source.write_bytes(b"installed material profile")
-    monkeypatch.setattr(feedback_assembler, "MATERIALS_DIR", str(material_root), raising=False)
+    monkeypatch.setattr(feedback_assembler, "MATERIALS_DIR", str(material_root))
     monkeypatch.setenv("LUMINA_FEEDBACK_SERVER_URL", "off")
     ticket = tmp_path / "ticket"
     ticket.mkdir()

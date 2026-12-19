@@ -2078,6 +2078,25 @@ def run(ctx: dict) -> dict:
         ctx.setdefault("_hifi_timings", {})["glb_preview_s"] = time.perf_counter() - _t0
         return ctx
 
+    if ctx.get("workshop_form_plan") is not None and ctx.get("scene") is not None:
+        from uuid import uuid4
+        from core.pipeline.workshop_form_assembly import export_workshop_form_preview_glb
+        path = os.path.join(OUTPUT_DIR, f"workshop_form_{uuid4().hex}.glb")
+        try:
+            export_workshop_form_preview_glb(
+                ctx["scene"],
+                path,
+                preview_colors=ctx.get("preview_colors"),
+                valid_slot_names=ctx.get("slot_names") or ctx.get("valid_slot_names"),
+            )
+        except (OSError, ValueError, RuntimeError, TypeError):
+            if os.path.isfile(path):
+                os.unlink(path)
+            raise
+        ctx["glb_path"] = path
+        ctx.setdefault("_hifi_timings", {})["glb_preview_s"] = time.perf_counter() - _t0
+        return ctx
+
     reusable_glb_path = ctx.get("preview_glb_path")
     if (
         isinstance(reusable_glb_path, str)

@@ -10,6 +10,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+from helpers_fs import symlink_or_skip
 
 from api.material_seed import install_material_seed_if_needed
 from core.single_stage import material_files, material_library, material_package
@@ -251,10 +252,7 @@ def test_material_bundle_accepts_resolved_directory_alias(tmp_path: Path) -> Non
         archive.extractall(extracted)
         manifest = json.loads(archive.read("lumina_material_bundle.json"))
     alias = tmp_path / "alias"
-    try:
-        alias.symlink_to(extracted, target_is_directory=True)
-    except OSError:
-        pytest.skip("Directory symlink creation is unavailable")
+    symlink_or_skip(alias, extracted, target_is_directory=True)
 
     _verify_material_bundle_package(
         extracted_root=alias, package=manifest["packages"][0]
@@ -272,10 +270,7 @@ def test_material_bundle_still_rejects_stage_file_outside_root(tmp_path: Path) -
     stage_file = extracted / "materials/SeedBrand/seed-pla/stage_A_parameters.json"
     outside = tmp_path / "outside.json"
     stage_file.rename(outside)
-    try:
-        stage_file.symlink_to(outside)
-    except OSError:
-        pytest.skip("File symlink creation is unavailable")
+    symlink_or_skip(stage_file, outside)
 
     with pytest.raises(ValueError, match="inside the material directory"):
         _verify_material_bundle_package(
@@ -291,10 +286,7 @@ def test_material_seed_full_install_and_export_with_temp_directory_alias(
     canonical = tmp_path / "long-directory-name"
     canonical.mkdir()
     alias = tmp_path / "SHORT~1"
-    try:
-        alias.symlink_to(canonical, target_is_directory=True)
-    except OSError:
-        pytest.skip("Directory symlink creation is unavailable")
+    symlink_or_skip(alias, canonical, target_is_directory=True)
     monkeypatch.setattr(material_files, "TEMP_DIR", str(alias))
     seed_path = tmp_path / "seed.zip"
     seed_sha256 = _write_seed_archive(seed_path)
@@ -343,12 +335,12 @@ def test_material_bundle_copy_rejects_files_outside_canonical_material(
     if escape_kind == "sibling":
         relative_path = "outside/secret.json"
     else:
-        link = material_dir / "linked"
-        try:
-            link.symlink_to(outside if escape_kind == "directory_symlink" else outside / "secret.json",
-                            target_is_directory=escape_kind == "directory_symlink")
-        except OSError:
-            pytest.skip("Symlink creation is unavailable")
+        is_directory = escape_kind == "directory_symlink"
+        symlink_or_skip(
+            material_dir / "linked",
+            outside if is_directory else outside / "secret.json",
+            target_is_directory=is_directory,
+        )
         relative_path = "materials/brand/material/linked"
         if escape_kind == "directory_symlink":
             relative_path += "/secret.json"

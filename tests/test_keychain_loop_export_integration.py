@@ -29,6 +29,9 @@ from core.converter import generate_preview_cached
 from core.geometry_utils import keychain_loop_footprint
 from core.pipeline import s09_export_3mf, s11_glb_preview
 
+# Each case packages and re-reads a real 3MF: about 6 CPU-minutes, run in the slow tier.
+pytestmark = pytest.mark.slow
+
 ANGLES = (-90, -45, 0, 37, 45, 90, 180)
 PRESETS = ("top-center", "top-left", "top-right", "left-center", "right-center", "bottom-center")
 CONTRACT = json.loads((Path(__file__).parent / "fixtures/keychain_rotation_reference.json").read_text())

@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   convertPreview: vi.fn(),
   uploadModelSurface: vi.fn(),
   selectModelSurface: vi.fn(),
+  recomputeModelSurfaceCandidates: vi.fn(),
   fetchGradientGroups: vi.fn(),
   getGlbStatus: vi.fn(),
 }));
@@ -25,6 +26,7 @@ vi.mock("../../api/converter", async () => {
     convertPreview: mocks.convertPreview,
     uploadModelSurface: mocks.uploadModelSurface,
     selectModelSurface: mocks.selectModelSurface,
+    recomputeModelSurfaceCandidates: mocks.recomputeModelSurfaceCandidates,
     fetchGradientGroups: mocks.fetchGradientGroups,
     getGlbStatus: mocks.getGlbStatus,
   };
@@ -834,5 +836,220 @@ describe("model surface overlay store flow", () => {
     expect(state.downloadUrl).toBeNull();
     expect(state.threemfDiskPath).toBeNull();
     expect(state.palette).toEqual([]);
+  });
+
+  it("P1-8: discards stale 6-deg tolerance failure after 7-deg recompute succeeds", async () => {
+    useConverterStore.setState({
+      modelSurfaceEnabled: true,
+      modelSurfaceModelFileId: "model-file-race",
+      modelSurfaceFile: new File(["solid"], "race.stl"),
+      modelSurfaceCandidates: [],
+      modelSurfaceError: null,
+      error: null,
+    } as never);
+
+    let rejectDeg6!: (err: unknown) => void;
+    const deg6Promise = new Promise<{
+      status: string;
+      model_file_id: string;
+      angle_tolerance_deg: number;
+      plane_tolerance_mm: number;
+      surface_candidates: Array<{ id: string }>;
+    }>((_resolve, reject) => {
+      rejectDeg6 = reject;
+    });
+    const deg7 = deferred<{
+      status: string;
+      model_file_id: string;
+      angle_tolerance_deg: number;
+      plane_tolerance_mm: number;
+      surface_candidates: Array<{ id: string }>;
+    }>();
+    mocks.recomputeModelSurfaceCandidates
+      .mockReturnValueOnce(deg6Promise)
+      .mockReturnValueOnce(deg7.promise);
+
+    const req6 = useConverterStore.getState().setModelSurfaceTolerances({ angleToleranceDeg: 6 });
+    const req7 = useConverterStore.getState().setModelSurfaceTolerances({ angleToleranceDeg: 7 });
+
+    deg7.resolve({
+      status: "ok",
+      model_file_id: "model-file-race",
+      angle_tolerance_deg: 7,
+      plane_tolerance_mm: 0.25,
+      surface_candidates: [{ id: "surface-7deg" }],
+    });
+    await req7;
+
+    rejectDeg6(new Error("stale 6-deg network failure"));
+    await req6;
+
+    const state = useConverterStore.getState();
+    expect(state.modelSurfaceAngleToleranceDeg).toBe(7);
+    expect(state.modelSurfaceCandidates).toEqual([{ id: "surface-7deg" }]);
+    expect(state.modelSurfaceError).toBeNull();
+    expect(state.error).toBeNull();
+    expect(state.modelSurfaceRecomputingCandidates).toBe(false);
+  });
+
+  it("P1-8: discards stale 5-deg selection that resolves after 7-deg tolerance recompute", async () => {
+    useConverterStore.setState({
+      modelSurfaceEnabled: true,
+      modelSurfaceModelFileId: "model-file-race-2",
+      modelSurfaceFile: new File(["solid"], "race2.stl"),
+      modelSurfaceCandidates: [{ id: "surface-old" }],
+      modelSurfaceSelectionId: null,
+      modelSurfaceError: null,
+      error: null,
+    } as never);
+
+    const pendingSelect = deferred<{
+      status: string;
+      selection_id: string;
+      selection: { face_indices: number[]; face_count: number };
+      footprint: ReturnType<typeof modelSurfaceFootprint>;
+      warnings: string[];
+    }>();
+    const pendingRecompute = deferred<{
+      status: string;
+      model_file_id: string;
+      angle_tolerance_deg: number;
+      plane_tolerance_mm: number;
+      surface_candidates: Array<{ id: string }>;
+    }>();
+    mocks.selectModelSurface.mockReturnValueOnce(pendingSelect.promise);
+    mocks.recomputeModelSurfaceCandidates.mockReturnValueOnce(pendingRecompute.promise);
+
+    const selectReq = useConverterStore.getState().selectModelSurfaceFace(0, "surface-old");
+    const tolReq = useConverterStore.getState().setModelSurfaceTolerances({ angleToleranceDeg: 7 });
+
+    // Clicking a stale candidate while recomputing must be ignored.
+    await useConverterStore.getState().selectModelSurfaceFace(1, "surface-old");
+    expect(mocks.selectModelSurface).toHaveBeenCalledTimes(1);
+
+    pendingRecompute.resolve({
+      status: "ok",
+      model_file_id: "model-file-race-2",
+      angle_tolerance_deg: 7,
+      plane_tolerance_mm: 0.25,
+      surface_candidates: [{ id: "surface-new-7" }],
+    });
+    await tolReq;
+
+    pendingSelect.resolve({
+      status: "ok",
+      selection_id: "stale-selection-5deg",
+      selection: { face_indices: [0], face_count: 1 },
+      footprint: modelSurfaceFootprint(),
+      warnings: [],
+    });
+    await selectReq;
+
+    const state = useConverterStore.getState();
+    expect(state.modelSurfaceCandidates).toEqual([{ id: "surface-new-7" }]);
+    expect(state.modelSurfaceSelectionId).toBeNull();
+    expect(state.modelSurfaceSelecting).toBe(false);
+    expect(state.modelSurfaceRecomputingCandidates).toBe(false);
+  });
+
+  it("P1-8: rolls back tolerances when recompute fails so stale candidate never submits with failed tolerance", async () => {
+    useConverterStore.setState({
+      modelSurfaceEnabled: true,
+      modelSurfaceModelFileId: "model-file-rollback",
+      modelSurfaceFile: new File(["solid"], "rollback.stl"),
+      modelSurfaceCandidates: [{ id: "surface-0", face_count: 2 }],
+      modelSurfaceAngleToleranceDeg: 5,
+      modelSurfacePlaneToleranceMm: 0.25,
+      modelSurfaceRecomputingCandidates: false,
+      modelSurfaceSelecting: false,
+      modelSurfaceError: null,
+      error: null,
+    } as never);
+
+    mocks.recomputeModelSurfaceCandidates.mockRejectedValueOnce(new Error("recompute failed"));
+    await useConverterStore.getState().setModelSurfaceTolerances({ angleToleranceDeg: 7 });
+
+    const afterFail = useConverterStore.getState();
+    expect(afterFail.modelSurfaceRecomputingCandidates).toBe(false);
+    expect(afterFail.modelSurfaceAngleToleranceDeg).toBe(5);
+    expect(afterFail.modelSurfacePlaneToleranceMm).toBe(0.25);
+    expect(afterFail.modelSurfaceCandidates).toEqual([{ id: "surface-0", face_count: 2 }]);
+    expect(afterFail.modelSurfaceError).toBeTruthy();
+
+    mocks.selectModelSurface.mockResolvedValueOnce({
+      status: "ok",
+      selection_id: "sel-5deg",
+      selection: { face_indices: [0, 1], face_count: 2 },
+      footprint: modelSurfaceFootprint(),
+      warnings: [],
+    });
+    await useConverterStore.getState().selectModelSurfaceFace(0, "surface-0");
+    expect(mocks.selectModelSurface).toHaveBeenCalledTimes(1);
+    const selectPayload = mocks.selectModelSurface.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(selectPayload.candidate_id).toBe("surface-0");
+    expect(selectPayload.angle_tolerance_deg).toBeUndefined();
+  });
+
+  it("P1-8: rolls back to last committed tolerance when a superseded recompute is followed by a failed recompute", async () => {
+    useConverterStore.setState({
+      modelSurfaceEnabled: true,
+      modelSurfaceModelFileId: "model-file-rollback-chain",
+      modelSurfaceFile: new File(["solid"], "chain.stl"),
+      modelSurfaceCandidates: [{ id: "surface-0", face_count: 2 }],
+      modelSurfaceAngleToleranceDeg: 5,
+      modelSurfacePlaneToleranceMm: 0.25,
+      modelSurfaceRecomputingCandidates: false,
+      modelSurfaceSelecting: false,
+      modelSurfaceError: null,
+      error: null,
+    } as never);
+
+    const pendingSix = deferred<{
+      status: string;
+      model_file_id: string;
+      angle_tolerance_deg: number;
+      plane_tolerance_mm: number;
+      surface_candidates: Array<{ id: string }>;
+    }>();
+    mocks.recomputeModelSurfaceCandidates
+      .mockReturnValueOnce(pendingSix.promise)
+      .mockRejectedValueOnce(new Error("7 deg failed"));
+
+    const req6 = useConverterStore.getState().setModelSurfaceTolerances({ angleToleranceDeg: 6 });
+    const req7 = useConverterStore.getState().setModelSurfaceTolerances({ angleToleranceDeg: 7 });
+    await req7;
+
+    expect(useConverterStore.getState().modelSurfaceAngleToleranceDeg).toBe(5);
+    expect(useConverterStore.getState().modelSurfaceRecomputingCandidates).toBe(false);
+
+    pendingSix.resolve({
+      status: "ok",
+      model_file_id: "model-file-rollback-chain",
+      angle_tolerance_deg: 6,
+      plane_tolerance_mm: 0.25,
+      surface_candidates: [{ id: "surface-6" }],
+    });
+    await req6;
+    expect(useConverterStore.getState().modelSurfaceAngleToleranceDeg).toBe(5);
+    expect(useConverterStore.getState().modelSurfaceCandidates).toEqual([
+      { id: "surface-0", face_count: 2 },
+    ]);
+  });
+
+  it("P2-15: maps new model-surface error codes through errorDetails localization", async () => {
+    const { apiErrorToVisibleMessage } = await import("../../api/errorDetails");
+    for (const code of [
+      "model_surface_no_planar_region",
+      "model_surface_area_too_small",
+      "model_surface_invalid_face_index",
+      "model_surface_multi_island_unsupported",
+    ]) {
+      const msg = apiErrorToVisibleMessage(
+        { response: { status: 422, data: { detail: { error: code, message: "fallback" } } } },
+        "fallback",
+      );
+      expect(msg).not.toBe("fallback");
+      expect(msg.length).toBeGreaterThan(5);
+    }
   });
 });

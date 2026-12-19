@@ -155,8 +155,10 @@ def _material_registry_catalog_is_locally_converged(
     *,
     target_root: Path,
     catalog_entries: Sequence[dict[str, Any]],
+    index: dict[str, Any] | None = None,
 ) -> bool:
-    index = material_sync._load_material_sync_index(target_root)
+    if index is None:
+        index = material_sync._load_material_sync_index(target_root, strict=True)
     installed_map = index.get("installed")
     revisions_map = index.get("revisions")
     for entry in catalog_entries:
@@ -1290,7 +1292,8 @@ def refresh_material_sync_from_registry(
                     )
                 with material_sync._MaterialSyncRefreshFileLock(target_root):
                     post_response_state_hash = material_sync._material_sync_local_state_descriptor(
-                        target_root
+                        target_root,
+                        strict=True,
                     )
                     if post_response_state_hash == pre_request_state_hash:
                         response_etag = material_sync._normalize_material_registry_etag(
@@ -1311,6 +1314,23 @@ def refresh_material_sync_from_registry(
                             == normalized_channels
                             else None
                         )
+                        resolved_304_etag = response_etag or conditional_etag
+
+                        def _resolve_304_catalog_validator(
+                            current_index: dict[str, Any],
+                        ) -> dict[str, Any] | None:
+                            current_state_hash = material_sync._material_sync_local_state_descriptor(
+                                target_root,
+                                index=current_index,
+                            )
+                            if current_state_hash != pre_request_state_hash:
+                                return None
+                            return {
+                                "etag": resolved_304_etag,
+                                "local_state_hash": pre_request_state_hash,
+                                "checked_count": checked_count,
+                            }
+
                         material_sync._record_material_registry_refresh(
                             target_root=target_root,
                             registry_url=normalized_registry_url,
@@ -1320,11 +1340,8 @@ def refresh_material_sync_from_registry(
                             installed_count=0,
                             skipped_count=checked_count,
                             failed_count=0,
-                            catalog_validator={
-                                "etag": response_etag or conditional_etag,
-                                "local_state_hash": pre_request_state_hash,
-                                "checked_count": checked_count,
-                            },
+                            catalog_validator=None,
+                            validate_catalog_validator=_resolve_304_catalog_validator,
                         )
                         return {
                             "registry_url": normalized_registry_url,
@@ -1544,30 +1561,28 @@ def refresh_material_sync_from_registry(
             if isinstance(catalog_payload, dict)
             else None
         )
-        local_state_hash = material_sync._material_sync_local_state_descriptor(target_root)
-        catalog_is_converged = (
-            failed_count == 0
-            and _material_registry_catalog_is_locally_converged(
+
+        def _resolve_200_catalog_validator(
+            current_index: dict[str, Any],
+        ) -> dict[str, Any] | None:
+            if catalog_etag is None or failed_count != 0:
+                return None
+            if not _material_registry_catalog_is_locally_converged(
                 target_root=target_root,
                 catalog_entries=catalog_entries,
+                index=current_index,
+            ):
+                return None
+            local_state_hash = material_sync._material_sync_local_state_descriptor(
+                target_root,
+                index=current_index,
             )
-        )
-        verified_state_hash = (
-            material_sync._material_sync_local_state_descriptor(target_root)
-            if catalog_is_converged
-            else None
-        )
-        catalog_validator = (
-            {
+            return {
                 "etag": catalog_etag,
                 "local_state_hash": local_state_hash,
                 "checked_count": checked_count,
             }
-            if catalog_etag is not None
-            and catalog_is_converged
-            and verified_state_hash == local_state_hash
-            else None
-        )
+
         material_sync._record_material_registry_refresh(
             target_root=target_root,
             registry_url=normalized_registry_url,
@@ -1577,7 +1592,8 @@ def refresh_material_sync_from_registry(
             installed_count=installed_count,
             skipped_count=skipped_count,
             failed_count=failed_count,
-            catalog_validator=catalog_validator,
+            catalog_validator=None,
+            validate_catalog_validator=_resolve_200_catalog_validator,
         )
     return {
         "registry_url": normalized_registry_url,

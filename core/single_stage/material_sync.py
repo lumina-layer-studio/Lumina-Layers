@@ -13,7 +13,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Sequence
+from typing import Any, Callable, Collection, Iterator, Mapping, Sequence
 
 from core.filament_display import filament_display
 from core.errors import MaterialSyncBusyError
@@ -130,19 +130,35 @@ def _parse_material_sync_index_bytes(raw_bytes: bytes | None) -> tuple[dict[str,
     return index, "ready"
 
 
-def _load_material_sync_index_with_state(target_root: Path) -> tuple[dict[str, Any], str]:
+def _load_material_sync_index_with_state(
+    target_root: Path,
+    *,
+    strict: bool = False,
+) -> tuple[dict[str, Any], str]:
     index_path = target_root / "_sync" / "index.json"
-    if not index_path.is_file():
-        return _empty_material_sync_index(), "missing"
     try:
         raw_bytes = index_path.read_bytes()
+    except FileNotFoundError:
+        return _empty_material_sync_index(), "missing"
     except OSError:
+        if strict:
+            raise
         return _empty_material_sync_index(), "invalid"
-    return _parse_material_sync_index_bytes(raw_bytes)
+    index, state = _parse_material_sync_index_bytes(raw_bytes)
+    if strict and state != "ready":
+        raise ValueError(f"Material sync index is invalid: {index_path}")
+    return index, state
 
 
-def _load_material_sync_index(target_root: Path) -> dict[str, Any]:
-    index, _index_state = _load_material_sync_index_with_state(target_root)
+def _load_material_sync_index(
+    target_root: Path,
+    *,
+    strict: bool = False,
+) -> dict[str, Any]:
+    index, _index_state = _load_material_sync_index_with_state(
+        target_root,
+        strict=strict,
+    )
     return index
 
 
@@ -483,8 +499,14 @@ def _material_sync_binding_projection(index: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _material_sync_local_state_descriptor(target_root: Path) -> str:
-    index = _load_material_sync_index(target_root)
+def _material_sync_local_state_descriptor(
+    target_root: Path,
+    *,
+    index: dict[str, Any] | None = None,
+    strict: bool = False,
+) -> str:
+    if index is None:
+        index = _load_material_sync_index(target_root, strict=strict)
     local_entries: list[dict[str, Any]] = []
     if target_root.exists():
         for material_dir in material_files._discover_saved_material_dirs(target_root):
@@ -779,14 +801,22 @@ def _material_sync_metadata_by_directory(target_root: Path) -> dict[str, dict[st
     return metadata
 
 
-def _preserve_on_disk_denial_policies(target_root: Path, index: dict[str, Any]) -> None:
-    """Monotonically preserve explicit denial/private flags already on disk in ``_sync/index.json``.
+def _preserve_on_disk_denial_policies(
+    target_root: Path,
+    index: dict[str, Any],
+    *,
+    removed_installed_ids: Collection[str] | None = None,
+) -> None:
+    """Monotonically preserve explicit denial/private flags and revision history already on disk.
 
-    Prevents any stale in-memory snapshot written by a concurrent thread from overwriting
-    stricter policy flags that another thread just persisted for the same ``(material_id, revision_id)``.
+    Reads ``_sync/index.json`` strictly so any non-``FileNotFoundError`` read error or
+    corrupted JSON aborts the write rather than overwriting the on-disk index with an
+    empty snapshot. Also retains on-disk ``revisions`` history and any unremoved
+    ``installed`` records carrying explicit denial/private flags even when the caller's
+    snapshot was taken before those records were installed.
     """
-    on_disk, state = _load_material_sync_index_with_state(target_root)
-    if state != "ready":
+    on_disk, state = _load_material_sync_index_with_state(target_root, strict=True)
+    if state == "missing":
         return
 
     on_disk_denials: dict[tuple[str, str], dict[str, Any]] = {}
@@ -821,6 +851,63 @@ def _preserve_on_disk_denial_policies(target_root: Path, index: dict[str, Any]) 
             cleaned_mat_id = str(mat_id).strip()
             for rev_key, raw_entry in mat_revs.items():
                 _collect(cleaned_mat_id, raw_entry, fallback_rev=str(rev_key))
+
+    def _ensure_section_dict(section_name: str) -> dict[str, Any]:
+        section = index.get(section_name)
+        if not isinstance(section, dict):
+            section = {}
+            index[section_name] = section
+        return section
+
+    # 1. Retain any on-disk revision history entries missing from a stale snapshot.
+    if isinstance(disk_revisions, dict) and disk_revisions:
+        target_revisions = _ensure_section_dict("revisions")
+        for mat_id, disk_mat_revs in disk_revisions.items():
+            if not isinstance(disk_mat_revs, dict) or not disk_mat_revs:
+                continue
+            target_mat_revs = target_revisions.get(mat_id)
+            if not isinstance(target_mat_revs, dict):
+                target_mat_revs = {}
+                target_revisions[mat_id] = target_mat_revs
+            for rev_key, disk_rev_entry in disk_mat_revs.items():
+                if not isinstance(disk_rev_entry, dict):
+                    continue
+                if rev_key not in target_mat_revs or not isinstance(target_mat_revs.get(rev_key), dict):
+                    target_mat_revs[rev_key] = material_files._json_clone(disk_rev_entry)
+
+    # 2. Retain on-disk installed entries carrying explicit denial/private policies
+    #    unless explicitly removed/uninstalled by the caller; always retain their
+    #    revision history record so policy denials are never forgotten.
+    explicitly_removed = {
+        str(mat_id).strip()
+        for mat_id in (removed_installed_ids or ())
+        if str(mat_id).strip()
+    }
+    if isinstance(disk_installed, dict) and disk_installed:
+        for mat_id, disk_inst_entry in disk_installed.items():
+            if not isinstance(disk_inst_entry, dict):
+                continue
+            cleaned_mat_id = str(mat_id).strip()
+            disk_rev_id = str(disk_inst_entry.get("revision_id") or "").strip()
+            has_denial = bool(
+                _extract_explicit_denial_policy(disk_inst_entry)
+                or (cleaned_mat_id and disk_rev_id and (cleaned_mat_id, disk_rev_id) in on_disk_denials)
+            )
+            if not has_denial:
+                continue
+            if disk_rev_id:
+                target_revisions = _ensure_section_dict("revisions")
+                target_mat_revs = target_revisions.get(mat_id)
+                if not isinstance(target_mat_revs, dict):
+                    target_mat_revs = {}
+                    target_revisions[mat_id] = target_mat_revs
+                if disk_rev_id not in target_mat_revs or not isinstance(target_mat_revs.get(disk_rev_id), dict):
+                    target_mat_revs[disk_rev_id] = material_files._json_clone(disk_inst_entry)
+            if cleaned_mat_id in explicitly_removed:
+                continue
+            target_installed = _ensure_section_dict("installed")
+            if mat_id not in target_installed or not isinstance(target_installed.get(mat_id), dict):
+                target_installed[mat_id] = material_files._json_clone(disk_inst_entry)
 
     if not on_disk_denials:
         return
@@ -860,10 +947,19 @@ def _preserve_on_disk_denial_policies(target_root: Path, index: dict[str, Any]) 
                     _apply_denial(raw_entry, denial)
 
 
-def _write_material_sync_index(target_root: Path, index: dict[str, Any]) -> None:
+def _write_material_sync_index(
+    target_root: Path,
+    index: dict[str, Any],
+    *,
+    removed_installed_ids: Collection[str] | None = None,
+) -> None:
     with _material_sync_index_write_lock(target_root):
         merged_index = material_files._json_clone(index)
-        _preserve_on_disk_denial_policies(target_root, merged_index)
+        _preserve_on_disk_denial_policies(
+            target_root,
+            merged_index,
+            removed_installed_ids=removed_installed_ids,
+        )
         _replace_material_sync_index(
             target_root,
             json.dumps(merged_index, ensure_ascii=False, indent=2).encode("utf-8"),
@@ -925,101 +1021,102 @@ def _record_material_sync_entries(
     if cleaned_verified_sha and not _VERIFIED_PACKAGE_SHA256_RE.fullmatch(cleaned_verified_sha):
         cleaned_verified_sha = ""
     now = material_files._now_iso()
-    index = _load_material_sync_index(target_root)
-    installed = index.setdefault("installed", {})
-    if not isinstance(installed, dict):
-        installed = {}
-        index["installed"] = installed
-    revisions = index.setdefault("revisions", {})
-    if not isinstance(revisions, dict):
-        revisions = {}
-        index["revisions"] = revisions
-    for package, destination_dir in installed_packages:
-        material_id = material_package._validate_material_package_id(
-            package.get("material_id"),
-            field_name="material_id",
-        )
-        revision_id = material_package._validate_material_package_id(
-            package.get("revision_id"),
-            field_name="revision_id",
-        )
-        display = package.get("display") if isinstance(package.get("display"), dict) else {}
-        resolved_display = _resolve_sync_display(
-            display,
-            package.get("calibration_provenance"),
-        )
-        material_revisions = revisions.setdefault(material_id, {})
-        if not isinstance(material_revisions, dict):
-            material_revisions = {}
-            revisions[material_id] = material_revisions
-        previous_entry = installed.get(material_id)
-        if isinstance(previous_entry, dict):
-            previous_revision_id = str(previous_entry.get("revision_id") or "")
-            if previous_revision_id:
-                material_revisions[previous_revision_id] = dict(previous_entry)
-        backup_source = package.get("catalog_source")
-        entry_source = (
-            backup_source
-            if source == "package" and backup_source in ("catalog", "registry_adopted")
-            else source
-        )
-        next_entry: dict[str, Any] = {
-            "revision_id": revision_id,
-            "content_hash": str(package["content_hash"]),
-            "channel": str(package.get("channel") or "manual"),
-            "source": entry_source,
-            "verified_public_catalog": is_verified_catalog,
-            "local_directory": material_files._relative_directory_name(target_root, destination_dir),
-            "display_brand": str(display.get("brand") or ""),
-            "display_name": str(display.get("material_name") or destination_dir.name),
-            "display": resolved_display,
-            "installed_at": now,
-            "updated_at": now,
-        }
-        raw_visibility = str(package.get("visibility") or "").strip().lower()
-        if raw_visibility:
-            next_entry["visibility"] = raw_visibility
-        if isinstance(package.get("public"), bool):
-            next_entry["public"] = package["public"]
-        if isinstance(package.get("allow_3mf_profile_export"), bool):
-            next_entry["allow_3mf_profile_export"] = package["allow_3mf_profile_export"]
-        if isinstance(package.get("profile_export_denied"), bool):
-            next_entry["profile_export_denied"] = package["profile_export_denied"]
-
-        # Monotonically preserve any stricter denial/private flags already recorded for
-        # this exact (material_id, revision_id) so re-recording never relaxes policy.
-        existing_same_rev = material_revisions.get(revision_id)
-        if isinstance(existing_same_rev, dict):
-            next_entry = _merge_profile_export_policy_monotonic(
-                next_entry,
-                _extract_profile_export_policy(existing_same_rev),
-                allow_channel_override=False,
+    with _material_sync_index_write_lock(target_root):
+        index = _load_material_sync_index(target_root, strict=True)
+        installed = index.setdefault("installed", {})
+        if not isinstance(installed, dict):
+            installed = {}
+            index["installed"] = installed
+        revisions = index.setdefault("revisions", {})
+        if not isinstance(revisions, dict):
+            revisions = {}
+            index["revisions"] = revisions
+        for package, destination_dir in installed_packages:
+            material_id = material_package._validate_material_package_id(
+                package.get("material_id"),
+                field_name="material_id",
             )
-        if (
-            isinstance(previous_entry, dict)
-            and str(previous_entry.get("revision_id") or "") == revision_id
-        ):
-            next_entry = _merge_profile_export_policy_monotonic(
-                next_entry,
-                _extract_profile_export_policy(previous_entry),
-                allow_channel_override=False,
+            revision_id = material_package._validate_material_package_id(
+                package.get("revision_id"),
+                field_name="revision_id",
             )
+            display = package.get("display") if isinstance(package.get("display"), dict) else {}
+            resolved_display = _resolve_sync_display(
+                display,
+                package.get("calibration_provenance"),
+            )
+            material_revisions = revisions.setdefault(material_id, {})
+            if not isinstance(material_revisions, dict):
+                material_revisions = {}
+                revisions[material_id] = material_revisions
+            previous_entry = installed.get(material_id)
+            if isinstance(previous_entry, dict):
+                previous_revision_id = str(previous_entry.get("revision_id") or "")
+                if previous_revision_id:
+                    material_revisions[previous_revision_id] = dict(previous_entry)
+            backup_source = package.get("catalog_source")
+            entry_source = (
+                backup_source
+                if source == "package" and backup_source in ("catalog", "registry_adopted")
+                else source
+            )
+            next_entry: dict[str, Any] = {
+                "revision_id": revision_id,
+                "content_hash": str(package["content_hash"]),
+                "channel": str(package.get("channel") or "manual"),
+                "source": entry_source,
+                "verified_public_catalog": is_verified_catalog,
+                "local_directory": material_files._relative_directory_name(target_root, destination_dir),
+                "display_brand": str(display.get("brand") or ""),
+                "display_name": str(display.get("material_name") or destination_dir.name),
+                "display": resolved_display,
+                "installed_at": now,
+                "updated_at": now,
+            }
+            raw_visibility = str(package.get("visibility") or "").strip().lower()
+            if raw_visibility:
+                next_entry["visibility"] = raw_visibility
+            if isinstance(package.get("public"), bool):
+                next_entry["public"] = package["public"]
+            if isinstance(package.get("allow_3mf_profile_export"), bool):
+                next_entry["allow_3mf_profile_export"] = package["allow_3mf_profile_export"]
+            if isinstance(package.get("profile_export_denied"), bool):
+                next_entry["profile_export_denied"] = package["profile_export_denied"]
 
-        trusted_pkg_sha = cleaned_verified_sha
-        if not trusted_pkg_sha and is_verified_catalog and source == "registry_adopted":
-            raw_pkg_sha = str(package.get("package_sha256") or "").strip().lower().removeprefix("sha256:")
-            if _VERIFIED_PACKAGE_SHA256_RE.fullmatch(raw_pkg_sha):
-                trusted_pkg_sha = raw_pkg_sha
-        if trusted_pkg_sha:
-            next_entry["package_sha256"] = trusted_pkg_sha
-            next_entry["package_sha256_verified"] = True
-        else:
-            next_entry["package_sha256_verified"] = False
+            # Monotonically preserve any stricter denial/private flags already recorded for
+            # this exact (material_id, revision_id) so re-recording never relaxes policy.
+            existing_same_rev = material_revisions.get(revision_id)
+            if isinstance(existing_same_rev, dict):
+                next_entry = _merge_profile_export_policy_monotonic(
+                    next_entry,
+                    _extract_profile_export_policy(existing_same_rev),
+                    allow_channel_override=False,
+                )
+            if (
+                isinstance(previous_entry, dict)
+                and str(previous_entry.get("revision_id") or "") == revision_id
+            ):
+                next_entry = _merge_profile_export_policy_monotonic(
+                    next_entry,
+                    _extract_profile_export_policy(previous_entry),
+                    allow_channel_override=False,
+                )
 
-        material_revisions[str(next_entry["revision_id"])] = dict(next_entry)
-        installed[material_id] = next_entry
-    index["last_sync_at"] = now
-    _write_material_sync_index(target_root, index)
+            trusted_pkg_sha = cleaned_verified_sha
+            if not trusted_pkg_sha and is_verified_catalog and source == "registry_adopted":
+                raw_pkg_sha = str(package.get("package_sha256") or "").strip().lower().removeprefix("sha256:")
+                if _VERIFIED_PACKAGE_SHA256_RE.fullmatch(raw_pkg_sha):
+                    trusted_pkg_sha = raw_pkg_sha
+            if trusted_pkg_sha:
+                next_entry["package_sha256"] = trusted_pkg_sha
+                next_entry["package_sha256_verified"] = True
+            else:
+                next_entry["package_sha256_verified"] = False
+
+            material_revisions[str(next_entry["revision_id"])] = dict(next_entry)
+            installed[material_id] = next_entry
+        index["last_sync_at"] = now
+        _write_material_sync_index(target_root, index)
 
 
 def _adopt_existing_local_material_bundle_revision(
@@ -1038,7 +1135,7 @@ def _adopt_existing_local_material_bundle_revision(
         raise ValueError(_MATERIAL_REGISTRY_AMBIGUOUS_LOCAL_MATCH_FAILURE_DETAIL)
 
     material_id = str(package.get("material_id") or "")
-    index = _load_material_sync_index(target_root)
+    index = _load_material_sync_index(target_root, strict=True)
     installed = index.get("installed")
     if isinstance(installed, dict):
         for indexed_material_id, raw_entry in installed.items():
@@ -1173,32 +1270,39 @@ def _record_material_registry_refresh(
     skipped_count: int,
     failed_count: int,
     catalog_validator: dict[str, Any] | None,
+    validate_catalog_validator: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
 ) -> None:
     now = material_files._now_iso()
-    index = _load_material_sync_index(target_root)
-    registries = index.setdefault("registries", {})
-    if not isinstance(registries, dict):
-        registries = {}
-        index["registries"] = registries
-    registries[registry_url] = {
-        "url": registry_url,
-        "channels": list(channels),
-        "last_refresh_at": now,
-        "last_cursor": str(cursor) if cursor is not None else None,
-        "checked_count": checked_count,
-        "installed_count": installed_count,
-        "skipped_count": skipped_count,
-        "failed_count": failed_count,
-    }
-    _update_material_sync_catalog_validator(
-        index=index,
-        registry_url=registry_url,
-        channels=channels,
-        validator=catalog_validator,
-        now=now,
-    )
-    index["last_sync_at"] = now
-    _write_material_sync_index(target_root, index)
+    with _material_sync_index_write_lock(target_root):
+        index = _load_material_sync_index(target_root, strict=True)
+        registries = index.setdefault("registries", {})
+        if not isinstance(registries, dict):
+            registries = {}
+            index["registries"] = registries
+        registries[registry_url] = {
+            "url": registry_url,
+            "channels": list(channels),
+            "last_refresh_at": now,
+            "last_cursor": str(cursor) if cursor is not None else None,
+            "checked_count": checked_count,
+            "installed_count": installed_count,
+            "skipped_count": skipped_count,
+            "failed_count": failed_count,
+        }
+        resolved_validator = (
+            validate_catalog_validator(index)
+            if validate_catalog_validator is not None
+            else catalog_validator
+        )
+        _update_material_sync_catalog_validator(
+            index=index,
+            registry_url=registry_url,
+            channels=channels,
+            validator=resolved_validator,
+            now=now,
+        )
+        index["last_sync_at"] = now
+        _write_material_sync_index(target_root, index)
 
 
 def _installed_material_bundle_revision_path(
@@ -1311,7 +1415,7 @@ def _sync_installed_revision_policy(
     denial_only_policy = _extract_explicit_denial_policy(incoming_policy)
 
     with _material_sync_index_write_lock(target_root):
-        index = _load_material_sync_index(target_root)
+        index = _load_material_sync_index(target_root, strict=True)
         installed = index.get("installed")
         revisions = index.get("revisions")
         pkg_match = (
@@ -1459,48 +1563,49 @@ def _link_existing_catalog_revisions(
     """Link active legacy entries after confirming their on-disk revisions."""
     if not matches:
         return
-    index = _load_material_sync_index(target_root)
-    installed = index.get("installed")
-    if not isinstance(installed, dict):
-        return
-    revisions = index.get("revisions")
-    changed = False
-    for package, material_dir in matches:
-        material_id = str(package["material_id"])
-        entry = installed.get(material_id)
-        if (
-            not isinstance(entry, dict)
-            or catalog_material_source(entry) is not None
-            or _material_sync_revision_entry_path(target_root=target_root, entry=entry, package=package) != material_dir
-        ):
-            continue
-        incoming_policy = _extract_profile_export_policy(package)
-        merged_entry = _merge_profile_export_policy_monotonic(
-            entry,
-            incoming_policy,
-            allow_channel_override=True,
-        )
-        merged_entry["source"] = "registry_adopted"
-        if not str(merged_entry.get("channel") or "").strip():
-            merged_entry["channel"] = "manual"
-        entry.clear()
-        entry.update(merged_entry)
-        if isinstance(revisions, dict) and isinstance(history := revisions.get(material_id), dict):
-            previous = history.get(str(package["revision_id"]))
-            if isinstance(previous, dict) and _material_sync_signature(previous) == _material_sync_signature(entry):
-                merged_prev = _merge_profile_export_policy_monotonic(
-                    previous,
-                    incoming_policy,
-                    allow_channel_override=True,
-                )
-                merged_prev["source"] = "registry_adopted"
-                if not str(merged_prev.get("channel") or "").strip():
-                    merged_prev["channel"] = "manual"
-                previous.clear()
-                previous.update(merged_prev)
-        changed = True
-    if changed:
-        _write_material_sync_index(target_root, index)
+    with _material_sync_index_write_lock(target_root):
+        index = _load_material_sync_index(target_root, strict=True)
+        installed = index.get("installed")
+        if not isinstance(installed, dict):
+            return
+        revisions = index.get("revisions")
+        changed = False
+        for package, material_dir in matches:
+            material_id = str(package["material_id"])
+            entry = installed.get(material_id)
+            if (
+                not isinstance(entry, dict)
+                or catalog_material_source(entry) is not None
+                or _material_sync_revision_entry_path(target_root=target_root, entry=entry, package=package) != material_dir
+            ):
+                continue
+            incoming_policy = _extract_profile_export_policy(package)
+            merged_entry = _merge_profile_export_policy_monotonic(
+                entry,
+                incoming_policy,
+                allow_channel_override=True,
+            )
+            merged_entry["source"] = "registry_adopted"
+            if not str(merged_entry.get("channel") or "").strip():
+                merged_entry["channel"] = "manual"
+            entry.clear()
+            entry.update(merged_entry)
+            if isinstance(revisions, dict) and isinstance(history := revisions.get(material_id), dict):
+                previous = history.get(str(package["revision_id"]))
+                if isinstance(previous, dict) and _material_sync_signature(previous) == _material_sync_signature(entry):
+                    merged_prev = _merge_profile_export_policy_monotonic(
+                        previous,
+                        incoming_policy,
+                        allow_channel_override=True,
+                    )
+                    merged_prev["source"] = "registry_adopted"
+                    if not str(merged_prev.get("channel") or "").strip():
+                        merged_prev["channel"] = "manual"
+                    previous.clear()
+                    previous.update(merged_prev)
+            changed = True
+        if changed:
+            _write_material_sync_index(target_root, index)
 
 
 class _MaterialSyncRefreshFileLock:
@@ -1634,47 +1739,48 @@ def rollback_material_sync_revision(
         raise ValueError("material_id and revision_id are required")
     target_root = Path(materials_dir or material_files.MATERIALS_DIR)
     with _MaterialSyncRefreshFileLock(target_root):
-        index = _load_material_sync_index(target_root)
-        installed = index.setdefault("installed", {})
-        revisions = index.setdefault("revisions", {})
-        if not isinstance(installed, dict) or not isinstance(revisions, dict):
-            raise ValueError("Material sync index is invalid")
-        material_revisions = revisions.get(cleaned_material_id)
-        if not isinstance(material_revisions, dict):
-            raise FileNotFoundError(
-                f"Material sync revision not found: {cleaned_material_id}/{cleaned_revision_id}"
+        with _material_sync_index_write_lock(target_root):
+            index = _load_material_sync_index(target_root, strict=True)
+            installed = index.setdefault("installed", {})
+            revisions = index.setdefault("revisions", {})
+            if not isinstance(installed, dict) or not isinstance(revisions, dict):
+                raise ValueError("Material sync index is invalid")
+            material_revisions = revisions.get(cleaned_material_id)
+            if not isinstance(material_revisions, dict):
+                raise FileNotFoundError(
+                    f"Material sync revision not found: {cleaned_material_id}/{cleaned_revision_id}"
+                )
+            target_entry = material_revisions.get(cleaned_revision_id)
+            if not isinstance(target_entry, dict):
+                raise FileNotFoundError(
+                    f"Material sync revision not found: {cleaned_material_id}/{cleaned_revision_id}"
+                )
+            local_directory = material_files._normalize_relative_directory_name(
+                str(target_entry.get("local_directory") or "")
             )
-        target_entry = material_revisions.get(cleaned_revision_id)
-        if not isinstance(target_entry, dict):
-            raise FileNotFoundError(
-                f"Material sync revision not found: {cleaned_material_id}/{cleaned_revision_id}"
-            )
-        local_directory = material_files._normalize_relative_directory_name(
-            str(target_entry.get("local_directory") or "")
-        )
-        material_dir = target_root / local_directory
-        if not (material_dir / "material.json").is_file():
-            raise FileNotFoundError(
-                f"Material sync rollback target is missing material.json: {local_directory}"
-            )
+            material_dir = target_root / local_directory
+            if not (material_dir / "material.json").is_file():
+                raise FileNotFoundError(
+                    f"Material sync rollback target is missing material.json: {local_directory}"
+                )
 
-        current_entry = installed.get(cleaned_material_id)
-        if isinstance(current_entry, dict):
-            current_revision_id = str(current_entry.get("revision_id") or "")
-            if current_revision_id:
-                material_revisions[current_revision_id] = dict(current_entry)
+            current_entry = installed.get(cleaned_material_id)
+            if isinstance(current_entry, dict):
+                current_revision_id = str(current_entry.get("revision_id") or "")
+                if current_revision_id:
+                    material_revisions[current_revision_id] = dict(current_entry)
 
-        next_entry = dict(target_entry)
-        next_entry["revision_id"] = cleaned_revision_id
-        next_entry["updated_at"] = material_files._now_iso()
-        material_revisions[cleaned_revision_id] = dict(next_entry)
-        installed[cleaned_material_id] = next_entry
-        index["last_sync_at"] = next_entry["updated_at"]
-        _write_material_sync_index(target_root, index)
-        return {
-            "material_id": cleaned_material_id,
-            "revision_id": cleaned_revision_id,
-            "content_hash": str(next_entry.get("content_hash") or ""),
-            "channel": str(next_entry.get("channel") or ""),
-            "local_directory": local_directory,
-        }
+            next_entry = dict(target_entry)
+            next_entry["revision_id"] = cleaned_revision_id
+            next_entry["updated_at"] = material_files._now_iso()
+            material_revisions[cleaned_revision_id] = dict(next_entry)
+            installed[cleaned_material_id] = next_entry
+            index["last_sync_at"] = next_entry["updated_at"]
+            _write_material_sync_index(target_root, index)
+            return {
+                "material_id": cleaned_material_id,
+                "revision_id": cleaned_revision_id,
+                "content_hash": str(next_entry.get("content_hash") or ""),
+                "channel": str(next_entry.get("channel") or ""),
+                "local_directory": local_directory,
+            }

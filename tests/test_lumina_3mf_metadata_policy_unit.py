@@ -16,7 +16,9 @@ Covers the 3 Astra 6.3 R10 P0 findings:
 
 from __future__ import annotations
 
+import errno
 import hashlib
+import inspect
 import io
 import json
 import shutil
@@ -1135,3 +1137,385 @@ def test_r12_p0_2_single_flight_install_coalescing_preserves_follower_tightened_
     assert slots[1].ref.material_id == mat_id
     assert slots[1].ref.revision_id == rev_id
     assert slots[1].profile is None
+
+
+def test_r13_p0_1_refresh_200_index_read_eio_aborts_without_overwriting_denial(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R12 P0 fault regression #1 (catalog 200 refresh + EIO reading _sync/index.json):
+    Injecting a single OSError(EIO) when _record_material_registry_refresh reads
+    _sync/index.json MUST abort the write, preserve the on-disk denied installed &
+    revisions entries intact without saving the ETag, fail the refresh request, and
+    keep 3MF slot 1 profile omitted even after a paused public install resumes.
+    """
+    zip_bytes, pkg_sha, _content_hash, base_entry = _build_seed_style_public_package(tmp_path)
+    mat_id = base_entry["material_id"]
+    rev_id = base_entry["revision_id"]
+
+    lib = tmp_path / "r13_eio_200_lib"
+    _write_test_material_archive(
+        lib,
+        "white",
+        material_name="R13 EIO 200 White",
+        e_vec=[0.95, 0.95, 0.95],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={"material_id": "mat_white", "revision_id": "rev_white"},
+    )
+
+    etag_value = '"r13-eio-200-etag"'
+    state = {"tightened": False}
+    public_download_paused = threading.Event()
+    release_public_download = threading.Event()
+    download_seq = {"n": 0}
+    download_lock = threading.Lock()
+
+    def _mock_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/materials/catalog":
+            entry = {
+                **base_entry,
+                "visibility": "public",
+                "package_bytes": len(zip_bytes),
+            }
+            if state["tightened"]:
+                entry["allow_3mf_profile_export"] = False
+            return httpx.Response(
+                200,
+                headers={"ETag": etag_value},
+                json={"schema_version": "1.0", "materials": [entry]},
+            )
+        if request.url.path == base_entry["package_url"]:
+            with download_lock:
+                download_seq["n"] += 1
+                seq = download_seq["n"]
+            if seq == 1:
+                public_download_paused.set()
+                assert release_public_download.wait(timeout=10.0), "Timed out waiting to release public download"
+            return httpx.Response(200, content=zip_bytes)
+        return httpx.Response(404)
+
+    shared_transport = httpx.MockTransport(_mock_handler)
+    real_http_client = material_registry_client.registry_http_client
+
+    def _patched_http_client(**kwargs: Any) -> Any:
+        kwargs.setdefault("transport", shared_transport)
+        return real_http_client(**kwargs)
+
+    monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_URL", "https://registry.test/v1")
+    monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_CHANNELS", "official")
+    monkeypatch.setattr(material_files, "MATERIALS_DIR", str(lib))
+    monkeypatch.setattr(material_registry_client, "registry_http_client", _patched_http_client)
+    with material_registry_client._MATERIAL_REGISTRY_REMOTE_CATALOG_CACHE_LOCK:
+        material_registry_client._MATERIAL_REGISTRY_REMOTE_CATALOG_CACHE.clear()
+
+    public_install_out: dict[str, Any] = {}
+    errors: list[BaseException] = []
+
+    def _run_public_install() -> None:
+        try:
+            resp = TestClient(app).post(
+                "/api/material-sync/install-from-registry",
+                json={
+                    "material_id": mat_id,
+                    "revision_id": rev_id,
+                    "package_url": base_entry["package_url"],
+                    "package_sha256": pkg_sha,
+                },
+            )
+            public_install_out["status_code"] = resp.status_code
+            public_install_out["body"] = resp.json()
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            errors.append(exc)
+
+    t_pub = threading.Thread(target=_run_public_install)
+    t_pub.start()
+    index_path = (lib / "_sync" / "index.json").resolve()
+    orig_read_bytes = Path.read_bytes
+    eio_state = {"injected": 0}
+
+    def _faulty_read_bytes(self: Path) -> bytes:
+        if (
+            eio_state["injected"] == 0
+            and self.resolve() == index_path
+            and any(
+                frame.function == "_record_material_registry_refresh"
+                for frame in inspect.stack()
+            )
+        ):
+            eio_state["injected"] += 1
+            raise OSError(errno.EIO, "Simulated EIO reading _sync/index.json on 200 refresh")
+        return orig_read_bytes(self)
+
+    try:
+        assert public_download_paused.wait(timeout=10.0)
+        state["tightened"] = True
+        monkeypatch.setattr(Path, "read_bytes", _faulty_read_bytes)
+
+        refresh_resp = TestClient(app).post("/api/material-sync/refresh")
+        assert eio_state["injected"] == 1
+        assert refresh_resp.status_code == 500
+
+        monkeypatch.setattr(Path, "read_bytes", orig_read_bytes)
+
+        sync_idx = json.loads(index_path.read_text(encoding="utf-8"))
+        assert sync_idx["installed"][mat_id].get("allow_3mf_profile_export") is False
+        assert sync_idx["revisions"][mat_id][rev_id].get("allow_3mf_profile_export") is False
+        assert not sync_idx.get("catalog_validators", {}).get("https://registry.test/v1")
+    finally:
+        monkeypatch.setattr(Path, "read_bytes", orig_read_bytes)
+        release_public_download.set()
+        t_pub.join(timeout=10.0)
+
+    assert not t_pub.is_alive()
+    assert not errors, f"Public install thread error: {errors}"
+    assert public_install_out["status_code"] == 200
+
+    sync_idx_after = json.loads(index_path.read_text(encoding="utf-8"))
+    assert sync_idx_after["installed"][mat_id].get("allow_3mf_profile_export") is False
+    assert sync_idx_after["revisions"][mat_id][rev_id].get("allow_3mf_profile_export") is False
+    current_dir = str(sync_idx_after["installed"][mat_id]["local_directory"])
+
+    doc = _run_http_preview_generate_download(monkeypatch, lib, [current_dir, "white"])
+    slots = {s.slot_1based: s for s in doc.slots}
+    assert 1 in slots
+    assert slots[1].ref is not None
+    assert slots[1].ref.material_id == mat_id
+    assert slots[1].ref.revision_id == rev_id
+    assert slots[1].profile is None
+
+
+def test_r13_p0_2_refresh_304_index_read_eio_aborts_without_overwriting_denial(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R12 P0 fault regression #2 (conditional 304 refresh + EIO reading _sync/index.json):
+    After an initial tightened refresh saves ETag, injecting a single OSError(EIO) on the
+    follow-up 304 refresh MUST abort without overwriting _sync/index.json, preserve the
+    existing denial flags intact, and keep 3MF slot 1 profile omitted after resuming the
+    paused public install.
+    """
+    zip_bytes, pkg_sha, _content_hash, base_entry = _build_seed_style_public_package(tmp_path)
+    mat_id = base_entry["material_id"]
+    rev_id = base_entry["revision_id"]
+
+    lib = tmp_path / "r13_eio_304_lib"
+    _write_test_material_archive(
+        lib,
+        "white",
+        material_name="R13 EIO 304 White",
+        e_vec=[0.95, 0.95, 0.95],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={"material_id": "mat_white", "revision_id": "rev_white"},
+    )
+
+    etag_value = '"r13-eio-304-etag"'
+    state = {"tightened": False}
+    public_download_paused = threading.Event()
+    release_public_download = threading.Event()
+    download_seq = {"n": 0}
+    download_lock = threading.Lock()
+
+    def _mock_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/materials/catalog":
+            if state["tightened"] and request.headers.get("if-none-match") == etag_value:
+                return httpx.Response(304, headers={"ETag": etag_value})
+            entry = {
+                **base_entry,
+                "visibility": "public",
+                "package_bytes": len(zip_bytes),
+            }
+            if state["tightened"]:
+                entry["allow_3mf_profile_export"] = False
+            return httpx.Response(
+                200,
+                headers={"ETag": etag_value},
+                json={"schema_version": "1.0", "materials": [entry]},
+            )
+        if request.url.path == base_entry["package_url"]:
+            with download_lock:
+                download_seq["n"] += 1
+                seq = download_seq["n"]
+            if seq == 1:
+                public_download_paused.set()
+                assert release_public_download.wait(timeout=10.0), "Timed out waiting to release public download"
+            return httpx.Response(200, content=zip_bytes)
+        return httpx.Response(404)
+
+    shared_transport = httpx.MockTransport(_mock_handler)
+    real_http_client = material_registry_client.registry_http_client
+
+    def _patched_http_client(**kwargs: Any) -> Any:
+        kwargs.setdefault("transport", shared_transport)
+        return real_http_client(**kwargs)
+
+    monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_URL", "https://registry.test/v1")
+    monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_CHANNELS", "official")
+    monkeypatch.setattr(material_files, "MATERIALS_DIR", str(lib))
+    monkeypatch.setattr(material_registry_client, "registry_http_client", _patched_http_client)
+    with material_registry_client._MATERIAL_REGISTRY_REMOTE_CATALOG_CACHE_LOCK:
+        material_registry_client._MATERIAL_REGISTRY_REMOTE_CATALOG_CACHE.clear()
+
+    public_install_out: dict[str, Any] = {}
+    errors: list[BaseException] = []
+
+    def _run_public_install() -> None:
+        try:
+            resp = TestClient(app).post(
+                "/api/material-sync/install-from-registry",
+                json={
+                    "material_id": mat_id,
+                    "revision_id": rev_id,
+                    "package_url": base_entry["package_url"],
+                    "package_sha256": pkg_sha,
+                },
+            )
+            public_install_out["status_code"] = resp.status_code
+            public_install_out["body"] = resp.json()
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            errors.append(exc)
+
+    t_pub = threading.Thread(target=_run_public_install)
+    t_pub.start()
+    index_path = (lib / "_sync" / "index.json").resolve()
+    orig_read_bytes = Path.read_bytes
+    eio_state = {"injected": 0}
+
+    def _faulty_304_read_bytes(self: Path) -> bytes:
+        if (
+            eio_state["injected"] == 0
+            and self.resolve() == index_path
+            and any(
+                frame.function == "_record_material_registry_refresh"
+                for frame in inspect.stack()
+            )
+        ):
+            eio_state["injected"] += 1
+            raise OSError(errno.EIO, "Simulated EIO reading _sync/index.json on 304 refresh")
+        return orig_read_bytes(self)
+
+    try:
+        assert public_download_paused.wait(timeout=10.0)
+        state["tightened"] = True
+
+        # First refresh (200) succeeds and persists denial + ETag.
+        first_refresh = TestClient(app).post("/api/material-sync/refresh")
+        assert first_refresh.status_code == 200
+        assert first_refresh.json()["failed_count"] == 0
+        raw_before_304 = index_path.read_bytes()
+        idx_before_304 = json.loads(raw_before_304.decode("utf-8"))
+        assert idx_before_304["installed"][mat_id].get("allow_3mf_profile_export") is False
+        assert idx_before_304["revisions"][mat_id][rev_id].get("allow_3mf_profile_export") is False
+
+        # Second refresh hits 304; inject EIO during _record_material_registry_refresh.
+        monkeypatch.setattr(Path, "read_bytes", _faulty_304_read_bytes)
+        second_refresh = TestClient(app).post("/api/material-sync/refresh")
+        assert eio_state["injected"] == 1
+        assert second_refresh.status_code == 500
+
+        monkeypatch.setattr(Path, "read_bytes", orig_read_bytes)
+        assert index_path.read_bytes() == raw_before_304
+    finally:
+        monkeypatch.setattr(Path, "read_bytes", orig_read_bytes)
+        release_public_download.set()
+        t_pub.join(timeout=10.0)
+
+    assert not t_pub.is_alive()
+    assert not errors, f"Public install thread error: {errors}"
+    assert public_install_out["status_code"] == 200
+
+    sync_idx_after = json.loads(index_path.read_text(encoding="utf-8"))
+    assert sync_idx_after["installed"][mat_id].get("allow_3mf_profile_export") is False
+    assert sync_idx_after["revisions"][mat_id][rev_id].get("allow_3mf_profile_export") is False
+    current_dir = str(sync_idx_after["installed"][mat_id]["local_directory"])
+
+    doc = _run_http_preview_generate_download(monkeypatch, lib, [current_dir, "white"])
+    slots = {s.slot_1based: s for s in doc.slots}
+    assert 1 in slots
+    assert slots[1].ref is not None
+    assert slots[1].ref.material_id == mat_id
+    assert slots[1].ref.revision_id == rev_id
+    assert slots[1].profile is None
+
+
+def test_r13_p0_3_stale_pre_install_snapshot_write_preserves_denied_installed_and_revisions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R12 stale pre-install snapshot regression #3:
+    Writing back a snapshot captured BEFORE a denied material was installed (missing the
+    new material in both installed and revisions) MUST preserve both the on-disk denied
+    installed record and revisions history, while explicit removal via removed_installed_ids
+    removes installed without losing revisions history, and an EIO during write aborts
+    without touching disk.
+    """
+    zip_bytes, _pkg_sha, _content_hash, base_entry = _build_seed_style_public_package(tmp_path)
+    mat_id = base_entry["material_id"]
+    rev_id = base_entry["revision_id"]
+    tightened_entry = {**base_entry, "allow_3mf_profile_export": False}
+
+    lib = tmp_path / "r13_stale_snapshot_lib"
+    lib.mkdir(parents=True, exist_ok=True)
+
+    # Capture pre-install snapshot before the denied material exists in _sync/index.json.
+    pre_install_snapshot = material_sync._load_material_sync_index(lib)
+    assert mat_id not in pre_install_snapshot.get("installed", {})
+    assert mat_id not in pre_install_snapshot.get("revisions", {})
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/materials/catalog":
+            return httpx.Response(
+                200,
+                headers={"ETag": '"r13-stale-etag"'},
+                json={"schema_version": "1.0", "materials": [dict(tightened_entry)]},
+            )
+        if request.url.path == base_entry["package_url"]:
+            return httpx.Response(200, content=zip_bytes)
+        return httpx.Response(404)
+
+    res_ref = refresh_material_sync_from_registry(
+        registry_url="https://registry.test/v1",
+        materials_dir=str(lib),
+        transport=httpx.MockTransport(_handler),
+    )
+    assert res_ref["failed_count"] == 0
+    assert res_ref["installed_count"] == 1
+
+    index_path = (lib / "_sync" / "index.json").resolve()
+    installed_before = json.loads(index_path.read_text(encoding="utf-8"))
+    assert installed_before["installed"][mat_id].get("allow_3mf_profile_export") is False
+    assert installed_before["revisions"][mat_id][rev_id].get("allow_3mf_profile_export") is False
+
+    # Write back the stale pre-install snapshot (completely missing mat_id).
+    material_sync._write_material_sync_index(lib, pre_install_snapshot)
+
+    after_stale = json.loads(index_path.read_text(encoding="utf-8"))
+    assert mat_id in after_stale["installed"]
+    assert after_stale["installed"][mat_id].get("allow_3mf_profile_export") is False
+    assert mat_id in after_stale["revisions"]
+    assert rev_id in after_stale["revisions"][mat_id]
+    assert after_stale["revisions"][mat_id][rev_id].get("allow_3mf_profile_export") is False
+
+    # Verify EIO on _write_material_sync_index aborts without overwriting disk.
+    raw_before_eio = index_path.read_bytes()
+    orig_read_bytes = Path.read_bytes
+
+    def _always_eio(self: Path) -> bytes:
+        if self.resolve() == index_path:
+            raise OSError(errno.EIO, "Simulated EIO during _write_material_sync_index")
+        return orig_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", _always_eio)
+    with pytest.raises(OSError):
+        material_sync._write_material_sync_index(lib, pre_install_snapshot)
+    monkeypatch.setattr(Path, "read_bytes", orig_read_bytes)
+    assert index_path.read_bytes() == raw_before_eio
+
+    # Verify explicit uninstall (removed_installed_ids) removes installed but retains revisions history.
+    material_sync._write_material_sync_index(
+        lib,
+        pre_install_snapshot,
+        removed_installed_ids=(mat_id,),
+    )
+    after_uninstall = json.loads(index_path.read_text(encoding="utf-8"))
+    assert mat_id not in after_uninstall.get("installed", {})
+    assert after_uninstall["revisions"][mat_id][rev_id].get("allow_3mf_profile_export") is False

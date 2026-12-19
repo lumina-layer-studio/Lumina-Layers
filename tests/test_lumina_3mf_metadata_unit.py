@@ -4103,3 +4103,488 @@ def test_r8_p1_untrimmed_explicit_archive_ids_omit_ref_and_preserve_denial_via_t
     assert loaded_corrupt_sync.export_identity.revision_id is None
     assert loaded_corrupt_sync.export_identity.profile_export_denied is True
     assert loaded_corrupt_sync.export_identity.allow_profile_export is False
+
+
+def test_r9_p0_dual_private_revisions_after_registry_refresh_preserve_denial_via_testclient(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R9 P0: dual same-hash private revisions after registry_adopted refresh must preserve denial at load & live check."""
+    import httpx
+    from fastapi.testclient import TestClient
+    from PIL import Image
+
+    import core.material_lut_provider as provider
+    from api.app import app
+    from api.dependencies import get_worker_pool
+    from core.material_lut_synthesis import refresh_material_export_identity_live
+    from core.single_stage import material_library, material_package
+    from core.single_stage.material_registry_client import refresh_material_sync_from_registry
+
+    src_lib = tmp_path / "r9_src"
+    _write_test_material_archive(
+        src_lib,
+        "red",
+        material_name="R9 Red",
+        e_vec=[0.8, 0.15, 0.1],
+        k_vec=[12.0, 40.0, 50.0],
+        white_c0=[0.95, 0.95, 0.95],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={
+            "material_id": "mat_red",
+            "revision_id": "rev_red",
+            "public": True,
+            "allow_3mf_profile_export": True,
+        },
+    )
+    _write_test_material_archive(
+        src_lib,
+        "white",
+        material_name="R9 White",
+        e_vec=[0.95, 0.95, 0.95],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={"material_id": "mat_white", "revision_id": "rev_white"},
+    )
+
+    pkg_zip = tmp_path / "r9_dual_pkg.zip"
+    material_library.export_saved_stage_a_material_archives(
+        directory_names=["red", "white"],
+        materials_dir=str(src_lib),
+        output_path=str(pkg_zip),
+    )
+    # Verify exported bundle manifest records private visibility before import.
+    with zipfile.ZipFile(pkg_zip, "r") as zf:
+        pkg_manifest = json.loads(zf.read("lumina_material_bundle.json").decode("utf-8"))
+        assert any(
+            m.get("local_directory") == "red" and m.get("visibility") == "private"
+            for m in pkg_manifest.get("packages", [])
+        )
+
+    dst_lib = tmp_path / "r9_dst"
+    material_library.import_saved_stage_a_material_archives(
+        archive_path=str(pkg_zip),
+        materials_dir=str(dst_lib),
+    )
+
+    red_payload = json.loads((dst_lib / "red" / "material.json").read_text(encoding="utf-8"))
+    red_hash = material_package._local_material_content_hash(dst_lib / "red", red_payload)
+    assert red_hash is not None
+    sync_before = json.loads((dst_lib / "_sync" / "index.json").read_text(encoding="utf-8"))
+    first_red_rev = sync_before["installed"]["mat_red"]["revision_id"]
+    assert first_red_rev != "rev_red"
+
+    class _InlinePool:
+        async def submit_timed(self, fn, *args, **kwargs):
+            return fn(*args, **kwargs), {"queue_ms": 0.0, "exec_ms": 1.0}
+
+        async def submit(self, fn, *args, **kwargs):
+            return fn(*args, **kwargs)
+
+    img_buf = io.BytesIO()
+    Image.new("RGB", (16, 16), (220, 40, 30)).save(img_buf, format="PNG")
+    img_bytes = img_buf.getvalue()
+
+    def _run_testclient_download(lib: Path) -> Any:
+        provider.clear_memo_caches()
+        monkeypatch.setattr("config.MATERIALS_DIR", str(lib))
+        monkeypatch.setattr("core.material_lut_synthesis.MATERIALS_DIR", str(lib))
+        monkeypatch.setattr("core.material_lut_provider.MATERIALS_DIR", str(lib))
+        monkeypatch.setattr("core.single_stage.material_files.MATERIALS_DIR", str(lib))
+        inline_pool = _InlinePool()
+        app.dependency_overrides[get_worker_pool] = lambda: inline_pool
+        try:
+            client = TestClient(app)
+            prev_resp = client.post(
+                "/api/convert/preview",
+                files={"image": ("r9.png", img_bytes, "image/png")},
+                data={
+                    "material_source": "material_archive",
+                    "selected_materials": json.dumps(["red", "white"]),
+                    "target_width_mm": "10",
+                    "material_layer_count": "5",
+                    "material_layer_height_mm": "0.08",
+                    "color_mode": "4-Color",
+                    "modeling_mode": "high-fidelity",
+                },
+            )
+            assert prev_resp.status_code == 200, prev_resp.text
+            sid = prev_resp.json()["session_id"]
+
+            gen_resp = client.post(
+                "/api/convert/generate",
+                json={
+                    "session_id": sid,
+                    "params": {
+                        "lut_name": "__material_archive__",
+                        "target_width_mm": 10.0,
+                        "spacer_thick": 0.4,
+                        "structure_mode": "Single-sided",
+                        "color_mode": "4-Color (CMYW)",
+                        "modeling_mode": "high-fidelity",
+                    },
+                },
+            )
+            assert gen_resp.status_code == 200, gen_resp.text
+            dl_resp = client.get(gen_resp.json()["download_url"])
+            assert dl_resp.status_code == 200
+            parsed = read_lumina_materials_from_3mf_bytes(dl_resp.content)
+            assert parsed is not None and parsed.document is not None
+            return parsed.document
+        finally:
+            app.dependency_overrides.pop(get_worker_pool, None)
+            provider.clear_memo_caches()
+
+    # First download (single private revision): slot 1 has index ref only, no optical profile.
+    doc_before = _run_testclient_download(dst_lib)
+    slots_before = {s.slot_1based: s for s in doc_before.slots}
+    assert 1 in slots_before
+    assert slots_before[1].ref is not None
+    assert slots_before[1].ref.revision_id == first_red_rev
+    assert slots_before[1].profile is None
+    assert 2 in slots_before and slots_before[2].ref is not None
+
+    # Refresh from registry via real httpx.MockTransport returning a second same-hash private revision.
+    def _registry_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/materials/catalog":
+            return httpx.Response(
+                200,
+                json={
+                    "schema_version": "1.0",
+                    "materials": [
+                        {
+                            "material_id": "mat_red",
+                            "revision_id": "rev_private_next",
+                            "content_hash": red_hash,
+                            "channel": "private",
+                            "visibility": "private",
+                            "local_directory": "red",
+                            "display": {"material_name": "R9 Red"},
+                            "package_url": "/v1/packages/red_private_next.zip",
+                            "package_sha256": "a" * 64,
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(404)
+
+    refresh_result = refresh_material_sync_from_registry(
+        registry_url="https://registry.test/v1",
+        materials_dir=str(dst_lib),
+        transport=httpx.MockTransport(_registry_handler),
+    )
+    assert refresh_result["failed_count"] == 0
+
+    sync_after = json.loads((dst_lib / "_sync" / "index.json").read_text(encoding="utf-8"))
+    assert sync_after["installed"]["mat_red"]["source"] == "registry_adopted"
+    assert sync_after["installed"]["mat_red"]["revision_id"] == "rev_private_next"
+    assert len(sync_after["revisions"]["mat_red"]) == 2
+
+    # Load-time check: denial MUST stay True and MUST NOT fall back to local rev_red or public=True.
+    loaded_after = load_material_params("red", materials_dir=str(dst_lib))
+    assert loaded_after.export_identity is not None
+    assert loaded_after.export_identity.profile_export_denied is True
+    assert loaded_after.export_identity.allow_profile_export is False
+    assert loaded_after.export_identity.material_id is None
+    assert loaded_after.export_identity.revision_id is None
+
+    # Pre-write live check on loaded identity AND on a synthetic stale-ID identity (rev_red).
+    refreshed_loaded = refresh_material_export_identity_live(
+        loaded_after.export_identity, materials_dir=str(dst_lib)
+    )
+    assert refreshed_loaded.profile_export_denied is True
+    assert refreshed_loaded.allow_profile_export is False
+    assert refreshed_loaded.profile is None
+
+    stale_id_identity = MaterialExportIdentity(
+        material_id="mat_red",
+        revision_id="rev_red",
+        content_hash=red_hash,
+        profile=loaded_after.export_identity.profile,
+        display_label="R9 Red",
+        allow_profile_export=True,
+        profile_export_denied=False,
+        source_slot_key="red",
+    )
+    refreshed_stale = refresh_material_export_identity_live(
+        stale_id_identity, materials_dir=str(dst_lib)
+    )
+    assert refreshed_stale.profile_export_denied is True
+    assert refreshed_stale.allow_profile_export is False
+    assert refreshed_stale.profile is None
+
+    # Second download after refresh: slot 1 MUST NOT leak optical profile or fall back to rev_red; slot 2 white normal.
+    doc_after = _run_testclient_download(dst_lib)
+    slots_after = {s.slot_1based: s for s in doc_after.slots}
+    if 1 in slots_after:
+        assert slots_after[1].profile is None
+        assert slots_after[1].ref is None or slots_after[1].ref.revision_id != "rev_red"
+    assert 2 in slots_after and slots_after[2].ref is not None
+    assert slots_after[2].ref.material_id == "mat_white"
+
+
+def test_r9_p0_whitespace_archives_with_dual_private_revisions_block_direct_writer_and_http(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R9 P0: 6 whitespace-ID archives + dual same-hash private revisions must block direct writer (both flags) and HTTP."""
+    from fastapi.testclient import TestClient
+    from PIL import Image
+
+    import core.material_lut_provider as provider
+    from api.app import app
+    from api.dependencies import get_worker_pool
+    from core.single_stage import material_package
+    from core.single_stage.material_sync import _record_material_sync_entries
+
+    class _InlinePool:
+        async def submit_timed(self, fn, *args, **kwargs):
+            return fn(*args, **kwargs), {"queue_ms": 0.0, "exec_ms": 1.0}
+
+        async def submit(self, fn, *args, **kwargs):
+            return fn(*args, **kwargs)
+
+    whitespace_cases: list[tuple[str, str, str]] = [
+        ("mid_leading", " mat_red", "rev_red"),
+        ("mid_trailing", "mat_red ", "rev_red"),
+        ("mid_both", " mat_red ", "rev_red"),
+        ("rev_leading", "mat_red", " rev_red"),
+        ("rev_trailing", "mat_red", "rev_red "),
+        ("rev_both", "mat_red", " rev_red "),
+    ]
+
+    img_buf = io.BytesIO()
+    Image.new("RGB", (16, 16), (220, 40, 30)).save(img_buf, format="PNG")
+    img_bytes = img_buf.getvalue()
+
+    for label, bad_mid, bad_rev in whitespace_cases:
+        lib = tmp_path / f"r9_ws_dual_{label}"
+        _write_test_material_archive(
+            lib,
+            "red",
+            material_name="R9 WS Red",
+            e_vec=[0.8, 0.15, 0.1],
+            k_vec=[12.0, 40.0, 50.0],
+            white_c0=[0.95, 0.95, 0.95],
+            black_c0=[0.02, 0.02, 0.02],
+            extra_archive_fields={
+                "material_id": bad_mid,
+                "revision_id": bad_rev,
+                "public": True,
+                "allow_3mf_profile_export": True,
+            },
+        )
+        _write_test_material_archive(
+            lib,
+            "white",
+            material_name="R9 WS White",
+            e_vec=[0.95, 0.95, 0.95],
+            black_c0=[0.02, 0.02, 0.02],
+            extra_archive_fields={"material_id": "mat_white", "revision_id": "rev_white"},
+        )
+        red_payload = json.loads((lib / "red" / "material.json").read_text(encoding="utf-8"))
+        white_payload = json.loads((lib / "white" / "material.json").read_text(encoding="utf-8"))
+        red_hash = material_package._local_material_content_hash(lib / "red", red_payload)
+        white_hash = material_package._local_material_content_hash(lib / "white", white_payload)
+        assert red_hash and white_hash
+
+        # Record TWO same-hash private revisions for red in _sync/index.json.
+        _record_material_sync_entries(
+            target_root=lib,
+            installed_packages=[
+                (
+                    {
+                        "material_id": "mat_red",
+                        "revision_id": "rev_priv_1",
+                        "content_hash": red_hash,
+                        "local_directory": "red",
+                        "channel": "private",
+                        "visibility": "private",
+                    },
+                    lib / "red",
+                ),
+                (
+                    {
+                        "material_id": "mat_white",
+                        "revision_id": "rev_sync_white",
+                        "content_hash": white_hash,
+                        "local_directory": "white",
+                        "channel": "manual",
+                        "visibility": "private",
+                    },
+                    lib / "white",
+                ),
+            ],
+            source="package",
+        )
+        _record_material_sync_entries(
+            target_root=lib,
+            installed_packages=[
+                (
+                    {
+                        "material_id": "mat_red",
+                        "revision_id": "rev_priv_2",
+                        "content_hash": red_hash,
+                        "local_directory": "red",
+                        "channel": "private",
+                        "visibility": "private",
+                    },
+                    lib / "red",
+                ),
+            ],
+            source="registry_adopted",
+        )
+
+        loaded_red = load_material_params("red", materials_dir=str(lib))
+        assert loaded_red.export_identity is not None
+        assert loaded_red.export_identity.material_id is None
+        assert loaded_red.export_identity.revision_id is None
+        assert loaded_red.export_identity.profile_export_denied is True
+        assert loaded_red.export_identity.allow_profile_export is False
+
+        # Direct writer calls with BOTH include_private_material_profiles=False and True MUST NOT leak profile.
+        for include_private in (False, True):
+            out_path = tmp_path / f"r9_ws_dual_{label}_priv_{include_private}.3mf"
+            export_scene_with_bambu_metadata(
+                scene=_make_simple_scene(["R9 WS Red"]),
+                output_path=str(out_path),
+                slot_names=["R9 WS Red"],
+                preview_colors={0: [204, 38, 26, 255]},
+                project_slot_names=["R9 WS Red"],
+                material_export_identities=[("R9 WS Red", loaded_red.export_identity)],
+                include_private_material_profiles=include_private,
+            )
+            assert read_lumina_materials_from_3mf_bytes(out_path.read_bytes()) is None, (
+                f"Direct writer leaked red profile for {label} (include_private={include_private})"
+            )
+
+        # HTTP download path: only slot 2 white is written.
+        provider.clear_memo_caches()
+        monkeypatch.setattr("config.MATERIALS_DIR", str(lib))
+        monkeypatch.setattr("core.material_lut_synthesis.MATERIALS_DIR", str(lib))
+        monkeypatch.setattr("core.material_lut_provider.MATERIALS_DIR", str(lib))
+        monkeypatch.setattr("core.single_stage.material_files.MATERIALS_DIR", str(lib))
+        inline_pool = _InlinePool()
+        app.dependency_overrides[get_worker_pool] = lambda: inline_pool
+        try:
+            client = TestClient(app)
+            prev_resp = client.post(
+                "/api/convert/preview",
+                files={"image": ("r9_ws.png", img_bytes, "image/png")},
+                data={
+                    "material_source": "material_archive",
+                    "selected_materials": json.dumps(["red", "white"]),
+                    "target_width_mm": "10",
+                    "material_layer_count": "5",
+                    "material_layer_height_mm": "0.08",
+                    "color_mode": "4-Color",
+                    "modeling_mode": "high-fidelity",
+                },
+            )
+            assert prev_resp.status_code == 200, prev_resp.text
+            gen_resp = client.post(
+                "/api/convert/generate",
+                json={
+                    "session_id": prev_resp.json()["session_id"],
+                    "params": {
+                        "lut_name": "__material_archive__",
+                        "target_width_mm": 10.0,
+                        "spacer_thick": 0.4,
+                        "structure_mode": "Single-sided",
+                        "color_mode": "4-Color (CMYW)",
+                        "modeling_mode": "high-fidelity",
+                    },
+                },
+            )
+            assert gen_resp.status_code == 200, gen_resp.text
+            dl_resp = client.get(gen_resp.json()["download_url"])
+            assert dl_resp.status_code == 200
+            parsed_http = read_lumina_materials_from_3mf_bytes(dl_resp.content)
+            assert parsed_http is not None and parsed_http.document is not None
+            http_slots = {s.slot_1based: s for s in parsed_http.document.slots}
+            assert 1 not in http_slots
+            assert 2 in http_slots and http_slots[2].ref is not None
+            assert http_slots[2].ref.material_id == "mat_white"
+        finally:
+            app.dependency_overrides.pop(get_worker_pool, None)
+            provider.clear_memo_caches()
+
+
+def test_r9_p0_multi_public_revisions_same_hash_not_harmed(tmp_path: Path) -> None:
+    """R9 P0 control: multiple verified public catalog revisions with same (dir, content_hash) must still allow export."""
+    from core.material_lut_synthesis import refresh_material_export_identity_live
+    from core.single_stage import material_package
+    from core.single_stage.material_sync import _record_material_sync_entries
+
+    for case_name, extra_fields, expect_ref in (
+        ("exact_local_match", {"material_id": "mat_pub", "revision_id": "rev_pub_1"}, True),
+        ("no_local_ids", {}, False),
+    ):
+        lib = tmp_path / f"r9_pub_{case_name}"
+        _write_test_material_archive(
+            lib,
+            "pub_red",
+            material_name="R9 Public Red",
+            e_vec=[0.8, 0.15, 0.1],
+            black_c0=[0.02, 0.02, 0.02],
+            extra_archive_fields=extra_fields,
+        )
+        payload = json.loads((lib / "pub_red" / "material.json").read_text(encoding="utf-8"))
+        content_hash = material_package._local_material_content_hash(lib / "pub_red", payload)
+        assert content_hash is not None
+
+        for rev_id, pkg_sha in (("rev_pub_1", "1" * 64), ("rev_pub_2", "2" * 64)):
+            _record_material_sync_entries(
+                target_root=lib,
+                installed_packages=[
+                    (
+                        {
+                            "material_id": "mat_pub",
+                            "revision_id": rev_id,
+                            "content_hash": content_hash,
+                            "local_directory": "pub_red",
+                            "channel": "official",
+                            "visibility": "public",
+                        },
+                        lib / "pub_red",
+                    )
+                ],
+                source="catalog",
+                verified_public_catalog=True,
+                verified_package_sha256=pkg_sha,
+            )
+
+        loaded = load_material_params("pub_red", materials_dir=str(lib))
+        assert loaded.export_identity is not None
+        assert loaded.export_identity.profile_export_denied is False
+        assert loaded.export_identity.allow_profile_export is True
+        if expect_ref:
+            assert loaded.export_identity.material_id == "mat_pub"
+            assert loaded.export_identity.revision_id == "rev_pub_1"
+        else:
+            assert loaded.export_identity.material_id is None
+            assert loaded.export_identity.revision_id is None
+
+        refreshed = refresh_material_export_identity_live(loaded.export_identity, materials_dir=str(lib))
+        assert refreshed.profile_export_denied is False
+        assert refreshed.allow_profile_export is True
+        assert refreshed.profile is not None
+
+        out_path = tmp_path / f"r9_pub_{case_name}.3mf"
+        export_scene_with_bambu_metadata(
+            scene=_make_simple_scene(["R9 Public Red"]),
+            output_path=str(out_path),
+            slot_names=["R9 Public Red"],
+            preview_colors={0: [204, 38, 26, 255]},
+            project_slot_names=["R9 Public Red"],
+            material_export_identities=[("R9 Public Red", refreshed)],
+        )
+        parsed = read_lumina_materials_from_3mf_bytes(out_path.read_bytes())
+        assert parsed is not None and parsed.document is not None
+        slot = parsed.document.slots[0]
+        assert slot.profile is not None
+        if expect_ref:
+            assert slot.ref is not None
+            assert slot.ref.material_id == "mat_pub"
+            assert slot.ref.revision_id == "rev_pub_1"
+        else:
+            assert slot.ref is None

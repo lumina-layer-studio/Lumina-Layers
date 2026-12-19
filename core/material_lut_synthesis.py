@@ -304,6 +304,92 @@ def _extract_optional_black_c0(stage_a: Any) -> tuple[float, float, float] | Non
 _SYNC_INDEX_UNSET = object()
 
 
+def _collect_sync_denial_entries(
+    sync_index: dict[str, Any],
+    *,
+    normalized_dir: str | None,
+    content_hash: str | None,
+    material_id: str | None,
+    revision_id: str | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Collect all related sync records across revisions and installed without mutual exclusion.
+
+    Returns ``(all_related_entries, id_matched_entries, sig_matched_entries)`` where:
+    - ``all_related_entries`` is the union of signature-matched, (material_id, revision_id)-matched,
+      and material_id-level entries used for monotonic OR denial aggregation.
+    - ``id_matched_entries`` holds exact (material_id, revision_id) matches (revisions first, installed last).
+    - ``sig_matched_entries`` holds all (normalized_dir, content_hash) matches (revisions first, installed last).
+    """
+    from core.single_stage import material_sync
+
+    revisions_map = sync_index.get("revisions")
+    installed = sync_index.get("installed")
+
+    all_related: list[dict[str, Any]] = []
+    seen_ids: set[int] = set()
+
+    def _add_related(entry: Any) -> None:
+        if isinstance(entry, dict):
+            obj_id = id(entry)
+            if obj_id not in seen_ids:
+                seen_ids.add(obj_id)
+                all_related.append(entry)
+
+    sig_matched: list[dict[str, Any]] = []
+    if normalized_dir is not None and content_hash is not None:
+        sig = (normalized_dir, content_hash)
+        if isinstance(revisions_map, dict):
+            for mat_revs in revisions_map.values():
+                if not isinstance(mat_revs, dict):
+                    continue
+                for raw_entry in mat_revs.values():
+                    if isinstance(raw_entry, dict) and material_sync._material_sync_signature(raw_entry) == sig:
+                        sig_matched.append(raw_entry)
+                        _add_related(raw_entry)
+        if isinstance(installed, dict):
+            for raw_entry in installed.values():
+                if isinstance(raw_entry, dict) and material_sync._material_sync_signature(raw_entry) == sig:
+                    sig_matched.append(raw_entry)
+                    _add_related(raw_entry)
+
+    id_matched: list[dict[str, Any]] = []
+    if isinstance(material_id, str) and material_id:
+        if isinstance(revisions_map, dict):
+            mat_revs = revisions_map.get(material_id)
+            if isinstance(mat_revs, dict):
+                exact_rev_found = False
+                if isinstance(revision_id, str) and revision_id:
+                    direct_entry = mat_revs.get(revision_id)
+                    if isinstance(direct_entry, dict):
+                        exact_rev_found = True
+                        id_matched.append(direct_entry)
+                        _add_related(direct_entry)
+                    for rev_key, raw_entry in mat_revs.items():
+                        if not isinstance(raw_entry, dict):
+                            continue
+                        if rev_key == revision_id or raw_entry.get("revision_id") == revision_id:
+                            exact_rev_found = True
+                            if raw_entry not in id_matched:
+                                id_matched.append(raw_entry)
+                            _add_related(raw_entry)
+                if not exact_rev_found:
+                    for raw_entry in mat_revs.values():
+                        _add_related(raw_entry)
+        if isinstance(installed, dict):
+            inst_entry = installed.get(material_id)
+            if isinstance(inst_entry, dict):
+                _add_related(inst_entry)
+                if (
+                    isinstance(revision_id, str)
+                    and revision_id
+                    and isinstance(inst_entry.get("revision_id"), str)
+                    and inst_entry.get("revision_id") == revision_id
+                ):
+                    id_matched.append(inst_entry)
+
+    return all_related, id_matched, sig_matched
+
+
 def _resolve_material_export_identity(
     *,
     root: Path,
@@ -355,134 +441,206 @@ def _resolve_material_export_identity(
     except ValueError:
         has_invalid_explicit_archive_id = True
 
-    # 1. Check unambiguous sync identity across BOTH installed and full revision history.
-    if content_hash is not None:
-        try:
-            normalized_dir = material_files._normalize_relative_directory_name(directory_name)
-        except ValueError:
-            normalized_dir = None
-        if normalized_dir is not None:
-            if sync_index_bytes is _SYNC_INDEX_UNSET:
-                sync_index = material_sync._load_material_sync_index(root)
-            else:
-                sync_index, _ = material_sync._parse_material_sync_index_bytes(
-                    sync_index_bytes if isinstance(sync_index_bytes, bytes) else None
-                )
-            candidates_by_key: dict[tuple[str, str], tuple[str | None, bool, bool]] = {}
-
-            def _record_sync_candidate(
-                cand_mid: Any,
-                cand_rev: Any,
-                raw_entry: dict[str, Any],
-                *,
-                authoritative: bool,
-            ) -> None:
-                if (
-                    not isinstance(cand_mid, str)
-                    or not isinstance(cand_rev, str)
-                    or not cand_mid.strip()
-                    or not cand_rev.strip()
-                ):
-                    return
-                if material_sync._material_sync_signature(raw_entry) != (normalized_dir, content_hash):
-                    return
-                raw_pkg_val = raw_entry.get("package_sha256")
-                raw_pkg_sha = (
-                    raw_pkg_val.strip().lower().removeprefix("sha256:")
-                    if isinstance(raw_pkg_val, str)
-                    else ""
-                )
-                pkg_sha_trusted = raw_entry.get("package_sha256_verified") is True
-                cand_pkg_sha = (
-                    raw_pkg_sha
-                    if pkg_sha_trusted and _PACKAGE_SHA256_RE.fullmatch(raw_pkg_sha)
-                    else None
-                )
-                cand_deny = material_sync.has_explicit_profile_export_denial(raw_entry)
-                cand_public = material_sync.is_verified_public_catalog_revision(raw_entry)
-                key = (cand_mid, cand_rev)
-                existing = candidates_by_key.get(key)
-                if existing is None:
-                    candidates_by_key[key] = (cand_pkg_sha, cand_public and not cand_deny, cand_deny)
-                else:
-                    prev_pkg_sha, prev_public, prev_deny = existing
-                    merged_deny = bool(prev_deny or cand_deny)
-                    if authoritative:
-                        candidates_by_key[key] = (
-                            cand_pkg_sha,
-                            False if merged_deny else cand_public,
-                            merged_deny,
-                        )
-                    else:
-                        candidates_by_key[key] = (
-                            prev_pkg_sha,
-                            False if merged_deny else prev_public,
-                            merged_deny,
-                        )
-
-            # First scan full revision history so historical revisions (e.g. h1 alongside h2) resolve.
-            revisions_map = sync_index.get("revisions")
-            if isinstance(revisions_map, dict):
-                for candidate_id, rev_entries in revisions_map.items():
-                    if not isinstance(rev_entries, dict):
-                        continue
-                    for rev_key, raw_entry in rev_entries.items():
-                        if not isinstance(raw_entry, dict):
-                            continue
-                        raw_rev = raw_entry.get("revision_id")
-                        if raw_rev is None:
-                            raw_rev = rev_key
-                        _record_sync_candidate(candidate_id, raw_rev, raw_entry, authoritative=False)
-
-            # Overlay live installed entries as authoritative for the currently installed revision,
-            # while preserving any explicit denial from historical revision records.
-            installed = sync_index.get("installed")
-            if isinstance(installed, dict):
-                for candidate_id, raw_entry in installed.items():
-                    if not isinstance(raw_entry, dict):
-                        continue
-                    _record_sync_candidate(
-                        candidate_id,
-                        raw_entry.get("revision_id"),
-                        raw_entry,
-                        authoritative=True,
-                    )
-
-            if len(candidates_by_key) == 1:
-                (cand_mid, cand_rev), (cand_pkg_sha, is_public_catalog, sync_explicit_deny) = next(
-                    iter(candidates_by_key.items())
-                )
-                try:
-                    material_package._validate_material_package_id(cand_mid, field_name="material_id")
-                    material_package._validate_material_package_id(cand_rev, field_name="revision_id")
-                    has_valid_sync_id = True
-                except ValueError:
-                    has_valid_sync_id = False
-                if not has_invalid_explicit_archive_id and has_valid_sync_id:
-                    material_id = cand_mid
-                    revision_id = cand_rev
-                    package_sha256 = cand_pkg_sha
-
-    # 2. Fall back to explicit material_id / revision_id stored directly in material.json.
-    # Block fallback whenever local archive carries any explicit invalid ID (including leading/trailing
-    # whitespace, non-strings, empty/blank strings, or unsafe characters), and require both fields to
-    # pass strict ID validation without str()/strip() coercion. Never trust unverified local package_sha256.
-    if not has_invalid_explicit_archive_id and (material_id is None or revision_id is None):
-        if "material_id" in archive and "revision_id" in archive:
+    local_mid: str | None = None
+    local_rev: str | None = None
+    if not has_invalid_explicit_archive_id:
+        if "material_id" in archive:
             try:
-                validated_mid = material_package._validate_material_package_id(
+                local_mid = material_package._validate_material_package_id(
                     archive["material_id"],
                     field_name="material_id",
                 )
-                validated_rev = material_package._validate_material_package_id(
+            except ValueError:
+                local_mid = None
+        if "revision_id" in archive:
+            try:
+                local_rev = material_package._validate_material_package_id(
                     archive["revision_id"],
                     field_name="revision_id",
                 )
             except ValueError:
-                pass
+                local_rev = None
+
+    try:
+        normalized_dir = material_files._normalize_relative_directory_name(directory_name)
+    except ValueError:
+        normalized_dir = None
+
+    sync_index: dict[str, Any] = {}
+    if (content_hash is not None and normalized_dir is not None) or local_mid is not None:
+        if sync_index_bytes is _SYNC_INDEX_UNSET:
+            sync_index = material_sync._load_material_sync_index(root)
+        else:
+            sync_index, _ = material_sync._parse_material_sync_index_bytes(
+                sync_index_bytes if isinstance(sync_index_bytes, bytes) else None
+            )
+
+    # 1. Independent monotonic denial aggregation across ALL related sync records
+    # (never gated on candidate uniqueness or skipped when local IDs are present/invalid).
+    if isinstance(sync_index, dict) and sync_index:
+        related_sync_entries, _id_matched, _sig_matched = _collect_sync_denial_entries(
+            sync_index,
+            normalized_dir=normalized_dir,
+            content_hash=content_hash,
+            material_id=local_mid,
+            revision_id=local_rev,
+        )
+        sync_explicit_deny = any(
+            material_sync.has_explicit_profile_export_denial(entry)
+            for entry in related_sync_entries
+        )
+
+    # 2. Separate identity selection across installed and full revision history.
+    candidates_by_key: dict[tuple[str, str], tuple[str | None, bool, bool]] = {}
+    if content_hash is not None and normalized_dir is not None and isinstance(sync_index, dict):
+
+        def _record_sync_candidate(
+            cand_mid: Any,
+            cand_rev: Any,
+            raw_entry: dict[str, Any],
+            *,
+            authoritative: bool,
+        ) -> None:
+            if (
+                not isinstance(cand_mid, str)
+                or not isinstance(cand_rev, str)
+                or not cand_mid.strip()
+                or not cand_rev.strip()
+            ):
+                return
+            if material_sync._material_sync_signature(raw_entry) != (normalized_dir, content_hash):
+                return
+            raw_pkg_val = raw_entry.get("package_sha256")
+            raw_pkg_sha = (
+                raw_pkg_val.strip().lower().removeprefix("sha256:")
+                if isinstance(raw_pkg_val, str)
+                else ""
+            )
+            pkg_sha_trusted = raw_entry.get("package_sha256_verified") is True
+            cand_pkg_sha = (
+                raw_pkg_sha
+                if pkg_sha_trusted and _PACKAGE_SHA256_RE.fullmatch(raw_pkg_sha)
+                else None
+            )
+            cand_deny = material_sync.has_explicit_profile_export_denial(raw_entry)
+            cand_public = material_sync.is_verified_public_catalog_revision(raw_entry)
+            key = (cand_mid, cand_rev)
+            existing = candidates_by_key.get(key)
+            if existing is None:
+                candidates_by_key[key] = (cand_pkg_sha, cand_public and not cand_deny, cand_deny)
             else:
-                material_id = validated_mid
-                revision_id = validated_rev
+                prev_pkg_sha, prev_public, prev_deny = existing
+                merged_deny = bool(prev_deny or cand_deny)
+                if authoritative:
+                    candidates_by_key[key] = (
+                        cand_pkg_sha,
+                        False if merged_deny else cand_public,
+                        merged_deny,
+                    )
+                else:
+                    candidates_by_key[key] = (
+                        prev_pkg_sha,
+                        False if merged_deny else prev_public,
+                        merged_deny,
+                    )
+
+        # First scan full revision history so historical revisions (e.g. h1 alongside h2) resolve.
+        revisions_map = sync_index.get("revisions")
+        if isinstance(revisions_map, dict):
+            for candidate_id, rev_entries in revisions_map.items():
+                if not isinstance(rev_entries, dict):
+                    continue
+                for rev_key, raw_entry in rev_entries.items():
+                    if not isinstance(raw_entry, dict):
+                        continue
+                    raw_rev = raw_entry.get("revision_id")
+                    if raw_rev is None:
+                        raw_rev = rev_key
+                    _record_sync_candidate(candidate_id, raw_rev, raw_entry, authoritative=False)
+
+        # Overlay live installed entries as authoritative for the currently installed revision,
+        # while preserving any explicit denial from historical revision records.
+        installed = sync_index.get("installed")
+        if isinstance(installed, dict):
+            for candidate_id, raw_entry in installed.items():
+                if not isinstance(raw_entry, dict):
+                    continue
+                _record_sync_candidate(
+                    candidate_id,
+                    raw_entry.get("revision_id"),
+                    raw_entry,
+                    authoritative=True,
+                )
+
+        if len(candidates_by_key) == 1:
+            (cand_mid, cand_rev), (cand_pkg_sha, cand_public, cand_deny) = next(
+                iter(candidates_by_key.items())
+            )
+            sync_explicit_deny = bool(sync_explicit_deny or cand_deny)
+            is_public_catalog = bool(not sync_explicit_deny and cand_public)
+            try:
+                material_package._validate_material_package_id(cand_mid, field_name="material_id")
+                material_package._validate_material_package_id(cand_rev, field_name="revision_id")
+                has_valid_sync_id = True
+            except ValueError:
+                has_valid_sync_id = False
+            if not has_invalid_explicit_archive_id and has_valid_sync_id:
+                material_id = cand_mid
+                revision_id = cand_rev
+                package_sha256 = cand_pkg_sha
+        elif len(candidates_by_key) > 1:
+            # Multiple sync revisions match (dir, content_hash): denial was already monotonically
+            # aggregated above. Only adopt local ID if it is valid AND exact-matches a sync candidate;
+            # never fall back to an unmatched local ID (e.g. superseded rev_red).
+            if (
+                not has_invalid_explicit_archive_id
+                and local_mid is not None
+                and local_rev is not None
+                and (local_mid, local_rev) in candidates_by_key
+            ):
+                cand_pkg_sha, cand_public, cand_deny = candidates_by_key[(local_mid, local_rev)]
+                sync_explicit_deny = bool(sync_explicit_deny or cand_deny)
+                is_public_catalog = bool(not sync_explicit_deny and cand_public)
+                material_id = local_mid
+                revision_id = local_rev
+                package_sha256 = cand_pkg_sha
+            else:
+                is_public_catalog = bool(
+                    not sync_explicit_deny
+                    and all(cand_pub for _, cand_pub, _ in candidates_by_key.values())
+                )
+
+    # Fall back to explicit material_id / revision_id stored directly in material.json ONLY when
+    # no _sync/index.json candidates exist for this (dir, content_hash). Block fallback whenever
+    # local archive carries any explicit invalid ID, and never trust unverified local package_sha256.
+    if (
+        not candidates_by_key
+        and not has_invalid_explicit_archive_id
+        and local_mid is not None
+        and local_rev is not None
+        and (material_id is None or revision_id is None)
+    ):
+        material_id = local_mid
+        revision_id = local_rev
+
+    # Re-check monotonic denial against the adopted (material_id, revision_id) if it differs from local_mid.
+    if (
+        not sync_explicit_deny
+        and isinstance(sync_index, dict)
+        and sync_index
+        and material_id is not None
+        and (material_id != local_mid or revision_id != local_rev)
+    ):
+        adopted_related, _, _ = _collect_sync_denial_entries(
+            sync_index,
+            normalized_dir=normalized_dir,
+            content_hash=content_hash,
+            material_id=material_id,
+            revision_id=revision_id,
+        )
+        if any(material_sync.has_explicit_profile_export_denial(entry) for entry in adopted_related):
+            sync_explicit_deny = True
+            is_public_catalog = False
 
     # 3. Optional Stage A optical profile snapshot (skipped entirely when export is disabled).
     profile_disabled_reason: str | None = None
@@ -775,55 +933,44 @@ def refresh_material_export_identity_live(
     live_archive_deny = False
     live_explicit_share = False
 
-    # 1. Re-read live sync index from disk for the locked (material_id, revision_id) or (dir, content_hash).
+    # 1. Re-read live sync index from disk and aggregate ALL related records by BOTH
+    # (dir, content_hash) AND (material_id, revision_id) / material_id without mutual exclusion.
     sync_index = material_sync._load_material_sync_index(root)
     if isinstance(sync_index, dict):
-        matched_entries: list[dict[str, Any]] = []
-        installed = sync_index.get("installed")
-        revisions_map = sync_index.get("revisions")
-
-        if identity.material_id and identity.revision_id:
-            if isinstance(revisions_map, dict):
-                mat_revs = revisions_map.get(identity.material_id)
-                if isinstance(mat_revs, dict):
-                    rev_entry = mat_revs.get(identity.revision_id)
-                    if isinstance(rev_entry, dict):
-                        matched_entries.append(rev_entry)
-            if isinstance(installed, dict):
-                inst_entry = installed.get(identity.material_id)
-                if (
-                    isinstance(inst_entry, dict)
-                    and isinstance(inst_entry.get("revision_id"), str)
-                    and inst_entry.get("revision_id") == identity.revision_id
-                ):
-                    matched_entries.append(inst_entry)
-        elif identity.source_slot_key and identity.content_hash:
+        norm_dir: str | None = None
+        if identity.source_slot_key:
             try:
                 norm_dir = material_files._normalize_relative_directory_name(identity.source_slot_key)
             except ValueError:
                 norm_dir = None
-            if norm_dir is not None:
-                sig = (norm_dir, identity.content_hash)
-                if isinstance(revisions_map, dict):
-                    for mat_revs in revisions_map.values():
-                        if isinstance(mat_revs, dict):
-                            for raw_entry in mat_revs.values():
-                                if isinstance(raw_entry, dict) and material_sync._material_sync_signature(raw_entry) == sig:
-                                    matched_entries.append(raw_entry)
-                if isinstance(installed, dict):
-                    for raw_entry in installed.values():
-                        if isinstance(raw_entry, dict) and material_sync._material_sync_signature(raw_entry) == sig:
-                            matched_entries.append(raw_entry)
 
-        if matched_entries:
+        all_related, id_matched, sig_matched = _collect_sync_denial_entries(
+            sync_index,
+            normalized_dir=norm_dir,
+            content_hash=identity.content_hash,
+            material_id=identity.material_id,
+            revision_id=identity.revision_id,
+        )
+
+        if all_related:
             found_live_evidence = True
-            # If any matching sync record for this locked revision denies export, denial wins.
-            live_sync_deny = any(material_sync.has_explicit_profile_export_denial(e) for e in matched_entries)
-            # Authoritative entry (installed if present, else last revision entry) determines public catalog status.
-            live_public_catalog = (
-                not live_sync_deny
-                and material_sync.is_verified_public_catalog_revision(matched_entries[-1])
+            # Monotonic OR: if ANY related sync record denies export, denial wins unconditionally.
+            live_sync_deny = any(
+                material_sync.has_explicit_profile_export_denial(e) for e in all_related
             )
+            if live_sync_deny:
+                live_public_catalog = False
+            elif id_matched:
+                # Authoritative entry (installed if present, else last revision entry) determines public catalog status.
+                live_public_catalog = material_sync.is_verified_public_catalog_revision(
+                    id_matched[-1]
+                )
+            elif sig_matched:
+                live_public_catalog = all(
+                    material_sync.is_verified_public_catalog_revision(e) for e in sig_matched
+                )
+            else:
+                live_public_catalog = False
 
     # 2. Re-read live material.json from disk for explicit archive visibility/share/deny flags.
     if identity.source_slot_key:

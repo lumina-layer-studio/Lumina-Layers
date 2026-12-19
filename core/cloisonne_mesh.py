@@ -127,6 +127,26 @@ def coat_external_frame(coating: trimesh.Trimesh, outline: trimesh.Trimesh,
     return result
 
 
+def extend_backing_to_external_frame(
+    backing: trimesh.Trimesh,
+    outline: trimesh.Trimesh,
+    z_min_mm: float,
+    z_max_mm: float,
+) -> trimesh.Trimesh:
+    """Extend a vector cloisonné backing under the outline ring over [z_min_mm, z_max_mm]."""
+    thickness = float(z_max_mm) - float(z_min_mm)
+    if thickness <= 1e-9:
+        return backing
+    out_bottom, out_top = outline.bounds[:, 2]
+    ring = _from_mesh(outline).slice((out_bottom + out_top) / 2)
+    skirt = ring.extrude(thickness).translate((0, 0, float(z_min_mm)))
+    result = _mesh(_from_mesh(backing) + skirt)
+    result.metadata.update(backing.metadata)
+    if len(backing.visual.face_colors):
+        result.visual.face_colors = backing.visual.face_colors[0]
+    return result
+
+
 def fit_keychain_loop(scene: trimesh.Scene) -> trimesh.Trimesh:
     """Trim the attachment foot to the actual wall, backing and optional frame."""
     loop = scene.geometry["Keychain_Loop"]

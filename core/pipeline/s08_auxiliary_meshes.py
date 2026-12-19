@@ -17,6 +17,8 @@ from api.structured_logging import get_logger
 import os
 import time
 
+from typing import Any
+
 import cv2
 import numpy as np
 import trimesh
@@ -27,7 +29,7 @@ from config import PrinterConfig
 from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm
 from core.geometry_utils import create_keychain_loop
 from core.layered_meshing import build_labeled_surface_mesh
-from core.mesh_generators import rasterize_boundary_geometry
+from core.mesh_generators import HighFidelityMesher, rasterize_boundary_geometry
 from core.mesh_export_parts import (
     copy_mesh_export_part_ranges,
     set_concatenated_mesh_export_part_ranges,
@@ -98,6 +100,189 @@ def _dilate_mask_with_outline_padding(
     return dilated_mask > 0, pad
 
 
+def _build_z_schedule_from_intervals(
+    intervals: list[tuple[int, int]],
+) -> tuple[list[bool], np.ndarray] | None:
+    """Build compact plane occupancy flags and 0-anchored z_edges for layer intervals."""
+    valid = [(int(a), int(b)) for a, b in intervals if int(b) > int(a) and int(a) >= 0]
+    if not valid:
+        return None
+    valid.sort()
+    active_flags: list[bool] = []
+    edges: list[int] = [0]
+    cursor = 0
+    for start, end in valid:
+        if start > cursor:
+            active_flags.append(False)
+            edges.append(start)
+        active_flags.append(True)
+        edges.append(end)
+        cursor = end
+    return active_flags, np.asarray(edges, dtype=np.int64)
+
+
+def _resolve_pure_backing_layer_range(
+    ctx: dict,
+    full_matrix: np.ndarray,
+    mask_solid: np.ndarray,
+    total_layers: int,
+    backing_metadata: dict,
+) -> tuple[int, int] | None:
+    """Return inclusive (b_start, b_end) layer indices owned purely by separate backing."""
+    if total_layers <= 0:
+        return None
+    if backing_metadata.get("is_relief"):
+        b_max_map = backing_metadata.get("backing_z_max_map")
+        if b_max_map is not None and np.any(mask_solid):
+            min_bmax = int(np.min(np.asarray(b_max_map)[mask_solid]))
+            if 0 <= min_bmax < total_layers:
+                return (0, min_bmax)
+        return None
+    if "backing_z_range" in backing_metadata:
+        raw_range = backing_metadata["backing_z_range"]
+        if isinstance(raw_range, (list, tuple)) and len(raw_range) >= 2:
+            b_start, b_end = int(raw_range[0]), int(raw_range[1])
+            if 0 <= b_start <= b_end < total_layers:
+                return (b_start, b_end)
+            return None
+    matrix_arr = np.asarray(full_matrix)
+    if matrix_arr.ndim != 3 or matrix_arr.shape[0] == 0:
+        return None
+    has_backing = np.any(matrix_arr == -2, axis=(1, 2))
+    if not np.any(has_backing):
+        return None
+    raw_edges = ctx.get("voxel_z_edges")
+    edges = (
+        np.arange(matrix_arr.shape[0] + 1, dtype=np.int64)
+        if raw_edges is None
+        else np.asarray(raw_edges, dtype=np.int64)
+    )
+    idxs = np.flatnonzero(has_backing)
+    b_start = int(edges[idxs[0]])
+    b_end = int(edges[idxs[-1] + 1]) - 1
+    if 0 <= b_start <= b_end < total_layers:
+        return (b_start, b_end)
+    return None
+
+
+def _resolve_optical_outline_layer_intervals(
+    total_layers: int,
+    pure_backing_range: tuple[int, int] | None,
+) -> list[tuple[int, int]]:
+    """Return optical Z-layer intervals [start, end) that Outline should occupy."""
+    if total_layers <= 0:
+        return []
+    if pure_backing_range is None:
+        return [(0, int(total_layers))]
+    b_start, b_end = pure_backing_range
+    intervals: list[tuple[int, int]] = []
+    if b_start > 0:
+        intervals.append((0, int(b_start)))
+    if b_end + 1 < total_layers:
+        intervals.append((int(b_end) + 1, int(total_layers)))
+    return intervals
+
+
+def _generate_expanded_separate_backing_mesh(
+    *,
+    full_matrix: np.ndarray,
+    voxel_z_edges: np.ndarray | None,
+    mesher: Any,
+    mask_solid: np.ndarray,
+    target_h: int,
+    target_w: int,
+    pixel_scale: float,
+    outline_width_mm: float,
+    pure_backing_range: tuple[int, int],
+    transform: np.ndarray,
+    boundary_geometry: BaseGeometry | None = None,
+    boundary_outline_geometry: BaseGeometry | None = None,
+    boundary_pad_pixels: int = 0,
+) -> trimesh.Trimesh | None:
+    """Build Separate Backing expanded under the outline ring on pure_backing_range."""
+    b_start, b_end = pure_backing_range
+    z0, z1 = int(b_start), int(b_end) + 1
+
+    if boundary_geometry is not None:
+        if boundary_outline_geometry is None or boundary_outline_geometry.is_empty:
+            return None
+        pad = max(0, int(boundary_pad_pixels))
+        padded_h = target_h + 2 * pad
+        padded_w = target_w + 2 * pad
+        shifted_outline = (
+            translate(boundary_outline_geometry, xoff=float(pad), yoff=float(pad))
+            if pad > 0
+            else boundary_outline_geometry
+        )
+        shifted_body = (
+            translate(boundary_geometry, xoff=float(pad), yoff=float(pad))
+            if pad > 0
+            else boundary_geometry
+        )
+        ring_mask = rasterize_boundary_geometry(
+            shifted_outline, height_px=padded_h, width_px=padded_w,
+        )
+        body_clip_mask = rasterize_boundary_geometry(
+            shifted_body, height_px=padded_h, width_px=padded_w,
+        )
+    else:
+        outline_width_px = max(1, int(round(outline_width_mm / pixel_scale)))
+        dilated_mask, pad = _dilate_mask_with_outline_padding(mask_solid, outline_width_px)
+        padded_original = np.pad(mask_solid, pad, mode="constant", constant_values=False)
+        ring_mask = dilated_mask & ~padded_original
+        body_clip_mask = None
+
+    matrix_arr = np.asarray(full_matrix)
+    if isinstance(mesher, HighFidelityMesher) and not mesher.disable_material_dilation:
+        layer_groups = mesher._merge_layers_with_dilation(matrix_arr, -2)
+        body_backing = np.zeros(matrix_arr.shape, dtype=bool)
+        for gz0, gz1, gmask in layer_groups:
+            body_backing[gz0 : gz1 + 1] = gmask
+    else:
+        body_backing = matrix_arr == -2
+
+    padded_backing = np.pad(
+        body_backing,
+        ((0, 0), (pad, pad), (pad, pad)),
+        mode="constant",
+        constant_values=False,
+    )
+    if body_clip_mask is not None:
+        padded_backing &= body_clip_mask[None, :, :]
+
+    edges = (
+        np.arange(matrix_arr.shape[0] + 1, dtype=np.int64)
+        if voxel_z_edges is None
+        else np.asarray(voxel_z_edges, dtype=np.int64)
+    )
+    split_edges = np.unique(np.concatenate([edges, np.asarray([z0, z1], dtype=np.int64)]))
+    if len(split_edges) != len(edges) or not np.array_equal(split_edges, edges):
+        plane_indices = np.searchsorted(edges, split_edges[:-1], side="right") - 1
+        padded_backing = padded_backing[plane_indices].copy()
+
+    if np.any(ring_mask):
+        in_pure_backing = (split_edges[:-1] >= z0) & (split_edges[1:] <= z1)
+        padded_backing[in_pure_backing] |= ring_mask[None, :, :]
+
+    if not np.any(padded_backing):
+        return None
+
+    mesh = build_labeled_surface_mesh(
+        padded_backing,
+        material_id=True,
+        height_px=padded_backing.shape[1],
+        z_edges=split_edges,
+    )
+    if mesh is None:
+        return None
+
+    backing_transform = np.array(transform, dtype=np.float64, copy=True)
+    backing_transform[0, 3] -= float(pad) * float(pixel_scale)
+    backing_transform[1, 3] -= float(pad) * float(pixel_scale)
+    mesh.apply_transform(backing_transform)
+    return mesh
+
+
 def _generate_outline_mesh(
     mask_solid: np.ndarray,
     pixel_scale: float,
@@ -106,6 +291,7 @@ def _generate_outline_mesh(
     target_h: int,
     *,
     layer_height_mm: float = PrinterConfig.LAYER_HEIGHT,
+    layer_intervals: list[tuple[int, int]] | None = None,
 ) -> trimesh.Trimesh | None:
     """Generate a ring-shaped outline mesh around the outer contour of the model.
     生成模型外轮廓的环形描边网格。
@@ -114,7 +300,7 @@ def _generate_outline_mesh(
     1. Find outer contour of mask_solid using cv2.findContours
     2. Dilate the mask outward by outline_width_mm
     3. Create ring = dilated - original
-    4. Extrude the ring to outline_thickness_mm height
+    4. Extrude the ring to outline_thickness_mm height (or optical layer_intervals)
 
     Args:
         mask_solid (np.ndarray): (H, W) boolean mask of solid pixels.
@@ -122,6 +308,7 @@ def _generate_outline_mesh(
         outline_width_mm (float): Width of the outline in mm.
         outline_thickness_mm (float): Thickness (height) of the outline in mm.
         target_h (int): Image height in pixels.
+        layer_intervals: Optional explicit [(start_layer, end_layer), ...] Z schedule.
 
     Returns:
         trimesh.Trimesh or None: Generated outline mesh, or None if empty.
@@ -160,14 +347,26 @@ def _generate_outline_mesh(
     ring_pixel_count = np.sum(ring_mask)
     _log.debug(f"Ring mask: {ring_pixel_count} pixels")
 
-    layer_volume = np.broadcast_to(
-        ring_mask,
-        (outline_layers, h, w),
-    )
+    z_edges: np.ndarray | None = None
+    if layer_intervals is not None:
+        schedule = _build_z_schedule_from_intervals(layer_intervals)
+        if schedule is None:
+            return None
+        active_flags, z_edges = schedule
+        layer_volume = np.zeros((len(active_flags), h, w), dtype=bool)
+        for idx, is_active in enumerate(active_flags):
+            if is_active:
+                layer_volume[idx] = ring_mask
+    else:
+        layer_volume = np.broadcast_to(
+            ring_mask,
+            (outline_layers, h, w),
+        )
     mesh = build_labeled_surface_mesh(
         layer_volume,
         material_id=True,
         height_px=h,
+        **({"z_edges": z_edges} if z_edges is not None else {}),
     )
     if mesh is None:
         return None
@@ -188,17 +387,21 @@ def _generate_outline_mesh(
 
 
 def _generate_boundary_fill_mesh(
-    mesher,
-    boundary_geometry,
+    mesher: Any,
+    boundary_geometry: BaseGeometry | None,
     target_h: int,
     target_w: int,
     num_layers: int,
     pad_pixels: int = 0,
+    *,
+    layer_intervals: list[tuple[int, int]] | None = None,
 ) -> trimesh.Trimesh | None:
     """Generate an exact fill mesh from polygonal boundary geometry.
     从 polygon 边界几何生成精确填充网格。
     """
-    if boundary_geometry is None or num_layers <= 0:
+    if boundary_geometry is None:
+        return None
+    if layer_intervals is None and num_layers <= 0:
         return None
 
     pad_pixels = max(0, int(pad_pixels))
@@ -210,13 +413,27 @@ def _generate_boundary_fill_mesh(
         else boundary_geometry
     )
 
-    fill_matrix = np.zeros((num_layers, padded_h, padded_w), dtype=int)
+    z_edges_kw: dict = {}
+    if layer_intervals is not None:
+        schedule = _build_z_schedule_from_intervals(layer_intervals)
+        if schedule is None:
+            return None
+        active_flags, z_edges = schedule
+        fill_matrix = np.full((len(active_flags), padded_h, padded_w), -1, dtype=int)
+        for idx, is_active in enumerate(active_flags):
+            if is_active:
+                fill_matrix[idx] = 0
+        z_edges_kw["z_edges"] = z_edges
+    else:
+        fill_matrix = np.zeros((num_layers, padded_h, padded_w), dtype=int)
+
     mesh = mesher.generate_mesh(
         fill_matrix,
         0,
         padded_h,
         boundary_geometry=shifted_geometry,
         disable_material_dilation=True,
+        **z_edges_kw,
     )
     if mesh is not None and pad_pixels > 0:
         mesh.apply_translation([-float(pad_pixels), -float(pad_pixels), 0.0])
@@ -496,6 +713,18 @@ def run(ctx: dict) -> dict:
         if 0 <= separate_backing_color_idx < len(slot_names):
             base_aux_material_name = str(slot_names[separate_backing_color_idx])
 
+    pure_backing_range = (
+        _resolve_pure_backing_layer_range(
+            ctx,
+            full_matrix,
+            mask_solid,
+            total_layers,
+            backing_metadata,
+        )
+        if (separate_backing and enable_outline)
+        else None
+    )
+
     # ========== Separate Backing Mesh ==========
     if separate_backing:
         _s08_t_backing = time.perf_counter()
@@ -503,9 +732,26 @@ def run(ctx: dict) -> dict:
         try:
             backing_mesh = ctx.get("cloisonne_vector_backing_mesh")
             if backing_mesh is None:
-                backing_mesh = mesher.generate_mesh(full_matrix, mat_id=-2, height_px=target_h, **volume_kwargs)
-                if backing_mesh is not None:
-                    backing_mesh.apply_transform(transform)
+                if enable_outline and pure_backing_range is not None:
+                    backing_mesh = _generate_expanded_separate_backing_mesh(
+                        full_matrix=full_matrix,
+                        voxel_z_edges=ctx.get("voxel_z_edges"),
+                        mesher=mesher,
+                        mask_solid=mask_solid,
+                        target_h=target_h,
+                        target_w=target_w,
+                        pixel_scale=pixel_scale,
+                        outline_width_mm=outline_width,
+                        pure_backing_range=pure_backing_range,
+                        transform=transform,
+                        boundary_geometry=boundary_geometry,
+                        boundary_outline_geometry=boundary_outline_geometry,
+                        boundary_pad_pixels=boundary_pad_pixels,
+                    )
+                else:
+                    backing_mesh = mesher.generate_mesh(full_matrix, mat_id=-2, height_px=target_h, **volume_kwargs)
+                    if backing_mesh is not None:
+                        backing_mesh.apply_transform(transform)
 
             _log.debug(f"Backing mesh result: {backing_mesh}")
             if backing_mesh is not None:
@@ -755,11 +1001,18 @@ def run(ctx: dict) -> dict:
         _s08_t_outline = time.perf_counter()
         try:
             outline_thickness_mm = total_layers * layer_height_mm
-            # The outline owns the body's Z span, between any exterior coats.
+            outline_layer_intervals = (
+                _resolve_optical_outline_layer_intervals(total_layers, pure_backing_range)
+                if pure_backing_range is not None
+                else None
+            )
+            # When separate_backing is off, Outline spans the full body Z range.
+            # When separate_backing is on, Backing owns pure_backing_range across
+            # the full envelope and Outline spans only the optical Z interval(s).
 
             _log.debug(
                 f"Generating outline: width={outline_width}mm, "
-                f"thickness={outline_thickness_mm}mm"
+                f"thickness={outline_thickness_mm}mm, intervals={outline_layer_intervals}"
             )
             if boundary_geometry is not None:
                 outline_mesh = _generate_boundary_fill_mesh(
@@ -769,6 +1022,7 @@ def run(ctx: dict) -> dict:
                     target_w=target_w,
                     num_layers=total_layers,
                     pad_pixels=boundary_pad_pixels,
+                    layer_intervals=outline_layer_intervals,
                 )
             else:
                 outline_mesh = _generate_outline_mesh(
@@ -778,6 +1032,7 @@ def run(ctx: dict) -> dict:
                     outline_thickness_mm=outline_thickness_mm,
                     target_h=target_h,
                     layer_height_mm=layer_height_mm,
+                    layer_intervals=outline_layer_intervals,
                 )
 
             if outline_mesh is not None:
@@ -794,11 +1049,35 @@ def run(ctx: dict) -> dict:
                     outline_mesh.metadata["bambu_material_name"] = base_aux_material_name
                 preview_colors[outline_name] = base_aux_color
                 scene.add_geometry(outline_mesh, node_name=outline_name, geom_name=outline_name)
+                if (
+                    separate_backing
+                    and pure_backing_range is not None
+                    and ctx.get("cloisonne_vector_backing_mesh") is not None
+                    and "Backing" in scene.geometry
+                ):
+                    from core.cloisonne_mesh import extend_backing_to_external_frame
+
+                    scene.geometry["Backing"] = extend_backing_to_external_frame(
+                        scene.geometry["Backing"],
+                        outline_mesh,
+                        pure_backing_range[0] * layer_height_mm,
+                        (pure_backing_range[1] + 1) * layer_height_mm,
+                    )
                 if ctx.get("batch_preview", False):
                     # Capture image-space geometry before S09 mirrors and
-                    # centres the print scene. Quick previews keep using the
-                    # interactive frontend outline instead.
-                    ctx["preview_outline_mesh"] = outline_mesh.copy()
+                    # centres the print scene. Batch segmented GLBs always
+                    # place the front artwork face at +Z = total_layers * layer_h,
+                    # so mirror print Z for face-down models when separate_backing
+                    # restricts Outline to optical layers.
+                    preview_outline = outline_mesh.copy()
+                    face_orientation = ctx.get("bambu_face_orientation") or (
+                        "double" if is_double_sided else "down"
+                    )
+                    if outline_layer_intervals is not None and face_orientation == "down":
+                        full_h_mm = float(total_layers) * float(layer_height_mm)
+                        preview_outline.vertices[:, 2] = full_h_mm - preview_outline.vertices[:, 2]
+                        preview_outline.invert()
+                    ctx["preview_outline_mesh"] = preview_outline
                 valid_slot_names.append(outline_name)
                 _log.debug(f"Outline added as standalone '{outline_name}' object")
                 if ctx.get("cloisonne_parts_built") and "Coating" in scene.geometry:

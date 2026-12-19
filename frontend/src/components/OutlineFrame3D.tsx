@@ -9,6 +9,7 @@ const GEOMETRY_DISPOSE_DELAY_MS = 0;
 const OUTLINE_MATERIAL_COLOR = 0x2563eb;
 const OUTLINE_MATERIAL_ROUGHNESS = 0.65;
 const OUTLINE_MATERIAL_METALNESS = 0.05;
+const BACKING_SUPPORT_DEFAULT_COLOR = 0xf5f5f5;
 const pendingOutlineFrameGeometryDisposals = new Map<
   THREE.BufferGeometry,
   ReturnType<typeof setTimeout>
@@ -562,6 +563,110 @@ export function greedyRectMerge(
  * @param pad - Padding offset applied to grid coords. (应用于网格坐标的填充偏移)
  * @returns Merged BufferGeometry, or null if no rectangles. (合并的 BufferGeometry，或 null)
  */
+export interface OutlineZInterval {
+  zMin: number;
+  zMax: number;
+}
+
+export interface OutlinePreviewZPlan {
+  outlineIntervals: OutlineZInterval[];
+  backingInterval: OutlineZInterval | null;
+}
+
+export function resolveOutlinePreviewZPlan({
+  modelMaxZ,
+  spacerThick = 0,
+  separateBacking = false,
+  isDoubleSided = false,
+}: {
+  modelMaxZ: number;
+  spacerThick?: number;
+  separateBacking?: boolean;
+  isDoubleSided?: boolean;
+}): OutlinePreviewZPlan {
+  const clampedMaxZ = Number.isFinite(modelMaxZ) ? Math.max(0, modelMaxZ) : 0;
+  const clampedSpacer = Number.isFinite(spacerThick)
+    ? Math.min(clampedMaxZ, Math.max(0, spacerThick))
+    : 0;
+  const colorHeight = Math.max(0, clampedMaxZ - clampedSpacer);
+
+  if (!separateBacking) {
+    const zMin = isDoubleSided && colorHeight > 0 ? -colorHeight : 0;
+    return {
+      outlineIntervals: clampedMaxZ > zMin ? [{ zMin, zMax: clampedMaxZ }] : [],
+      backingInterval: null,
+    };
+  }
+
+  const outlineIntervals: OutlineZInterval[] = [];
+  if (isDoubleSided && colorHeight > 0) {
+    outlineIntervals.push({ zMin: -colorHeight, zMax: 0 });
+  }
+  if (clampedMaxZ > clampedSpacer) {
+    outlineIntervals.push({ zMin: clampedSpacer, zMax: clampedMaxZ });
+  }
+  return {
+    outlineIntervals,
+    backingInterval: clampedSpacer > 0 ? { zMin: 0, zMax: clampedSpacer } : null,
+  };
+}
+
+export function extrudeRectanglesZIntervals(
+  rects: [number, number, number, number][],
+  originX: number,
+  originY: number,
+  cellSize: number,
+  intervals: OutlineZInterval[],
+  pad: number,
+): THREE.BufferGeometry | null {
+  const validIntervals = intervals.filter(
+    (iv) => Number.isFinite(iv.zMin) && Number.isFinite(iv.zMax) && iv.zMax > iv.zMin,
+  );
+  if (rects.length === 0 || validIntervals.length === 0) return null;
+
+  const vertices: number[] = [];
+  const indices: number[] = [];
+  const cubeFaces = [
+    [0, 2, 1], [0, 3, 2], // bottom
+    [4, 5, 6], [4, 6, 7], // top
+    [0, 1, 5], [0, 5, 4], // front
+    [1, 2, 6], [1, 6, 5], // right
+    [2, 3, 7], [2, 7, 6], // back
+    [3, 0, 4], [3, 4, 7], // left
+  ];
+
+  for (const { zMin, zMax } of validIntervals) {
+    for (const [x0, y0, x1, y1] of rects) {
+      const wx0 = originX + (x0 - pad) * cellSize;
+      const wx1 = originX + (x1 - pad) * cellSize;
+      const wy0 = originY + (y0 - pad) * cellSize;
+      const wy1 = originY + (y1 - pad) * cellSize;
+
+      const baseIdx = vertices.length / 3;
+      vertices.push(
+        wx0, wy0, zMin,
+        wx1, wy0, zMin,
+        wx1, wy1, zMin,
+        wx0, wy1, zMin,
+        wx0, wy0, zMax,
+        wx1, wy0, zMax,
+        wx1, wy1, zMax,
+        wx0, wy1, zMax,
+      );
+
+      for (const face of cubeFaces) {
+        indices.push(face[0] + baseIdx, face[1] + baseIdx, face[2] + baseIdx);
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 export function extrudeRectangles(
   rects: [number, number, number, number][],
   originX: number,
@@ -571,51 +676,14 @@ export function extrudeRectangles(
   pad: number,
 ): THREE.BufferGeometry | null {
   if (rects.length === 0 || height <= 0) return null;
-
-  const vertices: number[] = [];
-  const indices: number[] = [];
-
-  for (const [x0, y0, x1, y1] of rects) {
-    // Convert grid coords to world coords, subtracting pad offset
-    const wx0 = originX + (x0 - pad) * cellSize;
-    const wx1 = originX + (x1 - pad) * cellSize;
-    const wy0 = originY + (y0 - pad) * cellSize;
-    const wy1 = originY + (y1 - pad) * cellSize;
-
-    const baseIdx = vertices.length / 3;
-
-    // 8 vertices per box: bottom 4 + top 4
-    vertices.push(
-      wx0, wy0, 0,    // 0: bottom-front-left
-      wx1, wy0, 0,    // 1: bottom-front-right
-      wx1, wy1, 0,    // 2: bottom-back-right
-      wx0, wy1, 0,    // 3: bottom-back-left
-      wx0, wy0, height, // 4: top-front-left
-      wx1, wy0, height, // 5: top-front-right
-      wx1, wy1, height, // 6: top-back-right
-      wx0, wy1, height, // 7: top-back-left
-    );
-
-    // 12 faces (same winding as backend)
-    const cubeFaces = [
-      [0, 2, 1], [0, 3, 2], // bottom
-      [4, 5, 6], [4, 6, 7], // top
-      [0, 1, 5], [0, 5, 4], // front
-      [1, 2, 6], [1, 6, 5], // right
-      [2, 3, 7], [2, 7, 6], // back
-      [3, 0, 4], [3, 4, 7], // left
-    ];
-
-    for (const face of cubeFaces) {
-      indices.push(face[0] + baseIdx, face[1] + baseIdx, face[2] + baseIdx);
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
+  return extrudeRectanglesZIntervals(
+    rects,
+    originX,
+    originY,
+    cellSize,
+    [{ zMin: 0, zMax: height }],
+    pad,
+  );
 }
 
 // ========== Legacy exports for test compatibility ==========
@@ -739,6 +807,9 @@ export interface OutlineFrame3DProps {
   backingPlateMesh: THREE.Mesh | null;
   sourceMeshes?: THREE.Mesh[];
   modelMaxZ: number;
+  spacerThick?: number;
+  separateBacking?: boolean;
+  isDoubleSided?: boolean;
   rasterCellSize?: number;
   fillInteriorHoles?: boolean;
   previewSpace?: PreviewSpace | null;
@@ -884,14 +955,17 @@ export default function OutlineFrame3D({
   backingPlateMesh,
   sourceMeshes,
   modelMaxZ,
+  spacerThick = 0,
+  separateBacking = false,
+  isDoubleSided = false,
   rasterCellSize,
   fillInteriorHoles = false,
   previewSpace = null,
 }: OutlineFrame3DProps) {
-  const geometry = useMemo(() => {
+  const { outlineGeometry, backingGeometry } = useMemo(() => {
     const buildStart = performance.now();
     if (!enabled || outlineWidth <= 0 || modelMaxZ <= 0) {
-      return null;
+      return { outlineGeometry: null, backingGeometry: null };
     }
     const prepared = prepareExpandedFootprint({
       backingPlateMesh,
@@ -901,7 +975,9 @@ export default function OutlineFrame3D({
       fillInteriorHoles,
       previewSpace,
     });
-    if (!prepared) return null;
+    if (!prepared) {
+      return { outlineGeometry: null, backingGeometry: null };
+    }
 
     const ring = createRingMask(
       prepared.dilatedGrid,
@@ -914,55 +990,111 @@ export default function OutlineFrame3D({
       prepared.paddedWidth,
       prepared.paddedHeight,
     );
-    if (rects.length === 0) return null;
-    const geo = extrudeRectangles(
-      rects,
-      prepared.originX - prepared.cellSize,
-      prepared.originY - prepared.cellSize,
-      prepared.cellSize,
+    if (rects.length === 0) {
+      return { outlineGeometry: null, backingGeometry: null };
+    }
+
+    const zPlan = resolveOutlinePreviewZPlan({
       modelMaxZ,
+      spacerThick,
+      separateBacking,
+      isDoubleSided,
+    });
+    const worldOriginX = prepared.originX - prepared.cellSize;
+    const worldOriginY = prepared.originY - prepared.cellSize;
+    const geo = extrudeRectanglesZIntervals(
+      rects,
+      worldOriginX,
+      worldOriginY,
+      prepared.cellSize,
+      zPlan.outlineIntervals,
       prepared.pad,
     );
-    if (!geo) return null;
+    const supportGeo = zPlan.backingInterval
+      ? extrudeRectanglesZIntervals(
+          rects,
+          worldOriginX,
+          worldOriginY,
+          prepared.cellSize,
+          [zPlan.backingInterval],
+          prepared.pad,
+        )
+      : null;
 
-    const posAttr = geo.getAttribute("position");
+    if (geo) {
+      const posAttr = geo.getAttribute("position");
+      const triangleCount = geo.getIndex()
+        ? Math.floor(geo.getIndex()!.count / 3)
+        : Math.floor(posAttr.count / 3);
+      debugThreeLog("OutlineFrame3D.build", {
+        build_ms: +(performance.now() - buildStart).toFixed(2),
+        outline_width_mm: outlineWidth,
+        outline_width_px: prepared.expansionPixels,
+        grid_w: prepared.originalWidth,
+        grid_h: prepared.originalHeight,
+        padded_w: prepared.paddedWidth,
+        padded_h: prepared.paddedHeight,
+        rect_count: rects.length,
+        separate_backing: separateBacking,
+        vertex_count: posAttr.count,
+        triangle_count: triangleCount,
+      });
+    }
 
-    const triangleCount = geo.getIndex()
-      ? Math.floor(geo.getIndex()!.count / 3)
-      : Math.floor(posAttr.count / 3);
-    debugThreeLog("OutlineFrame3D.build", {
-      build_ms: +(performance.now() - buildStart).toFixed(2),
-      outline_width_mm: outlineWidth,
-      outline_width_px: prepared.expansionPixels,
-      grid_w: prepared.originalWidth,
-      grid_h: prepared.originalHeight,
-      padded_w: prepared.paddedWidth,
-      padded_h: prepared.paddedHeight,
-      rect_count: rects.length,
-      vertex_count: posAttr.count,
-      triangle_count: triangleCount,
-    });
-
-    return geo;
-  }, [enabled, backingPlateMesh, sourceMeshes, outlineWidth, modelMaxZ, rasterCellSize, fillInteriorHoles, previewSpace]);
+    return { outlineGeometry: geo, backingGeometry: supportGeo };
+  }, [
+    enabled,
+    backingPlateMesh,
+    sourceMeshes,
+    outlineWidth,
+    modelMaxZ,
+    spacerThick,
+    separateBacking,
+    isDoubleSided,
+    rasterCellSize,
+    fillInteriorHoles,
+    previewSpace,
+  ]);
 
   useEffect(() => {
-    cancelPendingOutlineFrameGeometryDispose(geometry);
+    cancelPendingOutlineFrameGeometryDispose(outlineGeometry);
+    cancelPendingOutlineFrameGeometryDispose(backingGeometry);
     return () => {
-      scheduleOutlineFrameGeometryDispose(geometry);
+      scheduleOutlineFrameGeometryDispose(outlineGeometry);
+      scheduleOutlineFrameGeometryDispose(backingGeometry);
     };
-  }, [geometry]);
+  }, [outlineGeometry, backingGeometry]);
 
-  if (!geometry) return null;
+  if (!outlineGeometry && !backingGeometry) return null;
+
+  const backingMatColor =
+    backingPlateMesh &&
+    !Array.isArray(backingPlateMesh.material) &&
+    "color" in backingPlateMesh.material &&
+    backingPlateMesh.material.color instanceof THREE.Color
+      ? backingPlateMesh.material.color
+      : BACKING_SUPPORT_DEFAULT_COLOR;
 
   return (
-    <mesh geometry={geometry} position={[0, 0, 0]}>
-      <meshStandardMaterial
-        color={OUTLINE_MATERIAL_COLOR}
-        roughness={OUTLINE_MATERIAL_ROUGHNESS}
-        metalness={OUTLINE_MATERIAL_METALNESS}
-        side={THREE.DoubleSide}
-      />
-    </mesh>
+    <group>
+      {backingGeometry && (
+        <mesh geometry={backingGeometry} position={[0, 0, 0]}>
+          <meshLambertMaterial
+            color={backingMatColor}
+            side={THREE.DoubleSide}
+          />
+        </mesh>
+      )}
+      {outlineGeometry && (
+        <mesh geometry={outlineGeometry} position={[0, 0, 0]}>
+          <meshStandardMaterial
+            color={OUTLINE_MATERIAL_COLOR}
+            roughness={OUTLINE_MATERIAL_ROUGHNESS}
+            metalness={OUTLINE_MATERIAL_METALNESS}
+            side={THREE.DoubleSide}
+          />
+        </mesh>
+      )}
+    </group>
   );
 }

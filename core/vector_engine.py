@@ -25,7 +25,7 @@ import warnings
 import math
 import tempfile
 from contextlib import contextmanager
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from typing import Any
@@ -4137,6 +4137,7 @@ class VectorProcessor:
         self.coating_material = None
         self.enable_outline = False
         self.outline_width_mm = 0.0
+        self.separate_backing = False
         self.expand_stroke_to_fill = False
         self.svg_hole_compensation_enabled = False
         self.svg_hole_max_area_mm2 = 0.5
@@ -4415,20 +4416,27 @@ class VectorProcessor:
 
     @staticmethod
     def _build_vector_fridge_cavity_specs(
-        backing_sil,
-        fridge_magnets,
-        bbox,
-        scale_factor,
-        backing_height,
-        shell_thickness_mm=0.4,
+        backing_sil: BaseGeometry | None,
+        fridge_magnets: Sequence[Mapping[str, Any]] | None,
+        bbox: Sequence[float],
+        scale_factor: float,
+        backing_height: float,
+        shell_thickness_mm: float = 0.4,
         layer_height_mm: float | None = None,
-    ):
+        *,
+        anchor_sil: BaseGeometry | None = None,
+    ) -> list[dict[str, Any]]:
         """Build clipped cavity footprint geometries with per-magnet depths."""
         if not fridge_magnets or backing_sil is None or backing_sil.is_empty:
             return []
 
         specs = []
-        backing_bounds = backing_sil.bounds
+        anchor_geom = (
+            anchor_sil
+            if anchor_sil is not None and not anchor_sil.is_empty
+            else backing_sil
+        )
+        backing_bounds = anchor_geom.bounds
         backing_bbox = (
             float(backing_bounds[0]),
             float(backing_bounds[1]),
@@ -5558,7 +5566,7 @@ class VectorProcessor:
         analysis: VectorAnalysis,
         thickness_mm: float,
         structure_mode: str = "Single-sided",
-        progress_fn=None,
+        progress_fn: Callable[..., Any] | None = None,
         backing_color_id: int = 0,
         enable_relief: bool = False,
         height_mode: str = "color",
@@ -5763,6 +5771,10 @@ class VectorProcessor:
         relief_surface_slabs: list[dict] | None = (
             [] if enable_coating and relief_replaces_uniform_backing else None
         )
+        separate_backing_active = bool(getattr(self, "separate_backing", False))
+        structure = resolve_structure_plan(
+            analysis, float(outline_width_mm) if enable_outline else 0.0,
+        )
 
         t0 = time.perf_counter()
         if relief_replaces_uniform_backing:
@@ -5785,6 +5797,8 @@ class VectorProcessor:
                 merge_backing_into_material=merge_backing_into_material,
                 geometry_policy=geometry_policy,
                 surface_slabs=relief_surface_slabs,
+                separate_backing=separate_backing_active,
+                structure=structure if enable_outline else None,
             )
         elif face == "up":
             meshes_by_slot = self._run_length_extrude(
@@ -5824,9 +5838,6 @@ class VectorProcessor:
 
         # === Stage 6: Backing layer from silhouette ===
         t0 = time.perf_counter()
-        structure = resolve_structure_plan(
-            analysis, float(outline_width_mm) if enable_outline else 0.0,
-        )
         # Extrusion and cavity helpers still consume SVG units.
         silhouette = structure.in_units(structure.body, scale_factor)
 
@@ -5843,10 +5854,24 @@ class VectorProcessor:
             and not silhouette.is_empty
         ):
             _log.debug("Generating backing: %s layers (%smm)", backing_layer_count, thickness_mm)
-            backing_sil = silhouette
+            expand_backing_under_outline = (
+                separate_backing_active
+                and enable_outline
+                and not structure.envelope.is_empty
+            )
+            backing_sil = (
+                structure.in_units(structure.envelope, scale_factor)
+                if expand_backing_under_outline
+                else silhouette
+            )
             backing_height = backing_layer_count * layer_h
-            # Coated parts share one exact Z partition with the optical shells.
-            gap_offset = 0.0 if face == "up" or enable_coating else BASE_COLOR_GAP_MM
+            # Coated parts and separate-backing outlines share one exact Z
+            # partition with the optical shells (zero gap, zero overlap).
+            gap_offset = (
+                0.0
+                if (face == "up" or enable_coating or expand_backing_under_outline)
+                else BASE_COLOR_GAP_MM
+            )
             outer_side = "low" if face == "up" else "high"
             cavity_specs = []
             shell_layers, _ = magnet_layer_counts(0.0, layer_h)
@@ -5860,6 +5885,7 @@ class VectorProcessor:
                     bbox=bbox,
                     scale_factor=scale_factor,
                     backing_height=backing_height,
+                    anchor_sil=silhouette,
                 )
             backing_slabs = self._build_backing_cavity_slabs(
                 backing_sil=backing_sil,
@@ -6084,25 +6110,27 @@ class VectorProcessor:
     @staticmethod
     def _build_relief_meshes(
         *,
-        matched_shapes,
-        num_layers,
-        layer_h,
-        num_channels,
-        slot_names,
-        scale_factor,
-        backing_color_id,
-        default_height_mm,
-        height_mode,
-        color_height_map,
-        heightmap_path,
-        heightmap_max_height,
-        bbox,
-        enable_fridge_magnet=False,
-        fridge_magnets=None,
-        merge_backing_into_material=False,
+        matched_shapes: Iterable[dict[str, Any]],
+        num_layers: int,
+        layer_h: float,
+        num_channels: int,
+        slot_names: Sequence[str],
+        scale_factor: float,
+        backing_color_id: int | str | None,
+        default_height_mm: float,
+        height_mode: str | None,
+        color_height_map: Mapping[str, float] | None,
+        heightmap_path: str | None,
+        heightmap_max_height: float | None,
+        bbox: Sequence[float],
+        enable_fridge_magnet: bool = False,
+        fridge_magnets: Sequence[Mapping[str, Any]] | None = None,
+        merge_backing_into_material: bool = False,
         geometry_policy: VectorLayerGeometryPolicy | None = None,
         surface_slabs: list[dict] | None = None,
-    ):
+        separate_backing: bool = False,
+        structure: VectorStructurePlan | None = None,
+    ) -> dict[str, dict[str, Any]]:
         """Extrude existing SVG regions at configured heights.
 
         This deliberately reuses ``matched_shapes``. Relief changes only each
@@ -6319,6 +6347,27 @@ class VectorProcessor:
             )
             for slab in backing_slabs:
                 backing_volume_slabs.append(slab)
+        if (
+            separate_backing
+            and structure is not None
+            and not structure.outline.is_empty
+        ):
+            pure_backing_layers = min(
+                min(backing_groups, default=default_backing_layers),
+                default_backing_layers,
+            )
+            if pure_backing_layers > 0:
+                outline_ring_geom = structure.in_units(
+                    structure.outline, geometry_scale
+                )
+                if outline_ring_geom is not None and not outline_ring_geom.is_empty:
+                    backing_volume_slabs.append(
+                        {
+                            "geometry": outline_ring_geom,
+                            "height": float(pure_backing_layers * layer_h),
+                            "z_offset": 0.0,
+                        }
+                    )
         if print_grid_mm is not None:
             prepare_print_slabs(
                 backing_volume_slabs, mm_per_unit=geometry_scale,

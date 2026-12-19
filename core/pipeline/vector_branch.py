@@ -673,26 +673,137 @@ def _resolve_vector_outline_base_aux_style(
     return rgba, material_name
 
 
-def _resolve_vector_outline_z_span(
+def _resolve_vector_relief_pure_backing_layers(
     ctx: dict,
-    analysis,
+    analysis: object,
+    *,
+    layer_h: float,
+    default_backing_layers: int,
+) -> int:
+    """Return the shared pure-backing layer count under vector relief outlines."""
+    matched_shapes = getattr(analysis, "matched_shapes", None) or []
+    num_layers = max(1, int(getattr(analysis, "num_layers", 1) or 1))
+    minimum_total_layers = num_layers + 1
+    default_total_layers = max(
+        minimum_total_layers,
+        int(default_backing_layers) + num_layers,
+    )
+    try:
+        default_height_mm = float(ctx.get("spacer_thick", 1.6) or 1.6)
+    except (TypeError, ValueError):
+        default_height_mm = float(default_backing_layers) * layer_h
+
+    normalized_heights: dict[str, float] = {}
+    raw_map = ctx.get("color_height_map")
+    if isinstance(raw_map, dict):
+        for raw_key, raw_height in raw_map.items():
+            key = str(raw_key).strip().lower()
+            if not key.startswith("#"):
+                key = f"#{key}"
+            try:
+                height = float(raw_height)
+            except (TypeError, ValueError):
+                continue
+            if np.isfinite(height) and height > 0:
+                normalized_heights[key] = height
+
+    resolved_height_mode = str(ctx.get("height_mode") or "color").lower()
+    sampled_height_matrix = None
+    bbox = getattr(analysis, "bbox", None)
+    scale_factor = float(getattr(analysis, "scale_factor", 1.0) or 1.0)
+    if (
+        resolved_height_mode == "heightmap"
+        and ctx.get("heightmap_path")
+        and isinstance(bbox, (list, tuple, np.ndarray))
+        and len(bbox) >= 4
+        and float(bbox[2]) > 0
+        and float(bbox[3]) > 0
+    ):
+        from core.heightmap_loader import HeightmapLoader
+
+        bbox_width = float(bbox[2])
+        bbox_height = float(bbox[3])
+        sample_width = max(2, min(1600, int(round(bbox_width * scale_factor * 4.0))))
+        sample_height = max(2, min(1600, int(round(sample_width * bbox_height / bbox_width))))
+        heightmap_max = ctx.get("heightmap_max_height")
+        heightmap_result = HeightmapLoader.load_and_process(
+            heightmap_path=str(ctx["heightmap_path"]),
+            target_w=sample_width,
+            target_h=sample_height,
+            max_relief_height=float(heightmap_max or default_height_mm),
+            base_thickness=float(default_height_mm),
+        )
+        if heightmap_result.get("success"):
+            sampled_height_matrix = np.asarray(
+                heightmap_result["height_matrix"], dtype=np.float32
+            )
+
+    min_shape_backing_layers: int | None = None
+    for item in matched_shapes:
+        if not isinstance(item, dict):
+            continue
+        source_geometry = item.get("geometry")
+        recipe = item.get("recipe") or []
+        if source_geometry is None or getattr(source_geometry, "is_empty", True) or not recipe:
+            continue
+        rgb = (
+            item.get("height_identity_rgb")
+            or item.get("matched_rgb")
+            or item.get("color")
+            or ()
+        )
+        try:
+            color_key = f"#{int(rgb[0]):02x}{int(rgb[1]):02x}{int(rgb[2]):02x}"
+        except (TypeError, ValueError, IndexError):
+            color_key = ""
+        if sampled_height_matrix is not None and isinstance(bbox, (list, tuple, np.ndarray)):
+            sample_point = source_geometry.representative_point()
+            x_ratio = (float(sample_point.x) - float(bbox[0])) / float(bbox[2])
+            y_ratio = (float(sample_point.y) - float(bbox[1])) / float(bbox[3])
+            sample_x = int(
+                np.clip(
+                    round(x_ratio * (sampled_height_matrix.shape[1] - 1)),
+                    0,
+                    sampled_height_matrix.shape[1] - 1,
+                )
+            )
+            sample_y = int(
+                np.clip(
+                    round(y_ratio * (sampled_height_matrix.shape[0] - 1)),
+                    0,
+                    sampled_height_matrix.shape[0] - 1,
+                )
+            )
+            requested_height = float(sampled_height_matrix[sample_y, sample_x])
+        else:
+            requested_height = normalized_heights.get(color_key)
+        if requested_height is None:
+            total_layers = default_total_layers
+        else:
+            total_layers = max(
+                minimum_total_layers,
+                int(np.ceil(requested_height / layer_h)),
+            )
+        backing_layers = total_layers - num_layers
+        min_shape_backing_layers = (
+            backing_layers
+            if min_shape_backing_layers is None
+            else min(min_shape_backing_layers, backing_layers)
+        )
+
+    if min_shape_backing_layers is None:
+        return int(default_backing_layers)
+    return max(1, min(int(min_shape_backing_layers), int(default_backing_layers)))
+
+
+def _resolve_vector_outline_z_intervals(
+    ctx: dict,
+    analysis: object,
     *,
     export_color_mode: object | None = None,
     layer_height_mm: float | None = None,
-) -> tuple[float, float]:
-    """Return the Z span that a vector outline must cover.
-    返回矢量 Outline 应覆盖的 Z 向范围。
-
-    The vector branch does not run S08, so it cannot reuse
-    ``ctx["total_layers"]``. Instead, mirror ``VectorProcessor.build_mesh``:
-    non-5-color double-sided models have colour layers below and above the
-    backing; 5-Color Extended keeps the optical stack above the backing. If
-    coating is enabled, it exclusively owns the interval below zero;
-    the outline starts at the coating upper surface, as raster S08 does.
-
-    矢量分支不经过 S08，没有 ``total_layers`` 可用；这里按
-    ``VectorProcessor.build_mesh`` 的 Z 轴布局计算外轮廓高度。
-    """
+) -> list[tuple[float, float]]:
+    """Return the Z interval(s) that a vector Outline must cover."""
     layer_h = (
         _resolve_vector_layer_height_mm(ctx)
         if layer_height_mm is None
@@ -718,12 +829,50 @@ def _resolve_vector_outline_z_span(
     )
     face = resolve_export_plan({**ctx, "color_mode": color_mode_text}).structure.face
     color_passes = 2 if face == "double" else 1
-    z_min = 0.0
-    z_max = backing_height_mm + color_passes * color_height_mm
+    full_z_max = backing_height_mm + color_passes * color_height_mm
+    if not np.isfinite(full_z_max) or full_z_max <= 0.0:
+        full_z_max = backing_height_mm
 
-    if not np.isfinite(z_max) or z_max <= z_min:
-        z_max = z_min + backing_height_mm
-    return float(z_min), float(z_max)
+    if not bool(ctx.get("separate_backing", False)) or color_height_mm <= 0.0:
+        return [(0.0, float(full_z_max))]
+
+    if bool(ctx.get("enable_relief", False)):
+        pure_backing_layers = _resolve_vector_relief_pure_backing_layers(
+            ctx,
+            analysis,
+            layer_h=layer_h,
+            default_backing_layers=backing_layers,
+        )
+        z_start = float(pure_backing_layers) * layer_h
+        z_end = max(z_start + layer_h, float(full_z_max))
+        return [(z_start, z_end)]
+
+    if face == "double":
+        top_start = backing_height_mm + color_height_mm
+        return [
+            (0.0, float(color_height_mm)),
+            (float(top_start), float(top_start + color_height_mm)),
+        ]
+    if face == "up":
+        return [(float(backing_height_mm), float(backing_height_mm + color_height_mm))]
+    return [(0.0, float(color_height_mm))]
+
+
+def _resolve_vector_outline_z_span(
+    ctx: dict,
+    analysis: object,
+    *,
+    export_color_mode: object | None = None,
+    layer_height_mm: float | None = None,
+) -> tuple[float, float]:
+    """Return the outer Z span bounding a vector outline."""
+    intervals = _resolve_vector_outline_z_intervals(
+        ctx,
+        analysis,
+        export_color_mode=export_color_mode,
+        layer_height_mm=layer_height_mm,
+    )
+    return float(intervals[0][0]), float(intervals[-1][1])
 
 
 def _resolve_vector_outline_export_size_mm(
@@ -796,7 +945,7 @@ def _apply_vector_outline_export_transform(
 
 
 def _generate_vector_outline_mesh(
-    analysis,
+    analysis: object,
     outline_width_mm: float,
     base_aux_color: list[int],
     base_aux_material_name: str | None,
@@ -833,23 +982,24 @@ def _generate_vector_outline_mesh(
         return None
     scale_factor = float(getattr(analysis, "scale_factor", 1.0))
     layer_h = _resolve_vector_layer_height_mm(ctx)
-    z_min_mm, z_max_mm = _resolve_vector_outline_z_span(
+    z_intervals = _resolve_vector_outline_z_intervals(
         ctx,
         analysis,
         export_color_mode=export_color_mode,
         layer_height_mm=layer_h,
     )
-    thickness_mm = max(layer_h, z_max_mm - z_min_mm)
-    outline_layers = max(1, int(round(thickness_mm / layer_h)))
-    outline_height_mm = float(outline_layers) * layer_h
-
-    outline_slabs = [
+    outline_slabs = []
+    for z_min_mm, z_max_mm in z_intervals:
+        thickness_mm = max(layer_h, z_max_mm - z_min_mm)
+        outline_layers = max(1, int(round(thickness_mm / layer_h)))
+        outline_height_mm = float(outline_layers) * layer_h
+        outline_slabs.append(
             {
                 "geometry": ring,
                 "height": outline_height_mm,
-                "z_offset": z_min_mm,
+                "z_offset": float(z_min_mm),
             }
-        ]
+        )
     outline_policy = None
     if isinstance(getattr(analysis, "svg_coordinate_domain", None), SvgCoordinateDomain):
         coordinate_domain = getattr(analysis, "coordinate_domain", None)
@@ -2054,6 +2204,7 @@ def _run_vector_branch(ctx: dict) -> dict:
         # only the optical material meshes and discard ``Board``.  Keep the
         # backing distinct until those consumers have extracted their display
         # stack; final 3MF generation still folds it into the selected material.
+        vec_processor.separate_backing = bool(separate_backing)
         vec_processor._merge_backing_into_material = (
             not bool(separate_backing)
             and ctx.get("stop_after_step") != "S08"

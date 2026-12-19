@@ -80,6 +80,7 @@ export interface InteractiveModelViewerProps {
   structureMode?: string;  // "Double-sided" | "Single-sided"
   enableOutline?: boolean;   // 是否启用外轮廓预览，默认 false
   outlineWidth?: number;     // 外轮廓厚度 (mm)，默认 2.0
+  separateBacking?: boolean; // 是否启用分离底板，默认 false
   wireMapUrl?: string | null;
   invertWireMap?: boolean;
   hollowCloisonne?: boolean;
@@ -712,6 +713,7 @@ function InteractiveModelViewer({
   structureMode = "Double-sided",
   enableOutline = false,
   outlineWidth = 2.0,
+  separateBacking = false,
   enableCloisonne = false,
   wireMapUrl, invertWireMap, hollowCloisonne = false,
   wireWidthMm = 0.4,
@@ -1352,6 +1354,9 @@ function InteractiveModelViewer({
         backingPlateMesh={backingMesh}
         sourceMeshes={colorMeshes.length > 0 ? colorMeshes : undefined}
         modelMaxZ={outlinePreviewHeight}
+        spacerThick={spacerThick}
+        separateBacking={separateBacking}
+        isDoubleSided={isDoubleSided}
         rasterCellSize={rasterCellSize}
         fillInteriorHoles={enableFridgeMagnet}
         previewSpace={previewSpace}

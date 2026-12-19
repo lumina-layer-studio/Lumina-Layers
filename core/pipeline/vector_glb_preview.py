@@ -2389,9 +2389,14 @@ def build_vector_preview_parts_from_analysis(
     structure = resolve_structure_plan(
         analysis, float(outline_width_mm) if include_outline else 0.0,
     )
+    backing_source_geom = (
+        structure.envelope
+        if (separate_backing and include_outline and not structure.envelope.is_empty)
+        else structure.body
+    )
     backing_footprint = (
-        _scaled_geometry_mm(structure.body, structure.mm_per_unit)
-        if not structure.body.is_empty else None
+        _scaled_geometry_mm(backing_source_geom, structure.mm_per_unit)
+        if not backing_source_geom.is_empty else None
     )
     if include_backing and backing_footprint is not None:
         backing_height = max(float(thickness_mm or 0.0), layer_h)

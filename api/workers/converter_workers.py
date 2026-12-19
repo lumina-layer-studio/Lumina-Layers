@@ -2029,6 +2029,7 @@ def worker_generate_large_format_svg_native(
                 tile_cleanup_paths.add(tile_heightmap_path)
                 heightmap_tile.save(tile_heightmap_path)
             separate_backing = bool(params.get("separate_backing", False))
+            tile_processor.separate_backing = separate_backing
             tile_processor._merge_backing_into_material = not separate_backing
             scene = tile_processor.build_mesh(
                 analysis=tile.analysis,
@@ -2059,9 +2060,14 @@ def worker_generate_large_format_svg_native(
                 outline_color, outline_material = _resolve_vector_outline_base_aux_style(
                     worker_ctx, preview_colors, slot_names,
                 )
+                tile_outline_ctx = (
+                    {**worker_ctx, "heightmap_path": tile_heightmap_path}
+                    if tile_heightmap_path
+                    else worker_ctx
+                )
                 outline = _generate_vector_outline_mesh(
                     tile.analysis, vector_processor.outline_width_mm,
-                    outline_color, outline_material, worker_ctx,
+                    outline_color, outline_material, tile_outline_ctx,
                     export_color_mode=vector_processor.color_mode,
                 )
                 if outline is not None:

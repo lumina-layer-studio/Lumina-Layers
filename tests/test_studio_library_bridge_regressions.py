@@ -4211,3 +4211,346 @@ def test_r11_p1_5_cache_dir_thumbnails_symlink_0777_and_existing_object_0666_064
     dedup_ok = s0.record_managed_delivery(src_3mf, via="manual_archive", title="dedup_0644_tighten")
     assert dedup_ok.sha256 == first.sha256
     assert stat.S_IMODE(obj_path.stat().st_mode) == 0o600
+
+
+def test_r12_p1_1_committed_a_coexisting_conflicting_pending_b_409_and_quarantine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R12 P1-1: When opId already committed A and a coexisting offline pending record freezes
+    conflicting B (or conflicting path/identity), active retries (passing A, B, or omitting digest)
+    MUST return HTTP 409 code='library_object_conflict' and preserve pending, and reconcile_pending
+    MUST quarantine pending (unrecoverable_pending == 1, cleared_already_committed == 0) for both
+    356 B and 268,435,457 B."""
+    import shutil
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from api import dependencies as deps
+    from api.routers import library as lib_router
+
+    lib_root = tmp_path / "lib" / "v1"
+    cache_root = tmp_path / "cache"
+    monkeypatch.setenv("LUMINA_LIBRARY_ROOT", str(lib_root))
+    monkeypatch.setenv("LUMINA_LIBRARY_CACHE_DIR", str(cache_root))
+    monkeypatch.setenv("LUMINA_LIBRARY_DESKTOP_TOKEN", "r12-p1-1-token")
+    monkeypatch.delenv("LUMINA_LIBRARY_DISABLED", raising=False)
+    monkeypatch.setattr(deps, "_library_store_cache", None)
+    store = deps.get_library_store()
+    assert store is not None
+
+    app = FastAPI()
+    app.include_router(lib_router.router)
+    client = TestClient(app, raise_server_exceptions=False)
+    headers = {"Origin": "http://127.0.0.1:4187", "X-Lumina-Library-Token": "r12-p1-1-token"}
+
+    def _make_exact_356_3mf(layer_height: str) -> bytes:
+        import io
+        import zipfile
+
+        model_base = "<model unit='millimeter'><resources/></model>"
+        cfg = f'{{"layer_height": "{layer_height}"}}'
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+            zf.writestr("3D/3dmodel.model", model_base.encode("utf-8"))
+            zf.writestr("Metadata/project_settings.config", cfg.encode("utf-8"))
+        pad_needed = 356 - len(buf.getvalue())
+        assert pad_needed >= 0
+        padded_model = f"<model unit='millimeter'><resources/>{' ' * pad_needed}</model>"
+        buf2 = io.BytesIO()
+        with zipfile.ZipFile(buf2, "w", compression=zipfile.ZIP_STORED) as zf:
+            zf.writestr("3D/3dmodel.model", padded_model.encode("utf-8"))
+            zf.writestr("Metadata/project_settings.config", cfg.encode("utf-8"))
+        out = buf2.getvalue()
+        assert len(out) == 356
+        return out
+
+    small_a_src = tmp_path / "small_a_src.3mf"
+    small_b_src = tmp_path / "small_b_src.3mf"
+    small_a_bytes = _make_exact_356_3mf("0.2")
+    small_b_bytes = _make_exact_356_3mf("0.4")
+    small_a_src.write_bytes(small_a_bytes)
+    small_b_src.write_bytes(small_b_bytes)
+    sha_small_a = hashlib.sha256(small_a_bytes).hexdigest()
+    sha_small_b = hashlib.sha256(small_b_bytes).hexdigest()
+
+    big_a_src = tmp_path / "big_a_src.3mf"
+    big_b_src = tmp_path / "big_b_src.3mf"
+    sha_big_a = _write_sparse_layer_3mf(big_a_src, "0.2", 256 * 1024 * 1024 + 1)
+    sha_big_b = _write_sparse_layer_3mf(big_b_src, "0.4", 256 * 1024 * 1024 + 1)
+    assert big_a_src.stat().st_size == 268_435_457
+    assert big_b_src.stat().st_size == 268_435_457
+
+    for label, src_a, sha_a, src_b, sha_b in (
+        ("small_356B", small_a_src, sha_small_a, small_b_src, sha_small_b),
+        ("large_268435457B", big_a_src, sha_big_a, big_b_src, sha_big_b),
+    ):
+        work_path = tmp_path / f"work_{label}.3mf"
+        shutil.copyfile(src_a, work_path)
+        op_id = str(uuid.uuid4())
+
+        # 1) Commit A
+        r_commit = client.post(
+            "/api/library/deliveries/index-external",
+            headers=headers,
+            json={
+                "external_path": str(work_path),
+                "via": "electron_download",
+                "op_id": op_id,
+                "expected_sha256": sha_a,
+                "format_hint": "3mf",
+            },
+        )
+        assert r_commit.status_code == 200, f"{label} commit A failed: {r_commit.status_code} {r_commit.text}"
+
+        # 2) Swap disk to B, offline pending freezes B with same opId, then restore disk to A
+        shutil.copyfile(src_b, work_path)
+        pending_file = store.pending_dir / f"{op_id}.json"
+        pending_file.write_text(
+            json.dumps(
+                {
+                    "protocol": 1,
+                    "opId": op_id,
+                    "ownership": "external",
+                    "via": "electron_download",
+                    "sourcePath": str(work_path),
+                    "expectedSha256": sha_b,
+                    "format": "3mf",
+                    "title": f"{label}_offline_b",
+                    "createdAt": "2026-12-19T00:00:00.000Z",
+                }
+            ),
+            encoding="utf-8",
+        )
+        shutil.copyfile(src_a, work_path)
+
+        # 3) Active retries: pass B, pass A, or omit digest -> ALL MUST return 409 & preserve pending
+        for case_name, payload_sha in (
+            ("pass_B", sha_b),
+            ("pass_A", sha_a),
+            ("omit_sha", None),
+        ):
+            body: dict[str, Any] = {
+                "external_path": str(work_path),
+                "via": "electron_download",
+                "op_id": op_id,
+                "format_hint": "3mf",
+            }
+            if payload_sha is not None:
+                body["expected_sha256"] = payload_sha
+            resp = client.post("/api/library/deliveries/index-external", headers=headers, json=body)
+            assert resp.status_code == 409, f"{label}/{case_name} returned {resp.status_code}: {resp.text}"
+            assert resp.json().get("code") == "library_object_conflict"
+            assert pending_file.is_file(), f"{label}/{case_name} unexpectedly deleted conflicting pending"
+
+        # 4) Reconcile MUST quarantine the conflicting pending (never delete as already committed)
+        stats = store.reconcile_pending()
+        assert stats["unrecoverable_pending"] == 1, f"{label} reconcile stats: {stats}"
+        assert stats["cleared_already_committed"] == 0, f"{label} reconcile stats: {stats}"
+        assert stats["reconciled_deliveries"] == 0, f"{label} reconcile stats: {stats}"
+        assert not pending_file.exists()
+        quarantined = [p.name for p in store.quarantine_dir.iterdir() if op_id in p.name]
+        assert len(quarantined) == 1, f"{label} expected quarantined pending for {op_id}, got {quarantined}"
+        committed = store.get_delivery(op_id)
+        assert committed is not None and committed.sha256 == sha_a
+
+    # 5) Also verify path conflict (same opId committed A at path1, pending without digest points to path2)
+    path_conflict_op = str(uuid.uuid4())
+    path_one = tmp_path / "path_one.3mf"
+    path_two = tmp_path / "path_two.3mf"
+    path_one.write_bytes(small_a_bytes)
+    path_two.write_bytes(small_a_bytes)
+    r_one = client.post(
+        "/api/library/deliveries/index-external",
+        headers=headers,
+        json={
+            "external_path": str(path_one),
+            "via": "electron_download",
+            "op_id": path_conflict_op,
+            "expected_sha256": sha_small_a,
+            "format_hint": "3mf",
+        },
+    )
+    assert r_one.status_code == 200
+    path_pending = store.pending_dir / f"{path_conflict_op}.json"
+    path_pending.write_text(
+        json.dumps(
+            {
+                "protocol": 1,
+                "opId": path_conflict_op,
+                "ownership": "external",
+                "via": "electron_download",
+                "sourcePath": str(path_two),
+                "expectedSha256": None,
+                "format": "3mf",
+                "title": "path_conflict",
+                "createdAt": "2026-12-19T00:00:00.000Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+    r_path_retry = client.post(
+        "/api/library/deliveries/index-external",
+        headers=headers,
+        json={
+            "external_path": str(path_one),
+            "via": "electron_download",
+            "op_id": path_conflict_op,
+            "format_hint": "3mf",
+        },
+    )
+    assert r_path_retry.status_code == 409
+    assert r_path_retry.json().get("code") == "library_object_conflict"
+    assert path_pending.is_file()
+
+    path_stats = store.reconcile_pending()
+    assert path_stats["unrecoverable_pending"] == 1
+    assert path_stats["cleared_already_committed"] == 0
+    assert not path_pending.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions and symlink check")
+def test_r12_p1_2_missing_empty_cache_or_thumbnails_rebuilds_0700_while_rejecting_0777_and_symlinks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R12 P1-2: Removing empty thumbnails or empty cache_dir after store init (pure ENOENT)
+    MUST safely rebuild 0700 cache directories without failing indexing (200 x2), managed archive,
+    or reconcile_pending (recovered 1, unrecoverable 0), while STILL rejecting 0777 and symlinks."""
+    import shutil
+    import stat
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from api import dependencies as deps
+    from api.routers import library as lib_router
+
+    lib_root = tmp_path / "lib" / "v1"
+    cache_root = tmp_path / "cache"
+    monkeypatch.setenv("LUMINA_LIBRARY_ROOT", str(lib_root))
+    monkeypatch.setenv("LUMINA_LIBRARY_CACHE_DIR", str(cache_root))
+    monkeypatch.setenv("LUMINA_LIBRARY_DESKTOP_TOKEN", "r12-p1-2-token")
+    monkeypatch.delenv("LUMINA_LIBRARY_DISABLED", raising=False)
+    monkeypatch.setattr(deps, "_library_store_cache", None)
+    store = deps.get_library_store()
+    assert store is not None
+
+    app = FastAPI()
+    app.include_router(lib_router.router)
+    client = TestClient(app, raise_server_exceptions=False)
+    headers = {"Origin": "http://127.0.0.1:4187", "X-Lumina-Library-Token": "r12-p1-2-token"}
+
+    import io
+    import zipfile
+
+    model_base = "<model unit='millimeter'><resources/></model>"
+    cfg = '{"layer_height": "0.2"}'
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("3D/3dmodel.model", model_base.encode("utf-8"))
+        zf.writestr("Metadata/project_settings.config", cfg.encode("utf-8"))
+    pad_needed = 356 - len(buf.getvalue())
+    buf2 = io.BytesIO()
+    with zipfile.ZipFile(buf2, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr(
+            "3D/3dmodel.model",
+            f"<model unit='millimeter'><resources/>{' ' * pad_needed}</model>".encode("utf-8"),
+        )
+        zf.writestr("Metadata/project_settings.config", cfg.encode("utf-8"))
+    sample_bytes = buf2.getvalue()
+    assert len(sample_bytes) == 356
+    sample_sha = hashlib.sha256(sample_bytes).hexdigest()
+    ext_file = tmp_path / "ext_356.3mf"
+    ext_file.write_bytes(sample_bytes)
+    managed_src = tmp_path / "managed_356.3mf"
+    managed_src.write_bytes(sample_bytes)
+
+    def _remove_cache(mode: str) -> None:
+        if store.thumbnails_dir.exists():
+            store.thumbnails_dir.rmdir()
+        if mode == "cache_dir" and store.cache_dir.exists():
+            store.cache_dir.rmdir()
+
+    for mode in ("thumbnails", "cache_dir"):
+        # 1) Remove empty dir -> two consecutive HTTP external index calls MUST both return 200
+        _remove_cache(mode)
+        for idx in range(2):
+            r_idx = client.post(
+                "/api/library/deliveries/index-external",
+                headers=headers,
+                json={
+                    "external_path": str(ext_file),
+                    "via": "electron_download",
+                    "op_id": str(uuid.uuid4()),
+                    "expected_sha256": sample_sha,
+                    "format_hint": "3mf",
+                },
+            )
+            assert r_idx.status_code == 200, f"{mode} index #{idx} failed: {r_idx.status_code} {r_idx.text}"
+            assert stat.S_IMODE(store.cache_dir.stat().st_mode) == 0o700
+            assert stat.S_IMODE(store.thumbnails_dir.stat().st_mode) == 0o700
+
+        # 2) Remove empty dir -> managed archive MUST succeed and rebuild 0700 dirs
+        _remove_cache(mode)
+        archived = store.record_managed_delivery(
+            managed_src,
+            via="manual_archive",
+            title=f"archive_after_remove_{mode}",
+        )
+        assert archived.sha256 == sample_sha
+        assert stat.S_IMODE(store.cache_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE(store.thumbnails_dir.stat().st_mode) == 0o700
+
+        # 3) Remove empty dir -> reconcile_pending MUST recover 1, unrecoverable 0
+        _remove_cache(mode)
+        rec_op = str(uuid.uuid4())
+        (store.pending_dir / f"{rec_op}.json").write_text(
+            json.dumps(
+                {
+                    "protocol": 1,
+                    "opId": rec_op,
+                    "ownership": "external",
+                    "via": "electron_download",
+                    "sourcePath": str(ext_file),
+                    "expectedSha256": sample_sha,
+                    "format": "3mf",
+                    "title": f"reconcile_after_remove_{mode}",
+                    "createdAt": "2026-12-19T00:00:00.000Z",
+                }
+            ),
+            encoding="utf-8",
+        )
+        stats = store.reconcile_pending()
+        assert stats["reconciled_deliveries"] == 1, f"{mode} reconcile stats: {stats}"
+        assert stats["unrecoverable_pending"] == 0, f"{mode} reconcile stats: {stats}"
+        assert stat.S_IMODE(store.cache_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE(store.thumbnails_dir.stat().st_mode) == 0o700
+
+    # 4) Verify 0777 and symlinked cache_dir / thumbnails are STILL 100% rejected
+    os.chmod(store.thumbnails_dir, 0o777)
+    with pytest.raises(LibraryBoundaryError, match="world-writable"):
+        store.record_managed_delivery(managed_src, via="manual_archive", title="reject_0777_thumbs")
+    os.chmod(store.thumbnails_dir, 0o700)
+
+    os.chmod(store.cache_dir, 0o777)
+    with pytest.raises(LibraryBoundaryError, match="world-writable"):
+        store.record_managed_delivery(managed_src, via="manual_archive", title="reject_0777_cache")
+    os.chmod(store.cache_dir, 0o700)
+
+    outside = tmp_path / "outside_r12"
+    outside.mkdir(mode=0o755)
+    os.chmod(outside, 0o755)
+    shutil.rmtree(store.thumbnails_dir)
+    os.symlink(outside, store.thumbnails_dir)
+    with pytest.raises(LibraryBoundaryError):
+        store.record_managed_delivery(managed_src, via="manual_archive", title="reject_symlink_thumbs")
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o755
+    assert list(outside.iterdir()) == []
+    store.thumbnails_dir.unlink()
+
+    shutil.rmtree(store.cache_dir)
+    os.symlink(outside, store.cache_dir)
+    with pytest.raises(LibraryBoundaryError):
+        store.record_managed_delivery(managed_src, via="manual_archive", title="reject_symlink_cache")
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o755
+    assert list(outside.iterdir()) == []

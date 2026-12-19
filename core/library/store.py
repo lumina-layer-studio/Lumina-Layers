@@ -283,6 +283,7 @@ class DeliveryRecordResult:
     thumbnail_relpath: str | None
     deduplicated: bool
     summary: dict[str, Any]
+    file_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -768,21 +769,42 @@ class LibraryStore:
         except (ValueError, OSError) as exc:
             raise LibraryBoundaryError(f"Unsafe library cache directory: {exc}") from exc
 
-    def _verify_cache_dirs(self, *, create: bool = False) -> tuple[int, int]:
+    def _verify_cache_dirs(self) -> tuple[int, int]:
         try:
-            ensure_safe_directory(
-                self.cache_dir,
-                root=self.cache_dir,
-                expected_identity=self._dir_identities.get(self.cache_dir),
-                create=False,
-            )
-            return ensure_safe_directory(
-                self.thumbnails_dir,
-                root=self.cache_dir,
-                expected_identity=self._dir_identities.get(self.thumbnails_dir),
-                create=create,
-            )
-        except (ValueError, FileNotFoundError, OSError) as exc:
+            try:
+                ensure_safe_directory(
+                    self.cache_dir,
+                    root=self.cache_dir,
+                    expected_identity=self._dir_identities.get(self.cache_dir),
+                    create=False,
+                )
+            except FileNotFoundError:
+                cache_id = ensure_safe_directory(
+                    self.cache_dir,
+                    root=self.cache_dir,
+                    expected_identity=None,
+                    create=True,
+                )
+                self._dir_identities[self.cache_dir] = cache_id
+                self._dir_identities.pop(self.thumbnails_dir, None)
+
+            try:
+                return ensure_safe_directory(
+                    self.thumbnails_dir,
+                    root=self.cache_dir,
+                    expected_identity=self._dir_identities.get(self.thumbnails_dir),
+                    create=False,
+                )
+            except FileNotFoundError:
+                thumbs_id = ensure_safe_directory(
+                    self.thumbnails_dir,
+                    root=self.cache_dir,
+                    expected_identity=None,
+                    create=True,
+                )
+                self._dir_identities[self.thumbnails_dir] = thumbs_id
+                return thumbs_id
+        except (ValueError, OSError) as exc:
             raise LibraryBoundaryError(f"Unsafe library cache directory: {exc}") from exc
 
     def _ensure_layout(self) -> None:
@@ -1572,7 +1594,7 @@ class LibraryStore:
         extracted: ExtractedArtifactMetadata,
         merged_summary: dict[str, Any],
     ) -> str | None:
-        thumbs_id = self._verify_cache_dirs(create=False)
+        thumbs_id = self._verify_cache_dirs()
         if not extracted.thumbnail_png_bytes or not sha256:
             return None
         try:
@@ -1613,6 +1635,105 @@ class LibraryStore:
                     f"op_id {existing.op_id} is already bound to different content bytes"
                 )
         return existing
+
+    def _assert_pending_consistent_with_committed(
+        self,
+        existing: DeliveryRecordResult,
+        pending: dict[str, Any],
+        *,
+        ext_fh: Any | None = None,
+        ext_st: os.stat_result | None = None,
+    ) -> None:
+        """Verify that a pending record matches an already-committed delivery for the same opId."""
+        if pending.get("protocol") != 1 or pending.get("opId") != existing.op_id:
+            raise LibraryObjectConflictError(
+                f"op_id {existing.op_id} pending record metadata conflicts with committed delivery"
+            )
+        prior_ownership = pending.get("ownership")
+        if prior_ownership is not None and str(prior_ownership) != existing.ownership:
+            raise LibraryObjectConflictError(
+                f"op_id {existing.op_id} pending ownership ({prior_ownership}) conflicts with committed delivery ({existing.ownership})"
+            )
+        prior_via = pending.get("via")
+        if prior_via is not None and str(prior_via) != existing.via:
+            raise LibraryObjectConflictError(
+                f"op_id {existing.op_id} pending via ({prior_via}) conflicts with committed delivery ({existing.via})"
+            )
+        prior_fmt = pending.get("format")
+        if prior_fmt is not None and str(prior_fmt).strip().lower() != existing.format.lower():
+            raise LibraryObjectConflictError(
+                f"op_id {existing.op_id} pending format ({prior_fmt}) conflicts with committed delivery ({existing.format})"
+            )
+        prior_work_id = pending.get("workId")
+        if (
+            isinstance(prior_work_id, str)
+            and prior_work_id.strip()
+            and existing.work_id
+            and prior_work_id.strip().lower() != existing.work_id.lower()
+        ):
+            raise LibraryObjectConflictError(
+                f"op_id {existing.op_id} pending workId ({prior_work_id}) conflicts with committed delivery ({existing.work_id})"
+            )
+
+        prior_sha_raw = pending.get("expectedSha256")
+        if prior_sha_raw is not None:
+            try:
+                prior_sha = validate_sha256(str(prior_sha_raw))
+            except ValueError as exc:
+                raise LibraryObjectConflictError(
+                    f"op_id {existing.op_id} pending expectedSha256 is invalid"
+                ) from exc
+            if not existing.sha256 or prior_sha != existing.sha256.lower():
+                raise LibraryObjectConflictError(
+                    f"op_id {existing.op_id} pending expectedSha256 conflicts with committed delivery digest"
+                )
+
+        prior_bytes = pending.get("bytes")
+        if isinstance(prior_bytes, int) and not isinstance(prior_bytes, bool) and prior_bytes >= 0:
+            if existing.bytes != prior_bytes:
+                raise LibraryObjectConflictError(
+                    f"op_id {existing.op_id} pending bytes ({prior_bytes}) conflicts with committed delivery ({existing.bytes})"
+                )
+
+        if existing.ownership == "external":
+            prior_source_path = pending.get("sourcePath")
+            if isinstance(prior_source_path, str) and prior_source_path.strip() and existing.external_path:
+                try:
+                    p_pending = Path(prior_source_path).expanduser().resolve()
+                except OSError:
+                    p_pending = Path(os.path.normpath(os.path.abspath(prior_source_path)))
+                try:
+                    p_existing = Path(existing.external_path).expanduser().resolve()
+                except OSError:
+                    p_existing = Path(os.path.normpath(os.path.abspath(existing.external_path)))
+                if p_pending != p_existing:
+                    raise LibraryObjectConflictError(
+                        f"op_id {existing.op_id} pending sourcePath conflicts with committed external path"
+                    )
+
+            prior_source_identity = pending.get("sourceIdentity")
+            if isinstance(prior_source_identity, dict):
+                id_size = prior_source_identity.get("size")
+                if isinstance(id_size, int) and not isinstance(id_size, bool) and id_size != existing.bytes:
+                    raise LibraryObjectConflictError(
+                        f"op_id {existing.op_id} pending sourceIdentity size conflicts with committed delivery"
+                    )
+                id_dev = prior_source_identity.get("dev")
+                id_ino = prior_source_identity.get("ino")
+                if id_dev is not None and id_ino is not None and existing.file_id:
+                    if f"{id_dev}:{id_ino}" != existing.file_id:
+                        raise LibraryObjectConflictError(
+                            f"op_id {existing.op_id} pending sourceIdentity file_id conflicts with committed delivery"
+                        )
+                if ext_fh is not None and ext_st is not None:
+                    if not self._verify_external_source_identity_fd(
+                        ext_fh.fileno(),
+                        ext_st,
+                        prior_source_identity,
+                    ):
+                        raise LibraryObjectConflictError(
+                            f"op_id {existing.op_id} external source identity does not match pending intent"
+                        )
 
     def _verify_existing_object_on_disk(self, relpath: str, expected_sha256: str, expected_bytes: int) -> tuple[bool, os.stat_result | None]:
         """Verify canonical object bytes + bound handle identity + permissions + reparse boundary OUTSIDE SQLite transactions."""
@@ -2109,6 +2230,14 @@ class LibraryStore:
 
                 existing = self.get_delivery(resolved_op_id)
                 if existing is not None:
+                    pending_exists, prior_pending = self._read_pending_record_if_exists(resolved_op_id)
+                    if pending_exists:
+                        if not isinstance(prior_pending, dict):
+                            self._quarantine_op_artifacts(resolved_op_id, "corrupt_retry")
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} has a corrupted pending intent; preserved in quarantine"
+                            )
+                        self._assert_pending_consistent_with_committed(existing, prior_pending)
                     src_sha, _ = _hash_open_fd(src_fd)
                     return self._verify_idempotent_delivery(
                         existing,
@@ -2324,6 +2453,14 @@ class LibraryStore:
         # Idempotent check after hashing (covers recovery path too)
         existing_after = self.get_delivery(resolved_op_id)
         if existing_after is not None:
+            pending_exists, prior_pending = self._read_pending_record_if_exists(resolved_op_id)
+            if pending_exists:
+                if not isinstance(prior_pending, dict):
+                    self._quarantine_op_artifacts(resolved_op_id, "corrupt_retry")
+                    raise LibraryObjectConflictError(
+                        f"op_id {resolved_op_id} has a corrupted pending intent; preserved in quarantine"
+                    )
+                self._assert_pending_consistent_with_committed(existing_after, prior_pending)
             verified = self._verify_idempotent_delivery(
                 existing_after,
                 ownership="managed",
@@ -2832,12 +2969,27 @@ class LibraryStore:
         with os.fdopen(ext_fd, "rb", closefd=True) as ext_fh:
             existing = self.get_delivery(resolved_op_id)
             if existing is not None:
-                # R8 P1-1 & R11 P1-3: If the committed record already has a frozen sha256, NEVER
-                # skip comparison on retry, and ALWAYS reject an explicit expected_sha256 that
-                # conflicts with either the committed digest or the current file bytes (HTTP 409).
+                # R8 P1-1 & R11 P1-3 & R12 P1-1: If the committed record already has a frozen sha256,
+                # NEVER skip comparison on retry, ALWAYS reject an explicit expected_sha256 that
+                # conflicts with either the committed digest or the current file bytes (HTTP 409),
+                # and ALWAYS verify any coexisting pending record matches the committed delivery
+                # BEFORE cleaning pending (preserving conflicting pending on 409).
                 if validated_expected and existing.sha256 and existing.sha256.lower() != validated_expected:
                     raise LibraryObjectConflictError(
                         f"op_id {resolved_op_id} is already bound to a different content digest"
+                    )
+                pending_exists, prior_pending = self._read_pending_record_if_exists(resolved_op_id)
+                if pending_exists:
+                    if not isinstance(prior_pending, dict):
+                        self._quarantine_op_artifacts(resolved_op_id, "corrupt_retry")
+                        raise LibraryObjectConflictError(
+                            f"op_id {resolved_op_id} already has a corrupted pending record; preserved in quarantine"
+                        )
+                    self._assert_pending_consistent_with_committed(
+                        existing,
+                        prior_pending,
+                        ext_fh=ext_fh,
+                        ext_st=ext_st,
                     )
                 existing_hash_limit = None if (validated_expected or existing.sha256) else _MAX_EXTERNAL_HASH_BYTES
                 sha256, byte_size = _hash_open_fd(ext_fh.fileno(), max_bytes=existing_hash_limit)
@@ -3362,7 +3514,7 @@ class LibraryStore:
                 SELECT
                     d.op_id, d.generation_id, d.asset_id, d.location_id, d.via, d.dispatch_state,
                     a.format, a.summary_json, a.thumbnail_relpath,
-                    l.ownership, l.path, l.sha256, l.size,
+                    l.ownership, l.path, l.sha256, l.size, l.file_id,
                     g.work_id
                 FROM delivery d
                 JOIN asset a ON a.id = d.asset_id
@@ -3393,6 +3545,7 @@ class LibraryStore:
                 thumbnail_relpath=row["thumbnail_relpath"],
                 deduplicated=False,
                 summary=summary,
+                file_id=row["file_id"],
             )
         finally:
             conn.close()
@@ -3713,6 +3866,12 @@ class LibraryStore:
                     continue
 
                 if existing_committed is not None:
+                    try:
+                        self._assert_pending_consistent_with_committed(existing_committed, raw)
+                    except LibraryObjectConflictError:
+                        self._quarantine_op_artifacts(op_id, "committed_conflict")
+                        stats["unrecoverable_pending"] += 1
+                        continue
                     self._remove_pending_record(op_id)
                     if self._remove_staging_file(op_id):
                         stats["cleaned_temp_files"] += 1

@@ -83,12 +83,15 @@ def _material_archive_state(
     """Read archive inputs (including custom stage_a_params_file) and sync index fingerprint so replacements and revocations invalidate reuse.
     读取小型档案输入（含自定义 stage_a_params_file）与同步索引指纹，确保同路径覆盖或同步权限变更都会使复用失效。
     """
+    from core.single_stage import material_package
+
     root = Path(materials_dir or MATERIALS_DIR)
     states: list[object] = []
     for directory_name in directory_names:
         material_dir = root / directory_name
         mat_path = material_dir / "material.json"
         archive_dict: dict | None = None
+        mat_raw: bytes | None = None
         try:
             mat_st = mat_path.stat()
             mat_raw = mat_path.read_bytes()
@@ -112,12 +115,24 @@ def _material_archive_state(
         if params_path is None:
             params_path = material_dir / "stage_A_parameters.json"
 
+        p_raw: bytes | None = None
         try:
             p_st = params_path.stat()
             p_raw = params_path.read_bytes()
             states.append((str(params_path), p_st.st_mtime_ns, p_st.st_size, hashlib.sha256(p_raw).digest()))
         except OSError:
             states.append((str(params_path), None))
+
+        expected_content_hash: str | None = None
+        if archive_dict is not None and mat_raw is not None and p_raw is not None:
+            expected_content_hash = material_package._local_material_content_hash(
+                material_dir,
+                archive_dict,
+                archive_bytes=mat_raw,
+                stage_a_bytes=p_raw,
+                stage_a_path=params_path,
+            )
+        states.append(("content_hash", expected_content_hash))
     sync_index_path = root / "_sync" / "index.json"
     try:
         st = sync_index_path.stat()
@@ -126,6 +141,31 @@ def _material_archive_state(
     except OSError:
         states.append(("_sync/index.json", None))
     return tuple(states)
+
+
+def _loaded_matches_materials_key(
+    loaded: list[MaterialParams],
+    key: tuple,
+) -> bool:
+    """Verify loaded MaterialParams content hashes match the exact archive bytes hashed in ``key``."""
+    archive_state = key[3] if len(key) >= 4 and isinstance(key[3], tuple) else ()
+    expected_hashes = [
+        entry[1]
+        for entry in archive_state
+        if isinstance(entry, tuple) and len(entry) == 2 and entry[0] == "content_hash"
+    ]
+    if len(loaded) != len(expected_hashes):
+        return False
+    for item, expected_hash in zip(loaded, expected_hashes):
+        if isinstance(item, MaterialParams):
+            actual_hash = (
+                item.export_identity.content_hash
+                if item.export_identity is not None
+                else None
+            )
+            if expected_hash is None or actual_hash != expected_hash:
+                return False
+    return True
 
 
 def _materials_key(
@@ -209,8 +249,14 @@ def load_materials(
 
     if key is None:
         return loaded
-    with _materials_lock:
-        _materials_memo[key] = loaded
+    post_key = _materials_key(
+        directory_names,
+        materials_dir,
+        include_profile_snapshot=include_profile_snapshot,
+    )
+    if post_key == key and _loaded_matches_materials_key(loaded, key):
+        with _materials_lock:
+            _materials_memo[key] = loaded
     return loaded
 
 

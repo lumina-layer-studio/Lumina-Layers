@@ -235,7 +235,8 @@ def _check_zip_directory_bounds(
             raise ValidationError("Invalid 3MF ZIP archive: file too small", code="invalid_zip")
 
         tail_len = min(file_size, 65557)
-        stream.seek(file_size - tail_len)
+        tail_start = file_size - tail_len
+        stream.seek(tail_start)
         tail = stream.read(tail_len)
         if not isinstance(tail, (bytes, bytearray)) or len(tail) < 22:
             raise ValidationError("Invalid 3MF ZIP archive: truncated EOCD tail", code="invalid_zip")
@@ -244,13 +245,23 @@ def _check_zip_directory_bounds(
         if eocd_pos < 0 or len(tail) - eocd_pos < 22:
             raise ValidationError("Invalid 3MF ZIP archive: missing EOCD record", code="invalid_zip")
 
+        eocd_offset = tail_start + eocd_pos
         disk_num, cd_disk, disk_entries, total_entries, cd_size, cd_offset, _comment_len = struct.unpack(
             "<HHHHIIH", tail[eocd_pos + 4 : eocd_pos + 22]
         )
 
-        # Check ZIP64 EOCD locator whenever ZIP64 sentinels or a locator record are present.
-        loc_pos = eocd_pos - 20
-        has_zip64_locator = loc_pos >= 0 and tail[loc_pos : loc_pos + 4] == _ZIP64_EOCD_LOCATOR_SIG
+        # Read the 20-byte ZIP64 EOCD locator by absolute offset (eocd_offset - 20)
+        # so full-length 65,535-byte comments never truncate the locator out of the tail buffer.
+        loc_offset = eocd_offset - 20
+        loc_bytes = b""
+        if loc_offset >= 0:
+            stream.seek(loc_offset)
+            loc_bytes = stream.read(20)
+        has_zip64_locator = (
+            isinstance(loc_bytes, (bytes, bytearray))
+            and len(loc_bytes) == 20
+            and loc_bytes[:4] == _ZIP64_EOCD_LOCATOR_SIG
+        )
         if (
             disk_num == 0xFFFF
             or cd_disk == 0xFFFF
@@ -265,9 +276,15 @@ def _check_zip_directory_bounds(
                     "Invalid 3MF ZIP64 archive: missing ZIP64 EOCD locator",
                     code="invalid_zip",
                 )
-            _loc_disk, zip64_eocd_offset, _total_disks = struct.unpack(
-                "<IQI", tail[loc_pos + 4 : loc_pos + 20]
+            loc_disk, zip64_eocd_offset, total_disks = struct.unpack(
+                "<IQI", loc_bytes[4:20]
             )
+            if loc_disk != 0 or total_disks != 1:
+                raise ValidationError(
+                    f"3MF ZIP64 locator disk count mismatch "
+                    f"(loc_disk={loc_disk}, total_disks={total_disks})",
+                    code="zip_directory_mismatch",
+                )
             if zip64_eocd_offset < 0 or zip64_eocd_offset + 56 > file_size:
                 raise ValidationError(
                     "Invalid 3MF ZIP64 archive: ZIP64 EOCD offset out of bounds",
@@ -288,6 +305,18 @@ def _check_zip_directory_bounds(
                 z64_cd_size,
                 z64_cd_offset,
             ) = struct.unpack("<IIQQQQ", z64[16:56])
+            if disk_num != 0xFFFF and disk_num != z64_disk_num:
+                raise ValidationError(
+                    f"3MF ZIP64 EOCD disk number mismatch "
+                    f"(eocd={disk_num}, zip64={z64_disk_num})",
+                    code="zip_directory_mismatch",
+                )
+            if cd_disk != 0xFFFF and cd_disk != z64_cd_disk:
+                raise ValidationError(
+                    f"3MF ZIP64 EOCD central directory disk mismatch "
+                    f"(eocd={cd_disk}, zip64={z64_cd_disk})",
+                    code="zip_directory_mismatch",
+                )
             if disk_entries != 0xFFFF and disk_entries != z64_disk_entries:
                 raise ValidationError(
                     f"3MF ZIP64 EOCD disk entry count mismatch "
@@ -298,6 +327,18 @@ def _check_zip_directory_bounds(
                 raise ValidationError(
                     f"3MF ZIP64 EOCD total entry count mismatch "
                     f"(eocd={total_entries}, zip64={z64_total_entries})",
+                    code="zip_directory_mismatch",
+                )
+            if cd_size != 0xFFFFFFFF and cd_size != z64_cd_size:
+                raise ValidationError(
+                    f"3MF ZIP64 EOCD central directory size mismatch "
+                    f"(eocd={cd_size}, zip64={z64_cd_size})",
+                    code="zip_directory_mismatch",
+                )
+            if cd_offset != 0xFFFFFFFF and cd_offset != z64_cd_offset:
+                raise ValidationError(
+                    f"3MF ZIP64 EOCD central directory offset mismatch "
+                    f"(eocd={cd_offset}, zip64={z64_cd_offset})",
                     code="zip_directory_mismatch",
                 )
             disk_num = z64_disk_num

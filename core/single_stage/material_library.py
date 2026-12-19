@@ -931,11 +931,13 @@ def prepare_material_archive(
             for raw_package in raw_packages:
                 if not isinstance(raw_package, dict):
                     raise ValueError("Material bundle manifest contains invalid package")
-                raw_material_id = str(raw_package.get("material_id") or "").strip()
-                raw_revision_id = str(raw_package.get("revision_id") or "").strip()
+                raw_material_id = raw_package.get("material_id")
+                raw_revision_id = raw_package.get("revision_id")
                 if selected_material_id:
                     if (
-                        raw_material_id != selected_material_id
+                        not isinstance(raw_material_id, str)
+                        or not isinstance(raw_revision_id, str)
+                        or raw_material_id != selected_material_id
                         or raw_revision_id != selected_revision_id
                     ):
                         continue

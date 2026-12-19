@@ -14,6 +14,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from core.filament_display import filament_display
+from core.lumina_3mf_metadata import is_safe_ref_id
 from . import material_files
 
 DEFAULT_MATERIAL_PACKAGE_MAX_ARCHIVE_BYTES = 100 * 1024 * 1024
@@ -164,6 +165,15 @@ def _material_content_hash_from_file_records(
     return f"sha256:{_sha256_bytes(chr(10).join(logical_lines).encode('utf-8'))}"
 
 
+def _validate_material_package_id(value: Any, *, field_name: str) -> str:
+    """Validate a raw material_id or revision_id without string/strip coercion."""
+    if not isinstance(value, str):
+        raise ValueError(f"Material bundle package {field_name} must be a string")
+    if not value or value != value.strip() or not is_safe_ref_id(value):
+        raise ValueError(f"Material bundle package {field_name} is invalid")
+    return value
+
+
 def _material_package_identity(
     *,
     relative_directory_name: str,
@@ -171,12 +181,14 @@ def _material_package_identity(
     content_hash: str,
     existing_material_id: Any = None,
 ) -> tuple[str, str]:
-    existing_id = str(existing_material_id or "").strip()
-    if existing_id:
-        material_id = existing_id
-    else:
+    if existing_material_id is None or existing_material_id == "":
         material_seed = f"{relative_directory_name}\n{material_name}"
         material_id = f"mat_{_sha256_bytes(material_seed.encode('utf-8'))[:26]}"
+    else:
+        material_id = _validate_material_package_id(
+            existing_material_id,
+            field_name="material_id",
+        )
     revision_id = f"rev_{content_hash.removeprefix('sha256:')[:26]}"
     return material_id, revision_id
 
@@ -442,10 +454,14 @@ def _verify_material_bundle_package(
     extracted_root: Path,
     package: dict[str, Any],
 ) -> None:
-    material_id = str(package.get("material_id") or "")
-    revision_id = str(package.get("revision_id") or "")
-    if not material_id or not revision_id:
-        raise ValueError("Material bundle package is missing material_id or revision_id")
+    material_id = _validate_material_package_id(
+        package.get("material_id"),
+        field_name="material_id",
+    )
+    revision_id = _validate_material_package_id(
+        package.get("revision_id"),
+        field_name="revision_id",
+    )
     files = package.get("files")
     if not isinstance(files, list) or not files:
         raise ValueError(f"Material bundle package {material_id} is missing files")

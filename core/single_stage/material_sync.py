@@ -693,7 +693,14 @@ def _record_material_sync_entries(
         revisions = {}
         index["revisions"] = revisions
     for package, destination_dir in installed_packages:
-        material_id = str(package["material_id"])
+        material_id = material_package._validate_material_package_id(
+            package.get("material_id"),
+            field_name="material_id",
+        )
+        revision_id = material_package._validate_material_package_id(
+            package.get("revision_id"),
+            field_name="revision_id",
+        )
         display = package.get("display") if isinstance(package.get("display"), dict) else {}
         resolved_display = _resolve_sync_display(
             display,
@@ -715,7 +722,7 @@ def _record_material_sync_entries(
             else source
         )
         next_entry: dict[str, Any] = {
-            "revision_id": str(package["revision_id"]),
+            "revision_id": revision_id,
             "content_hash": str(package["content_hash"]),
             "channel": str(package.get("channel") or "manual"),
             "source": entry_source,

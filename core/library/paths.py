@@ -702,8 +702,14 @@ def safe_replace_in_dirs(
     root: Path,
     src_identity: tuple[int, int] | None = None,
     dst_identity: tuple[int, int] | None = None,
+    expected_dst_identity: tuple[int, int] | None = None,
 ) -> None:
-    """Atomically replace *dst_name* in *dst_dir* with *src_name* in *src_dir* using verified dirfds."""
+    """Atomically replace *dst_name* in *dst_dir* with *src_name* in *src_dir* using verified dirfds.
+
+    When *expected_dst_identity* ``(st_dev, st_ino)`` is supplied, refuse to replace unless
+    *dst_name* currently exists with that exact file identity (raising ``FileExistsError`` on
+    identity mismatch and ``FileNotFoundError`` if it disappeared).
+    """
     safe_src = _validate_single_segment_name(src_name)
     safe_dst = _validate_single_segment_name(dst_name)
     src_fd, _ = open_verified_dir_fd(src_dir, root=root, expected_identity=src_identity)
@@ -725,8 +731,15 @@ def safe_replace_in_dirs(
             )
             if _stat_is_reparse_or_symlink(dst_st) or not stat.S_ISREG(dst_st.st_mode):
                 raise ValueError(f"Refusing to overwrite non-regular or symlink destination: {dst_dir / safe_dst}")
+            if expected_dst_identity is not None and (dst_st.st_dev, dst_st.st_ino) != expected_dst_identity:
+                raise FileExistsError(
+                    errno.EEXIST,
+                    "Destination file identity changed before replace",
+                    str(dst_dir / safe_dst),
+                )
         except FileNotFoundError:
-            pass
+            if expected_dst_identity is not None:
+                raise
         if src_fd is not None and dst_fd is not None:
             os.rename(safe_src, safe_dst, src_dir_fd=src_fd, dst_dir_fd=dst_fd)
         else:

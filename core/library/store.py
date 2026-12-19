@@ -332,8 +332,15 @@ def _atomic_write_json(
     root: Path | None = None,
     parent_identity: tuple[int, int] | None = None,
     temp_name_prefix: str | None = None,
+    exclusive: bool = False,
+    expected_existing_identity: tuple[int, int] | None = None,
 ) -> tuple[int, int]:
-    """Write JSON exclusively to a temp file in the same dir, fsync, and replace.
+    """Write JSON exclusively to a temp file in the same dir, fsync, and publish.
+
+    When *exclusive* is True, atomically publish via hard link + unlink of temp so an
+    existing *target* is never overwritten (raises ``FileExistsError`` after cleaning temp).
+    When *exclusive* is False and *expected_existing_identity* is supplied, refuse to replace
+    unless *target* still has that exact ``(st_dev, st_ino)``.
 
     Returns the ``(st_dev, st_ino)`` file identity of the written file.
     """
@@ -365,15 +372,34 @@ def _atomic_write_json(
                 file_identity = (tmp_st.st_dev, tmp_st.st_ino)
             finally:
                 os.close(fd)
-            safe_replace_in_dirs(
-                target.parent,
-                tmp_name,
-                target.parent,
-                target.name,
-                root=root,
-                src_identity=resolved_parent_id,
-                dst_identity=resolved_parent_id,
-            )
+            if exclusive:
+                safe_link_in_dirs(
+                    target.parent,
+                    tmp_name,
+                    target.parent,
+                    target.name,
+                    root=root,
+                    src_identity=resolved_parent_id,
+                    dst_identity=resolved_parent_id,
+                )
+                safe_unlink_in_dir(
+                    target.parent,
+                    tmp_name,
+                    root=root,
+                    expected_identity=resolved_parent_id,
+                    missing_ok=True,
+                )
+            else:
+                safe_replace_in_dirs(
+                    target.parent,
+                    tmp_name,
+                    target.parent,
+                    target.name,
+                    root=root,
+                    src_identity=resolved_parent_id,
+                    dst_identity=resolved_parent_id,
+                    expected_dst_identity=expected_existing_identity,
+                )
         except Exception:
             try:
                 safe_unlink_in_dir(
@@ -398,7 +424,19 @@ def _atomic_write_json(
             file_identity = (tmp_st.st_dev, tmp_st.st_ino)
         finally:
             os.close(fd)
-        os.replace(tmp_path, target)
+        if exclusive:
+            os.link(tmp_path, target)
+            tmp_path.unlink(missing_ok=True)
+        else:
+            if expected_existing_identity is not None:
+                dst_st = os.lstat(target)
+                if (dst_st.st_dev, dst_st.st_ino) != expected_existing_identity:
+                    raise FileExistsError(
+                        errno.EEXIST,
+                        "Destination file identity changed before replace",
+                        str(target),
+                    )
+            os.replace(tmp_path, target)
     except Exception:
         try:
             tmp_path.unlink(missing_ok=True)
@@ -588,23 +626,61 @@ def _stream_copy_fd_and_hash(
     return hasher.hexdigest(), total
 
 
-def _hash_open_fd(src_fd: int, *, max_bytes: int | None = None) -> tuple[str | None, int]:
-    """Hash an already-opened file descriptor from offset 0 and rewind it afterward."""
+_HEAD_SAMPLE_BYTES = 64 * 1024
+
+
+class _FdHashResult(tuple):
+    """2-tuple ``(sha256, total_bytes)`` carrying the single-pass head SHA-256."""
+
+    head_sha256: str | None
+    head_sample_bytes: int
+
+    def __new__(
+        cls,
+        sha256: str | None,
+        total_bytes: int,
+        *,
+        head_sha256: str | None = None,
+        head_sample_bytes: int = 0,
+    ) -> "_FdHashResult":
+        obj = super().__new__(cls, (sha256, total_bytes))
+        obj.head_sha256 = head_sha256
+        obj.head_sample_bytes = head_sample_bytes
+        return obj
+
+
+def _hash_open_fd(src_fd: int, *, max_bytes: int | None = None) -> _FdHashResult:
+    """Hash an already-opened file descriptor from offset 0 in a single streaming pass.
+
+    Simultaneously computes ``full_sha256`` and the first 65,536-byte ``head_sha256``
+    from the exact same read bytes, then rewinds *src_fd* to offset 0.
+    """
     st = os.fstat(src_fd)
     if max_bytes is not None and st.st_size > max_bytes:
         os.lseek(src_fd, 0, os.SEEK_SET)
-        return None, st.st_size
+        return _FdHashResult(None, st.st_size, head_sha256=None, head_sample_bytes=0)
     os.lseek(src_fd, 0, os.SEEK_SET)
     hasher = hashlib.sha256()
+    head_hasher = hashlib.sha256()
+    head_bytes = 0
     total = 0
     while True:
         chunk = os.read(src_fd, _COPY_CHUNK_BYTES)
         if not chunk:
             break
         hasher.update(chunk)
+        if head_bytes < _HEAD_SAMPLE_BYTES:
+            take = min(len(chunk), _HEAD_SAMPLE_BYTES - head_bytes)
+            head_hasher.update(chunk[:take])
+            head_bytes += take
         total += len(chunk)
     os.lseek(src_fd, 0, os.SEEK_SET)
-    return hasher.hexdigest(), total
+    return _FdHashResult(
+        hasher.hexdigest(),
+        total,
+        head_sha256=head_hasher.hexdigest(),
+        head_sample_bytes=head_bytes,
+    )
 
 
 def _hash_verified_file_bound(
@@ -759,6 +835,7 @@ class LibraryStore:
         self._dir_identities: dict[Path, tuple[int, int]] = {}
         self._db_identity: tuple[int, int] | None = None
         self._written_pending_identities: dict[str, tuple[int, int]] = {}
+        self._pending_write_options: dict[str, tuple[bool, tuple[int, int] | None]] = {}
         self._ensure_layout()
         self._initialize_identity_and_database()
         self.cache_dir = resolve_library_cache_dir(self.library_id, cache_root)
@@ -1503,15 +1580,37 @@ class LibraryStore:
         valid_op_id = self._validate_op_id(op_id)
         pending_dir_id = self._verify_dir(self.pending_dir)
         pending_path = self.pending_dir / f"{valid_op_id}.json"
+        exclusive, expected_existing_identity = self._pending_write_options.get(valid_op_id, (False, None))
         file_identity = _atomic_write_json(
             pending_path,
             payload,
             root=self.root,
             parent_identity=pending_dir_id,
             temp_name_prefix=f".py-{valid_op_id}.json",
+            exclusive=exclusive,
+            expected_existing_identity=expected_existing_identity,
         )
         self._written_pending_identities[valid_op_id] = file_identity
         return pending_path
+
+    def _publish_pending_record(
+        self,
+        op_id: str,
+        payload: dict[str, Any],
+        *,
+        exclusive: bool = False,
+        expected_existing_identity: tuple[int, int] | None = None,
+    ) -> Path:
+        valid_op_id = self._validate_op_id(op_id)
+        prev_opt = self._pending_write_options.get(valid_op_id)
+        self._pending_write_options[valid_op_id] = (exclusive, expected_existing_identity)
+        try:
+            return self._write_pending_record(valid_op_id, payload)
+        finally:
+            if prev_opt is None:
+                self._pending_write_options.pop(valid_op_id, None)
+            else:
+                self._pending_write_options[valid_op_id] = prev_opt
 
     def _remove_pending_record(
         self,
@@ -1655,6 +1754,9 @@ class LibraryStore:
         *,
         ext_fh: Any | None = None,
         ext_st: os.stat_result | None = None,
+        observed_head_sha256: str | None = None,
+        observed_head_sample_bytes: int | None = None,
+        verify_current_disk_digest: bool = False,
     ) -> None:
         """Verify that a pending record matches an already-committed delivery for the same opId."""
         if pending.get("protocol") != 1 or pending.get("opId") != existing.op_id:
@@ -1738,14 +1840,103 @@ class LibraryStore:
                             f"op_id {existing.op_id} pending sourceIdentity file_id conflicts with committed delivery"
                         )
                 if ext_fh is not None and ext_st is not None:
+                    # R13 P1-1: Bind sourceIdentity.headSha256 to the SAME single-pass read that
+                    # produced the verified digest (never mix pass-A digest with a second pread of B).
+                    exp_head_sha = prior_source_identity.get("headSha256")
+                    if isinstance(exp_head_sha, str) and exp_head_sha and observed_head_sha256 is not None:
+                        sample_bytes = prior_source_identity.get("headSampleBytes")
+                        expected_sample_len = (
+                            int(sample_bytes)
+                            if isinstance(sample_bytes, int) and not isinstance(sample_bytes, bool) and sample_bytes >= 0
+                            else min(ext_st.st_size, _HEAD_SAMPLE_BYTES)
+                        )
+                        if (
+                            observed_head_sample_bytes is None
+                            or observed_head_sample_bytes != expected_sample_len
+                            or observed_head_sha256.lower() != exp_head_sha.lower()
+                        ):
+                            raise LibraryObjectConflictError(
+                                f"op_id {existing.op_id} external source head digest from verified read conflicts with pending intent"
+                            )
+                    cur_fd_st = os.fstat(ext_fh.fileno())
+                    if (
+                        (cur_fd_st.st_dev, cur_fd_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
+                        or cur_fd_st.st_size != ext_st.st_size
+                        or cur_fd_st.st_mtime_ns != ext_st.st_mtime_ns
+                    ):
+                        raise LibraryObjectConflictError(
+                            f"op_id {existing.op_id} external source handle changed before pending verification"
+                        )
                     if not self._verify_external_source_identity_fd(
                         ext_fh.fileno(),
-                        ext_st,
+                        cur_fd_st,
                         prior_source_identity,
                     ):
                         raise LibraryObjectConflictError(
                             f"op_id {existing.op_id} external source identity does not match pending intent"
                         )
+                    # R13 P1-1: Before clearing a digestless/concurrent pending record, ALSO re-verify
+                    # that the current on-disk file still matches the committed digest A in a single pass.
+                    if (verify_current_disk_digest or prior_sha_raw is None) and existing.sha256:
+                        verify_path_raw = (
+                            prior_source_path
+                            if isinstance(prior_source_path, str) and prior_source_path.strip()
+                            else existing.external_path
+                        )
+                        if not verify_path_raw:
+                            raise LibraryObjectConflictError(
+                                f"op_id {existing.op_id} external pending sourceIdentity cannot be verified without sourcePath"
+                            )
+                        try:
+                            cur_fd, cur_st = open_verified_regular_file(Path(verify_path_raw).expanduser())
+                        except (OSError, ValueError) as exc:
+                            raise LibraryObjectConflictError(
+                                f"op_id {existing.op_id} external source file is unavailable for pending verification"
+                            ) from exc
+                        try:
+                            if (
+                                (cur_st.st_dev, cur_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
+                                or cur_st.st_size != ext_st.st_size
+                                or cur_st.st_mtime_ns != ext_st.st_mtime_ns
+                            ):
+                                raise LibraryObjectConflictError(
+                                    f"op_id {existing.op_id} external source file on disk changed before pending cleanup"
+                                )
+                            cur_res = _hash_open_fd(cur_fd, max_bytes=None)
+                            cur_sha, cur_size = cur_res
+                            cur_head = getattr(cur_res, "head_sha256", None)
+                            cur_head_len = getattr(cur_res, "head_sample_bytes", None)
+                            post_cur_st = os.fstat(cur_fd)
+                            if (
+                                cur_sha is None
+                                or cur_sha.lower() != existing.sha256.lower()
+                                or cur_size != existing.bytes
+                                or (post_cur_st.st_dev, post_cur_st.st_ino) != (cur_st.st_dev, cur_st.st_ino)
+                                or post_cur_st.st_size != cur_st.st_size
+                                or post_cur_st.st_mtime_ns != cur_st.st_mtime_ns
+                            ):
+                                raise LibraryObjectConflictError(
+                                    f"op_id {existing.op_id} external source content on disk conflicts with committed delivery digest"
+                                )
+                            if isinstance(exp_head_sha, str) and exp_head_sha:
+                                sample_bytes = prior_source_identity.get("headSampleBytes")
+                                expected_sample_len = (
+                                    int(sample_bytes)
+                                    if isinstance(sample_bytes, int)
+                                    and not isinstance(sample_bytes, bool)
+                                    and sample_bytes >= 0
+                                    else min(cur_st.st_size, _HEAD_SAMPLE_BYTES)
+                                )
+                                if (
+                                    cur_head is None
+                                    or cur_head_len != expected_sample_len
+                                    or cur_head.lower() != exp_head_sha.lower()
+                                ):
+                                    raise LibraryObjectConflictError(
+                                        f"op_id {existing.op_id} external source head on disk conflicts with pending intent"
+                                    )
+                        finally:
+                            os.close(cur_fd)
                 else:
                     # R12 P1-1: Callers without an open source handle (such as reconcile_pending)
                     # MUST still open the source file handle and verify full sourceIdentity
@@ -1776,15 +1967,40 @@ class LibraryStore:
                                 f"op_id {existing.op_id} external source identity does not match pending intent"
                             )
                         if prior_sha_raw is None and existing.sha256:
-                            actual_sha, actual_size = _hash_open_fd(v_fd, max_bytes=None)
+                            actual_res = _hash_open_fd(v_fd, max_bytes=None)
+                            actual_sha, actual_size = actual_res
+                            actual_head = getattr(actual_res, "head_sha256", None)
+                            actual_head_len = getattr(actual_res, "head_sample_bytes", None)
+                            post_v_st = os.fstat(v_fd)
                             if (
                                 actual_sha is None
                                 or actual_sha.lower() != existing.sha256.lower()
                                 or actual_size != existing.bytes
+                                or (post_v_st.st_dev, post_v_st.st_ino) != (v_st.st_dev, v_st.st_ino)
+                                or post_v_st.st_size != v_st.st_size
+                                or post_v_st.st_mtime_ns != v_st.st_mtime_ns
                             ):
                                 raise LibraryObjectConflictError(
                                     f"op_id {existing.op_id} external source content conflicts with committed delivery digest"
                                 )
+                            exp_head_sha = prior_source_identity.get("headSha256")
+                            if isinstance(exp_head_sha, str) and exp_head_sha:
+                                sample_bytes = prior_source_identity.get("headSampleBytes")
+                                expected_sample_len = (
+                                    int(sample_bytes)
+                                    if isinstance(sample_bytes, int)
+                                    and not isinstance(sample_bytes, bool)
+                                    and sample_bytes >= 0
+                                    else min(v_st.st_size, _HEAD_SAMPLE_BYTES)
+                                )
+                                if (
+                                    actual_head is None
+                                    or actual_head_len != expected_sample_len
+                                    or actual_head.lower() != exp_head_sha.lower()
+                                ):
+                                    raise LibraryObjectConflictError(
+                                        f"op_id {existing.op_id} external source head conflicts with pending intent"
+                                    )
                     finally:
                         os.close(v_fd)
 
@@ -2313,7 +2529,9 @@ class LibraryStore:
                     )
 
                 # P0-2 Race 4: Check existing pending intent & DB publishing reservation BEFORE overwriting!
-                pending_exists, prior_pending = self._read_pending_record_if_exists(resolved_op_id)
+                pending_exists, prior_pending, prior_pending_id = self._read_pending_record_with_identity(
+                    resolved_op_id
+                )
                 prior_reserved_sha = self._find_reserved_object_for_op(resolved_op_id)
 
                 reuse_existing_staging = False
@@ -2321,6 +2539,76 @@ class LibraryStore:
                 frozen_expected_bytes: int | None = None
                 sha256 = ""
                 byte_size = 0
+
+                def _validate_managed_race_pending(
+                    cand_pending: Any,
+                    *,
+                    cand_sha: str | None = None,
+                    cand_size: int | None = None,
+                ) -> None:
+                    nonlocal resolved_work_id
+                    if not isinstance(cand_pending, dict):
+                        self._quarantine_op_artifacts(resolved_op_id, "corrupt_retry")
+                        raise LibraryObjectConflictError(
+                            f"op_id {resolved_op_id} has a corrupted pending intent; preserved in quarantine"
+                        )
+                    c_ownership = cand_pending.get("ownership")
+                    if c_ownership is not None and str(c_ownership) != "managed":
+                        raise LibraryObjectConflictError(
+                            f"op_id {resolved_op_id} already has an incomplete operation with different ownership ({c_ownership})"
+                        )
+                    c_via = cand_pending.get("via")
+                    if c_via is not None and str(c_via) != via:
+                        raise LibraryObjectConflictError(
+                            f"op_id {resolved_op_id} already has an incomplete operation with different via ({c_via})"
+                        )
+                    c_fmt = cand_pending.get("format")
+                    if c_fmt is not None and str(c_fmt).lower() != fmt.lower():
+                        raise LibraryObjectConflictError(
+                            f"op_id {resolved_op_id} already has an incomplete operation with different format ({c_fmt})"
+                        )
+                    c_work_id = cand_pending.get("workId")
+                    if isinstance(c_work_id, str) and c_work_id.strip():
+                        if explicit_work_id and explicit_work_id.lower() != c_work_id.strip().lower():
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} already has an incomplete operation bound to workId {c_work_id}"
+                            )
+                        if not explicit_work_id:
+                            resolved_work_id = c_work_id.strip().lower()
+                    c_sha_raw = cand_pending.get("expectedSha256")
+                    c_bytes = cand_pending.get("bytes")
+                    if cand_sha is None or cand_size is None:
+                        cand_sha, cand_size = _hash_open_fd(src_fd)
+                    if isinstance(c_sha_raw, str) and c_sha_raw.strip():
+                        try:
+                            c_sha = validate_sha256(c_sha_raw)
+                        except ValueError:
+                            self._quarantine_op_artifacts(resolved_op_id, "bad_sha_retry")
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} has an invalid pending digest; preserved in quarantine"
+                            ) from None
+                        if cand_sha != c_sha or (
+                            isinstance(c_bytes, int) and not isinstance(c_bytes, bool) and cand_size != c_bytes
+                        ):
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} already has an incomplete operation for different content bytes"
+                            )
+                    else:
+                        c_fid = cand_pending.get("sourceFileId")
+                        c_sz = cand_pending.get("sourceSize")
+                        c_mtime_ns = cand_pending.get("sourceMtimeNs")
+                        if (
+                            not isinstance(c_fid, str)
+                            or not c_fid
+                            or c_fid != source_file_id
+                            or not isinstance(c_sz, int)
+                            or c_sz != source_size
+                            or not isinstance(c_mtime_ns, int)
+                            or c_mtime_ns != source_mtime_ns
+                        ):
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} already has a concurrently published pending record with different source identity"
+                            )
 
                 if pending_exists or prior_reserved_sha is not None:
                     incoming_sha, incoming_size = _hash_open_fd(src_fd)
@@ -2431,8 +2719,20 @@ class LibraryStore:
                                         updated_pending = dict(prior_pending)
                                         updated_pending["expectedSha256"] = sha256
                                         updated_pending["bytes"] = byte_size
-                                        self._write_pending_record(resolved_op_id, updated_pending)
-                                        owned_pending_id = self._written_pending_identities.pop(resolved_op_id, None)
+                                        try:
+                                            self._publish_pending_record(
+                                                resolved_op_id,
+                                                updated_pending,
+                                                exclusive=False,
+                                                expected_existing_identity=prior_pending_id,
+                                            )
+                                            owned_pending_id = self._written_pending_identities.pop(
+                                                resolved_op_id, None
+                                            )
+                                        except (FileExistsError, FileNotFoundError) as exc:
+                                            raise LibraryObjectConflictError(
+                                                f"op_id {resolved_op_id} pending record changed concurrently during managed retry"
+                                            ) from exc
                             except (OSError, ValueError):
                                 identity_mismatch = True
                         if identity_mismatch:
@@ -2470,7 +2770,58 @@ class LibraryStore:
                         "createdAt": now,
                     }
                     if frozen_expected_sha is None:
-                        self._write_pending_record(resolved_op_id, pending_payload)
+                        if prior_pending_id is None:
+                            # R13 P1-2: First publish MUST be atomically exclusive (link + unlink),
+                            # never silently replacing a concurrently published pending/<op_id>.json.
+                            try:
+                                self._publish_pending_record(resolved_op_id, pending_payload, exclusive=True)
+                                owned_pending_id = self._written_pending_identities.pop(resolved_op_id, None)
+                            except FileExistsError:
+                                race_exists, race_pending, race_pending_id = self._read_pending_record_with_identity(
+                                    resolved_op_id
+                                )
+                                if not race_exists:
+                                    existing_race = self.get_delivery(resolved_op_id)
+                                    if existing_race is not None:
+                                        src_sha_race, _ = _hash_open_fd(src_fd)
+                                        return self._verify_idempotent_delivery(
+                                            existing_race,
+                                            ownership="managed",
+                                            via=via,
+                                            fmt=fmt,
+                                            sha256=src_sha_race,
+                                            explicit_work_id=explicit_work_id,
+                                        )
+                                    raise LibraryObjectConflictError(
+                                        f"op_id {resolved_op_id} pending record changed concurrently during publish"
+                                    ) from None
+                                _validate_managed_race_pending(race_pending)
+                                pending_payload["workId"] = resolved_work_id
+                                try:
+                                    self._publish_pending_record(
+                                        resolved_op_id,
+                                        pending_payload,
+                                        exclusive=False,
+                                        expected_existing_identity=race_pending_id,
+                                    )
+                                    owned_pending_id = self._written_pending_identities.pop(resolved_op_id, None)
+                                except (FileExistsError, FileNotFoundError) as exc:
+                                    raise LibraryObjectConflictError(
+                                        f"op_id {resolved_op_id} pending record changed concurrently during rewrite"
+                                    ) from exc
+                        else:
+                            try:
+                                self._publish_pending_record(
+                                    resolved_op_id,
+                                    pending_payload,
+                                    exclusive=False,
+                                    expected_existing_identity=prior_pending_id,
+                                )
+                                owned_pending_id = self._written_pending_identities.pop(resolved_op_id, None)
+                            except (FileExistsError, FileNotFoundError) as exc:
+                                raise LibraryObjectConflictError(
+                                    f"op_id {resolved_op_id} pending record changed concurrently during managed retry"
+                                ) from exc
 
                     candidate_name = f".stage-{resolved_op_id}.{uuid.uuid4().hex[:8]}.tmp"
                     try:
@@ -2511,8 +2862,46 @@ class LibraryStore:
                         raise
                     pending_payload["expectedSha256"] = sha256
                     pending_payload["bytes"] = byte_size
-                    self._write_pending_record(resolved_op_id, pending_payload)
-                    owned_pending_id = self._written_pending_identities.pop(resolved_op_id, None)
+                    target_existing_id = owned_pending_id if owned_pending_id is not None else prior_pending_id
+                    if target_existing_id is None:
+                        try:
+                            self._publish_pending_record(resolved_op_id, pending_payload, exclusive=True)
+                            owned_pending_id = self._written_pending_identities.pop(resolved_op_id, None)
+                        except FileExistsError:
+                            race_exists, race_pending, race_pending_id = self._read_pending_record_with_identity(
+                                resolved_op_id
+                            )
+                            if not race_exists:
+                                raise LibraryObjectConflictError(
+                                    f"op_id {resolved_op_id} pending record changed concurrently during publish"
+                                ) from None
+                            _validate_managed_race_pending(race_pending, cand_sha=sha256, cand_size=byte_size)
+                            pending_payload["workId"] = resolved_work_id
+                            try:
+                                self._publish_pending_record(
+                                    resolved_op_id,
+                                    pending_payload,
+                                    exclusive=False,
+                                    expected_existing_identity=race_pending_id,
+                                )
+                                owned_pending_id = self._written_pending_identities.pop(resolved_op_id, None)
+                            except (FileExistsError, FileNotFoundError) as exc:
+                                raise LibraryObjectConflictError(
+                                    f"op_id {resolved_op_id} pending record changed concurrently during rewrite"
+                                ) from exc
+                    else:
+                        try:
+                            self._publish_pending_record(
+                                resolved_op_id,
+                                pending_payload,
+                                exclusive=False,
+                                expected_existing_identity=target_existing_id,
+                            )
+                            owned_pending_id = self._written_pending_identities.pop(resolved_op_id, None)
+                        except (FileExistsError, FileNotFoundError) as exc:
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} pending record changed concurrently before staging commit"
+                            ) from exc
             finally:
                 os.close(src_fd)
 
@@ -3068,7 +3457,10 @@ class LibraryStore:
                         ext_st=ext_st,
                     )
                 existing_hash_limit = None if (validated_expected or existing.sha256) else _MAX_EXTERNAL_HASH_BYTES
-                sha256, byte_size = _hash_open_fd(ext_fh.fileno(), max_bytes=existing_hash_limit)
+                hash_res = _hash_open_fd(ext_fh.fileno(), max_bytes=existing_hash_limit)
+                sha256, byte_size = hash_res
+                pass_head_sha256 = getattr(hash_res, "head_sha256", None)
+                pass_head_sample_bytes = getattr(hash_res, "head_sample_bytes", None)
                 if validated_expected and (sha256 is None or sha256.lower() != validated_expected):
                     raise LibraryObjectConflictError(
                         "External file SHA-256 does not match expected digest"
@@ -3081,26 +3473,29 @@ class LibraryStore:
                     sha256=sha256,
                     explicit_work_id=explicit_work_id,
                 )
-                # R12 P1-2: Never blindly unlink pending/<op_id>.json by filename! Re-check
-                # after hashing so any concurrently published pending record (e.g. from an
-                # independent Node/Electron process during _hash_open_fd) is verified first
-                # (returning 409 & preserving it on conflict), and only unlink the exact
-                # verified (dev, ino) file identity.
+                # R12 P1-2 & R13 P1-1: Never blindly unlink pending/<op_id>.json by filename!
+                # Re-check after hashing so any concurrently published or digestless pending record
+                # is verified against the SAME single-pass head_sha256 AND current on-disk digest A
+                # (returning 409 & preserving it on conflict), and only unlink the exact verified
+                # (dev, ino) file identity.
                 post_exists, post_pending, post_pending_id = self._read_pending_record_with_identity(
                     resolved_op_id
                 )
                 if post_exists:
-                    if post_pending_id != verified_pending_id:
-                        if not isinstance(post_pending, dict):
-                            self._quarantine_op_artifacts(resolved_op_id, "corrupt_retry")
-                            raise LibraryObjectConflictError(
-                                f"op_id {resolved_op_id} already has a corrupted pending record; preserved in quarantine"
-                            )
+                    if not isinstance(post_pending, dict):
+                        self._quarantine_op_artifacts(resolved_op_id, "corrupt_retry")
+                        raise LibraryObjectConflictError(
+                            f"op_id {resolved_op_id} already has a corrupted pending record; preserved in quarantine"
+                        )
+                    if post_pending_id != verified_pending_id or post_pending.get("expectedSha256") is None:
                         self._assert_pending_consistent_with_committed(
                             existing,
                             post_pending,
                             ext_fh=ext_fh,
                             ext_st=ext_st,
+                            observed_head_sha256=pass_head_sha256,
+                            observed_head_sample_bytes=pass_head_sample_bytes,
+                            verify_current_disk_digest=True,
                         )
                         verified_pending_id = post_pending_id
                     if verified_pending_id is not None:
@@ -3146,29 +3541,33 @@ class LibraryStore:
                         f"op_id {resolved_op_id} already has an active managed publishing reservation"
                     )
                 preserved_source_identity: dict[str, Any] | None = None
-                pending_exists, prior_pending = self._read_pending_record_if_exists(resolved_op_id)
-                if pending_exists:
-                    if not isinstance(prior_pending, dict):
+                pending_exists, prior_pending, prior_pending_id = self._read_pending_record_with_identity(
+                    resolved_op_id
+                )
+
+                def _validate_prior_external_pending(cand_pending: Any) -> dict[str, Any] | None:
+                    nonlocal resolved_work_id, snapshot_fh, sha256, byte_size, snapshot_name, snapshot_dir_id
+                    if not isinstance(cand_pending, dict):
                         self._quarantine_op_artifacts(resolved_op_id, "corrupt_retry")
                         raise LibraryObjectConflictError(
                             f"op_id {resolved_op_id} already has a corrupted pending record; preserved in quarantine"
                         )
-                    prior_ownership = prior_pending.get("ownership")
+                    prior_ownership = cand_pending.get("ownership")
                     if prior_ownership is not None and str(prior_ownership) != "external":
                         raise LibraryObjectConflictError(
                             f"op_id {resolved_op_id} already has an incomplete operation with different ownership ({prior_ownership})"
                         )
-                    prior_via = prior_pending.get("via")
+                    prior_via = cand_pending.get("via")
                     if prior_via is not None and str(prior_via) != via:
                         raise LibraryObjectConflictError(
                             f"op_id {resolved_op_id} already has an incomplete operation with different via ({prior_via})"
                         )
-                    prior_fmt = prior_pending.get("format")
+                    prior_fmt = cand_pending.get("format")
                     if prior_fmt is not None and str(prior_fmt).lower() != fmt.lower():
                         raise LibraryObjectConflictError(
                             f"op_id {resolved_op_id} already has an incomplete operation with different format ({prior_fmt})"
                         )
-                    prior_work_id = prior_pending.get("workId")
+                    prior_work_id = cand_pending.get("workId")
                     if isinstance(prior_work_id, str) and prior_work_id.strip():
                         if explicit_work_id and explicit_work_id.lower() != prior_work_id.strip().lower():
                             raise LibraryObjectConflictError(
@@ -3176,9 +3575,35 @@ class LibraryStore:
                             )
                         if not explicit_work_id:
                             resolved_work_id = prior_work_id.strip().lower()
-                    prior_sha_raw = prior_pending.get("expectedSha256")
+                    prior_source_path = cand_pending.get("sourcePath")
+                    if isinstance(prior_source_path, str) and prior_source_path.strip():
+                        try:
+                            p_pending = Path(prior_source_path).expanduser().resolve()
+                        except OSError:
+                            p_pending = Path(os.path.normpath(os.path.abspath(prior_source_path)))
+                        if p_pending != resolved:
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} already has a pending external record for a different sourcePath"
+                            )
+                    prior_bytes = cand_pending.get("bytes")
+                    if (
+                        isinstance(prior_bytes, int)
+                        and not isinstance(prior_bytes, bool)
+                        and prior_bytes >= 0
+                        and prior_bytes != byte_size
+                    ):
+                        raise LibraryObjectConflictError(
+                            f"op_id {resolved_op_id} already has a pending external record with different bytes"
+                        )
+                    prior_sha_raw = cand_pending.get("expectedSha256")
                     if isinstance(prior_sha_raw, str) and prior_sha_raw.strip():
-                        prior_sha = validate_sha256(prior_sha_raw)
+                        try:
+                            prior_sha = validate_sha256(prior_sha_raw)
+                        except ValueError as exc:
+                            self._quarantine_op_artifacts(resolved_op_id, "bad_sha_retry")
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} has an invalid pending digest; preserved in quarantine"
+                            ) from exc
                         if validated_expected and validated_expected != prior_sha:
                             raise LibraryObjectConflictError(
                                 f"op_id {resolved_op_id} already has a pending external record for different content bytes"
@@ -3206,7 +3631,7 @@ class LibraryStore:
                     # R10 P1-2: Independently verify & preserve sourceIdentity whenever present in
                     # prior_pending, regardless of whether expectedSha256 has already been persisted,
                     # so secondary crashes never drop sourceIdentity and same-bytes inode swaps fail.
-                    prior_source_identity = prior_pending.get("sourceIdentity")
+                    prior_source_identity = cand_pending.get("sourceIdentity")
                     if isinstance(prior_source_identity, dict):
                         if not self._verify_external_source_identity_fd(
                             ext_fh.fileno(),
@@ -3235,7 +3660,11 @@ class LibraryStore:
                                     raise LibraryObjectConflictError(
                                         f"op_id {resolved_op_id} external snapshot head does not match pending intent"
                                     )
-                        preserved_source_identity = dict(prior_source_identity)
+                        return dict(prior_source_identity)
+                    return None
+
+                if pending_exists:
+                    preserved_source_identity = _validate_prior_external_pending(prior_pending)
 
                 effective_expected_sha = validated_expected or sha256
                 effective_source_identity: dict[str, Any] | None = (
@@ -3274,8 +3703,65 @@ class LibraryStore:
                 if effective_source_identity is not None:
                     pending_record_payload["sourceIdentity"] = effective_source_identity
 
-                self._write_pending_record(resolved_op_id, pending_record_payload)
-                owned_pending_id = self._written_pending_identities.pop(resolved_op_id, None)
+                if not pending_exists:
+                    # R13 P1-2: First publish MUST be atomically exclusive (link + unlink),
+                    # never silently replacing a concurrently published pending/<op_id>.json.
+                    try:
+                        self._publish_pending_record(
+                            resolved_op_id,
+                            pending_record_payload,
+                            exclusive=True,
+                        )
+                        owned_pending_id = self._written_pending_identities.pop(resolved_op_id, None)
+                    except FileExistsError:
+                        race_exists, race_pending, race_pending_id = self._read_pending_record_with_identity(
+                            resolved_op_id
+                        )
+                        if not race_exists:
+                            existing_race = self.get_delivery(resolved_op_id)
+                            if existing_race is not None:
+                                return self._verify_idempotent_delivery(
+                                    existing_race,
+                                    ownership="external",
+                                    via=via,
+                                    fmt=fmt,
+                                    sha256=sha256,
+                                    explicit_work_id=explicit_work_id,
+                                )
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} pending record changed concurrently during publish"
+                            ) from None
+                        race_preserved_id = _validate_prior_external_pending(race_pending)
+                        pending_record_payload["workId"] = resolved_work_id
+                        pending_record_payload["expectedSha256"] = validated_expected or sha256
+                        pending_record_payload["bytes"] = byte_size
+                        if race_preserved_id is not None:
+                            pending_record_payload["sourceIdentity"] = race_preserved_id
+                        try:
+                            self._publish_pending_record(
+                                resolved_op_id,
+                                pending_record_payload,
+                                exclusive=False,
+                                expected_existing_identity=race_pending_id,
+                            )
+                            owned_pending_id = self._written_pending_identities.pop(resolved_op_id, None)
+                        except (FileExistsError, FileNotFoundError) as exc:
+                            raise LibraryObjectConflictError(
+                                f"op_id {resolved_op_id} pending record changed concurrently during rewrite"
+                            ) from exc
+                else:
+                    try:
+                        self._publish_pending_record(
+                            resolved_op_id,
+                            pending_record_payload,
+                            exclusive=False,
+                            expected_existing_identity=prior_pending_id,
+                        )
+                        owned_pending_id = self._written_pending_identities.pop(resolved_op_id, None)
+                    except (FileExistsError, FileNotFoundError) as exc:
+                        raise LibraryObjectConflictError(
+                            f"op_id {resolved_op_id} pending record changed concurrently during retry rewrite"
+                        ) from exc
 
                 # Extract metadata strictly from the immutable snapshot when <= 256 MiB,
                 # or from the open handle for > 256 MiB files.

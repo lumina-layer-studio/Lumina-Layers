@@ -5085,3 +5085,367 @@ def test_r13_p1_3_two_process_cache_rebuild_and_cache_error_preserves_pending(
     assert rec_after_unlink["unrecoverable_pending"] == 0
     assert not sym_pending.exists()
     assert stat.S_IMODE(store.thumbnails_dir.stat().st_mode) == 0o700
+
+
+def _write_sized_stl_variant(path: Path, target_size: int, tag: bytes) -> tuple[str, str, int]:
+    """Create a regular file of exact *target_size* bytes with distinct header *tag*.
+
+    Returns ``(full_sha256, head_sha256, head_sample_bytes)``.
+    """
+    assert target_size >= 356
+    header = (b"solid r13_" + tag + b"\n" + (tag * 16) + b"\n").ljust(356, b" ")
+    with open(path, "wb") as fh:
+        fh.write(header)
+        if target_size > len(header):
+            fh.seek(target_size - 1)
+            fh.write(tag[:1])
+    assert path.stat().st_size == target_size
+    full_h = hashlib.sha256()
+    head_h = hashlib.sha256()
+    head_rem = min(target_size, 64 * 1024)
+    head_len = 0
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            full_h.update(chunk)
+            if head_rem > 0:
+                take = min(len(chunk), head_rem)
+                head_h.update(chunk[:take])
+                head_rem -= take
+                head_len += take
+    return full_h.hexdigest(), head_h.hexdigest(), head_len
+
+
+def _publish_pending_via_node(pending_file: Path, payload_json: str) -> tuple[int, int]:
+    """Atomically publish *payload_json* to *pending_file* via an independent Node process."""
+    import shutil
+
+    node_bin = shutil.which("node")
+    if node_bin:
+        js = (
+            "const fs = require('fs');"
+            "const dst = process.argv[1]; const payload = process.argv[2];"
+            "const tmp = dst + '.node.' + process.pid + '.' + Date.now() + '.tmp';"
+            "fs.writeFileSync(tmp, payload, { mode: 0o600 });"
+            "fs.renameSync(tmp, dst);"
+        )
+        subprocess.run([node_bin, "-e", js, str(pending_file), payload_json], check=True)
+    else:
+        tmp_p = pending_file.with_suffix(".json.sub.tmp")
+        tmp_p.write_text(payload_json, encoding="utf-8")
+        os.replace(tmp_p, pending_file)
+    st = pending_file.lstat()
+    return st.st_dev, st.st_ino
+
+
+@pytest.mark.parametrize("file_size", [356, 268_435_457])
+def test_r13_p1_1_single_pass_head_and_disk_reverify_blocks_digestless_pending_b(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    file_size: int,
+) -> None:
+    """R13 P1-1: Single-pass _hash_open_fd binds full_sha256 + head_sha256 together and
+    re-verifies current disk digest before cleaning a concurrently published digestless
+    pending B (even when B is written in-place with equal length and restored mtimeNs)."""
+    import api.dependencies as deps
+    import api.routers.library as lib_router
+    import core.library.store as store_mod
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    lib_root = tmp_path / f"lib_p1_1_{file_size}" / "v1"
+    cache_root = tmp_path / f"cache_p1_1_{file_size}"
+    store = LibraryStore(lib_root, cache_root=cache_root)
+
+    monkeypatch.setenv("LUMINA_LIBRARY_ROOT", str(lib_root))
+    monkeypatch.setenv("LUMINA_LIBRARY_CACHE_DIR", str(cache_root))
+    monkeypatch.setenv("LUMINA_LIBRARY_DESKTOP_TOKEN", "r13-p1-1-token")
+    monkeypatch.delenv("LUMINA_LIBRARY_DISABLED", raising=False)
+    monkeypatch.setattr(deps, "_library_store_cache", None)
+
+    app = FastAPI()
+    app.include_router(lib_router.router)
+    client = TestClient(app, raise_server_exceptions=False)
+    headers = {"Origin": "http://127.0.0.1:5173", "X-Lumina-Library-Token": "r13-p1-1-token"}
+
+    work_path = tmp_path / f"sample_p1_1_{file_size}.stl"
+    sha_a, head_a, head_len_a = _write_sized_stl_variant(work_path, file_size, b"AAAA")
+    assert head_len_a == min(file_size, 64 * 1024)
+    orig_st = work_path.stat()
+
+    op_id = str(uuid.uuid4())
+    r1 = client.post(
+        "/api/library/deliveries/index-external",
+        headers=headers,
+        json={
+            "external_path": str(work_path),
+            "via": "electron_download",
+            "op_id": op_id,
+            "expected_sha256": sha_a,
+            "format_hint": "stl",
+        },
+    )
+    assert r1.status_code == 200, r1.text
+    assert store.get_delivery(op_id).sha256 == sha_a
+
+    # Prepare equal-length B head bytes to overwrite in-place while restoring orig_st mtimeNs
+    b_header = (b"solid r13_" + b"BBBB" + b"\n" + (b"BBBB" * 16) + b"\n").ljust(356, b" ")
+    pending_file = store.pending_dir / f"{op_id}.json"
+    injected: dict[str, Any] = {"done": False, "payload": None, "identity": None}
+
+    orig_hash_open_fd = store_mod._hash_open_fd
+
+    def _hash_with_inplace_b_and_digestless_pending(
+        fd: int, *, max_bytes: int | None = None
+    ) -> Any:
+        res = orig_hash_open_fd(fd, max_bytes=max_bytes)
+        if not injected["done"]:
+            injected["done"] = True
+            # In-place equal-length overwrite with B + restore original mtimeNs (same dev/ino/size/mtimeNs)
+            with open(work_path, "r+b") as fh:
+                fh.seek(0)
+                fh.write(b_header)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.utime(work_path, ns=(orig_st.st_atime_ns, orig_st.st_mtime_ns))
+            b_st = work_path.stat()
+            assert (b_st.st_dev, b_st.st_ino) == (orig_st.st_dev, orig_st.st_ino)
+            assert b_st.st_size == orig_st.st_size == file_size
+            assert b_st.st_mtime_ns == orig_st.st_mtime_ns
+
+            with open(work_path, "rb") as fh:
+                b_head_bytes = fh.read(min(file_size, 64 * 1024))
+            b_head_sha = hashlib.sha256(b_head_bytes).hexdigest()
+            assert b_head_sha != head_a
+
+            payload_b = json.dumps(
+                {
+                    "protocol": 1,
+                    "opId": op_id,
+                    "ownership": "external",
+                    "via": "electron_download",
+                    "sourcePath": str(work_path.resolve()),
+                    "expectedSha256": None,
+                    "bytes": file_size,
+                    "sourceFileId": f"{b_st.st_dev}:{b_st.st_ino}",
+                    "sourceIdentity": {
+                        "size": int(b_st.st_size),
+                        "mtimeMs": float(b_st.st_mtime * 1000.0),
+                        "mtimeNs": str(b_st.st_mtime_ns),
+                        "ino": str(b_st.st_ino),
+                        "dev": str(b_st.st_dev),
+                        "headSampleBytes": len(b_head_bytes),
+                        "headSha256": b_head_sha,
+                    },
+                    "format": "stl",
+                    "title": f"digestless_b_{file_size}",
+                    "createdAt": "2026-12-19T00:00:00.000Z",
+                }
+            )
+            injected["payload"] = payload_b
+            injected["identity"] = _publish_pending_via_node(pending_file, payload_b)
+        return res
+
+    monkeypatch.setattr(store_mod, "_hash_open_fd", _hash_with_inplace_b_and_digestless_pending)
+
+    r_retry = client.post(
+        "/api/library/deliveries/index-external",
+        headers=headers,
+        json={
+            "external_path": str(work_path),
+            "via": "electron_download",
+            "op_id": op_id,
+            "expected_sha256": sha_a,
+            "format_hint": "stl",
+        },
+    )
+    assert injected["done"] is True
+    assert r_retry.status_code == 409, f"Expected 409 conflict, got {r_retry.status_code}: {r_retry.text}"
+    assert r_retry.json().get("code") == "library_object_conflict"
+    assert pending_file.is_file(), "Conflicting digestless pending B must be preserved"
+    assert pending_file.read_text(encoding="utf-8") == injected["payload"]
+    post_st = pending_file.lstat()
+    assert (post_st.st_dev, post_st.st_ino) == injected["identity"]
+    assert list(store.quarantine_dir.iterdir()) == []
+    assert store.get_delivery(op_id).sha256 == sha_a
+
+
+@pytest.mark.parametrize("file_size", [356, 268_435_457])
+def test_r13_p1_2_first_publish_exclusive_preserves_concurrent_pending_b(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    file_size: int,
+) -> None:
+    """R13 P1-2: First pending publish (external index AND managed archive) MUST use
+    atomic exclusive link+unlink rather than safe_replace_in_dirs/os.replace, so a
+    concurrently published conflicting pending B is never overwritten or deleted."""
+    import api.dependencies as deps
+    import api.routers.library as lib_router
+    import core.library.store as store_mod
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    lib_root = tmp_path / f"lib_p1_2_{file_size}" / "v1"
+    cache_root = tmp_path / f"cache_p1_2_{file_size}"
+    store = LibraryStore(lib_root, cache_root=cache_root)
+
+    monkeypatch.setenv("LUMINA_LIBRARY_ROOT", str(lib_root))
+    monkeypatch.setenv("LUMINA_LIBRARY_CACHE_DIR", str(cache_root))
+    monkeypatch.setenv("LUMINA_LIBRARY_DESKTOP_TOKEN", "r13-p1-2-token")
+    monkeypatch.delenv("LUMINA_LIBRARY_DISABLED", raising=False)
+    monkeypatch.setattr(deps, "_library_store_cache", None)
+
+    app = FastAPI()
+    app.include_router(lib_router.router)
+    client = TestClient(app, raise_server_exceptions=False)
+    headers = {"Origin": "http://127.0.0.1:5173", "X-Lumina-Library-Token": "r13-p1-2-token"}
+
+    # --- Path 1: First external index ---
+    ext_path = tmp_path / f"ext_p1_2_{file_size}.stl"
+    sha_b, head_b, head_len_b = _write_sized_stl_variant(ext_path, file_size, b"BBBB")
+    b_st = ext_path.stat()
+    sha_a, _, _ = _write_sized_stl_variant(ext_path, file_size, b"AAAA")
+    assert sha_a != sha_b
+
+    op_ext = str(uuid.uuid4())
+    pending_ext = store.pending_dir / f"{op_ext}.json"
+    pending_ext_b = json.dumps(
+        {
+            "protocol": 1,
+            "opId": op_ext,
+            "ownership": "external",
+            "via": "electron_download",
+            "sourcePath": str(ext_path.resolve()),
+            "expectedSha256": sha_b,
+            "bytes": file_size,
+            "sourceFileId": f"{b_st.st_dev}:{b_st.st_ino}",
+            "sourceIdentity": {
+                "size": int(b_st.st_size),
+                "mtimeMs": float(b_st.st_mtime * 1000.0),
+                "mtimeNs": str(b_st.st_mtime_ns),
+                "ino": str(b_st.st_ino),
+                "dev": str(b_st.st_dev),
+                "headSampleBytes": head_len_b,
+                "headSha256": head_b,
+            },
+            "format": "stl",
+            "title": f"race_ext_b_{file_size}",
+            "createdAt": "2026-12-19T00:00:00.000Z",
+        }
+    )
+
+    orig_safe_link = store_mod.safe_link_in_dirs
+    race_ext_state: dict[str, Any] = {"done": False, "identity": None}
+
+    def _link_hook_ext(
+        src_dir: Path,
+        src_name: str,
+        dst_dir: Path,
+        dst_name: str,
+        *,
+        root: Path,
+        src_identity: tuple[int, int] | None = None,
+        dst_identity: tuple[int, int] | None = None,
+    ) -> None:
+        if not race_ext_state["done"] and dst_name == f"{op_ext}.json":
+            race_ext_state["done"] = True
+            race_ext_state["identity"] = _publish_pending_via_node(pending_ext, pending_ext_b)
+        return orig_safe_link(
+            src_dir,
+            src_name,
+            dst_dir,
+            dst_name,
+            root=root,
+            src_identity=src_identity,
+            dst_identity=dst_identity,
+        )
+
+    monkeypatch.setattr(store_mod, "safe_link_in_dirs", _link_hook_ext)
+
+    r_ext = client.post(
+        "/api/library/deliveries/index-external",
+        headers=headers,
+        json={
+            "external_path": str(ext_path),
+            "via": "electron_download",
+            "op_id": op_ext,
+            "expected_sha256": sha_a,
+            "format_hint": "stl",
+        },
+    )
+    assert race_ext_state["done"] is True
+    assert r_ext.status_code == 409, f"Expected 409, got {r_ext.status_code}: {r_ext.text}"
+    assert r_ext.json().get("code") == "library_object_conflict"
+    assert pending_ext.is_file(), "Conflicting external pending B must be preserved"
+    assert pending_ext.read_text(encoding="utf-8") == pending_ext_b
+    ext_post_st = pending_ext.lstat()
+    assert (ext_post_st.st_dev, ext_post_st.st_ino) == race_ext_state["identity"]
+    assert list(store.pending_dir.glob("*.tmp")) == []
+    assert list(store.quarantine_dir.iterdir()) == []
+    assert store.get_delivery(op_ext) is None
+
+    # --- Path 2: First managed archive ---
+    managed_src = tmp_path / f"managed_p1_2_{file_size}.stl"
+    _write_sized_stl_variant(managed_src, file_size, b"AAAA")
+    op_mgr = str(uuid.uuid4())
+    pending_mgr = store.pending_dir / f"{op_mgr}.json"
+    pending_mgr_b = json.dumps(
+        {
+            "protocol": 1,
+            "opId": op_mgr,
+            "ownership": "external",
+            "via": "electron_download",
+            "sourcePath": str(ext_path.resolve()),
+            "expectedSha256": sha_b,
+            "bytes": file_size,
+            "format": "stl",
+            "title": f"race_mgr_b_{file_size}",
+            "createdAt": "2026-12-19T00:00:00.000Z",
+        }
+    )
+
+    race_mgr_state: dict[str, Any] = {"done": False, "identity": None}
+
+    def _link_hook_mgr(
+        src_dir: Path,
+        src_name: str,
+        dst_dir: Path,
+        dst_name: str,
+        *,
+        root: Path,
+        src_identity: tuple[int, int] | None = None,
+        dst_identity: tuple[int, int] | None = None,
+    ) -> None:
+        if not race_mgr_state["done"] and dst_name == f"{op_mgr}.json":
+            race_mgr_state["done"] = True
+            race_mgr_state["identity"] = _publish_pending_via_node(pending_mgr, pending_mgr_b)
+        return orig_safe_link(
+            src_dir,
+            src_name,
+            dst_dir,
+            dst_name,
+            root=root,
+            src_identity=src_identity,
+            dst_identity=dst_identity,
+        )
+
+    monkeypatch.setattr(store_mod, "safe_link_in_dirs", _link_hook_mgr)
+
+    with pytest.raises(LibraryObjectConflictError):
+        store.record_managed_delivery(
+            managed_src,
+            via="manual_archive",
+            op_id=op_mgr,
+            format_hint="stl",
+            title=f"managed_a_{file_size}",
+        )
+    assert race_mgr_state["done"] is True
+    assert pending_mgr.is_file(), "Conflicting pending B must be preserved on managed archive race"
+    assert pending_mgr.read_text(encoding="utf-8") == pending_mgr_b
+    mgr_post_st = pending_mgr.lstat()
+    assert (mgr_post_st.st_dev, mgr_post_st.st_ino) == race_mgr_state["identity"]
+    assert list(store.pending_dir.glob("*.tmp")) == []
+    assert list(store.quarantine_dir.iterdir()) == []
+    assert store.get_delivery(op_mgr) is None

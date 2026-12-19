@@ -2072,6 +2072,7 @@ def _collect_installed_v3_snapshots(
             manifest_sha256=str(record.get("manifestSha256", "")) if record else "",
             hardware_models=hw_models,
             required_capabilities=manifest.required_capabilities,
+            entry=manifest.entry,
             last_verified_at=None,
         )
     return snapshots
@@ -2384,6 +2385,7 @@ def workshop_v3_catalog() -> dict[str, object]:
                 "manifest_sha256": snap.manifest_sha256,
                 "hardware_models": list(snap.hardware_models),
                 "required_capabilities": list(snap.required_capabilities),
+                "entry": snap.entry,
                 "last_verified_at": snap.last_verified_at,
             }
             for mod_id, snap in installed_map.items()

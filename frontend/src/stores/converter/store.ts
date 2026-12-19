@@ -7478,6 +7478,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
               sourceParams,
               previewReplacementRegions,
               signal,
+              () => _get(),
             )
           : buildPreviewParams(
               state,

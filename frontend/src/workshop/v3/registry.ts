@@ -174,7 +174,8 @@ export class WorkshopV3ContributionRegistry {
         if (
           !selection.providerId.includes("/")
           && selection.formId.startsWith(`${item.moduleId}/`)
-          && item.provider.id === selection.providerId
+          && (item.provider.id === selection.providerId
+            || item.qualifiedId === `${item.moduleId}/${selection.providerId}`)
         ) {
           return true;
         }

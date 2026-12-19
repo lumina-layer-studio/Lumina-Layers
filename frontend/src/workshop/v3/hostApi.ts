@@ -160,9 +160,9 @@ export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostA
       activeLeases.clear();
       await Promise.all(toClose.map((l) => l.close().catch(() => {})));
       if (boundDesktopSerialOwnerId) {
-        await workshopSerialCoordinator.releaseOwner(boundDesktopSerialOwnerId);
+        await workshopSerialCoordinator.releaseOwnerLeases(boundDesktopSerialOwnerId);
       }
-      await workshopSerialCoordinator.releaseOwner(instanceKey);
+      await workshopSerialCoordinator.releaseOwnerLeases(instanceKey);
     },
   };
 

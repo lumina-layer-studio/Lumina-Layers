@@ -141,6 +141,7 @@ class InstalledV3Snapshot:
     manifest_sha256: str
     hardware_models: tuple[str, ...] = ()
     required_capabilities: tuple[str, ...] = ()
+    entry: str | None = None
     last_verified_at: str | None = None
 
 

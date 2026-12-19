@@ -566,6 +566,22 @@ export class WorkshopSerialCoordinator {
     });
   }
 
+  async releaseOwnerLeases(ownerInstanceId: string): Promise<void> {
+    const desktop = getDesktopSerialBridge();
+    if (desktop) {
+      if (ownerInstanceId === HOST_PROBE_OWNER_ID && typeof desktop.releaseProbeLeases === "function") {
+        await desktop.releaseProbeLeases().catch(() => {});
+      } else if (typeof desktop.releaseOwner === "function") {
+        await desktop.releaseOwner(ownerInstanceId).catch(() => {});
+      }
+    }
+    const controllers = this.activeWebControllers.get(ownerInstanceId);
+    if (controllers) {
+      this.activeWebControllers.delete(ownerInstanceId);
+      await Promise.all(Array.from(controllers, (c) => c.closePort("released")));
+    }
+  }
+
   async releaseOwner(ownerInstanceId: string): Promise<void> {
     const desktop = getDesktopSerialBridge();
     if (desktop) {

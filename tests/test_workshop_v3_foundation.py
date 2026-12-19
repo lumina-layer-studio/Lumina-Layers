@@ -122,6 +122,7 @@ def _build_v3_package(
     *,
     module_id: str = "lab.v3demo",
     version: str = "1.0.0",
+    entry: str = "index.js",
     entry_code: str = "export function activate() {}",
     device_models: list[str] | None = None,
 ) -> Path:
@@ -130,7 +131,7 @@ def _build_v3_package(
         "id": module_id,
         "version": version,
         "name": {"zh-CN": "V3 示例", "en-US": "V3 Demo"},
-        "entry": "index.js",
+        "entry": entry,
         "nativeApi": {"min": "1.0.0", "maxExclusive": "2.0.0"},
         "requiredCapabilities": ["ui"],
     }
@@ -139,7 +140,7 @@ def _build_v3_package(
     archive = dest / f"{module_id}-{version}.lumina-workshop"
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("manifest.json", json.dumps(manifest))
-        zf.writestr("index.js", entry_code)
+        zf.writestr(entry, entry_code)
         zf.writestr("README.md", "# V3 Demo\n")
         zf.writestr("LICENSE", "MIT\n")
     return archive
@@ -2052,3 +2053,107 @@ def test_r2_audit_catalog_path_coercion_cache_refresh_corrupt_storage_and_slot_c
     put_resp = client.put("/api/workshop/v1/v3/storage/lab.meter/pref", json={"value": 42})
     assert put_resp.status_code == 500
     assert storage_file.read_text(encoding="utf-8") == corrupt_content
+
+
+def test_r3_archive_integrity_enforcement_and_custom_mjs_entry_passthrough(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hashlib
+    import api.routers.workshop as workshop_router
+    from core.workshop.package_validator import inspect_workshop_package
+
+    priv = Ed25519PrivateKey.generate()
+    pub = priv.public_key()
+    data_dir = tmp_path / "ws-r3"
+    monkeypatch.setenv("LUMINA_WORKSHOP_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("LUMINA_WORKSHOP_LOCAL_DEV", "0")
+
+    class _FakeRegClient:
+        _keys = {"k1": pub}
+
+    monkeypatch.setattr(workshop_router, "get_workshop_registry_client", lambda: _FakeRegClient())
+
+    pkg_path = _build_v3_package(
+        tmp_path,
+        module_id="lab.mjsmeter",
+        version="1.0.0",
+        entry="plugin.mjs",
+        entry_code="export function activate() { return 'mjs-ok'; }\n",
+        device_models=["lab.mjs-v1"],
+    )
+    inspected = inspect_workshop_package(pkg_path)
+
+    installer = WorkshopInstaller(data_dir=data_dir)
+    installer.install_candidate(
+        pkg_path,
+        source="registry",
+        source_repository="https://registry.lumina.example/lab.mjsmeter",
+        official=False,
+    )
+    installer.activate("lab.mjsmeter", "1.0.0")
+    # Simulate workshop router deleting the temporary downloaded package after install
+    pkg_path.unlink()
+
+    trusted_archive = data_dir / "archives" / "lab.mjsmeter-1.0.0.zip"
+    assert trusted_archive.is_file()
+
+    mod_entry = _sample_v3_module(
+        "lab.mjsmeter",
+        "1.0.0",
+        device_models=["lab.mjs-v1"],
+        state="active",
+    )
+    mod_entry["versions"][0]["sha256"] = inspected.archive_sha256
+    mod_entry["versions"][0]["manifestSha256"] = inspected.manifest_sha256
+    idx_b, sig_b = _sign_index(priv, "k1", _sample_v3_index(20, modules=[mod_entry]))
+    store = workshop_router._get_v3_registry_store()
+    store.ingest_signed_snapshot(index_bytes=idx_b, signature_bytes=sig_b)
+
+    client = TestClient(create_app())
+
+    # 1. Catalog exposes verified manifest entry ("plugin.mjs") and asset route serves 200 (index.js is 404)
+    cat_resp = client.get("/api/workshop/v1/v3/catalog")
+    assert cat_resp.status_code == 200
+    installed_snap = cat_resp.json()["installed"]["lab.mjsmeter"]
+    assert installed_snap["entry"] == "plugin.mjs"
+    assert installed_snap["intact"] is True
+
+    mjs_resp = client.get("/api/workshop/v1/v3/modules/lab.mjsmeter/1.0.0/assets/plugin.mjs")
+    assert mjs_resp.status_code == 200
+    assert "mjs-ok" in mjs_resp.text
+    assert client.get("/api/workshop/v1/v3/modules/lab.mjsmeter/1.0.0/assets/index.js").status_code == 404
+
+    # 2. Tampering installed file AND forging local integrity record is rejected by signed archive check (409, never 500)
+    installed_mjs = installer.version_path("lab.mjsmeter", "1.0.0") / "plugin.mjs"
+    original_mjs_bytes = installed_mjs.read_bytes()
+    tampered_bytes = b"export function activate() { return 'tampered'; }\n"
+    installed_mjs.write_bytes(tampered_bytes)
+
+    integrity_file = data_dir / "integrity" / "lab.mjsmeter@1.0.0.json"
+    original_integrity_text = integrity_file.read_text(encoding="utf-8")
+    forged_record = json.loads(original_integrity_text)
+    forged_record["files"]["plugin.mjs"] = hashlib.sha256(tampered_bytes).hexdigest()
+    integrity_file.write_text(json.dumps(forged_record, sort_keys=True), encoding="utf-8")
+
+    tampered_resp = client.get("/api/workshop/v1/v3/modules/lab.mjsmeter/1.0.0/assets/plugin.mjs")
+    assert tampered_resp.status_code == 409
+
+    # Restore installed file & integrity record -> 200 again
+    installed_mjs.write_bytes(original_mjs_bytes)
+    integrity_file.write_text(original_integrity_text, encoding="utf-8")
+    assert client.get("/api/workshop/v1/v3/modules/lab.mjsmeter/1.0.0/assets/plugin.mjs").status_code == 200
+
+    # 3. Corrupting or deleting trusted archive rejects asset serving cleanly with 409 (never 500)
+    original_archive_bytes = trusted_archive.read_bytes()
+    trusted_archive.write_bytes(b"corrupted-zip-data")
+    assert client.get("/api/workshop/v1/v3/modules/lab.mjsmeter/1.0.0/assets/plugin.mjs").status_code == 409
+    trusted_archive.unlink()
+    assert client.get("/api/workshop/v1/v3/modules/lab.mjsmeter/1.0.0/assets/plugin.mjs").status_code == 409
+
+    # Restore archive and verify uninstall cleans up both archive & integrity record
+    trusted_archive.write_bytes(original_archive_bytes)
+    assert client.get("/api/workshop/v1/v3/modules/lab.mjsmeter/1.0.0/assets/plugin.mjs").status_code == 200
+    installer.uninstall("lab.mjsmeter")
+    assert not trusted_archive.exists()
+    assert not integrity_file.exists()

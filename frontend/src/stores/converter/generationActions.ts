@@ -729,7 +729,13 @@ export function createGenerationActions(
             },
             revision,
           );
-          const plan = await generateActiveFormPlan(snapshot, new AbortController().signal);
+          const plan = await generateActiveFormPlan(
+            snapshot,
+            new AbortController().signal,
+            {
+              getCurrentRevision: () => resolveConverterWorkflowRevision(_get()),
+            },
+          );
           if (plan) {
             baseParams.workshop_form_plan = plan as unknown as Record<string, unknown>;
           }

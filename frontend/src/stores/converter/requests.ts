@@ -157,6 +157,7 @@ export async function buildPreviewParamsWithWorkshopForm(
   sourceParams: SourceParams,
   previewReplacementRegions: ColorReplacementItem[],
   signal?: AbortSignal,
+  getCurrentState?: () => ConverterState,
 ) {
   const basePreviewParams = buildPreviewParams(
     state,
@@ -189,6 +190,10 @@ export async function buildPreviewParamsWithWorkshopForm(
   const plan = await generateActiveFormPlan(
     formSnapshot,
     signal ?? new AbortController().signal,
+    {
+      getCurrentRevision: () =>
+        resolveConverterWorkflowRevision(getCurrentState ? getCurrentState() : state),
+    },
   );
   if (!plan) {
     return basePreviewParams;

@@ -51,6 +51,7 @@ interface InstalledV3SnapshotDto {
   intact: boolean;
   package_sha256: string;
   manifest_sha256: string;
+  entry?: string | null;
 }
 
 interface EffectiveRevocationDto {
@@ -184,8 +185,8 @@ export async function verifyV3ModuleBeforeHandoff(
     }
   }
   let verifiedEntry: string | undefined =
-    typeof (inst as { entry?: unknown }).entry === "string"
-      ? (inst as { entry?: string }).entry
+    typeof inst.entry === "string" && inst.entry.trim().length > 0
+      ? inst.entry
       : undefined;
   let verifiedNativeApi: { min: string; maxExclusive: string } | undefined;
   if (inst.source === "registry") {
@@ -468,6 +469,9 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
   const handleReleaseCurrent = useCallback(async () => {
     if (!probeResult || releasingRef.current) return;
     const releaseEpoch = ++sessionEpochRef.current;
+    catalogAbortRef.current?.abort();
+    catalogAbortRef.current = null;
+    setProbing(false);
     releasingRef.current = true;
     setReleasing(true);
     handoffInFlightRef.current = false;
@@ -481,6 +485,7 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
       }
     }
     if (!mountedRef.current || sessionEpochRef.current !== releaseEpoch) return;
+    activeProbeRef.current = null;
     setProbeResult(null);
     setCandidates([]);
     setStatusMessage(isZh ? "已释放当前识别会话。" : "Released current identification session.");

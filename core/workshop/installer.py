@@ -9,6 +9,7 @@ import os
 import shutil
 import threading
 import uuid
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
@@ -50,6 +51,14 @@ def _canonical_versions(values: set[str]) -> tuple[str, ...]:
     return tuple(sorted(values, key=semver_sort_key))
 
 
+def _sha256_file(path: Path) -> str:
+    hasher = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(65536):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
 def _replace_state(
     state: InstalledModuleState,
     **updates: object,
@@ -78,6 +87,7 @@ class WorkshopInstaller:
         self.staging_dir = self.data_dir / "staging"
         self.projects_dir = self.data_dir / "projects"
         self.integrity_dir = self.data_dir / "integrity"
+        self.archives_dir = self.data_dir / "archives"
         self.state_path = self.data_dir / "install-state.json"
         for directory in (
             self.data_dir,
@@ -85,6 +95,7 @@ class WorkshopInstaller:
             self.staging_dir,
             self.projects_dir,
             self.integrity_dir,
+            self.archives_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)
         self._store = InstallStateStore(self.state_path)
@@ -147,6 +158,42 @@ class WorkshopInstaller:
         safe_id = self._validate_module_id(module_id)
         safe_ver = self._validate_version(version)
         return self.integrity_dir / f"{safe_id}@{safe_ver}.json"
+
+    def _archive_path(self, module_id: str, version: str) -> Path:
+        safe_id = self._validate_module_id(module_id)
+        safe_ver = self._validate_version(version)
+        return self.archives_dir / f"{safe_id}-{safe_ver}.zip"
+
+    def _save_trusted_archive(
+        self,
+        *,
+        module_id: str,
+        version: str,
+        source_archive: Path,
+    ) -> None:
+        archive_dest = self._archive_path(module_id, version)
+        archive_dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = archive_dest.with_suffix(f".{uuid.uuid4().hex}.tmp")
+        try:
+            with source_archive.open("rb") as src, tmp.open("wb") as dst:
+                while chunk := src.read(65536):
+                    dst.write(chunk)
+                dst.flush()
+                os.fsync(dst.fileno())
+            os.replace(tmp, archive_dest)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+
+    def _cleanup_version_artifacts(self, module_id: str, version: str) -> None:
+        for artifact in (
+            self._integrity_record_path(module_id, version),
+            self._archive_path(module_id, version),
+        ):
+            try:
+                artifact.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     @staticmethod
     def _compute_tree_file_digests(root: Path) -> dict[str, str]:
@@ -249,25 +296,32 @@ class WorkshopInstaller:
             return False
         if expected_package_sha256 is not None:
             archive_candidates = [
-                self.data_dir / "archives" / f"{module_id}-{version}.zip",
+                self._archive_path(module_id, version),
                 self.data_dir / "cache" / f"{expected_package_sha256}.zip",
             ]
+            matched_archive = False
             for archive_path in archive_candidates:
                 if archive_path.is_file() and not archive_path.is_symlink():
-                    if _sha256_file(archive_path) == expected_package_sha256:
-                        try:
-                            archive_digests: dict[str, str] = {}
-                            with zipfile.ZipFile(archive_path, "r") as zf:
-                                for info in zf.infolist():
-                                    if info.is_dir():
-                                        continue
-                                    rel = info.filename.lstrip("/")
-                                    archive_digests[rel] = hashlib.sha256(zf.read(info.filename)).hexdigest()
-                            if archive_digests and actual_files != archive_digests:
-                                return False
-                        except (OSError, zipfile.BadZipFile):
+                    try:
+                        if _sha256_file(archive_path) != expected_package_sha256:
+                            continue
+                        archive_digests: dict[str, str] = {}
+                        with zipfile.ZipFile(archive_path, "r") as zf:
+                            for info in zf.infolist():
+                                if info.is_dir():
+                                    continue
+                                rel = info.filename.lstrip("/")
+                                archive_digests[rel] = hashlib.sha256(
+                                    zf.read(info.filename)
+                                ).hexdigest()
+                        if not archive_digests or actual_files != archive_digests:
                             return False
-                        break
+                        matched_archive = True
+                    except (OSError, zipfile.BadZipFile):
+                        return False
+                    break
+            if not matched_archive:
+                return False
         return True
 
     def reconcile_legacy_integrity_from_archive(
@@ -330,6 +384,11 @@ class WorkshopInstaller:
                     version=version,
                     inspected=inspected,
                     extracted_root=staging_payload,
+                )
+                self._save_trusted_archive(
+                    module_id=module_id,
+                    version=version,
+                    source_archive=Path(archive_path),
                 )
                 return True
             except (WorkshopInstallError, WorkshopPackageError, OSError):
@@ -514,6 +573,11 @@ class WorkshopInstaller:
                     inspected=inspected,
                     extracted_root=staging_payload,
                 )
+                self._save_trusted_archive(
+                    module_id=module_id,
+                    version=version,
+                    source_archive=Path(archive_path),
+                )
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if (
                     staging_payload.stat().st_dev
@@ -551,12 +615,15 @@ class WorkshopInstaller:
             finally:
                 if moved and not state_committed:
                     self._remove_tree(target)
+                if not state_committed:
+                    self._cleanup_version_artifacts(module_id, version)
                 self._remove_tree(transaction_root)
 
             for removed_version in removed_versions:
                 self._remove_tree(
                     self.version_path(module_id, removed_version)
                 )
+                self._cleanup_version_artifacts(module_id, removed_version)
             return candidate_state
 
     def _require_state(self, module_id: str) -> InstalledModuleState:
@@ -694,6 +761,7 @@ class WorkshopInstaller:
                 self._remove_tree(
                     self.version_path(module_id, candidate)
                 )
+                self._cleanup_version_artifacts(module_id, candidate)
             return replacement
 
     def prune_retired_versions(
@@ -731,6 +799,7 @@ class WorkshopInstaller:
             self._store.upsert(replacement)
             for version in removable:
                 self._remove_tree(self.version_path(module_id, version))
+                self._cleanup_version_artifacts(module_id, version)
             return replacement
 
     def set_enabled(
@@ -812,6 +881,8 @@ class WorkshopInstaller:
                 raise
 
             self._remove_tree(transaction_root)
+            for removed_version in state.versions:
+                self._cleanup_version_artifacts(module_id, removed_version)
             if delete_projects:
                 self._remove_tree(self.project_data_path(module_id))
             return replacement
@@ -876,6 +947,10 @@ class WorkshopInstaller:
         for child in module_root.iterdir():
             if child.name not in retained:
                 self._remove_tree(child)
+                try:
+                    self._cleanup_version_artifacts(module_id, child.name)
+                except WorkshopInstallError:
+                    pass
 
     @staticmethod
     def _remove_tree(path: Path) -> None:

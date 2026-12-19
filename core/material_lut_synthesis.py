@@ -346,6 +346,15 @@ def _resolve_material_export_identity(
     is_public_catalog = False
     sync_explicit_deny = False
 
+    # Validate any explicit material_id / revision_id stored in local material.json first.
+    # If local material.json carries an explicit invalid ID (e.g. null, empty, whitespace,
+    # non-string, or unsafe chars), omit the reference even if _sync/index.json has a match.
+    try:
+        material_package._validate_archive_explicit_ids(archive)
+        has_invalid_explicit_archive_id = False
+    except ValueError:
+        has_invalid_explicit_archive_id = True
+
     # 1. Check unambiguous sync identity across BOTH installed and full revision history.
     if content_hash is not None:
         try:
@@ -440,9 +449,13 @@ def _resolve_material_export_identity(
                     )
 
             if len(candidates_by_key) == 1:
-                (material_id, revision_id), (package_sha256, is_public_catalog, sync_explicit_deny) = next(
+                (cand_mid, cand_rev), (cand_pkg_sha, is_public_catalog, sync_explicit_deny) = next(
                     iter(candidates_by_key.items())
                 )
+                if not has_invalid_explicit_archive_id:
+                    material_id = cand_mid
+                    revision_id = cand_rev
+                    package_sha256 = cand_pkg_sha
 
     # 2. Fall back to explicit material_id / revision_id stored directly in material.json.
     # Preserve raw type and exact text (no str()/strip() coercion) so non-strings and control chars

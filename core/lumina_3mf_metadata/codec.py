@@ -268,8 +268,12 @@ def _check_zip_directory_bounds(
     *,
     max_entries: int = _MAX_ZIP_ENTRIES,
     max_central_dir_bytes: int = _MAX_ZIP_CENTRAL_DIR_BYTES,
-) -> None:
-    """Inspect and verify ZIP Central Directory bounds and real entries before zipfile parses them."""
+) -> int:
+    """Inspect and verify ZIP Central Directory bounds and real entries before zipfile parses them.
+
+    Returns the verified central directory start offset so callers can confirm
+    ``zipfile.ZipFile.start_dir`` points to the exact same central directory.
+    """
     orig_pos: int | None = None
     try:
         orig_pos = stream.tell()
@@ -341,6 +345,13 @@ def _check_zip_directory_bounds(
                     "Invalid 3MF ZIP64 archive: corrupt ZIP64 EOCD record",
                     code="invalid_zip",
                 )
+            (z64_record_size,) = struct.unpack("<Q", z64[4:12])
+            if zip64_eocd_offset + 12 + z64_record_size != loc_offset:
+                raise ValidationError(
+                    f"3MF ZIP64 EOCD layout mismatch "
+                    f"(zip64_eocd_end={zip64_eocd_offset + 12 + z64_record_size}, locator={loc_offset})",
+                    code="zip_directory_mismatch",
+                )
             (
                 z64_disk_num,
                 z64_cd_disk,
@@ -406,10 +417,17 @@ def _check_zip_directory_bounds(
                 code="zip_directory_too_large",
             )
 
+        expected_cd_end = zip64_eocd_offset if has_zip64_locator else eocd_offset
         if cd_offset < 0 or cd_offset + cd_size > file_size:
             raise ValidationError(
                 "Invalid 3MF ZIP archive: central directory bounds exceed file size",
                 code="invalid_zip",
+            )
+        if cd_offset + cd_size != expected_cd_end:
+            raise ValidationError(
+                f"3MF ZIP central directory end offset mismatch "
+                f"(cd_end={cd_offset + cd_size}, expected={expected_cd_end})",
+                code="zip_directory_mismatch",
             )
 
         # Read the bounded central directory and verify actual entries, lengths, NUL names, and count consistency.
@@ -473,6 +491,7 @@ def _check_zip_directory_bounds(
                 f"(declared_disk={disk_entries}, declared_total={total_entries}, actual={actual_entries})",
                 code="zip_directory_mismatch",
             )
+        return cd_offset
     except ValidationError:
         raise
     except (OSError, ValueError, AttributeError, OverflowError, EOFError, struct.error, TypeError) as exc:
@@ -525,7 +544,7 @@ def read_lumina_materials_from_3mf_bytes(
     else:
         stream = source
 
-    _check_zip_directory_bounds(stream)
+    checked_cd_offset = _check_zip_directory_bounds(stream)
 
     try:
         zf = zipfile.ZipFile(stream, "r")
@@ -543,6 +562,12 @@ def read_lumina_materials_from_3mf_bytes(
         raise ValidationError(f"Invalid 3MF ZIP archive: {exc}", code="invalid_zip") from exc
 
     with zf:
+        if getattr(zf, "start_dir", None) != checked_cd_offset:
+            raise ValidationError(
+                f"3MF ZIP central directory start offset mismatch "
+                f"(preflight={checked_cd_offset}, zipfile={getattr(zf, 'start_dir', None)})",
+                code="zip_directory_mismatch",
+            )
         matched_infos: list[zipfile.ZipInfo] = []
         for info in zf.infolist():
             raw_name = getattr(info, "orig_filename", info.filename)

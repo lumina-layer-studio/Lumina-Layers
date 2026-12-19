@@ -818,6 +818,7 @@ class PreparedMaterialArchive:
                     material_archive_path,
                     "Saved material archive is not valid UTF-8 JSON",
                 )
+                material_package._validate_archive_explicit_ids(archive_payload)
                 stage_a_params_path = material_files._resolve_stage_a_params_path(
                     staged_material_dir,
                     archive_payload,

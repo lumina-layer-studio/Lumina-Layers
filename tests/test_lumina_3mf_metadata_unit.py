@@ -3556,3 +3556,307 @@ def test_r6_p2_central_directory_member_disk_start_must_be_zero() -> None:
         else:
             parsed_ok = read_lumina_materials_from_3mf_bytes(z64_archive)
             assert parsed_ok is not None and parsed_ok.document is not None
+
+
+def test_r7_p1_project_material_source_legacy_bundle_and_installed_archive_explicit_id_closure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R7 P1: close explicit invalid material_id/revision_id across project export, legacy bundles, and installed sync index."""
+    from PIL import Image
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from api.routers.projects import router as projects_router
+    from config import ModelingMode
+    from core.converter import convert_image_to_3d
+    from core.single_stage import material_files, material_package
+    from core.single_stage.material_library import import_saved_stage_a_material_archives
+    from core.single_stage.material_package import (
+        _material_content_hash_from_file_records,
+        _sha256_bytes,
+        validate_material_bundle_archive,
+    )
+    from core.single_stage.material_sync import _record_material_sync_entries
+
+    img_path = tmp_path / "r7_p1.png"
+    Image.new("RGB", (8, 8), (220, 40, 40)).save(img_path)
+
+    invalid_cases: list[tuple[str, Any]] = [
+        ("material_id", None),
+        ("material_id", 1234),
+        ("material_id", ""),
+        ("material_id", "   "),
+        ("revision_id", None),
+        ("revision_id", ""),
+        ("revision_id", "   "),
+        ("revision_id", 1234),
+    ]
+
+    app = FastAPI()
+    app.include_router(projects_router)
+    client = TestClient(app)
+
+    # 1. POST /api/projects/material-source MUST reject every explicit invalid material_id/revision_id with 422,
+    #    while truly absent keys still export (200) and import cleanly.
+    for idx, (field_name, bad_val) in enumerate(invalid_cases):
+        lib = tmp_path / f"proj_src_{idx}"
+        _write_test_material_archive(
+            lib,
+            "red",
+            material_name="R7 red",
+            e_vec=[0.8, 0.15, 0.1],
+            black_c0=[0.02, 0.02, 0.02],
+        )
+        _write_test_material_archive(
+            lib,
+            "white",
+            material_name="R7 white",
+            e_vec=[0.95, 0.95, 0.95],
+            black_c0=[0.02, 0.02, 0.02],
+        )
+        red_json = lib / "red" / "material.json"
+        payload = json.loads(red_json.read_text(encoding="utf-8"))
+        payload[field_name] = bad_val
+        red_json.write_text(json.dumps(payload), encoding="utf-8")
+
+        monkeypatch.setattr(material_files, "MATERIALS_DIR", str(lib))
+        resp = client.post("/api/projects/material-source", json={"directory_names": ["red", "white"]})
+        assert resp.status_code == 422, f"Expected 422 for {field_name}={bad_val!r}, got {resp.status_code}"
+
+    # Absent keys still export 200 and import cleanly.
+    absent_lib = tmp_path / "proj_src_absent"
+    _write_test_material_archive(
+        absent_lib,
+        "red",
+        material_name="R7 red",
+        e_vec=[0.8, 0.15, 0.1],
+        black_c0=[0.02, 0.02, 0.02],
+    )
+    _write_test_material_archive(
+        absent_lib,
+        "white",
+        material_name="R7 white",
+        e_vec=[0.95, 0.95, 0.95],
+        black_c0=[0.02, 0.02, 0.02],
+    )
+    monkeypatch.setattr(material_files, "MATERIALS_DIR", str(absent_lib))
+    ok_resp = client.post("/api/projects/material-source", json={"directory_names": ["red", "white"]})
+    assert ok_resp.status_code == 200
+    ok_zip = tmp_path / "proj_src_absent.zip"
+    ok_zip.write_bytes(ok_resp.content)
+    ok_dst = tmp_path / "proj_dst_absent"
+    import_saved_stage_a_material_archives(archive_path=str(ok_zip), materials_dir=str(ok_dst))
+    assert (ok_dst / "red" / "material.json").is_file()
+
+    # 2. Legacy/R5 bundle ZIP: manifest carries valid synthesized mat_.../rev_... and valid hashes,
+    #    but inner materials/red/material.json has an explicit invalid material_id/revision_id -> MUST reject install & validation!
+    stage_a_bytes = (absent_lib / "red" / "stage_A_parameters.json").read_bytes()
+    stage_a_sha = _sha256_bytes(stage_a_bytes)
+    for idx, (field_name, bad_val) in enumerate(invalid_cases):
+        inner_material = {
+            "material_name": "R7 red",
+            "material_type": "PLA",
+            "stage_a_params_file": "stage_A_parameters.json",
+            field_name: bad_val,
+        }
+        inner_material_bytes = json.dumps(inner_material, ensure_ascii=False).encode("utf-8")
+        inner_material_sha = _sha256_bytes(inner_material_bytes)
+        file_records = [
+            {
+                "path": "materials/red/material.json",
+                "role": "material_archive",
+                "sha256": inner_material_sha,
+                "bytes": len(inner_material_bytes),
+                "required": True,
+            },
+            {
+                "path": "materials/red/stage_A_parameters.json",
+                "role": "stage_a_parameters",
+                "sha256": stage_a_sha,
+                "bytes": len(stage_a_bytes),
+                "required": True,
+            },
+        ]
+        content_hash = _material_content_hash_from_file_records(file_records)
+        manifest = {
+            "kind": "lumina_material_bundle",
+            "schema_version": "2.0",
+            "material_count": 1,
+            "packages": [
+                {
+                    "material_id": "mat_36c6161fce815ad2677f6f4f4d",
+                    "revision_id": f"rev_{content_hash.removeprefix('sha256:')[:26]}",
+                    "content_hash": content_hash,
+                    "channel": "manual",
+                    "visibility": "private",
+                    "local_directory": "red",
+                    "display": {"material_name": "R7 red", "brand": ""},
+                    "files": file_records,
+                    "compatibility": {"min_app_version": "0.0.0", "material_schema_version": "1"},
+                }
+            ],
+        }
+        legacy_zip = tmp_path / f"legacy_r5_bundle_{idx}.zip"
+        with zipfile.ZipFile(legacy_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("materials/red/material.json", inner_material_bytes)
+            zf.writestr("materials/red/stage_A_parameters.json", stage_a_bytes)
+            zf.writestr("lumina_material_bundle.json", json.dumps(manifest).encode("utf-8"))
+
+        with pytest.raises(ValueError):
+            validate_material_bundle_archive(archive_path=str(legacy_zip))
+        dst = tmp_path / f"legacy_r5_dst_{idx}"
+        with pytest.raises(ValueError):
+            import_saved_stage_a_material_archives(archive_path=str(legacy_zip), materials_dir=str(dst))
+        assert not (dst / "red").exists()
+
+    # 3. Already-installed archive with matching _sync/index.json entry + invalid local material.json ID:
+    #    conversion MUST omit slot 1 ref rather than letting _sync/index.json override the invalid local ID!
+    for idx, (field_name, bad_val) in enumerate(invalid_cases):
+        inst_lib = tmp_path / f"installed_bad_{idx}"
+        _write_test_material_archive(
+            inst_lib,
+            "red",
+            material_name="R7 red",
+            e_vec=[0.8, 0.15, 0.1],
+            black_c0=[0.02, 0.02, 0.02],
+        )
+        _write_test_material_archive(
+            inst_lib,
+            "white",
+            material_name="R7 white",
+            e_vec=[0.95, 0.95, 0.95],
+            black_c0=[0.02, 0.02, 0.02],
+            extra_archive_fields={"material_id": "mat_white_ok", "revision_id": "rev_white_ok"},
+        )
+        red_json = inst_lib / "red" / "material.json"
+        red_payload = json.loads(red_json.read_text(encoding="utf-8"))
+        red_payload[field_name] = bad_val
+        red_json.write_text(json.dumps(red_payload), encoding="utf-8")
+        red_content_hash = material_package._local_material_content_hash(inst_lib / "red", red_payload)
+        assert red_content_hash is not None
+        _record_material_sync_entries(
+            target_root=inst_lib,
+            installed_packages=[
+                (
+                    {
+                        "material_id": "mat_sync_override_attempt",
+                        "revision_id": "rev_sync_override_attempt",
+                        "content_hash": red_content_hash,
+                        "local_directory": "red",
+                        "channel": "manual",
+                        "visibility": "private",
+                    },
+                    inst_lib / "red",
+                )
+            ],
+            source="package",
+        )
+        out_3mf, _glb, _prev, status_msg, _recipe = convert_image_to_3d(
+            image_path=str(img_path),
+            lut_path="__material_archive__",
+            target_width_mm=10.0,
+            spacer_thick=0.4,
+            structure_mode="Single-sided",
+            color_mode="4-Color",
+            add_loop=False,
+            loop_width=0,
+            loop_length=0,
+            loop_hole=0,
+            loop_pos=None,
+            modeling_mode=ModelingMode.HIGH_FIDELITY,
+            material_source="material_archive",
+            materials_dir=str(inst_lib),
+            selected_materials=["red", "white"],
+            material_layer_count=5,
+            material_layer_height_mm=0.08,
+        )
+        assert out_3mf and Path(out_3mf).is_file(), status_msg
+        parsed = read_lumina_materials_from_3mf_bytes(Path(out_3mf).read_bytes())
+        assert parsed is not None and parsed.document is not None
+        slots_by_num = {s.slot_1based: s for s in parsed.document.slots}
+        assert 1 not in slots_by_num or slots_by_num[1].ref is None, (
+            f"Sync index must not override invalid local {field_name}={bad_val!r}"
+        )
+        assert 2 in slots_by_num and slots_by_num[2].ref is not None
+        assert slots_by_num[2].ref.material_id == "mat_white_ok"
+
+
+def test_r7_p2_concatenated_zip_preflight_and_zipfile_start_dir_must_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R7 P2: concatenated ZIP (ordinary & ZIP64 0x0001) and any preflight/ZipFile start_dir mismatch MUST fail."""
+    import struct
+
+    from core.lumina_3mf_metadata import codec
+
+    def _make_single_member_zip(rev_id: str, *, disk_start: int = 0, use_z64_extra: bool = False) -> bytes:
+        doc = _valid_v2_doc_dict()
+        doc["slots"][0]["ref"]["revision_id"] = rev_id
+        raw = json.dumps(doc).encode("utf-8")
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+            zf.writestr(LUMINA_MATERIALS_PART_PATH, raw)
+        data = bytearray(buf.getvalue())
+        eocd_pos = data.rfind(b"PK\x05\x06")
+        assert eocd_pos > 0
+        _d, _cd_d, _de, _te, cd_size, cd_offset, _cl = struct.unpack(
+            "<HHHHIIH", data[eocd_pos + 4 : eocd_pos + 22]
+        )
+        if not use_z64_extra:
+            struct.pack_into("<H", data, cd_offset + 34, disk_start)
+            return bytes(data)
+
+        orig_cd = bytes(data[cd_offset:eocd_pos])
+        name_len, extra_len, _comment_len = struct.unpack("<HHH", orig_cd[28:34])
+        z64_extra_block = struct.pack("<HHI", 0x0001, 4, disk_start)
+        patched_cd = bytearray(orig_cd)
+        struct.pack_into("<H", patched_cd, 30, extra_len + len(z64_extra_block))
+        struct.pack_into("<H", patched_cd, 34, 0xFFFF)
+        insert_at = 46 + name_len + extra_len
+        patched_cd[insert_at:insert_at] = z64_extra_block
+        new_cd_size = len(patched_cd)
+        eocd = struct.pack(
+            "<4sHHHHIIH",
+            b"PK\x05\x06",
+            0,
+            0,
+            1,
+            1,
+            new_cd_size,
+            cd_offset,
+            0,
+        )
+        return bytes(data[:cd_offset]) + bytes(patched_cd) + eocd
+
+    # 1. Ordinary ZIP A (disk_start=0, rev_A) + ordinary ZIP B (disk_start=1, rev_B) -> MUST reject.
+    zip_a = _make_single_member_zip("rev_AAAA", disk_start=0, use_z64_extra=False)
+    zip_b_disk1 = _make_single_member_zip("rev_BBBB", disk_start=1, use_z64_extra=False)
+    assert len(zip_a) == len(zip_b_disk1)
+    with pytest.raises(ValidationError) as exc_b_only:
+        read_lumina_materials_from_3mf_bytes(zip_b_disk1)
+    assert exc_b_only.value.code == "zip_directory_mismatch"
+    with pytest.raises(ValidationError) as exc_concat_std:
+        read_lumina_materials_from_3mf_bytes(zip_a + zip_b_disk1)
+    assert exc_concat_std.value.code == "zip_directory_mismatch"
+
+    # Even if B also has disk_start=0, concatenated A + B has mismatched preflight vs ZipFile start_dir -> MUST reject.
+    zip_b_disk0 = _make_single_member_zip("rev_BBBB", disk_start=0, use_z64_extra=False)
+    with pytest.raises(ValidationError) as exc_concat_disk0:
+        read_lumina_materials_from_3mf_bytes(zip_a + zip_b_disk0)
+    assert exc_concat_disk0.value.code == "zip_directory_mismatch"
+
+    # 2. ZIP64 0xFFFF + 0x0001 extra field concatenation: A (disk_start=0) + B (disk_start=1) -> MUST reject.
+    zip_a_z64 = _make_single_member_zip("rev_AAAA", disk_start=0, use_z64_extra=True)
+    zip_b_z64_disk1 = _make_single_member_zip("rev_BBBB", disk_start=1, use_z64_extra=True)
+    assert len(zip_a_z64) == len(zip_b_z64_disk1)
+    with pytest.raises(ValidationError) as exc_concat_z64:
+        read_lumina_materials_from_3mf_bytes(zip_a_z64 + zip_b_z64_disk1)
+    assert exc_concat_z64.value.code == "zip_directory_mismatch"
+
+    # 3. Direct post-open ZipFile.start_dir == checked_cd_offset guard verification.
+    orig_check = codec._check_zip_directory_bounds
+    monkeypatch.setattr(codec, "_check_zip_directory_bounds", lambda stream, **kw: orig_check(stream, **kw) + 1)
+    with pytest.raises(ValidationError) as exc_start_dir:
+        read_lumina_materials_from_3mf_bytes(zip_a)
+    assert exc_start_dir.value.code == "zip_directory_mismatch"

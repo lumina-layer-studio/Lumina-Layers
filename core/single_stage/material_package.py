@@ -177,6 +177,16 @@ def _validate_material_package_id(value: Any, *, field_name: str) -> str:
     return value
 
 
+def _validate_archive_explicit_ids(archive_payload: dict[str, Any]) -> None:
+    """Reject any explicit invalid material_id / revision_id key in material.json."""
+    for field_name in ("material_id", "revision_id"):
+        if field_name in archive_payload:
+            _validate_material_package_id(
+                archive_payload[field_name],
+                field_name=field_name,
+            )
+
+
 def _material_package_identity(
     *,
     relative_directory_name: str,
@@ -529,6 +539,7 @@ def _verify_material_bundle_package(
         material_archive_file_path,
         "Material bundle material archive is not valid UTF-8 JSON",
     )
+    _validate_archive_explicit_ids(archive_payload)
     expected_stage_a_path = material_dir_relative / (
         material_files._resolve_stage_a_params_path(
             material_archive_file_path.parent,

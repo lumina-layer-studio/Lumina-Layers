@@ -115,8 +115,7 @@ def test_recipe_after_selection_undo(_iso):
         "color_hex": "ff0000",
     })
     assert r1.status_code == 200, r1.text
-    ids1 = r1.json()["region_ids"]
-    print("rev1 ids:", ids1)
+    assert len(r1.json()["region_ids"]) == 1
 
     # 2) 再点一次（toggle off）→ rev2，留一个可撤销的选区手势
     r2 = client.post("/api/convert/selection/mutate", json={
@@ -125,24 +124,24 @@ def test_recipe_after_selection_undo(_iso):
         "color_hex": "ff0000",
     })
     assert r2.status_code == 200, r2.text
-    print("rev2 ids:", r2.json()["region_ids"])
+    assert r2.json()["region_ids"] == []
 
-    # 3) 撤销选区手势 → 恢复 rev1 的 mask
+    # 3) 撤销选区手势 → 恢复 rev1 的 mask（3x3 红色块）
     ru = client.post("/api/convert/replacement-history", json={
         "session_id": sid, "action": "undo",
     })
-    print("undo status:", ru.status_code, ru.text[:200])
     assert ru.status_code == 200, ru.text
-    restored = ru.json()
-    print("undo 后 selection:", restored.get("selection"))
-    if restored.get("selection"):
-        restored_ids = restored["selection"]["region_ids"]
-        print("撤销后 region_ids:", restored_ids)
-        # 4) 立即应用配方
-        ra = client.post("/api/convert/apply-recipe-override", json={
-            "session_id": sid, "region_ids": restored_ids,
-            "recipe": [0, 1, 0], "layer_height_mm": 0.08,
-            "color_layers": 3, "layer_order": "Top2Bottom",
-        })
-        print("撤销后应用配方 status:", ra.status_code, ra.text[:300])
-        assert ra.status_code == 200, ra.text
+    selection = ru.json()["selection"]
+    assert selection["selected_pixel_count"] == 9
+    assert selection["selected_color_hexes"] == ["#ff0000"]
+    restored_ids = selection["region_ids"]
+    assert len(restored_ids) == 1
+
+    # 4) 立即应用配方：撤销恢复的合成 id 必须仍可解析为选区
+    ra = client.post("/api/convert/apply-recipe-override", json={
+        "session_id": sid, "region_ids": restored_ids,
+        "recipe": [0, 1, 0], "layer_height_mm": 0.08,
+        "color_layers": 3, "layer_order": "Top2Bottom",
+    })
+    assert ra.status_code == 200, ra.text
+    assert ra.json()["status"] == "ok"

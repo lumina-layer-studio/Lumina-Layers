@@ -15,7 +15,7 @@ import Button from "../ui/Button";
 import { ProjectResourceLeases } from "./ProjectResourceLeases";
 import { workstationInputClass } from "../ui/panelPrimitives";
 import ProjectToolbar from "./ProjectToolbar";
-import { ResourceCatalogSourceControls } from "../ResourceCatalogPanel";
+import { ResourceCatalogSourceControls } from "../ResourceCatalogSourceControls";
 import { useProjectShareCard } from "./useProjectShareCard";
 import TransientBanner from "../ui/TransientBanner";
 import EditorHistoryControls from "./EditorHistoryControls";

@@ -8,7 +8,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-from scripts.repo_architecture_check import check_file, check_repository, check_changed_annotations, check_registry_assets
+from scripts.repo_architecture_check import (
+    TEST_FILE_LINE_BASELINE, TEST_FILE_LINE_CEILING, check_changed_annotations, check_file, check_registry_assets,
+    check_repository,
+)
 
 
 class RepositoryRuleTests(unittest.TestCase):
@@ -199,6 +202,56 @@ class RepositoryRuleTests(unittest.TestCase):
             with self.subTest(source=valid):
                 self.assertEqual(check_file("core/zip_budget.py", valid.encode()), [])
         self.assertEqual(check_file("core/other.py", source.encode()), [])
+
+    def rules(self, source: str, path: str = "tests/test_example_unit.py") -> list[str]:
+        return [v.rule for v in check_file(path, source.encode())]
+
+    def test_tests_do_not_change_app_state_at_import(self) -> None:
+        for source in ("app.dependency_overrides[get_store] = lambda: store\n",
+                       "app.dependency_overrides.update({get_store: store})\n",
+                       "class TestX:\n    app.dependency_overrides[get_store] = store\n",
+                       "if True:\n    setup_module(None)\n"):
+            with self.subTest(source=source):
+                self.assertEqual(self.rules(source), ["test_import_state"])
+        self.assertEqual(self.rules("_saved_dependency_overrides = {}\n_saved_dependency_overrides.update(x)\n"
+                                    "saved = dict(app.dependency_overrides)\n"
+                                    "def fixture():\n    app.dependency_overrides[get_store] = store\n"
+                                    "def setup_module(module):\n    pass\n"), [])
+
+    def test_tests_use_seeded_randomness(self) -> None:
+        for call in ("np.random.rand(3)", "numpy.random.seed(0)", "os.urandom(8)", "np.random.default_rng()",
+                     "default_rng()", "random.Random()", "np.random.RandomState()"):
+            with self.subTest(call=call):
+                self.assertEqual(self.rules(f"value = {call}\n"), ["unseeded_random"])
+        self.assertEqual(self.rules("rng = np.random.default_rng(0)\nvalue = rng.random(3)\n"
+                                    "other = random.Random(7).random()\nseed = np.random.SeedSequence(1)\n"), [])
+
+    def test_application_imports_fail_instead_of_skipping(self) -> None:
+        source = "try:\n    from core.converter import run\nexcept {error}:\n    pytest.skip('missing', allow_module_level=True)\n"
+        for error in ("ImportError", "ModuleNotFoundError", "(ImportError, OSError)"):
+            self.assertEqual(self.rules(source.format(error=error)), ["application_import_skip"])
+        self.assertEqual(self.rules(source.replace("core.converter", "sqlalchemy").format(error="ImportError")), [])
+        self.assertEqual(self.rules(source.format(error="ImportError").replace("pytest.skip", "raise RuntimeError")), [])
+
+    def test_monkeypatch_raising_false_needs_an_allowlisted_absent_attribute(self) -> None:
+        for call in ("monkeypatch.setattr(module, 'LIMIT', 1, raising=False)",
+                     "monkeypatch.setattr('core.module.LIMIT', 1, raising=False)",
+                     "monkeypatch.setattr(module, name, 1, raising=False)"):
+            self.assertEqual(self.rules(call + "\n"), ["monkeypatch_raising_false"])
+        self.assertEqual(self.rules("monkeypatch.setattr(module, 'LIMIT', 1)\n"), [])
+        for call in ("monkeypatch.setattr(sys, 'frozen', True, raising=False)",
+                     "monkeypatch.setattr('sys.frozen', 'macosx_app', raising=False)"):
+            self.assertEqual(self.rules(call + "\n", "tests/test_source_dependencies_unit.py"), [])
+        self.assertEqual(self.rules("monkeypatch.setattr('sys.other', 'frozen', raising=False)\n",
+                                    "tests/test_source_dependencies_unit.py"), ["monkeypatch_raising_false"])
+
+    def test_test_modules_stay_below_the_line_ceiling(self) -> None:
+        self.assertEqual(self.rules("x = 1\n" * TEST_FILE_LINE_CEILING), [])
+        self.assertEqual(self.rules("x = 1\n" * (TEST_FILE_LINE_CEILING + 1)), ["test_file_size"])
+        self.assertEqual(self.rules("x = 1\n" * (TEST_FILE_LINE_CEILING + 1), "tests/helpers_example.py"), [])
+        path, baseline = next(iter(TEST_FILE_LINE_BASELINE.items()))
+        self.assertEqual(self.rules("x = 1\n" * baseline, path), [])
+        self.assertEqual(self.rules("x = 1\n" * (baseline + 1), path), ["test_file_size"])
 
     def test_repository_scan_reads_violating_file(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

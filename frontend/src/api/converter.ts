@@ -155,9 +155,18 @@ export async function uploadModelSurface(
 /** 在已上传模型上选择一个平面区域。 */
 export async function selectModelSurface(
   modelFileId: string,
-  hit: ModelSurfaceHitTriangle & { model_transform?: ModelSurfaceModelTransform },
+  hit: ModelSurfaceHitTriangle & {
+    model_transform?: ModelSurfaceModelTransform;
+    angle_tolerance_deg?: number;
+    plane_tolerance_mm?: number;
+  },
 ): Promise<ModelSurfaceSelectResponse> {
-  const { model_transform, ...hitPayload } = hit;
+  const {
+    model_transform,
+    angle_tolerance_deg,
+    plane_tolerance_mm,
+    ...hitPayload
+  } = hit;
   const response = await apiClient.post<ModelSurfaceSelectResponse>(
     "/convert/model-surface/select",
     {
@@ -165,8 +174,29 @@ export async function selectModelSurface(
       hit: hitPayload,
       include_same_plane_disconnected: false,
       ...(model_transform ? { model_transform } : {}),
+      ...(typeof angle_tolerance_deg === "number" ? { angle_tolerance_deg } : {}),
+      ...(typeof plane_tolerance_mm === "number" ? { plane_tolerance_mm } : {}),
     },
     { timeout: 3_600_000 },
+  );
+  return response.data;
+}
+
+export async function recomputeModelSurfaceCandidates(
+  modelFileId: string,
+  options: {
+    angle_tolerance_deg: number;
+    plane_tolerance_mm: number;
+  },
+): Promise<import("./types").ModelSurfaceCandidatesResponse> {
+  const response = await apiClient.post<import("./types").ModelSurfaceCandidatesResponse>(
+    "/convert/model-surface/candidates",
+    {
+      model_file_id: modelFileId,
+      angle_tolerance_deg: options.angle_tolerance_deg,
+      plane_tolerance_mm: options.plane_tolerance_mm,
+    },
+    { timeout: 120_000 },
   );
   return response.data;
 }

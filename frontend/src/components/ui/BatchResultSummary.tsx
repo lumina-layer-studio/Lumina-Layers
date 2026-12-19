@@ -3,6 +3,7 @@ import { useI18n } from "../../i18n/context";
 import { cx, StatusBanner, wellPadClass } from "./panelPrimitives";
 import { normalizeResourceUrl } from "../../utils/resourceUrl";
 import { isUnsafeVisibleErrorText } from "../../utils/visibleErrorText";
+import { formatCoatingAlignmentWarning } from "../../constants/coating";
 
 interface BatchResultSummaryProps {
   result: BatchResponse;
@@ -139,6 +140,19 @@ export default function BatchResultSummary({ result }: BatchResultSummaryProps) 
               title={t("batch.warnings.wipeTowerManual.title")}
             >
               {t("batch.warnings.wipeTowerManual.body")}
+            </StatusBanner>
+          );
+        }
+        const coatingAlignmentMessage = formatCoatingAlignmentWarning(w.code, t);
+        if (coatingAlignmentMessage) {
+          return (
+            <StatusBanner
+              key={w.code}
+              role="status"
+              tone="warning"
+              title={t("coating_stepped_roof_alignment_warning_title")}
+            >
+              {coatingAlignmentMessage}
             </StatusBanner>
           );
         }

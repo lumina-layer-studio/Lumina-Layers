@@ -353,27 +353,22 @@ def _patch_material_solver_management_dependencies(
     monkeypatch.setattr(
         "api.routers.single_stage.load_material_candidate_runtime_metadata",
         lambda *args, **kwargs: runtime_metadata,
-        raising=False,
     )
     monkeypatch.setattr(
         "api.routers.single_stage.load_material_candidate_runtime",
         lambda *args, **kwargs: runtime,
-        raising=False,
     )
     monkeypatch.setattr(
         "api.routers.single_stage.build_material_candidate_runtime",
         lambda *args, **kwargs: runtime,
-        raising=False,
     )
     monkeypatch.setattr(
         "api.routers.single_stage.save_material_candidate_runtime",
         lambda runtime: runtime_path,
-        raising=False,
     )
     monkeypatch.setattr(
         "api.routers.single_stage.delete_material_candidate_runtime",
         _delete_candidate_runtime,
-        raising=False,
     )
     monkeypatch.setattr(
         "api.routers.single_stage.build_material_cache_details",
@@ -382,7 +377,6 @@ def _patch_material_solver_management_dependencies(
     monkeypatch.setattr(
         "api.routers.single_stage.build_material_runtime_details",
         lambda *args, **kwargs: _runtime_details_stub(),
-        raising=False,
     )
     monkeypatch.setattr(
         "api.routers.single_stage.suggest_colors_for_target",
@@ -729,7 +723,6 @@ class TestMaterialSolverCacheSuggestColorsCanary:
         monkeypatch.setattr(
             "api.routers.single_stage.load_material_candidate_runtime",
             lambda *args, **kwargs: None,
-            raising=False,
         )
         monkeypatch.setattr(
             "api.routers.single_stage.suggest_colors_for_target",
@@ -885,7 +878,6 @@ class TestMaterialSolverRuntimeCanary:
         monkeypatch.setattr(
             "api.routers.single_stage.load_material_candidate_runtime_metadata",
             lambda *args, **kwargs: None,
-            raising=False,
         )
         target_logger = _capture_single_stage_logger(caplog)
 
@@ -940,7 +932,6 @@ class TestMaterialSolverRuntimeCanary:
         monkeypatch.setattr(
             "api.routers.single_stage.load_material_candidate_runtime",
             _fail_full_runtime_load,
-            raising=False,
         )
         monkeypatch.setattr(
             "api.routers.single_stage.load_material_candidate_runtime_metadata",
@@ -949,7 +940,6 @@ class TestMaterialSolverRuntimeCanary:
                 cache_file_path=cache_path,
                 cache_file_size_bytes=cache_path.stat().st_size,
             ),
-            raising=False,
         )
 
         response = client.post(
@@ -997,17 +987,14 @@ class TestMaterialSolverRuntimeCanary:
         monkeypatch.setattr(
             "api.routers.single_stage.build_material_candidate_runtime",
             _build_runtime_stub,
-            raising=False,
         )
         monkeypatch.setattr(
             "api.routers.single_stage.load_material_candidate_runtime_metadata",
             lambda *args, **kwargs: None,
-            raising=False,
         )
         monkeypatch.setattr(
             "api.routers.single_stage.save_material_candidate_runtime",
             lambda runtime: cache_path,
-            raising=False,
         )
         target_logger = _capture_single_stage_logger(caplog)
 
@@ -1063,7 +1050,6 @@ class TestMaterialSolverRuntimeCanary:
         monkeypatch.setattr(
             "api.routers.single_stage.load_material_candidate_runtime_metadata",
             lambda *args, **kwargs: None,
-            raising=False,
         )
         monkeypatch.setattr(
             "api.routers.single_stage.build_material_candidate_runtime",
@@ -1071,7 +1057,6 @@ class TestMaterialSolverRuntimeCanary:
                 metadata=_solver_runtime_metadata(),
                 valid_cell_count=32,
             ),
-            raising=False,
         )
 
         def _fail_save_runtime(_runtime):
@@ -1080,7 +1065,6 @@ class TestMaterialSolverRuntimeCanary:
         monkeypatch.setattr(
             "api.routers.single_stage.save_material_candidate_runtime",
             _fail_save_runtime,
-            raising=False,
         )
 
         response = client.post(
@@ -1143,17 +1127,14 @@ class TestMaterialSolverRuntimeCanary:
         monkeypatch.setattr(
             "api.routers.single_stage.load_material_candidate_runtime_metadata",
             _metadata_if_saved,
-            raising=False,
         )
         monkeypatch.setattr(
             "api.routers.single_stage.build_material_candidate_runtime",
             _build_runtime_stub,
-            raising=False,
         )
         monkeypatch.setattr(
             "api.routers.single_stage.save_material_candidate_runtime",
             _save_runtime_stub,
-            raising=False,
         )
 
         def _post_build():
@@ -1199,12 +1180,10 @@ class TestMaterialSolverRuntimeCanary:
                 metadata=_solver_runtime_metadata(),
                 valid_cell_count=32,
             ),
-            raising=False,
         )
         monkeypatch.setattr(
             "api.routers.single_stage.build_material_runtime_details",
             lambda *args, **kwargs: _runtime_details_stub(),
-            raising=False,
         )
         target_logger = _capture_single_stage_logger(caplog)
 
@@ -1258,7 +1237,6 @@ class TestMaterialSolverRuntimeCanary:
         monkeypatch.setattr(
             "api.routers.single_stage.delete_material_candidate_runtime",
             lambda *args, **kwargs: deleted,
-            raising=False,
         )
         target_logger = _capture_single_stage_logger(caplog)
 

@@ -52,7 +52,6 @@ def test_load_solver_runtime_returns_persisted_cache_when_available(monkeypatch)
         provider,
         "build_material_candidate_runtime",
         forbidden_candidate_build,
-        raising=False,
     )
 
     runtime, actual_grid = provider.load_solver_runtime(

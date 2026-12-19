@@ -27,6 +27,18 @@ OPTICAL_LAYERS = 5
 LAYER_HEIGHT = PrinterConfig.LAYER_HEIGHT  # 0.08mm
 OPTICAL_THICKNESS_MM = OPTICAL_LAYERS * LAYER_HEIGHT  # 0.4mm
 
+# Pixel content comes from a Hypothesis-drawn seed so shrinking and replay
+# reproduce the exact image instead of drawing from global NumPy state.
+_seed_st = st.integers(0, 2**32 - 1)
+
+
+def _grayscale_with_extremes(rng: np.random.Generator, height: int, width: int) -> np.ndarray:
+    """Seeded grayscale image that always contains both 0 and 255."""
+    img = rng.integers(0, 256, (height, width), dtype=np.uint8)
+    img[0, 0] = 0
+    img[-1, -1] = 255
+    return img
+
 
 # ============================================================================
 # Property 1: 灰度映射公式正确性
@@ -90,9 +102,10 @@ def test_grayscale_mapping_formula(grayscale_val, max_relief_height, base_thickn
     target_w=st.integers(4, 64),
     max_relief_height=st.floats(2.0, 15.0, allow_nan=False, allow_infinity=False),
     base_thickness=st.floats(0.1, 2.0, allow_nan=False, allow_infinity=False),
+    seed=_seed_st,
 )
 def test_height_matrix_shape_and_type(
-    img_h, img_w, channels, target_h, target_w, max_relief_height, base_thickness
+    img_h, img_w, channels, target_h, target_w, max_relief_height, base_thickness, seed
 ):
     """Property 2: 高度图处理输出形状与类型不变量
 
@@ -103,10 +116,11 @@ def test_height_matrix_shape_and_type(
     """
     assume(max_relief_height > base_thickness)
 
+    rng = np.random.default_rng(seed)
     if channels == 1:
-        img = np.random.randint(0, 256, (img_h, img_w), dtype=np.uint8)
+        img = rng.integers(0, 256, (img_h, img_w), dtype=np.uint8)
     else:
-        img = np.random.randint(0, 256, (img_h, img_w, channels), dtype=np.uint8)
+        img = rng.integers(0, 256, (img_h, img_w, channels), dtype=np.uint8)
 
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
         tmp_path = f.name
@@ -150,8 +164,9 @@ def test_height_matrix_shape_and_type(
     size=st.integers(2, 8),
     max_height=st.floats(0.5, 5.0, allow_nan=False, allow_infinity=False),
     backing_color_id=st.integers(0, 3),
+    seed=_seed_st,
 )
-def test_voxel_matrix_structure(size, max_height, backing_color_id):
+def test_voxel_matrix_structure(size, max_height, backing_color_id, seed):
     """Property 3: 体素矩阵结构不变量
 
     对于任意 Height_Matrix 和对应的 material_matrix、mask_solid，
@@ -162,16 +177,17 @@ def test_voxel_matrix_structure(size, max_height, backing_color_id):
     target_h, target_w = size, size
 
     assume(max_height >= OPTICAL_THICKNESS_MM)
-    height_matrix = np.random.uniform(
+    rng = np.random.default_rng(seed)
+    height_matrix = rng.uniform(
         OPTICAL_THICKNESS_MM, max_height, (target_h, target_w)
     ).astype(np.float32)
 
-    mask_solid = np.random.choice([True, False], (target_h, target_w))
+    mask_solid = rng.choice([True, False], (target_h, target_w))
     if not np.any(mask_solid):
         mask_solid[0, 0] = True
 
-    material_matrix = np.random.randint(0, 4, (target_h, target_w, OPTICAL_LAYERS), dtype=int)
-    matched_rgb = np.random.randint(0, 256, (target_h, target_w, 3), dtype=np.uint8)
+    material_matrix = rng.integers(0, 4, (target_h, target_w, OPTICAL_LAYERS), dtype=int)
+    matched_rgb = rng.integers(0, 256, (target_h, target_w, 3), dtype=np.uint8)
 
     full_matrix, backing_metadata = _build_relief_voxel_matrix(
         matched_rgb=matched_rgb,
@@ -249,12 +265,14 @@ _base_thickness_st = st.floats(0.2, 10.0, allow_nan=False, allow_infinity=False)
     img_w=st.integers(4, 32),
     base_thickness=_base_thickness_st,
     relief_ratio=st.floats(0.0, 1.0, allow_nan=False, allow_infinity=False),
+    seed=_seed_st,
 )
 def test_clamping_flat_output(
     img_h: int,
     img_w: int,
     base_thickness: float,
     relief_ratio: float,
+    seed: int,
 ) -> None:
     """Property 2: 参数钳位产生 flat 输出
 
@@ -269,8 +287,8 @@ def test_clamping_flat_output(
     """
     max_relief_height = base_thickness * relief_ratio
 
-    # Generate a random grayscale image with varied pixel values
-    img = np.random.randint(0, 256, (img_h, img_w), dtype=np.uint8)
+    # Both 0 and 255 are present, so a flat result really comes from clamping.
+    img = _grayscale_with_extremes(np.random.default_rng(seed), img_h, img_w)
 
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
         tmp_path = f.name
@@ -320,12 +338,14 @@ def test_clamping_flat_output(
     img_w=st.integers(4, 32),
     max_relief_height=st.floats(0.1, 15.0, allow_nan=False, allow_infinity=False),
     base_thickness=st.floats(0.1, 10.0, allow_nan=False, allow_infinity=False),
+    seed=_seed_st,
 )
 def test_range_invariant_after_clamping(
     img_h: int,
     img_w: int,
     max_relief_height: float,
     base_thickness: float,
+    seed: int,
 ) -> None:
     """Property 3: 钳位后高度矩阵值域不变量
 
@@ -340,8 +360,7 @@ def test_range_invariant_after_clamping(
     """
     effective_max = max(max_relief_height, base_thickness)
 
-    # Generate a random grayscale image
-    img = np.random.randint(0, 256, (img_h, img_w), dtype=np.uint8)
+    img = _grayscale_with_extremes(np.random.default_rng(seed), img_h, img_w)
 
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
         tmp_path = f.name
@@ -371,6 +390,9 @@ def test_range_invariant_after_clamping(
             f"Found value above effective max: max={np.max(hm)}, "
             f"effective_max={effective_max}"
         )
+        # Black and white pixels reach the two ends of the effective range.
+        assert hm[0, 0] == pytest.approx(base_thickness, abs=1e-4)
+        assert hm[-1, -1] == pytest.approx(effective_max, abs=1e-4)
     finally:
         os.unlink(tmp_path)
 

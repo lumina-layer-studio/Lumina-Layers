@@ -38,7 +38,7 @@ async def _compute_pid() -> int:
 async def test_material_computation_runs_in_a_worker_process(monkeypatch: pytest.MonkeyPatch) -> None:
     pool = WorkerPoolManager(max_workers=1)
     pool.start()
-    monkeypatch.setattr(single_stage, "get_worker_pool", lambda: pool, raising=False)
+    monkeypatch.setattr(single_stage, "get_worker_pool", lambda: pool)
     try:
         assert await _compute_pid() != os.getpid()
     finally:
@@ -101,7 +101,10 @@ async def test_cancelled_request_keeps_its_slot_until_worker_completion(
     semaphore.release()
 
 
-@pytest.mark.parametrize("max_layer_count, expected_budget", [(6, 1_048_576), (30, 241_979)])
+@pytest.mark.parametrize("max_layer_count, expected_budget", [
+    (6, 1_048_576),
+    pytest.param(30, 241_979, marks=pytest.mark.slow),
+])
 def test_material_api_round_trip_with_real_process_workers(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, max_layer_count: int,
     expected_budget: int,

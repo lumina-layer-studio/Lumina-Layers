@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+from helpers_fs import symlink_or_skip
 
 from core.machine_registry import (
     load_machine_registry,
@@ -252,10 +253,7 @@ def test_resolve_installed_bed_model_rejects_vendor_symlink_escape(
     outside_vendor = tmp_path / "outside" / "BBL"
     outside_vendor.mkdir(parents=True)
     (outside_vendor / "bed.stl").write_bytes(b"outside-bed")
-    try:
-        (profile_root / "BBL").symlink_to(outside_vendor, target_is_directory=True)
-    except OSError as exc:
-        pytest.skip(f"Directory symlinks are unavailable: {exc}")
+    symlink_or_skip(profile_root / "BBL", outside_vendor, target_is_directory=True)
 
     profile = type(
         "Profile",
@@ -287,13 +285,7 @@ def test_resolve_installed_bed_model_rejects_profile_root_symlink_escape(
     outside_model = outside_profiles / "BBL" / "bed.stl"
     outside_model.parent.mkdir(parents=True)
     outside_model.write_bytes(b"outside-bed")
-    try:
-        (resources_root / "profiles").symlink_to(
-            outside_profiles,
-            target_is_directory=True,
-        )
-    except OSError as exc:
-        pytest.skip(f"Directory symlinks are unavailable: {exc}")
+    symlink_or_skip(resources_root / "profiles", outside_profiles, target_is_directory=True)
 
     profile = type(
         "Profile",

@@ -41,7 +41,8 @@ from core.mesh_export_parts import (
     mesh_export_parts_are_conditional,
 )
 from core.print_layers import (
-    BackingProcess, MAX_LAYER_HEIGHT_NOZZLE_RATIO,
+    BackingProcess, COATING_HEIGHT_STEP_MM, MAX_COATING_HEIGHT_MM,
+    MAX_LAYER_HEIGHT_NOZZLE_RATIO, MIN_COATING_HEIGHT_MM,
     compatible_backing_layer_height_mm as _resolve_compatible_base_layer_height_mm,
 )
 from core.backing_infill import (
@@ -695,9 +696,22 @@ class _CoatingRegions:
 
 
 @dataclass(frozen=True)
+class _CoatingAlignmentConflict:
+    """One stepped-roof coating endpoint that cannot align within nozzle limits."""
+
+    roof_start_z_mm: float
+    target_end_z_mm: float
+    scheduled_end_z_mm: float
+    deviation_mm: float
+
+
+@dataclass(frozen=True)
 class _CoatingLayerPlan:
     ranges: tuple[_LayerHeightRange, ...]
     finest_layer_height_mm: float
+    conflicts: tuple[_CoatingAlignmentConflict, ...] = ()
+    recommended_thicknesses_mm: tuple[float, ...] = ()
+    requested_thickness_mm: float = 0.0
 
 
 def _describe_coating_regions(
@@ -748,6 +762,39 @@ def _fit_coating_layer_height(
     return height if height >= minimum - tolerance else None
 
 
+def _fit_bottom_coating_layer_height(
+    thickness: float, minimum: float, maximum: float, main: float,
+) -> float | None:
+    """Prefer a single build-plate coating layer when thicker than main and printable."""
+    tolerance = _COATING_Z_TOLERANCE_MM
+    if (
+        thickness > main + tolerance
+        and minimum - tolerance <= thickness <= maximum + tolerance
+    ):
+        return round(thickness, 9)
+    return _fit_coating_layer_height(thickness, minimum, maximum, main)
+
+
+def _scheduled_top_boundaries(
+    origin: float,
+    top_end: float,
+    ranges: list[_LayerHeightRange],
+    main: float,
+) -> list[float]:
+    """Return ordered slicer Z boundaries across [origin, top_end]."""
+    tolerance = _COATING_Z_TOLERANCE_MM
+    boundaries = [round(origin, 7)]
+    z = origin
+    while z < top_end - tolerance:
+        sample_z = z + tolerance
+        step = next((h for lo, hi, h in ranges if lo <= sample_z < hi), main)
+        if step <= tolerance:
+            break
+        z = round(z + step, 7)
+        boundaries.append(z)
+    return boundaries
+
+
 def _plan_top_coating_ranges(
     intervals: tuple[tuple[float, float], ...],
     *,
@@ -755,14 +802,15 @@ def _plan_top_coating_ranges(
     minimum: float,
     maximum: float,
     top_layer: float,
-) -> list[_LayerHeightRange]:
+) -> tuple[list[_LayerHeightRange], tuple[_CoatingAlignmentConflict, ...]]:
     if not intervals:
-        return []
+        return [], ()
     origin = intervals[0][0]
     top_start, top_end = intervals[-1]
     tolerance = _COATING_Z_TOLERANCE_MM
     ranges: list[_LayerHeightRange] = []
-    for _, end in intervals[:-1]:
+    unaligned: list[tuple[float, float]] = []
+    for roof_start, end in intervals[:-1]:
         if end >= top_start - tolerance:
             break
         # Each film starts on an authored body plane. Split the body layer
@@ -770,24 +818,87 @@ def _plan_top_coating_ranges(
         layer_index = math.floor((end - origin + tolerance) / main)
         lower = round(origin + layer_index * main, 7)
         upper = round(lower + main, 7)
+        if abs(end - lower) <= tolerance or abs(upper - end) <= tolerance:
+            continue
         before = _fit_coating_layer_height(end - lower, minimum, maximum, main)
         after = _fit_coating_layer_height(upper - end, minimum, maximum, main)
         if before is not None and after is not None:
             ranges.extend(((lower, end, before), (end, upper, after)))
+        else:
+            unaligned.append((roof_start, end))
 
     # Above the last body plane, only film endpoints determine the divisions.
     # A pair of endpoints closer than the minimum cannot both be cut exactly.
     # Keep a printable span through that roof and preserve the highest endpoint.
     start = top_start
     remaining_layer = top_layer
-    for _, end in intervals[:-1]:
+    for roof_start, end in intervals[:-1]:
+        if end <= top_start + tolerance or end >= top_end - tolerance:
+            continue
+        if abs(end - start) <= tolerance:
+            continue
         height = _fit_coating_layer_height(end - start, minimum, maximum, top_layer)
         tail = _fit_coating_layer_height(top_end - end, minimum, maximum, top_layer)
         if height is not None and tail is not None:
             ranges.append((start, end, height))
             start, remaining_layer = end, tail
+        else:
+            unaligned.append((roof_start, end))
     ranges.append((start, top_end, remaining_layer))
-    return ranges
+
+    if not unaligned:
+        return ranges, ()
+
+    boundaries = _scheduled_top_boundaries(origin, top_end, ranges, main)
+    conflicts: list[_CoatingAlignmentConflict] = []
+    for roof_start, target_end in unaligned:
+        scheduled_end = boundaries[-1]
+        for z_lo, z_hi in zip(boundaries, boundaries[1:]):
+            if z_lo - tolerance <= target_end <= z_hi + tolerance:
+                midpoint = (z_lo + z_hi) / 2.0
+                scheduled_end = z_hi if target_end >= midpoint - tolerance else z_lo
+                break
+        conflicts.append(
+            _CoatingAlignmentConflict(
+                roof_start_z_mm=round(roof_start, 7),
+                target_end_z_mm=round(target_end, 7),
+                scheduled_end_z_mm=round(scheduled_end, 7),
+                deviation_mm=round(scheduled_end - target_end, 7),
+            )
+        )
+    return ranges, tuple(conflicts)
+
+
+def _recommend_exact_coating_thicknesses(
+    intervals: tuple[tuple[float, float], ...],
+    *,
+    requested_thickness: float,
+    main: float,
+    minimum: float,
+    maximum: float,
+) -> tuple[float, ...]:
+    """Return grid coating thicknesses that align every stepped roof exactly."""
+    roof_starts = tuple(start for start, _ in intervals)
+    min_tick = round(MIN_COATING_HEIGHT_MM / COATING_HEIGHT_STEP_MM)
+    max_tick = round(MAX_COATING_HEIGHT_MM / COATING_HEIGHT_STEP_MM)
+    exact: list[float] = []
+    for tick in range(min_tick, max_tick + 1):
+        candidate = round(tick * COATING_HEIGHT_STEP_MM, 7)
+        candidate_top = _fit_coating_layer_height(candidate, minimum, maximum, main)
+        if candidate_top is None:
+            continue
+        candidate_intervals = tuple((start, round(start + candidate, 7)) for start in roof_starts)
+        _, candidate_conflicts = _plan_top_coating_ranges(
+            candidate_intervals,
+            main=main,
+            minimum=minimum,
+            maximum=maximum,
+            top_layer=candidate_top,
+        )
+        if not candidate_conflicts:
+            exact.append(candidate)
+    exact.sort(key=lambda value: (round(abs(value - requested_thickness), 7), value))
+    return tuple(exact)
 
 
 def _allow_authored_layer_height(
@@ -826,7 +937,7 @@ def _align_project_coating_layers(
     thickness = coating.thickness_mm
     native_max = layout["max_layer_height"]
     max_height = min(nozzle_mm * MAX_LAYER_HEIGHT_NOZZLE_RATIO, native_max or math.inf)
-    minimum = min(0.04, main, layout["min_layer_height"] or 0.04)
+    minimum = min(MIN_COATING_HEIGHT_MM, main, layout["min_layer_height"] or MIN_COATING_HEIGHT_MM)
     layer_height = _fit_coating_layer_height(thickness, minimum, max_height, main)
     if layer_height is None:
         raise CoatingLayerHeightError(
@@ -837,25 +948,72 @@ def _align_project_coating_layers(
     native_settings = project
     if slicer_id == "PrusaSlicer" and project.get("config_containers"):
         native_settings = project["config_containers"][0]["configuration"]["print_settings"]
-    ranges = _plan_top_coating_ranges(
+    ranges, conflicts = _plan_top_coating_ranges(
         coating.top_intervals_mm, main=main, minimum=minimum, maximum=max_height, top_layer=layer_height,
     )
+    recommended = (
+        _recommend_exact_coating_thicknesses(
+            coating.top_intervals_mm,
+            requested_thickness=thickness,
+            main=main,
+            minimum=minimum,
+            maximum=max_height,
+        )
+        if conflicts
+        else ()
+    )
+    if conflicts:
+        log.warning(
+            "Stepped top coating has unaligned local roof endpoints within nozzle layer limits",
+            extra={
+                "event": "coating_stepped_roof_alignment_conflict",
+                "requested_thickness_mm": thickness,
+                "main_layer_height_mm": main,
+                "min_layer_height_mm": minimum,
+                "max_layer_height_mm": max_height,
+                "nozzle_mm": nozzle_mm,
+                "conflicts": [
+                    {
+                        "roof_start_z_mm": c.roof_start_z_mm,
+                        "target_end_z_mm": c.target_end_z_mm,
+                        "scheduled_end_z_mm": c.scheduled_end_z_mm,
+                        "deviation_mm": c.deviation_mm,
+                    }
+                    for c in conflicts
+                ],
+                "recommended_thicknesses_mm": list(recommended),
+            },
+        )
+    bottom_layer_height = layer_height
     if coating.on_build_plate:
+        bottom_layer_height = (
+            _fit_bottom_coating_layer_height(thickness, minimum, max_height, main)
+            or layer_height
+        )
         first_key = process_setting_aliases(slicer_id).get("initial_layer_height", "initial_layer_height")
         native_settings[first_key] = (
-            {"is_percent": False, "value": layer_height}
-            if native_settings is not project else f"{layer_height:g}"
+            {"is_percent": False, "value": bottom_layer_height}
+            if native_settings is not project else f"{bottom_layer_height:g}"
         )
         # The project already fixes the first film layer. Only subsequent
         # non-default layers in that same film need an object range.
-        if thickness > layer_height + _COATING_Z_TOLERANCE_MM and not math.isclose(layer_height, main):
-            ranges.insert(0, (0.0, thickness, layer_height))
+        if (
+            thickness > bottom_layer_height + _COATING_Z_TOLERANCE_MM
+            and not math.isclose(bottom_layer_height, main)
+        ):
+            ranges.insert(0, (0.0, thickness, bottom_layer_height))
 
     range_minimum = min((height for _, _, height in ranges), default=main)
-    finest = min(range_minimum, layer_height) if coating.on_build_plate else range_minimum
+    finest = min(range_minimum, bottom_layer_height) if coating.on_build_plate else range_minimum
     if finest < main:
         _allow_authored_layer_height(native_settings, finest, layout, slicer_id)
-    return _CoatingLayerPlan(tuple(ranges), finest)
+    return _CoatingLayerPlan(
+        tuple(ranges),
+        finest,
+        conflicts=conflicts,
+        recommended_thicknesses_mm=recommended,
+        requested_thickness_mm=thickness,
+    )
 
 
 class Slicer3MFWriter:
@@ -960,6 +1118,7 @@ class Slicer3MFWriter:
 
         self.output_path = output_path
         self.objects: list[_MeshExportEntry] = []
+        self.coating_layer_plan: _CoatingLayerPlan | None = None
         self.color_mode = color_mode
         self.printer_id = printer_id
         self.slicer = normalize_slicer_software_id(slicer)
@@ -1317,6 +1476,14 @@ class Slicer3MFWriter:
                 if volume.get("id") in enamel_ids:
                     ElementTree.SubElement(volume, "metadata", key="wall_loops", value="0")
             settings_part["content"] = ElementTree.tostring(root, encoding="unicode")
+        if project.coating_layers and project.coating_layers.conflicts:
+            _attach_coating_alignment_metadata_part(
+                model_metadata,
+                json.dumps(
+                    _build_coating_alignment_metadata_payload(project.coating_layers),
+                    ensure_ascii=False,
+                ),
+            )
         root_model = model_metadata.get("root_model")
         if not isinstance(root_model, dict):
             raise RuntimeError(
@@ -1465,6 +1632,7 @@ class Slicer3MFWriter:
                 slicer_id=self.slicer, nozzle_mm=float(self.nozzle_size),
             )
             project_layout = read_project_layout(final_project, slicer_id=self.slicer)
+        self.coating_layer_plan = coating_layers
         effective_settings = composed_project["effective_settings"]
         placement = self._get_wipe_tower_placement(
             effective_settings=effective_settings,
@@ -2027,6 +2195,199 @@ BambuStudio3MFWriter = Slicer3MFWriter
 
 
 ANYCUBIC_FINE_LAYER_NOTICE = "anycubic_save_copy_fine_layer_notice"
+COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE = "coating_stepped_roof_alignment_conflict"
+COATING_ALIGNMENT_METADATA_PATH = "Metadata/lumina_coating_alignment.json"
+
+
+def _format_coating_mm(value: float, *, signed: bool = False) -> str:
+    rounded = round(float(value), 4)
+    if abs(rounded) < 1e-9:
+        rounded = 0.0
+    if abs(rounded - round(rounded, 2)) < 1e-6:
+        return f"{rounded:+.2f}" if signed else f"{rounded:.2f}"
+    text = f"{rounded:+.4f}" if signed else f"{rounded:.4f}"
+    return text.rstrip("0").rstrip(".")
+
+
+def _build_coating_alignment_metadata_payload(plan: _CoatingLayerPlan) -> dict[str, Any]:
+    deviations = list(dict.fromkeys(round(c.deviation_mm, 4) for c in plan.conflicts))
+    return {
+        "schema_version": 1,
+        "warning_code": COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE,
+        "requested_thickness_mm": round(plan.requested_thickness_mm, 4),
+        "deviations_mm": deviations,
+        "recommended_thicknesses_mm": [round(v, 4) for v in plan.recommended_thicknesses_mm],
+        "conflicts": [
+            {
+                "roof_start_z_mm": c.roof_start_z_mm,
+                "target_end_z_mm": c.target_end_z_mm,
+                "scheduled_end_z_mm": c.scheduled_end_z_mm,
+                "deviation_mm": c.deviation_mm,
+            }
+            for c in plan.conflicts
+        ],
+    }
+
+
+def _attach_coating_alignment_metadata_part(
+    model_metadata: dict[str, Any], content: str,
+) -> None:
+    model_metadata.setdefault("parts", []).append({
+        "path": f"/{COATING_ALIGNMENT_METADATA_PATH}",
+        "media_type": "application/json",
+        "content": content,
+    })
+    content_types = model_metadata.setdefault("content_types", [])
+    if not any(
+        isinstance(item, Mapping) and item.get("extension") == "json"
+        for item in content_types
+    ):
+        content_types.append({"extension": "json", "media_type": "application/json"})
+
+
+def _extract_coating_alignment_entries(raw: object) -> list[dict[str, Any]]:
+    if not isinstance(raw, Mapping):
+        return []
+    raw_entries = raw.get("entries")
+    if isinstance(raw_entries, list):
+        return [dict(item) for item in raw_entries if isinstance(item, Mapping)]
+    if raw.get("warning_code") == COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE or raw.get("conflicts"):
+        return [dict(raw)]
+    return []
+
+
+def merge_coating_alignment_metadata_payloads(
+    raw_payloads: list[bytes | str] | tuple[bytes | str, ...],
+) -> str | None:
+    """Combine coating alignment conflict metadata across merged source 3MFs."""
+    entries: list[dict[str, Any]] = []
+    for raw_item in raw_payloads:
+        try:
+            text = raw_item.decode("utf-8") if isinstance(raw_item, (bytes, bytearray)) else str(raw_item)
+            parsed = json.loads(text)
+        except (UnicodeDecodeError, ValueError):
+            continue
+        for entry in _extract_coating_alignment_entries(parsed):
+            if _format_coating_alignment_entry_warning(entry) is None:
+                continue
+            entries.append(entry)
+    if not entries:
+        return None
+    if len(entries) == 1:
+        return json.dumps(entries[0], ensure_ascii=False)
+    return json.dumps(
+        {
+            "schema_version": 1,
+            "warning_code": COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE,
+            "entries": entries,
+        },
+        ensure_ascii=False,
+    )
+
+
+def _format_coating_alignment_entry_warning(entry: Mapping[str, Any]) -> str | None:
+    conflicts = entry.get("conflicts")
+    deviations_raw = entry.get("deviations_mm")
+    deviations: list[float] = []
+    if isinstance(deviations_raw, list):
+        for val in deviations_raw:
+            try:
+                num = float(val)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(num):
+                deviations.append(num)
+    elif isinstance(conflicts, list):
+        for item in conflicts:
+            if not isinstance(item, Mapping):
+                continue
+            try:
+                num = float(item.get("deviation_mm"))
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(num):
+                deviations.append(num)
+    if not deviations and not (isinstance(conflicts, list) and conflicts):
+        return None
+    parts: list[str] = []
+    target_raw = entry.get("requested_thickness_mm")
+    try:
+        target = float(target_raw) if target_raw is not None else None
+    except (TypeError, ValueError):
+        target = None
+    if target is not None and math.isfinite(target) and target > 0:
+        parts.append(f"target={_format_coating_mm(target)}")
+    if deviations:
+        unique_devs = list(dict.fromkeys(_format_coating_mm(d, signed=True) for d in deviations))
+        parts.append("deviation=" + ",".join(unique_devs))
+    rec_raw = entry.get("recommended_thicknesses_mm")
+    if isinstance(rec_raw, list):
+        recs: list[str] = []
+        for val in rec_raw:
+            try:
+                num = float(val)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(num) and num > 0:
+                formatted = _format_coating_mm(num)
+                if formatted not in recs:
+                    recs.append(formatted)
+            if len(recs) >= 2:
+                break
+        if recs:
+            parts.append("recommended=" + ",".join(recs))
+    if not parts:
+        return COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE
+    return f"{COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE}:{';'.join(parts)}"
+
+
+def read_coating_alignment_warnings(payload: str | None) -> list[str]:
+    """Read stepped-roof coating alignment warning codes from metadata JSON."""
+    if not payload:
+        return []
+    try:
+        parsed = json.loads(payload)
+    except ValueError:
+        return []
+    warnings: list[str] = []
+    for entry in _extract_coating_alignment_entries(parsed):
+        warning = _format_coating_alignment_entry_warning(entry)
+        if warning is not None:
+            warnings.append(warning)
+    return list(dict.fromkeys(warnings))
+
+
+def format_coating_alignment_warning_message(warning: str) -> str:
+    """Format a human-readable bilingual notice from a coating alignment warning code."""
+    fields: dict[str, str] = {}
+    prefix = f"{COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE}:"
+    if warning.startswith(prefix):
+        for token in warning[len(prefix):].split(";"):
+            key, sep, value = token.partition("=")
+            if sep and key:
+                fields[key] = value
+    target = f"{fields['target']} mm" if fields.get("target") else ""
+    deviation = " / ".join(f"{v} mm" for v in fields.get("deviation", "").split(",") if v)
+    recommended = " / ".join(f"{v} mm" for v in fields.get("recommended", "").split(",") if v)
+    if target and deviation and recommended:
+        return (
+            f"文件已生成，但部分阶梯顶面镀层无法与切片层高精确对齐（目标厚度 {target}，实际偏差 {deviation}）。"
+            f"建议改用 {recommended} 以获得精确对齐。 / "
+            f"The file is ready, but some stepped top-surface coating roofs cannot align exactly with slicer layers "
+            f"(target {target}, actual deviation {deviation}). Consider using {recommended} for exact alignment."
+        )
+    if target and deviation:
+        return (
+            f"文件已生成，但部分阶梯顶面镀层无法与切片层高精确对齐（目标厚度 {target}，实际偏差 {deviation}）。"
+            f"请调整镀层厚度或主层高以获得精确对齐。 / "
+            f"The file is ready, but some stepped top-surface coating roofs cannot align exactly with slicer layers "
+            f"(target {target}, actual deviation {deviation}). Adjust the coating thickness or main layer height for exact alignment."
+        )
+    return (
+        "文件已生成，但部分阶梯顶面镀层无法与切片层高精确对齐。请调整镀层厚度或主层高。 / "
+        "The file is ready, but some stepped top-surface coating roofs cannot align exactly with slicer layers. "
+        "Adjust the coating thickness or main layer height."
+    )
 
 
 def read_export_warnings(threemf_path: str | os.PathLike[str]) -> list[str]:
@@ -2049,28 +2410,46 @@ def read_export_warnings(threemf_path: str | os.PathLike[str]) -> list[str]:
             try:
                 settings = json.loads(package.read(paths["project_settings"]))
             except (ValueError, UnicodeDecodeError):
-                return warnings
+                settings = None
             if isinstance(settings, dict) and has_machine_layer_minimum(settings, slicer_id=slicer):
                 warnings.append(ANYCUBIC_FINE_LAYER_NOTICE)
+        if COATING_ALIGNMENT_METADATA_PATH in members:
+            try:
+                coating_payload = package.read(COATING_ALIGNMENT_METADATA_PATH).decode("utf-8")
+            except UnicodeDecodeError:
+                coating_payload = None
+            if coating_payload:
+                warnings.extend(read_coating_alignment_warnings(coating_payload))
         return warnings
 
+    warnings: list[str] = []
     try:
         with zipfile.ZipFile(os.fspath(threemf_path), "r") as package:
-            warnings = package_warnings(package)
+            try:
+                warnings.extend(package_warnings(package))
+            except (zipfile.BadZipFile, KeyError, UnicodeDecodeError, ValueError):
+                pass
             # Independent plate downloads carry complete native 3MF projects.
             # Surface warnings from each project through the same API contract.
             for name in package.namelist():
                 if name.lower().endswith(".3mf"):
-                    with zipfile.ZipFile(io.BytesIO(package.read(name))) as project:
-                        warnings.extend(package_warnings(project))
-    except (OSError, zipfile.BadZipFile, KeyError, UnicodeDecodeError, ValueError):
+                    try:
+                        with zipfile.ZipFile(io.BytesIO(package.read(name))) as project:
+                            warnings.extend(package_warnings(project))
+                    except (OSError, zipfile.BadZipFile, KeyError, UnicodeDecodeError, ValueError):
+                        continue
+    except (OSError, zipfile.BadZipFile):
         return []
     return list(dict.fromkeys(warnings))
 
 
 def read_wipe_tower_placement_warnings(threemf_path: str | os.PathLike[str]) -> list[str]:
     """Keep the placement-only contract for calibration and legacy callers."""
-    return [code for code in read_export_warnings(threemf_path) if code != ANYCUBIC_FINE_LAYER_NOTICE]
+    return [
+        code for code in read_export_warnings(threemf_path)
+        if code != ANYCUBIC_FINE_LAYER_NOTICE
+        and not code.startswith(COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE)
+    ]
 
 
 def export_scene_with_slicer_metadata(

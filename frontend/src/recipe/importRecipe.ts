@@ -3,6 +3,7 @@
  * 配方导入适配器：解析配方文件并映射回 converter store 状态。
  */
 
+import { normalizeCoatingHeightMm } from "../constants/coating";
 import { normalizePublicColorMode } from "../stores/converter/sources";
 import { normalizeReliefHeightMap } from "../utils/colorUtils";
 import type {
@@ -732,7 +733,7 @@ export function restoreConverterRecipe(
 
     // Coating
     enable_coating: conv.coating.enable_coating,
-    coating_height_mm: conv.coating.coating_height_mm,
+    coating_height_mm: normalizeCoatingHeightMm(conv.coating.coating_height_mm),
 
     // Color ops
     replacement_regions: replacementRegions,

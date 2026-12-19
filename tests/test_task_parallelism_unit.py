@@ -28,7 +28,6 @@ def _set_cpu_count(monkeypatch: pytest.MonkeyPatch, count: int) -> None:
         task_parallelism,
         "get_effective_cpu_capacity",
         lambda: capacity,
-        raising=False,
     )
 
 

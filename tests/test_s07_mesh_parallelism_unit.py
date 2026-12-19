@@ -474,7 +474,6 @@ def test_s07_memory_pressure_prevents_overlapping_material_working_sets(
         s07_mesh_generation,
         "get_effective_memory_capacity",
         lambda: SimpleNamespace(available_bytes=available_bytes),
-        raising=False,
     )
     monkeypatch.setattr(
         s07_mesh_generation,

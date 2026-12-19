@@ -168,35 +168,60 @@ class TestColorToGrayscale:
 class TestResizeToTarget:
     """尺寸缩放测试"""
 
-    def test_resize_different_sizes(self):
-        """验证不同尺寸高度图正确缩放至目标尺寸"""
-        grayscale = np.random.randint(0, 256, (100, 200), dtype=np.uint8)
-        target_w, target_h = 50, 30
+    def test_downscale_keeps_axis_orientation_and_ramp_direction(self):
+        """A non-square ramp keeps rows as rows, columns as columns, and its extremes."""
+        yy, xx = np.indices((100, 200))
+        # Left-to-right ramp 0..200 plus a +55 step in the bottom half.
+        grayscale = (np.round(xx * 200 / 199) + np.where(yy >= 50, 55, 0)).astype(np.uint8)
 
-        result = HeightmapLoader._resize_to_target(grayscale, target_w, target_h)
+        result = HeightmapLoader._resize_to_target(grayscale, 50, 30)
 
-        assert result.shape == (target_h, target_w)
+        assert result.shape == (30, 50)
         assert result.dtype == np.uint8
+        values = result.astype(int)
+        assert (np.diff(values, axis=1) > 0).all(), "horizontal ramp must stay left-to-right"
+        assert (values[-1] - values[0] >= 50).all(), "bottom step must stay at the bottom"
+        assert values[0, 0] <= 2
+        assert values[-1, -1] >= 253
 
-    def test_resize_upscale(self):
-        """验证小图放大到目标尺寸"""
-        grayscale = np.random.randint(0, 256, (10, 10), dtype=np.uint8)
-        target_w, target_h = 100, 80
+    def test_upscale_keeps_bright_corner_in_place(self):
+        """A top-right 255 block stays top-right and the rest stays exactly 0."""
+        grayscale = np.zeros((6, 10), dtype=np.uint8)
+        grayscale[:2, -3:] = 255
 
-        result = HeightmapLoader._resize_to_target(grayscale, target_w, target_h)
+        result = HeightmapLoader._resize_to_target(grayscale, 40, 30)
 
-        assert result.shape == (target_h, target_w)
+        assert result.shape == (30, 40)
+        assert (result[:5, -5:] == 255).all()
+        assert (result[-5:, :] == 0).all()
+        assert (result[:, :20] == 0).all()
 
-    def test_resize_preserves_shape(self):
-        """验证缩放后形状为 (target_h, target_w)"""
-        grayscale = np.random.randint(0, 256, (64, 48), dtype=np.uint8)
-        target_w, target_h = 32, 24
+    def test_exact_half_downscale_averages_two_by_two_blocks(self):
+        """An exact 2x reduction returns the mean of each non-uniform 2x2 block.
 
-        result = HeightmapLoader._resize_to_target(grayscale, target_w, target_h)
+        Each block is ``[v-3, v-1; v+1, v+3]`` with mean ``v``, so picking any
+        single source pixel (nearest neighbour) is off by 1-3 grey levels and
+        ringing kernels (cubic, Lanczos) overshoot.
+        """
+        half = 3 + (np.arange(32) * 249) // 31
+        pattern = np.vstack([np.tile(half, (12, 1)), np.tile(255 - half, (12, 1))]).astype(np.int16)
+        offsets = np.array([[-3, -1], [1, 3]], dtype=np.int16)
+        grayscale = (np.kron(pattern, np.ones((2, 2), dtype=np.int16)) + np.tile(offsets, (24, 32))).astype(np.uint8)
+        assert grayscale.shape == (48, 64)
+        assert grayscale.min() == 0 and grayscale.max() == 255
 
-        assert result.shape == (target_h, target_w)
-        assert result.shape[0] == target_h
-        assert result.shape[1] == target_w
+        result = HeightmapLoader._resize_to_target(grayscale, 32, 24)
+
+        np.testing.assert_array_equal(result, pattern.astype(np.uint8))
+
+    def test_exact_half_downscale_keeps_constant_extremes(self):
+        """Constant 0 and 255 blocks survive an exact 2x reduction unchanged."""
+        pattern = np.array([[0, 255, 0], [255, 0, 255]], dtype=np.uint8)
+        grayscale = np.kron(pattern, np.ones((2, 2), dtype=np.uint8))
+
+        result = HeightmapLoader._resize_to_target(grayscale, 3, 2)
+
+        np.testing.assert_array_equal(result, pattern)
 
 
 # ========== 9.4 高度钳制 (需求 4.5) ==========

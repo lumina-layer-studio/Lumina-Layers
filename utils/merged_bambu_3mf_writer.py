@@ -16,6 +16,11 @@ from typing import TYPE_CHECKING, Any, Iterator, Mapping, Sequence
 
 import numpy as np
 from utils.bambu_3mf_cover import PlatePreviewRenderer
+from utils.bambu_3mf_writer import (
+    COATING_ALIGNMENT_METADATA_PATH,
+    _attach_coating_alignment_metadata_part,
+    merge_coating_alignment_metadata_payloads,
+)
 from utils.puzzle_plates import PUZZLE_CLEARANCE_MM, checked_puzzle_layout, separate_plate_metadata
 from utils.slicer_3mf_metadata import complete_native_metadata
 from utils.fatcat_metadata import (
@@ -551,6 +556,10 @@ def _parse_source_assembly(
             layer_ranges_path = "Metadata/layer_config_ranges.xml"
             if layer_ranges_path in zf.namelist():
                 metadata_parts[layer_ranges_path] = zf.read(layer_ranges_path)
+            if COATING_ALIGNMENT_METADATA_PATH in zf.namelist():
+                metadata_parts[COATING_ALIGNMENT_METADATA_PATH] = zf.read(
+                    COATING_ALIGNMENT_METADATA_PATH
+                )
             project_settings = source_metadata["project_settings"]
 
             meshes: list[_SourceMesh] = []
@@ -1299,6 +1308,18 @@ class MergedSlicer3MFWriter:
         if plate_renderers:
             previews = [self._build_resource_bytes(metadata_target, None, r) for r in plate_renderers]
             separate_plate_metadata(metadata_result, previews, resource_bytes)
+        coating_payloads = [
+            assembly.metadata_parts[COATING_ALIGNMENT_METADATA_PATH]
+            for assembly in assemblies
+            if COATING_ALIGNMENT_METADATA_PATH in assembly.metadata_parts
+        ]
+        merged_coating_payload = (
+            merge_coating_alignment_metadata_payloads(coating_payloads)
+            if coating_payloads
+            else None
+        )
+        if merged_coating_payload is not None:
+            _attach_coating_alignment_metadata_part(metadata_result, merged_coating_payload)
         apply_root_model_metadata(builder, metadata_result["root_model"])
         apply_metadata_components(builder, metadata_result, resource_bytes)
         self._add_build_items(builder, metadata_result, geometry, assemblies, project.core_layout)

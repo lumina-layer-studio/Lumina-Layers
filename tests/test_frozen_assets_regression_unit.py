@@ -181,8 +181,9 @@ def _bbox_extents_from_glb(glb_path: str | None) -> list[float] | None:
         return None
 
 
-def _run_case(case: dict[str, Any]) -> dict[str, Any]:
-    image_path = FROZEN_ROOT / "images" / "logo.png"
+def _run_case(case: dict[str, Any], image_path: Path | None = None) -> dict[str, Any]:
+    """Run one frozen case; ``image_path`` must hold the frozen logo's bytes."""
+    image_path = image_path or FROZEN_ROOT / "images" / "logo.png"
     lut_path = FROZEN_ROOT / case["lut_rel"]
 
     display, cache, status_msg = generate_preview_cached(
@@ -485,7 +486,7 @@ def test_frozen_baseline_parameters_and_thresholds_match_runner() -> None:
 
 
 @pytest.mark.parametrize("case", CASES, ids=[c["case_id"] for c in CASES])
-def test_raster_case_against_baseline(case: dict[str, Any]) -> None:
+def test_raster_case_against_baseline(case: dict[str, Any], tmp_path: Path) -> None:
     _validate_manifest_integrity_strict()
 
     baseline = _load_baseline()
@@ -501,7 +502,12 @@ def test_raster_case_against_baseline(case: dict[str, Any]) -> None:
         raise AssertionError(f"Missing baseline JSON entry for case: {case_id}")
 
     baseline_mask, baseline_matrix = _load_baseline_arrays(case_id)
-    current = _run_case(case)
+    # The preview GLB is named from the image stem and a one-second timestamp,
+    # so parallel workers rendering the same ``logo.png`` overwrite each other's
+    # GLB and measure the wrong bbox. A per-case stem keeps the bytes identical.
+    image_path = tmp_path / f"logo_{case_id}.png"
+    image_path.write_bytes((FROZEN_ROOT / "images" / "logo.png").read_bytes())
+    current = _run_case(case, image_path)
 
     issues = _compare_case_result(
         case_id=case_id,

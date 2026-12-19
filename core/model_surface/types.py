@@ -7,6 +7,49 @@ from typing import Any
 
 MODEL_SURFACE_FATAL_ERRORS = (MemoryError,)
 MODEL_SURFACE_ARTWORK_NO_OVERLAP = "model_surface_artwork_no_overlap"
+MODEL_SURFACE_SELECTION_TOO_COMPLEX = "model_surface_selection_too_complex"
+
+DEFAULT_SURFACE_ANGLE_TOLERANCE_DEG = 5.0
+MIN_SURFACE_ANGLE_TOLERANCE_DEG = 0.5
+MAX_SURFACE_ANGLE_TOLERANCE_DEG = 35.0
+SURFACE_ANGLE_TOLERANCE_DECIMALS = 4
+DEFAULT_SURFACE_PLANE_TOLERANCE_MM = 0.25
+MIN_SURFACE_PLANE_TOLERANCE_MM = 0.02
+MAX_SURFACE_PLANE_TOLERANCE_MM = 5.0
+SURFACE_PLANE_TOLERANCE_DECIMALS = 4
+
+
+@dataclass(frozen=True)
+class SurfaceSelectionOptions:
+    """User-configurable tolerance parameters for model-surface region growing.
+
+    可由用户调节的模型覆面选区容差参数。
+    """
+
+    angle_tolerance_deg: float = DEFAULT_SURFACE_ANGLE_TOLERANCE_DEG
+    plane_tolerance_mm: float = DEFAULT_SURFACE_PLANE_TOLERANCE_MM
+    include_same_plane_disconnected: bool = False
+
+    def clamped(self) -> SurfaceSelectionOptions:
+        angle = round(
+            max(
+                MIN_SURFACE_ANGLE_TOLERANCE_DEG,
+                min(MAX_SURFACE_ANGLE_TOLERANCE_DEG, float(self.angle_tolerance_deg)),
+            ),
+            SURFACE_ANGLE_TOLERANCE_DECIMALS,
+        )
+        plane = round(
+            max(
+                MIN_SURFACE_PLANE_TOLERANCE_MM,
+                min(MAX_SURFACE_PLANE_TOLERANCE_MM, float(self.plane_tolerance_mm)),
+            ),
+            SURFACE_PLANE_TOLERANCE_DECIMALS,
+        )
+        return SurfaceSelectionOptions(
+            angle_tolerance_deg=angle,
+            plane_tolerance_mm=plane,
+            include_same_plane_disconnected=bool(self.include_same_plane_disconnected),
+        )
 
 
 class ModelSurfaceError(ValueError):
@@ -42,6 +85,7 @@ class MeshSummary:
     is_winding_consistent: bool
     body_count: int
     unit_warning: str | None
+    cleanup: dict[str, Any] | None = None
 
     def to_public_dict(self) -> dict[str, Any]:
         """Return a JSON-safe representation.
@@ -62,6 +106,34 @@ class LoadedSurfaceMesh:
     path: Path
     mesh: Any
     summary: MeshSummary
+    original_to_cleaned_face_map: Any = None
+    cleaned_to_original_face_map: Any = None
+
+    def map_original_face_index(self, raw_face_index: int) -> int | None:
+        """Map a raw file face index to the cleaned mesh face index.
+
+        Returns ``None`` if the raw face was dropped as degenerate during cleanup.
+        Raises ``IndexError`` if ``raw_face_index`` is out of bounds.
+        """
+
+        if self.original_to_cleaned_face_map is None:
+            face_count = len(self.mesh.faces)
+            if raw_face_index < 0 or raw_face_index >= face_count:
+                raise IndexError(raw_face_index)
+            return int(raw_face_index)
+        if raw_face_index < 0 or raw_face_index >= len(self.original_to_cleaned_face_map):
+            raise IndexError(raw_face_index)
+        mapped = int(self.original_to_cleaned_face_map[raw_face_index])
+        return None if mapped < 0 else mapped
+
+    def map_cleaned_face_index(self, cleaned_face_index: int) -> int:
+        """Map a cleaned mesh face index back to its original file face index."""
+
+        if self.cleaned_to_original_face_map is None:
+            return int(cleaned_face_index)
+        if cleaned_face_index < 0 or cleaned_face_index >= len(self.cleaned_to_original_face_map):
+            raise IndexError(cleaned_face_index)
+        return int(self.cleaned_to_original_face_map[cleaned_face_index])
 
 
 @dataclass(frozen=True)
@@ -89,6 +161,11 @@ class SurfaceSelection:
     plane_origin: tuple[float, float, float]
     area_mm2: float
     face_count: int
+    seed_mode: str | None = None
+    seed_face_index: int | None = None
+    candidate_id: str | None = None
+    angle_tolerance_deg: float | None = None
+    plane_tolerance_mm: float | None = None
 
 
 @dataclass(frozen=True)
@@ -106,6 +183,7 @@ class SurfaceCandidate:
     area_mm2: float
     face_count: int
     footprint: Any
+    cleaned_face_index: int | None = None
 
 
 @dataclass(frozen=True)

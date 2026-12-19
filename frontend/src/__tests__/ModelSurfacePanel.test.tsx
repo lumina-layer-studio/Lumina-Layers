@@ -28,6 +28,7 @@ vi.mock("../api/converter", async () => {
     ...actual,
     fetchLutList: vi.fn(),
     uploadModelSurface: vi.fn(),
+    recomputeModelSurfaceCandidates: vi.fn(),
   };
 });
 
@@ -52,6 +53,11 @@ function resetConverterStore() {
     modelSurfaceSelecting: false,
     modelSurfaceError: null,
     modelSurfaceWarnings: [],
+    modelSurfaceAngleToleranceDeg: 5,
+    modelSurfacePlaneToleranceMm: 0.25,
+    modelSurfaceRecomputingCandidates: false,
+    error: null,
+    errorMeta: null,
   });
 }
 
@@ -253,5 +259,121 @@ describe("ModelSurfacePanel", () => {
     expect(useConverterStore.getState().structure_mode).toBe(
       StructureModeEnum.SINGLE_SIDED,
     );
+  });
+
+  it("localizes unit warning codes instead of showing raw backend codes (P2-5)", () => {
+    useConverterStore.setState({
+      modelSurfaceEnabled: true,
+      modelSurfaceWarnings: [
+        "model_dimensions_look_like_inches",
+        "model_dimensions_look_too_large_for_mm",
+      ],
+    });
+
+    render(<ModelSurfacePanel />);
+
+    expect(
+      screen.queryByText("model_dimensions_look_like_inches"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("model_dimensions_look_too_large_for_mm"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText("模型尺寸偏小（可能以英寸为单位导出），请确认毫米比例是否符合预期。"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("模型尺寸过大（超过 1200 mm），请确认导出单位是否为毫米。"),
+    ).toBeInTheDocument();
+  });
+
+  it("uses unified store/backend slider bounds and cancels debounced tolerance updates on model switch (P2-3, P2-4)", () => {
+    vi.useFakeTimers();
+    try {
+      const fileA = new File(["solid A"], "a.stl", { type: "application/octet-stream" });
+      const fileB = new File(["solid B"], "b.stl", { type: "application/octet-stream" });
+      vi.mocked(converterApi.recomputeModelSurfaceCandidates).mockResolvedValue({
+        status: "ok",
+        model_file_id: "model-a",
+        angle_tolerance_deg: 12,
+        plane_tolerance_mm: 0.25,
+        surface_candidates: [],
+      });
+
+      useConverterStore.setState({
+        modelSurfaceEnabled: true,
+        modelSurfaceFile: fileA,
+        modelSurfaceModelFileId: "model-a",
+      });
+
+      render(<ModelSurfacePanel />);
+
+      const angleSlider = screen.getByTestId(
+        "model-surface-angle-tolerance-slider",
+      ) as HTMLInputElement;
+      const planeSlider = screen.getByTestId(
+        "model-surface-plane-tolerance-slider",
+      ) as HTMLInputElement;
+      expect(angleSlider.min).toBe("0.5");
+      expect(angleSlider.max).toBe("35");
+      expect(planeSlider.min).toBe("0.02");
+      expect(planeSlider.max).toBe("5");
+
+      // Change slider on model-a, then switch to model-b before 150ms debounce fires
+      fireEvent.change(angleSlider, { target: { value: "12" } });
+      act(() => {
+        useConverterStore.setState({
+          modelSurfaceFile: fileB,
+          modelSurfaceModelFileId: "model-b",
+        });
+      });
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+
+      expect(converterApi.recomputeModelSurfaceCandidates).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears owned global error on tolerance recompute recovery while preserving unrelated errors (P2-3)", async () => {
+    useConverterStore.setState({
+      modelSurfaceEnabled: true,
+      modelSurfaceModelFileId: "model-recover",
+    });
+
+    vi.mocked(converterApi.recomputeModelSurfaceCandidates)
+      .mockRejectedValueOnce(new Error("recompute boom"))
+      .mockResolvedValueOnce({
+        status: "ok",
+        model_file_id: "model-recover",
+        angle_tolerance_deg: 10,
+        plane_tolerance_mm: 0.25,
+        surface_candidates: [],
+      });
+
+    await useConverterStore.getState().setModelSurfaceTolerances({ angleToleranceDeg: 10 });
+    expect(useConverterStore.getState().modelSurfaceError).toBeTruthy();
+    expect(useConverterStore.getState().error).toBe(
+      useConverterStore.getState().modelSurfaceError,
+    );
+
+    // Subsequent successful recompute clears the owned global error
+    await useConverterStore.getState().setModelSurfaceTolerances({ angleToleranceDeg: 10 });
+    expect(useConverterStore.getState().modelSurfaceError).toBeNull();
+    expect(useConverterStore.getState().error).toBeNull();
+    expect(useConverterStore.getState().errorMeta).toBeNull();
+
+    // Unrelated global error set by another action is NOT cleared by tolerance recompute
+    useConverterStore.setState({ error: "Unrelated export error" });
+    vi.mocked(converterApi.recomputeModelSurfaceCandidates).mockResolvedValueOnce({
+      status: "ok",
+      model_file_id: "model-recover",
+      angle_tolerance_deg: 12,
+      plane_tolerance_mm: 0.25,
+      surface_candidates: [],
+    });
+    await useConverterStore.getState().setModelSurfaceTolerances({ angleToleranceDeg: 12 });
+    expect(useConverterStore.getState().error).toBe("Unrelated export error");
   });
 });

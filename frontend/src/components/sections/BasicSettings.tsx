@@ -44,6 +44,7 @@ import LegacyLutSelector from "./LegacyLutSelector";
 import { TUTORIAL_STEPS } from "../../data/tutorialSteps";
 import { useTutorialStore } from "../../stores/tutorialStore";
 import { useI18n } from "../../i18n/context";
+import { formatCoatingAlignmentWarning } from "../../constants/coating";
 import { useFilamentMarket } from "../../hooks/useFilamentMarket";
 import { localLutIdentity, lutGroupBrand, savedMaterialIdentity } from "../../utils/libraryFilamentIdentity";
 import { useImageThumbnail } from "../../hooks/useImageThumbnail";
@@ -162,6 +163,8 @@ function localizeLargeFormatWarning(
     return t("wipe_tower_manual_adjustment_warning");
   }
   if (warning === "anycubic_save_copy_fine_layer_notice") return t(warning);
+  const coatingAlignmentWarning = formatCoatingAlignmentWarning(warning, t);
+  if (coatingAlignmentWarning) return coatingAlignmentWarning;
   return warning;
 }
 

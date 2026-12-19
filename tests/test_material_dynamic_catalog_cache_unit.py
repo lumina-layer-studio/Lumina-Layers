@@ -377,7 +377,7 @@ def test_color_reader_quarantines_invalid_recipe_in_later_block(
     # Fortran order was also supported by NumPy's existing NPZ reader.
     payload["print_recipes_canonical"] = np.asfortranarray(payload["print_recipes_canonical"])
     np.savez_compressed(path, **payload)
-    monkeypatch.setattr(catalog_cache, "_CATALOG_BLOCK_ROWS", 1, raising=False)
+    monkeypatch.setattr(catalog_cache, "_CATALOG_BLOCK_ROWS", 1)
     hit = load_or_build_dynamic_candidate_catalog(
         materials=materials, key=key, cache_root=tmp_path, colors_only=True,
         builder=lambda: pytest.fail("valid Fortran-order NPZ must remain readable"),
@@ -421,7 +421,7 @@ def test_dynamic_build_reduces_prediction_blocks_in_source_order(
         assert len(block) <= 2, "prediction received an entire layer"
         return forward(block, *args)
 
-    monkeypatch.setattr(dynamic_solver, "_CATALOG_BUILD_BLOCK_ROWS", 2, raising=False)
+    monkeypatch.setattr(dynamic_solver, "_CATALOG_BUILD_BLOCK_ROWS", 2)
     monkeypatch.setattr(dynamic_solver, "forward_batch_model", bounded_forward)
     result, before_count, _layers = dynamic_solver._build_dynamic_candidate_catalog_from_runtimes(
         materials, 0, 0.08, "white", config, loader,

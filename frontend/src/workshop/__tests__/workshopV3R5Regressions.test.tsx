@@ -1574,12 +1574,11 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
   // -------------------------------------------------------------------------
   it("R8 P2: double-clicking end session disables end/candidate buttons during release and re-identifying a new port stays isolated", async () => {
     let releaseCalls = 0;
-    let resolveFirstRelease: (() => void) | null = null;
+    const releaseGate: { resolve: (() => void) | null } = { resolve: null };
     let identifyRound = 0;
 
     vi.spyOn(workshopSerialCoordinator, "detectTransport").mockResolvedValue({
-      transport: "web_serial",
-      available: true,
+      transport: "web-serial",
     });
     vi.spyOn(workshopSerialCoordinator, "identifyHardwareOnDemand").mockImplementation(async () => {
       identifyRound += 1;
@@ -1593,7 +1592,7 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
           release: async () => {
             releaseCalls += 1;
             await new Promise<void>((resolve) => {
-              resolveFirstRelease = resolve;
+              releaseGate.resolve = resolve;
             });
           },
           handoffTo: vi.fn(),
@@ -1689,7 +1688,7 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
     expect(onSelectCandidate).not.toHaveBeenCalled();
 
     // Finish first release cleanly
-    resolveFirstRelease?.();
+    releaseGate.resolve?.();
     await waitFor(() => {
       expect(screen.getByRole("status").textContent).toBe("已释放当前识别会话。");
       expect((identifyBtn as HTMLButtonElement).disabled).toBe(false);

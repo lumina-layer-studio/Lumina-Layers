@@ -162,7 +162,7 @@ import {
   type PreviewCommitGuard,
   type PreviewCommitOwner,
 } from "./previewCommitGuard";
-import { buildMissingAutoReliefHeightMap, buildPreviewParamsWithWorkshopForm } from "./requests";
+import { buildMissingAutoReliefHeightMap, buildPreviewParams, buildPreviewParamsWithWorkshopForm } from "./requests";
 import {
   effectiveConverterLayerHeight,
   converterWireProcess,
@@ -7470,13 +7470,21 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           });
           return;
         }
-        const previewParams = await buildPreviewParamsWithWorkshopForm(
-          state,
-          useSettingsStore.getState(),
-          sourceParams,
-          previewReplacementRegions,
-          signal,
-        );
+        const previewSettings = useSettingsStore.getState();
+        const previewParams = state.workshopForm
+          ? await buildPreviewParamsWithWorkshopForm(
+              state,
+              previewSettings,
+              sourceParams,
+              previewReplacementRegions,
+              signal,
+            )
+          : buildPreviewParams(
+              state,
+              previewSettings,
+              sourceParams,
+              previewReplacementRegions,
+            );
         _logPreviewTimer("request sent");
         _previewClientLog("preview: request sent", {
           source_kind: sourceParams.source_kind,

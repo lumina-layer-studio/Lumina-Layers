@@ -20,6 +20,7 @@ import hashlib
 import io
 import json
 import shutil
+import threading
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -43,7 +44,13 @@ from core.material_lut_synthesis import (
     load_material_params,
     refresh_material_export_identity_live,
 )
-from core.single_stage import material_library, material_package
+from core.single_stage import (
+    material_files,
+    material_library,
+    material_package,
+    material_registry_client,
+    material_sync,
+)
 from core.single_stage.material_registry_client import (
     install_material_registry_package,
     refresh_material_sync_from_registry,
@@ -719,3 +726,412 @@ def test_r11_p0_3_installed_same_revision_syncs_remote_policy_tightening_monoton
     assert slots_pub[1].ref.material_id == mat_id
     assert slots_pub[1].ref.revision_id == rev_id
     assert slots_pub[1].profile is not None
+
+
+def test_r12_p0_1_refresh_vs_install_concurrency_syncs_policy_and_guards_etag(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R11 P0-1a & P0-1b: Concurrent public install + tightened refresh (racing at catalog wait
+    or package download wait) must monotonically persist denial flags on every skip branch,
+    keep denial across subsequent 304 conditional refreshes, and omit 3MF profile on download.
+    """
+    zip_bytes, pkg_sha, _content_hash, base_entry = _build_seed_style_public_package(tmp_path)
+    dir_name = base_entry["local_directory"]
+    mat_id = base_entry["material_id"]
+    rev_id = base_entry["revision_id"]
+    tightened_entry: dict[str, Any] = {
+        **base_entry,
+        "allow_3mf_profile_export": False,
+    }
+
+    for timing_case in ("catalog_wait", "download_wait"):
+        lib = tmp_path / f"r12_p01_{timing_case}"
+        _write_test_material_archive(
+            lib,
+            "white",
+            material_name="R12 P01 White",
+            e_vec=[0.95, 0.95, 0.95],
+            black_c0=[0.02, 0.02, 0.02],
+            extra_archive_fields={"material_id": "mat_white", "revision_id": "rev_white"},
+        )
+
+        install_in_download = threading.Event()
+        release_install_download = threading.Event()
+        refresh_at_barrier = threading.Event()
+        release_refresh_barrier = threading.Event()
+        etag_value = f'"r12-{timing_case}-tight"'
+
+        def _install_transport_handler(
+            request: httpx.Request,
+            in_dl: threading.Event = install_in_download,
+            rel_dl: threading.Event = release_install_download,
+        ) -> httpx.Response:
+            if request.url.path == base_entry["package_url"]:
+                in_dl.set()
+                assert rel_dl.wait(timeout=10.0), "Timed out waiting to release install download"
+                return httpx.Response(200, content=zip_bytes)
+            return httpx.Response(404)
+
+        def _refresh_transport_handler(
+            request: httpx.Request,
+            mode: str = timing_case,
+            at_bar: threading.Event = refresh_at_barrier,
+            rel_bar: threading.Event = release_refresh_barrier,
+            etag: str = etag_value,
+        ) -> httpx.Response:
+            if request.url.path == "/v1/materials/catalog":
+                if request.headers.get("if-none-match") == etag:
+                    return httpx.Response(304, headers={"ETag": etag})
+                if mode == "catalog_wait":
+                    at_bar.set()
+                    assert rel_bar.wait(timeout=10.0), "Timed out waiting to release refresh catalog"
+                return httpx.Response(
+                    200,
+                    headers={"ETag": etag},
+                    json={"schema_version": "1.0", "materials": [dict(tightened_entry)]},
+                )
+            if request.url.path == base_entry["package_url"]:
+                if mode == "download_wait":
+                    at_bar.set()
+                    assert rel_bar.wait(timeout=10.0), "Timed out waiting to release refresh download"
+                return httpx.Response(200, content=zip_bytes)
+            return httpx.Response(404)
+
+        install_result: dict[str, Any] = {}
+        refresh_result: dict[str, Any] = {}
+        errors: list[BaseException] = []
+
+        def _run_install() -> None:
+            try:
+                install_result["res"] = install_material_registry_package(
+                    package_url=base_entry["package_url"],
+                    package_sha256=pkg_sha,
+                    material_id=mat_id,
+                    revision_id=rev_id,
+                    registry_url="https://registry.test/v1",
+                    materials_dir=str(lib),
+                    transport=httpx.MockTransport(_install_transport_handler),
+                    channel="official",
+                )
+            except BaseException as exc:  # pragma: no cover - surfaced below
+                errors.append(exc)
+
+        def _run_refresh() -> None:
+            try:
+                refresh_result["res"] = refresh_material_sync_from_registry(
+                    registry_url="https://registry.test/v1",
+                    materials_dir=str(lib),
+                    transport=httpx.MockTransport(_refresh_transport_handler),
+                )
+            except BaseException as exc:  # pragma: no cover - surfaced below
+                errors.append(exc)
+
+        t_install = threading.Thread(target=_run_install)
+        t_refresh = threading.Thread(target=_run_refresh)
+
+        t_install.start()
+        assert install_in_download.wait(timeout=10.0)
+
+        t_refresh.start()
+        assert refresh_at_barrier.wait(timeout=10.0)
+
+        # Let public install finish completely before refresh resumes!
+        release_install_download.set()
+        t_install.join(timeout=10.0)
+        assert not t_install.is_alive()
+
+        # Now resume refresh so it hits the concurrent-skip branch.
+        release_refresh_barrier.set()
+        t_refresh.join(timeout=10.0)
+        assert not t_refresh.is_alive()
+        assert not errors, f"Concurrent error in {timing_case}: {errors}"
+
+        assert install_result["res"]["installed_count"] == 1
+        assert refresh_result["res"]["failed_count"] == 0
+        assert refresh_result["res"]["checked_count"] == 1
+        assert refresh_result["res"]["skipped_count"] == 1
+
+        # Both installed and revisions MUST have allow_3mf_profile_export=False.
+        sync_idx = json.loads((lib / "_sync" / "index.json").read_text(encoding="utf-8"))
+        assert sync_idx["installed"][mat_id].get("allow_3mf_profile_export") is False
+        assert sync_idx["revisions"][mat_id][rev_id].get("allow_3mf_profile_export") is False
+
+        # Two subsequent conditional refreshes must hit 304 and preserve denial.
+        def _cond_handler(
+            request: httpx.Request,
+            etag: str = etag_value,
+        ) -> httpx.Response:
+            if request.url.path == "/v1/materials/catalog":
+                if request.headers.get("if-none-match") == etag:
+                    return httpx.Response(304, headers={"ETag": etag})
+                return httpx.Response(
+                    200,
+                    headers={"ETag": etag},
+                    json={"schema_version": "1.0", "materials": [dict(tightened_entry)]},
+                )
+            return httpx.Response(404)
+
+        for _ in range(2):
+            r_304 = refresh_material_sync_from_registry(
+                registry_url="https://registry.test/v1",
+                materials_dir=str(lib),
+                transport=httpx.MockTransport(_cond_handler),
+            )
+            assert r_304["catalog_not_modified"] is True
+            assert r_304["failed_count"] == 0
+
+        sync_idx_after = json.loads((lib / "_sync" / "index.json").read_text(encoding="utf-8"))
+        assert sync_idx_after["installed"][mat_id].get("allow_3mf_profile_export") is False
+        assert sync_idx_after["revisions"][mat_id][rev_id].get("allow_3mf_profile_export") is False
+
+        loaded = load_material_params(dir_name, materials_dir=str(lib))
+        assert loaded.export_identity is not None
+        assert loaded.export_identity.profile_export_denied is True
+        assert loaded.export_identity.allow_profile_export is False
+
+        live = refresh_material_export_identity_live(
+            loaded.export_identity,
+            materials_dir=str(lib),
+        )
+        assert live.profile_export_denied is True
+        assert live.allow_profile_export is False
+        assert live.profile is None
+
+        doc = _run_http_preview_generate_download(monkeypatch, lib, [dir_name, "white"])
+        slots = {s.slot_1based: s for s in doc.slots}
+        assert 1 in slots
+        assert slots[1].ref is not None
+        assert slots[1].ref.material_id == mat_id
+        assert slots[1].ref.revision_id == rev_id
+        assert slots[1].profile is None
+
+
+def test_r12_p0_1_etag_not_saved_when_denial_policy_not_persisted(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ETag convergence guard: if an explicit catalog denial flag is NOT persisted in
+    _sync/index.json (installed & revisions), refresh MUST NOT store the new ETag.
+    """
+    zip_bytes, pkg_sha, _content_hash, base_entry = _build_seed_style_public_package(tmp_path)
+    mat_id = base_entry["material_id"]
+    rev_id = base_entry["revision_id"]
+    tightened_entry = {**base_entry, "allow_3mf_profile_export": False}
+
+    lib = tmp_path / "r12_etag_lib"
+    # Install publicly first.
+    res_inst = install_material_registry_package(
+        package_url=base_entry["package_url"],
+        package_sha256=pkg_sha,
+        material_id=mat_id,
+        revision_id=rev_id,
+        registry_url="https://registry.test/v1",
+        materials_dir=str(lib),
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, content=zip_bytes)),
+        channel="official",
+    )
+    assert res_inst["installed_count"] == 1
+
+    # Simulate policy sync being skipped/failing to persist.
+    monkeypatch.setattr(
+        material_sync,
+        "_sync_installed_revision_policy",
+        lambda **kwargs: False,
+    )
+
+    unconverged_etag = '"r12-unconverged-etag"'
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/materials/catalog":
+            return httpx.Response(
+                200,
+                headers={"ETag": unconverged_etag},
+                json={"schema_version": "1.0", "materials": [dict(tightened_entry)]},
+            )
+        return httpx.Response(404)
+
+    res_ref = refresh_material_sync_from_registry(
+        registry_url="https://registry.test/v1",
+        materials_dir=str(lib),
+        transport=httpx.MockTransport(_handler),
+    )
+    assert res_ref["failed_count"] == 0
+    assert (
+        material_registry_client._material_registry_catalog_is_locally_converged(
+            target_root=lib,
+            catalog_entries=[tightened_entry],
+        )
+        is False
+    )
+    sync_idx = json.loads((lib / "_sync" / "index.json").read_text(encoding="utf-8"))
+    validators = sync_idx.get("catalog_validators", {})
+    assert not validators.get("https://registry.test/v1"), (
+        f"Unconverged ETag must not be saved when denial policy is missing: {validators}"
+    )
+
+
+def test_r12_p0_2_single_flight_install_coalescing_preserves_follower_tightened_policy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R11 P0-2: Concurrent single-package install coalescing (public leader paused during
+    download -> /catalog?refresh=true tightens to allow_3mf_profile_export=False -> follower
+    joins single-flight -> download resumes) must download once, return 200 to both, persist
+    allow_3mf_profile_export=False in installed & revisions, and omit 3MF profile on download.
+    """
+    zip_bytes, pkg_sha, _content_hash, base_entry = _build_seed_style_public_package(tmp_path)
+    dir_name = base_entry["local_directory"]
+    mat_id = base_entry["material_id"]
+    rev_id = base_entry["revision_id"]
+
+    lib = tmp_path / "r12_p02_lib"
+    _write_test_material_archive(
+        lib,
+        "white",
+        material_name="R12 P02 White",
+        e_vec=[0.95, 0.95, 0.95],
+        black_c0=[0.02, 0.02, 0.02],
+        extra_archive_fields={"material_id": "mat_white", "revision_id": "rev_white"},
+    )
+
+    state = {"tightened": False, "download_count": 0}
+    leader_in_download = threading.Event()
+    release_download = threading.Event()
+
+    def _mock_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/materials/catalog":
+            catalog_entry = {
+                **base_entry,
+                "visibility": "public",
+                "package_bytes": len(zip_bytes),
+            }
+            if state["tightened"]:
+                catalog_entry["allow_3mf_profile_export"] = False
+            return httpx.Response(
+                200,
+                json={"schema_version": "1.0", "materials": [catalog_entry]},
+            )
+        if request.url.path == base_entry["package_url"]:
+            state["download_count"] += 1
+            leader_in_download.set()
+            assert release_download.wait(timeout=10.0), "Timed out waiting to release download"
+            return httpx.Response(200, content=zip_bytes)
+        return httpx.Response(404)
+
+    shared_transport = httpx.MockTransport(_mock_handler)
+    real_http_client = material_registry_client.registry_http_client
+
+    def _patched_http_client(**kwargs: Any) -> Any:
+        kwargs.setdefault("transport", shared_transport)
+        return real_http_client(**kwargs)
+
+    monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_URL", "https://registry.test/v1")
+    monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_CHANNELS", "official")
+    monkeypatch.setattr(material_files, "MATERIALS_DIR", str(lib))
+    monkeypatch.setattr(material_registry_client, "registry_http_client", _patched_http_client)
+    with material_registry_client._MATERIAL_REGISTRY_REMOTE_CATALOG_CACHE_LOCK:
+        material_registry_client._MATERIAL_REGISTRY_REMOTE_CATALOG_CACHE.clear()
+
+    leader_resp: dict[str, Any] = {}
+    follower_resp: dict[str, Any] = {}
+    errors: list[BaseException] = []
+
+    def _call_install(out: dict[str, Any]) -> None:
+        try:
+            client = TestClient(app)
+            resp = client.post(
+                "/api/material-sync/install-from-registry",
+                json={
+                    "material_id": mat_id,
+                    "revision_id": rev_id,
+                    "package_url": base_entry["package_url"],
+                    "package_sha256": pkg_sha,
+                },
+            )
+            out["status_code"] = resp.status_code
+            out["body"] = resp.json()
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            errors.append(exc)
+
+    # 1. Start leader under public catalog; pause during download.
+    t_leader = threading.Thread(target=_call_install, args=(leader_resp,))
+    t_follower = threading.Thread(target=_call_install, args=(follower_resp,))
+    t_leader.start()
+    try:
+        assert leader_in_download.wait(timeout=10.0)
+
+        # 2. Tighten remote catalog and refresh catalog endpoint.
+        state["tightened"] = True
+        cat_client = TestClient(app)
+        cat_resp = cat_client.get("/api/material-sync/catalog?refresh=true")
+        assert cat_resp.status_code == 200
+
+        # 3. Start follower concurrently so it coalesces onto leader's single-flight.
+        t_follower.start()
+
+        # Wait until follower has merged its tightened policy into the in-flight state.
+        deadline = threading.Event()
+        flight_key = (
+            material_registry_client.os.path.normcase(str(lib.resolve())),
+            mat_id,
+            rev_id,
+        )
+        merged_in_flight = False
+        for _ in range(200):
+            with material_registry_client._INSTALL_FLIGHTS_LOCK:
+                flight = material_registry_client._INSTALL_FLIGHTS.get(flight_key)
+                if flight is not None and flight.policy.get("allow_3mf_profile_export") is False:
+                    merged_in_flight = True
+                    break
+            deadline.wait(0.02)
+        assert merged_in_flight, "Follower failed to coalesce and merge tightened policy into flight"
+    finally:
+        # 4. Always release leader download so threads never hang on failure.
+        release_download.set()
+        t_leader.join(timeout=10.0)
+        if t_follower.ident is not None:
+            t_follower.join(timeout=10.0)
+    assert not t_leader.is_alive() and not t_follower.is_alive()
+    assert not errors, f"Single-flight error: {errors}"
+
+    assert leader_resp["status_code"] == 200
+    assert follower_resp["status_code"] == 200
+    assert leader_resp["body"]["installed_count"] == 1
+    assert follower_resp["body"]["installed_count"] == 1
+    assert state["download_count"] == 1
+
+    sync_idx = json.loads((lib / "_sync" / "index.json").read_text(encoding="utf-8"))
+    assert sync_idx["installed"][mat_id].get("allow_3mf_profile_export") is False
+    assert sync_idx["revisions"][mat_id][rev_id].get("allow_3mf_profile_export") is False
+
+    # Verify Layer 3 monotonic anti-overwrite: writing a stale permissive snapshot
+    # MUST NOT wipe out the on-disk denial flag.
+    stale_snapshot = json.loads((lib / "_sync" / "index.json").read_text(encoding="utf-8"))
+    stale_snapshot["installed"][mat_id].pop("allow_3mf_profile_export", None)
+    stale_snapshot["revisions"][mat_id][rev_id].pop("allow_3mf_profile_export", None)
+    material_sync._write_material_sync_index(lib, stale_snapshot)
+    after_stale = json.loads((lib / "_sync" / "index.json").read_text(encoding="utf-8"))
+    assert after_stale["installed"][mat_id].get("allow_3mf_profile_export") is False
+    assert after_stale["revisions"][mat_id][rev_id].get("allow_3mf_profile_export") is False
+
+    loaded = load_material_params(dir_name, materials_dir=str(lib))
+    assert loaded.export_identity is not None
+    assert loaded.export_identity.profile_export_denied is True
+    assert loaded.export_identity.allow_profile_export is False
+
+    live = refresh_material_export_identity_live(
+        loaded.export_identity,
+        materials_dir=str(lib),
+    )
+    assert live.profile_export_denied is True
+    assert live.allow_profile_export is False
+    assert live.profile is None
+
+    doc = _run_http_preview_generate_download(monkeypatch, lib, [dir_name, "white"])
+    slots = {s.slot_1based: s for s in doc.slots}
+    assert 1 in slots
+    assert slots[1].ref is not None
+    assert slots[1].ref.material_id == mat_id
+    assert slots[1].ref.revision_id == rev_id
+    assert slots[1].profile is None

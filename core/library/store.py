@@ -1179,6 +1179,7 @@ class LibraryStore:
         busy_timeout_ms: int = _BUSY_TIMEOUT_MS,
         *,
         allow_create: bool = False,
+        read_only: bool = False,
     ) -> sqlite3.Connection:
         root_bound = self._dir_identities.get(self.root)
         try:
@@ -1255,8 +1256,9 @@ class LibraryStore:
                     )
 
             ensure_no_reparse_point_in_ancestors(self.db_path, self.root)
-            # P0-1: Always use mode=rw (never auto-create DB via sqlite3.connect!)
-            db_uri = f"{self.db_path.absolute().as_uri()}?mode=rw"
+            # P0-1: Always use mode=ro or mode=rw (never auto-create DB via sqlite3.connect!)
+            mode_param = "ro" if read_only else "rw"
+            db_uri = f"{self.db_path.absolute().as_uri()}?mode={mode_param}"
             try:
                 conn = sqlite3.connect(
                     db_uri,
@@ -1282,8 +1284,25 @@ class LibraryStore:
                 conn.row_factory = sqlite3.Row
                 conn.execute(f"PRAGMA busy_timeout = {max(100, int(busy_timeout_ms))};")
                 conn.execute("PRAGMA foreign_keys = ON;")
-                conn.execute("PRAGMA journal_mode = WAL;")
-                conn.execute("PRAGMA synchronous = FULL;")
+                if not read_only:
+                    writer_compatible = True
+                    if not allow_create:
+                        try:
+                            row = conn.execute(
+                                "SELECT value FROM library_meta WHERE key = 'min_writer_version'"
+                            ).fetchone()
+                            if row is not None:
+                                parsed_min_writer = self._parse_sqlite_version_int(
+                                    str(row["value"]),
+                                    key="min_writer_version",
+                                )
+                                if parsed_min_writer > SUPPORTED_WRITER_VERSION:
+                                    writer_compatible = False
+                        except (sqlite3.OperationalError, LibraryCorruptedError):
+                            pass
+                    if writer_compatible:
+                        conn.execute("PRAGMA journal_mode = WAL;")
+                        conn.execute("PRAGMA synchronous = FULL;")
             except sqlite3.DatabaseError as exc:
                 conn.close()
                 if is_sqlite_corruption_error(exc):
@@ -1484,7 +1503,7 @@ class LibraryStore:
             is_existing_db = False
 
         if is_existing_db:
-            conn = self._connect(_BUSY_TIMEOUT_MS, allow_create=False)
+            conn = self._connect(_BUSY_TIMEOUT_MS, allow_create=False, read_only=True)
             try:
                 self._validate_sqlite_meta_conn(
                     conn,
@@ -2628,6 +2647,7 @@ class LibraryStore:
         summary: dict[str, Any] | None = None,
         dispatch_state: str = "saved",
         source_name: str | None = None,
+        source_fd: int | None = None,
         _already_claimed: bool = False,
         _precomputed_staging: tuple[Path, str, int] | None = None,
     ) -> DeliveryRecordResult:
@@ -2659,6 +2679,7 @@ class LibraryStore:
                 summary=summary,
                 dispatch_state=dispatch_state,
                 source_name=source_name,
+                source_fd=source_fd,
                 precomputed_staging=_precomputed_staging,
                 wait_for_publishing_s=0.0,
             )
@@ -2687,6 +2708,7 @@ class LibraryStore:
                 summary=summary,
                 dispatch_state=dispatch_state,
                 source_name=source_name,
+                source_fd=source_fd,
                 precomputed_staging=_precomputed_staging,
                 wait_for_publishing_s=2.0,
             )
@@ -2760,10 +2782,11 @@ class LibraryStore:
         dispatch_state: str,
         source_name: str | None,
         precomputed_staging: tuple[Path, str, int] | None,
+        source_fd: int | None = None,
         wait_for_publishing_s: float = 2.0,
     ) -> DeliveryRecordResult:
         src = Path(source_path).resolve()
-        if precomputed_staging is None and not src.is_file():
+        if precomputed_staging is None and source_fd is None and not src.is_file():
             raise FileNotFoundError(f"Source deliverable not found: {source_path}")
 
         fmt, ext = _normalize_format(src, format_hint)
@@ -2779,7 +2802,18 @@ class LibraryStore:
             staging_tmp, sha256, byte_size = precomputed_staging
             _, _, owned_pending_id = self._read_pending_record_with_identity(resolved_op_id)
         else:
-            src_fd, src_st = open_verified_regular_file(src)
+            if source_fd is not None:
+                src_fd = os.dup(source_fd)
+                try:
+                    os.lseek(src_fd, 0, os.SEEK_SET)
+                    src_st = os.fstat(src_fd)
+                    if not stat.S_ISREG(src_st.st_mode):
+                        raise LibraryBoundaryError(f"Bound source handle is not a regular file: {source_path}")
+                except BaseException:
+                    os.close(src_fd)
+                    raise
+            else:
+                src_fd, src_st = open_verified_regular_file(src)
             try:
                 source_file_id = f"{src_st.st_dev}:{src_st.st_ino}"
                 source_size = src_st.st_size

@@ -1088,3 +1088,252 @@ def test_r18_p2_commit_conflict_preserves_pending_title_and_summary_download_id(
         assert row is not None
         assert row[0] == "saved-original"
         assert json.loads(row[1] or "{}").get("downloadFileId") == "dl_A"
+
+
+def test_r18_p1_slicer_and_archive_reject_same_name_replacement_with_409_never_send_file_b(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R18 P1: When a registered 3MF output path is replaced with a different file B
+    between resolve_output_artifact_source and read_lease, BOTH /api/slicer/launch
+    and /api/library/deliveries/archive must reject with HTTP 409 (source_file_replaced),
+    never return 200, never archive B, and never invoke the slicer with B."""
+    import io
+    import zipfile
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from api import dependencies as deps
+    from api.file_registry import FileRegistry
+    from api.routers import library as lib_router
+    from api.routers import slicer as slicer_router
+    from core.slicer import DetectedSlicer
+
+    def _make_valid_3mf(tag: str) -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+            zf.writestr("[Content_Types].xml", "<Types/>")
+            zf.writestr("3D/3dmodel.model", f"<model>{tag}</model>")
+        return buf.getvalue()
+
+    out_dir = tmp_path / "output"
+    out_dir.mkdir(parents=True)
+    working_dir = out_dir / "slicer_working_copies"
+    working_dir.mkdir(parents=True)
+    lib_root = tmp_path / "lib" / "v1"
+    cache_root = tmp_path / "cache"
+    store = LibraryStore(lib_root, cache_root=cache_root)
+    registry = FileRegistry()
+
+    file_a = out_dir / "model.3mf"
+    file_b_staging = out_dir / "model_b.3mf"
+    file_a.write_bytes(_make_valid_3mf("FILE_A_ORIGINAL"))
+    file_b_staging.write_bytes(_make_valid_3mf("FILE_B_REPLACEMENT"))
+    fid_a = registry.register_path(session_id="s-r18", path=str(file_a), filename="model.3mf")
+
+    launched_paths: list[str] = []
+    fake_slicer = DetectedSlicer(
+        id="bambu_studio",
+        display_name="Bambu Studio",
+        exe_path="/Applications/BambuStudio.app",
+    )
+
+    monkeypatch.setattr(slicer_router, "OUTPUT_DIR", str(out_dir))
+    monkeypatch.setattr(slicer_router, "TEMP_DIR", str(out_dir))
+    monkeypatch.setattr(slicer_router, "SLICER_WORKING_COPY_DIR", str(working_dir))
+    monkeypatch.setattr(slicer_router, "resolve_available_slicers", lambda *_a, **_kw: ([fake_slicer], True))
+    monkeypatch.setattr(
+        slicer_router,
+        "launch_slicer",
+        lambda _sid, path, _slicers: (launched_paths.append(path) or True, "ok"),
+    )
+
+    orig_resolve = slicer_router.resolve_output_artifact_source
+    replaced = {"done": False}
+
+    def _hooked_resolve(*args, **kwargs):
+        res = orig_resolve(*args, **kwargs)
+        if not replaced["done"]:
+            replaced["done"] = True
+            os.replace(file_b_staging, file_a)
+        return res
+
+    monkeypatch.setattr(slicer_router, "resolve_output_artifact_source", _hooked_resolve)
+    monkeypatch.setattr(lib_router, "resolve_output_artifact_source", _hooked_resolve)
+
+    app = FastAPI()
+    app.include_router(slicer_router.router)
+    app.include_router(lib_router.router)
+    app.dependency_overrides[deps.get_file_registry] = lambda: registry
+    app.dependency_overrides[deps.get_library_store] = lambda: store
+    client = TestClient(app, raise_server_exceptions=False)
+
+    op_launch = str(uuid.uuid4())
+    r_launch = client.post(
+        "/api/slicer/launch",
+        json={
+            "slicer_id": "bambu_studio",
+            "download_url": f"/api/files/{fid_a}",
+            "op_id": op_launch,
+            "title": "ShouldNotLaunchB",
+        },
+    )
+    assert replaced["done"] is True
+    assert r_launch.status_code == 409, f"Expected 409 on same-name replacement, got {r_launch.status_code}: {r_launch.text}"
+    assert r_launch.json().get("code") == "source_file_replaced"
+    assert launched_paths == [], "Slicer must NEVER be launched with replacement file B"
+    assert store.get_delivery(op_launch) is None
+
+    # Repeat for /api/library/deliveries/archive
+    file_c = out_dir / "archive.3mf"
+    file_d_staging = out_dir / "archive_d.3mf"
+    file_c.write_bytes(_make_valid_3mf("FILE_C_ORIGINAL"))
+    file_d_staging.write_bytes(_make_valid_3mf("FILE_D_REPLACEMENT"))
+    fid_c = registry.register_path(session_id="s-r18-arch", path=str(file_c), filename="archive.3mf")
+    replaced_arch = {"done": False}
+
+    def _hooked_resolve_arch(*args, **kwargs):
+        res = orig_resolve(*args, **kwargs)
+        if not replaced_arch["done"]:
+            replaced_arch["done"] = True
+            os.replace(file_d_staging, file_c)
+        return res
+
+    monkeypatch.setattr(lib_router, "resolve_output_artifact_source", _hooked_resolve_arch)
+    op_arch = str(uuid.uuid4())
+    r_arch = client.post(
+        "/api/library/deliveries/archive",
+        json={
+            "download_url": f"/api/files/{fid_c}",
+            "op_id": op_arch,
+            "title": "ShouldNotArchiveD",
+        },
+    )
+    assert replaced_arch["done"] is True
+    assert r_arch.status_code == 409, f"Expected 409 on archive replacement, got {r_arch.status_code}: {r_arch.text}"
+    assert r_arch.json().get("code") == "source_file_replaced"
+    assert store.get_delivery(op_arch) is None
+
+
+def test_r18_p1_slicer_and_archive_return_410_never_500_when_registry_cleared_before_lease(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R18 P1: When registry.clear_all() wins between resolve_output_artifact_source and
+    read_lease, both /api/slicer/launch and /api/library/deliveries/archive must return
+    structured HTTP 410 (source_file_unavailable), never HTTP 500."""
+    import io
+    import zipfile
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from api import dependencies as deps
+    from api.file_registry import FileRegistry
+    from api.routers import library as lib_router
+    from api.routers import slicer as slicer_router
+    from core.slicer import DetectedSlicer
+
+    def _make_valid_3mf(tag: str) -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+            zf.writestr("[Content_Types].xml", "<Types/>")
+            zf.writestr("3D/3dmodel.model", f"<model>{tag}</model>")
+        return buf.getvalue()
+
+    out_dir = tmp_path / "output"
+    out_dir.mkdir(parents=True)
+    lib_root = tmp_path / "lib" / "v1"
+    cache_root = tmp_path / "cache"
+    store = LibraryStore(lib_root, cache_root=cache_root)
+    registry = FileRegistry()
+
+    file_a = out_dir / "ephemeral.3mf"
+    file_a.write_bytes(_make_valid_3mf("EPHEMERAL"))
+    fid_a = registry.register_path(session_id="s-r18-clear", path=str(file_a), filename="ephemeral.3mf")
+
+    fake_slicer = DetectedSlicer(
+        id="bambu_studio",
+        display_name="Bambu Studio",
+        exe_path="/Applications/BambuStudio.app",
+    )
+    monkeypatch.setattr(slicer_router, "OUTPUT_DIR", str(out_dir))
+    monkeypatch.setattr(slicer_router, "TEMP_DIR", str(out_dir))
+    monkeypatch.setattr(slicer_router, "resolve_available_slicers", lambda *_a, **_kw: ([fake_slicer], True))
+
+    orig_resolve = slicer_router.resolve_output_artifact_source
+
+    def _clear_after_resolve(*args, **kwargs):
+        res = orig_resolve(*args, **kwargs)
+        registry.clear_all()
+        return res
+
+    monkeypatch.setattr(slicer_router, "resolve_output_artifact_source", _clear_after_resolve)
+    monkeypatch.setattr(lib_router, "resolve_output_artifact_source", _clear_after_resolve)
+
+    app = FastAPI()
+    app.include_router(slicer_router.router)
+    app.include_router(lib_router.router)
+    app.dependency_overrides[deps.get_file_registry] = lambda: registry
+    app.dependency_overrides[deps.get_library_store] = lambda: store
+    client = TestClient(app, raise_server_exceptions=False)
+
+    r_launch = client.post(
+        "/api/slicer/launch",
+        json={
+            "slicer_id": "bambu_studio",
+            "download_url": f"/api/files/{fid_a}",
+            "op_id": str(uuid.uuid4()),
+        },
+    )
+    assert r_launch.status_code == 410, f"Expected 410 after clear_all, got {r_launch.status_code}: {r_launch.text}"
+    assert r_launch.json().get("code") == "source_file_unavailable"
+
+    file_b = out_dir / "ephemeral_archive.3mf"
+    file_b.write_bytes(_make_valid_3mf("EPHEMERAL_ARCHIVE"))
+    fid_b = registry.register_path(session_id="s-r18-clear-arch", path=str(file_b), filename="ephemeral_archive.3mf")
+    r_arch = client.post(
+        "/api/library/deliveries/archive",
+        json={
+            "download_url": f"/api/files/{fid_b}",
+            "op_id": str(uuid.uuid4()),
+        },
+    )
+    assert r_arch.status_code == 410, f"Expected 410 after clear_all on archive, got {r_arch.status_code}: {r_arch.text}"
+    assert r_arch.json().get("code") == "source_file_unavailable"
+
+
+def test_r18_p2_cold_start_high_min_writer_version_preserves_delete_journal_mode(
+    tmp_path: Path,
+) -> None:
+    """R18 P2: Cold-starting LibraryStore against an existing DB whose min_writer_version
+    exceeds SUPPORTED_WRITER_VERSION must probe read-only first and must NOT mutate
+    journal_mode from DELETE to WAL."""
+    lib_root = tmp_path / "lib_future" / "v1"
+    cache_root = tmp_path / "cache_future"
+    store = LibraryStore(lib_root, cache_root=cache_root)
+    db_path = store.db_path
+    del store
+
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute("PRAGMA journal_mode = DELETE;")
+        conn.execute("UPDATE library_meta SET value = '999' WHERE key = 'min_writer_version';")
+        conn.commit()
+        mode_before = str(conn.execute("PRAGMA journal_mode;").fetchone()[0]).lower()
+    assert mode_before == "delete"
+
+    # Cold-start a fresh LibraryStore instance
+    reopened = LibraryStore(lib_root, cache_root=cache_root)
+    with sqlite3.connect(f"{db_path.absolute().as_uri()}?mode=ro", uri=True) as conn:
+        mode_after_open = str(conn.execute("PRAGMA journal_mode;").fetchone()[0]).lower()
+    assert mode_after_open == "delete", f"Cold start must not switch journal_mode to WAL (got {mode_after_open})"
+
+    # Attempting a write operation must still fail with LibraryVersionIncompatibleError without switching WAL
+    from core.library.store import LibraryVersionIncompatibleError
+
+    with pytest.raises(LibraryVersionIncompatibleError):
+        reopened.reconcile_pending()
+    with sqlite3.connect(f"{db_path.absolute().as_uri()}?mode=ro", uri=True) as conn:
+        mode_after_reconcile = str(conn.execute("PRAGMA journal_mode;").fetchone()[0]).lower()
+    assert mode_after_reconcile == "delete", f"Rejected write must not switch journal_mode to WAL (got {mode_after_reconcile})"

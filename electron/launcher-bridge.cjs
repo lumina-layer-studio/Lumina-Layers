@@ -459,6 +459,7 @@ function createLauncherBridgeHost({
   let rendererReady = false;
   let trackedContents = null;
   let receiptQueue = Promise.resolve();
+  let pendingReceiptCount = 0;
   let livenessPath = null;
   let livenessPublishFailed = false;
 
@@ -581,14 +582,20 @@ function createLauncherBridgeHost({
       updatedAt: new Date().toISOString(),
     }));
     const receiptsDir = path.join(managedBridgeRoot, 'receipts');
-    receiptQueue = receiptQueue.catch(() => {}).then(async () => {
-      await safeAtomicWrite(path.join(receiptsDir, `${safeId}.json`), receipt, {
-        trustedRoot: managedBridgeRoot,
-        dirIdentities: bridgeDirIdentities,
-        env,
-      });
+    pendingReceiptCount += 1;
+    const queued = receiptQueue.catch(() => {}).then(async () => {
+      try {
+        await safeAtomicWrite(path.join(receiptsDir, `${safeId}.json`), receipt, {
+          trustedRoot: managedBridgeRoot,
+          dirIdentities: bridgeDirIdentities,
+          env,
+        });
+      } finally {
+        pendingReceiptCount = Math.max(0, pendingReceiptCount - 1);
+      }
     });
-    await receiptQueue;
+    receiptQueue = queued;
+    await queued;
   }
 
   async function readExistingReceipt(requestId) {
@@ -808,10 +815,27 @@ function createLauncherBridgeHost({
     }
 
     let urgentWritten = false;
+    let pendingPersistPromise = null;
+    const persistPendingRecord = () => {
+      if (urgentWritten) {
+        return Promise.resolve({ status: 'pending', opId });
+      }
+      if (!pendingPersistPromise) {
+        pendingPersistPromise = Promise.resolve()
+          .then(() => writePendingExternalRecord({ ...payload, externalPath: normalized, opId }))
+          .then((result) => {
+            urgentWritten = true;
+            return result;
+          })
+          .catch((err) => {
+            pendingPersistPromise = null;
+            throw err;
+          });
+      }
+      return pendingPersistPromise;
+    };
     const urgentFlush = async () => {
-      if (urgentWritten) return;
-      urgentWritten = true;
-      await writePendingExternalRecord({ ...payload, externalPath: normalized, opId });
+      await persistPendingRecord();
     };
 
     const run = (async () => {
@@ -867,11 +891,7 @@ function createLauncherBridgeHost({
           // Backend unreachable or timed out -> write crash-recoverable pending journal
         }
       }
-      if (urgentWritten) {
-        return { status: 'pending', opId };
-      }
-      urgentWritten = true;
-      return writePendingExternalRecord({ ...payload, externalPath: normalized, opId });
+      return persistPendingRecord();
     })();
 
     pendingWrites.add(run);
@@ -1275,7 +1295,7 @@ function createLauncherBridgeHost({
     sessionNonce,
     startedAt,
     getLibraryId: () => readLibraryIdSync(libraryRoot, { dirIdentities: libraryDirIdentities, env }),
-    hasPendingWrites: () => pendingWrites.size > 0 || recentWriteFailures.size > 0,
+    hasPendingWrites: () => pendingWrites.size > 0 || recentWriteFailures.size > 0 || pendingReceiptCount > 0,
     trackPendingWrite: (promise, { onUrgentFlush } = {}) => {
       if (!promise || typeof promise.finally !== 'function') return promise;
       pendingWrites.add(promise);
@@ -1307,7 +1327,7 @@ function createLauncherBridgeHost({
     processImageImportRequest,
     enqueueArgv,
     flushReceipts: () => receiptQueue,
-    flushPendingWrites: async ({ timeoutMs = null, onError = null } = {}) => {
+    flushPendingWrites: async ({ timeoutMs = null, onError = null, extraFlushers = [] } = {}) => {
       const failures = [];
       const seenErrors = new Set();
       const recordFailure = (reason, prefix = 'Pending write flush failed:') => {
@@ -1325,40 +1345,44 @@ function createLauncherBridgeHost({
         }
         recentWriteFailures.clear();
       };
+      const raceWithTimeout = (promise, budgetMs) => {
+        let timer = null;
+        return Promise.race([
+          promise.then((value) => ({ timedOut: false, value })),
+          new Promise((resolve) => {
+            timer = setTimeout(() => resolve({ timedOut: true, value: null }), Math.max(0, budgetMs));
+          }),
+        ]).finally(() => {
+          if (timer !== null) clearTimeout(timer);
+        });
+      };
       drainRecentFailures();
       let timedOut = false;
-      if (typeof timeoutMs === 'number' && timeoutMs > 0) {
-        const fastBudget = Math.max(100, Math.min(timeoutMs - 1000, Math.floor(timeoutMs * 0.65)));
-        const initialSettled = await Promise.race([
-          Promise.allSettled([...pendingWrites]),
-          new Promise((resolve) => setTimeout(() => {
+      const deadline = typeof timeoutMs === 'number' && timeoutMs > 0 ? Date.now() + timeoutMs : null;
+      if (deadline !== null) {
+        if (pendingWrites.size > 0) {
+          const fastBudget = Math.max(100, Math.min(timeoutMs - 1000, Math.floor(timeoutMs * 0.65)));
+          const initialRace = await raceWithTimeout(Promise.allSettled([...pendingWrites]), fastBudget);
+          if (initialRace.timedOut) {
             timedOut = true;
-            resolve(null);
-          }, fastBudget)),
-        ]);
-        if (Array.isArray(initialSettled)) {
-          for (const outcome of initialSettled) {
-            if (outcome.status === 'rejected') {
-              recordFailure(outcome.reason);
+          } else if (Array.isArray(initialRace.value)) {
+            for (const outcome of initialRace.value) {
+              if (outcome.status === 'rejected') {
+                recordFailure(outcome.reason);
+              }
             }
           }
-        }
-        if (timedOut && urgentFlushers.size > 0) {
-          const flushTasks = [...urgentFlushers.values()].map((fn) => Promise.resolve().then(() => fn()));
-          let urgentTimedOut = false;
-          const settled = await Promise.race([
-            Promise.allSettled(flushTasks),
-            new Promise((resolve) => setTimeout(() => {
-              urgentTimedOut = true;
-              resolve(null);
-            }, Math.max(200, timeoutMs - fastBudget))),
-          ]);
-          if (urgentTimedOut || !Array.isArray(settled)) {
-            recordFailure(new Error('Urgent pending write flush timed out before quit'), 'Urgent pending write flush timed out:');
-          } else {
-            for (const outcome of settled) {
-              if (outcome.status === 'rejected') {
-                recordFailure(outcome.reason, 'Urgent pending write flush failed:');
+          if (timedOut && urgentFlushers.size > 0) {
+            const flushTasks = [...urgentFlushers.values()].map((fn) => Promise.resolve().then(() => fn()));
+            const urgentBudget = Math.max(0, deadline - Date.now());
+            const urgentRace = await raceWithTimeout(Promise.allSettled(flushTasks), urgentBudget);
+            if (urgentRace.timedOut || !Array.isArray(urgentRace.value)) {
+              recordFailure(new Error('Urgent pending write flush timed out before quit'), 'Urgent pending write flush timed out:');
+            } else {
+              for (const outcome of urgentRace.value) {
+                if (outcome.status === 'rejected') {
+                  recordFailure(outcome.reason, 'Urgent pending write flush failed:');
+                }
               }
             }
           }
@@ -1371,9 +1395,33 @@ function createLauncherBridgeHost({
           }
         }
       }
-      await receiptQueue.catch((err) => {
-        recordFailure(err, 'Receipt queue flush failed:');
-      });
+      const receiptTasks = [
+        receiptQueue,
+        ...(Array.isArray(extraFlushers)
+          ? extraFlushers.filter((fn) => typeof fn === 'function').map((fn) => Promise.resolve().then(() => fn()))
+          : []),
+      ];
+      if (deadline !== null) {
+        const receiptBudget = Math.max(0, deadline - Date.now());
+        const receiptRace = await raceWithTimeout(Promise.allSettled(receiptTasks), receiptBudget);
+        if (receiptRace.timedOut || !Array.isArray(receiptRace.value)) {
+          timedOut = true;
+          recordFailure(new Error('Receipt queue flush timed out before quit'), 'Receipt queue flush timed out:');
+        } else {
+          for (const outcome of receiptRace.value) {
+            if (outcome.status === 'rejected') {
+              recordFailure(outcome.reason, 'Receipt queue flush failed:');
+            }
+          }
+        }
+      } else {
+        const settledReceipts = await Promise.allSettled(receiptTasks);
+        for (const outcome of settledReceipts) {
+          if (outcome.status === 'rejected') {
+            recordFailure(outcome.reason, 'Receipt queue flush failed:');
+          }
+        }
+      }
       drainRecentFailures();
       return {
         ok: failures.length === 0,

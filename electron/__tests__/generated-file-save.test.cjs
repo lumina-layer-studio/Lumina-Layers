@@ -169,7 +169,7 @@ test('R6 P0-1: new file save refuses symlink swap to protected directory and pre
       if (!swapped) {
         swapped = true;
         await fs.rename(userDir, backupDir);
-        await fs.symlink(protectedDir, userDir);
+        await fs.symlink(protectedDir, userDir, process.platform === 'win32' ? 'junction' : 'dir');
       }
       return fs.link(src, dst);
     },
@@ -203,9 +203,15 @@ test('R6 P0-1: explicit overwrite stages temp file and never overwrites protecte
     open: async (filePath, flags, mode) => {
       const fh = await fs.open(filePath, flags, mode);
       if (!swapped && path.basename(filePath).startsWith('.lumina-save-')) {
-        swapped = true;
-        await fs.rename(userDir, backupDir);
-        await fs.symlink(protectedDir, userDir);
+        const origClose = fh.close.bind(fh);
+        fh.close = async () => {
+          await origClose();
+          if (!swapped) {
+            swapped = true;
+            await fs.rename(userDir, backupDir);
+            await fs.symlink(protectedDir, userDir, process.platform === 'win32' ? 'junction' : 'dir');
+          }
+        };
       }
       return fh;
     },
@@ -427,4 +433,30 @@ test('R9 P0-1: sticky-bit 01777 and trusted 0755/0700 directories allow create, 
     })), { status: 'error', code: 'write-failed' });
     assert.equal(await fs.readFile(target, 'utf8'), '<svg>V2</svg>');
   }
+});
+
+test('R18 Windows path normalization rejects forbidden target before any disk I/O regardless of drive case', async () => {
+  let openCalled = false;
+  const protectedWinRoot = 'C:\\Users\\Demo\\AppData\\Roaming\\Lumina\\library\\v1';
+  const candidateWinPath = 'c:\\users\\demo\\appdata\\roaming\\lumina\\library\\v1\\objects\\a.svg';
+  const normalizeWin = (p) => path.win32.resolve(p).toLowerCase();
+  const isForbiddenWin = (p) => {
+    const norm = normalizeWin(p);
+    const root = normalizeWin(protectedWinRoot);
+    return norm === root || norm.startsWith(`${root}\\`);
+  };
+  const result = await saveGeneratedFile(setup({
+    payload: { purpose: 'svg', filename: 'a.svg', bytes: Buffer.from('<svg/>') },
+    showSaveDialog: async () => ({ canceled: false, filePath: candidateWinPath }),
+    isForbiddenSaveTarget: isForbiddenWin,
+    fileSystem: {
+      ...fs,
+      open: async () => {
+        openCalled = true;
+        throw new Error('open must not be called for forbidden targets');
+      },
+    },
+  }));
+  assert.deepEqual(result, { status: 'error', code: 'forbidden-target' });
+  assert.equal(openCalled, false);
 });

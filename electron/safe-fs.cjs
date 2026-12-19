@@ -500,7 +500,7 @@ async function safeAtomicWrite(
       // `reconcile_pending()`) may legitimately consume and remove `realTarget` immediately,
       // which would otherwise cause a false ENOENT failure after successful delivery!
       await fs.promises.link(temporary, realTarget);
-      // Best-effort verified cleanup of our own staged temp link inside `.staging`
+      // Best-effort verified cleanup of the staged temp link inside `.staging`
       await safeRemoveFile(path.join(stagingPath, tmpName), {
         trustedRoot,
         dirIdentities,

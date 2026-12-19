@@ -1332,19 +1332,25 @@ ipcMain.handle("workshop-serial-revoke-owner", async (event, ownerInstanceId) =>
 //  App lifecycle
 // ═══════════════════════════════════════════════════════════
 
-let pendingWritesFlushedOnQuit = false;
+let quitFlushInFlight = false;
+let quitFlushCompleted = false;
 app.on("before-quit", (event) => {
   if (!isQuitting && win && !win.isDestroyed()) {
     event.preventDefault();
     void confirmQuit();
     return;
   }
-  if (!pendingWritesFlushedOnQuit && launcherBridge.hasPendingWrites()) {
+  if (quitFlushInFlight) {
     event.preventDefault();
-    pendingWritesFlushedOnQuit = true;
+    return;
+  }
+  if (!quitFlushCompleted && (launcherBridge.hasPendingWrites() || projectsHost.hasPendingReceipts())) {
+    event.preventDefault();
+    quitFlushInFlight = true;
     void launcherBridge
       .flushPendingWrites({
         timeoutMs: 5500,
+        extraFlushers: [() => projectsHost.flushReceipts()],
         onError: (err) => logErr(`Pending library write flush error before quit: ${err?.message || err}`),
       })
       .then((result) => {
@@ -1356,6 +1362,8 @@ app.on("before-quit", (event) => {
         logErr(`Pending library write flush failed before quit: ${err?.message || err}`);
       })
       .finally(() => {
+        quitFlushInFlight = false;
+        quitFlushCompleted = true;
         app.quit();
       });
   }

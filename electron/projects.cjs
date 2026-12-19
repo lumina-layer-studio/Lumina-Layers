@@ -137,6 +137,7 @@ function createProjectsHost({
   const managedBridgeRoot = () => (managed ? path.join(path.normalize(env.LUMINA_MANAGED_USER_DATA), 'library') : null);
   const catalogPath = () => path.join(projectRoot(), 'catalog.json');
   let receiptQueue = Promise.resolve();
+  let pendingReceiptCount = 0;
   const delivered = new Set();
   const catalog = async () => {
     if (entries) return entries;
@@ -211,12 +212,17 @@ function createProjectsHost({
           ...(currentLibraryId ? { libraryId: currentLibraryId } : {}),
           ...(requestWorkIds.get(safeRequestId) ? { workId: requestWorkIds.get(safeRequestId) } : {}),
         }));
+        pendingReceiptCount += 1;
         receiptQueue = receiptQueue.catch(() => {}).then(async () => {
-          const directory = path.join(projectRoot(), 'open-requests');
-          await safeAtomicWrite(path.join(directory, `${safeRequestId}.json`), receipt, {
-            trustedRoot: projectRoot(),
-            dirIdentities: projectDirIdentities,
-          });
+          try {
+            const directory = path.join(projectRoot(), 'open-requests');
+            await safeAtomicWrite(path.join(directory, `${safeRequestId}.json`), receipt, {
+              trustedRoot: projectRoot(),
+              dirIdentities: projectDirIdentities,
+            });
+          } finally {
+            pendingReceiptCount = Math.max(0, pendingReceiptCount - 1);
+          }
         });
         void receiptQueue.catch(() => {});
       }
@@ -581,7 +587,14 @@ function createProjectsHost({
     }
     return promise;
   }
-  return { enqueueArgv, enqueueProject, broker, confirmProjectClose, flushReceipts: () => receiptQueue };
+  return {
+    enqueueArgv,
+    enqueueProject,
+    broker,
+    confirmProjectClose,
+    hasPendingReceipts: () => pendingReceiptCount > 0,
+    flushReceipts: () => receiptQueue,
+  };
 }
 
 module.exports = { createProjectsHost, projectOpenFromArgv, atomicWrite };

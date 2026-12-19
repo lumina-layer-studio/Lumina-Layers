@@ -52,12 +52,14 @@ SVG_DIAGNOSIS_ASSET_TESTS = {
 
 @pytest.fixture(autouse=True)
 def _isolate_local_library_root(
-    tmp_path: Path,
+    tmp_path_factory: pytest.TempPathFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Prevent tests from writing into the host user's real library directory."""
-    monkeypatch.setenv("LUMINA_LIBRARY_ROOT", str(tmp_path / "_test_library" / "v1"))
-    monkeypatch.setenv("LUMINA_LIBRARY_CACHE_DIR", str(tmp_path / "_test_library_cache"))
+    lib_base = tmp_path_factory.mktemp("lumina_test_library")
+    monkeypatch.setenv("LUMINA_LIBRARY_ROOT", str(lib_base / "v1"))
+    monkeypatch.setenv("LUMINA_LIBRARY_CACHE_DIR", str(lib_base / "cache"))
+    monkeypatch.setenv("LUMINA_LIBRARY_CACHE_ROOT", str(lib_base / "cache"))
 
 
 @pytest.fixture(autouse=True)

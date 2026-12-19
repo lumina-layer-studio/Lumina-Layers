@@ -659,16 +659,30 @@ def test_r6_p0_2_stale_reservation_refuses_ready_when_disk_object_swapped(
 
 def test_r6_p0_3_file_registry_private_0700_trash_and_poisoned_trash_guard(tmp_path: Path) -> None:
     """P0-3: FileRegistry isolates deferred unlinks in a same-volume 0700 .lumina-registry-trash/
-    subdirectory and refuses blind unlink when .lumina-registry-trash is poisoned/symlinked."""
+    subdirectory, removes the empty trash directory afterward, and refuses blind unlink when
+    .lumina-registry-trash is poisoned/symlinked."""
     reg = FileRegistry()
     target = tmp_path / "lease_a.3mf"
     target.write_bytes(b"PAYLOAD_A")
-    fid = reg.register_path(session_id="s1", path=str(target), filename="lease_a.3mf")
+    reg.register_path(session_id="s1", path=str(target), filename="lease_a.3mf")
     assert reg.clear_all() == 1
     assert not target.exists()
     trash_dir = tmp_path / ".lumina-registry-trash"
+    assert not trash_dir.exists(), "Empty .lumina-registry-trash must be removed after unlink"
+
+    # Non-empty trash dir with loose mode must be tightened to 0700 and preserved while occupied
+    trash_dir.mkdir(mode=0o755)
+    os.chmod(trash_dir, 0o755)
+    occupied_sentinel = trash_dir / "keep_occupied"
+    occupied_sentinel.write_bytes(b"OCCUPIED")
+    target_a2 = tmp_path / "lease_a2.3mf"
+    target_a2.write_bytes(b"PAYLOAD_A2")
+    reg.register_path(session_id="s1b", path=str(target_a2), filename="lease_a2.3mf")
+    assert reg.clear_all() == 1
+    assert not target_a2.exists()
     assert trash_dir.is_dir()
     assert (trash_dir.stat().st_mode & 0o777) == 0o700
+    assert occupied_sentinel.exists()
 
     # Poison .lumina-registry-trash by replacing it with a symlink -> must NOT blind-unlink target_b!
     import shutil
@@ -1862,14 +1876,15 @@ def test_r9_p1_1_small_zip_digestless_pending_preserves_source_identity_and_bloc
         script = (
             "import os, sys; "
             "p = sys.argv[1]; "
-            "data = bytes.fromhex(sys.argv[2]); "
-            "atime_ns = int(sys.argv[3]); "
-            "mtime_ns = int(sys.argv[4]); "
+            "atime_ns = int(sys.argv[2]); "
+            "mtime_ns = int(sys.argv[3]); "
+            "data = sys.stdin.buffer.read(); "
             "f = open(p, 'r+b'); f.seek(0); f.write(data); f.flush(); os.fsync(f.fileno()); f.close(); "
             "os.utime(p, ns=(atime_ns, mtime_ns))"
         )
         subprocess.run(
-            [sys.executable, "-c", script, str(target), new_bytes.hex(), str(orig_st.st_atime_ns), str(orig_st.st_mtime_ns)],
+            [sys.executable, "-c", script, str(target), str(orig_st.st_atime_ns), str(orig_st.st_mtime_ns)],
+            input=new_bytes,
             check=True,
         )
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import socket
+import stat
 import threading
 import time
 import uuid
@@ -22,7 +23,7 @@ from typing import Any, Iterator, Optional, Tuple
 from sqlalchemy import Boolean, CheckConstraint, Column, DateTime, Index, Integer, JSON, MetaData, Table, Text, delete, func, insert, or_, select, update
 from sqlalchemy.dialects import postgresql
 
-from api.file_registry import FileRegistry
+from api.file_registry import BoundReadLease, FileIdentityMismatchError, FileRegistry
 from api.postgres_db import create_engine_from_env
 from api.structured_logging import get_logger
 
@@ -374,17 +375,43 @@ class PostgresFileRegistryBackend(FileRegistry):
             return False
 
     @contextmanager
-    def read_lease(self, path: str) -> Iterator[None]:
+    def read_lease(
+        self,
+        path: str,
+        *,
+        file_id: str | None = None,
+        expected_key: str | None = None,
+    ) -> Iterator[BoundReadLease]:
         """Hold a cross-instance DB-backed read lease on *path* bound to its original physical key.
 
         Holds the PostgreSQL advisory lock across entry verification AND final unlinking,
         and renews ``expires_at`` via a background heartbeat so long reads never expire prematurely.
         """
-        key = self._path_key(path)
+        file_uuid: uuid.UUID | None = None
+        if file_id is not None:
+            file_uuid = self._file_uuid_or_none(file_id)
+            if file_uuid is None:
+                raise FileNotFoundError(f"Registered file {file_id} is invalid")
+            with self._engine.begin() as conn:
+                row = self._select_file(conn, file_uuid)
+            if row is None:
+                raise FileNotFoundError(f"Registered file {file_id} is no longer available")
+            registered_key = row.physical_key or self._path_key(str(row._mapping["storage_key"]))
+            if expected_key is not None and registered_key != expected_key:
+                raise FileIdentityMismatchError(
+                    f"Registered file {file_id} physical identity mismatch"
+                )
+            key = registered_key
+        elif expected_key is not None:
+            key = expected_key
+        else:
+            key = self._path_key(path)
+
         lease_uuid = uuid.uuid4()
         now = self._now()
         lease_ttl_seconds = max(1, int(self._lease_ttl_seconds))
         owner_id = self._lease_owner_id()
+        bound_fd: int | None = None
 
         with self._path_lock(key):
             with self._lock:
@@ -392,6 +419,28 @@ class PostgresFileRegistryBackend(FileRegistry):
             try:
                 with self._engine.begin() as conn:
                     self._lock_path(conn, key)
+                    if file_uuid is not None:
+                        current_row = self._select_file(conn, file_uuid)
+                        if current_row is None:
+                            raise FileNotFoundError(
+                                f"Registered file {file_id} was removed before read lease"
+                            )
+                        current_key = current_row.physical_key or self._path_key(
+                            str(current_row._mapping["storage_key"])
+                        )
+                        if current_key != key:
+                            raise FileIdentityMismatchError(
+                                f"Registered file {file_id} changed identity before read lease"
+                            )
+                    open_flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+                    bound_fd = os.open(path, open_flags)
+                    st = os.fstat(bound_fd)
+                    if not stat.S_ISREG(st.st_mode):
+                        raise FileIdentityMismatchError(f"Source path {path} is not a regular file")
+                    if key.startswith("inode:") and f"inode:{st.st_dev}:{st.st_ino}" != key:
+                        raise FileIdentityMismatchError(
+                            f"Source file at {path} was replaced before read lease"
+                        )
                     self._require_current_file(path, key)
                     conn.execute(
                         insert(_FILES).values(
@@ -413,7 +462,13 @@ class PostgresFileRegistryBackend(FileRegistry):
                             ttl_seconds=lease_ttl_seconds,
                         )
                     )
-            except Exception:
+            except BaseException:
+                if bound_fd is not None:
+                    try:
+                        os.close(bound_fd)
+                    except OSError:
+                        pass
+                    bound_fd = None
                 with self._lock:
                     count = self._local_leases.get(key, 0)
                     if count <= 1:
@@ -447,8 +502,13 @@ class PostgresFileRegistryBackend(FileRegistry):
         heartbeat_thread.start()
 
         try:
-            yield
+            yield BoundReadLease(path=path, physical_key=key, fd=bound_fd)
         finally:
+            if bound_fd is not None:
+                try:
+                    os.close(bound_fd)
+                except OSError:
+                    pass
             stop_heartbeat.set()
             pending_to_unlink: set[str] = set()
             with self._path_lock(key):
@@ -612,6 +672,7 @@ class PostgresFileRegistryBackend(FileRegistry):
             "delete_on_cleanup": bool(mapping["delete_on_cleanup"]),
             "is_public": bool(mapping["is_public"]),
             "purpose": mapping["purpose"],
+            "physical_key": mapping["physical_key"],
         }
 
     def _session_exists(self, conn: Any, session_uuid: uuid.UUID) -> bool:

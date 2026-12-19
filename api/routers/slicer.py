@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 
 from api.dependencies import get_file_registry, get_library_store
-from api.file_registry import FileRegistry
+from api.file_registry import FileIdentityMismatchError, FileRegistry
 from api.local_origin_guard import require_local_app_origin
 from api.schemas.slicer import (
     SlicerCustomPathRequest,
@@ -203,6 +203,7 @@ def _create_launch_copy(
     display_name: str | None = None,
     library_store: LibraryStore | None = None,
     asset_id: str | None = None,
+    source_fd: int | None = None,
 ) -> str:
     """Create a byte-verified, isolated `.3mf` working copy for an external slicer.
 
@@ -236,7 +237,20 @@ def _create_launch_copy(
         )
         os.close(fd)
         try:
-            shutil.copyfile(file_path, launch_copy_path)
+            if source_fd is not None:
+                dup_fd = os.dup(source_fd)
+                try:
+                    os.lseek(dup_fd, 0, os.SEEK_SET)
+                    with os.fdopen(dup_fd, "rb", closefd=True) as src_fh, open(launch_copy_path, "wb") as dst_fh:
+                        shutil.copyfileobj(src_fh, dst_fh)
+                except BaseException:
+                    try:
+                        os.close(dup_fd)
+                    except OSError:
+                        pass
+                    raise
+            else:
+                shutil.copyfile(file_path, launch_copy_path)
             if not verify_3mf_archive(launch_copy_path):
                 raise LibraryBoundaryError("3MF file failed archive integrity verification")
             os.chmod(launch_copy_path, 0o644)
@@ -417,6 +431,13 @@ def launch_slicer_endpoint(
     直发前先将 3MF 原件以原子方式持久化落地至受管作品库，再从已核验的 ready 原件
     派生独立可写工作副本交予外部切片器（与重开共用实现），确保发送内容与落库回执字节完全一致。
     """
+    file_id = extract_file_id_from_download_url(request.download_url) if request.download_url else None
+    expected_key: str | None = None
+    if file_id is not None:
+        initial_entry = registry.get_entry(file_id)
+        if initial_entry is not None:
+            expected_key = initial_entry.get("_path_key") or initial_entry.get("physical_key")
+
     source_file_path, validation_error = resolve_output_artifact_source(
         download_url=request.download_url,
         file_path=request.file_path,
@@ -435,7 +456,37 @@ def launch_slicer_endpoint(
     delivery: DeliveryRecordResult | None = None
     delivery_payload: dict[str, object] | None = None
 
-    with registry.read_lease(source_file_path):
+    try:
+        lease_cm = registry.read_lease(
+            source_file_path,
+            file_id=file_id,
+            expected_key=expected_key,
+        )
+        lease = lease_cm.__enter__()
+    except FileIdentityMismatchError:
+        return JSONResponse(
+            status_code=409,
+            content={
+                **SlicerLaunchResponse(
+                    status="error",
+                    message="源 3MF 文件已被并发替换，请刷新后重试。",
+                ).model_dump(),
+                "code": "source_file_replaced",
+            },
+        )
+    except FileNotFoundError:
+        return JSONResponse(
+            status_code=410,
+            content={
+                **SlicerLaunchResponse(
+                    status="error",
+                    message=SLICER_LAUNCH_SOURCE_MISSING_MESSAGE,
+                ).model_dump(),
+                "code": "source_file_unavailable",
+            },
+        )
+
+    try:
         if library_store is not None:
             try:
                 delivery = library_store.record_managed_delivery(
@@ -455,6 +506,7 @@ def launch_slicer_endpoint(
                     kind="model",
                     summary=request.summary,
                     dispatch_state="saved",
+                    source_fd=lease.fd if lease is not None else None,
                 )
                 delivery_payload = delivery.to_dict()
             except LibraryVersionIncompatibleError as exc:
@@ -584,6 +636,7 @@ def launch_slicer_endpoint(
                 display_name=request.title,
                 library_store=library_store,
                 asset_id=delivery.asset_id if delivery is not None else None,
+                source_fd=(lease.fd if (lease is not None and delivery is None) else None),
             )
         except LibraryBoundaryError as exc:
             delivery_payload = _safe_update_dispatch_state(
@@ -616,6 +669,8 @@ def launch_slicer_endpoint(
                     library_delivery=delivery_payload,
                 ).model_dump(),
             )
+    finally:
+        lease_cm.__exit__(None, None, None)
 
     # P1-2: Re-verify isolated working copy bytes/digest right before invoking external slicer
     if library_store is not None and delivery is not None:

@@ -1644,3 +1644,148 @@ test('R18 P1-2: captureSourceFileIdentitySync omits incomplete identity on prema
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('R18 P1: delayed urgent pending write reports ok=false on timeout and waits for single persistence promise', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-r18-urgent-flush-'));
+  const origOpen = fs.promises.open;
+  let releaseWrite;
+  const writeGate = new Promise((resolve) => {
+    releaseWrite = resolve;
+  });
+  let writeCalls = 0;
+  try {
+    const userData = path.join(tmp, 'user-data');
+    fs.mkdirSync(userData, { recursive: true });
+    const sampleFile = path.join(tmp, 'model.3mf');
+    fs.writeFileSync(sampleFile, Buffer.from('PK\x03\x04dummy-3mf'));
+
+    fs.promises.open = async (filePath, ...rest) => {
+      if (typeof filePath === 'string' && filePath.startsWith(userData) && filePath.includes('.staging')) {
+        writeCalls += 1;
+        await writeGate;
+      }
+      return origOpen.call(fs.promises, filePath, ...rest);
+    };
+
+    const host = createLauncherBridgeHost({
+      app: { getPath: () => userData },
+      ipcMain: { handle: () => {} },
+      getWindow: () => null,
+      getTrustedUrl: () => null,
+      getBackendOrigin: () => null,
+      env: {},
+    });
+
+    const opId = randomUUID();
+    const savePromise = host.indexExternalSave({
+      externalPath: sampleFile,
+      via: 'electron_download',
+      opId,
+      formatHint: '3mf',
+    });
+
+    const flushResult = await host.flushPendingWrites({
+      timeoutMs: 250,
+      onError: () => {},
+    });
+    assert.equal(flushResult.ok, false, 'Timed-out urgent pending write must report ok=false');
+    assert.equal(flushResult.timedOut, true);
+    assert.ok(flushResult.failures.length >= 1, 'Timed-out urgent pending write must record failure');
+    assert.equal(writeCalls, 1, 'Normal and urgent flush must share one persistence attempt');
+
+    releaseWrite();
+    const saveResult = await savePromise;
+    assert.equal(saveResult.status, 'pending');
+    const pendingPath = path.join(userData, 'library', 'v1', 'pending', `${opId}.json`);
+    assert.equal(fs.existsSync(pendingPath), true);
+  } finally {
+    releaseWrite?.();
+    fs.promises.open = origOpen;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('R18 P1 & P2: receipt-only flush is detected, bounded by timeoutMs, and duplicate before-quit is intercepted while flushing', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-r18-receipt-budget-'));
+  try {
+    const userData = path.join(tmp, 'user-data');
+    fs.mkdirSync(userData, { recursive: true });
+    const host = createLauncherBridgeHost({
+      app: { getPath: () => userData },
+      ipcMain: { handle: () => {} },
+      getWindow: () => null,
+      getTrustedUrl: () => null,
+      getBackendOrigin: () => null,
+      env: {},
+    });
+
+    // 1) Blocked extra receipt queue is bounded by the unified timeoutMs budget
+    let releaseReceipt;
+    const blockedReceipt = new Promise((resolve) => {
+      releaseReceipt = resolve;
+    });
+    const started = Date.now();
+    const res = await host.flushPendingWrites({
+      timeoutMs: 220,
+      extraFlushers: [() => blockedReceipt],
+      onError: () => {},
+    });
+    const elapsed = Date.now() - started;
+    assert.equal(res.ok, false);
+    assert.equal(res.timedOut, true);
+    assert.ok(res.failures.some((err) => /Receipt queue flush timed out/i.test(err.message)));
+    assert.ok(elapsed < 1500, `Receipt flush exceeded timeout budget (${elapsed}ms)`);
+    releaseReceipt();
+
+    // 2) Duplicate before-quit while quitFlushInFlight must keep calling preventDefault until flush completes
+    const { EventEmitter } = require('node:events');
+    const fakeApp = new EventEmitter();
+    let quitCalls = 0;
+    let releaseFlush;
+    const flushPromise = new Promise((resolve) => {
+      releaseFlush = resolve;
+    });
+    let quitFlushInFlight = false;
+    let quitFlushCompleted = false;
+    let hasPending = true;
+    fakeApp.quit = () => {
+      quitCalls += 1;
+      const ev = { prevented: false, preventDefault() { this.prevented = true; } };
+      fakeApp.emit('before-quit', ev);
+    };
+    fakeApp.on('before-quit', (event) => {
+      if (quitFlushInFlight) {
+        event.preventDefault();
+        return;
+      }
+      if (!quitFlushCompleted && hasPending) {
+        event.preventDefault();
+        quitFlushInFlight = true;
+        void flushPromise.finally(() => {
+          hasPending = false;
+          quitFlushInFlight = false;
+          quitFlushCompleted = true;
+          fakeApp.quit();
+        });
+      }
+    });
+
+    const ev1 = { prevented: false, preventDefault() { this.prevented = true; } };
+    const ev2 = { prevented: false, preventDefault() { this.prevented = true; } };
+    fakeApp.emit('before-quit', ev1);
+    fakeApp.emit('before-quit', ev2);
+    assert.equal(ev1.prevented, true);
+    assert.equal(ev2.prevented, true, 'Second before-quit during in-flight flush must also be prevented');
+    assert.equal(quitCalls, 0);
+
+    releaseFlush();
+    await flushPromise;
+    await new Promise((r) => setImmediate(r));
+    assert.equal(quitCalls, 1);
+    const ev3 = { prevented: false, preventDefault() { this.prevented = true; } };
+    fakeApp.emit('before-quit', ev3);
+    assert.equal(ev3.prevented, false, 'After flush completes, before-quit should allow exit');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

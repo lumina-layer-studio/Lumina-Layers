@@ -16,10 +16,11 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
 
 from api.dependencies import get_file_registry, get_library_store
-from api.file_registry import FileRegistry
+from api.file_registry import FileIdentityMismatchError, FileRegistry
 from api.local_origin_guard import require_local_app_origin
 from api.routers.slicer import (
     _safe_update_dispatch_state,
+    extract_file_id_from_download_url,
     register_slicer_working_copy,
     resolve_available_slicers,
     resolve_output_artifact_source,
@@ -163,6 +164,13 @@ def archive_to_library(
             },
         )
 
+    file_id = extract_file_id_from_download_url(request.download_url) if request.download_url else None
+    expected_key: str | None = None
+    if file_id is not None:
+        initial_entry = registry.get_entry(file_id)
+        if initial_entry is not None:
+            expected_key = initial_entry.get("_path_key") or initial_entry.get("physical_key")
+
     source_path, validation_error = resolve_output_artifact_source(
         download_url=request.download_url,
         file_path=request.file_path,
@@ -186,7 +194,11 @@ def archive_to_library(
     verified_format = "lumina" if actual_ext == "lum" else actual_ext
 
     try:
-        with registry.read_lease(source_path):
+        with registry.read_lease(
+            source_path,
+            file_id=file_id,
+            expected_key=expected_key,
+        ) as lease:
             delivery = store.record_managed_delivery(
                 source_path,
                 via="manual_archive",
@@ -203,7 +215,30 @@ def archive_to_library(
                 kind=request.kind,
                 summary=request.summary,
                 dispatch_state="saved",
+                source_fd=lease.fd if lease is not None else None,
             )
+    except FileIdentityMismatchError:
+        return JSONResponse(
+            status_code=409,
+            content={
+                **LibraryDeliveryResponse(
+                    status="error",
+                    message="源文件已被并发替换，请刷新后重试。",
+                ).model_dump(),
+                "code": "source_file_replaced",
+            },
+        )
+    except FileNotFoundError:
+        return JSONResponse(
+            status_code=410,
+            content={
+                **LibraryDeliveryResponse(
+                    status="error",
+                    message="找不到要存入作品库的文件，可能已被清理或尚未生成",
+                ).model_dump(),
+                "code": "source_file_unavailable",
+            },
+        )
     except LibraryVersionIncompatibleError as exc:
         return JSONResponse(
             status_code=409,

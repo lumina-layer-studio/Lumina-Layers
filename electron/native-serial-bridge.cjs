@@ -735,9 +735,11 @@ function createNativeSerialBridge({
       authContext,
     });
     if (!auth.ok) {
+      await releaseLeaseRecord(lease, auth.error || "serial_owner_unauthorized", { notify: true });
       return { status: "error", error: auth.error };
     }
     if (!isOwnerStillActiveSync(event, nextOwnerInstanceId)) {
+      await releaseLeaseRecord(lease, "owner_revoked", { notify: true });
       return { status: "error", error: "serial_owner_unauthorized" };
     }
     if (

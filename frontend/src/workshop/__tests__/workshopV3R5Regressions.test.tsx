@@ -8,7 +8,7 @@ import { ensureWorkshopV3Bootstrapped } from "../v3/bootstrap";
 import { BUILTIN_FRAME_FORM_ID, BUILTIN_FRAME_PROVIDER_ID } from "../v3/builtin/frameReferencePlugin";
 import { ConverterWorkshopFormSection } from "../v3/ConverterWorkshopFormSection";
 import { WorkshopPanel } from "../WorkshopPanel";
-import type { V3CatalogResponseDto } from "../v3/HardwareConnectBar";
+import { HardwareConnectBar, type V3CatalogResponseDto } from "../v3/HardwareConnectBar";
 import { DEFAULT_STATE, useConverterStore } from "../../stores/converter";
 import { useProjectSessionStore } from "../../stores/projectSessionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
@@ -885,5 +885,276 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
     expect(writtenChunks).toHaveLength(0);
     expect(useProjectUi.getState().entry).toBeNull();
     expect(useProjectSessionStore.getState().activeProjectId).toBe("flat-copy-forced");
+  });
+
+  it("R6 P1-02: HardwareConnectBar releases probe lease on failed handoffTo and succeeds on immediate retry without serial_all_ports_busy", async () => {
+    const {
+      createNativeSerialBridge,
+      createHostSerialOwnerAuthorizer,
+      createNativeSerialPortPicker,
+      leaseEventChannel,
+    } = nodeRequire("../../../../electron/native-serial-bridge.cjs");
+
+    const leaseListeners = new Map<string, Set<(payload: unknown) => void>>();
+    const fakeSender = Object.assign(new EventEmitter(), {
+      id: 88,
+      send: (channel: string, payload: unknown) => {
+        const set = leaseListeners.get(channel);
+        if (set) {
+          for (const listener of set) listener(payload);
+        }
+      },
+      isDestroyed: () => false,
+    });
+    const fakeEvent = {
+      sender: fakeSender,
+      senderFrame: { url: "http://127.0.0.1:4174/" },
+    };
+
+    class HelloFakeWorkerChild extends EventEmitter {
+      postMessage(msg: { requestId?: string; command?: string; bytes?: Uint8Array }) {
+        if (msg.command === "probe") {
+          queueMicrotask(() =>
+            this.emit("message", {
+              requestId: msg.requestId,
+              command: "probe",
+              ok: true,
+              value: { available: true },
+            }),
+          );
+        } else if (msg.command === "list") {
+          queueMicrotask(() =>
+            this.emit("message", {
+              requestId: msg.requestId,
+              command: "list",
+              ok: true,
+              value: [{ path: "/dev/ttyUSB99", manufacturer: "Lab" }],
+            }),
+          );
+        } else if (msg.command === "open") {
+          queueMicrotask(() =>
+            this.emit("message", { requestId: msg.requestId, command: "open", ok: true }),
+          );
+        } else if (msg.command === "write") {
+          const text = msg.bytes ? new TextDecoder().decode(msg.bytes).trim() : "";
+          queueMicrotask(() => {
+            this.emit("message", { requestId: msg.requestId, command: "write", ok: true });
+            try {
+              const req = JSON.parse(text) as { type?: string; challenge?: string };
+              if (req.type === "hello" && typeof req.challenge === "string") {
+                const ack = `${JSON.stringify({
+                  protocol: "lumina.hardware.hello",
+                  version: 1,
+                  type: "hello_ack",
+                  challenge: req.challenge,
+                  device_model: "lab.box-v1",
+                })}\n`;
+                this.emit("message", {
+                  type: "data",
+                  data: new TextEncoder().encode(ack),
+                });
+              }
+            } catch {
+              // ignore non-JSON writes
+            }
+          });
+        } else if (msg.command === "close") {
+          queueMicrotask(() =>
+            this.emit("message", { requestId: msg.requestId, command: "close", ok: true }),
+          );
+        }
+      }
+      kill() {
+        queueMicrotask(() => this.emit("exit", 0));
+      }
+    }
+
+    const authorizer = createHostSerialOwnerAuthorizer({
+      probeOwnerId: "host.hardware-probe",
+      issueHostOwnerId: true,
+      verifyPluginOwner: async () => ({ ok: true, grantedCapabilities: ["serial"] }),
+    });
+    const picker = createNativeSerialPortPicker({
+      getLang: () => "zh",
+      showMessageBox: async () => ({ response: 0 }),
+    });
+    const bridge = createNativeSerialBridge({
+      isTrustedIpcSender: () => true,
+      authorizeOwner: authorizer.authorizeOwner,
+      pickPort: picker,
+      spawnWorker: () => {
+        const child = new HelloFakeWorkerChild();
+        queueMicrotask(() => child.emit("message", { type: "ready" }));
+        return child;
+      },
+    });
+
+    (window as unknown as { electronAPI?: unknown }).electronAPI = {
+      serial: {
+        status: () => bridge.getStatus(fakeEvent),
+        registerPluginOwner: (payload: { moduleId: string; version: string }) =>
+          authorizer.registerOwner({
+            moduleId: payload.moduleId,
+            version: payload.version,
+            webContentsId: fakeSender.id,
+          }),
+        revokePluginOwner: async (ownerId: string) => {
+          authorizer.revokeOwner(ownerId, { webContentsId: fakeSender.id });
+          await bridge.releaseOwnerByHost(ownerId, "owner_revoked");
+          return { ok: true };
+        },
+        requestProbeLease: () =>
+          bridge.requestLease(fakeEvent, { ownerInstanceId: "host.hardware-probe" }),
+        requestPluginLease: (ownerInstanceId: string) =>
+          bridge.requestLease(fakeEvent, { ownerInstanceId }),
+        open: (handle: string, opts: { baudRate?: number }) =>
+          bridge.openLease(fakeEvent, handle, opts),
+        write: (handle: string, bytes: Uint8Array) =>
+          bridge.writeLease(fakeEvent, handle, new Uint8Array(bytes)),
+        pauseLease: (handle: string) => bridge.pauseLease(fakeEvent, handle),
+        handoff: (handle: string, opts: { nextOwnerInstanceId: string; trailingBytes?: Uint8Array }) =>
+          bridge.handoffLease(fakeEvent, handle, {
+            ...opts,
+            trailingBytes: opts.trailingBytes ? new Uint8Array(opts.trailingBytes) : undefined,
+          }),
+        resumeLease: (handle: string) => bridge.resumeLease(fakeEvent, handle),
+        close: (handle: string) => bridge.closeLease(fakeEvent, handle),
+        releaseProbeLeases: () => bridge.releaseOwnerByHost("host.hardware-probe", "probe_released"),
+        subscribeLease: (handle: string, listener: (payload: unknown) => void) => {
+          const ch = leaseEventChannel(handle);
+          let set = leaseListeners.get(ch);
+          if (!set) {
+            set = new Set();
+            leaseListeners.set(ch, set);
+          }
+          set.add(listener);
+          return () => {
+            set?.delete(listener);
+          };
+        },
+      },
+    };
+
+    const catalogBody: V3CatalogResponseDto = {
+      verified: true,
+      last_verified_at: "2026-12-19T00:00:00Z",
+      host_native_api: "1.0.0",
+      host_lumina_version: "2.0.1",
+      effective_revocations: {},
+      index: {
+        schemaVersion: 3,
+        sequence: 1,
+        modules: [
+          {
+            moduleId: "lab.meter",
+            publisher: "Lab",
+            name: { "zh-CN": "实验室测色仪", "en-US": "Lab Meter" },
+            summary: { "zh-CN": "测试", "en-US": "Test" },
+            versions: [
+              {
+                version: "1.0.0",
+                state: "active",
+                sha256: "a".repeat(64),
+                manifestSha256: "b".repeat(64),
+                platforms: ["darwin", "win32", "linux", "web"],
+                luminaVersion: { min: "2.0.0" },
+                nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
+                reviewScope: ["native-frontend", "hardware-match"],
+                requiredCapabilities: ["ui", "serial"],
+                hardwareMatch: { device_models: ["lab.box-v1"] },
+                revocation: null,
+              },
+            ],
+          },
+        ],
+      },
+      installed: {
+        "lab.meter": {
+          module_id: "lab.meter",
+          version: "1.0.0",
+          source: "registry",
+          enabled: true,
+          intact: true,
+          package_sha256: "a".repeat(64),
+          manifest_sha256: "b".repeat(64),
+        },
+      },
+    };
+
+    globalThis.fetch = vi.fn(async () =>
+      new Response(JSON.stringify(catalogBody), { status: 200 }),
+    ) as typeof fetch;
+
+    const reg = await authorizer.registerOwner({
+      moduleId: "lab.meter",
+      version: "1.0.0",
+      webContentsId: fakeSender.id,
+    });
+    expect(reg.ok).toBe(true);
+    let targetOwnerId = reg.ownerInstanceId;
+    let attempt = 0;
+    let releaseSpyCalls = 0;
+    let handedOffLease: { close: () => Promise<void> } | null = null;
+
+    render(
+      <HardwareConnectBar
+        language="zh"
+        onSelectCandidate={async (_candidate, probe) => {
+          attempt += 1;
+          const origRelease = probe.release;
+          probe.release = async () => {
+            releaseSpyCalls += 1;
+            await origRelease();
+          };
+          if (attempt === 1) {
+            // Revoke right before handoffTo so handoff fails with serial_owner_unauthorized.
+            authorizer.revokeOwner(targetOwnerId, { webContentsId: fakeSender.id });
+            await probe.handoffTo(targetOwnerId);
+            return { message: "unexpected" };
+          }
+          handedOffLease = await probe.handoffTo(targetOwnerId);
+          return { message: "移交成功" };
+        }}
+      />,
+    );
+
+    const identifyBtn = await screen.findByRole("button", { name: /连接 \/ 识别测色硬件/ });
+    await waitFor(() => expect(identifyBtn).not.toBeDisabled());
+
+    // Round 1: identify succeeds, candidate click triggers handoffTo which fails due to revocation.
+    fireEvent.click(identifyBtn);
+    const connectBtn1 = await screen.findByRole("button", { name: "直接连接" });
+    fireEvent.click(connectBtn1);
+
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toContain("serial_owner_unauthorized"),
+    );
+    expect(releaseSpyCalls).toBe(1);
+    expect((await bridge.getStatus(fakeEvent)).activeLeaseCount).toBe(0);
+    expect(screen.queryByRole("button", { name: "结束当前连接" })).toBeNull();
+    await waitFor(() => expect(identifyBtn).not.toBeDisabled());
+
+    // Round 2: re-register owner and immediately retry identify + handoff (no 15s wait, no serial_all_ports_busy).
+    const reg2 = await authorizer.registerOwner({
+      moduleId: "lab.meter",
+      version: "1.0.0",
+      webContentsId: fakeSender.id,
+    });
+    expect(reg2.ok).toBe(true);
+    targetOwnerId = reg2.ownerInstanceId;
+
+    fireEvent.click(identifyBtn);
+    const connectBtn2 = await screen.findByRole("button", { name: "直接连接" });
+    expect(screen.queryByRole("status")?.textContent ?? "").not.toContain("serial_all_ports_busy");
+    fireEvent.click(connectBtn2);
+
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toContain("移交成功"),
+    );
+    expect((await bridge.getStatus(fakeEvent)).activeLeaseCount).toBe(1);
+    expect(handedOffLease).not.toBeNull();
+    await handedOffLease!.close();
+    expect((await bridge.getStatus(fakeEvent)).activeLeaseCount).toBe(0);
+    await bridge.dispose();
   });
 });

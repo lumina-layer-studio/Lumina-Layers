@@ -210,23 +210,32 @@ test("enforces real mainFrame IPC check, scoped lease channels, owner auth, and 
   assert.equal(opened.status, "ok");
   assert.equal(openCount, 1);
 
-  // Unauthorized handoff target rejected
+  // Unauthorized handoff target rejected AND immediately releases the host probe lease
   const badHandoff = await bridge.handoffLease(event, leased.leaseHandle, {
     nextOwnerInstanceId: "plugin:unconfirmed",
   });
   assert.equal(badHandoff.status, "error");
   assert.equal(badHandoff.error, "serial_owner_unauthorized");
+  assert.equal((await bridge.getStatus(event)).activeLeaseCount, 0);
+  assert.equal(closeCount, 1);
+
+  // Re-acquire and open a fresh probe lease for the valid fast-handoff check
+  const leased2 = await bridge.requestLease(event, { ownerInstanceId: "probe:session-1" });
+  assert.equal(leased2.status, "leased");
+  const opened2 = await bridge.openLease(event, leased2.leaseHandle, { baudRate: 115200 });
+  assert.equal(opened2.status, "ok");
+  assert.equal(openCount, 2);
 
   // Atomic fast-handoff buffers trailingBytes + bytes arriving BEFORE resumeLease
   const trailing = new TextEncoder().encode("abc");
-  const handed = await bridge.handoffLease(event, leased.leaseHandle, {
+  const handed = await bridge.handoffLease(event, leased2.leaseHandle, {
     nextOwnerInstanceId: "plugin:example.reader@1.0.0#g1",
     trailingBytes: trailing,
   });
   assert.equal(handed.status, "ok");
-  assert.notEqual(handed.leaseHandle, leased.leaseHandle);
-  assert.equal(openCount, 1);
-  assert.equal(closeCount, 0);
+  assert.notEqual(handed.leaseHandle, leased2.leaseHandle);
+  assert.equal(openCount, 2);
+  assert.equal(closeCount, 1);
 
   // Nothing emitted yet before new owner subscribes and calls resumeLease
   const scopedChannel = leaseEventChannel(handed.leaseHandle);
@@ -252,7 +261,7 @@ test("enforces real mainFrame IPC check, scoped lease channels, owner auth, and 
   }
 
   // Old probe handle is immediately invalid
-  const staleWrite = await bridge.writeLease(event, leased.leaseHandle, new Uint8Array([65]));
+  const staleWrite = await bridge.writeLease(event, leased2.leaseHandle, new Uint8Array([65]));
   assert.equal(staleWrite.status, "error");
   assert.equal(staleWrite.error, "invalid_lease");
 
@@ -263,7 +272,7 @@ test("enforces real mainFrame IPC check, scoped lease channels, owner auth, and 
 
   const closed = await bridge.closeLease(event, handed.leaseHandle);
   assert.equal(closed.status, "ok");
-  assert.equal(closeCount, 1);
+  assert.equal(closeCount, 2);
   await bridge.dispose();
 });
 
@@ -585,8 +594,9 @@ test("R3 P1-02: fails closed without authorizeOwner and enforces host serial own
   });
   assert.equal(deniedHandoff.status, "error");
   assert.equal(deniedHandoff.error, "serial_owner_unauthorized");
+  assert.equal((await bridge.getStatus(event)).activeLeaseCount, 0);
 
-  // Registering verified plugin with serial capability enables handoff
+  // Registering verified plugin with serial capability enables handoff on a fresh probe lease
   const reg = await authorizer.registerOwner({
     ownerInstanceId: "registry:lab.meter@1.0.0#g1",
     moduleId: "lab.meter",
@@ -595,7 +605,11 @@ test("R3 P1-02: fails closed without authorizeOwner and enforces host serial own
   });
   assert.equal(reg.ok, true);
 
-  const okHandoff = await bridge.handoffLease(event, probeLease.leaseHandle, {
+  const probeLease2 = await bridge.requestLease(event, { ownerInstanceId: "host.hardware-probe" });
+  assert.equal(probeLease2.status, "leased");
+  assert.equal((await bridge.openLease(event, probeLease2.leaseHandle)).status, "ok");
+
+  const okHandoff = await bridge.handoffLease(event, probeLease2.leaseHandle, {
     nextOwnerInstanceId: "registry:lab.meter@1.0.0#g1",
   });
   assert.equal(okHandoff.status, "ok");
@@ -1116,7 +1130,22 @@ test("R6 P1-02: revoking owner while async catalog re-verification is pending bl
   assert.equal(handoffRes.leaseHandle, undefined);
   assert.equal(workerCommands.includes("write"), false);
 
-  await bridge.closeLease(event, probeLease.leaseHandle);
+  // Immediately upon aborted handoff return (NO manual closeLease!), lease must be released:
+  // activeLeaseCount === 0, stale host probe handle cannot write, and port can be reselected immediately.
+  assert.equal((await bridge.getStatus(event)).activeLeaseCount, 0);
+  const staleProbeWrite = await bridge.writeLease(
+    event,
+    probeLease.leaseHandle,
+    new Uint8Array([0x01, 0x02, 0x03]),
+  );
+  assert.equal(staleProbeWrite.status, "error");
+  assert.equal(staleProbeWrite.error, "invalid_lease");
+  assert.equal(workerCommands.includes("write"), false);
+
+  const immediateReselect = await bridge.requestLease(event, { ownerInstanceId: "host.hardware-probe" });
+  assert.equal(immediateReselect.status, "leased");
+  assert.equal((await bridge.getStatus(event)).activeLeaseCount, 1);
+  await bridge.closeLease(event, immediateReselect.leaseHandle);
   assert.equal((await bridge.getStatus(event)).activeLeaseCount, 0);
   await bridge.dispose();
 });

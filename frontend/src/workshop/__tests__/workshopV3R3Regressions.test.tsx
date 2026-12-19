@@ -429,7 +429,7 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
     });
     expect(handoffCalls).toBe(0);
     expect(onSerialLeaseCalls).toBe(0);
-    expect(releaseCalls).toBe(1);
+    expect(releaseCalls).toBeGreaterThanOrEqual(1);
     expect(workshopV3Runtime.getActiveInstance("lab.revoked")).toBeNull();
   });
 

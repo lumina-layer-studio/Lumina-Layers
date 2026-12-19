@@ -634,7 +634,12 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
                       setStatusMessage(res.message);
                     }
                   })
-                  .catch((err: unknown) => {
+                  .catch(async (err: unknown) => {
+                    try {
+                      await probeResult.release();
+                    } catch {
+                      // Best-effort cleanup so failed handoff never leaves the probe lease occupied.
+                    }
                     setProbeResult(null);
                     setCandidates([]);
                     setStatusMessage(

@@ -875,21 +875,20 @@ class PreparedMaterialArchive:
                 material_access.publish_material(publication_dir, destination_dir)
                 created_material_dirs.append(destination_dir)
                 if package is not None:
-                    if selected_material_id:
-                        if selected_display:
-                            package = {**package, "display": {**filament_display(package.get("display")), **filament_display(selected_display)}}
-                        incoming_policy = (
-                            dict(selected_policy)
-                            if isinstance(selected_policy, Mapping)
-                            else {}
+                    if selected_material_id and selected_display:
+                        package = {**package, "display": {**filament_display(package.get("display")), **filament_display(selected_display)}}
+                    incoming_policy = (
+                        dict(selected_policy)
+                        if isinstance(selected_policy, Mapping)
+                        else {}
+                    )
+                    if selected_channel and "channel" not in incoming_policy:
+                        incoming_policy["channel"] = selected_channel
+                    if incoming_policy:
+                        package = material_sync._merge_profile_export_policy_monotonic(
+                            package,
+                            incoming_policy,
                         )
-                        if selected_channel and "channel" not in incoming_policy:
-                            incoming_policy["channel"] = selected_channel
-                        if incoming_policy:
-                            package = material_sync._merge_profile_export_policy_monotonic(
-                                package,
-                                incoming_policy,
-                            )
                     installed_packages.append((package, destination_dir))
                 imported_materials.append(
                     _material_summary_from_saved_archive(

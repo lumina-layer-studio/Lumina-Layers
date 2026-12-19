@@ -239,6 +239,8 @@ def run(ctx: dict) -> dict:
                     )
                 )
                 _lumina_metadata_kwargs["embed_lumina_materials_metadata"] = True
+                _lumina_metadata_kwargs["lumina_materials_dir"] = ctx.get("materials_dir")
+                _lumina_metadata_kwargs["lumina_materials_live_verify"] = True
             else:
                 _lumina_metadata_kwargs["embed_lumina_materials_metadata"] = False
 

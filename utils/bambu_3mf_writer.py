@@ -8,6 +8,7 @@ FatCat 合成原生项目元数据，Neroued 将几何与元数据单次写包�
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, replace
 from datetime import date
 import io
@@ -1077,7 +1078,9 @@ class Slicer3MFWriter:
         embed_lumina_materials_metadata: bool = True,
         include_private_material_profiles: bool = False,
         lumina_materials_mode: str = "planar_single_plate",
-    ):
+        lumina_materials_dir: str | None = None,
+        lumina_materials_live_verify: bool = False,
+    ) -> None:
         """Initialize a writer for an exact native target or saved user project.
         初始化使用精确原生目标或已保存用户项目的 3MF 写入器。
 
@@ -1151,6 +1154,10 @@ class Slicer3MFWriter:
         )
         self.include_private_material_profiles = bool(include_private_material_profiles)
         self.lumina_materials_mode = str(lumina_materials_mode or "planar_single_plate")
+        self.lumina_materials_dir = lumina_materials_dir
+        self.lumina_materials_live_verify = bool(
+            lumina_materials_live_verify or lumina_materials_dir is not None
+        )
         self.last_lumina_materials_status: dict[str, Any] | None = None
         if self.embed_lumina_materials_metadata and material_export_identities is not None:
             pairs = (
@@ -1541,11 +1548,47 @@ class Slicer3MFWriter:
             raise RuntimeError(
                 "Fat Cat C++ model composer returned no root model metadata"
             )
-        _apply_root_model_metadata(builder, root_model)
-        _apply_metadata_components(builder, model_metadata, fatcat_resource_bytes)
+        if (
+            self.embed_lumina_materials_metadata
+            and not self.enable_relief
+            and self._material_export_identities
+            and self.lumina_materials_live_verify
+        ):
+            from config import MATERIALS_DIR
+            from core.material_lut_synthesis import refresh_material_export_identity_live
+            from core.single_stage.material_sync import _MaterialSyncRefreshFileLock
 
-        # geometry retains every zero-copy array through the final native write.
-        self._write_document(builder)
+            lock_root = Path(self.lumina_materials_dir or MATERIALS_DIR)
+            lock_cm = (
+                _MaterialSyncRefreshFileLock(lock_root)
+                if lock_root.is_dir()
+                else contextlib.nullcontext()
+            )
+            with lock_cm:
+                self._material_export_identities = {
+                    slot_name: refresh_material_export_identity_live(
+                        identity,
+                        materials_dir=self.lumina_materials_dir,
+                    )
+                    for slot_name, identity in self._material_export_identities.items()
+                }
+                self._build_and_attach_lumina_materials_metadata(
+                    model_metadata=model_metadata,
+                    project_settings=project.settings,
+                    material_palette=material_palette,
+                    replace_existing=True,
+                )
+                _apply_root_model_metadata(builder, root_model)
+                _apply_metadata_components(builder, model_metadata, fatcat_resource_bytes)
+
+                # geometry retains every zero-copy array through the final native write.
+                self._write_document(builder)
+        else:
+            _apply_root_model_metadata(builder, root_model)
+            _apply_metadata_components(builder, model_metadata, fatcat_resource_bytes)
+
+            # geometry retains every zero-copy array through the final native write.
+            self._write_document(builder)
 
         log.debug(
             "Bambu 3MF export completed",
@@ -1566,6 +1609,34 @@ class Slicer3MFWriter:
         material_palette: list[tuple[str, tuple[int, int, int]]],
     ) -> None:
         """Build and attach Metadata/lumina_materials.json v2 for single-plate planar exports."""
+        self._build_and_attach_lumina_materials_metadata(
+            model_metadata=model_metadata,
+            project_settings=project_settings,
+            material_palette=material_palette,
+            replace_existing=False,
+        )
+
+    def _build_and_attach_lumina_materials_metadata(
+        self,
+        *,
+        model_metadata: dict[str, Any],
+        project_settings: Mapping[str, Any],
+        material_palette: list[tuple[str, tuple[int, int, int]]],
+        replace_existing: bool = False,
+    ) -> None:
+        """Build and attach (or atomically replace) Metadata/lumina_materials.json v2."""
+        if replace_existing:
+            parts = model_metadata.get("parts")
+            if isinstance(parts, list):
+                model_metadata["parts"] = [
+                    part
+                    for part in parts
+                    if not (
+                        isinstance(part, Mapping)
+                        and str(part.get("path") or "").lstrip("/").lower()
+                        == LUMINA_MATERIALS_PART_PATH.lower()
+                    )
+                ]
         if (
             not self.embed_lumina_materials_metadata
             or self.enable_relief
@@ -2496,6 +2567,26 @@ def _register_material_identity(
             f"{existing.identity_fingerprint()} vs {identity.identity_fingerprint()}"
         )
 
+    merged_denied = bool(existing.profile_export_denied or identity.profile_export_denied)
+    merged_allow = bool(
+        not merged_denied
+        and existing.allow_profile_export
+        and identity.allow_profile_export
+    )
+    if merged_denied or existing.profile is None or identity.profile is None:
+        merged_profile = None
+    else:
+        merged_profile = existing.profile
+    registry[material_name] = replace(
+        existing,
+        profile=merged_profile,
+        allow_profile_export=merged_allow,
+        profile_export_denied=merged_denied,
+        profile_disabled_reason=(
+            existing.profile_disabled_reason or identity.profile_disabled_reason
+        ),
+    )
+
 
 def _determine_native_slot_count(project_settings: Mapping[str, Any]) -> int:
     """Return the final native slot count from finalized project_settings arrays."""
@@ -2809,7 +2900,9 @@ def export_scene_with_slicer_metadata(
     embed_lumina_materials_metadata: bool = True,
     include_private_material_profiles: bool = False,
     lumina_materials_mode: str = "planar_single_plate",
-):
+    lumina_materials_dir: str | None = None,
+    lumina_materials_live_verify: bool = False,
+) -> str:
     """Export a Trimesh scene as the selected slicer's native 3MF project.
     将 Trimesh 场景导出为所选切片软件的原生 3MF 工程。
 
@@ -2974,6 +3067,8 @@ def export_scene_with_slicer_metadata(
         ),
         include_private_material_profiles=include_private_material_profiles,
         lumina_materials_mode=lumina_materials_mode,
+        lumina_materials_dir=lumina_materials_dir,
+        lumina_materials_live_verify=lumina_materials_live_verify,
     )
     if resolved_project_slot_names:
         writer._set_project_palette(resolved_project_slot_names, preview_colors, source_slot_indices)

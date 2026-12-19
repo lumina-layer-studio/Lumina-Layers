@@ -75,9 +75,10 @@ def _validate_v1_structure(obj: dict[str, Any]) -> None:
 def _encode_validated_document(doc: LuminaMaterialsDocument) -> tuple[LuminaMaterialsDocument, bytes]:
     payload = serialize_v2_document_dict(doc)
     validated = validate_v2_document_dict(payload)
+    canonical_payload = serialize_v2_document_dict(validated)
     try:
         encoded = json.dumps(
-            payload,
+            canonical_payload,
             ensure_ascii=False,
             separators=(",", ":"),
             allow_nan=False,

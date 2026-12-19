@@ -561,7 +561,7 @@ def convert_image_to_3d(
         "material_source": material_source,
         "selected_materials": selected_materials,
         "selected_material_revisions": selected_material_revisions,
-        "embed_lumina_materials_metadata": bool(embed_lumina_materials_metadata),
+        "embed_lumina_materials_metadata": embed_lumina_materials_metadata,
         "materials_dir": materials_dir,
         "material_backing_material_dir_name": material_backing_material_dir_name,
         "workshop_form_plan": workshop_form_plan,

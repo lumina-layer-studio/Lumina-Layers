@@ -121,12 +121,14 @@ def _parse_material_sync_index_bytes(raw_bytes: bytes | None) -> tuple[dict[str,
         return _empty_material_sync_index(), "invalid"
     if not isinstance(index, dict):
         return _empty_material_sync_index(), "invalid"
+    for mapping_key in ("registries", "installed", "revisions", "local_overrides", "catalog_validators"):
+        value = index.get(mapping_key)
+        if value is not None and not isinstance(value, dict):
+            return _empty_material_sync_index(), "invalid"
     index.setdefault("schema_version", _MATERIAL_SYNC_INDEX_SCHEMA_VERSION)
-    index.setdefault("registries", {})
-    index.setdefault("installed", {})
-    index.setdefault("revisions", {})
-    index.setdefault("local_overrides", {})
-    index.setdefault("catalog_validators", {})
+    for mapping_key in ("registries", "installed", "revisions", "local_overrides", "catalog_validators"):
+        if index.get(mapping_key) is None:
+            index[mapping_key] = {}
     return index, "ready"
 
 
@@ -1101,6 +1103,8 @@ def _record_material_sync_entries(
                     _extract_profile_export_policy(previous_entry),
                     allow_channel_override=False,
                 )
+            if has_explicit_profile_export_denial(next_entry):
+                next_entry["verified_public_catalog"] = False
 
             trusted_pkg_sha = cleaned_verified_sha
             if not trusted_pkg_sha and is_verified_catalog and source == "registry_adopted":

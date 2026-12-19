@@ -140,20 +140,32 @@ def _material_archive_state(
         st = sync_index_path.stat()
         raw_index = sync_index_path.read_bytes()
         states.append(
-            ("_sync/index.json", st.st_mtime_ns, st.st_size, hashlib.sha256(raw_index).digest(), raw_index)
+            (
+                "_sync/index.json",
+                "ready",
+                st.st_mtime_ns,
+                st.st_size,
+                hashlib.sha256(raw_index).digest(),
+                raw_index,
+            )
         )
+    except FileNotFoundError:
+        states.append(("_sync/index.json", "missing"))
     except OSError:
-        states.append(("_sync/index.json", None))
+        states.append(("_sync/index.json", "invalid"))
     return tuple(states)
 
 
-def _sync_index_bytes_from_materials_key(key: tuple) -> bytes | None:
-    """Return the exact ``_sync/index.json`` raw bytes (or ``None`` if absent) captured in ``key``."""
+def _sync_index_bytes_from_materials_key(key: tuple) -> object:
+    """Return ``_sync/index.json`` raw bytes, ``None`` if missing, or ``_SYNC_INDEX_INVALID`` on read error."""
     archive_state = key[3] if len(key) >= 4 and isinstance(key[3], tuple) else ()
     for entry in archive_state:
-        if isinstance(entry, tuple) and entry and entry[0] == "_sync/index.json":
-            if len(entry) >= 5 and isinstance(entry[4], bytes):
-                return entry[4]
+        if isinstance(entry, tuple) and len(entry) >= 2 and entry[0] == "_sync/index.json":
+            state = entry[1]
+            if state == "ready" and len(entry) >= 6 and isinstance(entry[5], bytes):
+                return entry[5]
+            if state == "invalid":
+                return _material_lut_synthesis._SYNC_INDEX_INVALID
             return None
     return None
 
@@ -254,7 +266,11 @@ def load_materials(
             include_profile_snapshot=include_profile_snapshot,
         )
     )
-    if use_cache and key is not None:
+    sync_index_token = (
+        _sync_index_bytes_from_materials_key(key) if key is not None else None
+    )
+    sync_index_invalid = sync_index_token is _material_lut_synthesis._SYNC_INDEX_INVALID
+    if use_cache and key is not None and not sync_index_invalid:
         with _materials_lock:
             cached = _materials_memo.get(key)
         if cached is not None:
@@ -266,7 +282,7 @@ def load_materials(
         if not include_profile_snapshot:
             load_kwargs["include_profile_snapshot"] = False
         if key is not None and _loader_accepts_sync_index_bytes(load_fn):
-            load_kwargs["sync_index_bytes"] = _sync_index_bytes_from_materials_key(key)
+            load_kwargs["sync_index_bytes"] = sync_index_token
         loaded = load_fn(directory_names, **load_kwargs)
     except FileNotFoundError as exc:
         raise MaterialArchiveUnavailableError(
@@ -275,7 +291,7 @@ def load_materials(
     except ValueError as exc:
         raise MaterialArchiveUnavailableError(str(exc)) from exc
 
-    if key is None:
+    if key is None or sync_index_invalid:
         return loaded
     post_key = _materials_key(
         directory_names,

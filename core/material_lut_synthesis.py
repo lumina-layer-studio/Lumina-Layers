@@ -303,6 +303,7 @@ def _extract_optional_black_c0(stage_a: Any) -> tuple[float, float, float] | Non
 
 
 _SYNC_INDEX_UNSET = object()
+_SYNC_INDEX_INVALID = object()
 
 
 def _dir_fs_identity(path: Path | None) -> tuple[int, int] | None:
@@ -600,21 +601,29 @@ def _resolve_material_export_identity(
     target_fs_id = _dir_fs_identity(material_dir)
 
     sync_index: dict[str, Any] = {}
-    if (
-        (content_hash is not None and (normalized_dir is not None or target_fs_id is not None))
-        or local_mid is not None
-        or bool(policy_material_ids)
-    ):
-        if sync_index_bytes is _SYNC_INDEX_UNSET:
-            sync_index = material_sync._load_material_sync_index(root)
-        else:
-            sync_index, _ = material_sync._parse_material_sync_index_bytes(
-                sync_index_bytes if isinstance(sync_index_bytes, bytes) else None
-            )
+    sync_index_state = "missing"
+    if sync_index_bytes is _SYNC_INDEX_INVALID:
+        sync_index_state = "invalid"
+    elif sync_index_bytes is _SYNC_INDEX_UNSET:
+        sync_index, sync_index_state = material_sync._load_material_sync_index_with_state(root)
+    else:
+        sync_index, sync_index_state = material_sync._parse_material_sync_index_bytes(
+            sync_index_bytes if isinstance(sync_index_bytes, bytes) else None
+        )
+    sync_index_invalid = sync_index_state == "invalid"
 
     # 1. Independent monotonic denial aggregation across ALL related sync records
     # (never gated on candidate uniqueness or skipped when local IDs are present/invalid).
-    if isinstance(sync_index, dict) and sync_index:
+    if (
+        not sync_index_invalid
+        and isinstance(sync_index, dict)
+        and sync_index
+        and (
+            (content_hash is not None and (normalized_dir is not None or target_fs_id is not None))
+            or local_mid is not None
+            or bool(policy_material_ids)
+        )
+    ):
         related_sync_entries, _id_matched, _sig_matched = _collect_sync_denial_entries(
             sync_index,
             root=root,
@@ -833,6 +842,7 @@ def _resolve_material_export_identity(
     explicit_deny = sync_explicit_deny or archive_explicit_deny
     explicit_share = bool(
         not explicit_deny
+        and not sync_index_invalid
         and (
             archive.get("allow_3mf_profile_export") is True
             or archive.get("public") is True
@@ -840,9 +850,14 @@ def _resolve_material_export_identity(
     )
     allow_profile_export = bool(
         not explicit_deny
+        and not sync_index_invalid
         and not has_ambiguous_multi_channel
         and (is_public_catalog or explicit_share)
     )
+    if sync_index_invalid:
+        profile = None
+        if profile_disabled_reason is None:
+            profile_disabled_reason = "sync_index_invalid"
 
     # Only use explicit safe material_name from archive; never fall back to directory path.
     raw_archive_name = archive.get("material_name")
@@ -1103,10 +1118,16 @@ def refresh_material_export_identity_live(
     # flags and policy-only candidate material_ids (even when explicit archive IDs are invalid
     # for 3MF ref emission).
     live_policy_material_ids: tuple[str, ...] = ()
+    live_archive_invalid = False
     if material_dir is not None:
+        archive_path = material_dir / "material.json"
         try:
-            archive_path = material_dir / "material.json"
-            if archive_path.is_file():
+            archive_exists = archive_path.is_file()
+        except OSError:
+            archive_exists = False
+            live_archive_invalid = True
+        if archive_exists:
+            try:
                 archive = material_files._load_json_object(
                     archive_path,
                     "Material archive unreadable during live permission re-check",
@@ -1121,13 +1142,27 @@ def refresh_material_export_identity_live(
                         or archive.get("public") is True
                     )
                 )
-        except (FileNotFoundError, OSError, ValueError):
-            pass
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError):
+                live_archive_invalid = True
 
-    # 2. Re-read live sync index from disk and aggregate ALL related records by BOTH
-    # (physical_dir, content_hash) AND (material_id, revision_id) / policy material_ids without mutual exclusion.
-    sync_index = material_sync._load_material_sync_index(root)
-    if isinstance(sync_index, dict):
+    # 2. Re-read live sync index from disk preserving missing / invalid / ready states,
+    # and aggregate ALL related records by BOTH (physical_dir, content_hash) AND
+    # (material_id, revision_id) / policy material_ids without mutual exclusion.
+    sync_index, sync_index_state = material_sync._load_material_sync_index_with_state(root)
+    if sync_index_state == "invalid" or live_archive_invalid:
+        return replace(
+            identity,
+            allow_profile_export=False,
+            profile_export_denied=bool(identity.profile_export_denied or live_archive_deny),
+            profile=None,
+            profile_disabled_reason=(
+                identity.profile_disabled_reason
+                or ("sync_index_invalid" if sync_index_state == "invalid" else "archive_invalid")
+            ),
+        )
+    if sync_index_state == "ready" and isinstance(sync_index, dict):
         all_related, id_matched, sig_matched = _collect_sync_denial_entries(
             sync_index,
             root=root,

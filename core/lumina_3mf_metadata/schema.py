@@ -729,10 +729,14 @@ def serialize_v2_document_dict(doc: LuminaMaterialsDocument) -> dict[str, Any]:
     serialized_slots: list[dict[str, Any]] = []
     for idx, slot in enumerate(doc.slots):
         slot_path = f"slots[{idx}]"
+        native_dict = slot.native.to_dict()
+        for native_text_key in ("filament_type", "filament_settings_id", "filament_ids"):
+            if native_text_key in native_dict and isinstance(native_dict[native_text_key], str):
+                native_dict[native_text_key] = normalize_nfc(native_dict[native_text_key])
         slot_obj: dict[str, Any] = {
             "slot_1based": slot.slot_1based,
             "role": slot.role,
-            "native": slot.native.to_dict(),
+            "native": native_dict,
         }
         if slot.ref is not None:
             ref_obj: dict[str, Any] = {

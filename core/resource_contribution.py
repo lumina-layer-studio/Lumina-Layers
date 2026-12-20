@@ -6,7 +6,9 @@ from dataclasses import dataclass
 import hashlib
 import io
 import json
+from math import isfinite
 from pathlib import Path, PureWindowsPath
+import re
 from typing import Any, Literal
 import zipfile
 
@@ -52,14 +54,34 @@ class PreparedContribution:
                 "bytes": sum(len(value) for value in self.files.values())}
 
 
+_LOCAL_PATH_PATTERN = re.compile(
+    r"(^|[\s'\"(\[])((?:/[^\s'\")\]])|~/|file:|[A-Za-z]:\\|\.\./|\.\.\\)"
+)
+
+
+def _contains_local_path(text: str) -> bool:
+    return bool(
+        text.startswith(("/", "~/", "file:", "../", "..\\"))
+        or PureWindowsPath(text).drive
+        or _LOCAL_PATH_PATTERN.search(text)
+    )
+
+
 def _public_calibration(value: Any) -> Any:
     """Device extensions inside otherwise public summaries may contain local evidence."""
     if isinstance(value, dict):
-        return {key: _public_calibration(item) for key, item in value.items()
-                if key not in {"calibration_ref", "path"} and not key.endswith("_path")}
+        cleaned = {}
+        for key, item in value.items():
+            if key in {"calibration_ref", "path"} or key.endswith("_path"):
+                continue
+            if key == "warnings" and isinstance(item, list):
+                cleaned[key] = [w for w in item if isinstance(w, str) and not _contains_local_path(w)]
+                continue
+            cleaned[key] = _public_calibration(item)
+        return cleaned
     if isinstance(value, list):
         return [_public_calibration(item) for item in value]
-    if isinstance(value, str) and (value.startswith(("/", "~/", "file:")) or PureWindowsPath(value).drive):
+    if isinstance(value, str) and _contains_local_path(value):
         return None
     return value
 
@@ -103,9 +125,17 @@ def prepare_contribution(kind: ResourceKind, key: str) -> PreparedContribution:
         ) if field in params.get("meta", {})}
         # Geometry is needed to reproduce model previews; file provenance is not.
         public_params["source"] = {"spec": params.get("source", {}).get("spec", {})}
+        raw_layer_height = archive.get("material_summary", {}).get("layer_height_mm")
+        layer_height_mm = (
+            float(raw_layer_height)
+            if not isinstance(raw_layer_height, bool)
+            and isinstance(raw_layer_height, (int, float))
+            and isfinite(raw_layer_height)
+            else None
+        )
         return PreparedContribution(kind, key, sha(archive_bytes + b"\0" + params_bytes), display,
                                     {"material_schema_version": str(archive.get("schema_version", "1.1")),
-                                     "layer_height_mm": archive.get("material_summary", {}).get("layer_height_mm")},
+                                     "layer_height_mm": layer_height_mm},
                                     {"material.json": json_bytes(_public_calibration(public_archive)),
                                      "stage_A_parameters.json": json_bytes(_public_calibration(public_params))})
     path_value = LUTManager.get_lut_path(key)

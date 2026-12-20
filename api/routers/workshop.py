@@ -2590,18 +2590,18 @@ def workshop_v3_backings() -> dict[str, object]:
 
 
 @router.get("/v3/measurements/inbox")
-def workshop_v3_measurement_inbox() -> dict[str, object]:
-    return {"records": measurement_store.list_measurements("inbox")}
+def workshop_v3_measurement_inbox(source_scope_prefix: str | None = None) -> dict[str, object]:
+    return {"records": measurement_store.list_measurements("inbox", source_scope_prefix=source_scope_prefix)}
 
 
 @router.get("/v3/recipe-validations")
-def workshop_v3_recipe_validations() -> dict[str, object]:
-    return {"records": measurement_store.list_measurements("recipe_validation")}
+def workshop_v3_recipe_validations(source_scope_prefix: str | None = None) -> dict[str, object]:
+    return {"records": measurement_store.list_measurements("recipe_validation", source_scope_prefix=source_scope_prefix)}
 
 
 @router.get("/v3/measurements/conflicts")
-def workshop_v3_measurement_conflicts() -> dict[str, object]:
-    return {"records": measurement_store.list_measurements("conflicts")}
+def workshop_v3_measurement_conflicts(source_scope_prefix: str | None = None) -> dict[str, object]:
+    return {"records": measurement_store.list_measurements("conflicts", source_scope_prefix=source_scope_prefix)}
 
 
 def _v3_materials_root() -> Path:

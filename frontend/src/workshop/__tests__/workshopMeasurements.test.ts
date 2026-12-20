@@ -32,14 +32,20 @@ describe("measurement delivery", () => {
 
   it("keeps unexpected responses out of the acknowledgement path", async () => {
     const host = createHost(async () => Response.json({ detail: "Invalid unit" }, { status: 422 }));
-    await expect(host.api.materials.submitMeasurement(capture)).rejects.toThrow("422");
+    await expect(host.api.materials.submitMeasurement(capture)).rejects.toThrow("Invalid unit");
     const stale = createHost(async () => Response.json({
       source_scope: "meter.1", op_id: "41", status: "stored", record_id: "1", revision: "v1", payload_hash: "abc",
     }));
     await expect(stale.api.materials.submitMeasurement(capture)).rejects.toThrow("submission failed");
+    const incompleteConflict = createHost(async () => Response.json({
+      source_scope: "meter.1", op_id: "42", status: "conflict", payload_hash: "abc",
+    }, { status: 409 }));
+    await expect(incompleteConflict.api.materials.submitMeasurement(capture)).rejects.toThrow("409");
+    const foreignScope = createHost(async () => Response.json({}));
+    await expect(foreignScope.api.materials.submitMeasurement({ ...capture, source_scope: "other.1" })).rejects.toThrow("source_scope");
   });
 
-  it("checks every query and submission before using the transport", async () => {
+  it("checks every query and submission before and after transport", async () => {
     const fetchImpl = vi.fn(async () => Response.json({ backings: ["v1"], records: ["data"] }));
     const host = createHost(fetchImpl);
     const api = host.api.materials;
@@ -47,9 +53,16 @@ describe("measurement delivery", () => {
     await expect(api.listInbox()).resolves.toEqual(["data"]);
     await expect(api.listRecipeValidations()).resolves.toEqual(["data"]);
     await expect(api.listConflicts()).resolves.toEqual(["data"]);
-    for (const path of ["backings", "measurements/inbox", "recipe-validations", "measurements/conflicts"]) {
-      expect(fetchImpl).toHaveBeenCalledWith(`/test/v3/${path}`, { method: "GET" });
+    expect(fetchImpl).toHaveBeenCalledWith("/test/v3/backings", { method: "GET" });
+    for (const path of ["measurements/inbox", "recipe-validations", "measurements/conflicts"]) {
+      expect(fetchImpl).toHaveBeenCalledWith(`/test/v3/${path}?source_scope_prefix=meter`, { method: "GET" });
     }
+    let resolveDelayed!: (r: Response) => void;
+    const delayedHost = createHost(() => new Promise<Response>((r) => { resolveDelayed = r; }));
+    const inFlight = delayedHost.api.materials.listInbox();
+    delayedHost.revokePermissionsAndRegistrations();
+    resolveDelayed(Response.json({ records: ["secret"] }));
+    await expect(inFlight).rejects.toThrow(/revoked/);
     host.revokePermissionsAndRegistrations();
     for (const blocked of [api, createHost(fetchImpl, []).api.materials]) {
       await expect(blocked.submitMeasurement(capture)).rejects.toThrow(/revoked|not granted/);

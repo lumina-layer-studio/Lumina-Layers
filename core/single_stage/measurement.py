@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import datetime
+from math import isfinite
+from pathlib import PureWindowsPath
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -56,10 +58,17 @@ class BackingSnapshot(BackingVersion):
     reflectance_ratio: Readings
 
     def public_fields(self) -> dict[str, Any]:
+        optics = self.optics.model_dump(include=set(Optics.model_fields), exclude_unset=True)
+        ref = optics.get("response_curve_ref")
+        if isinstance(ref, str) and (
+            ref.startswith(("/", "~/", "file:", "../", "..\\"))
+            or PureWindowsPath(ref).drive
+        ):
+            optics.pop("response_curve_ref", None)
         return {
             "id": self.id, "revision": self.revision, "side": self.side,
             "thickness_mm": self.thickness_mm, "reflectance_ratio": self.reflectance_ratio,
-            "optics": self.optics.model_dump(include=set(Optics.model_fields), exclude_unset=True),
+            "optics": optics,
         }
 
     @model_validator(mode="after")
@@ -120,6 +129,7 @@ class Measurement(_Fields):
     substrate: Text | dict[str, Any] | None = None
     measured_lab: Lab | None = None
     prediction: _Prediction | None = None
+    allow_source_override: bool = False
 
     @property
     def target(self) -> str:
@@ -130,6 +140,25 @@ class Measurement(_Fields):
         datetime.fromisoformat(self.captured_at)
         if not self.observations and not self.fitted:
             raise ValueError("Expected observations or fitted")
+        if self.fitted is not None:
+            has_params = isinstance(self.fitted.get("parameters"), dict)
+            has_ekc = all(key in self.fitted for key in ("E", "k", "C0"))
+            if not self.observations and not (has_params or has_ekc):
+                raise ValueError("Fitted payload without observations requires parameters or E/k/C0")
+            if has_ekc:
+                lengths = set()
+                for key in ("E", "k", "C0"):
+                    vals = self.fitted[key]
+                    if not isinstance(vals, list) or not vals:
+                        raise ValueError(f"fitted.{key} must be a non-empty list of finite numbers")
+                    lengths.add(len(vals))
+                    for item in vals:
+                        if isinstance(item, bool) or not isinstance(item, (int, float)) or not isfinite(item):
+                            raise ValueError(f"fitted.{key} entries must be finite numbers")
+                        if item < 0 or (key == "k" and item <= 0):
+                            raise ValueError(f"fitted.{key} entries must be non-negative (k > 0)")
+                if len(lengths) != 1:
+                    raise ValueError("fitted E, k, and C0 channel lengths must match")
         counts = {len(row.reflectance_ratio) for row in self.observations}
         if self.optics.centres_nm:
             counts.add(len(self.optics.centres_nm))
@@ -144,6 +173,8 @@ class Measurement(_Fields):
             if self.target == "backing_remeasure" and not self.backing_ref:
                 raise ValueError("Missing original backing_ref")
         elif self.target == "material_capture":
+            if not self.material:
+                raise ValueError("A material_capture job requires material metadata")
             for row in self.observations:
                 specimen = row.specimen or self.specimen
                 if not specimen or (self.backing_ref and not specimen.backing_slot):

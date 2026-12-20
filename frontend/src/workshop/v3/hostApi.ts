@@ -239,11 +239,17 @@ export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostA
     },
   };
 
-  const readMeasurements = async <T,>(path: string, field = "records"): Promise<readonly T[]> => {
+  const matchesPluginScope = (scope: string): boolean =>
+    scope === moduleId || scope.startsWith(`${moduleId}.`) || scope.startsWith(`${moduleId}:`);
+
+  const readMeasurements = async <T,>(path: string, field = "records", scoped = true): Promise<readonly T[]> => {
     assertActive("materials");
-    const response = await requireFetch()(`${apiBase}/v3/${path}`, { method: "GET" });
+    const query = scoped ? `?source_scope_prefix=${encodeURIComponent(moduleId)}` : "";
+    const response = await requireFetch()(`${apiBase}/v3/${path}${query}`, { method: "GET" });
+    assertActive("materials");
     if (!response.ok) throw new Error(`Failed to list ${path} (${response.status})`);
     const data = await response.json();
+    assertActive("materials");
     if (!Array.isArray(data[field])) throw new Error(`Invalid ${path} response`);
     return data[field];
   };
@@ -251,21 +257,29 @@ export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostA
   const materialsApi: V3HostMaterialsApi = {
     async submitMeasurement(payload) {
       assertActive("materials");
+      if (!matchesPluginScope(payload.source_scope)) {
+        throw new Error(`Measurement source_scope must belong to ${moduleId}`);
+      }
       const response = await requireFetch()(`${apiBase}/v3/measurements`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const receipt = (await response.json()) as MeasurementReceipt;
-      if (receipt.source_scope === payload.source_scope && receipt.op_id === payload.op_id && (
-        (response.ok && (receipt.status === "stored" || receipt.status === "duplicate_stored")
-          && receipt.record_id && receipt.revision && receipt.payload_hash)
-        || (response.status === 409 && receipt.status === "conflict")
-        || (response.status === 503 && receipt.status === "storage_error")
-      )) return receipt;
-      throw new Error(`Measurement submission failed (${response.status})`);
+      assertActive("materials");
+      const raw = (await response.json().catch(() => null)) as (MeasurementReceipt & { detail?: unknown }) | null;
+      assertActive("materials");
+      if (raw && raw.source_scope === payload.source_scope && raw.op_id === payload.op_id && (
+        (response.ok && (raw.status === "stored" || raw.status === "duplicate_stored")
+          && raw.record_id && raw.revision && raw.payload_hash)
+        || (response.status === 409 && raw.status === "conflict" && raw.record_id && raw.conflict_id)
+        || (response.status === 503 && raw.status === "storage_error" && raw.error)
+      )) return raw;
+      const detail = raw && "detail" in raw && raw.detail !== undefined
+        ? `: ${typeof raw.detail === "string" ? raw.detail : JSON.stringify(raw.detail)}`
+        : "";
+      throw new Error(`Measurement submission failed (${response.status})${detail}`);
     },
-    listBackings: () => readMeasurements("backings", "backings"),
+    listBackings: () => readMeasurements("backings", "backings", false),
     listInbox: () => readMeasurements("measurements/inbox"),
     listRecipeValidations: () => readMeasurements("recipe-validations"),
     listConflicts: () => readMeasurements("measurements/conflicts"),

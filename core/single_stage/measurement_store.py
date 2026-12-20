@@ -17,8 +17,25 @@ COLLECTIONS = ("inbox", "raw_archived", "recipe_validation", "backings", "materi
 TRANSPORT_FIELDS = {"retry_at", "retried_at", "retry_count", "transport", "ui_state", "payload_hash"}
 
 
+def _canonical(value: object) -> object:
+    """Normalize numerically equal JSON numbers (e.g. 1 vs 1.0, -0.0 vs 0) for stable hashing."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        if value == 0:
+            return 0
+        if isinstance(value, int) or value.is_integer():
+            return int(value)
+        return float(value)
+    if isinstance(value, dict):
+        return {k: _canonical(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_canonical(v) for v in value]
+    return value
+
+
 def _hash(value: object) -> str:
-    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    encoded = json.dumps(_canonical(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
@@ -39,12 +56,23 @@ def _records(root: Path, collection: str) -> list[Json]:
     return [_read(path) for path in sorted((_store(root) / collection).glob("*.json"))]
 
 
-def list_measurements(collection: str) -> list[Json]:
+def _matches_scope(scope: str, prefix: str) -> bool:
+    return scope == prefix or scope.startswith(f"{prefix}.") or scope.startswith(f"{prefix}:")
+
+
+def list_measurements(collection: str, source_scope_prefix: str | None = None) -> list[Json]:
     root = Path(material_files.MATERIALS_DIR)
     with material_library.material_library_lock(root):
         records = _records(root, collection)
         if collection == "inbox":
             records.extend(_records(root, "raw_archived"))
+        if source_scope_prefix:
+            records = [
+                row for row in records
+                if isinstance(row.get("receipt"), dict)
+                and isinstance(row["receipt"].get("source_scope"), str)
+                and _matches_scope(row["receipt"]["source_scope"], source_scope_prefix)
+            ]
         return records
 
 
@@ -78,6 +106,18 @@ def list_backings() -> list[Json]:
                 for item in _backings(root).values()]
 
 
+def _check_pair_optics(pair: Json) -> None:
+    white, black = pair["white"], pair["black"]
+    wo, bo = white["optics"], black["optics"]
+    if (
+        len(white["reflectance_ratio"]) != len(black["reflectance_ratio"])
+        or wo.get("channel_kind") != bo.get("channel_kind")
+        or wo.get("geometry") != bo.get("geometry")
+        or wo.get("centres_nm") != bo.get("centres_nm")
+    ):
+        raise ValueError("White and black backing optical channels and geometry must match")
+
+
 def _resolve(root: Path, ref: BackingRef) -> Json:
     versions = _backings(root)
     pair = {}
@@ -86,34 +126,47 @@ def _resolve(root: Path, ref: BackingRef) -> Json:
         if not item or not item["backing_ref"] or item["snapshot"]["side"] != side:
             raise ValueError(f"Unknown or incomplete {side} backing version")
         pair[side] = item["snapshot"]
+    _check_pair_optics(pair)
     return pair
 
 
-def import_backings(root: Path, archive: Json) -> None:
+def import_backings(root: Path, archive: Json) -> list[Path]:
     """Called under the library lock. Imported versions never replace local measurements."""
     pair = archive["backing_snapshot"]
     ref = BackingRef.model_validate(archive["backing_ref"]).model_dump() if "backing_ref" in archive else None
     existing = _backings(root)
     missing = []
+    normalized_pair: Json = {}
     for side in SIDES:
         snapshot = pair.get(side) if isinstance(pair, dict) else None
         anchor = BackingSnapshot.model_validate(snapshot)
-        if anchor.side != side or (ref and ref[side] != _identity(snapshot)):
+        portable = anchor.public_fields()
+        if anchor.side != side or (ref and ref[side] != _identity(portable)):
             raise ValueError(f"Invalid {side} backing identity")
-        prior = existing.get(_version(snapshot))
+        normalized_pair[side] = portable
+        prior = existing.get(_version(portable))
         if prior is None:
-            missing.append(snapshot)
-        elif prior["snapshot"] != snapshot:
-            conflict_id = _hash(pair)
+            missing.append(portable)
+        elif _canonical(BackingSnapshot.model_validate(prior["snapshot"]).public_fields()) != _canonical(portable):
+            conflict_id = _hash(normalized_pair)
             _write(_store(root) / "conflicts" / f"{conflict_id}.json",
-                   {"conflict_id": conflict_id, "backing_snapshot": pair})
+                   {"conflict_id": conflict_id, "backing_snapshot": normalized_pair})
             raise ValueError(f"Backing conflict for {anchor.id}/{anchor.revision}: {conflict_id}")
-    ref = {side: _identity(pair[side]) for side in SIDES}
+    _check_pair_optics(normalized_pair)
+    ref = {side: _identity(normalized_pair[side]) for side in SIDES}
     if ref["white"] == ref["black"]:
         raise ValueError("The white and black backing versions must be distinct")
-    for snapshot in missing:
-        _write(_store(root) / "imported_backings" / f"{_hash(_identity(snapshot))}.json",
-               {"snapshot": snapshot, "backing_ref": ref})
+    written: list[Path] = []
+    try:
+        for snapshot in missing:
+            target_file = _store(root) / "imported_backings" / f"{_hash(_identity(snapshot))}.json"
+            _write(target_file, {"snapshot": snapshot, "backing_ref": ref})
+            written.append(target_file)
+    except Exception:
+        for created in written:
+            created.unlink(missing_ok=True)
+        raise
+    return written
 
 
 def _backing_record(root: Path, m: Measurement, record: Json) -> None:
@@ -137,6 +190,7 @@ def _backing_record(root: Path, m: Measurement, record: Json) -> None:
     record["snapshot"] = pair[side] = snapshot
     receipt["draft"] = len(pair) == 1
     if not receipt["draft"]:
+        _check_pair_optics(pair)
         receipt["backing_ref"] = {key: _identity(value) for key, value in pair.items()}
 
 
@@ -166,7 +220,12 @@ def _save_material(root: Path, m: Measurement, record: Json, params: Json, pair:
     if material.directory_name:
         if material_files._is_internal_material_directory(material.directory_name):
             raise ValueError("Invalid material directory")
-        directory = material_files.resolve_saved_material_dir(root, material.directory_name)
+        try:
+            directory = material_files.resolve_saved_material_dir(root, material.directory_name)
+        except FileNotFoundError as exc:
+            raise ValueError("Target material directory does not exist") from exc
+        if not (directory / "material.json").is_file():
+            raise ValueError("Target material directory does not exist")
     else:
         key = _hash([m.source_scope, material.source_id or m.job_id])
         directory = root / f"mat_{key[:26]}"
@@ -175,7 +234,10 @@ def _save_material(root: Path, m: Measurement, record: Json, params: Json, pair:
     path = directory / "material.json"
     receipt = record["receipt"]
     receipt["directory_name"] = material_files._relative_directory_name(root, directory)
-    old = _read(path) if path.exists() or material.directory_name else {}
+    old = _read(path) if path.exists() else {}
+    existing_scope = (old.get("measurement") or {}).get("source_scope") if isinstance(old.get("measurement"), dict) else None
+    if existing_scope and existing_scope != m.source_scope and not m.allow_source_override:
+        raise ValueError("Target material belongs to a different source_scope")
     stage_path = material_files._resolve_stage_a_params_path(directory, old)
     backup = directory / ".history" / f"{receipt['record_id']}.json"
     receipt_path = _store(root) / "material_capture" / f"{receipt['record_id']}.json"
@@ -185,9 +247,18 @@ def _save_material(root: Path, m: Measurement, record: Json, params: Json, pair:
             receipt["backup_key"] = backup.relative_to(directory).as_posix()
         _write(receipt_path, record)
         return receipt
+    prior_archive: Json | None = None
+    prior_params: Json | None = None
     if old:
-        prior_params = _read(stage_path)
-        _write(backup, {"archive": old, "parameters": prior_params})
+        if backup.exists():
+            # Reuse the original intact backup from an interrupted attempt of this same op.
+            saved_backup = _read(backup)
+            prior_archive = saved_backup.get("archive", old)
+            prior_params = saved_backup.get("parameters")
+        else:
+            prior_archive = old
+            prior_params = _read(stage_path)
+            _write(backup, {"archive": prior_archive, "parameters": prior_params})
         receipt["backup_key"] = backup.relative_to(directory).as_posix()
 
     fitted = m.fitted or {}
@@ -207,17 +278,23 @@ def _save_material(root: Path, m: Measurement, record: Json, params: Json, pair:
             archive[field] = fitted.get(field, record["payload"].get(field))
     if pair:
         archive.update(backing_snapshot=pair, backing_ref=m.backing_ref.model_dump())
+    else:
+        archive.pop("backing_snapshot", None)
+        archive.pop("backing_ref", None)
     _write(stage_path, params)
     try:
         _write(path, archive)
         _write(receipt_path, record)
     except OSError:
-        if old:
-            _write(stage_path, prior_params)
-            _write(path, old)
-        else:
-            path.unlink(missing_ok=True)
-            stage_path.unlink(missing_ok=True)
+        try:
+            if prior_archive is not None and prior_params is not None:
+                _write(stage_path, prior_params)
+                _write(path, prior_archive)
+            else:
+                path.unlink(missing_ok=True)
+                stage_path.unlink(missing_ok=True)
+        except OSError:
+            pass
         raise
     material_files._invalidate_material_library_cache(root)
     return receipt

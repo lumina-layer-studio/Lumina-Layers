@@ -792,6 +792,7 @@ class PreparedMaterialArchive:
         selected_material_id = self.selected_material_id
         imported_materials: list[dict[str, Any]] = []
         created_material_dirs: list[Path] = []
+        created_backing_files: list[Path] = []
         installed_packages: list[tuple[dict[str, Any], Path]] = []
         try:
             for staged_material_dir, publication_dir in zip(staged_material_dirs, self.publication_dirs, strict=True):
@@ -877,7 +878,7 @@ class PreparedMaterialArchive:
                 )
                 if "backing_snapshot" in archive_payload:
                     from .measurement_store import import_backings
-                    import_backings(target_root, archive_payload)
+                    created_backing_files.extend(import_backings(target_root, archive_payload))
                 destination_dir.parent.mkdir(parents=True, exist_ok=True)
                 # Prepared on this same filesystem, so readers see either no
                 # directory or the complete validated material, never half a copy.
@@ -915,6 +916,8 @@ class PreparedMaterialArchive:
             )
             material_files._invalidate_material_library_cache(target_root)
         except Exception:
+            for created_backing in reversed(created_backing_files):
+                created_backing.unlink(missing_ok=True)
             for created_dir in reversed(created_material_dirs):
                 parent_dir = created_dir.parent
                 shutil.rmtree(created_dir, ignore_errors=True)

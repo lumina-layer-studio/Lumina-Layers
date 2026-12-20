@@ -95,14 +95,14 @@ def test_queue_scopes_replay_conflict_and_raw_archive(client, tmp_path):
     replay = dict(reversed(list(original.items())), retry_at="later", payload_hash="ignored")
     assert client.post("measurements", json=replay).json() == {**stored, "status": "duplicate_stored"}
     assert client.post("measurements", json={**original, "source_scope": "meter.b"}).json()["status"] == "stored"
-    for changed in ({"job_id": "reassigned"}, {"version": "2"}, {"observations": [
+    for changed in ({"job_id": "reassigned", "material": {"name": "Sample"}}, {"version": "2"}, {"observations": [
         {"reflectance_ratio": [1.34, .4, .3, .2]}]}):
         conflict = client.post("measurements", json={**original, **changed})
         assert conflict.status_code == 409 and conflict.json()["status"] == "conflict"
         assert conflict.json()["record_id"] == stored["record_id"]
     conflicts = client.get("measurements/conflicts").json()["records"]
     assert len(conflicts) == 3 and any(row["payload"].get("version") == "2" for row in conflicts)
-    raw = capture("raw", kind="material_capture", job_id="bands", specimen={"thickness_mm": .3})
+    raw = capture("raw", kind="material_capture", job_id="bands", material={"name": "MultiBand"}, specimen={"thickness_mm": .3})
     result = client.post("measurements", json=raw).json()
     assert result["status"] == "stored" and result["target"] == "raw_archived"
     records = client.get("measurements/inbox").json()["records"]
@@ -265,3 +265,107 @@ def test_legacy_save_refit_and_recipe_validation_are_independent(client, tmp_pat
     assert len(records) == 2 and all(item["payload"] in (recipe, predicted) for item in records)
     assert json.loads(path.read_text()) == before
     assert Path(result.stage_a_params_path).read_bytes() == params
+
+
+def test_r1_audit_regressions(client, tmp_path, monkeypatch):
+    # P1-1: Sustained write failure during material.json write must never corrupt original .history backup on replay.
+    m5 = material("m5")
+    m5["fitted"]["parameters"]["channels"][0]["k"][0] = 123
+    r5 = client.post("measurements", json=m5).json()
+    assert r5["status"] == "stored"
+    directory = tmp_path / r5["directory_name"]
+    m6 = material("m6")
+    m6["fitted"]["parameters"]["channels"][0]["k"][0] = 150
+    real_write = library._write_material_json
+    failing = {"active": False}
+
+    def flaky_write(target: Path, data: dict):
+        if target.name == "material.json":
+            failing["active"] = True
+        if failing["active"]:
+            raise OSError("disk full")
+        return real_write(target, data)
+
+    monkeypatch.setattr(library, "_write_material_json", flaky_write)
+    assert client.post("measurements", json=m6).status_code == 503
+    monkeypatch.setattr(library, "_write_material_json", real_write)
+    r6 = client.post("measurements", json=m6).json()
+    assert r6["status"] == "stored"
+    backup = json.loads((directory / r6["backup_key"]).read_text())
+    assert backup["archive"]["measurement"]["op_id"] == "m5"
+    assert backup["parameters"]["parameters"]["channels"][0]["k"][0] == 123
+
+    # P1-2: Cross-source overwrite rejected 422; scoped reads isolate plugins.
+    other = {**material("foreign"), "source_scope": "meter.b"}
+    other["material"]["directory_name"] = r5["directory_name"]
+    assert client.post("measurements", json=other).status_code == 422
+    assert client.post("measurements", json=capture("priv-1", source_scope="private.device")).status_code == 200
+    scoped_inbox = client.get("measurements/inbox", params={"source_scope_prefix": "meter"}).json()["records"]
+    assert all(row["receipt"]["source_scope"].startswith("meter") for row in scoped_inbox)
+
+    # P1-3: Numerically equal replays (1 vs 1.0, 0.0 vs -0.0) are duplicate_stored (200), not conflict (409).
+    num1 = capture("num-eq", observations=[{"reflectance_ratio": [1, 0.0, 0.5, 0.2]}])
+    assert client.post("measurements", json=num1).json()["status"] == "stored"
+    num2 = capture("num-eq", observations=[{"reflectance_ratio": [1.0, -0.0, 0.5, 0.2]}])
+    assert client.post("measurements", json=num2).json()["status"] == "duplicate_stored"
+
+    # P1-4: Missing material on material_capture & junk/invalid fitted payloads rejected 422.
+    assert client.post("measurements", json=capture("no-mat", kind="material_capture", job_id="j1", specimen={"thickness_mm": 0.3})).status_code == 422
+    assert client.post("measurements", json=capture("warn-only", observations=[], fitted={"warnings": ["ok"]})).status_code == 422
+    assert client.post("measurements", json={**material("neg-e"), "fitted": {"E": [-1, 0.2, 0.3], "k": [1, 1, 1], "C0": [0.9, 0.9, 0.9]}}).status_code == 422
+    assert client.post("measurements", json={**material("str-k"), "fitted": {"E": [0.5, 0.2, 0.3], "k": ["bad", 1, 1], "C0": [0.9, 0.9, 0.9]}}).status_code == 422
+
+    # P2-4: Non-existent directory_name returns 422, not 503.
+    missing_dir = material("missing-dir")
+    missing_dir["material"]["directory_name"] = "absent-dir"
+    assert client.post("measurements", json=missing_dir).status_code == 422
+
+    # P2-2: Mismatched backing optical channel counts rejected 422.
+    assert client.post("measurements", json={**bare("white"), "op_id": "mm-w", "job_id": "mismatch"}).status_code == 200
+    bad_black = {
+        **bare("black"), "op_id": "mm-b", "job_id": "mismatch",
+        "optics": {"unit": "reflectance_ratio", "channel_kind": "bands", "geometry": "45/0"},
+        "observations": [{"reflectance_ratio": [0.05]}],
+    }
+    assert client.post("measurements", json=bad_black).status_code == 422
+
+    # P2-1: New material_capture without backing_ref clears stale backing binding.
+    pair_ref = make_pair(client)
+    with_b = material("with-b", backing_ref=pair_ref)
+    res_b = client.post("measurements", json=with_b).json()
+    b_dir = tmp_path / res_b["directory_name"]
+    assert "backing_ref" in json.loads((b_dir / "material.json").read_text())
+    no_b = material("no-b")
+    no_b["material"]["source_id"] = with_b["material"]["source_id"]
+    assert client.post("measurements", json=no_b).json()["status"] == "stored"
+    updated = json.loads((b_dir / "material.json").read_text())
+    assert "backing_ref" not in updated and "backing_snapshot" not in updated
+
+    # P1-5: Failed ZIP import rolls back newly written imported_backings cleanly.
+    with_b_exp = library.export_saved_stage_a_material_archives(
+        directory_names=[client.post("measurements", json=material("exp-b", backing_ref=pair_ref)).json()["directory_name"]],
+        materials_dir=str(tmp_path),
+    )
+    dest = tmp_path / "dest-fail"
+    dest.mkdir()
+    monkeypatch.setattr(library.material_access, "publish_material", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("publish fail")))
+    with pytest.raises(OSError, match="publish fail"):
+        library.import_saved_stage_a_material_archives(archive_path=with_b_exp.archive_path, materials_dir=str(dest))
+    assert not list((dest / "_sync" / "measurements" / "imported_backings").glob("*.json"))
+
+    # P1-6: Public contribution strips embedded paths in warnings, ../ paths, and dict layer_height_mm.
+    from core.resource_contribution import contribution_package
+    arch_path = b_dir / "material.json"
+    arch = json.loads(arch_path.read_text())
+    arch["fit_summary"]["warnings"] = ["file /Users/example/profile failed", "normal warning"]
+    arch["fit_summary"]["nested_rel"] = "../private/measurement.json"
+    arch["material_summary"]["layer_height_mm"] = {"calibration_ref": "secret-lh", "path": "/etc/passwd"}
+    library._write_material_json(arch_path, arch)
+    prep = prepare_contribution("materials", res_b["directory_name"])
+    assert prep.compatibility["layer_height_mm"] is None
+    zip_bytes, _, _ = contribution_package(prep, prep.display, "tester")
+    assert b"/Users/example/profile" not in zip_bytes
+    assert b"../private/measurement.json" not in zip_bytes
+    assert b"secret-lh" not in zip_bytes
+    assert b"/etc/passwd" not in zip_bytes
+    assert b"normal warning" in zip_bytes

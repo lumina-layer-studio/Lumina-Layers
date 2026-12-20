@@ -22,6 +22,25 @@ export type BackingRef = Readonly<Record<Side, { id: string; revision: string }>
 type Specimen = { thickness_mm: number; backing_slot?: Side; [key: string]: unknown };
 type Lab = readonly [number, number, number];
 
+export interface MeasurementJobOffer {
+  job_id: string;
+  kind: "backing_pair_create" | "backing_remeasure" | "material_capture" | "recipe_validation";
+  side?: Side;
+  backing_ref?: BackingRef;
+  material?: {
+    name: string;
+    source_id?: string;
+    directory_name?: string;
+    brand?: string;
+    series?: string;
+    material_type?: string;
+  };
+  /** Bottom layer first. */
+  layers?: Array<{ material_id: string; revision_id: string; thickness_mm: number }>;
+  substrate?: string | Record<string, unknown>;
+  calibration_ref?: string;
+}
+
 export interface Measurement {
   schema: "lumina.measurement/v1";
   source_scope: string;
@@ -41,14 +60,14 @@ export interface Measurement {
   observations?: readonly { reflectance_ratio: readonly number[]; specimen?: Specimen; [key: string]: unknown }[];
   fitted?: Record<string, unknown>;
   job_id?: string;
-  kind?: "backing_pair_create" | "backing_remeasure" | "material_capture" | "recipe_validation" | "inbox";
+  kind?: MeasurementJobOffer["kind"] | "inbox";
   side?: Side;
   backing?: { thickness_mm: 3; [key: string]: unknown };
   backing_ref?: BackingRef;
   specimen?: Specimen;
   material?: { name: string; source_id?: string; directory_name?: string; [key: string]: unknown };
   /** Bottom layer first. */
-  layers?: readonly { material_id: string; revision_id: string; thickness_mm: number }[];
+  layers?: Readonly<MeasurementJobOffer["layers"]>;
   substrate?: string | Record<string, unknown>;
   measured_lab?: Lab;
   prediction?: { model_version: string; predicted_lab: Lab; delta_e_method: string; delta_e: number };
@@ -82,17 +101,20 @@ export interface MeasurementRecord {
   payload: Measurement;
 }
 
+export type BackingRow = BackingSnapshot & { draft: boolean; backing_ref: BackingRef | null };
+export type MeasurementConflict = MeasurementRecord | {
+  conflict_id: string; backing_snapshot: Record<Side, BackingSnapshot>;
+};
+
 export interface V3HostMaterialsApi {
   list(): Promise<readonly Record<string, unknown>[]>;
   saveWithBackup(materialId: string, payload: Record<string, unknown>): Promise<{ backupKey: string | null }>;
   listBackups(materialId: string): Promise<readonly MaterialBackupRecord[]>;
   submitMeasurement(payload: Measurement): Promise<MeasurementReceipt>;
-  listBackings(): Promise<readonly (BackingSnapshot & { draft: boolean; backing_ref: BackingRef | null })[]>;
+  listBackings(): Promise<readonly BackingRow[]>;
   listInbox(): Promise<readonly MeasurementRecord[]>;
   listRecipeValidations(): Promise<readonly MeasurementRecord[]>;
-  listConflicts(): Promise<readonly (MeasurementRecord | {
-    conflict_id: string; backing_snapshot: Record<Side, BackingSnapshot>;
-  })[]>;
+  listConflicts(): Promise<readonly MeasurementConflict[]>;
 }
 
 export interface V3HostOpticalApi {

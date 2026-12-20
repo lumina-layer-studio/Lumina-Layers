@@ -2967,6 +2967,7 @@ export const translations: Record<string, TranslationEntry> = {
     zh: "云端耗材库",
     en: "Cloud Material Library",
   },
+  "tab.materialMeasurements": { zh: "测量记录", en: "Measurements" },
   "tab.materialRecipe": {
     zh: "配方查询",
     en: "Recipe Query",

@@ -676,3 +676,79 @@ it("still closes native port once after resumeLease rejection and reclaims expir
   await expect(h2).rejects.toThrow("invalid_lease");
   expect(closeSpy).toHaveBeenCalledWith("test-lease");
 });
+
+it("queues offers through activation and keeps the desktop owner and pending capture across jobs", async () => {
+  const { bridge } = desktop();
+  const open = vi.spyOn(bridge, "open");
+  const close = vi.spyOn(bridge, "close");
+  const offers = vi.fn();
+  const dispose = vi.fn();
+  let host!: import("../v3/hostApi").V3PluginHostApi;
+  let ready!: () => void;
+  const wait = new Promise<void>(resolve => { ready = resolve; });
+  const activate = vi.fn(async (api: typeof host) => {
+    host = api;
+    await wait;
+  });
+  let settle!: () => void;
+  const pending = new Promise<void>(resolve => { settle = resolve; });
+  const saved: import("../v3/hostApi").Measurement[] = [];
+  const id = "lab.reader";
+  const runtime = workshopV3Runtime;
+  const activating = runtime.activate({
+    manifestVersion: 3, id, version: "1.0.0", entry: "meter.js", source: "registry",
+    nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" }, requiredCapabilities: ["serial", "materials"],
+  }, {
+    moduleLoader: async () => ({ activate, dispose, onJobOffer: offers }),
+    fetchImpl: async (_, init) => {
+      await pending;
+      const payload = JSON.parse(String(init?.body));
+      saved.push(payload);
+      return Response.json({ status: "stored", source_scope: id, op_id: payload.op_id,
+        record_id: "rec", revision: "v1", payload_hash: "h", target: payload.kind });
+    },
+  });
+  await vi.waitFor(() => expect(activate).toHaveBeenCalledOnce());
+  runtime.bindDesktopSerialOwner(id, "desktop-meter");
+  const lease = await host.serial.connectDirect();
+  expect(lease.ownerInstanceId).toBe("desktop-meter");
+  const ref = { white: { id: "w", revision: "1" }, black: { id: "b", revision: "2" } };
+  const first = { job_id: "A", kind: "backing_pair_create" } as const;
+  const queued = runtime.dispatchJobOffer(id, first);
+  await Promise.resolve();
+  expect(offers).not.toHaveBeenCalled();
+  ready();
+  const key = await activating;
+  await queued;
+  const write = host.materials.submitMeasurement({
+    ...runtime.getJobOffer(id)!, schema: "lumina.measurement/v1", source_scope: id, op_id: "op",
+    captured_at: "2026-12-20T03:04:05Z", device: { model: id, transport: "usb" },
+    optics: { unit: "reflectance_ratio", channel_kind: "bands", geometry: "45/0" },
+    side: "white", backing: { thickness_mm: 3 }, specimen: { thickness_mm: 0, backing_slot: "white" },
+    observations: [{ reflectance_ratio: [1.35] }],
+  });
+  const next = [
+    { job_id: "B", kind: "backing_remeasure", side: "black", backing_ref: ref },
+    { job_id: "C", kind: "material_capture", material: { name: "PLA" }, backing_ref: ref },
+    { job_id: "D", kind: "recipe_validation", substrate: "white",
+      layers: [{ material_id: "red", revision_id: "r", thickness_mm: 0.12 }] },
+    null,
+  ] satisfies (import("../v3/hostApi").MeasurementJobOffer | null)[];
+  for (const offer of next) {
+    await runtime.dispatchJobOffer(id, offer);
+    if (offer?.job_id === "B") {
+      settle();
+      expect(await write).toMatchObject({ status: "stored" });
+      expect(saved).toEqual([expect.objectContaining({ job_id: "A", kind: first.kind })]);
+    }
+    expect(runtime.getJobOffer(id)).toEqual(offer);
+    expect(runtime.getActiveInstance(id)?.instanceKey).toBe(key);
+    expect(host.serial.getActiveLeases()).toEqual([lease]);
+    expect(lease.isOpen).toBe(true);
+  }
+  expect(offers.mock.calls.flat()).toEqual([first, ...next]);
+  expect(activate).toHaveBeenCalledOnce();
+  expect(dispose).not.toHaveBeenCalled();
+  expect(open).toHaveBeenCalledOnce();
+  expect(close).not.toHaveBeenCalled();
+});

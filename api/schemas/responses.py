@@ -9,6 +9,7 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
+from core.single_stage.measurement import BackingRef
 from api.schemas.dynamic_material import DynamicMaterialResultResponse
 from api.schemas.converter import RecipeOverrideItem, SelectionDocumentResponse, VirtualMaterial
 from api.schemas.lut import (
@@ -361,6 +362,7 @@ class SavedMaterialLibraryItemResponse(BaseModel):
     layer_height_mm: float | None = None
     mean_delta_e: float | None = None
     verification_count: int = 1
+    backing_ref: BackingRef | None = None
     verification_history: list[SavedMaterialVerificationHistoryItemResponse] = Field(default_factory=list)
     # Material usage statistics (sidecar-backed, best-effort).
     # 耗材使用次数（边车文件支撑，缺失时回退为 0）。

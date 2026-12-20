@@ -1,6 +1,7 @@
 ﻿import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
+import { workshopV3Runtime } from "../workshop/v3/loader";
 import MaterialLibraryPanel from "../components/MaterialLibraryPanel";
 import {
   deleteGradientCardMaterial,
@@ -53,6 +54,53 @@ describe("MaterialLibraryPanel", () => {
       verificationTargetDirectoryName: null,
       verificationTargetCount: 0,
     });
+  });
+
+  it("remeasures the selected directory against its immutable backing pair", async () => {
+    const backing_ref = { white: { id: "w", revision: "v1" }, black: { id: "b", revision: "v2" } };
+    vi.mocked(listGradientCardMaterials).mockResolvedValue({
+      status: "ok", message: "ok", materials: [{
+        material_name: "Blue", directory_name: "blue-2", material_type: "PETG", brand: "Lab",
+        backing_ref, material_file_url: null, estimated_rgb: [1, 2, 3],
+      }],
+    });
+    const onJobOffer = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      verified: true,
+      installed: {
+        "lab.meter": {
+          module_id: "lab.meter", source: "registry", version: "1.0.0", entry: "index.js",
+          enabled: true, intact: true, package_sha256: "pkg", manifest_sha256: "man",
+        },
+      },
+      index: {
+        modules: [{
+          moduleId: "lab.meter",
+          versions: [{
+            version: "1.0.0", sha256: "pkg", manifestSha256: "man",
+            requiredCapabilities: ["serial", "materials"], state: "active",
+          }],
+        }],
+      },
+    })));
+    await workshopV3Runtime.activate({
+      id: "lab.meter", manifestVersion: 3, version: "1.0.0", entry: "index.js", source: "registry",
+      nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" }, requiredCapabilities: ["serial", "materials"],
+    }, { moduleLoader: async () => ({ activate() {}, onJobOffer }) });
+    try {
+      render(<MaterialLibraryPanel />);
+      fireEvent.click(await screen.findByTestId("material-library-brand-group-toggle"));
+      fireEvent.click(screen.getByTestId("material-library-item"));
+      expect(screen.getByTestId("material-library-details")).toHaveTextContent("白背板 · v1 / 黑背板 · v2");
+      fireEvent.click(screen.getByRole("button", { name: "用原背板复测耗材" }));
+      await waitFor(() => expect(onJobOffer).toHaveBeenCalledWith({
+        job_id: expect.any(String), kind: "material_capture", backing_ref,
+        material: { name: "Blue", directory_name: "blue-2", brand: "Lab", material_type: "PETG" },
+      }));
+    } finally {
+      vi.unstubAllGlobals();
+      await workshopV3Runtime.dispose("lab.meter");
+    }
   });
 
   it("renders saved materials from the material library API", async () => {

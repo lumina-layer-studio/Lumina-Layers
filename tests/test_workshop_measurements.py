@@ -170,6 +170,27 @@ def test_storage_error_preserves_queue_and_replay(client, tmp_path, monkeypatch,
         assert len(list((directory / ".history").glob("*.json"))) == 1
 
 
+def test_late_capture_keeps_its_job_when_another_pair_has_started(client, tmp_path):
+    late = dict(bare("white"), job_id="A", op_id="late")
+    current = dict(bare("black"), job_id="B", op_id="current")
+    assert client.post("measurements", json=current).json()["draft"]
+    assert client.post("measurements", json=late).json()["draft"]
+    assert all(row["draft"] for row in client.get("backings").json()["backings"])
+    payloads = [json.loads(path.read_text())["payload"] for path in tmp_path.rglob("backings/*.json")]
+    assert {row["op_id"]: row["job_id"] for row in payloads} == {"late": "A", "current": "B"}
+
+
+def test_library_exposes_bound_versions_without_raw_measurements(client):
+    from api.schemas.responses import SavedMaterialLibraryItemResponse, public_material_response_item
+
+    ref = make_pair(client)
+    store.submit_measurement(material(backing_ref=ref))
+    [item] = library.list_saved_stage_a_material_archives()
+    row = SavedMaterialLibraryItemResponse.model_validate(public_material_response_item(item)).model_dump()
+    assert row["backing_ref"] == ref
+    assert "measurement" not in row and "backing_snapshot" not in row
+
+
 def test_immutable_versions_zip_reuse_conflict_and_public_optics(client, tmp_path, monkeypatch):
     ref = make_pair(client)
     receipt = store.submit_measurement(material(backing_ref=ref))
@@ -537,3 +558,37 @@ def test_r1_audit_regressions(client, tmp_path, monkeypatch):
     }))
     orphan_entry = [b for b in ms.list_backings() if b["id"] == "orphan-w"][0]
     assert orphan_entry["draft"] is True and orphan_entry["backing_ref"] is None
+
+
+def test_malformed_backing_ref_isolated_in_list_and_rejected_on_import(client, tmp_path):
+    from api.schemas.responses import SavedMaterialLibraryItemResponse
+
+    healthy = client.post("measurements", json=material("p1-4-good")).json()
+    assert healthy["status"] == "stored"
+    broken_req = material("p1-4-broken")
+    broken_req["material"]["source_id"] = "p1-4-broken-src"
+    broken = client.post("measurements", json=broken_req).json()
+    assert broken["status"] == "stored"
+    broken_arch_path = tmp_path / broken["directory_name"] / "material.json"
+    broken_arch = json.loads(broken_arch_path.read_text())
+    broken_arch["backing_ref"] = {"white": {"id": "w1", "revision": "r1"}}  # missing black
+    library._write_material_json(broken_arch_path, broken_arch)
+
+    items = library.list_saved_stage_a_material_archives(materials_dir=str(tmp_path))
+    assert len(items) == 2
+    summaries = [SavedMaterialLibraryItemResponse.model_validate(item) for item in items]
+    by_dir = {s.directory_name: s for s in summaries}
+    assert by_dir[broken["directory_name"]].backing_ref is None
+
+    exported = library.export_saved_stage_a_material_archives(
+        directory_names=[broken["directory_name"]],
+        materials_dir=str(tmp_path),
+    )
+    dest = tmp_path / "dest-malformed"
+    dest.mkdir()
+    with pytest.raises(ValueError):
+        library.import_saved_stage_a_material_archives(
+            archive_path=exported.archive_path,
+            materials_dir=str(dest),
+        )
+    assert library.list_saved_stage_a_material_archives(materials_dir=str(dest)) == []

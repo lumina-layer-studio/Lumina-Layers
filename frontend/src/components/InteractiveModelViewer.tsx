@@ -745,7 +745,7 @@ function InteractiveModelViewer({
   const spacerThick = requestedBacking >= MIN_BACKING_THICKNESS_MM - 1e-9
     ? clampedBackingThicknessMm(requestedBacking, printingLayerHeightMm)
     : backingThicknessMm(requestedBacking, printingLayerHeightMm);
-  const reliefBaseThick = backingThicknessMm(requestedBacking, printingLayerHeightMm);
+  const reliefBaseThick = spacerThick;
   const faceUp = useConverterStore((state) => effectiveViewingFace(state) === "up");
   const { scene } = useGLTF(url, true, true, configureGltfTransport);
   const groupRef = useRef<THREE.Group>(null);

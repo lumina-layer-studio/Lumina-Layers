@@ -204,5 +204,54 @@ describe("sidewall integration", () => {
     expect(fixture.framePost).toHaveBeenCalledTimes(1);
     const [, minPitch08Payload] = fixture.framePost.mock.calls[0] as unknown as [string, Record<string, unknown>];
     expect(minPitch08Payload.backing).toBe(0.24);
+
+    // Reverse pitch switch (0.10 -> 0.08) with clamped minimum backing (0.20 vs 0.24):
+    // both color relief and heightmap relief must send the identical 0.56 mm absolute top.
+    const reliefPayloads: Array<Record<string, unknown>> = [];
+    for (const rawBacking of [0.2, 0.24]) {
+      fixture.framePost.mockClear();
+      view.rerender(
+        <svg>
+          <InteractiveModelViewer
+            {...props}
+            enableOutline={true}
+            enableRelief={true}
+            printingLayerHeightMm={0.08}
+            colorLayerHeightMm={0.4}
+            spacerThick={rawBacking}
+            colorHeightMap={{ e84c73: 0.32 }}
+          />
+        </svg>,
+      );
+      vi.advanceTimersByTime(150);
+      expect(fixture.framePost).toHaveBeenCalledTimes(1);
+      const [, colorPayload] = fixture.framePost.mock.calls[0] as unknown as [string, Record<string, unknown>];
+      expect(colorPayload.backing).toBe(0.24);
+      expect((colorPayload.heights as Record<string, number>).e84c73).toBeCloseTo(0.56, 8);
+
+      fixture.framePost.mockClear();
+      view.rerender(
+        <svg>
+          <InteractiveModelViewer
+            {...props}
+            enableOutline={true}
+            enableRelief={true}
+            printingLayerHeightMm={0.08}
+            colorLayerHeightMm={0.4}
+            spacerThick={rawBacking}
+            heightmapReliefUrl="/hm.png"
+            heightmapArtworkUrl="/art.png"
+            heightmapReliefMaxHeightMm={0.32}
+          />
+        </svg>,
+      );
+      vi.advanceTimersByTime(150);
+      expect(fixture.framePost).toHaveBeenCalledTimes(1);
+      const [, hmPayload] = fixture.framePost.mock.calls[0] as unknown as [string, Record<string, unknown>];
+      expect(hmPayload.backing).toBe(0.24);
+      expect(hmPayload.heightmap_max as number).toBeCloseTo(0.56, 8);
+      reliefPayloads.push({ colorPayload, hmPayload });
+    }
+    expect(reliefPayloads[0]).toEqual(reliefPayloads[1]);
   });
 });

@@ -6,7 +6,7 @@ import { resolveConverterSettings } from "./project";
 import { cloisonneProcess } from "../../utils/cloisonneLimits";
 import { normalizePublicColorMode } from "./legacyLutSelection";
 import { FRIDGE_MAGNET_LAYER_HEIGHT_MM, resolveFridgeMagnetSpacerThick } from "../../constants/fridgeMagnets";
-import { backingThicknessMm, clampedBackingThicknessMm } from "../../utils/printLayers";
+import { clampedBackingThicknessMm } from "../../utils/printLayers";
 
 export { normalizePublicColorMode };
 
@@ -761,10 +761,11 @@ export function resolveEffectiveConverterSpec(
     state.fridge_magnets,
     activePitch,
   );
+  const spacerThickness = clampedBackingThicknessMm(rawSpacerThickness, activePitch);
   return {
     source, settings: resolveConverterSettings(state, settings), colorMode,
-    spacerThickness: clampedBackingThicknessMm(rawSpacerThickness, activePitch),
-    reliefBaseThickness: backingThicknessMm(rawSpacerThickness, activePitch),
+    spacerThickness,
+    reliefBaseThickness: spacerThickness,
     colorLayers: resolveRecipeAwareLayerCount(state, layers ?? undefined), layerHeight: layerHeight ?? undefined,
     reliefMinimum: getMaterialArchiveReliefMinimumTotalHeight(state), relief, structure,
     separateProject: exportsSeparateBackingProject(state),

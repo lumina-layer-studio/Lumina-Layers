@@ -322,3 +322,73 @@ def test_relief_outline_preview_and_s06_share_quantized_backing_base(preview):
     )
     assert int(start_z[0, 0]) == 9
     assert int(total_layers) == 14
+
+
+def test_clamped_minimum_backing_produces_identical_relief_layer_bands(preview):
+    from core.pipeline.s06_voxel_building import relief_columns
+    from core.print_layers import backing_thickness_mm, resolve_export_plan
+
+    zero_plan = resolve_export_plan(
+        {
+            "spacer_thick": 0.0,
+            "color_mode": "4-Color",
+            "structure_mode": "单面",
+            "color_layers": 5,
+        }
+    )
+    assert zero_plan.base_height_mm == pytest.approx(0.08)
+
+    client, store, sid, cache = preview
+    cache.update(
+        pixel_scale=0.1,
+        target_width_mm=0.2,
+        material_matrix=np.ones((2, 2, 5), dtype=np.int16),
+        matched_rgb=np.full((2, 2, 3), [0xE8, 0x4C, 0x73], dtype=np.uint8),
+        mask_solid=np.ones((2, 2), dtype=bool),
+        slot_names=["White", "Pink"],
+    )
+    store.put(sid, "preview_cache", cache)
+
+    pitch = 0.08
+    results = []
+    for raw_backing in (0.20, 0.24):
+        quantized = backing_thickness_mm(raw_backing, pitch)
+        assert quantized == pytest.approx(0.24)
+        absolute_height = round(quantized + 0.32, 8)
+        assert absolute_height == pytest.approx(0.56)
+        resp = client.post(
+            f"/api/convert/outline-frame/{sid}",
+            json={
+                "editor_content_revision": 4,
+                "face": "down",
+                "width": 1.0,
+                "pitch": pitch,
+                "backing": quantized,
+                "optical": 0.40,
+                "scale_x": 1.0,
+                "scale_y": 1.0,
+                "heights": {"e84c73": absolute_height},
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        frame = resp.json()
+        start_z, _, _, total_layers, _ = relief_columns(
+            cache["matched_rgb"],
+            cache["material_matrix"],
+            cache["mask_solid"],
+            {"#e84c73": absolute_height},
+            quantized,
+            pitch,
+            minimum_backing_layers=1,
+        )
+        results.append((frame["total"], frame["bands"], int(start_z[0, 0]), int(total_layers)))
+
+    assert results[0] == results[1] == (
+        7,
+        [
+            {"start": 0, "stop": 2, "owner": "backing"},
+            {"start": 2, "stop": 7, "owner": "outline"},
+        ],
+        2,
+        7,
+    )

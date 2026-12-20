@@ -2062,6 +2062,56 @@ describe("BasicSettings", () => {
     expect(reliefParamsAt096.color_height_map).toEqual({ e84c73: 1.32 });
     expect(reliefParamsAt096.heightmap_max_height).toBe(1.32);
 
+    // Reverse pitch switch (0.10 -> 0.08) in 5-layer material mode with relief enabled:
+    // both 0.20 mm and 0.24 mm display 0.24 mm and share the exact same relief base (0.24 + 0.32 = 0.56 mm)
+    act(() => {
+      useConverterStore.setState({
+        source_version: "material",
+        materialLayerHeightMm: 0.08,
+        spacer_thick: 0.2,
+        base_spacer_thick: 0.2,
+        enable_relief: true,
+        autoHeightMode: "darker-higher",
+        color_height_map: { e84c73: 0.32 },
+        heightmap_max_height: 0.32,
+      });
+    });
+    view.rerender(<BasicSettings />);
+    expect(Number(slider.min)).toBe(0.24);
+    expect(Number(slider.value)).toBe(0.24);
+    expect(input.value).toBe("0.24");
+    const reliefSource08 = buildConversionSourceParams(
+      useConverterStore.getState(),
+      useSettingsStore.getState(),
+    )!;
+    const reliefParamsAt020 = buildGenerateParams(
+      useConverterStore.getState(),
+      useSettingsStore.getState(),
+      reliefSource08,
+      undefined,
+      undefined,
+    );
+    act(() => {
+      useConverterStore.setState({
+        spacer_thick: 0.24,
+        base_spacer_thick: 0.24,
+      });
+    });
+    view.rerender(<BasicSettings />);
+    const reliefParamsAt024 = buildGenerateParams(
+      useConverterStore.getState(),
+      useSettingsStore.getState(),
+      reliefSource08,
+      undefined,
+      undefined,
+    );
+    expect(reliefParamsAt020.spacer_thick).toBe(0.24);
+    expect(reliefParamsAt020.color_height_map).toEqual({ e84c73: 0.56 });
+    expect(reliefParamsAt020.heightmap_max_height).toBeCloseTo(0.56, 8);
+    expect(reliefParamsAt024.spacer_thick).toBe(reliefParamsAt020.spacer_thick);
+    expect(reliefParamsAt024.color_height_map).toEqual(reliefParamsAt020.color_height_map);
+    expect(reliefParamsAt024.heightmap_max_height).toBeCloseTo(reliefParamsAt020.heightmap_max_height!, 8);
+
     // Reverse pitch switch: 0.20 mm backing restored into 0.08 mm legacy LUT pitch lifts to 0.24 mm across UI and payload
     act(() => {
       useConverterStore.setState({

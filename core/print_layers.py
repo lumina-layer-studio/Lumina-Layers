@@ -362,7 +362,7 @@ def resolve_export_plan(params: Mapping[str, Any]) -> ExportPlan:
         thickness = max(thickness, minimum_magnet_backing_mm(params["fridge_magnets"], layer_height_mm=layer))
     base = params.get("bambu_base_height_mm")
     if base is None:
-        base = backing_thickness_mm(thickness, layer) if "spacer_thick" in params else 0.0
+        base = round(backing_layers(thickness, layer) * layer, 8) if "spacer_thick" in params else 0.0
     color = params.get("bambu_color_height_mm")
     if color is None:
         color = max(0, int(params.get("color_layers") or 0)) * layer + coating

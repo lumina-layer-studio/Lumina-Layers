@@ -1,0 +1,155 @@
+"""Workshop measurement v1. Validate the payload without discarding device extensions."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+Side = Literal["white", "black"]
+Text = Annotated[str, Field(pattern=r"\S")]
+Ratio = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+Readings = Annotated[list[Ratio], Field(min_length=1)]
+Lab = Annotated[list[float], Field(min_length=3, max_length=3)]
+
+
+class _Fields(BaseModel):
+    model_config = ConfigDict(strict=True, extra="allow", allow_inf_nan=False)
+
+
+class Optics(_Fields):
+    unit: Literal["reflectance_ratio"]
+    channel_kind: Text
+    geometry: Text
+    centres_nm: Readings | None = None
+    illuminant: Text | None = None
+    observer: Text | None = None
+    response_curve_ref: Text | None = None
+
+
+class Specimen(_Fields):
+    thickness_mm: Ratio
+    backing_slot: Side | None = None
+
+
+class Observation(_Fields):
+    reflectance_ratio: Readings
+    specimen: Specimen | None = None
+
+
+class BackingVersion(BaseModel):
+    id: Text
+    revision: Text
+
+
+class BackingRef(BaseModel):
+    white: BackingVersion
+    black: BackingVersion
+
+
+class BackingSnapshot(BackingVersion):
+    model_config = ConfigDict(strict=True, extra="allow")
+    side: Side
+    thickness_mm: Ratio
+    optics: Optics
+    reflectance_ratio: Readings
+
+    def public_fields(self) -> dict[str, Any]:
+        return {
+            "id": self.id, "revision": self.revision, "side": self.side,
+            "thickness_mm": self.thickness_mm, "reflectance_ratio": self.reflectance_ratio,
+            "optics": self.optics.model_dump(include=set(Optics.model_fields), exclude_unset=True),
+        }
+
+    @model_validator(mode="after")
+    def check_anchor(self) -> BackingSnapshot:
+        if self.thickness_mm != 3 or (
+            self.optics.centres_nm and len(self.optics.centres_nm) != len(self.reflectance_ratio)
+        ):
+            raise ValueError("Expected a bare 3 mm backing with matching optical channels")
+        return self
+
+
+class _Device(_Fields):
+    model: Text
+    transport: Text
+
+
+class _Material(_Fields):
+    name: Text
+    source_id: Text | None = None
+    directory_name: Text | None = None
+    brand: str | None = None
+    material_type: Text | None = None
+    series: str | None = None
+
+
+class _Layer(_Fields):
+    material_id: Text
+    revision_id: Text
+    thickness_mm: Annotated[float, Field(gt=0)]
+
+
+class _Prediction(_Fields):
+    model_version: Text
+    predicted_lab: Lab
+    delta_e_method: Text
+    delta_e: Ratio
+
+
+class Measurement(_Fields):
+    schema_id: Literal["lumina.measurement/v1"] = Field(alias="schema")
+    source_scope: Text
+    op_id: Text
+    captured_at: Text
+    device: _Device
+    optics: Optics
+    calibration_ref: str | None = None
+    observations: list[Observation] = Field(default_factory=list)
+    fitted: dict[str, Any] | None = None
+    job_id: Text | None = None
+    kind: Literal["backing_pair_create", "backing_remeasure", "material_capture",
+                  "recipe_validation", "inbox"] | None = None
+    material: _Material | None = None
+    specimen: Specimen | None = None
+    backing_ref: BackingRef | None = None
+    side: Side | None = None
+    backing: dict[str, Any] | None = None
+    layers: list[_Layer] | None = None
+    substrate: Text | dict[str, Any] | None = None
+    measured_lab: Lab | None = None
+    prediction: _Prediction | None = None
+
+    @property
+    def target(self) -> str:
+        return self.kind if self.job_id and self.kind else "inbox"
+
+    @model_validator(mode="after")
+    def check_capture(self) -> Measurement:
+        datetime.fromisoformat(self.captured_at)
+        if not self.observations and not self.fitted:
+            raise ValueError("Expected observations or fitted")
+        counts = {len(row.reflectance_ratio) for row in self.observations}
+        if self.optics.centres_nm:
+            counts.add(len(self.optics.centres_nm))
+        if len(counts) > 1:
+            raise ValueError("Optical channel counts differ")
+        if self.target in ("backing_pair_create", "backing_remeasure"):
+            if not self.side or len(self.observations) != 1 or (self.backing or {}).get("thickness_mm") != 3:
+                raise ValueError("Measure one side of a bare 3 mm backing")
+            specimens = [item for item in (self.specimen, self.observations[0].specimen) if item]
+            if not specimens or any(s.thickness_mm != 0 or s.backing_slot not in (None, self.side) for s in specimens):
+                raise ValueError("A bare backing has 0 mm of material on the measured side")
+            if self.target == "backing_remeasure" and not self.backing_ref:
+                raise ValueError("Missing original backing_ref")
+        elif self.target == "material_capture":
+            for row in self.observations:
+                specimen = row.specimen or self.specimen
+                if not specimen or (self.backing_ref and not specimen.backing_slot):
+                    raise ValueError("Expected specimen thickness and a slot for paired backings")
+        elif self.target == "recipe_validation":
+            if not (self.layers and self.observations and (self.substrate or self.backing_ref)
+                    and self.measured_lab and self.optics.illuminant and self.optics.observer):
+                raise ValueError("Expected layers, substrate or backing_ref, readings and Lab with illuminant/observer")
+        return self

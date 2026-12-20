@@ -56,6 +56,7 @@ from api.workshop_runtime_service import (
 )
 from api.workshop_seed import restore_official_workshop_seed
 from config import get_asset_path, get_workshop_data_dir
+from core.single_stage import measurement_store
 from core.workshop.policy import evaluate_workshop_version_policy
 from core.workshop.serial_hello import DEVICE_MODEL_PATTERN, PLUGIN_ID_HINT_PATTERN
 from core.workshop.v3_models import (
@@ -2564,6 +2565,43 @@ def workshop_v3_storage_delete(module_id: str, key: str) -> dict[str, object]:
     except WorkshopInstallError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"key": key, "deleted": True}
+
+
+@router.post("/v3/measurements")
+def workshop_v3_submit_measurement(payload: dict[str, object], response: Response) -> dict[str, object]:
+    """Only stored and duplicate_stored acknowledge the original record_id/revision.
+
+    A conflict (409) supplies conflict_id for inspection. On storage_error (503),
+    keep the queued payload and replay the same source_scope and op_id.
+    """
+    try:
+        receipt = measurement_store.submit_measurement(payload)
+    except ValidationError as exc:
+        raise HTTPException(422, detail=exc.errors(include_input=False, include_context=False)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+    response.status_code = {"conflict": 409, "storage_error": 503}.get(receipt["status"], 200)
+    return receipt
+
+
+@router.get("/v3/backings")
+def workshop_v3_backings() -> dict[str, object]:
+    return {"backings": measurement_store.list_backings()}
+
+
+@router.get("/v3/measurements/inbox")
+def workshop_v3_measurement_inbox() -> dict[str, object]:
+    return {"records": measurement_store.list_measurements("inbox")}
+
+
+@router.get("/v3/recipe-validations")
+def workshop_v3_recipe_validations() -> dict[str, object]:
+    return {"records": measurement_store.list_measurements("recipe_validation")}
+
+
+@router.get("/v3/measurements/conflicts")
+def workshop_v3_measurement_conflicts() -> dict[str, object]:
+    return {"records": measurement_store.list_measurements("conflicts")}
 
 
 def _v3_materials_root() -> Path:

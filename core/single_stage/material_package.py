@@ -35,7 +35,7 @@ _MATERIAL_PACKAGE_SCHEMA_VERSION = "2.0"
 
 _MATERIAL_LOCAL_ONLY_FILENAMES = frozenset({"usage_stats.json"})
 
-_MATERIAL_LOCAL_ONLY_DIRNAMES = frozenset({"_solver_cache"})
+_MATERIAL_LOCAL_ONLY_DIRNAMES = frozenset({"_solver_cache", ".history"})
 
 
 def _sha256_bytes(data: bytes) -> str:

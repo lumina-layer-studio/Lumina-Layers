@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import hashlib
 import io
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Literal
 import zipfile
 
@@ -14,6 +14,7 @@ from core.filament_display import filament_display
 from core.lut_details.parser import LutParser
 from core.lut_board_preview import lut_board_preview
 from core.single_stage import material_files, material_package, material_runs
+from core.single_stage.measurement import BackingSnapshot
 from utils.lut_manager import LUTManager
 
 ResourceKind = Literal["materials", "luts"]
@@ -51,6 +52,18 @@ class PreparedContribution:
                 "bytes": sum(len(value) for value in self.files.values())}
 
 
+def _public_calibration(value: Any) -> Any:
+    """Device extensions inside otherwise public summaries may contain local evidence."""
+    if isinstance(value, dict):
+        return {key: _public_calibration(item) for key, item in value.items()
+                if key not in {"calibration_ref", "path"} and not key.endswith("_path")}
+    if isinstance(value, list):
+        return [_public_calibration(item) for item in value]
+    if isinstance(value, str) and (value.startswith(("/", "~/", "file:")) or PureWindowsPath(value).drive):
+        return None
+    return value
+
+
 def prepare_contribution(kind: ResourceKind, key: str) -> PreparedContribution:
     if kind == "materials":
         directory = material_files.resolve_saved_material_dir(Path(material_files.MATERIALS_DIR), key)
@@ -77,6 +90,11 @@ def prepare_contribution(kind: ResourceKind, key: str) -> PreparedContribution:
             "fit_summary", "material_summary", "verification_count",
         ) if field in archive}
         public_archive["stage_a_params_file"] = "stage_A_parameters.json"
+        if "backing_snapshot" in archive:
+            public_archive["backing_snapshot"] = {
+                side: BackingSnapshot.model_validate(archive["backing_snapshot"][side]).public_fields()
+                for side in ("white", "black")
+            }
         public_params = {field: params[field] for field in (
             "param_type", "parameters", "fitted_substrates", "validation",
         ) if field in params}
@@ -88,8 +106,8 @@ def prepare_contribution(kind: ResourceKind, key: str) -> PreparedContribution:
         return PreparedContribution(kind, key, sha(archive_bytes + b"\0" + params_bytes), display,
                                     {"material_schema_version": str(archive.get("schema_version", "1.1")),
                                      "layer_height_mm": archive.get("material_summary", {}).get("layer_height_mm")},
-                                    {"material.json": json_bytes(public_archive),
-                                     "stage_A_parameters.json": json_bytes(public_params)})
+                                    {"material.json": json_bytes(_public_calibration(public_archive)),
+                                     "stage_A_parameters.json": json_bytes(_public_calibration(public_params))})
     path_value = LUTManager.get_lut_path(key)
     if not path_value:
         raise FileNotFoundError("The selected LUT is no longer in the local library.")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import tempfile
 import uuid
@@ -54,6 +55,8 @@ def _write_material_json(path: Path, payload: dict[str, Any]) -> None:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False) as temporary:
             temporary_path = Path(temporary.name)
             json.dump(payload, temporary, ensure_ascii=False, indent=2)
+            temporary.flush()
+            os.fsync(temporary.fileno())
         temporary_path.replace(path)
     finally:
         if temporary_path is not None:
@@ -332,6 +335,7 @@ def save_stage_a_material_archive(
     final_brand: str | None = None
     picker_metadata: dict[str, str] = {}
     verification_runs: list[dict[str, Any]] = []
+    existing_archive_payload: dict[str, Any] = {}
     if existing_directory_name:
         material_dir = material_files._resolve_material_dir(target_root, existing_directory_name)
         archive_path = material_dir / "material.json"
@@ -462,6 +466,8 @@ def save_stage_a_material_archive(
         # 正常流程不会触发；保留真实状态便于审计而非偷偷择一。
         image_source_label = "mixed"
     archive_payload = {
+        # Keep optional measurement evidence and device extensions across refits.
+        **existing_archive_payload,
         "schema_version": "1.1",
         "kind": "lumina_stage_a_material",
         "material_name": final_material_name,
@@ -786,6 +792,7 @@ class PreparedMaterialArchive:
         selected_material_id = self.selected_material_id
         imported_materials: list[dict[str, Any]] = []
         created_material_dirs: list[Path] = []
+        created_backing_files: list[Path] = []
         installed_packages: list[tuple[dict[str, Any], Path]] = []
         try:
             for staged_material_dir, publication_dir in zip(staged_material_dirs, self.publication_dirs, strict=True):
@@ -869,6 +876,9 @@ class PreparedMaterialArchive:
                     target_root,
                     destination_name,
                 )
+                if "backing_snapshot" in archive_payload:
+                    from .measurement_store import import_backings
+                    created_backing_files.extend(import_backings(target_root, archive_payload))
                 destination_dir.parent.mkdir(parents=True, exist_ok=True)
                 # Prepared on this same filesystem, so readers see either no
                 # directory or the complete validated material, never half a copy.
@@ -905,11 +915,19 @@ class PreparedMaterialArchive:
                 verified_package_sha256=verified_package_sha256,
             )
             material_files._invalidate_material_library_cache(target_root)
-        except Exception:
+        except Exception as exc:
+            leftover: list[str] = []
+            for created_backing in reversed(created_backing_files):
+                try:
+                    created_backing.unlink(missing_ok=True)
+                except OSError:
+                    leftover.append(str(created_backing))
             for created_dir in reversed(created_material_dirs):
                 parent_dir = created_dir.parent
                 shutil.rmtree(created_dir, ignore_errors=True)
                 material_files._prune_empty_parents(parent_dir, target_root)
+            if leftover and hasattr(exc, "add_note"):
+                exc.add_note(f"Import rollback left backing files: {', '.join(leftover)}")
             raise
 
         return MaterialArchiveImportResult(imported_materials=imported_materials)

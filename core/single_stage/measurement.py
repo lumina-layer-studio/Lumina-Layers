@@ -5,7 +5,31 @@ from __future__ import annotations
 from datetime import datetime
 from math import isfinite
 from pathlib import PureWindowsPath
+import re
 from typing import Annotated, Any, Literal
+
+_LOCAL_PATH_RE = re.compile(
+    r"(^|[\s'\"(\[=:])((?:/[^\s'\")\]])|~/|file:|[A-Za-z]:\\|\.\./|\.\.\\)"
+)
+
+
+def contains_local_path(text: str) -> bool:
+    return bool(
+        text.startswith(("/", "~/", "file:", "../", "..\\"))
+        or PureWindowsPath(text).drive
+        or _LOCAL_PATH_RE.search(text)
+    )
+
+
+def _validate_vector(values: Any, label: str, *, positive: bool = False) -> int:
+    if not isinstance(values, list) or not values:
+        raise ValueError(f"{label} must be a non-empty list of finite numbers")
+    for item in values:
+        if isinstance(item, bool) or not isinstance(item, (int, float)) or not isfinite(item):
+            raise ValueError(f"{label} entries must be finite numbers")
+        if (positive and item <= 0) or (not positive and item < 0):
+            raise ValueError(f"{label} entries must be {'positive' if positive else 'non-negative'}")
+    return len(values)
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -60,10 +84,7 @@ class BackingSnapshot(BackingVersion):
     def public_fields(self) -> dict[str, Any]:
         optics = self.optics.model_dump(include=set(Optics.model_fields), exclude_unset=True)
         ref = optics.get("response_curve_ref")
-        if isinstance(ref, str) and (
-            ref.startswith(("/", "~/", "file:", "../", "..\\"))
-            or PureWindowsPath(ref).drive
-        ):
+        if isinstance(ref, str) and contains_local_path(ref):
             optics.pop("response_curve_ref", None)
         return {
             "id": self.id, "revision": self.revision, "side": self.side,
@@ -141,22 +162,36 @@ class Measurement(_Fields):
         if not self.observations and not self.fitted:
             raise ValueError("Expected observations or fitted")
         if self.fitted is not None:
-            has_params = isinstance(self.fitted.get("parameters"), dict)
+            raw_params = self.fitted.get("parameters")
+            has_params = isinstance(raw_params, dict)
             has_ekc = all(key in self.fitted for key in ("E", "k", "C0"))
             if not self.observations and not (has_params or has_ekc):
                 raise ValueError("Fitted payload without observations requires parameters or E/k/C0")
-            if has_ekc:
+            if has_params:
+                channels = raw_params.get("channels")
+                substrates = raw_params.get("substrates")
+                if not isinstance(channels, list) or not channels:
+                    raise ValueError("fitted.parameters.channels must be a non-empty list")
+                if not isinstance(substrates, list) or not substrates:
+                    raise ValueError("fitted.parameters.substrates must be a non-empty list")
                 lengths = set()
-                for key in ("E", "k", "C0"):
-                    vals = self.fitted[key]
-                    if not isinstance(vals, list) or not vals:
-                        raise ValueError(f"fitted.{key} must be a non-empty list of finite numbers")
-                    lengths.add(len(vals))
-                    for item in vals:
-                        if isinstance(item, bool) or not isinstance(item, (int, float)) or not isfinite(item):
-                            raise ValueError(f"fitted.{key} entries must be finite numbers")
-                        if item < 0 or (key == "k" and item <= 0):
-                            raise ValueError(f"fitted.{key} entries must be non-negative (k > 0)")
+                for idx, ch in enumerate(channels):
+                    if not isinstance(ch, dict):
+                        raise ValueError(f"fitted.parameters.channels[{idx}] must be an object")
+                    lengths.add(_validate_vector(ch.get("E"), f"channels[{idx}].E"))
+                    lengths.add(_validate_vector(ch.get("k"), f"channels[{idx}].k", positive=True))
+                for idx, sub in enumerate(substrates):
+                    if not isinstance(sub, dict):
+                        raise ValueError(f"fitted.parameters.substrates[{idx}] must be an object")
+                    lengths.add(_validate_vector(sub.get("C0"), f"substrates[{idx}].C0"))
+                if len(lengths) != 1:
+                    raise ValueError("fitted.parameters channel and substrate vector lengths must match")
+            if has_ekc:
+                lengths = {
+                    _validate_vector(self.fitted["E"], "fitted.E"),
+                    _validate_vector(self.fitted["k"], "fitted.k", positive=True),
+                    _validate_vector(self.fitted["C0"], "fitted.C0"),
+                }
                 if len(lengths) != 1:
                     raise ValueError("fitted E, k, and C0 channel lengths must match")
         counts = {len(row.reflectance_ratio) for row in self.observations}

@@ -295,13 +295,59 @@ def test_r1_audit_regressions(client, tmp_path, monkeypatch):
     assert backup["archive"]["measurement"]["op_id"] == "m5"
     assert backup["parameters"]["parameters"]["channels"][0]["k"][0] == 123
 
-    # P1-2: Cross-source overwrite rejected 422; scoped reads isolate plugins.
+    # P1-2: Cross-source overwrite rejected 422; scoped reads isolate plugins (colon boundary prevents meter vs meter.a overlap).
     other = {**material("foreign"), "source_scope": "meter.b"}
     other["material"]["directory_name"] = r5["directory_name"]
     assert client.post("measurements", json=other).status_code == 422
     assert client.post("measurements", json=capture("priv-1", source_scope="private.device")).status_code == 200
+    assert client.post("measurements", json=capture("scoped-1", source_scope="meter:dev1")).status_code == 200
     scoped_inbox = client.get("measurements/inbox", params={"source_scope_prefix": "meter"}).json()["records"]
-    assert all(row["receipt"]["source_scope"].startswith("meter") for row in scoped_inbox)
+    assert len(scoped_inbox) == 1 and scoped_inbox[0]["receipt"]["source_scope"] == "meter:dev1"
+    assert client.get("measurements/inbox", params={"source_scope_prefix": "private"}).json()["records"] == []
+
+    # R2 P1-A: m5 -> m6 fail+rollback -> m7 succeeds -> retry m6 fails on receipt must NOT roll back m7 to m5!
+    m7 = material("m7")
+    m7["fitted"]["parameters"]["channels"][0]["k"][0] = 200
+    assert client.post("measurements", json=m7).json()["status"] == "stored"
+    m6b = material("m6b")
+    m6b["fitted"]["parameters"]["channels"][0]["k"][0] = 160
+    def fail_material_once(target: Path, data: dict):
+        if target.name == "material.json":
+            raise OSError("fail material")
+        return real_write(target, data)
+    monkeypatch.setattr(library, "_write_material_json", fail_material_once)
+    assert client.post("measurements", json=m6b).status_code == 503
+    monkeypatch.setattr(library, "_write_material_json", real_write)
+    m7b = material("m7b")
+    m7b["fitted"]["parameters"]["channels"][0]["k"][0] = 210
+    assert client.post("measurements", json=m7b).json()["status"] == "stored"
+    def fail_receipt(target: Path, data: dict):
+        if target.parent.name == "material_capture":
+            raise OSError("fail receipt")
+        return real_write(target, data)
+    monkeypatch.setattr(library, "_write_material_json", fail_receipt)
+    assert client.post("measurements", json=m6b).status_code == 503
+    monkeypatch.setattr(library, "_write_material_json", real_write)
+    assert json.loads((directory / "stage_A_parameters.json").read_text())["parameters"]["channels"][0]["k"][0] == 210
+    assert json.loads((directory / "material.json").read_text())["measurement"]["op_id"] == "m7b"
+
+    # R1 P1-4: empty parameters {}, second channel invalid k/E, negative black C0 all rejected 422.
+    assert client.post("measurements", json=capture("empty-p", observations=[], fitted={"parameters": {}})).status_code == 422
+    bad_ch2 = material("bad-ch2")
+    bad_ch2["fitted"]["parameters"]["channels"].append({"E": [0.5, 0.2, 0.1], "k": [1, False, 1]})
+    assert client.post("measurements", json=bad_ch2).status_code == 422
+    bad_sub = material("bad-sub")
+    bad_sub["fitted"]["parameters"]["substrates"][1]["C0"] = [-0.1, 0.0, 0.0]
+    assert client.post("measurements", json=bad_sub).status_code == 422
+
+    # R1 P1-6: key=path and key:../path in warnings are stripped.
+    arch_path_kv = directory / "material.json"
+    arch_kv = json.loads(arch_path_kv.read_text())
+    arch_kv["fit_summary"]["warnings"] = ["file=/Users/example/private.icc", "path:../private/local.json", "ok warning"]
+    library._write_material_json(arch_path_kv, arch_kv)
+    prep_kv = prepare_contribution("materials", r5["directory_name"])
+    mat_kv = prep_kv.files["material.json"]
+    assert b"/Users/example/private.icc" not in mat_kv and b"../private/local.json" not in mat_kv and b"ok warning" in mat_kv
 
     # P1-3: Numerically equal replays (1 vs 1.0, 0.0 vs -0.0) are duplicate_stored (200), not conflict (409).
     num1 = capture("num-eq", observations=[{"reflectance_ratio": [1, 0.0, 0.5, 0.2]}])

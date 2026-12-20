@@ -917,7 +917,10 @@ class PreparedMaterialArchive:
             material_files._invalidate_material_library_cache(target_root)
         except Exception:
             for created_backing in reversed(created_backing_files):
-                created_backing.unlink(missing_ok=True)
+                try:
+                    created_backing.unlink(missing_ok=True)
+                except OSError:
+                    pass
             for created_dir in reversed(created_material_dirs):
                 parent_dir = created_dir.parent
                 shutil.rmtree(created_dir, ignore_errors=True)

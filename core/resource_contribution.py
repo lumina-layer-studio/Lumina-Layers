@@ -16,7 +16,7 @@ from core.filament_display import filament_display
 from core.lut_details.parser import LutParser
 from core.lut_board_preview import lut_board_preview
 from core.single_stage import material_files, material_package, material_runs
-from core.single_stage.measurement import BackingSnapshot
+from core.single_stage.measurement import BackingSnapshot, contains_local_path
 from utils.lut_manager import LUTManager
 
 ResourceKind = Literal["materials", "luts"]
@@ -54,19 +54,6 @@ class PreparedContribution:
                 "bytes": sum(len(value) for value in self.files.values())}
 
 
-_LOCAL_PATH_PATTERN = re.compile(
-    r"(^|[\s'\"(\[])((?:/[^\s'\")\]])|~/|file:|[A-Za-z]:\\|\.\./|\.\.\\)"
-)
-
-
-def _contains_local_path(text: str) -> bool:
-    return bool(
-        text.startswith(("/", "~/", "file:", "../", "..\\"))
-        or PureWindowsPath(text).drive
-        or _LOCAL_PATH_PATTERN.search(text)
-    )
-
-
 def _public_calibration(value: Any) -> Any:
     """Device extensions inside otherwise public summaries may contain local evidence."""
     if isinstance(value, dict):
@@ -75,13 +62,13 @@ def _public_calibration(value: Any) -> Any:
             if key in {"calibration_ref", "path"} or key.endswith("_path"):
                 continue
             if key == "warnings" and isinstance(item, list):
-                cleaned[key] = [w for w in item if isinstance(w, str) and not _contains_local_path(w)]
+                cleaned[key] = [w for w in item if isinstance(w, str) and not contains_local_path(w)]
                 continue
             cleaned[key] = _public_calibration(item)
         return cleaned
     if isinstance(value, list):
         return [_public_calibration(item) for item in value]
-    if isinstance(value, str) and _contains_local_path(value):
+    if isinstance(value, str) and contains_local_path(value):
         return None
     return value
 

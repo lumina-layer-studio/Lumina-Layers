@@ -57,7 +57,7 @@ def _records(root: Path, collection: str) -> list[Json]:
 
 
 def _matches_scope(scope: str, prefix: str) -> bool:
-    return scope == prefix or scope.startswith(f"{prefix}.") or scope.startswith(f"{prefix}:")
+    return scope == prefix or scope.startswith(f"{prefix}:")
 
 
 def list_measurements(collection: str, source_scope_prefix: str | None = None) -> list[Json]:
@@ -130,13 +130,25 @@ def _resolve(root: Path, ref: BackingRef) -> Json:
     return pair
 
 
+def _check_capture_optics(m: Measurement, pair: Json) -> None:
+    ref_optics = pair["white"]["optics"]
+    expected_len = len(pair["white"]["reflectance_ratio"])
+    if (
+        m.optics.channel_kind != ref_optics.get("channel_kind")
+        or m.optics.geometry != ref_optics.get("geometry")
+        or m.optics.centres_nm != ref_optics.get("centres_nm")
+        or any(len(obs.reflectance_ratio) != expected_len for obs in m.observations)
+    ):
+        raise ValueError("Capture optical channels and geometry must match the bound backing pair")
+
+
 def import_backings(root: Path, archive: Json) -> list[Path]:
     """Called under the library lock. Imported versions never replace local measurements."""
     pair = archive["backing_snapshot"]
     ref = BackingRef.model_validate(archive["backing_ref"]).model_dump() if "backing_ref" in archive else None
     existing = _backings(root)
-    missing = []
     normalized_pair: Json = {}
+    anchors: dict[str, BackingSnapshot] = {}
     for side in SIDES:
         snapshot = pair.get(side) if isinstance(pair, dict) else None
         anchor = BackingSnapshot.model_validate(snapshot)
@@ -144,6 +156,11 @@ def import_backings(root: Path, archive: Json) -> list[Path]:
         if anchor.side != side or (ref and ref[side] != _identity(portable)):
             raise ValueError(f"Invalid {side} backing identity")
         normalized_pair[side] = portable
+        anchors[side] = anchor
+    _check_pair_optics(normalized_pair)
+    missing = []
+    for side in SIDES:
+        portable = normalized_pair[side]
         prior = existing.get(_version(portable))
         if prior is None:
             missing.append(portable)
@@ -151,8 +168,7 @@ def import_backings(root: Path, archive: Json) -> list[Path]:
             conflict_id = _hash(normalized_pair)
             _write(_store(root) / "conflicts" / f"{conflict_id}.json",
                    {"conflict_id": conflict_id, "backing_snapshot": normalized_pair})
-            raise ValueError(f"Backing conflict for {anchor.id}/{anchor.revision}: {conflict_id}")
-    _check_pair_optics(normalized_pair)
+            raise ValueError(f"Backing conflict for {anchors[side].id}/{anchors[side].revision}: {conflict_id}")
     ref = {side: _identity(normalized_pair[side]) for side in SIDES}
     if ref["white"] == ref["black"]:
         raise ValueError("The white and black backing versions must be distinct")
@@ -164,7 +180,10 @@ def import_backings(root: Path, archive: Json) -> list[Path]:
             written.append(target_file)
     except Exception:
         for created in written:
-            created.unlink(missing_ok=True)
+            try:
+                created.unlink(missing_ok=True)
+            except OSError:
+                pass
         raise
     return written
 
@@ -213,6 +232,26 @@ def _stage_a(fitted: Json) -> Json | None:
     return params
 
 
+def _recover_pending_material_writes(root: Path) -> None:
+    """Repair any material directory left torn by an earlier interrupted rollback."""
+    pending_dir = _store(root) / "pending_recovery"
+    if not pending_dir.is_dir():
+        return
+    for marker_path in sorted(pending_dir.glob("*.json")):
+        marker = _read(marker_path)
+        directory = root / marker["directory_name"]
+        backup_path = directory / marker["backup_key"]
+        if backup_path.is_file():
+            saved = _read(backup_path)
+            stage_path = directory / marker["stage_file"]
+            archive_path = directory / "material.json"
+            if archive_path.is_file() and _hash(_read(archive_path)) == _hash(saved["archive"]):
+                if not stage_path.is_file() or _hash(_read(stage_path)) != _hash(saved["parameters"]):
+                    _write(stage_path, saved["parameters"])
+            backup_path.unlink(missing_ok=True)
+        marker_path.unlink(missing_ok=True)
+
+
 def _save_material(root: Path, m: Measurement, record: Json, params: Json, pair: Json | None) -> Json:
     material = m.material
     if not material:
@@ -233,39 +272,47 @@ def _save_material(root: Path, m: Measurement, record: Json, params: Json, pair:
             raise ValueError("Invalid material directory")
     path = directory / "material.json"
     receipt = record["receipt"]
-    receipt["directory_name"] = material_files._relative_directory_name(root, directory)
+    rel_dir = material_files._relative_directory_name(root, directory)
+    receipt["directory_name"] = rel_dir
     old = _read(path) if path.exists() else {}
     existing_scope = (old.get("measurement") or {}).get("source_scope") if isinstance(old.get("measurement"), dict) else None
     if existing_scope and existing_scope != m.source_scope and not m.allow_source_override:
         raise ValueError("Target material belongs to a different source_scope")
     stage_path = material_files._resolve_stage_a_params_path(directory, old)
+    stage_rel = stage_path.relative_to(directory.resolve()).as_posix()
     backup = directory / ".history" / f"{receipt['record_id']}.json"
     receipt_path = _store(root) / "material_capture" / f"{receipt['record_id']}.json"
-    if "measurement" in old and _hash(old["measurement"]) == receipt["payload_hash"]:
-        # A replay after interruption between the archive and receipt writes.
+    pending_marker = _store(root) / "pending_recovery" / f"{receipt['record_id']}.json"
+    if (
+        "measurement" in old
+        and _hash(old["measurement"]) == receipt["payload_hash"]
+        and stage_path.is_file()
+        and _hash(_read(stage_path)) == _hash(params)
+    ):
+        # A replay after interruption strictly between archive+params and receipt writes.
         if backup.exists():
             receipt["backup_key"] = backup.relative_to(directory).as_posix()
         _write(receipt_path, record)
+        pending_marker.unlink(missing_ok=True)
         return receipt
     prior_archive: Json | None = None
     prior_params: Json | None = None
     if old:
-        if backup.exists():
-            # Reuse the original intact backup from an interrupted attempt of this same op.
-            saved_backup = _read(backup)
-            prior_archive = saved_backup.get("archive", old)
-            prior_params = saved_backup.get("parameters")
-        else:
-            prior_archive = old
-            prior_params = _read(stage_path)
-            _write(backup, {"archive": prior_archive, "parameters": prior_params})
+        prior_archive = old
+        prior_params = _read(stage_path)
+        _write(backup, {"archive": prior_archive, "parameters": prior_params})
         receipt["backup_key"] = backup.relative_to(directory).as_posix()
+        _write(pending_marker, {
+            "directory_name": rel_dir,
+            "stage_file": stage_rel,
+            "backup_key": receipt["backup_key"],
+        })
 
     fitted = m.fitted or {}
     archive = {
         **old, "kind": "lumina_stage_a_material", "schema_version": "1.1",
         "material_name": material.name, "created_at": old.get("created_at", m.captured_at),
-        "updated_at": m.captured_at, "stage_a_params_file": stage_path.relative_to(directory.resolve()).as_posix(),
+        "updated_at": m.captured_at, "stage_a_params_file": stage_rel,
         "measurement": record["payload"],
         "fit_summary": {"warnings": fitted.get("warnings", [])},
         "material_summary": old.get("material_summary", {}),
@@ -281,8 +328,8 @@ def _save_material(root: Path, m: Measurement, record: Json, params: Json, pair:
     else:
         archive.pop("backing_snapshot", None)
         archive.pop("backing_ref", None)
-    _write(stage_path, params)
     try:
+        _write(stage_path, params)
         _write(path, archive)
         _write(receipt_path, record)
     except OSError:
@@ -290,12 +337,15 @@ def _save_material(root: Path, m: Measurement, record: Json, params: Json, pair:
             if prior_archive is not None and prior_params is not None:
                 _write(stage_path, prior_params)
                 _write(path, prior_archive)
+                backup.unlink(missing_ok=True)
+                pending_marker.unlink(missing_ok=True)
             else:
                 path.unlink(missing_ok=True)
                 stage_path.unlink(missing_ok=True)
         except OSError:
             pass
         raise
+    pending_marker.unlink(missing_ok=True)
     material_files._invalidate_material_library_cache(root)
     return receipt
 
@@ -309,6 +359,7 @@ def submit_measurement(payload: Json) -> Json:
     root = Path(material_files.MATERIALS_DIR)
     try:
         with material_library.material_library_lock(root):
+            _recover_pending_material_writes(root)
             for collection in COLLECTIONS:
                 path = _store(root) / collection / f"{key}.json"
                 if path.exists():
@@ -327,6 +378,8 @@ def submit_measurement(payload: Json) -> Json:
                 _backing_record(root, m, record)
             elif m.target == "material_capture":
                 pair = _resolve(root, m.backing_ref) if m.backing_ref else None
+                if pair:
+                    _check_capture_optics(m, pair)
                 params = _stage_a(m.fitted or {})
                 if params is None:
                     collection = receipt["target"] = "raw_archived"

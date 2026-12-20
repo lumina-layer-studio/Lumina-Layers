@@ -240,7 +240,7 @@ export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostA
   };
 
   const matchesPluginScope = (scope: string): boolean =>
-    scope === moduleId || scope.startsWith(`${moduleId}.`) || scope.startsWith(`${moduleId}:`);
+    scope === moduleId || scope.startsWith(`${moduleId}:`);
 
   const readMeasurements = async <T,>(path: string, field = "records", scoped = true): Promise<readonly T[]> => {
     assertActive("materials");
@@ -254,26 +254,37 @@ export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostA
     return data[field];
   };
 
+  const nonEmptyString = (val: unknown): val is string => typeof val === "string" && val.length > 0;
+
   const materialsApi: V3HostMaterialsApi = {
     async submitMeasurement(payload) {
       assertActive("materials");
       if (!matchesPluginScope(payload.source_scope)) {
         throw new Error(`Measurement source_scope must belong to ${moduleId}`);
       }
+      const sanitized = { ...payload };
+      delete sanitized.allow_source_override;
       const response = await requireFetch()(`${apiBase}/v3/measurements`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(sanitized),
       });
       assertActive("materials");
       const raw = (await response.json().catch(() => null)) as (MeasurementReceipt & { detail?: unknown }) | null;
       assertActive("materials");
-      if (raw && raw.source_scope === payload.source_scope && raw.op_id === payload.op_id && (
-        (response.ok && (raw.status === "stored" || raw.status === "duplicate_stored")
-          && raw.record_id && raw.revision && raw.payload_hash)
-        || (response.status === 409 && raw.status === "conflict" && raw.record_id && raw.conflict_id)
-        || (response.status === 503 && raw.status === "storage_error" && raw.error)
-      )) return raw;
+      if (
+        raw
+        && raw.source_scope === payload.source_scope
+        && raw.op_id === payload.op_id
+        && nonEmptyString(raw.payload_hash)
+        && (
+          (response.ok && (raw.status === "stored" || raw.status === "duplicate_stored")
+            && nonEmptyString(raw.record_id) && nonEmptyString(raw.revision))
+          || (response.status === 409 && raw.status === "conflict"
+            && nonEmptyString(raw.record_id) && nonEmptyString(raw.conflict_id))
+          || (response.status === 503 && raw.status === "storage_error" && nonEmptyString(raw.error))
+        )
+      ) return raw;
       const detail = raw && "detail" in raw && raw.detail !== undefined
         ? `: ${typeof raw.detail === "string" ? raw.detail : JSON.stringify(raw.detail)}`
         : "";

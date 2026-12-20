@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createV3HostApi, type Measurement } from "../v3/hostApi";
 
 const capture: Measurement = {
-  schema: "lumina.measurement/v1", source_scope: "meter.1", op_id: "42",
+  schema: "lumina.measurement/v1", source_scope: "meter:1", op_id: "42",
   captured_at: "2026-12-20T01:02:03Z", device: { model: "meter", transport: "usb" },
   optics: { unit: "reflectance_ratio", channel_kind: "bands", geometry: "45/0" },
   observations: [{ reflectance_ratio: [1.35] }],
@@ -22,7 +22,7 @@ describe("measurement delivery", () => {
     [409, "conflict", { record_id: "1", conflict_id: "2" }],
     [503, "storage_error", { error: "Keep the queue" }],
   ] as const)("returns the %i %s receipt", async (code, status, fields) => {
-    const receipt = { status, op_id: "42", source_scope: "meter.1", payload_hash: "abc", ...fields };
+    const receipt = { status, op_id: "42", source_scope: "meter:1", payload_hash: "abc", ...fields };
     const fetchImpl = vi.fn(async () => Response.json(receipt, { status: code }));
     await expect(createHost(fetchImpl).api.materials.submitMeasurement(capture)).resolves.toEqual(receipt);
     expect(fetchImpl).toHaveBeenCalledWith("/test/v3/measurements", expect.objectContaining({
@@ -30,19 +30,30 @@ describe("measurement delivery", () => {
     }));
   });
 
-  it("keeps unexpected responses out of the acknowledgement path", async () => {
+  it("keeps unexpected responses out of the acknowledgement path and strips allow_source_override", async () => {
     const host = createHost(async () => Response.json({ detail: "Invalid unit" }, { status: 422 }));
     await expect(host.api.materials.submitMeasurement(capture)).rejects.toThrow("Invalid unit");
     const stale = createHost(async () => Response.json({
-      source_scope: "meter.1", op_id: "41", status: "stored", record_id: "1", revision: "v1", payload_hash: "abc",
+      source_scope: "meter:1", op_id: "41", status: "stored", record_id: "1", revision: "v1", payload_hash: "abc",
     }));
     await expect(stale.api.materials.submitMeasurement(capture)).rejects.toThrow("submission failed");
     const incompleteConflict = createHost(async () => Response.json({
-      source_scope: "meter.1", op_id: "42", status: "conflict", payload_hash: "abc",
+      source_scope: "meter:1", op_id: "42", status: "conflict", payload_hash: "", record_id: "1", conflict_id: "2",
     }, { status: 409 }));
     await expect(incompleteConflict.api.materials.submitMeasurement(capture)).rejects.toThrow("409");
+    const nonStringErr = createHost(async () => Response.json({
+      source_scope: "meter:1", op_id: "42", status: "storage_error", payload_hash: "abc", error: 123,
+    }, { status: 503 }));
+    await expect(nonStringErr.api.materials.submitMeasurement(capture)).rejects.toThrow("503");
     const foreignScope = createHost(async () => Response.json({}));
-    await expect(foreignScope.api.materials.submitMeasurement({ ...capture, source_scope: "other.1" })).rejects.toThrow("source_scope");
+    await expect(foreignScope.api.materials.submitMeasurement({ ...capture, source_scope: "meter.a" })).rejects.toThrow("source_scope");
+    let sentBody = "";
+    const stripHost = createHost(async (_u, init) => {
+      sentBody = String(init?.body ?? "");
+      return Response.json({ status: "stored", op_id: "42", source_scope: "meter:1", payload_hash: "abc", record_id: "1", revision: "v1", target: "inbox" });
+    });
+    await stripHost.api.materials.submitMeasurement({ ...capture, allow_source_override: true });
+    expect(JSON.parse(sentBody)).not.toHaveProperty("allow_source_override");
   });
 
   it("checks every query and submission before and after transport", async () => {

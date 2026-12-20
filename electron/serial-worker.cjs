@@ -70,6 +70,7 @@ function installSerialWorker(parentPort, SerialPort) {
           stopBits: 1,
           parity: "none",
           rtscts: false,
+          hupcl: false,
           xon: false,
           xoff: false,
           xany: false,

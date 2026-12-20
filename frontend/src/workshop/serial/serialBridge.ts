@@ -49,12 +49,10 @@ class DesktopSerialLeaseHandle implements SerialLeaseHandle {
   private readonly bridge: DesktopSerialIpcBridge;
   private readonly listeners = new Set<(event: SerialLeaseEvent) => void>();
   private readonly pendingChunks: Uint8Array[] = [];
-  private readonly lateOldChannelChunks: Uint8Array[] = [];
+  private closePromise?: Promise<void>;
   private pendingBytes = 0;
   private unsubscribeIpc: (() => void) | null = null;
   private needsResume: boolean;
-  private resuming = false;
-  private postResumeLiveQueue: Uint8Array[] = [];
   private open = true;
   private _leaseId: string;
   private _ownerInstanceId: string;
@@ -68,7 +66,7 @@ class DesktopSerialLeaseHandle implements SerialLeaseHandle {
     generation: number,
     displayLabel: string,
     needsResume = false,
-    lateOldChannelChunks: Uint8Array[] = [],
+    initialChunks: Uint8Array[] = [],
   ) {
     this.bridge = bridge;
     this._leaseId = leaseId;
@@ -76,28 +74,21 @@ class DesktopSerialLeaseHandle implements SerialLeaseHandle {
     this._generation = generation;
     this._displayLabel = displayLabel;
     this.needsResume = needsResume;
-    if (lateOldChannelChunks.length > 0) {
-      this.lateOldChannelChunks.push(...lateOldChannelChunks);
-    }
+    this.pendingChunks.push(...initialChunks);
+    this.pendingBytes = initialChunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
 
     this.unsubscribeIpc = bridge.subscribeLease(this._leaseId, (payload) => {
       if (payload.type === "data" && payload.data) {
         const bytes = payload.data instanceof Uint8Array
           ? payload.data
           : new Uint8Array(payload.data);
-        if (this.listeners.size === 0) {
+        if (this.listeners.size === 0 || this.pendingChunks.length > 0) {
           if (this.pendingBytes + bytes.byteLength > MAX_HELLO_TOTAL_BYTES) {
-            this.open = false;
-            this.cleanupIpc();
-            void this.bridge.close(this._leaseId).catch(() => {});
+            void this.close().catch(() => {});
             return;
           }
           this.pendingChunks.push(new Uint8Array(bytes));
           this.pendingBytes += bytes.byteLength;
-        } else if (this.resuming && this.lateOldChannelChunks.length > 0) {
-          // Wait until resumeLease flushes main's pre-handoff queue (abc, def) and
-          // lateOldChannelChunks (ghi) before delivering live post-resume chunks (jkl).
-          this.emit({ type: "data", data: bytes });
         } else {
           this.emit({ type: "data", data: bytes });
         }
@@ -176,43 +167,18 @@ class DesktopSerialLeaseHandle implements SerialLeaseHandle {
 
   subscribe(listener: (event: SerialLeaseEvent) => void): () => void {
     this.listeners.add(listener);
-    if (this.pendingChunks.length > 0) {
-      const queued = this.pendingChunks.splice(0);
-      this.pendingBytes = 0;
+    // Deliver the old-channel prefix before asking main to flush paused bytes.
+    // Keep new arrivals in the same FIFO until subscribe() returns.
+    if (this.pendingChunks.length || this.needsResume) {
       queueMicrotask(() => {
-        if (!this.open) return;
-        for (const chunk of queued) {
+        if (!this.open || !this.listeners.size) return;
+        this.pendingBytes = 0;
+        for (const chunk of this.pendingChunks.splice(0)) {
           this.emit({ type: "data", data: chunk });
         }
-      });
-    }
-    if (this.needsResume) {
-      this.needsResume = false;
-      this.resuming = true;
-      void this.bridge.resumeLease(this._leaseId)
-        .catch(() => {})
-        .finally(() => {
-          this.resuming = false;
-          if (!this.open) return;
-          if (this.lateOldChannelChunks.length > 0) {
-            const late = this.lateOldChannelChunks.splice(0);
-            for (const chunk of late) {
-              this.emit({ type: "data", data: chunk });
-            }
-          }
-          if (this.postResumeLiveQueue.length > 0) {
-            const live = this.postResumeLiveQueue.splice(0);
-            for (const chunk of live) {
-              this.emit({ type: "data", data: chunk });
-            }
-          }
-        });
-    } else if (this.lateOldChannelChunks.length > 0) {
-      const late = this.lateOldChannelChunks.splice(0);
-      queueMicrotask(() => {
-        if (!this.open) return;
-        for (const chunk of late) {
-          this.emit({ type: "data", data: chunk });
+        if (this.needsResume) {
+          this.needsResume = false;
+          void this.bridge.resumeLease(this._leaseId).catch(() => {});
         }
       });
     }
@@ -221,55 +187,44 @@ class DesktopSerialLeaseHandle implements SerialLeaseHandle {
     };
   }
 
-  async close(): Promise<void> {
-    if (!this.open) return;
+  close(): Promise<void> {
+    if (this.closePromise) return this.closePromise;
+    if (!this.open) return Promise.resolve();
     this.open = false;
     this.cleanupIpc();
     this.pendingChunks.length = 0;
-    this.lateOldChannelChunks.length = 0;
-    this.postResumeLiveQueue.length = 0;
     this.pendingBytes = 0;
-    try {
-      await this.bridge.close(this._leaseId);
-    } finally {
-      this.listeners.clear();
-    }
+    this.listeners.clear();
+    this.closePromise = this.bridge.close(this._leaseId).then((result) => {
+      if (result.status !== "ok") throw new Error(result.error || "serial_close_failed");
+    });
+    return this.closePromise;
   }
 
   async handoffTo(nextOwnerInstanceId: string, trailingBytes?: Uint8Array): Promise<SerialLeaseHandle> {
     if (!this.open) throw new Error("lease_not_open");
-    // Step 1: Pause emission on the old handle in main process so new worker bytes
-    // buffer in main's handoffQueue. Drain in-flight IPC events on the old channel.
+    // Pause main while old-channel IPC events are still in flight.
     if (typeof this.bridge.pauseLease === "function") {
       const paused = await this.bridge.pauseLease(this._leaseId);
       if (paused.status !== "ok") {
         throw new Error(paused.error || "lease_not_open");
       }
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
     }
 
-    // Step 2: Drain all buffered chunks collected before handoff IPC.
-    const preHandoffChunks = this.pendingChunks.splice(0);
-    this.pendingBytes = 0;
-    const combinedTrailing = concatChunks([
-      ...(trailingBytes && trailingBytes.byteLength > 0 ? [trailingBytes] : []),
-      ...preHandoffChunks,
-    ]);
-    const res = await this.bridge.handoff(this._leaseId, {
-      nextOwnerInstanceId,
-      trailingBytes: combinedTrailing.byteLength > 0 ? combinedTrailing : undefined,
-    });
+    // Keep the entire old-channel prefix local, including bytes still in flight
+    // while the owner changes. Main only queues bytes received after pause.
+    if (this.pendingBytes + (trailingBytes?.length ?? 0) > MAX_HELLO_TOTAL_BYTES) {
+      throw new Error("serial_data_overflow");
+    }
+    const res = await this.bridge.handoff(this._leaseId, { nextOwnerInstanceId });
     if (res.status !== "ok" || !res.leaseHandle) {
       throw new Error(res.error || "invalid_lease");
     }
-    // Step 3: Preserve any late in-flight chunks that arrived on the old channel
-    // while `await this.bridge.handoff(...)` was pending (never drop them!).
-    const lateOldChannelChunks = this.pendingChunks.splice(0);
     this.open = false;
     this.cleanupIpc();
     this.pendingBytes = 0;
     this.listeners.clear();
-    // New handle subscribes to the scoped channel first and calls resumeLease() once the new owner subscribes.
+    if (trailingBytes?.length) this.pendingChunks.unshift(trailingBytes);
     return new DesktopSerialLeaseHandle(
       this.bridge,
       res.leaseHandle,
@@ -277,7 +232,7 @@ class DesktopSerialLeaseHandle implements SerialLeaseHandle {
       res.generation ?? this._generation + 1,
       res.displayLabel || this._displayLabel,
       true,
-      lateOldChannelChunks,
+      this.pendingChunks.splice(0),
     );
   }
 }
@@ -330,21 +285,16 @@ export class WorkshopSerialCoordinator {
       if (req.status !== "leased" || !req.leaseHandle) {
         return { status: "error", error: (req.error as SerialErrorCode) || "serial_open_failed" };
       }
-      const opened = await desktop.open(req.leaseHandle, { baudRate });
-      if (opened.status !== "ok") {
-        await desktop.close(req.leaseHandle).catch(() => {});
-        return { status: "error", error: (opened.error as SerialErrorCode) || "serial_open_failed" };
-      }
-      return {
-        status: "connected",
-        lease: new DesktopSerialLeaseHandle(
-          desktop,
-          req.leaseHandle,
-          ownerInstanceId,
-          req.generation ?? 1,
-          req.displayLabel || "Serial Device",
-        ),
-      };
+      const lease = new DesktopSerialLeaseHandle(
+        desktop, req.leaseHandle, ownerInstanceId, req.generation ?? 1, req.displayLabel || "Serial Device",
+      );
+      const opened = await desktop.open(req.leaseHandle, { baudRate }).catch(() => ({
+        status: "error", error: "serial_open_failed",
+      }));
+      if (opened.status === "ok" && lease.isOpen) return { status: "connected", lease };
+      // Main may already have reclaimed a failed open.
+      await lease.close().catch(() => {});
+      return { status: "error", error: (opened.error as SerialErrorCode) || "serial_open_failed" };
     }
 
     // Browser Web Serial path: call requestPort() directly inside user gesture.
@@ -362,7 +312,7 @@ export class WorkshopSerialCoordinator {
     try {
       await controller.openPort(baudRate);
     } catch (err) {
-      await controller.closePort("open_failed");
+      await controller.closePort("open_failed").catch(() => {});
       return { status: "error", error: classifyWebSerialError(err) };
     }
     this.trackWebController(ownerInstanceId, controller);
@@ -371,7 +321,7 @@ export class WorkshopSerialCoordinator {
 
   /**
    * On-demand single-shot `hello` hardware identification after explicit user port selection.
-   * Zero background scanning, zero retries, bounded 1 KiB/frame, 8 KiB total, strict 3s timeout.
+   * Zero background scanning, zero retries, bounded 1 KiB/frame, 8 KiB total, bounded first-response wait.
    */
   async identifyHardwareOnDemand(options: {
     probeOwnerId?: string;
@@ -438,7 +388,13 @@ export class WorkshopSerialCoordinator {
         probeAbort.abort();
         unsub?.();
         options.signal?.removeEventListener("abort", onAbort);
-        void lease.close().finally(() => resolve(outcome));
+        void lease.close().then(
+          () => resolve(outcome),
+          (err) => resolve({
+            status: "error",
+            error: err?.message === "port_faulted_worker_stuck" ? err.message : "serial_close_failed",
+          }),
+        );
       };
 
       const commitIdentified = () => {
@@ -452,11 +408,11 @@ export class WorkshopSerialCoordinator {
         const finalIdentity = matchedIdentity;
         const initialTrailing = concatChunks(trailingChunks);
         let handedOff = false;
-        let released = false;
+        let releasePromise: Promise<void> | undefined;
         const holdTimer = setTimeout(() => {
-          if (!handedOff && !released) {
-            released = true;
-            void lease.close();
+          if (!handedOff && !releasePromise) {
+            releasePromise = lease.close();
+            void releasePromise.catch(() => {});
           }
         }, handoffHoldMs);
 
@@ -465,7 +421,7 @@ export class WorkshopSerialCoordinator {
           identity: finalIdentity,
           displayLabel: lease.displayLabel,
           handoffTo: async (nextOwnerInstanceId: string) => {
-            if (handedOff || released) {
+            if (handedOff || releasePromise) {
               throw new Error("invalid_lease");
             }
             let nextHandle: SerialLeaseHandle;
@@ -485,11 +441,10 @@ export class WorkshopSerialCoordinator {
             clearTimeout(holdTimer);
             return nextHandle;
           },
-          release: async () => {
-            if (released || handedOff) return;
-            released = true;
+          release: () => {
+            if (handedOff) return Promise.resolve();
             clearTimeout(holdTimer);
-            await lease.close();
+            return releasePromise ??= lease.close();
           },
         });
       };
@@ -537,7 +492,7 @@ export class WorkshopSerialCoordinator {
                 timer = null;
               }
               // Keep listening briefly to catch cross-chunk conflicting hello_ack frames
-              // before committing and unsubscribing; if a partial `{...` frame has started,
+              // before committing and unsubscribing; if a second hello has started,
               // extend up to bounded `partialFrameMaxWaitMs` so it finishes before commit.
               partialFrameDeadlineAt = Date.now() + partialFrameMaxWaitMs;
               scheduleConflictCheck(conflictWindowMs);

@@ -507,23 +507,21 @@ function createNativeSerialBridge({
     lease.worker = null;
 
     lease.releasePromise = (async () => {
-      let closeAcked = false;
-      let termResult = { exited: true, faulted: false };
+      let termResult;
       try {
         if (worker) {
           try {
             if (!worker.stopping && !worker.terminated) {
               await worker.request("close");
-              closeAcked = true;
             }
           } catch {
-            closeAcked = false;
+            // Termination still releases the port if graceful close fails.
           } finally {
             termResult = await worker.terminate(reason);
           }
         }
       } finally {
-        const portActuallyReleased = !worker || closeAcked || termResult?.exited === true || worker.exited === true;
+        const portActuallyReleased = !worker || worker.exited;
         if (portActuallyReleased) {
           lease.faulted = false;
           lease.released = true;
@@ -531,7 +529,7 @@ function createNativeSerialBridge({
             leasesByEndpoint.delete(lease.endpointKey);
           }
         } else {
-          // Worker ignored close AND did not exit after kill(): hold the endpoint lock
+          // A close ACK alone cannot release the endpoint. Hold the lock
           // in faulted state until the OS process actually emits `exit`.
           lease.openState = "faulted";
           lease.faulted = true;

@@ -528,6 +528,7 @@ test("installSerialWorker opens 115200 8N1 without flow control and sanitizes po
   assert.equal(openedOptions.stopBits, 1);
   assert.equal(openedOptions.parity, "none");
   assert.equal(openedOptions.rtscts, false);
+  assert.equal(openedOptions.hupcl, false);
   assert.equal(openedOptions.lock, true);
 });
 
@@ -717,7 +718,7 @@ test("R4 P1-02 & P1-05: host ignores renderer-claimed serial capability & mints 
   await bridge.dispose();
 });
 
-test("R3 P1-03: stuck worker ignoring close and kill holds faulted lock until real exit", async () => {
+for (const acknowledgeClose of [false, true]) test(`stuck worker holds lock until real exit (close ACK: ${acknowledgeClose})`, async () => {
   const { win, event } = makeTrustedWindowAndEvent(42);
   let stuckWorkerChild = null;
   let spawnCount = 0;
@@ -742,8 +743,8 @@ test("R3 P1-03: stuck worker ignoring close and kill holds faulted lock until re
             }));
           } else if (msg.command === "open") {
             queueMicrotask(() => c.emit("message", { requestId: msg.requestId, command: "open", ok: true }));
-          } else if (msg.command === "close") {
-            // Intentionally NEVER reply to close!
+          } else if (msg.command === "close" && acknowledgeClose) {
+            queueMicrotask(() => c.emit("message", { requestId: msg.requestId, command: "close", ok: true }));
           }
         },
         { autoEmitExit: !isOpenWorker },
@@ -758,7 +759,7 @@ test("R3 P1-03: stuck worker ignoring close and kill holds faulted lock until re
   assert.equal(leased.status, "leased");
   assert.equal((await bridge.openLease(event, leased.leaseHandle)).status, "ok");
 
-  // Close times out AND kill() does NOT emit exit -> MUST report faulted, NOT release COM1!
+  // With or without close ACK, kill() does NOT emit exit -> MUST report faulted, NOT release COM1!
   const closeRes = await bridge.closeLease(event, leased.leaseHandle);
   assert.equal(closeRes.status, "error");
   assert.equal(closeRes.error, "port_faulted_worker_stuck");

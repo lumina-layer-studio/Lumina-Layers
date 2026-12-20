@@ -46,7 +46,7 @@ import {
   HardwareConnectBar,
   verifyV3ModuleBeforeHandoff,
   type CandidateSelectionResult,
-  type HardwareMatchCandidateDto,
+  type SerialPluginChoice,
 } from "./v3/HardwareConnectBar";
 import { V3PluginErrorBoundary } from "./v3/V3PluginErrorBoundary";
 import { ensureWorkshopV3Bootstrapped } from "./v3/bootstrap";
@@ -772,68 +772,29 @@ export function WorkshopPanel({
 
   const handleSelectHardwareCandidate = useCallback(
     async (
-      candidate: HardwareMatchCandidateDto,
-      probe: Extract<HelloProbeOutcome, { status: "identified" }>,
+      candidate: SerialPluginChoice,
+      probe?: Extract<HelloProbeOutcome, { status: "identified" }>,
     ): Promise<CandidateSelectionResult> => {
       const isZh = useSettingsStore.getState().language === "zh";
 
-      if (candidate.action === "install_and_connect" || candidate.action === "update_and_connect") {
-        await probe.release();
+      const installing = candidate.action === "install_and_connect" || candidate.action === "update_and_connect";
+      if (installing) {
+        await probe?.release();
         await api.installRegistry(candidate.module_id, candidate.version);
-        if (typeof api.activateModule === "function") {
-          await api.activateModule(candidate.module_id, candidate.version);
-        }
-        const verified = await verifyV3ModuleBeforeHandoff(
-          candidate.module_id,
-          candidate.version,
-        );
-        if (!verified.ok) {
-          await revokeV3ModuleRuntime(candidate.module_id);
-          throw new Error(
-            isZh
-              ? `插件安全复核未通过（${verified.reason || "invalid"}），已中止激活。`
-              : `Plugin verification failed (${verified.reason || "invalid"}); activation aborted.`,
-          );
-        }
-        const instanceKey = await workshopV3Runtime.activate({
-          manifestVersion: 3,
-          id: candidate.module_id,
-          version: candidate.version,
-          entry: verified.entry ?? "index.js",
-          nativeApi: verified.nativeApi ?? { min: "1.0.0", maxExclusive: "2.0.0" },
-          requiredCapabilities: candidate.required_capabilities,
-          source: "registry",
-        });
-        await registerDesktopSerialOwnerIfPresent(
-          instanceKey,
-          candidate.module_id,
-          candidate.version,
-          candidate.required_capabilities,
-        );
-        setActiveV3PluginId(candidate.module_id);
-        setActiveV3InstanceKey(instanceKey);
-        return {
-          clearProbe: true,
-          message: isZh
-            ? `已安装并激活 ${candidate.module_id} v${candidate.version}，请点击「已知插件，直接连接」重新选择串口。`
-            : `Installed & activated ${candidate.module_id} v${candidate.version}. Click Direct Connect to select the serial port.`,
-        };
-      }
-
-      if (candidate.action === "enable_and_connect") {
+        await api.activateModule?.(candidate.module_id, candidate.version);
+      } else if (candidate.action === "enable_and_connect") {
         await api.setModuleEnabled(candidate.module_id, true);
       }
 
-      let active = workshopV3Runtime.getActiveInstance(candidate.module_id);
-      // P0-01: Live server re-verification of exact version, digest, integrity & revocations BEFORE handoff!
+      const active = installing ? null : workshopV3Runtime.getActiveInstance(candidate.module_id);
       const verified = await verifyV3ModuleBeforeHandoff(
         candidate.module_id,
         candidate.version,
-        active?.manifest.version ?? null,
+        active?.manifest.version,
       );
       if (!verified.ok) {
         await revokeV3ModuleRuntime(candidate.module_id);
-        await probe.release();
+        await probe?.release();
         throw new Error(
           isZh
             ? `插件版本或撤销状态复核失败（${verified.reason || "revoked"}），已卸载失效实例并中止移交。`
@@ -841,29 +802,35 @@ export function WorkshopPanel({
         );
       }
 
-      if (!active || active.manifest.version !== candidate.version) {
-        const instanceKey = await workshopV3Runtime.activate({
-          manifestVersion: 3,
-          id: candidate.module_id,
-          version: candidate.version,
-          entry: verified.entry ?? "index.js",
-          nativeApi: verified.nativeApi ?? { min: "1.0.0", maxExclusive: "2.0.0" },
-          requiredCapabilities: candidate.required_capabilities,
-          source: "registry",
-        });
-        active = { instanceKey, manifest: workshopV3Runtime.getActiveInstance(candidate.module_id)!.manifest };
-      }
-
+      const capabilities = verified.requiredCapabilities ?? [];
+      if (!capabilities.includes("serial")) throw new Error("serial_capability_not_declared");
+      const instanceKey = active?.instanceKey ?? await workshopV3Runtime.activate({
+        manifestVersion: 3,
+        id: candidate.module_id,
+        version: candidate.version,
+        entry: verified.entry ?? "index.js",
+        nativeApi: verified.nativeApi ?? { min: "1.0.0", maxExclusive: "2.0.0" },
+        requiredCapabilities: capabilities,
+        source: "registry",
+      });
       const boundOwnerId = await registerDesktopSerialOwnerIfPresent(
-        active.instanceKey,
-        candidate.module_id,
-        candidate.version,
-        candidate.required_capabilities,
+        instanceKey, candidate.module_id, candidate.version, capabilities,
       );
-      const lease = await probe.handoffTo(boundOwnerId);
-      await workshopV3Runtime.attachSerialLease(candidate.module_id, lease);
+      if (probe && !installing) {
+        const lease = await probe.handoffTo(boundOwnerId);
+        await workshopV3Runtime.attachSerialLease(candidate.module_id, lease);
+      }
       setActiveV3PluginId(candidate.module_id);
-      setActiveV3InstanceKey(active.instanceKey);
+      setActiveV3InstanceKey(instanceKey);
+      if (!probe) return {};
+      if (installing) {
+        return {
+          clearProbe: true,
+          message: isZh
+            ? `已安装并激活 ${candidate.module_id} v${candidate.version}，请点击「已知插件，直接连接」重新选择串口。`
+            : `Installed & activated ${candidate.module_id} v${candidate.version}. Click Direct Connect to select the serial port.`,
+        };
+      }
       return {
         clearProbe: true,
         message: isZh
@@ -884,42 +851,16 @@ export function WorkshopPanel({
       };
     }
     const active = workshopV3Runtime.getActiveInstance(activeV3PluginId);
-    if (!active) {
+    if (!active || active.instanceKey !== activeV3InstanceKey) {
       return {
         error: isZh
           ? "当前插件实例未就绪，请重新激活插件后再试。"
           : "Active plugin instance is not ready. Re-activate the plugin and try again.",
       };
     }
-    const verified = await verifyV3ModuleBeforeHandoff(
-      active.manifest.id,
-      active.manifest.version,
-      active.manifest.version,
-    );
-    if (!verified.ok) {
-      await revokeV3ModuleRuntime(active.manifest.id);
-      return {
-        error: isZh
-          ? `插件安全复核失败（${verified.reason || "revoked"}），已停用插件并中止串口直连。`
-          : `Plugin verification failed (${verified.reason || "revoked"}); disposed plugin and aborted direct connect.`,
-      };
-    }
-    let boundOwnerId: string;
-    try {
-      boundOwnerId = await registerDesktopSerialOwnerIfPresent(
-        active.instanceKey,
-        active.manifest.id,
-        active.manifest.version,
-        [...(active.manifest.requiredCapabilities ?? [])],
-      );
-    } catch (err) {
-      const code = err instanceof Error ? err.message : "serial_owner_unauthorized";
-      return {
-        error: isZh
-          ? `串口直连授权失败（${code}），请确认该插件已在签名清单中声明串口能力。`
-          : `Serial direct connect authorization failed (${code}). Verify the plugin declares serial capability.`,
-      };
-    }
+    // Selection already verified the manifest and bound the desktop owner.
+    // Web Serial needs requestPort() in this click, before any await.
+    const boundOwnerId = desktopSerialOwnerIdsRef.current.get(active.instanceKey) ?? active.instanceKey;
     const conn = await workshopSerialCoordinator.connectDirect(boundOwnerId);
     if (conn.status === "connected") {
       await workshopV3Runtime.attachSerialLease(active.manifest.id, conn.lease);
@@ -953,7 +894,7 @@ export function WorkshopPanel({
         ? `串口直连失败（${conn.error}），请确认插件已获串口授权并重新选择空闲串口。`
         : `Direct serial connection failed (${conn.error}). Verify plugin serial permission and pick an idle port.`,
     };
-  }, [activeV3PluginId, registerDesktopSerialOwnerIfPresent, revokeV3ModuleRuntime]);
+  }, [activeV3PluginId, activeV3InstanceKey]);
   const language = useSettingsStore((state) => state.language);
   const lang = language;
   const theme = useSettingsStore((state) => state.theme);
@@ -1900,7 +1841,8 @@ export function WorkshopPanel({
         <V3PluginErrorBoundary pluginId="workshop-v3-hardware">
           <HardwareConnectBar
             language={language === "zh" ? "zh" : "en"}
-            onDirectConnect={handleDirectConnectHardware}
+            onSelectDirect={handleSelectHardwareCandidate}
+            onDirectConnect={activeV3PluginId ? handleDirectConnectHardware : undefined}
             onSelectCandidate={handleSelectHardwareCandidate}
           />
           {activeV3PluginId && activeV3InstanceKey ? (

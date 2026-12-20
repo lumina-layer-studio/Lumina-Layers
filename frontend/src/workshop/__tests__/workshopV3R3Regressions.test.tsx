@@ -201,7 +201,7 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
   // -------------------------------------------------------------------------
   // P1-04 part 2: Desktop handoff zero-loss in-flight event drain (abc->def->ghi->jkl)
   // -------------------------------------------------------------------------
-  it("P1-04: desktop handoff drains in-flight old-channel events without losing ghi (abcdefghijkl)", async () => {
+  it.each(["pause", "handoff"])("P1-04: preserves FIFO with late bytes during %s and live bytes during resume", async (phase) => {
     const enc = new TextEncoder();
     const dec = new TextDecoder();
     const listeners = new Map<string, Set<(payload: { generation: number; type: "data" | "closed" | "error"; data?: Uint8Array }) => void>>();
@@ -244,13 +244,11 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
         return { status: "ok" };
       },
       pauseLease: async () => {
-        // Simulate in-flight `ghi` arriving on the old channel right as pause completes
-        queueMicrotask(() => {
-          emit(oldHandle, { generation: 1, type: "data", data: enc.encode("ghi") });
-        });
+        if (phase === "pause") emit(oldHandle, { generation: 1, type: "data", data: enc.encode("ghi") });
         return { status: "ok", generation: 1, bufferedCount: 0 };
       },
       handoff: async (_h, { nextOwnerInstanceId, trailingBytes }) => {
+        if (phase === "handoff") emit(oldHandle, { generation: 1, type: "data", data: enc.encode("ghi") });
         queuedForResume = trailingBytes && trailingBytes.byteLength > 0 ? [trailingBytes] : [];
         return {
           status: "ok",
@@ -265,6 +263,7 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
           emit(newHandle, { generation: 2, type: "data", data: chunk });
         }
         queuedForResume = [];
+        emit(newHandle, { generation: 2, type: "data", data: enc.encode("jkl") });
         return { status: "ok", flushedCount: 1 };
       },
       close: async () => ({ status: "ok" }),
@@ -292,11 +291,7 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
     newLease.subscribe((ev) => {
       if (ev.type === "data") received.push(dec.decode(ev.data));
     });
-    await new Promise((r) => setTimeout(r, 20));
-    emit(newHandle, { generation: 2, type: "data", data: enc.encode("jkl") });
-    await new Promise((r) => setTimeout(r, 10));
-
-    expect(received.join("")).toBe("abcdefghijkl");
+    await waitFor(() => expect(received.join("")).toBe("abcdefghijkl"));
     await newLease.close();
   });
 

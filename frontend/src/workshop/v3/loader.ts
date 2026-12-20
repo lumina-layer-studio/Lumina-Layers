@@ -314,16 +314,38 @@ export class WorkshopV3Runtime {
     return new Map(this.moduleGenerations);
   }
 
+  snapshotActiveInstances(): Map<string, { instanceKey: string; generation: number }> {
+    const out = new Map<string, { instanceKey: string; generation: number }>();
+    for (const [id, inst] of this.instances) {
+      if (!inst.disposed && !inst.abortController.signal.aborted) {
+        out.set(id, { instanceKey: inst.instanceKey, generation: inst.generation });
+      }
+    }
+    return out;
+  }
+
   waitForInstanceReady(moduleId: string, expectedInstanceKey: string): Promise<boolean> {
     return this.enqueueModuleOp(moduleId, async () => {
       const inst = this.instances.get(moduleId);
-      return Boolean(inst && !inst.disposed && inst.instanceKey === expectedInstanceKey);
+      return Boolean(
+        inst
+        && !inst.disposed
+        && !inst.abortController.signal.aborted
+        && this.moduleGenerations.get(moduleId) === inst.generation
+        && inst.instanceKey === expectedInstanceKey,
+      );
     });
   }
 
-  hasDesktopSerialOwner(moduleId: string): boolean {
+  hasDesktopSerialOwner(moduleId: string, expectedInstanceKey?: string): boolean {
     const inst = this.instances.get(moduleId);
-    return Boolean(inst && !inst.disposed && inst.desktopSerialOwnerId);
+    return Boolean(
+      inst
+      && !inst.disposed
+      && !inst.abortController.signal.aborted
+      && (!expectedInstanceKey || inst.instanceKey === expectedInstanceKey)
+      && inst.desktopSerialOwnerId,
+    );
   }
 
   bindDesktopSerialOwner(moduleId: string, hostOwnerInstanceId: string): void {
@@ -331,6 +353,42 @@ export class WorkshopV3Runtime {
     if (!inst || inst.disposed) return;
     inst.desktopSerialOwnerId = hostOwnerInstanceId;
     inst.managedHost.bindDesktopSerialOwner(hostOwnerInstanceId);
+  }
+
+  bindDesktopSerialOwnerIfMatch(
+    moduleId: string,
+    expectedInstanceKey: string,
+    hostOwnerInstanceId: string,
+  ): boolean {
+    const inst = this.instances.get(moduleId);
+    if (
+      !inst
+      || inst.disposed
+      || inst.abortController.signal.aborted
+      || this.moduleGenerations.get(moduleId) !== inst.generation
+      || inst.instanceKey !== expectedInstanceKey
+    ) {
+      return false;
+    }
+    inst.desktopSerialOwnerId = hostOwnerInstanceId;
+    inst.managedHost.bindDesktopSerialOwner(hostOwnerInstanceId);
+    return true;
+  }
+
+  async disposeIfInstance(moduleId: string, expectedInstanceKey: string): Promise<boolean> {
+    const active = this.instances.get(moduleId);
+    if (active && !active.disposed && active.instanceKey === expectedInstanceKey) {
+      this.generation += 1;
+      this.moduleGenerations.set(moduleId, this.generation);
+      active.managedHost.revokePermissionsAndRegistrations();
+      active.abortController.abort();
+    }
+    return this.enqueueModuleOp(moduleId, async () => {
+      const inst = this.instances.get(moduleId);
+      if (!inst || inst.instanceKey !== expectedInstanceKey) return false;
+      await this.disposeInstance(inst);
+      return true;
+    });
   }
 
   getJobOffer(moduleId: string): MeasurementJobOffer | null {
@@ -374,6 +432,8 @@ export class WorkshopV3Runtime {
       if (
         !inst
         || inst.disposed
+        || inst.abortController.signal.aborted
+        || this.moduleGenerations.get(moduleId) !== inst.generation
         || (options.expectedInstanceKey && inst.instanceKey !== options.expectedInstanceKey)
         || !inst.exports.onJobOffer
         || !inst.managedHost.hasCapability("materials")
@@ -381,7 +441,14 @@ export class WorkshopV3Runtime {
         return false;
       }
       await inst.exports.onJobOffer(offer);
-      if (inst.disposed || this.instances.get(moduleId) !== inst) return false;
+      if (
+        inst.disposed
+        || inst.abortController.signal.aborted
+        || this.instances.get(moduleId) !== inst
+        || this.moduleGenerations.get(moduleId) !== inst.generation
+      ) {
+        return false;
+      }
       inst.jobOffer = offer;
       return true;
     });

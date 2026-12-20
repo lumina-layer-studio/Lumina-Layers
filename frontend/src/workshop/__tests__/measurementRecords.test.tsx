@@ -363,4 +363,106 @@ it("handles 150k reflectance points without stack overflow and isolates malforme
   expect(await screen.findByRole("alert")).toHaveTextContent("无法读取本地记录");
   expect(screen.getByText(/conflict-42/)).toBeVisible();
   expect(screen.getByRole("button", { name: "刷新记录" })).toBeEnabled();
+  cleanup();
+
+  // R2 P2-3: non-string optics.geometry must be rejected as malformed backing row (no React #31 crash).
+  spy.mockImplementation(async url => {
+    if (url === `${base}backings`) {
+      return { data: { backings: [{ ...anchor, side: "white", ...pair.white, optics: { channel_kind: "bands", geometry: { bad: 1 } } }] } };
+    }
+    return { data: url.startsWith(base) ? replies[url.slice(base.length)] : { status: "ok" } };
+  });
+  render(<MeasurementRecordsPanel />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("无法读取本地记录");
+  expect(screen.getByText(/conflict-42/)).toBeVisible();
+});
+
+it("protects non-measurement plugins, blocks stale upgrade clicks, coalesces/revokes late desktop owners, and handles abort/superseded errors", async () => {
+  // R2 P1-A: non-measurement serial+ui registry plugin must stay live and untouched.
+  const otherHardware: V3PluginManifest = {
+    manifestVersion: 3, id: "lab.serial_ui", version: "1.0.0", entry: "hw.mjs",
+    nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
+    requiredCapabilities: ["serial", "ui"], source: "registry",
+  };
+  const hwDispose = vi.fn();
+  await runtime.activate(otherHardware, {
+    moduleLoader: async () => ({
+      activate(host) {
+        host.ui.register({ id: "hw", slot: "workspace.tab", title: "HW" });
+      },
+      dispose: hwDispose,
+    }),
+  });
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(validCatalogFor(otherHardware))));
+  await expect(offerMeasurement({ kind: "backing_pair_create" })).resolves.toEqual({ status: "no_plugin" });
+  expect(hwDispose).not.toHaveBeenCalled();
+  expect(runtime.getActiveInstance(otherHardware.id)).not.toBeNull();
+  await runtime.dispose(otherHardware.id);
+
+  // R2 P1-1: old click during 1.0.0 -> 1.0.1 upgrade must NOT deliver to 1.0.1 or dispose 1.0.1.
+  const v1Offer = vi.fn();
+  const v2Offer = vi.fn();
+  const v2Dispose = vi.fn();
+  await runtime.activate(meter, { moduleLoader: async () => ({ activate() {}, onJobOffer: v1Offer }) });
+  let resolveUpgradeCatalog!: (r: Response) => void;
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(r => { resolveUpgradeCatalog = r; })));
+  const staleUpgradeClick = offerMeasurement({ kind: "backing_pair_create" });
+  const meterV2: V3PluginManifest = { ...meter, version: "1.0.1" };
+  await runtime.activate(meterV2, { moduleLoader: async () => ({ activate() {}, onJobOffer: v2Offer, dispose: v2Dispose }) });
+  resolveUpgradeCatalog(Response.json(validCatalogFor(meterV2)));
+  await expect(staleUpgradeClick).resolves.toEqual({ status: "no_plugin" });
+  expect(v1Offer).not.toHaveBeenCalled();
+  expect(v2Offer).not.toHaveBeenCalled();
+  expect(v2Dispose).not.toHaveBeenCalled();
+  expect(runtime.getActiveInstance(meter.id)?.manifest.version).toBe("1.0.1");
+  await runtime.dispose(meter.id);
+
+  // R2 P1-B: held registerPluginOwner resolving after dispose must be immediately revoked; concurrent calls coalesce to 1.
+  let resolveReg!: (res: { ok: boolean; ownerInstanceId: string }) => void;
+  const registerPluginOwner = vi.fn(() => new Promise<{ ok: boolean; ownerInstanceId: string }>(r => { resolveReg = r; }));
+  const revokePluginOwner = vi.fn(async () => ({ ok: true }));
+  (window as unknown as Record<string, unknown>).electronAPI = {
+    serial: { registerPluginOwner, revokePluginOwner },
+  };
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(validCatalogFor(meter))));
+  const rawActivate = runtime.activate.bind(runtime);
+  const actSpy = vi.spyOn(runtime, "activate").mockImplementation((manifest, options) =>
+    rawActivate(manifest, { ...options, moduleLoader: async () => ({ activate() {}, onJobOffer() {} }) }));
+  const lateRegOffer = offerMeasurement({ kind: "backing_pair_create" });
+  await waitFor(() => expect(registerPluginOwner).toHaveBeenCalledOnce());
+  await runtime.dispose(meter.id);
+  resolveReg({ ok: true, ownerInstanceId: "late-owner" });
+  await expect(lateRegOffer).resolves.toEqual({ status: "no_plugin" });
+  expect(revokePluginOwner).toHaveBeenCalledWith("late-owner");
+  delete (window as unknown as Record<string, unknown>).electronAPI;
+  actSpy.mockRestore();
+
+  // R2 P2-1: onJobOffer resolving normally upon abort during dispose must return false (never delivered).
+  let releaseOffer!: () => void;
+  await runtime.activate(meter, {
+    moduleLoader: async () => ({
+      activate(_host, signal) {
+        signal.addEventListener("abort", () => releaseOffer?.());
+      },
+      onJobOffer() {
+        return new Promise<void>(r => { releaseOffer = r; });
+      },
+    }),
+  });
+  const pendingDispatch = runtime.dispatchJobOffer(meter.id, { job_id: "aborted-job", kind: "backing_pair_create" });
+  await waitFor(() => expect(releaseOffer).toBeTypeOf("function"));
+  await runtime.dispose(meter.id);
+  await expect(pendingDispatch).resolves.toBe(false);
+
+  // R2 P2-2: stale click whose fetch rejects AFTER a newer click must resolve to superseded, not throw.
+  let rejectSlowFetch!: (err: Error) => void;
+  const fetchMock = vi.fn()
+    .mockImplementationOnce(() => new Promise<Response>((_res, rej) => { rejectSlowFetch = rej; }))
+    .mockImplementationOnce(async () => Response.json({ verified: true, installed: {}, index: { modules: [] } }));
+  vi.stubGlobal("fetch", fetchMock);
+  const clickA = offerMeasurement({ kind: "backing_pair_create" });
+  const clickB = offerMeasurement({ kind: "backing_pair_create" });
+  await expect(clickB).resolves.toEqual({ status: "no_plugin" });
+  rejectSlowFetch(new Error("network failed"));
+  await expect(clickA).resolves.toEqual({ status: "superseded" });
 });

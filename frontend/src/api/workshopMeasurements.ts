@@ -18,6 +18,8 @@ function isValidBackingRow(value: unknown): value is BackingRow {
     || !Number.isFinite(row.thickness_mm)
     || !row.optics
     || typeof row.optics !== "object"
+    || typeof (row.optics as Record<string, unknown>).channel_kind !== "string"
+    || typeof (row.optics as Record<string, unknown>).geometry !== "string"
     || !Array.isArray(row.reflectance_ratio)
     || row.reflectance_ratio.length === 0
   ) {

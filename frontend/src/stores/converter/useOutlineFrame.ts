@@ -4,6 +4,9 @@ import apiClient from "../../api/client";
 
 interface FrameSpec {
   width: number;
+  enable_outline?: boolean;
+  enable_inner_outline?: boolean;
+  inner_outline_width?: number;
   pitch: number;
   backing: number;
   optical: number;

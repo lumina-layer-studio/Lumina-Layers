@@ -7,10 +7,13 @@ import trimesh
 
 from core.outline_backing_policy import FrameBand, plan_frame_layers
 from core.print_layers import backing_layers
-from core.raster_frame import RasterFrame, expanded_mask, outline_radius_px, relief_frame_schedule
+from core.outline_geometry import dilate_raster_outline, outline_pixels, outline_widths
+from core.raster_frame import RasterFrame, relief_frame_schedule
 
 
-def _unit_frame(cache: dict, width: float, scale_x: float, scale_y: float) -> trimesh.Trimesh:
+def _unit_frame(
+    cache: dict, outer_width: float, inner_width: float, scale_x: float, scale_y: float,
+) -> trimesh.Trimesh:
     mask = np.asarray(cache["mask_solid"], dtype=bool)
     if mask.ndim != 2 or not mask.any():
         raise ValueError("No artwork in the preview")
@@ -31,7 +34,9 @@ def _unit_frame(cache: dict, width: float, scale_x: float, scale_y: float) -> tr
         if cache.get("glb_renderer") != "segmented":
             x0, y0, x1, y1 = body.bounds
             cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-        ring = outline_envelope(body, width).difference(body)
+        ring = outline_envelope(body, outer_width, inner_width=inner_width).difference(body)
+        if ring.is_empty:
+            return trimesh.Trimesh()
         mesh = build_vector_layered_volume(
             [{"geometry": ring, "height": 1., "z_offset": 0.}], scale_mm_per_svg_unit=1.,
         )
@@ -40,14 +45,15 @@ def _unit_frame(cache: dict, width: float, scale_x: float, scale_y: float) -> tr
         mesh.apply_transform(np.diag([1., -1., 1., 1.]))
         mesh.apply_translation((-cx, cy, 0))
     else:
-        radius = outline_radius_px(width, sx)
-        if radius > max(1024, *mask.shape):
+        exterior = outline_pixels(outer_width, sx)
+        interior = outline_pixels(inner_width, sx)
+        if max(exterior, interior) > max(1024, *mask.shape):
             raise ValueError("Outline is too wide for the preview grid")
-        padded, envelope = expanded_mask(mask, radius)
-        frame = RasterFrame(mask, envelope & ~padded, radius + 1, (FrameBand(0, 1, "outline"),))
+        envelope, pad = dilate_raster_outline(mask, exterior, interior)
+        frame = RasterFrame(mask, envelope & ~np.pad(mask, pad), pad, (FrameBand(0, 1, "outline"),))
         mesh = frame.mesh("outline", np.diag([sx, sy, 1., 1.]))
         if mesh is None:
-            raise ValueError("Empty raster outline")
+            return trimesh.Trimesh()
         mesh.apply_translation((-cx, cy - mask.shape[0] * sy, 0))
     return mesh
 
@@ -84,8 +90,14 @@ def build_outline_preview(
     cache: dict, gray: np.ndarray | None, *, width: float, scale_x: float, scale_y: float,
     pitch: float, backing: float, optical: float, face: str, heights: dict[str, float] | None = None,
     heightmap_max: float | None = None, wire: float | None = None,
+    enable_outline: bool = True, enable_inner_outline: bool | None = None,
+    inner_outline_width: float = 2.0,
 ) -> dict:
-    mesh = _unit_frame(cache, width, scale_x, scale_y)
+    outer, inner = outline_widths({
+        "enable_outline": enable_outline, "outline_width": width,
+        "enable_inner_outline": enable_inner_outline, "inner_outline_width": inner_outline_width,
+    })
+    mesh = _unit_frame(cache, outer, inner, scale_x, scale_y)
     base = backing_layers(backing, pitch)
     count = max(1, round(optical / pitch))
     if (heights or gray is not None) and cache.get("vector_relief_points") is not None:

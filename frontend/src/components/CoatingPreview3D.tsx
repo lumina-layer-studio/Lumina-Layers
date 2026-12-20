@@ -15,6 +15,7 @@ export interface CoatingPreview3DProps {
   visibleColorHeightMm: number;
   enableOutline: boolean;
   outlineWidthMm: number;
+  innerOutlineWidthMm?: number;
   displayScale?: number;
   rasterCellSize?: number;
 }
@@ -32,6 +33,7 @@ export default function CoatingPreview3D({
   visibleColorHeightMm,
   enableOutline,
   outlineWidthMm,
+  innerOutlineWidthMm = outlineWidthMm,
   displayScale = 1,
   rasterCellSize,
 }: CoatingPreview3DProps) {
@@ -51,10 +53,11 @@ export default function CoatingPreview3D({
     const geometry = enabled
       && backingMesh
       && enableOutline
-      && outlineWidthMm > 0
+      && (outlineWidthMm > 0 || innerOutlineWidthMm > 0)
       ? buildExpandedFootprintGeometry({
           backingPlateMesh: backingMesh,
           expansionMm: outlineWidthMm / Math.max(displayScale, 1e-6),
+          innerExpansionMm: innerOutlineWidthMm / Math.max(displayScale, 1e-6),
           rasterCellSize,
         })
       : null;
@@ -66,6 +69,7 @@ export default function CoatingPreview3D({
     enabled,
     displayScale,
     outlineWidthMm,
+    innerOutlineWidthMm,
     rasterCellSize,
   ]);
   const descriptors = useMemo(() => {

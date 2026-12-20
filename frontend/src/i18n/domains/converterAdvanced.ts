@@ -247,11 +247,23 @@ export const converterAdvancedTranslations: Record<string, TranslationEntry> = {
   },
   outline_enable: {
     zh: "启用外轮廓",
-    en: "Enable Outline",
+    en: "Enable Outer Outline",
   },
   outline_enable_hint: {
     zh: "沿作品外缘生成可调宽度的边框。旧预览仅显示近似轮廓。",
-    en: "Adds an adjustable border around the design. Older previews show an approximate outline.",
+    en: "Adds an adjustable outside border. Older previews show an approximate outline.",
+  },
+  inner_outline_enable: {
+    zh: "启用内轮廓",
+    en: "Enable Inner Outline",
+  },
+  inner_outline_enable_hint: {
+    zh: "沿封闭孔洞内侧描边。孔内的小块也会扩展，较窄的孔洞可能闭合。",
+    en: "Expands into enclosed holes, including around islands. Narrow holes may close.",
+  },
+  inner_outline_width_label: {
+    zh: "内轮廓宽度",
+    en: "Inner Outline Width",
   },
   outline_through_backing_label: {
     zh: "外轮廓贯穿底板",

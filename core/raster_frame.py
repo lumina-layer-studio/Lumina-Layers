@@ -10,6 +10,7 @@ from shapely.affinity import translate
 from core.layered_meshing import build_labeled_surface_mesh
 from core.mesh_generators import rasterize_boundary_geometry
 from core.outline_backing_policy import FrameBand, plan_frame_layers
+from core.outline_geometry import dilate_raster_outline, expand_outline, outline_pixels, outline_widths, raster_outline_holes
 
 
 @dataclass(frozen=True)
@@ -40,14 +41,14 @@ class RasterFrame:
 
 def outline_radius_px(outline_width_mm: float, pixel_scale_mm: float) -> int:
     """Resolve the integer frame radius on the active raster lattice."""
-    return max(1, round(float(outline_width_mm) / float(pixel_scale_mm)))
+    return outline_pixels(outline_width_mm, pixel_scale_mm)
 
 
-def expanded_mask(mask: np.ndarray, radius: int) -> tuple[np.ndarray, np.ndarray]:
-    pad = radius + 1
-    padded = np.pad(mask, pad)
-    envelope = cv2.dilate(padded.astype(np.uint8), np.ones((3, 3), np.uint8), iterations=radius)
-    return padded, envelope.astype(bool)
+def expanded_mask(
+    mask: np.ndarray, radius: int, inner_radius: int | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    envelope, pad = dilate_raster_outline(mask, radius, inner_radius)
+    return np.pad(mask, pad), envelope
 
 
 def raster_frame_bands(ctx: dict, body: np.ndarray) -> tuple[FrameBand, ...]:
@@ -79,35 +80,47 @@ def prepare_raster_frame(ctx: dict, boundary_mask: np.ndarray | None = None) -> 
     body = ctx["mask_solid"]
     if ctx.get("backing_mask") is not None:
         body = body | ctx["backing_mask"]
-    radius = outline_radius_px(ctx.get("outline_width", 2.), ctx["pixel_scale"])
-    pad = radius + 1
+    outer_width, inner_width = outline_widths(ctx)
+    outer, inner = (outline_radius_px(width, ctx["pixel_scale"]) for width in (outer_width, inner_width))
+    pad = max(outer, inner) + 1
     boundary = ctx.get("boundary_geometry")
     crop = ctx.get("frame_crop")
+    if boundary is not None and boundary_mask is None:
+        boundary_mask = rasterize_boundary_geometry(boundary, height_px=body.shape[0], width_px=body.shape[1])
+    if boundary_mask is not None:
+        body = body & boundary_mask
     if crop:
         source = np.load(crop["path"], mmap_mode="r", allow_pickle=False)
         if "bounds" in crop:
-            ring = tile_frame_mask(body, radius, source, crop["bounds"], crop["exterior"])
+            holes = None
+            if outer != inner:
+                holes_path = crop.get("holes_path")
+                holes = (
+                    np.load(holes_path, mmap_mode="r", allow_pickle=False)
+                    if holes_path else raster_outline_holes(source)
+                )
+                if holes.shape != source.shape:
+                    raise ValueError(f"Frame topology grid mismatch for {crop['label']}")
+            ring = tile_frame_mask(
+                body, outer, source, crop["bounds"], crop["exterior"], inner_radius=inner, holes=holes,
+            )
         else:
-            if boundary_mask is not None:
-                body = body & boundary_mask
             ring = np.asarray(source, dtype=bool)
             if ring.shape != (body.shape[0] + 2 * pad, body.shape[1] + 2 * pad):
                 raise ValueError(f"Frame grid mismatch for {crop['label']}")
             ring = ring & ~np.pad(body, pad)
     elif boundary is not None:
+        assert boundary_mask is not None
         h, w = body.shape
-        if boundary_mask is None:
-            boundary_mask = rasterize_boundary_geometry(boundary, height_px=h, width_px=w)
-        body = body & boundary_mask
         envelope = rasterize_boundary_geometry(
-            translate(boundary.buffer(radius), xoff=pad, yoff=pad),
+            translate(expand_outline(boundary, outer, inner), xoff=pad, yoff=pad),
             height_px=h + 2 * pad, width_px=w + 2 * pad,
         )
         ring = envelope & ~np.pad(boundary_mask, pad)
     elif "outline_ring" in ctx:
         ring = ctx.pop("outline_ring")
     else:
-        padded, envelope = expanded_mask(body, radius)
+        padded, envelope = expanded_mask(body, outer, inner)
         ring = envelope & ~padded
     return RasterFrame(body, ring, pad, raster_frame_bands(ctx, body))
 
@@ -115,18 +128,27 @@ def prepare_raster_frame(ctx: dict, boundary_mask: np.ndarray | None = None) -> 
 def tile_frame_mask(
     body: np.ndarray, radius: int, source: np.ndarray,
     bounds: tuple[float, float, float, float], exterior: tuple[bool, bool, bool, bool],
+    *, inner_radius: int | None = None, holes: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Dilate with global neighbours, retaining overflow only at the canvas perimeter."""
+    """Dilate with global neighbours while preserving closed source holes and cuts."""
     height, width = body.shape
     x0, y0, x1, y1 = bounds
-    pad = radius + 1
+    inner_radius = radius if inner_radius is None else inner_radius
+    pad = max(radius, inner_radius) + 1
     xs = np.floor((x0 + (np.arange(-pad, width + pad) + .5) * (x1 - x0) / width) * source.shape[1]).astype(int)
     ys = np.floor((y0 + (np.arange(-pad, height + pad) + .5) * (y1 - y0) / height) * source.shape[0]).astype(int)
-    halo = source[np.ix_(ys.clip(0, source.shape[0] - 1), xs.clip(0, source.shape[1] - 1))].astype(bool)
-    halo[:, (xs < 0) | (xs >= source.shape[1])] = False
-    halo[(ys < 0) | (ys >= source.shape[0])] = False
+    grid = np.ix_(ys.clip(0, source.shape[0] - 1), xs.clip(0, source.shape[1] - 1))
+    valid = ((ys >= 0) & (ys < source.shape[0]))[:, None] & ((xs >= 0) & (xs < source.shape[1]))[None, :]
+    halo = source[grid].astype(bool) & valid
     halo[pad:-pad, pad:-pad] = body
-    ring = cv2.dilate(halo.astype(np.uint8), np.ones((3, 3), np.uint8), iterations=radius).astype(bool) & ~halo
+    solid = halo.astype(np.uint8)
+    kernel = np.ones((3, 3), np.uint8)
+    grown = cv2.dilate(solid, kernel, iterations=radius)
+    if holes is not None and radius != inner_radius:
+        enclosed = holes[grid] & valid
+        if enclosed.any():
+            grown[enclosed] = cv2.dilate(solid, kernel, iterations=inner_radius)[enclosed]
+    ring = grown.astype(bool) & ~halo
     left, top, right, bottom = exterior
     if not left:
         ring[:, :pad] = False

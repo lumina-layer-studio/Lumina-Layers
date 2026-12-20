@@ -70,7 +70,7 @@ def tiled_frame_schedule(
     cache: dict, request: ConvertGenerateRequest, grayscale: np.ndarray | None, pitch: float,
     *, global_max_height: float | None = None,
 ) -> tuple[int, list[tuple[int, int]]] | None:
-    if not (request.enable_outline and request.enable_relief):
+    if not ((request.enable_outline or request.enable_inner_outline) and request.enable_relief):
         return None
     from core.raster_frame import relief_frame_schedule
 

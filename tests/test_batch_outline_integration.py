@@ -1,4 +1,4 @@
-"""Batch outlines must survive the API, preview, layout and native 3MF export."""
+"""Outlines must survive batch and large-format conversion to real 3MF."""
 
 from __future__ import annotations
 
@@ -62,6 +62,9 @@ def batch_client(
 
         async def submit(self, function: Callable[..., dict], *args: object) -> dict:
             return function(*args)
+
+        async def submit_timed(self, function: Callable[..., dict], *args: object) -> tuple[dict, dict]:
+            return await self.submit(function, *args), {}
 
     app = create_app()
     registry, store = FileRegistry(), SessionStore()
@@ -178,3 +181,140 @@ def test_batch_outline_matches_preview_and_download(
 
     assert client.post("/api/session/close", json={"session_id": session_id}).status_code == 200
     assert client.get(payload["download_url"]).content == downloaded.content
+
+
+@pytest.mark.parametrize(("outer", "inner"), [(True, False), (False, True), (True, True)])
+def test_transparent_frame_has_independent_borders_in_batch_preview_and_3mf(
+    batch_client: tuple[TestClient, SessionStore], tmp_path: Path, outer: bool, inner: bool,
+) -> None:
+    client, _ = batch_client
+    artwork = Image.new("RGBA", (40, 40), "white")
+    artwork.paste((0, 0, 0, 0), (10, 10, 30, 30))
+    buffer = io.BytesIO()
+    artwork.save(buffer, format="PNG")
+    response = client.post("/api/convert/batch", data={
+        "lut_name": "bambulab - bambulab_pla_basic_rybw",
+        "target_width_mm": "20", "modeling_mode": "high-fidelity",
+        "structure_mode": "Single-sided", "enable_cleanup": "false",
+        "enable_outline": str(outer), "outline_width": "1.0",
+        "enable_inner_outline": str(inner), "inner_outline_width": "1.5",
+        "enable_wipe_tower_auto_placement": "false",
+    }, files=[("images", ("frame.png", buffer.getvalue(), "image/png"))])
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["results"][0]["status"] == "success", payload
+    preview = client.get(payload["preview_items"][0]["url"])
+    glb = trimesh.load_scene(io.BytesIO(preview.content), file_type="glb", process=False)
+    artifact = tmp_path / "frame.3mf"
+    artifact.write_bytes(client.get(payload["download_url"]).content)
+    model = trimesh.load_scene(artifact, process=False)
+    expected = ([22] if outer else []) + ([10] if inner else [])
+    for scene in (glb, model):
+        outlines = [mesh for name, mesh in scene.geometry.items() if "Outline" in name]
+        assert outlines, list(scene.geometry)
+        parts = [part for mesh in outlines for part in mesh.split(only_watertight=False)]
+        parts.sort(key=lambda part: part.extents[0], reverse=True)
+        assert [p.extents[0] for p in parts] == pytest.approx(expected, abs=0.25)
+        for part, span in zip(parts, expected, strict=True):
+            # Measure the empty square remaining inside the ring from the printed volume.
+            side = part.extents[0]
+            remaining = (side**2 - abs(part.volume) / part.extents[2]) ** 0.5
+            assert (side - remaining) / 2 == pytest.approx(1 if span == 22 else 1.5, abs=0.12)
+
+
+def test_native_svg_inner_only_export(batch_client: tuple[TestClient, SessionStore], tmp_path: Path) -> None:
+    client, _ = batch_client
+    svg = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">'
+        b'<path fill="white" fill-rule="evenodd" d="M0 0H40V40H0Z M10 10H30V30H10Z"/></svg>'
+    )
+    response = client.post("/api/convert/batch", data={
+        "lut_name": "bambulab - bambulab_pla_basic_rybw",
+        "target_width_mm": "20", "modeling_mode": "vector",
+        "structure_mode": "Single-sided", "enable_cleanup": "false",
+        "enable_outline": "false", "enable_inner_outline": "true", "inner_outline_width": "0.8",
+        "enable_wipe_tower_auto_placement": "false",
+    }, files=[("images", ("frame.svg", svg, "image/svg+xml"))])
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["results"][0]["status"] == "success", payload
+    artifact = tmp_path / "inner.3mf"
+    artifact.write_bytes(client.get(payload["download_url"]).content)
+    scene = trimesh.load_scene(artifact, process=False)
+    assert scene.extents[:2] == pytest.approx([20, 20], abs=0.35)
+    outlines = [mesh for name, mesh in scene.geometry.items() if "Outline" in name]
+    assert len(outlines) == 1
+    assert outlines[0].extents[:2] == pytest.approx([10, 10], abs=0.35)
+
+
+@pytest.mark.parametrize(("outer", "inner", "budget_limited"), [
+    (False, True, False),
+    (True, False, False),
+    (False, True, True),
+    (True, True, True),
+])
+def test_large_format_clip_path_fallback_keeps_global_outline(
+    batch_client: tuple[TestClient, SessionStore], monkeypatch: pytest.MonkeyPatch,
+    outer: bool, inner: bool, budget_limited: bool,
+) -> None:
+    from api.routers.converter import generate
+    from core.vector_large_format import SVG_LARGE_FORMAT_GENERATE_FALLBACK_WARNING
+
+    client, _ = batch_client
+    svg = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80" viewBox="0 0 80 80">'
+        b'<defs><clipPath id="canvas"><rect width="80" height="80"/></clipPath></defs>'
+        b'<path clip-path="url(#canvas)" fill="white" fill-rule="evenodd" '
+        b'd="M0 0H80V80H0Z M20 20H60V60H20Z"/></svg>'
+    )
+    if budget_limited:
+        monkeypatch.setattr(generate, "_MAX_SVG_FALLBACK_TOPOLOGY_PIXELS", 100)
+    preview = client.post("/api/convert/preview", data={
+        "lut_name": "bambulab - bambulab_pla_basic_rybw",
+        "color_mode": "4-Color (RYBW)", "target_width_mm": "40",
+        "modeling_mode": "vector", "large_format_enabled": "true",
+    }, files={"image": ("frame.svg", svg, "image/svg+xml")})
+    assert preview.status_code == 200, preview.text
+    response = client.post("/api/convert/generate-large-format", json={
+        "session_id": preview.json()["session_id"],
+        "params": {
+            "target_height_mm": 40, "tile_width_mm": 20, "tile_height_mm": 50,
+            "params": {
+                "modeling_mode": "vector", "target_width_mm": 40,
+                "lut_name": "bambulab - bambulab_pla_basic_rybw",
+                "color_mode": "4-Color (RYBW)", "spacer_thick": 1.2,
+                "structure_mode": "Single-sided", "enable_cleanup": False,
+                "enable_outline": outer, "outline_width": 2,
+                "enable_inner_outline": inner, "inner_outline_width": 2,
+                "printer_id": "bambu-a1", "enable_wipe_tower_auto_placement": False,
+            },
+        },
+    })
+    if budget_limited and outer != inner:
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"]["code"] == "svg_fallback_outline_canvas_too_large"
+        return
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert SVG_LARGE_FORMAT_GENERATE_FALLBACK_WARNING in result["warnings"]
+    assert result["tile_count"] == 2 and not result["failed_tiles"]
+    download = client.get(result["download_url"])
+    assert download.status_code == 200, download.text
+    with zipfile.ZipFile(io.BytesIO(download.content)) as archive:
+        tiles = [name for name in archive.namelist() if name.endswith(".3mf")]
+        assert len(tiles) == 2
+        for name in tiles:
+            scene = trimesh.load_scene(io.BytesIO(archive.read(name)), file_type="3mf", process=False)
+            outlines = [mesh for key, mesh in scene.geometry.items() if "Outline" in key]
+            assert len(outlines) == 1, (name, list(scene.geometry))
+            outline, = outlines
+            assert outline.is_volume
+            # Each tile owns half the inner 20 mm or outer 40 mm ring,
+            # with no new frame on the seam. Allow the fallback renderer's
+            # pixel-grid quantization (one or two 0.1 mm rows).
+            expected_area = (72 if inner else 0) + (168 if outer else 0)
+            assert outline.volume / outline.extents[2] == pytest.approx(expected_area, abs=3)
+            assert sorted(outline.extents[:2]) == pytest.approx(
+                [22, 44] if outer else [10, 20], abs=0.25,
+            )

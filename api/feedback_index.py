@@ -288,6 +288,7 @@ def _reproduction_suggestion(
 _INDEX_TOGGLE_GROUPS: tuple[tuple[str, str], ...] = (
     ("relief", "enable_relief"),
     ("outline", "enable_outline"),
+    ("outline", "enable_inner_outline"),
     ("cloisonne", "enable_cloisonne"),
     ("coating", "enable_coating"),
     ("loop", "add_loop"),
@@ -398,6 +399,11 @@ def _format_advanced_params_section(context: dict[str, Any]) -> str:
         else:
             lines.append(f"- {toggle_key}: {_MISSING}")
 
+    outline = ap.get("outline")
+    if isinstance(outline, dict):
+        for field in ("outline_width", "inner_outline_width"):
+            lines.append(f"- {field}: {_safe_str(outline.get(field, _MISSING))}")
+
     coating = ap.get("coating")
     if isinstance(coating, dict) and coating.get("enable_coating"):
         lines.append("- coating_material: automatic (source material type; mixed defaults to PLA)")
@@ -446,13 +452,14 @@ def _render_advanced_params_section_safe(context: dict[str, Any]) -> str:
 # Feature toggles surfaced in the one-line Chinese summary. Each entry maps a
 # top-level ``advanced_params`` group key to the canonical toggle field inside
 # that group and the short Chinese label to display. Order is the display
-# order in the summary line. Note this list has six entries (no coating,
-# no loop) per design; summary keeps only user-facing features that matter
+# order in the summary line. Coating and loop are omitted; the summary
+# keeps only user-facing features that matter
 # for quick triage.
 # summary.txt 里列出的开关：组键 -> 组内开关字段名 -> 中文短标签。
 _SUMMARY_TOGGLE_CHECKS: tuple[tuple[str, str, str], ...] = (
     ("relief", "enable_relief", "浮雕"),
     ("outline", "enable_outline", "描边"),
+    ("outline", "enable_inner_outline", "内轮廓"),
     ("cloisonne", "enable_cloisonne", "景泰蓝"),
     ("fridge_magnet", "enable_fridge_magnet", "冰箱贴"),
     ("puzzle", "puzzleEnabled", "拼图"),

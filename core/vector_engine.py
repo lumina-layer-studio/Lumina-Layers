@@ -4208,6 +4208,7 @@ class VectorProcessor:
         self.coating_material = None
         self.enable_outline = False
         self.outline_width_mm = 0.0
+        self.inner_outline_width_mm: float | None = None
         self.expand_stroke_to_fill = False
         self.svg_hole_compensation_enabled = False
         self.svg_hole_max_area_mm2 = 0.5
@@ -5847,6 +5848,7 @@ class VectorProcessor:
         through = not separate_backing or outline_through_backing
         structure = resolve_structure_plan(
             analysis, float(outline_width_mm) if enable_outline else 0.0,
+            getattr(self, "inner_outline_width_mm", None) if enable_outline else 0.0,
         )
 
         t0 = time.perf_counter()

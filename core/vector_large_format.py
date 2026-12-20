@@ -392,6 +392,7 @@ class VectorAnalysisTiler:
                 *(structural_slicer.slice_geometry(geometry) or GeometryCollection()
                   for geometry in (global_plan.body, global_plan.envelope, global_plan.outline)),
                 outline_width_mm=global_plan.outline_width_mm,
+                inner_outline_width_mm=global_plan.inner_outline_width_mm,
                 mm_per_unit=plan_scale,
                 precision_grid=global_plan.precision_grid,
             )

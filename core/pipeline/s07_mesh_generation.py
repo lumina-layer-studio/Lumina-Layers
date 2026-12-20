@@ -19,6 +19,7 @@ from core.pipeline.pipeline_utils import load_piece_boundary
 
 from core.print_layers import resolve_layer_height_mm
 from core.mesh_generators import get_mesher
+from core.outline_geometry import outline_widths
 from core.raster_frame import prepare_raster_frame
 from core.system_capacity import get_effective_memory_capacity
 from core.task_parallelism import (
@@ -212,7 +213,7 @@ def run(ctx: dict) -> dict:
     )
 
     ctx["boundary_geometry"] = boundary_geometry
-    if ctx.get("enable_outline") and "cloisonne_design" not in ctx:
+    if any(outline_widths(ctx)) and "cloisonne_design" not in ctx:
         ctx["raster_frame"] = prepare_raster_frame(ctx, mesher.boundary_mask)
 
     if "cloisonne_design" in ctx:

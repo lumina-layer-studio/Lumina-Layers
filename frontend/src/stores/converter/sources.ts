@@ -732,7 +732,7 @@ export function exportsSeparateBackingProject(state: ConverterState): boolean {
 }
 
 export function canExtendOutline(state: ConverterState): boolean {
-  return state.enable_outline && state.separate_backing && !exportsSeparateBackingProject(state) && !state.modelSurfaceEnabled;
+  return (state.enable_outline || state.enable_inner_outline) && state.separate_backing && !exportsSeparateBackingProject(state) && !state.modelSurfaceEnabled;
 }
 
 export function extendOutlineThroughBacking(state: ConverterState): boolean {

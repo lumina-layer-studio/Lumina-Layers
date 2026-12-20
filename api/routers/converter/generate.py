@@ -3342,7 +3342,7 @@ async def _generate_large_format_raster(
     total_height_mm: float,
     tile_width_mm: float,
     tile_height_mm: float,
-    request,
+    request: LargeFormatConvertGenerateRequest,
     session_data: dict,
     project_revision: bytes | None = None,
     sid: str,
@@ -3579,6 +3579,8 @@ async def _generate_large_format_raster(
     shared_params["reuse_preview_analysis"] = False
     if request.enable_cloisonne:
         # Keep a named floor on every tile, including flat palette enamel.
+        if not request.separate_backing:
+            shared_params["outline_through_backing"] = True
         shared_params["separate_backing"] = True
     if (
         (
@@ -3596,6 +3598,24 @@ async def _generate_large_format_raster(
     )
 
     try:
+        frame_source = None
+        if shared_params.get("enable_outline"):
+            cache = session_data.get("preview_cache") or {}
+            from .relief import tiled_frame_schedule
+            from core.print_layers import resolve_layer_height_mm
+
+            frame_schedule = tiled_frame_schedule(cache, request, hm_gray, resolve_layer_height_mm(shared_params))
+            frame_source = mask_solid_path or get_preview_cache_field_path(cache, "mask_solid")
+            if frame_source is None and full_img is not None:
+                from config import MIN_PRINTABLE_ALPHA
+
+                fd, frame_source = tempfile.mkstemp(suffix=".npy", dir=TEMP_DIR)
+                os.close(fd)
+                route_local_cleanup_paths.add(frame_source)
+                mask = cache.get("mask_solid")
+                if mask is None:
+                    mask = np.asarray(full_img.convert("RGBA").getchannel("A")) >= MIN_PRINTABLE_ALPHA
+                np.save(frame_source, mask)
         futures = []
         tile_labels: list[str] = []
         tile_ids: list[str] = []
@@ -3646,6 +3666,31 @@ async def _generate_large_format_raster(
                     route_local_cleanup_paths.add(tile_path)
 
                 tile_params = dict(shared_params, target_width_mm=cur_tile_w)
+                if shared_params.get("enable_outline"):
+                    bounds = (x0_mm / total_width_mm, y0_mm / total_height_mm,
+                              x1_mm / total_width_mm, y1_mm / total_height_mm)
+                    path = frame_source
+                    if path is None:
+                        from config import MIN_PRINTABLE_ALPHA
+
+                        margin = request.outline_width + 1
+                        a, b = max(0., x0_mm - margin), max(0., y0_mm - margin)
+                        u, v = min(total_width_mm, x1_mm + margin), min(total_height_mm, y1_mm + margin)
+                        halo = _rasterize_svg_fallback_tile(
+                            svg_path=svg_fallback_path, total_width_mm=total_width_mm,
+                            total_height_mm=total_height_mm, x0_mm=a, y0_mm=b, x1_mm=u, y1_mm=v,
+                            pixels_per_mm=request.svg_pixels_per_mm,
+                        )
+                        path = halo + ".npy"
+                        route_local_cleanup_paths.update((halo, path))
+                        with Image.open(halo) as im:
+                            np.save(path, np.asarray(im.getchannel("A")) >= MIN_PRINTABLE_ALPHA)
+                        bounds = ((x0_mm - a) / (u - a), (y0_mm - b) / (v - b),
+                                  (x1_mm - a) / (u - a), (y1_mm - b) / (v - b))
+                    tile_params["frame_crop"] = {
+                        "path": path, "bounds": bounds, "label": f"R{r+1}C{c+1}", "schedule": frame_schedule,
+                        "exterior": (c == 0, r == 0, c + 1 == cols, r + 1 == rows),
+                    }
                 if custom_wire_params:
                     tile_params.update(custom_wire_params, cloisonne_tiled_export=True, cloisonne_wire_map_box=(
                         x0_mm / total_width_mm, y0_mm / total_height_mm,
@@ -4635,6 +4680,7 @@ async def convert_batch(
     coating_material: str | None = Form(None),
     backing_output: Literal["same_project", "separate_project"] = Form("same_project"),
     enable_outline: bool = Form(False, description="启用外边框"),
+    outline_through_backing: bool = Form(False),
     outline_width: float = Form(2.0, ge=0.5, le=10.0, allow_inf_nan=False, description="外边框宽度 (mm)"),
     enable_cloisonne: Annotated[bool, Form()] = False,
     cloisonne_wire_width_mm: Annotated[float, Form()] = 0.4,
@@ -4991,6 +5037,7 @@ async def convert_batch(
         cloisonne_options,
         face_orientation,
         independent,
+        enable_outline and separate_backing and outline_through_backing,
     )
     batch_size = max(1, int(pool.max_workers))
     workers_completed = False

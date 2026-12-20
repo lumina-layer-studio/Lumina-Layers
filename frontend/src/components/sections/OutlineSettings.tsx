@@ -1,4 +1,5 @@
 import { useConverterStore } from "../../stores/converter";
+import { canExtendOutline } from "../../stores/converter/sources";
 import { useI18n } from "../../i18n/context";
 import Checkbox from "../ui/Checkbox";
 import Slider from "../ui/Slider";
@@ -40,6 +41,10 @@ export default function OutlineSettings() {
   const setEnableOutline = useConverterStore((s) => s.setEnableOutline);
   const setOutlineWidth = useConverterStore((s) => s.setOutlineWidth);
 
+  const showThrough = useConverterStore(canExtendOutline);
+  const through = useConverterStore((s) => s.outline_through_backing);
+  const setThrough = useConverterStore((s) => s.setOutlineThroughBacking);
+  const relief = useConverterStore((s) => s.enable_relief);
   const outlineDisabledReason = computeOutlineDisabledReason();
   const isOutlineDisabled = outlineDisabledReason !== null;
 
@@ -68,6 +73,16 @@ export default function OutlineSettings() {
           step={0.5}
           unit="mm"
           onChange={setOutlineWidth}
+        />
+      )}
+      {showThrough && (
+        <Checkbox
+          label={t("outline_through_backing_label")}
+          appearance="checkbox"
+          checked={through}
+          onChange={setThrough}
+          tooltip={t(through ? "outline_through_on" : "outline_through_off") +
+            (relief ? " " + t("outline_through_relief") : "")}
         />
       )}
     </div>

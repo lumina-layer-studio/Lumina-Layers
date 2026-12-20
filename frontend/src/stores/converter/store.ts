@@ -2082,6 +2082,7 @@ export const DEFAULT_STATE: ConverterState = {
   heightmap_max_height: 3.0,
   enable_outline: false,
   outline_width: 2.0,
+  outline_through_backing: false,
   enable_cloisonne: false,
   cloisonne_wire_source: "structural",
   cloisonne_fill_mode: "printed",
@@ -4379,6 +4380,8 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         threemfDiskPath: null,
         downloadUrl: null,
       })),
+    setOutlineThroughBacking: documentCommand((enabled: boolean) =>
+      set({ outline_through_backing: enabled, threemfDiskPath: null, downloadUrl: null })),
     setOutlineWidth: documentCommand((width: number) =>
       set({ outline_width: clampValue(width, 0.5, 10.0) })),
 

@@ -736,9 +736,10 @@ def test_worker_generate_preview_splits_vector_parse_clip_cache_blob(tmp_path) -
                 os.unlink(path)
 
 
-def test_worker_generate_preview_no_image_warning_has_actionable_fields(caplog) -> None:
+def test_worker_generate_preview_no_image_warning_has_actionable_fields(caplog, monkeypatch) -> None:
     status_msg = "synthetic no preview image"
     target_logger = logging.getLogger("lumina.api.workers.converter_workers")
+    monkeypatch.setattr(target_logger, "propagate", False)
     target_logger.addHandler(caplog.handler)
     caplog.set_level(logging.WARNING, logger="lumina.api.workers.converter_workers")
 
@@ -781,9 +782,10 @@ def test_worker_generate_preview_no_image_warning_has_actionable_fields(caplog) 
 
 
 def test_worker_generate_preview_no_image_warning_uses_default_message_for_blank_status(
-    caplog,
+    caplog, monkeypatch,
 ) -> None:
     target_logger = logging.getLogger("lumina.api.workers.converter_workers")
+    monkeypatch.setattr(target_logger, "propagate", False)
     target_logger.addHandler(caplog.handler)
     caplog.set_level(logging.WARNING, logger="lumina.api.workers.converter_workers")
 
@@ -970,27 +972,31 @@ def test_worker_generate_large_format_svg_native_applies_coating_to_tile() -> No
 def test_worker_generate_large_format_svg_native_preserves_relief_semantics_per_tile(
     tmp_path,
 ) -> None:
-    """Each native SVG tile receives relief settings and its global heightmap crop."""
+    """Sample a crossing shape once before slicing it into four tiles."""
+    from core.vector_engine import VectorProcessor
+    from shapely.geometry import box
 
-    build_calls: list[dict[str, object]] = []
-    sampled_heightmap_means: list[float] = []
-    sampled_heightmap_sizes: list[tuple[int, int]] = []
-    tile_heightmap_paths: list[str] = []
+    build_calls = []
+    sampled_paths = []
 
     class _FakeVectorProcessor:
         def __init__(self, lut_path: str, color_mode: str) -> None:
-            self.lut_path = lut_path
             self.color_mode = color_mode
 
         def analyze_svg(self, **_kwargs):
-            return SimpleNamespace(num_layers=5, slot_names=["Slot1"], preview_colors={0: [255, 0, 0, 255]})
+            return SimpleNamespace(num_layers=5, slot_names=["Slot1"], preview_colors={0: [255, 0, 0, 255]},
+                num_channels=1, scale_factor=1., bbox=(0, 0, 70, 50),
+                matched_shapes=[{"geometry": box(1, 1, 69, 49), "recipe": [0] * 5}])
+
+        _build_channel_runs = staticmethod(VectorProcessor._build_channel_runs)
+
+        @staticmethod
+        def prepare_relief_runs(shapes, **options):
+            sampled_paths.append(options["heightmap_path"])
+            return VectorProcessor.prepare_relief_runs(shapes, **options)
 
         def build_mesh(self, **kwargs):
             build_calls.append(dict(kwargs))
-            tile_heightmap_paths.append(kwargs["heightmap_path"])
-            with Image.open(kwargs["heightmap_path"]) as heightmap:
-                sampled_heightmap_means.append(float(np.asarray(heightmap).mean()))
-                sampled_heightmap_sizes.append(heightmap.size)
             fake_geom = SimpleNamespace(vertices=[(0, 0, 0)], faces=[(0, 0, 0)])
             return SimpleNamespace(geometry={"Slot1": fake_geom})
 
@@ -1075,86 +1081,29 @@ def test_worker_generate_large_format_svg_native_preserves_relief_semantics_per_
             assert call["height_mode"] == "heightmap"
             assert call["color_height_map"] == {"#ff0000": 2.4}
             assert call["heightmap_max_height"] == pytest.approx(3.2)
-        assert sampled_heightmap_means == pytest.approx(
-            [0.0, 64.0, 128.0, 255.0]
-        )
-        assert sampled_heightmap_sizes == [(5, 4), (4, 4), (5, 3), (4, 3)]
-        assert len(set(tile_heightmap_paths)) == 4
-        assert all(not os.path.exists(path) for path in tile_heightmap_paths)
+        assert sampled_paths == [str(heightmap_path)]
+        assert all("heightmap_path" not in call for call in build_calls)
+        bands = build_calls[0]["frame_bands"]
+        assert bands and all(call["frame_bands"] == bands for call in build_calls)
+        assert not list(tmp_path.glob("*.png"))[1:]
     finally:
         if result is not None and os.path.exists(result["zip_path"]):
             os.unlink(result["zip_path"])
 
 
-def test_worker_generate_large_format_svg_native_cleans_heightmap_when_save_fails(
-    tmp_path,
-) -> None:
-    """A failed tile-heightmap save must not leak its mkstemp file."""
+def test_native_relief_fails_before_tile_export_on_invalid_heightmap(tmp_path):
+    from core.vector_engine import VectorProcessor
+    from shapely.geometry import box
 
-    class _FakeVectorProcessor:
-        def __init__(self, lut_path: str, color_mode: str) -> None:
-            self.color_mode = color_mode
-
-        def analyze_svg(self, **_kwargs):
-            return SimpleNamespace(num_layers=5, slot_names=["Slot1"], preview_colors={0: [255, 0, 0, 255]})
-
-    heightmap_path = tmp_path / "heightmap.png"
-    Image.fromarray(np.zeros((4, 4), dtype=np.uint8)).save(heightmap_path)
-    tile = SimpleNamespace(
-        label="R1C1",
-        spec=SimpleNamespace(x0_mm=0.0, y0_mm=0.0, x1_mm=40.0, y1_mm=40.0),
-        analysis=SimpleNamespace(preview_colors={}, slot_names=[]),
-    )
-    params = {
-        "total_width_mm": 40.0,
-        "total_height_mm": 40.0,
-        "tile_width_mm": 40.0,
-        "tile_height_mm": 40.0,
-        "spacer_thick": 1.2,
-        "structure_mode": "Single-sided",
-        "color_mode": "4-Color",
-        "replacement_regions": [],
-        "enable_relief": True,
-        "height_mode": "heightmap",
-        "heightmap_path": str(heightmap_path),
-        "heightmap_max_height": 3.2,
-    }
-    created_heightmap_paths: list[str] = []
-    original_mkstemp = __import__("tempfile").mkstemp
-
-    def _capture_mkstemp(*args, **kwargs):
-        fd, path = original_mkstemp(*args, **kwargs)
-        if kwargs.get("suffix") == ".png":
-            created_heightmap_paths.append(path)
-        return fd, path
-
-    try:
-        with (
-            patch(
-                "core.pipeline.s03_color_replacement._normalize_color_replacements_input",
-                return_value={},
-            ),
-            patch("core.vector_engine.VectorProcessor", _FakeVectorProcessor),
-            patch(
-                "core.vector_large_format.slice_vector_analysis_into_tiles",
-                return_value=[tile],
-            ),
-            patch("tempfile.mkstemp", side_effect=_capture_mkstemp),
-            patch.object(Image.Image, "save", side_effect=OSError("disk full")),
-        ):
-            with pytest.raises(OSError, match="disk full"):
-                worker_generate_large_format_svg_native(
-                    "image.svg",
-                    "lut.npy",
-                    params,
-                )
-
-        assert created_heightmap_paths
-        assert all(not os.path.exists(path) for path in created_heightmap_paths)
-    finally:
-        for path in created_heightmap_paths:
-            if os.path.exists(path):
-                os.unlink(path)
+    path = tmp_path / "bad.png"
+    path.write_bytes(b"invalid")
+    with pytest.raises(ValueError, match=".+"):
+        VectorProcessor.prepare_relief_runs(
+            [{"geometry": box(0, 0, 40, 40), "recipe": [0] * 5}], num_layers=5, layer_h=.08,
+            num_channels=1, scale_factor=1., default_height_mm=1.2, height_mode="heightmap",
+            color_height_map=None, heightmap_path=str(path), heightmap_max_height=3.2, bbox=(0., 0., 40., 40.),
+        )
+    assert list(tmp_path.iterdir()) == [path]
 
 
 def test_worker_generate_large_format_svg_native_raises_when_all_tiles_are_empty() -> None:

@@ -478,7 +478,11 @@ class TestVectorPublicApiCompatibility:
             "color_height_map",
             "heightmap_path",
             "heightmap_max_height",
+            "separate_backing", "outline_through_backing", "split_backing", "frame_bands",
         ]
+        for key in ("separate_backing", "outline_through_backing", "split_backing", "frame_bands"):
+            assert params[key].kind is inspect.Parameter.KEYWORD_ONLY
+            assert not params[key].default
         assert params["backing_color_id"].default == 0
         assert params["enable_relief"].default is False
         assert params["height_mode"].default == "color"
@@ -1333,7 +1337,6 @@ class TestVectorSingleSidedMirrorRegression:
         from PIL import Image
         from shapely import affinity
         from shapely.ops import unary_union
-        from core.pipeline.vector_branch import _generate_vector_outline_mesh
 
         processor = _make_parse_only_processor()
         processor.color_mode = color_mode
@@ -1362,22 +1365,15 @@ class TestVectorSingleSidedMirrorRegression:
             heightmap = tmp_path / "heightmap.png"
             Image.fromarray(np.arange(64, dtype=np.uint8).reshape(8, 8) * 4).save(heightmap)
             relief_options.update(heightmap_path=str(heightmap), heightmap_max_height=3.0)
+        processor.enable_outline = True
+        processor.outline_width_mm = 1.
         scene = processor.build_mesh(
             analysis=analysis,
             thickness_mm=1.2,
             structure_mode=structure_mode,
             **relief_options,
         )
-        outline = _generate_vector_outline_mesh(
-            analysis, 1.0, [255, 255, 255, 255], "White",
-            {
-                "structure_mode": structure_mode,
-                "spacer_thick": 1.2,
-                "color_mode": "5-Color Extended",
-                **relief_options,
-            },
-            export_color_mode=color_mode,
-        )
+        outline = scene.geometry["Outline"]
         assert outline is not None
 
         def footprint(mesh):

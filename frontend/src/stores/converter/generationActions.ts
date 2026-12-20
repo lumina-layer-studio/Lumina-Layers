@@ -56,6 +56,7 @@ import {
   effectiveCoatingEnabled,
   effectiveConverterColorMode,
   exportsSeparateBackingProject,
+  extendOutlineThroughBacking,
   resolveConverterSourceSelection,
 } from "./sources";
 import type { ConverterActions, ConverterState, GeneratedArtifactHandler, NativeMaterialSelectionAction } from "./types";
@@ -178,7 +179,7 @@ function generationReplacements(state: ConverterState): ColorReplacementItem[] |
 export function generationOutputIdentity(state: ConverterState): string {
   return JSON.stringify([
     state.separate_backing, state.backingOutput, state.largeFormatEnabled, state.puzzleEnabled,
-    exportsSeparateBackingProject(state),
+    exportsSeparateBackingProject(state), extendOutlineThroughBacking(state), state.enable_outline, state.outline_width,
   ]);
 }
 

@@ -9,8 +9,19 @@ const fixture = vi.hoisted(() => ({
   meshes: new Map<string, THREE.Mesh>(),
   requested: vi.fn(),
   layers: null as ReliefWallLayers | null,
+  framePost: vi.fn(() => new Promise(() => {})),
 }));
 vi.mock("@react-three/drei", () => ({ useGLTF: () => ({ scene: fixture.scene }) }));
+vi.mock("../api/client", async (original) => {
+  const mod = await original<typeof import("../api/client")>();
+  return {
+    ...mod,
+    default: {
+      ...mod.default,
+      post: (...args: unknown[]) => fixture.framePost(...args),
+    },
+  };
+});
 vi.mock("../utils/threeDisposal", async (original) => {
   const helpers = await original<typeof import("../utils/threeDisposal")>();
   return { ...helpers, cloneObjectTreeWithOwnedResources(root: THREE.Object3D) {
@@ -47,7 +58,9 @@ afterEach(() => {
   cleanup();
   fixture.meshes.clear();
   fixture.requested.mockClear();
+  fixture.framePost.mockClear();
   fixture.layers = null;
+  vi.useRealTimers();
 });
 
 describe("sidewall integration", () => {
@@ -80,6 +93,19 @@ describe("sidewall integration", () => {
     expect(wallWithoutBacking.max.z).toBeCloseTo(14, 6);
   });
 
+  it("places an imported double-sided model on the effective material grid", () => {
+    fixture.scene = new THREE.Group();
+    fixture.scene.add(body("color_e84c73", 8, 5, 0.2), body("backing_plate", 13, 9, 0.12));
+    render(<svg><InteractiveModelViewer {...props} enableRelief={false} sidewallSessionId={null}
+      structureMode="Double-sided" printingLayerHeightMm={0.1} colorLayerHeightMm={0.5}
+      spacerThick={0.96} /></svg>);
+    const board = new THREE.Box3().setFromObject(fixture.meshes.get("backing_plate")!);
+    const front = new THREE.Box3().setFromObject(fixture.meshes.get("color_e84c73")!);
+    expect(board.max.z).toBeCloseTo(1, 6);
+    expect(front.min.z).toBeCloseTo(1, 2);
+    expect(front.max.z).toBeCloseTo(1.5, 2);
+  });
+
   it("leaves physical flat slices and a finished model under GLB ownership", () => {
     fixture.scene = new THREE.Group();
     fixture.scene.add(body("color_ff3344_m001_l000", 10, 6, 0.2), body("color_aabbcc_m002_l001", 10, 6, 0.2));
@@ -95,5 +121,137 @@ describe("sidewall integration", () => {
     hook.rerender(<svg><InteractiveModelViewer {...props} sourceRole="generated" url="/finished.glb"/></svg>);
     expect(fixture.requested).toHaveBeenLastCalledWith(null);
     expect(fixture.meshes.get("color_aabbcc_m002_l001")!.visible).toBe(true);
+  });
+
+  it("sends outline-frame relief heights on the same quantized backing base as generation", () => {
+    vi.useFakeTimers();
+    fixture.scene = new THREE.Group();
+    fixture.scene.add(body("color_e84c73", 8, 5, 0.2), body("backing_plate", 13, 9, 0.12));
+    const view = render(
+      <svg>
+        <InteractiveModelViewer
+          {...props}
+          enableOutline={true}
+          enableRelief={true}
+          printingLayerHeightMm={0.1}
+          colorLayerHeightMm={0.5}
+          spacerThick={0.96}
+          colorHeightMap={{ e84c73: 0.32 }}
+        />
+      </svg>,
+    );
+    vi.advanceTimersByTime(150);
+    expect(fixture.framePost).toHaveBeenCalledTimes(1);
+    const [endpoint, payload] = fixture.framePost.mock.calls[0] as unknown as [string, Record<string, unknown>];
+    expect(endpoint).toBe("/convert/outline-frame/a");
+    expect(payload.backing).toBe(1);
+    expect(payload.heights).toEqual({ e84c73: 1.32 });
+
+    fixture.framePost.mockClear();
+    view.rerender(
+      <svg>
+        <InteractiveModelViewer
+          {...props}
+          enableOutline={true}
+          enableRelief={true}
+          printingLayerHeightMm={0.1}
+          colorLayerHeightMm={0.5}
+          spacerThick={0.96}
+          heightmapReliefUrl="/hm.png"
+          heightmapArtworkUrl="/art.png"
+          heightmapReliefMaxHeightMm={0.32}
+        />
+      </svg>,
+    );
+    vi.advanceTimersByTime(150);
+    expect(fixture.framePost).toHaveBeenCalledTimes(1);
+    const [, heightmapPayload] = fixture.framePost.mock.calls[0] as unknown as [string, Record<string, unknown>];
+    expect(heightmapPayload.backing).toBe(1);
+    expect(heightmapPayload.heightmap_max).toBe(1.32);
+
+    fixture.framePost.mockClear();
+    view.rerender(
+      <svg>
+        <InteractiveModelViewer
+          {...props}
+          enableOutline={true}
+          enableRelief={false}
+          printingLayerHeightMm={0.1}
+          colorLayerHeightMm={0.5}
+          spacerThick={0.24}
+        />
+      </svg>,
+    );
+    vi.advanceTimersByTime(150);
+    expect(fixture.framePost).toHaveBeenCalledTimes(1);
+    const [, minPitch10Payload] = fixture.framePost.mock.calls[0] as unknown as [string, Record<string, unknown>];
+    expect(minPitch10Payload.backing).toBe(0.2);
+
+    fixture.framePost.mockClear();
+    view.rerender(
+      <svg>
+        <InteractiveModelViewer
+          {...props}
+          enableOutline={true}
+          enableRelief={false}
+          printingLayerHeightMm={0.08}
+          colorLayerHeightMm={0.4}
+          spacerThick={0.2}
+        />
+      </svg>,
+    );
+    vi.advanceTimersByTime(150);
+    expect(fixture.framePost).toHaveBeenCalledTimes(1);
+    const [, minPitch08Payload] = fixture.framePost.mock.calls[0] as unknown as [string, Record<string, unknown>];
+    expect(minPitch08Payload.backing).toBe(0.24);
+
+    // Reverse pitch switch (0.10 -> 0.08) with clamped minimum backing (0.20 vs 0.24):
+    // both color relief and heightmap relief must send the identical 0.56 mm absolute top.
+    const reliefPayloads: Array<Record<string, unknown>> = [];
+    for (const rawBacking of [0.2, 0.24]) {
+      fixture.framePost.mockClear();
+      view.rerender(
+        <svg>
+          <InteractiveModelViewer
+            {...props}
+            enableOutline={true}
+            enableRelief={true}
+            printingLayerHeightMm={0.08}
+            colorLayerHeightMm={0.4}
+            spacerThick={rawBacking}
+            colorHeightMap={{ e84c73: 0.32 }}
+          />
+        </svg>,
+      );
+      vi.advanceTimersByTime(150);
+      expect(fixture.framePost).toHaveBeenCalledTimes(1);
+      const [, colorPayload] = fixture.framePost.mock.calls[0] as unknown as [string, Record<string, unknown>];
+      expect(colorPayload.backing).toBe(0.24);
+      expect((colorPayload.heights as Record<string, number>).e84c73).toBeCloseTo(0.56, 8);
+
+      fixture.framePost.mockClear();
+      view.rerender(
+        <svg>
+          <InteractiveModelViewer
+            {...props}
+            enableOutline={true}
+            enableRelief={true}
+            printingLayerHeightMm={0.08}
+            colorLayerHeightMm={0.4}
+            spacerThick={rawBacking}
+            heightmapReliefUrl="/hm.png"
+            heightmapArtworkUrl="/art.png"
+            heightmapReliefMaxHeightMm={0.32}
+          />
+        </svg>,
+      );
+      vi.advanceTimersByTime(150);
+      expect(fixture.framePost).toHaveBeenCalledTimes(1);
+      const [, hmPayload] = fixture.framePost.mock.calls[0] as unknown as [string, Record<string, unknown>];
+      expect(hmPayload.backing).toBe(0.24);
+      expect(hmPayload.heightmap_max as number).toBeCloseTo(0.56, 8);
+      reliefPayloads.push({ colorPayload, hmPayload });
+    }
+    expect(reliefPayloads[0]).toEqual(reliefPayloads[1]);
   });
 });

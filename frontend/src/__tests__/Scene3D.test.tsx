@@ -1101,6 +1101,7 @@ beforeEach(() => {
         previewGlbUrl: "/api/files/mock-preview.glb",
         enable_coating: true,
         coating_height_mm: 0.12,
+        source_version: "legacy",
         layer_height_mm: 0.04,
       });
 
@@ -1417,7 +1418,10 @@ beforeEach(() => {
     it("passes material stack height into InteractiveModelViewer", () => {
       useConverterStore.setState({
         previewGlbUrl: "/api/files/mock-preview.glb",
-        color_layers: 10,
+        source_version: "material",
+        materialDynamicLayerCountEnabled: false,
+        materialLayerCount: 8,
+        materialLayerHeightMm: 0.1,
         layer_height_mm: 0.08,
       });
 

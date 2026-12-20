@@ -1,7 +1,8 @@
 import { boundProjectResources } from "../../stores/converter/project";
 import { useRef, useEffect, useMemo, useState, useCallback } from "react";
 import { ScissorsIcon } from "@heroicons/react/24/outline";
-import { effectiveViewingFace, viewingFaceLock } from "../../stores/converter/sources";
+import { clampedBackingThicknessMm, maxBackingThicknessMm, minBackingThicknessMm } from "../../utils/printLayers";
+import { effectiveConverterLayerHeight, effectiveViewingFace, viewingFaceLock } from "../../stores/converter/sources";
 import { useShallow } from "zustand/react/shallow";
 import {
   useConverterStore,
@@ -109,9 +110,6 @@ const COLOR_MODE_DOTS: Record<string, string[]> = {
 const DOT_CLS = "inline-block size-2 rounded-full shrink-0 ring-1 ring-black/10 dark:ring-white/20";
 // Material swatches: slightly larger, with a visible edge so white/black read clearly.
 const MATERIAL_DOT_CLS = "inline-block size-2.5 rounded-full shrink-0 bg-slate-200 ring-1 ring-black/15 dark:bg-slate-700 dark:ring-white/25";
-const THICKNESS_LAYER_STEP_MM = 0.08;
-const THICKNESS_SLIDER_MIN_MM = 0.24;
-const THICKNESS_SLIDER_MAX_MM = 10;
 const BACKING_INFILL_DENSITY_MIN_PERCENT = 5;
 const BACKING_INFILL_DENSITY_MAX_PERCENT = 100;
 const BACKING_INFILL_DENSITY_STEP_PERCENT = 5;
@@ -166,22 +164,6 @@ function localizeLargeFormatWarning(
   const coatingAlignmentWarning = formatCoatingAlignmentWarning(warning, t);
   if (coatingAlignmentWarning) return coatingAlignmentWarning;
   return warning;
-}
-
-function snapThicknessToLayerGrid(value: number): number {
-  const clamped = Math.min(
-    THICKNESS_SLIDER_MAX_MM,
-    Math.max(THICKNESS_SLIDER_MIN_MM, value),
-  );
-  const scaledLayerCount = clamped / THICKNESS_LAYER_STEP_MM;
-  const lowerLayerCount = Math.floor(scaledLayerCount);
-  // Match Python round() in the generation pipeline: exact half layers tie to even.
-  // 与生成管线的 Python round() 保持一致：正好半层时取最近的偶数层。
-  const isHalfLayer = scaledLayerCount - lowerLayerCount === 0.5;
-  const layerCount = isHalfLayer
-    ? lowerLayerCount + (lowerLayerCount % 2)
-    : Math.round(scaledLayerCount);
-  return Number((layerCount * THICKNESS_LAYER_STEP_MM).toFixed(2));
 }
 
 function hasApiErrorResponse(error: unknown): boolean {
@@ -1107,6 +1089,12 @@ export default function BasicSettings() {
       value: String(value),
     }));
   }, [layer_height_mm, selectedLutInfo?.layer_height_mm, supportedModes]);
+  const pitch = effectiveConverterLayerHeight({
+    source_version, materialLayerHeightMm, layer_height_mm: layer_height_mm ?? selectedLutInfo?.layer_height_mm ?? null,
+  });
+  const minThickness = minBackingThicknessMm(pitch);
+  const maxThickness = maxBackingThicknessMm(pitch);
+  const snapThickness = (value: number) => clampedBackingThicknessMm(value, pitch);
   useEffect(() => {
     if (
       (isFiveColorExt || modelSurfaceEnabled) &&
@@ -1654,13 +1642,13 @@ export default function BasicSettings() {
               label={t("basic_thickness")}
               tooltip={t("basic_thickness_hint")}
               wikiPath={WIKI_DOCS.backingThickness}
-              value={spacer_thick}
-              min={THICKNESS_SLIDER_MIN_MM}
-              max={THICKNESS_SLIDER_MAX_MM}
-              step={THICKNESS_LAYER_STEP_MM}
+              value={snapThickness(spacer_thick)}
+              min={minThickness}
+              max={maxThickness}
+              step={pitch}
               unit="mm"
               onChange={setSpacerThick}
-              normalizeTextValue={snapThicknessToLayerGrid}
+              normalizeTextValue={snapThickness}
             />
 
             <Slider

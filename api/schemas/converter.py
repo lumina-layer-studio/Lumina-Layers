@@ -363,6 +363,7 @@ class ConvertPreviewRequest(LutSourceSelection, SvgHoleCompensationOptions):
     quantize_colors: int = Field(48, ge=8, le=8192, description="K-Means 色彩细节（仅高保真模式生效）")
     enable_cleanup: bool = Field(True, description="孤立像素清理")
     enable_outline: bool = Field(False, description="启用描边")
+    outline_through_backing: bool = False
     outline_width: float = Field(2.0, ge=0.5, le=10.0, description="描边宽度 (mm)")
     svg_pixels_per_mm: float = Field(
         SVG_PIXELS_PER_MM_DEFAULT,
@@ -685,6 +686,7 @@ class ConvertGenerateRequest(LutSourceSelection, CloisonneOptions):
         description="最大浮雕模型总高度 (mm)",
     )
     enable_outline: bool = Field(False, description="启用描边")
+    outline_through_backing: bool = False
     outline_width: float = Field(2.0, ge=0.5, le=10.0, description="描边宽度 (mm)")
     enable_coating: bool = Field(False, description="启用涂层")
     coating_height_mm: float = Field(
@@ -758,6 +760,9 @@ class ConvertGenerateRequest(LutSourceSelection, CloisonneOptions):
         """
         if self.enable_fridge_magnet:
             self.structure_mode = StructureMode.SINGLE_SIDED
+        if self.backing_output == "separate_project" and self.outline_through_backing:
+            raise ValueError("外轮廓贯穿底板需要同一工程。请切换到同一工程或关闭贯穿。 "
+                             "Use the same project or disable Extend Outline Through Backing.")
         if self.backing_output == "separate_project" and (
             not self.separate_backing or self.structure_mode != StructureMode.SINGLE_SIDED
             or self.enable_relief or is_five_color_extended_mode(
@@ -1759,6 +1764,7 @@ class KeychainAnchorRequest(BaseModel):
     """Resolve a preview attachment against the active session's print geometry."""
 
     session_id: str = Field(min_length=1)
+    outline_width: float = Field(0., ge=0, le=10)
     width: float = Field(ge=2, le=10)
     length: float = Field(ge=4, le=15)
     hole: float = Field(ge=1, le=5)
@@ -1920,3 +1926,17 @@ class GradientGroupsResponse(BaseModel):
 # 避免 Pydantic v2 首次校验时才报错、掩盖真实 import 顺序问题。
 RegionReplaceResponse.model_rebuild()
 EditorCommitResult.model_rebuild()
+
+
+class OutlineFrameRequest(BaseModel):
+    editor_content_revision: int = Field(ge=0)
+    width: float = Field(ge=.5, le=10)
+    pitch: float = Field(gt=0, le=1)
+    backing: float = Field(ge=0, le=500)
+    optical: float = Field(gt=0, le=500)
+    face: Literal["down", "up", "double"]
+    scale_x: float = Field(gt=0, le=1000)
+    scale_y: float = Field(gt=0, le=1000)
+    heights: dict[str, float] | None = None
+    heightmap_max: float | None = Field(None, gt=0, le=500)
+    wire: float | None = Field(None, gt=0, le=500)

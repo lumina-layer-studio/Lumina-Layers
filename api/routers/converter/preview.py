@@ -2537,7 +2537,7 @@ async def resolve_keychain_anchor(
             float(metadata["keychain_vector_mm_per_unit"]) if is_vector else None,
             LoopProfile(request.width, request.length, request.hole, request.angle), request.preset,
             preview_mask_path,
-            use_raster_preview_center,
+            use_raster_preview_center, request.outline_width,
         )
     except FileNotFoundError as exc:
         raise preview_session_expired(PREVIEW_CACHE_UNAVAILABLE_DETAIL) from exc

@@ -14,6 +14,7 @@ import { externalSpoolMaterial, scopedNativeFilamentProfiles } from "./nativeMat
 import {
   buildConversionSourceParams,
   effectiveCoatingEnabled,
+  extendOutlineThroughBacking,
   clampAbsoluteReliefHeightMap,
   resolveEffectiveConverterSpec,
   type EffectiveConverterSpec,
@@ -40,6 +41,7 @@ function buildConversionInputParams(
     enable_cleanup: state.enable_cleanup,
     enable_outline: state.enable_outline,
     outline_width: state.outline_width,
+    outline_through_backing: extendOutlineThroughBacking(state),
     svg_pixels_per_mm: spec.settings.svgPixelsPerMm,
     ...svgHoleCompensationOptions(state),
     ...resolveColorMatchingWeights(state),
@@ -104,7 +106,7 @@ function buildReliefParams(state: ConverterState, spec: EffectiveConverterSpec) 
   const reliefMinimumTotalHeight = spec.reliefMinimum;
   const reliefHeightmapMaxHeight = spec.relief
     ? Math.max(
-      state.spacer_thick + state.heightmap_max_height,
+      spec.reliefBaseThickness + state.heightmap_max_height,
       reliefMinimumTotalHeight,
     )
     : state.heightmap_max_height;
@@ -113,7 +115,7 @@ function buildReliefParams(state: ConverterState, spec: EffectiveConverterSpec) 
       ? clampAbsoluteReliefHeightMap(
         toAbsoluteReliefHeightMap(
           state.color_height_map,
-          state.spacer_thick,
+          spec.reliefBaseThickness,
         ),
         reliefMinimumTotalHeight,
       )

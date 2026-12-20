@@ -716,6 +716,7 @@ export function restoreConverterRecipe(
     // Outline
     enable_outline: conv.outline.enable_outline,
     outline_width: conv.outline.outline_width,
+    outline_through_backing: conv.outline.outline_through_backing === true,
 
     // Cloisonne
     enable_cloisonne: conv.cloisonne.enable_cloisonne,

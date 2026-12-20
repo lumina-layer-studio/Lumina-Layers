@@ -21,7 +21,7 @@ from core.layered_coordinate_domain import (
 from core.native_svg_adapter import NativeSvgGeometry, analyze_native_svg
 from core.keychain_attachment import vector_keychain_body
 from core.pipeline.vector_branch import (
-    _generate_vector_outline_mesh,
+    style_vector_outline,
     _inject_vector_keychain_loop,
 )
 from core.pipeline.vector_glb_preview import (
@@ -411,6 +411,10 @@ def test_native_analysis_drives_outline_keychain_glb_and_cross_slicer_3mf(
         target_width_mm=12.0,
     )
     preview_colors = _preview_colors_with_names(analysis)
+    processor.enable_outline = True
+    processor.outline_width_mm = .5
+    from core.vector_structure import resolve_structure_plan
+    analysis.structure_plan = resolve_structure_plan(analysis, processor.outline_width_mm)
     scene = processor.build_mesh(
         analysis,
         thickness_mm=0.8,
@@ -436,17 +440,8 @@ def test_native_analysis_drives_outline_keychain_glb_and_cross_slicer_3mf(
         vector_keychain_body(analysis),
         x_mirrored=True,
     )
-    outline = _generate_vector_outline_mesh(
-        analysis,
-        0.5,
-        preview_colors[0],
-        analysis.slot_names[0],
-        context,
-        export_color_mode=processor.color_mode,
-    )
-    assert outline is not None and outline.is_watertight
-    scene.add_geometry(outline, geom_name="Outline", node_name="Outline")
-    preview_colors["Outline"] = preview_colors[0]
+    style_vector_outline(scene, context, preview_colors, analysis.slot_names)
+    assert scene.geometry["Outline"].is_watertight
 
     assert scene.geometry["Keychain_Loop"].is_watertight
     assert scene.geometry["Keychain_Loop"].metadata[

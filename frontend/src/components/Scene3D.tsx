@@ -44,11 +44,12 @@ import {
 } from "../domains/loaderRegistry";
 import { resolveModelSurfaceArtworkAsset } from "./modelSurface/artworkAsset";
 import { useConverterStore } from "../stores/converter";
-import { effectiveCoatingEnabled, materialBackingSlot } from "../stores/converter/sources";
+import { effectiveCoatingEnabled, effectiveConverterLayerHeight, materialBackingSlot, extendOutlineThroughBacking, resolveMaterialPrintLayerCount, resolveRecipeAwareLayerCount } from "../stores/converter/sources";
 import { sidewallRevision } from "../stores/converter/useReliefWallLayers";
 import { currentPreviewGlbRender } from "../utils/vectorPreviewRenderer";
 import { useSettingsStore } from "../stores/settingsStore";
 import { resolveConverterSettings } from "../stores/converter/project";
+import { clampedBackingThicknessMm } from "../utils/printLayers";
 import { computeScaleFactor } from "../utils/scaleUtils";
 import { computePreviewCameraOrbitConfig, createPreviewSpace, type PreviewSpaceBounds } from "../utils/previewSpace";
 import { useKeychainAnchor } from "../hooks/useKeychainAnchor";
@@ -1018,7 +1019,10 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const generatePerformanceTiming = useConverterStore((s) => s.generatePerformanceTiming);
   const colorRemapMap = useConverterStore((s) => s.colorRemapMap);
   const colorHeightMap = useConverterStore((s) => s.color_height_map);
-  const baseHeight = useConverterStore((s) => s.spacer_thick);
+  const layerHeightMm = useConverterStore(effectiveConverterLayerHeight);
+  const rawSpacerThick = useConverterStore((s) => s.spacer_thick);
+  const spacerThick = clampedBackingThicknessMm(rawSpacerThick, layerHeightMm);
+  const baseHeight = spacerThick;
   const enableRelief = useConverterStore((s) => s.enable_relief);
   const autoHeightMode = useConverterStore((s) => s.autoHeightMode);
   const heightmapThumbnailUrl = useConverterStore((s) => s.heightmapThumbnailUrl);
@@ -1029,16 +1033,18 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const wallSessionId = useConverterStore((s) =>
     s.contentCommitStatus === "pending" || s.contentCommitStatus === "unknown" ? null : s.sessionId);
   const wallBackingSlot = useConverterStore((s) => s.source_version === "material" ? materialBackingSlot(s) : undefined);
-  const spacerThick = useConverterStore((s) => s.spacer_thick);
   const structureMode = useConverterStore((s) => s.structure_mode);
   const enableOutline = useConverterStore((s) => s.enable_outline);
   const outlineWidth = useConverterStore((s) => s.outline_width);
+  const outlineThroughBacking = useConverterStore(extendOutlineThroughBacking);
+  const separateBacking = useConverterStore((s) => s.separate_backing);
   const wireWidthMm = useConverterStore((s) => s.wire_width_mm);
   const wireHeightMm = useConverterStore((s) => s.wire_height_mm);
   const enableCoating = useConverterStore(effectiveCoatingEnabled);
   const coatingHeightMm = useConverterStore((s) => s.coating_height_mm);
-  const colorLayers = useConverterStore((s) => s.color_layers);
-  const layerHeightMm = useConverterStore((s) => s.layer_height_mm);
+  const colorLayers = useConverterStore((s) => resolveRecipeAwareLayerCount(
+    s, s.source_version === "material" ? resolveMaterialPrintLayerCount(s) : s.color_layers ?? undefined,
+  ));
   const puzzleEnabled = useConverterStore((s) => s.puzzleEnabled);
   const puzzleOverlayUrl = useConverterStore((s) => s.puzzleOverlayUrl);
   const largeFormatEnabled = useConverterStore((s) => s.largeFormatEnabled);
@@ -1162,6 +1168,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const showKeychainOverlay = keychainPreviewMatchesSize && Boolean(previewGlbUrl);
   const keychainAnchor = useKeychainAnchor(
     showKeychainOverlay ? sessionId : null, previewGlbUrl, loopWidth, loopLength, loopHole, loopAngle, loopPositionPreset,
+    enableOutline ? outlineWidth : 0,
   );
   const keychainDisplayAnchor = keychainAnchor && modelPreviewSpace ? {
     x: modelPreviewSpace.center.x + keychainAnchor.x,
@@ -1765,7 +1772,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
               colorHeightMap={colorHeightMap}
               baseHeight={baseHeight}
               enableRelief={enableRelief}
-              spacerThick={spacerThick}
+              spacerThick={rawSpacerThick}
               structureMode={structureMode}
               enableOutline={enableOutline}
               outlineWidth={outlineWidth}
@@ -1789,7 +1796,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
               enableRelief={enableRelief}
               scaleX={scaleX}
               scaleY={scaleY}
-              spacerThick={spacerThick}
+              spacerThick={rawSpacerThick}
               structureMode={structureMode}
               enableOutline={enableOutline}
               outlineWidth={outlineWidth}
@@ -1816,10 +1823,12 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
               enableRelief={enableRelief}
               scaleX={scaleX}
               scaleY={scaleY}
-              spacerThick={spacerThick}
+              spacerThick={rawSpacerThick}
               structureMode={structureMode}
               enableOutline={enableOutline}
               outlineWidth={outlineWidth}
+              separateBacking={separateBacking}
+              outlineThroughBacking={outlineThroughBacking}
               enableCloisonne={enableCloisonne && (!customWireMap || Boolean(wireMapUrl))}
               wireMapUrl={customWireMap ? wireMapUrl : null}
               invertWireMap={invertWireMap}
@@ -1840,7 +1849,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
               heightmapReliefMaxHeightMm={heightmapMaxHeight}
               enableCoating={enableCoating}
               coatingHeightMm={coatingHeightMm}
-              printingLayerHeightMm={layerHeightMm ?? 0.08}
+              printingLayerHeightMm={layerHeightMm}
             />
             <SceneAssetReady onReadyChange={handleModelReadyChange} />
           </Suspense>

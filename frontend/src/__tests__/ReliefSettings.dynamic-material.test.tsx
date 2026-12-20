@@ -5,6 +5,7 @@ import { ModelingMode } from "../api/types";
 import { converterDocumentHistory } from "../stores/converter/store";
 import ReliefSettings from "../components/sections/ReliefSettings";
 import { DEFAULT_STATE, useConverterStore } from "../stores/converter";
+import { effectiveBackingThicknessMm } from "../utils/printLayers";
 
 describe("ReliefSettings dynamic material depth", () => {
   beforeEach(() => {
@@ -42,14 +43,14 @@ describe("ReliefSettings dynamic material depth", () => {
     useConverterStore.getState().upsertRecipeOverrides(["patch"], Array(10).fill(1), "Top2Bottom");
     render(<ReliefSettings />);
     expect(Number(screen.getByRole("slider", { name: "最大高度" }).getAttribute("min")))
-      .toBeCloseTo(11 * step - 0.2);
+      .toBeCloseTo(11 * step - effectiveBackingThicknessMm(0.2, step));
   });
 
   it("keeps the fixed layer count as the relief minimum when dynamic mode is off", () => {
     render(<ReliefSettings />);
 
     const slider = screen.getByRole("slider", { name: "最大高度" });
-    expect(Number(slider.getAttribute("min"))).toBeCloseTo(0.28, 10);
+    expect(Number(slider.getAttribute("min"))).toBeCloseTo(0.24, 10);
   });
 
   it("uses the configured dynamic maximum as the relief minimum", () => {
@@ -61,6 +62,6 @@ describe("ReliefSettings dynamic material depth", () => {
     render(<ReliefSettings />);
 
     const slider = screen.getByRole("slider", { name: "最大高度" });
-    expect(Number(slider.getAttribute("min"))).toBeCloseTo(0.6, 10);
+    expect(Number(slider.getAttribute("min"))).toBeCloseTo(0.56, 10);
   });
 });

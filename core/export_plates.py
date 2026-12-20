@@ -37,7 +37,10 @@ def export_separate_backing_projects(
         包含独立模型工程和背板工程的 ZIP。
     """
     groups: dict[bool, list[tuple[str, trimesh.Trimesh]]] = {False: [], True: []}
-    for name, mesh in scene.geometry.items():
+    for node in scene.graph.nodes_geometry:
+        transform, name = scene.graph[node]
+        mesh = scene.geometry[name].copy()
+        mesh.apply_transform(transform)
         groups[mesh.metadata.get("lumina_print_role") == "backing"].append((name, mesh))
     if not groups[True] or not groups[False]:
         raise ValueError("Independent backing output requires both a model and an explicit backing part")
@@ -52,8 +55,13 @@ def export_separate_backing_projects(
                 part = trimesh.Scene()
                 used: set[str] = set()
                 for geometry_name, mesh in groups[is_backing]:
-                    part.add_geometry(mesh.copy(), geom_name=geometry_name)
+                    part.add_geometry(mesh, geom_name=geometry_name, node_name=geometry_name)
                     used.add(str(mesh.metadata.get("bambu_material_name") or geometry_name))
+                # The assembled scene and each independent build plate have distinct origins.
+                floor = float(part.bounds[0, 2])
+                if floor:
+                    for mesh in part.geometry.values():
+                        mesh.apply_translation((0., 0., -floor))
                 palette = [name for name in project_slot_names if name in used]
                 palette.extend(sorted(used.difference(palette)))
                 path = str(Path(staging) / name)

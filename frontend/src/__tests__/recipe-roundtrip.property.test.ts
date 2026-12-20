@@ -89,6 +89,7 @@ describe("recipe round-trip properties", () => {
       loop_angle: fc.integer({ min: -180, max: 180 }),
       enable_relief: fc.boolean(),
       enable_outline: fc.boolean(),
+      outline_through_backing: fc.boolean(),
       outline_width: fc.double({ min: 0.1, max: 2.0, noNaN: true }),
       enable_cloisonne: fc.boolean(),
       enable_coating: fc.boolean(),
@@ -246,6 +247,9 @@ describe("recipe round-trip properties", () => {
         expect(restored.loop_angle).toBe(overrides.loop_angle);
         expect(restored.enable_relief).toBe(overrides.enable_relief);
         expect(restored.enable_outline).toBe(overrides.enable_outline);
+        expect(restored.outline_through_backing).toBe(overrides.outline_through_backing);
+        delete recipe.outline.outline_through_backing;
+        expect(restoreConverterRecipe(fullRecipe, localLuts).state.outline_through_backing).toBe(false);
         expect(restored.enable_cloisonne).toBe(overrides.enable_cloisonne);
         expect(restored.enable_coating).toBe(overrides.enable_coating);
         expect(restored.coating_height_mm).toBe(overrides.coating_height_mm);

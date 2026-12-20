@@ -436,7 +436,7 @@ def _normalize_puzzle_piece_target_width(image_path: str, params: dict) -> dict:
     if (
         not piece_boundary_geometry_path
         or target_width_mm is None
-        or modeling_mode_value != "high-fidelity"
+        or modeling_mode_value not in {"high-fidelity", "pixel"}
     ):
         return params
 
@@ -448,14 +448,25 @@ def _normalize_puzzle_piece_target_width(image_path: str, params: dict) -> dict:
     except (OSError, ValueError):
         return params
 
+    from core.puzzle import HIGH_FIDELITY_PIXELS_PER_MM, puzzle_piece_pixel_scale
+
+    pixel_scale = puzzle_piece_pixel_scale(
+        modeling_mode_value,
+        material_source=params.get("material_source"),
+    )
     target_width_mm_value = float(target_width_mm)
-    truncated_width_px = max(1, int(target_width_mm_value * _HIGH_FIDELITY_PIXELS_PER_MM))
-    rounded_width_px = max(1, int(round(target_width_mm_value * _HIGH_FIDELITY_PIXELS_PER_MM)))
+    if modeling_mode_value == "high-fidelity" or params.get("material_source") == "material_archive":
+        truncated_width_px = max(1, int(target_width_mm_value * HIGH_FIDELITY_PIXELS_PER_MM))
+        normalized_width_mm = (source_width_px + 1e-6) / HIGH_FIDELITY_PIXELS_PER_MM
+    else:
+        truncated_width_px = max(1, int(target_width_mm_value / pixel_scale))
+        normalized_width_mm = (source_width_px + 1e-6) * pixel_scale
+    rounded_width_px = max(1, int(round(target_width_mm_value / pixel_scale)))
     if truncated_width_px == rounded_width_px or source_width_px != rounded_width_px:
         return params
 
     normalized_params = dict(params)
-    normalized_params["target_width_mm"] = (source_width_px + 1e-6) / _HIGH_FIDELITY_PIXELS_PER_MM
+    normalized_params["target_width_mm"] = normalized_width_mm
     return normalized_params
 
 
@@ -977,6 +988,7 @@ def worker_batch_convert_item(
     cloisonne_options: dict | None = None,
     face_orientation: Literal["down", "up"] | None = None,
     material_backing_material_dir_name: str | None = None,
+    outline_through_backing: bool = False,
 ) -> dict:
     """Execute a single batch conversion item in a worker process.
     在工作进程中执行单个批量转换项。
@@ -1123,6 +1135,7 @@ def worker_batch_convert_item(
         material_grid_resolution=material_grid_resolution,
         material_backing_material_index=material_backing_material_index,
         separate_backing=separate_backing,
+        outline_through_backing=outline_through_backing,
         use_lut_constrained=use_lut_constrained,
         auto_dynamic_range=auto_dynamic_range,
         high_precision_3d_preview=high_precision_3d_preview,
@@ -1679,14 +1692,14 @@ def worker_generate_large_format_svg_native(
     from core.pipeline.preview_color_utils import build_lut_material_types
     from core.pipeline.vector_branch import (
         _build_vector_processor,
-        _generate_vector_outline_mesh,
-        _resolve_vector_outline_base_aux_style,
+        style_vector_outline,
         _resolve_vector_layer_height_mm,
         _update_bambu_base_layer_ctx_for_vector,
     )
     from core.print_layers import resolve_coating_height_mm
     from core.vector_structure import resolve_structure_plan
     from core.vector_engine import (
+        VectorProcessor, flat_print_layers, relief_frame_bands,
         _MASK_SUPERSAMPLE,
         _concatenate_meshes_fast,
         apply_matched_rgb_overrides_to_analysis,
@@ -1935,6 +1948,8 @@ def worker_generate_large_format_svg_native(
         raise ValueError(
             "Native SVG analysis num_layers must not be negative"
         )
+    if not params.get("enable_relief"):
+        analysis_num_layers = flat_print_layers(analysis)
     _update_bambu_base_layer_ctx_for_vector(
         worker_ctx,
         color_mode=vector_processor.color_mode,
@@ -1951,6 +1966,21 @@ def worker_generate_large_format_svg_native(
     analysis.structure_plan = resolve_structure_plan(
         analysis, vector_processor.outline_width_mm if vector_processor.enable_outline else 0.0,
     )
+    separate_backing = bool(params.get("separate_backing"))
+    through = bool(params.get("outline_through_backing"))
+    frame_bands = None
+    if params.get("enable_relief"):
+        analysis.matched_shapes = VectorProcessor.prepare_relief_runs(
+            analysis.matched_shapes, num_layers=analysis_num_layers, layer_h=layer_height_mm,
+            num_channels=analysis.num_channels, scale_factor=analysis.scale_factor,
+            default_height_mm=float(params["spacer_thick"]), height_mode=params.get("height_mode"),
+            color_height_map=params.get("color_height_map"), heightmap_path=params.get("heightmap_path"),
+            heightmap_max_height=params.get("heightmap_max_height"), bbox=analysis.bbox,
+        )
+        frame_bands = relief_frame_bands(
+            analysis.matched_shapes, len(analysis.slot_names),
+            through=not separate_backing or through,
+        )
     tile_analyses = slice_vector_analysis_into_tiles(
         analysis=analysis,
         total_width_mm=total_width_mm,
@@ -1987,49 +2017,19 @@ def worker_generate_large_format_svg_native(
     tile_cleanup_paths: set[str] = set()
     zip_path: str | None = None
     zip_ready = False
-    full_heightmap = None
-    if bool(params.get("enable_relief", False)) and str(
-        params.get("height_mode") or "color"
-    ).lower() == "heightmap":
-        heightmap_path = params.get("heightmap_path")
-        if not heightmap_path:
-            raise ValueError(
-                "Native SVG large-format heightmap relief requires heightmap_path"
-            )
-        with Image.open(str(heightmap_path)) as heightmap_image:
-            full_heightmap = heightmap_image.convert("L").copy()
     try:
         for tile in tile_analyses:
             sliced_tile_count += 1
             tile_processor = vector_processor
-            tile_heightmap_path = None
-            heightmap_tile = None
             scene = None
             board_geom = None
             target_geom = None
             merged = None
             geom = None
             tile_cover = None
-            if full_heightmap is not None:
-                hm_width, hm_height = full_heightmap.size
-                px_x0 = int(round(tile.spec.x0_mm / total_width_mm * hm_width))
-                px_y0 = int(round(tile.spec.y0_mm / total_height_mm * hm_height))
-                px_x1 = int(round(tile.spec.x1_mm / total_width_mm * hm_width))
-                px_y1 = int(round(tile.spec.y1_mm / total_height_mm * hm_height))
-                px_x0 = min(max(px_x0, 0), max(hm_width - 1, 0))
-                px_y0 = min(max(px_y0, 0), max(hm_height - 1, 0))
-                px_x1 = min(max(px_x1, px_x0 + 1), hm_width)
-                px_y1 = min(max(px_y1, px_y0 + 1), hm_height)
-                heightmap_tile = full_heightmap.crop((px_x0, px_y0, px_x1, px_y1))
-                fd_heightmap, tile_heightmap_path = tempfile.mkstemp(
-                    suffix=".png",
-                    dir=TEMP_DIR,
-                )
-                os.close(fd_heightmap)
-                tile_cleanup_paths.add(tile_heightmap_path)
-                heightmap_tile.save(tile_heightmap_path)
-            separate_backing = bool(params.get("separate_backing", False))
             tile_processor._merge_backing_into_material = not separate_backing
+            if not params.get("enable_relief"):
+                tile.analysis.flat_tile_layers = analysis_num_layers
             scene = tile_processor.build_mesh(
                 analysis=tile.analysis,
                 thickness_mm=float(params["spacer_thick"]),
@@ -2038,7 +2038,7 @@ def worker_generate_large_format_svg_native(
                 enable_relief=bool(params.get("enable_relief", False)),
                 height_mode=str(params.get("height_mode") or "color"),
                 color_height_map=params.get("color_height_map"),
-                heightmap_path=tile_heightmap_path,
+                frame_bands=frame_bands, separate_backing=separate_backing, outline_through_backing=through,
                 heightmap_max_height=params.get("heightmap_max_height"),
             )
             if len(scene.geometry) == 0:
@@ -2047,7 +2047,6 @@ def worker_generate_large_format_svg_native(
                 # 下游构建后几何为空：与切片阶段的空 tile 同义，静默跳过。
                 tile_skipped_empty += 1
                 scene = None
-                heightmap_tile = None
                 tile = None
                 continue
 
@@ -2055,18 +2054,7 @@ def worker_generate_large_format_svg_native(
             if coating_material := worker_ctx.get("resolved_coating_material"):
                 preview_colors[coating_material.name] = [*coating_material.rgb, 255]
             slot_names = list(tile.analysis.slot_names)
-            if vector_processor.enable_outline:
-                outline_color, outline_material = _resolve_vector_outline_base_aux_style(
-                    worker_ctx, preview_colors, slot_names,
-                )
-                outline = _generate_vector_outline_mesh(
-                    tile.analysis, vector_processor.outline_width_mm,
-                    outline_color, outline_material, worker_ctx,
-                    export_color_mode=vector_processor.color_mode,
-                )
-                if outline is not None:
-                    scene.add_geometry(outline, geom_name="Outline", node_name="Outline")
-                    preview_colors["Outline"] = outline_color
+            style_vector_outline(scene, worker_ctx, preview_colors, slot_names)
             for material_id, rgba in list(preview_colors.items()):
                 if isinstance(material_id, int) and material_id < len(slot_names):
                     preview_colors[slot_names[material_id]] = rgba
@@ -2108,6 +2096,7 @@ def worker_generate_large_format_svg_native(
                     scene.geometry[target_slot] = board_geom
                     del scene.geometry["Board"]
             elif board_geom is not None and separate_backing:
+                board_geom.metadata["lumina_print_role"] = "backing"
                 preview_colors["Board"] = preview_colors.get(
                     tile_backing_slot_index,
                     preview_colors.get(0, [255, 255, 255, 255]),
@@ -2129,7 +2118,6 @@ def worker_generate_large_format_svg_native(
                 target_geom = None
                 merged = None
                 geom = None
-                heightmap_tile = None
                 tile = None
                 continue
 
@@ -2245,7 +2233,6 @@ def worker_generate_large_format_svg_native(
             target_geom = None
             merged = None
             geom = None
-            heightmap_tile = None
             tile = None
 
         tile_skipped_empty += max(

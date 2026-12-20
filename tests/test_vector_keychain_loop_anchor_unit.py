@@ -207,11 +207,26 @@ def test_vector_keychain_loop_with_outline_exports_both_parts_and_open_bore(
             for tri in pts[faces][:, :, :2]
             if (poly := Polygon(tri)).area > 1e-9
         ]).buffer(0)
-        assert loop_footprint.intersection(non_loop_footprint).area > 0.1
+        # The attachment can extend over the wall above its last layer.
+        # Compare material at the same print height after both transforms.
+        import trimesh
+        from core.cloisonne_mesh import _from_mesh
+        from core.cloisonne_optics import _polygons
+
+        attachment = _from_mesh(trimesh.Trimesh(loop_pts, loop_faces, process=False))
+        walls = [_from_mesh(trimesh.Trimesh(pts, faces, process=False))
+                 for pts, faces in parts["Outline"]]
+        top = max(wall.bounding_box()[5] for wall in walls)
+        assert top > .04
+        for z in np.arange(.04, top, .08):
+            foot = _polygons(attachment.slice(z))
+            wall = unary_union([_polygons(solid.slice(z)) for solid in walls])
+            assert foot.intersection(wall).area == pytest.approx(0., abs=1e-6)
+            assert foot.boundary.intersection(wall.boundary.buffer(.0002)).length >= .4
         assert bore.difference(non_loop_footprint).area == pytest.approx(bore.area, abs=1e-9)
 
 
-def test_vector_keychain_loop_blocked_by_wide_outline_raises_validation_error(
+def test_vector_keychain_manual_position_blocked_by_wide_outline_raises_validation_error(
     tmp_path, monkeypatch,
 ) -> None:
     """An outline wide enough to cover the keychain bore must raise KeychainPlacementError."""
@@ -258,7 +273,7 @@ def test_vector_keychain_loop_blocked_by_wide_outline_raises_validation_error(
                 "loop_length": 6.0,
                 "loop_hole": 2.0,
                 "loop_angle": 0.0,
-                "loop_pos": None,
+                "loop_pos": (20., 0.),
                 "enable_outline": True,
                 "outline_width": 8.0,
                 "printer_id": "bambu-a1",

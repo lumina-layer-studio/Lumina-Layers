@@ -385,6 +385,8 @@ def convert_image_to_3d(
     embed_lumina_materials_metadata: bool = True,
     outline_through_backing: bool = False,
     frame_crop: dict | None = None,
+    enable_inner_outline: bool | None = None,
+    inner_outline_width: float = 2.0,
 ) -> tuple[str | None, str | None, Image.Image | None, str, str | None]:
     """Main conversion function: Convert image to 3D model.
     主要转换函数：将图像转换为 3D 模型。
@@ -511,6 +513,8 @@ def convert_image_to_3d(
         "enable_cleanup": enable_cleanup,
         "enable_outline": enable_outline,
         "outline_width": outline_width,
+        "enable_inner_outline": enable_inner_outline,
+        "inner_outline_width": inner_outline_width,
         "enable_cloisonne": enable_cloisonne,
         "wire_width_mm": wire_width_mm,
         "wire_height_mm": wire_height_mm,
@@ -649,6 +653,8 @@ def generate_preview_cached(
     materials_dir: str | None = None,
     material_backing_material_dir_name: str | None = None,
     workshop_form_plan: dict | None = None,
+    enable_inner_outline: bool | None = None,
+    inner_outline_width: float = 2.0,
 ) -> tuple[Image.Image | None, dict | None, str]:
     """Generate preview and cache data. Thin wrapper, delegates to coordinator.
     生成预览图和缓存数据。薄包装函数，委托给 coordinator。
@@ -697,6 +703,8 @@ def generate_preview_cached(
         "enable_cleanup": enable_cleanup,
         "enable_outline": enable_outline,
         "outline_width": outline_width,
+        "enable_inner_outline": enable_inner_outline,
+        "inner_outline_width": inner_outline_width,
         "is_dark": is_dark,
         "hue_weight": hue_weight,
         "chroma_gate": chroma_gate,
@@ -884,6 +892,8 @@ def generate_final_model(
     embed_lumina_materials_metadata: bool = True,
     outline_through_backing: bool = False,
     frame_crop: dict | None = None,
+    enable_inner_outline: bool | None = None,
+    inner_outline_width: float = 2.0,
 ) -> tuple[str | None, str | None, Image.Image | None, str, str | None]:
     """Wrapper function for generating final model.
     包装函数，用于生成最终模型。
@@ -1048,6 +1058,8 @@ def generate_final_model(
         enable_cleanup=enable_cleanup,
         enable_outline=enable_outline,
         outline_width=outline_width,
+        enable_inner_outline=enable_inner_outline,
+        inner_outline_width=inner_outline_width,
         enable_cloisonne=enable_cloisonne,
         wire_width_mm=wire_width_mm,
         wire_height_mm=wire_height_mm,

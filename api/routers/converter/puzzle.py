@@ -28,6 +28,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from PIL import Image
 from shapely.geometry import Polygon
+from shapely.geometry.base import BaseGeometry
 
 from api.errors import internal_processing_error, preview_session_expired, to_http_exception
 from api.project_export import revision_bytes
@@ -58,6 +59,7 @@ from config import ModelingMode as CoreModelingMode
 from config import LUTMetadata, MIN_PRINTABLE_ALPHA, TEMP_DIR, get_printer_profile, get_source_kind
 from core.errors import CloisonneSolidError
 from core.mesh_generators import rasterize_boundary_geometry
+from core.outline_geometry import outline_pixels, outline_widths
 from core.preview_analysis_cache import REQUIRED_PREVIEW_ANALYSIS_REUSE
 from core.projects.export import embed_project_in_generated_file
 from .export_materials import require_material_selection
@@ -67,6 +69,8 @@ from core.puzzle import (
     PuzzlePiece,
     build_puzzle_layout,
     export_piece_boundary_geometry,
+    puzzle_frame_mask,
+    puzzle_source_outline,
     rasterize_piece_mask,
     render_assembly_overview,
     render_puzzle_overlay,
@@ -995,9 +999,10 @@ async def _generate_puzzle_in_workspace(
             session_data.get("selected_materials") or []
         )
 
+    widths = outline_widths(generate_params.model_dump())
     cache_fields = {"matched_rgb", "mask_solid", "backing_mask", "preview_rgba"}
     plan_relief_frame = (
-        generate_params.enable_outline and generate_params.enable_relief
+        any(widths) and generate_params.enable_relief
         and (generate_params.height_mode == "heightmap" or bool(generate_params.color_height_map))
     )
     if plan_relief_frame:
@@ -1107,6 +1112,7 @@ async def _generate_puzzle_in_workspace(
     free_color_set = _resolve_free_color_set(session_data, generate_params)
     relief_global_max_height = _resolve_relief_global_max_height(session_data, generate_params)
     common_worker_params = build_common_generation_params(generate_params)
+    source_frames: dict[tuple[int, int, float], BaseGeometry] = {}
     if material_puzzle_analysis is None:
         color_layers, layer_height_mm = _resolve_effective_cached_layer_settings(
             cache=cache,
@@ -1242,13 +1248,17 @@ async def _generate_puzzle_in_workspace(
             "material_max_layer_count": dynamic_material_settings[2],
             "material_delta_e00_tolerance": dynamic_material_settings[3],
         }
-        if generate_params.enable_outline:
-            from core.puzzle import puzzle_frame_mask
-            from core.raster_frame import outline_radius_px
-
+        if any(widths):
             h, w = assets.rgba.shape[:2]
-            radius = outline_radius_px(generate_params.outline_width, assets.pixel_scale)
-            ring = puzzle_frame_mask(layout, piece, (w, h), radius)
+            outer, inner = (outline_pixels(width, assets.pixel_scale) for width in widths)
+            key = (outer, inner, assets.pixel_scale)
+            if key not in source_frames:
+                source_frames[key] = puzzle_source_outline(
+                    layout, outer * assets.pixel_scale, inner * assets.pixel_scale,
+                )
+            ring = puzzle_frame_mask(
+                layout, piece, (w, h), max(outer, inner), source_outline=source_frames[key],
+            )
             worker_params["frame_crop"] = {
                 "label": piece.label,
                 "path": _save_npy_array(work_dir / f"{piece_prefix}frame.npy", ring),

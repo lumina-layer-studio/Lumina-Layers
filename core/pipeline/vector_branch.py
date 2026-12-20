@@ -63,6 +63,7 @@ from utils.bambu_3mf_cover import render_svg_cover
 from core.pipeline.s08_auxiliary_meshes import (
     _coerce_preview_rgba,
 )
+from core.outline_geometry import outline_widths
 from core.vector_structure import resolve_structure_plan
 from core.preview_analysis_cache import preview_analysis_reuse_is_required
 # ---------------------------------------------------------------------------
@@ -1503,11 +1504,9 @@ def _run_vector_branch(ctx: dict) -> dict:
         vec_processor.enable_coating = coating_height_mm > 0
         vec_processor.coating_height_mm = coating_height_mm
         vec_processor.coating_material = ctx.get("resolved_coating_material")
-        enable_outline = bool(ctx.get("enable_outline", False))
-        try:
-            outline_width_mm = float(ctx.get("outline_width", 2.0) or 2.0)
-        except (TypeError, ValueError):
-            outline_width_mm = 2.0
+        outline_width_mm, inner_width_mm = outline_widths(ctx)
+        enable_outline = bool(outline_width_mm or inner_width_mm)
+        vec_processor.inner_outline_width_mm = inner_width_mm
         vec_processor.enable_outline = enable_outline
         vec_processor.outline_width_mm = outline_width_mm
         vec_processor.auto_dynamic_range = bool(ctx.get("auto_dynamic_range", False))
@@ -1855,10 +1854,9 @@ def _run_vector_branch(ctx: dict) -> dict:
         # Free-color ownership must be assigned before material extrusion;
         # adding a second mesh afterwards would duplicate the optical volume.
         analysis = _prepare_vector_free_colors(analysis, ctx.get("free_color_set"))
-        if ctx.get("add_loop"):
+        if ctx.get("add_loop") or enable_outline:
             analysis.structure_plan = resolve_structure_plan(
-                analysis,
-                outline_width_mm if enable_outline else 0.0,
+                analysis, outline_width_mm, inner_width_mm,
             )
         # 1b. Build 3D mesh from analysis
         build_mesh_kwargs = {

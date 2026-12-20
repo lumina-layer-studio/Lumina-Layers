@@ -4791,8 +4791,8 @@ export const translations: Record<string, TranslationEntry> = {
     en: "Upload a heightmap and generate its height mapping before generating the model.",
   },
   outline_width: {
-    zh: "外轮廓厚度",
-    en: "Outline Width",
+    zh: "外轮廓宽度",
+    en: "Outer Outline Width",
   },
   cloisonne_wire_source: {
     zh: "金丝来源",

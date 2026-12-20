@@ -24,6 +24,7 @@ from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
 from config import ModelingMode, PrinterConfig
+from core.outline_geometry import expand_outline
 
 PuzzleStyle = Literal["regular", "irregular"]
 PuzzleSizingMode = Literal["piece_size", "grid", "piece_count"]
@@ -177,6 +178,7 @@ class PuzzleLayout:
     layout_mode: str
     warnings: tuple[str, ...]
     pieces: tuple[PuzzlePiece, ...]
+    outline_footprint_px: BaseGeometry | None = None
 
 
 def build_puzzle_layout(config: PuzzleLayoutConfig) -> PuzzleLayout:
@@ -345,6 +347,7 @@ def build_puzzle_layout(config: PuzzleLayoutConfig) -> PuzzleLayout:
         layout_mode=layout_mode,
         warnings=tuple(warnings),
         pieces=tuple(pieces),
+        outline_footprint_px=footprint,
     )
 
 
@@ -1697,8 +1700,24 @@ def resolve_puzzle_piece_raster_grid(
     return target_w, target_h, pixel_scale
 
 
-def puzzle_frame_mask(layout: PuzzleLayout, piece: PuzzlePiece, size: tuple[int, int], radius: int) -> np.ndarray:
-    """Sample the uncut outside band and continue the cut clearance through it."""
+def puzzle_source_outline(layout: PuzzleLayout, outer_mm: float, inner_mm: float) -> BaseGeometry:
+    """Compute the two outline regions on the uncut artwork."""
+    footprint = layout.outline_footprint_px
+    if footprint is None:
+        footprint = box(0, 0, layout.width_px, layout.height_px)
+    pixels_per_mm = layout.width_px / layout.total_width_mm
+    return expand_outline(footprint, outer_mm * pixels_per_mm, inner_mm * pixels_per_mm).difference(footprint)
+
+
+def puzzle_frame_mask(
+    layout: PuzzleLayout,
+    piece: PuzzlePiece,
+    size: tuple[int, int],
+    radius: int,
+    *,
+    source_outline: BaseGeometry | None = None,
+) -> np.ndarray:
+    """Sample the uncut band and continue the cut clearance through it."""
     from scipy.ndimage import distance_transform_edt
 
     width, height = size
@@ -1714,8 +1733,11 @@ def puzzle_frame_mask(layout: PuzzleLayout, piece: PuzzlePiece, size: tuple[int,
         affine_transform(Polygon(other.polygon_px, other.holes_px), local)
         for other in layout.pieces if other.label != piece.label and window.intersects(box(*other.bbox_px))
     ])
-    body = own.union(others)
-    ring = body.buffer(radius).difference(body)
+    if source_outline is None:
+        body = own.union(others)
+        ring = body.buffer(radius).difference(body)
+    else:
+        ring = affine_transform(source_outline.intersection(window), local)
     xs = np.arange(width + 2 * halo)[None, :] + .5
     ys = np.arange(height + 2 * halo)[:, None] + .5
     result = contains_xy(ring, xs, ys)

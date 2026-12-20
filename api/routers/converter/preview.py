@@ -1008,6 +1008,8 @@ async def convert_preview(
     svg_hole_max_width_mm: Annotated[float, Form(ge=0.0, allow_inf_nan=False, description="细缝宽度上限 (mm)")] = 0.1,
     enable_outline: bool = Form(False, description="启用描边"),
     outline_width: float = Form(2.0, ge=0.5, le=10.0, description="描边宽度 (mm)"),
+    enable_inner_outline: bool | None = Form(None, description="内轮廓开关，省略时沿用外轮廓设置"),
+    inner_outline_width: float = Form(2.0, ge=0.5, le=10.0, allow_inf_nan=False, description="内轮廓宽度 (mm)"),
     svg_pixels_per_mm: float = Form(
         SVG_PIXELS_PER_MM_DEFAULT,
         ge=SVG_PIXELS_PER_MM_MIN,
@@ -1317,6 +1319,8 @@ async def convert_preview(
                 "model_margin": model_margin,
                 "enable_outline": enable_outline,
                 "outline_width": outline_width,
+                "enable_inner_outline": enable_inner_outline,
+                "inner_outline_width": inner_outline_width,
                 "svg_pixels_per_mm": svg_pixels_per_mm,
                 "replacement_count": len(parsed_replacement_regions or []),
             },
@@ -1372,6 +1376,7 @@ async def convert_preview(
             svg_hole_max_area_mm2,
             svg_hole_max_width_mm,
             project_resources.materials_dir if project_resources else None, independent,
+            enable_inner_outline, inner_outline_width,
         )
         _t_worker = time.perf_counter() - _worker_t0
         worker_completed = True

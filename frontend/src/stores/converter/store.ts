@@ -2083,6 +2083,8 @@ export const DEFAULT_STATE: ConverterState = {
   enable_outline: false,
   outline_width: 2.0,
   outline_through_backing: false,
+  enable_inner_outline: false,
+  inner_outline_width: 2.0,
   enable_cloisonne: false,
   cloisonne_wire_source: "structural",
   cloisonne_fill_mode: "printed",
@@ -4383,7 +4385,11 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
     setOutlineThroughBacking: documentCommand((enabled: boolean) =>
       set({ outline_through_backing: enabled, threemfDiskPath: null, downloadUrl: null })),
     setOutlineWidth: documentCommand((width: number) =>
-      set({ outline_width: clampValue(width, 0.5, 10.0) })),
+      set({ outline_width: clampValue(width, 0.5, 10.0), threemfDiskPath: null, downloadUrl: null })),
+    setEnableInnerOutline: documentCommand((enabled: boolean) =>
+      set({ enable_inner_outline: enabled, threemfDiskPath: null, downloadUrl: null })),
+    setInnerOutlineWidth: documentCommand((width: number) =>
+      set({ inner_outline_width: clampValue(width, 0.5, 10.0), threemfDiskPath: null, downloadUrl: null })),
 
     // --- 掐丝珐琅（互斥） ---
     setEnableCloisonne: documentCommand((enabled: boolean) =>
@@ -7555,6 +7561,8 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           quantize_colors: previewParams.quantize_colors,
           enable_outline: previewParams.enable_outline,
           outline_width: previewParams.outline_width,
+          enable_inner_outline: previewParams.enable_inner_outline,
+          inner_outline_width: previewParams.inner_outline_width,
         });
         const response = await apiConvertPreview(
           imageFile,

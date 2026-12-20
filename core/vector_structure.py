@@ -10,6 +10,7 @@ from typing import Any
 
 from api.structured_logging import get_logger
 from core import geos_buffer_fast
+from core.outline_geometry import expand_outline
 from core.vector_layer_geometry import resolve_vector_writer_grid_mm
 from core.svg_coordinate_domain import SvgCoordinateDomain
 
@@ -384,6 +385,7 @@ class VectorStructurePlan:
     outline_width_mm: float
     mm_per_unit: float = 1.0
     precision_grid: float = 0.0
+    inner_outline_width_mm: float | None = None
 
     def in_units(self, geometry: BaseGeometry, mm_per_unit: float) -> BaseGeometry:
         """Reuse matching working coordinates, or project a legacy mm view.
@@ -404,19 +406,26 @@ class VectorStructurePlan:
             object.__setattr__(self, key, value)
 
 
-def outline_envelope(body: BaseGeometry, width: float, grid: float = 0.) -> BaseGeometry:
+def outline_envelope(
+    body: BaseGeometry, width: float, grid: float = 0.0, *, inner_width: float | None = None,
+) -> BaseGeometry:
     """Bound acute miter tips by the requested expansion on both axes."""
-    if width <= 0 or body.is_empty:
+    if body.is_empty:
         return body
+    inner = width if inner_width is None else inner_width
+    envelope = expand_outline(body, width, inner, join_style="mitre", mitre_limit=2.0)
+    if width <= 0:
+        return envelope
     x0, y0, x1, y1 = body.bounds
     return shapely.intersection(
-        body.buffer(width, join_style="mitre", mitre_limit=2.),
+        envelope,
         box(x0 - width, y0 - width, x1 + width, y1 + width), grid_size=grid,
     )
 
 
 def resolve_structure_plan(
     analysis: object, outline_width_mm: float = 0.0,
+    inner_outline_width_mm: float | None = None,
 ) -> VectorStructurePlan:
     """Resolve structure independently of color partition and mesh mutations.
 
@@ -424,16 +433,23 @@ def resolve_structure_plan(
 
     Args:
         analysis: SVG analysis with a source silhouette. SVG 解析结果。
-        outline_width_mm: Requested expansion in mm. 描边宽度，单位毫米。
+        outline_width_mm: Exterior expansion in mm. 外轮廓宽度，单位毫米。
+        inner_outline_width_mm: Hole expansion in mm, or match exterior if omitted.
 
     Returns:
         Shared structural footprints in mm. 共用的毫米结构范围。
     """
+    inner = outline_width_mm if inner_outline_width_mm is None else inner_outline_width_mm
+    if not math.isfinite(inner) or inner < 0:
+        raise ValueError("Inner outline width must be non-negative and finite.")
     existing = getattr(analysis, "structure_plan", None)
     if isinstance(existing, VectorStructurePlan):
-        if existing.outline_width_mm == outline_width_mm:
+        existing_inner = existing.inner_outline_width_mm
+        if existing_inner is None:
+            existing_inner = existing.outline_width_mm
+        if existing.outline_width_mm == outline_width_mm and existing_inner == inner:
             return existing
-        if outline_width_mm == 0:
+        if outline_width_mm == 0 and inner == 0:
             return VectorStructurePlan(
                 existing.body, existing.body, GeometryCollection(), 0.0,
                 existing.mm_per_unit, existing.precision_grid,
@@ -476,9 +492,12 @@ def resolve_structure_plan(
         float(svg_domain.source_units_per_unit) if svg_domain is not None else 1.0,
         return_working=svg_domain is not None,
     )
-    envelope = outline_envelope(body, width, svg_domain.grid_size if svg_domain is not None else 0.)
+    envelope = outline_envelope(
+        body, width, svg_domain.grid_size if svg_domain is not None else 0.0,
+        inner_width=inner / plan_scale,
+    )
     outline = GeometryCollection()
-    if outline_width_mm > 0 and not envelope.is_empty:
+    if (outline_width_mm > 0 or inner > 0) and not envelope.is_empty:
         writer_grid_mm = resolve_vector_writer_grid_mm(
             max(abs(value) for value in envelope.bounds) * plan_scale
         )
@@ -494,4 +513,5 @@ def resolve_structure_plan(
     return VectorStructurePlan(
         body, envelope, outline, outline_width_mm, plan_scale,
         svg_domain.grid_size if svg_domain is not None else 0.0,
+        inner_outline_width_mm=inner,
     )

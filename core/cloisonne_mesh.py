@@ -12,6 +12,7 @@ from shapely.geometry.base import BaseGeometry
 from core.cloisonne import CloisonneDesign
 from core.errors import CloisonneSolidError, KeychainPlacementError
 from core.export_materials import cloisonne_wire_material_name
+from core.outline_geometry import expand_outline, outline_widths
 from core.manifold_compat import (
     cross_section_even_odd,
     manifold_error_types,
@@ -244,7 +245,8 @@ def make_print_parts(ctx: dict, mesher: Any, transform: np.ndarray) -> dict[str,
         pigment = m3d.Manifold.batch_boolean(slabs, m3d.OpType.Add)
         parts[name].append(pigment.scale((1, 1, layer)).translate((0, 0, base_z)))
     use_vector_backing = design.vector_backing is not None and not ctx.get("frame_crop")
-    if not use_vector_backing and ctx.get("enable_outline"):
+    widths = outline_widths(ctx)
+    if not use_vector_backing and any(widths):
         from core.raster_frame import prepare_raster_frame
 
         frame = prepare_raster_frame(ctx, mesher.boundary_mask)
@@ -263,22 +265,24 @@ def make_print_parts(ctx: dict, mesher: Any, transform: np.ndarray) -> dict[str,
     floor = None
     if use_vector_backing:
         base = _section(design.vector_backing)
-        if ctx.get("enable_outline"):
+        if any(widths):
             from core.raster_frame import raster_frame_bands
 
             bands = raster_frame_bands(ctx, ctx["mask_solid"])
-            envelope = _section(design.vector_backing.buffer(ctx.get("outline_width", 2.), join_style="mitre", mitre_limit=2))
+            envelope = _section(expand_outline(
+                design.vector_backing, *widths, join_style="mitre", mitre_limit=2,
+            ))
             ring = envelope - base
-            if ring.is_empty():
-                raise ValueError("Cloisonné outline is empty")
-            if bands[0].owner == "backing":
-                base = envelope
-            band = bands[-1]
-            ctx["cloisonne_outline_mesh"] = _mesh(
-                ring.extrude((band.stop - band.start) * layer).translate((0, 0, band.start * layer))
-            )
-            if coat_height:
-                coat.append(ring.extrude(coat_height).translate((0, 0, band.stop * layer)))
+            ctx["cloisonne_outline_mesh"] = None
+            if bands and not ring.is_empty():
+                if bands[0].owner == "backing":
+                    base = envelope
+                band = bands[-1]
+                ctx["cloisonne_outline_mesh"] = _mesh(
+                    ring.extrude((band.stop - band.start) * layer).translate((0, 0, band.start * layer))
+                )
+                if coat_height:
+                    coat.append(ring.extrude(coat_height).translate((0, 0, band.stop * layer)))
         floor = base.extrude(base_z)
         if ctx.get("separate_backing"):
             ctx["cloisonne_vector_backing_mesh"] = _mesh(floor)

@@ -227,6 +227,8 @@ describe("buildAdvancedParams — groups populated when toggles enabled", () => 
       heightmapThumbnailUrl: "/static/thumb.png",
       enable_outline: true,
       outline_width: 1.5,
+      enable_inner_outline: true,
+      inner_outline_width: 3.0,
       enable_cloisonne: true,
       wire_width_mm: 0.4,
       wire_height_mm: 0.4,
@@ -314,7 +316,12 @@ describe("buildAdvancedParams — groups populated when toggles enabled", () => 
     expect(result.relief.hasHeightmapThumbnail).toBe(true);
 
     // Outline / cloisonne / coating / loop keep their details.
-    expect(result.outline).toEqual({ enable_outline: true, outline_width: 1.5 });
+    expect(result.outline).toEqual({
+      enable_outline: true,
+      outline_width: 1.5,
+      enable_inner_outline: true,
+      inner_outline_width: 3.0,
+    });
     expect(result.cloisonne).toEqual({
       enable_cloisonne: true,
       cloisonne_wire_source: "structural",
@@ -467,6 +474,8 @@ describe("buildAdvancedParams — groups populated when toggles enabled", () => 
     expect(result.outline).toEqual({
       enable_outline: false,
       outline_width: null,
+      enable_inner_outline: false,
+      inner_outline_width: null,
     });
     expect(result.cloisonne).toEqual({
       enable_cloisonne: false,

@@ -27,7 +27,9 @@ from config import PrinterConfig
 from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm
 from core.geometry_utils import create_keychain_loop
 from core.layered_meshing import build_labeled_surface_mesh
-from core.raster_frame import RasterFrame, expanded_mask, prepare_raster_frame
+from core.outline_geometry import dilate_raster_outline as _dilate_mask_with_outline_padding
+from core.outline_geometry import outline_pixels, outline_widths
+from core.raster_frame import RasterFrame, prepare_raster_frame
 from core.outline_backing_policy import plan_frame_layers
 from core.mesh_export_parts import (
     copy_mesh_export_part_ranges,
@@ -80,12 +82,15 @@ def _generate_outline_mesh(
     target_h: int,
     *,
     layer_height_mm: float = PrinterConfig.LAYER_HEIGHT,
+    inner_width_mm: float | None = None,
 ) -> trimesh.Trimesh | None:
     """Build a standalone full-height frame for legacy converter callers."""
-    radius = max(1, round(outline_width_mm / pixel_scale))
-    body, envelope = expanded_mask(mask_solid, radius)
+    outer = outline_pixels(outline_width_mm, pixel_scale)
+    inner = outline_pixels(inner_width_mm, pixel_scale) if inner_width_mm is not None else outer
+    envelope, pad = _dilate_mask_with_outline_padding(mask_solid, outer, inner)
     count = max(1, round(outline_thickness_mm / layer_height_mm))
-    frame = RasterFrame(mask_solid, envelope & ~body, radius + 1, plan_frame_layers(count, [], through=True))
+    ring = envelope & ~np.pad(mask_solid, pad)
+    frame = RasterFrame(mask_solid, ring, pad, plan_frame_layers(count, [], through=True))
     return frame.mesh("outline", np.diag([pixel_scale, pixel_scale, layer_height_mm, 1.]))
 
 
@@ -298,7 +303,7 @@ def run(ctx: dict) -> dict:
     enable_cloisonne = ctx.get("enable_cloisonne", False)
     backing_metadata = ctx["backing_metadata"]
     enable_coating = ctx.get("enable_coating", False)
-    enable_outline = ctx.get("enable_outline", False)
+    enable_outline = any(outline_widths(ctx))
     structure_mode_text = str(ctx.get("structure_mode", "") or "")
     is_double_sided = "双面" in structure_mode_text or "Double" in structure_mode_text
     free_color_set = ctx.get("free_color_set")

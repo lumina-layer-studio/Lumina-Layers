@@ -97,7 +97,7 @@ def test_split_zip_rejects_through_request_with_actionable_422():
     ("mode", "width_mm", "height_mm", "outline_width", "expected_scale", "expected_radius"),
     [
         ("pixel", 40.0, 20.0, 1.0, 0.42, 2),
-        ("high-fidelity", 40.3, 20.15, 1.25, 0.10, 12),
+        ("high-fidelity", 40.3, 20.15, 1.25, 0.10, 13),
     ],
 )
 def test_shared_puzzle_grid_and_radius_preserve_seam_clearance(
@@ -149,3 +149,42 @@ def test_shared_puzzle_grid_and_radius_preserve_seam_clearance(
         px = (rx - pad + 0.5) / sx + x0
         py = (ry - pad + 0.5) / sy + y0
         assert not contains_xy(box(0, 0, preview_w, preview_h), px, py).any()
+
+
+def test_nonempty_planned_outline_cannot_silently_disappear(monkeypatch):
+    import numpy as np
+    from core import raster_frame
+    from core.outline_backing_policy import plan_frame_layers
+
+    frame = raster_frame.RasterFrame(
+        np.array([[True]]),
+        np.array([[True, True, True], [True, False, True], [True, True, True]]),
+        1,
+        plan_frame_layers(2, [(1, 2)], through=False),
+    )
+    monkeypatch.setattr(raster_frame, "build_labeled_surface_mesh", lambda *args, **kwargs: None)
+
+    with pytest.raises(ValueError, match="Could not build outline frame"):
+        frame.mesh("outline", np.eye(4))
+
+
+@pytest.mark.parametrize("reuse_envelope", [False, True])
+def test_inner_only_frame_padding_preserves_physical_hole_location(reuse_envelope):
+    import numpy as np
+    from core.raster_frame import expanded_mask, prepare_raster_frame
+
+    body = np.ones((9, 11), dtype=bool)
+    body[2:8, 3:9] = False
+    ctx = {
+        "mask_solid": body, "pixel_scale": 1.0,
+        "enable_outline": False, "enable_inner_outline": True, "inner_outline_width": 2.0,
+        "total_layers": 2, "backing_metadata": {},
+    }
+    if reuse_envelope:
+        padded, envelope = expanded_mask(body, 0, 2)
+        ctx["outline_ring"] = envelope & ~padded
+    frame = prepare_raster_frame(ctx)
+
+    assert frame.pad == 3
+    mesh = frame.mesh("outline", np.eye(4))
+    assert mesh.bounds[:, :2] == pytest.approx(np.array([[3.0, 1.0], [9.0, 7.0]]))

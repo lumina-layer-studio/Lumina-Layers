@@ -137,6 +137,7 @@ export function compareSemver(a: string, b: string): number {
 export interface LiveHandoffVerificationResult {
   ok: boolean;
   reason?: string;
+  source?: string;
   requiredCapabilities?: string[];
   entry?: string;
   nativeApi?: { min: string; maxExclusive: string };
@@ -240,7 +241,13 @@ function verifyInstalledModule(
       };
     }
   }
-  return { ok: true, entry: verifiedEntry, nativeApi: verifiedNativeApi, requiredCapabilities };
+  return {
+    ok: true,
+    source: inst.source,
+    entry: verifiedEntry,
+    nativeApi: verifiedNativeApi,
+    requiredCapabilities,
+  };
 }
 
 function versionInRange(hostVersion: string, range: { min: string; maxExclusive?: string | null }): boolean {

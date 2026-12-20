@@ -260,23 +260,33 @@ export class HelloStreamDecoder {
     this.maxTotalBytes = options.maxTotalBytes ?? MAX_HELLO_TOTAL_BYTES;
   }
 
-  // After the first ACK, only an ASCII JSON object up to maxFrameBytes can be a conflicting hello_ack.
-  // Short split chunks (e.g. `{"protocol":"lum`) still extend the bounded conflict window, while binary
-  // or oversized business payloads never hold handoff open.
+  // Only used for an unterminated line (no LF yet) at the 25 ms conflict boundary.
+  // Returns true only for a plausible in-progress JSON object that could still become a hello_ack.
   hasPendingPartialProtocolFrame(): boolean {
     if (this.lineBuffer.length === 0 || this.lineBuffer.length > this.maxFrameBytes) return false;
-    let firstNonWs = -1;
     for (let i = 0; i < this.lineBuffer.length; i += 1) {
       const b = this.lineBuffer[i];
-      if (firstNonWs < 0) {
-        if (b === 0x20 || b === 0x09 || b === 0x0d) continue;
-        if (b !== 0x7b) return false; // '{'
-        firstNonWs = i;
-      } else if ((b < 0x20 && b !== 0x09 && b !== 0x0d) || b >= 0x80) {
+      if (b < 0x20 && b !== 0x09 && b !== 0x0d) return false;
+    }
+    let text: string;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(this.lineBuffer));
+    } catch {
+      return false;
+    }
+    const trimmed = text.trimStart();
+    if (!trimmed.startsWith("{")) return false;
+    const afterBrace = trimmed.slice(1).trimStart();
+    if (afterBrace.length > 0 && !afterBrace.startsWith("\"")) return false;
+    if (trimmed.includes("}") && !trimmed.includes(HELLO_PROTOCOL)) return false;
+    const protoMatch = /"protocol"\s*:\s*"([^"]*)/.exec(trimmed);
+    if (protoMatch) {
+      const value = protoMatch[1];
+      if (!HELLO_PROTOCOL.startsWith(value) && !value.startsWith(HELLO_PROTOCOL)) {
         return false;
       }
     }
-    return firstNonWs >= 0;
+    return true;
   }
 
   feed(chunk: Uint8Array): HelloStreamStep {
@@ -290,7 +300,7 @@ export class HelloStreamDecoder {
       }
       const byte = chunk[i];
       if (byte === 0x0a) {
-        if (this.matchedIdentity && !this.hasPendingPartialProtocolFrame()) {
+        if (this.matchedIdentity && this.lineBuffer.length > this.maxFrameBytes) {
           this.lineBuffer = [];
           continue;
         }

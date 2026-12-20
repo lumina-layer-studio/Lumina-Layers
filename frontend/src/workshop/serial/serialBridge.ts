@@ -56,6 +56,7 @@ class DesktopSerialLeaseHandle implements SerialLeaseHandle {
   private unsubscribeIpc: (() => void) | null = null;
   private needsResume: boolean;
   private open = true;
+  private nativeClosed = false;
   private _leaseId: string;
   private _ownerInstanceId: string;
   private _generation: number;
@@ -96,6 +97,7 @@ class DesktopSerialLeaseHandle implements SerialLeaseHandle {
         }
       } else if (payload.type === "closed") {
         this.open = false;
+        this.nativeClosed = true;
         this.cleanupIpc();
         this.emit({ type: "closed", reason: payload.reason || "port_closed" });
         this.listeners.clear();
@@ -212,12 +214,13 @@ class DesktopSerialLeaseHandle implements SerialLeaseHandle {
 
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
-    if (!this.open && this.inFlightHandoffs.size === 0) return Promise.resolve();
+    if (this.nativeClosed && this.inFlightHandoffs.size === 0) return Promise.resolve();
     const inFlight = Array.from(this.inFlightHandoffs);
     if (inFlight.length > 0) {
       this.closeRequestedDuringHandoff = true;
     }
     this.open = false;
+    this.nativeClosed = true;
     this.cleanupIpc();
     this.pendingChunks.length = 0;
     this.pendingBytes = 0;
@@ -266,6 +269,7 @@ class DesktopSerialLeaseHandle implements SerialLeaseHandle {
         throw new Error(res.error || "invalid_lease");
       }
       this.open = false;
+      this.nativeClosed = true;
       this.cleanupIpc();
       this.pendingBytes = 0;
       this.listeners.clear();
@@ -466,12 +470,16 @@ export class WorkshopSerialCoordinator {
         const initialTrailing = concatChunks(trailingChunks);
         let handedOff = false;
         let activeHandoffs = 0;
+        let holdExpired = false;
         let releasePromise: Promise<void> | undefined;
         const holdTimer = setTimeout(() => {
-          if (!handedOff && activeHandoffs === 0 && !releasePromise) {
-            releasePromise = lease.close();
-            void releasePromise.catch(() => {});
+          if (handedOff || releasePromise) return;
+          if (activeHandoffs > 0) {
+            holdExpired = true;
+            return;
           }
+          releasePromise = lease.close();
+          void releasePromise.catch(() => {});
         }, handoffHoldMs);
 
         resolve({
@@ -506,6 +514,10 @@ export class WorkshopSerialCoordinator {
               return nextHandle;
             } finally {
               activeHandoffs -= 1;
+              if (!handedOff && holdExpired && activeHandoffs === 0 && !releasePromise) {
+                releasePromise = lease.close();
+                void releasePromise.catch(() => {});
+              }
             }
           },
           release: () => {

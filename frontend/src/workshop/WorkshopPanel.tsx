@@ -684,6 +684,7 @@ export function WorkshopPanel({
   const panelMountedRef = useRef(true);
   const activeV3InstanceKeyRef = useRef<string | null>(null);
   const directConnectEpochRef = useRef(0);
+  const pendingDirectLeaseRef = useRef<import("./serial/types").SerialLeaseHandle | null>(null);
 
   useEffect(() => {
     activeV3InstanceKeyRef.current = activeV3InstanceKey;
@@ -694,6 +695,11 @@ export function WorkshopPanel({
     return () => {
       panelMountedRef.current = false;
       directConnectEpochRef.current += 1;
+      const pendingLease = pendingDirectLeaseRef.current;
+      pendingDirectLeaseRef.current = null;
+      if (pendingLease) {
+        void pendingLease.close().catch(() => {});
+      }
     };
   }, []);
 
@@ -882,30 +888,56 @@ export function WorkshopPanel({
         !panelMountedRef.current
         || directConnectEpochRef.current !== connectEpoch
         || activeV3InstanceKeyRef.current !== targetInstanceKey;
-      if (isStale()) {
-        await conn.lease.close().catch(() => {});
-        return {};
-      }
-      const verified = await verifyV3ModuleBeforeHandoff(targetPluginId, targetVersion, targetVersion);
-      if (isStale()) {
-        await conn.lease.close().catch(() => {});
-        return {};
-      }
-      if (!verified.ok) {
-        await conn.lease.close().catch(() => {});
-        await revokeV3ModuleRuntime(targetPluginId);
+      pendingDirectLeaseRef.current = conn.lease;
+      let attached = false;
+      try {
+        if (isStale()) {
+          return {};
+        }
+        const verified = await verifyV3ModuleBeforeHandoff(targetPluginId, targetVersion, targetVersion);
+        if (isStale()) {
+          return {};
+        }
+        const capabilities = verified.requiredCapabilities ?? [];
+        const authorized = verified.ok
+          && verified.source === "registry"
+          && capabilities.includes("serial");
+        if (!authorized) {
+          const reason = !verified.ok
+            ? (verified.reason || "revoked")
+            : verified.source !== "registry"
+              ? "unverified_source"
+              : "serial_capability_not_declared";
+          await conn.lease.close().catch(() => {});
+          await revokeV3ModuleRuntime(targetPluginId);
+          return {
+            error: isZh
+              ? `插件安全复核失败（${reason}），已停用插件并中止串口直连。`
+              : `Plugin verification failed (${reason}); disposed plugin and aborted direct connect.`,
+          };
+        }
+        if (!conn.lease.isOpen) {
+          return {
+            error: isZh
+              ? "串口在连接确认期间已断开，请重试。"
+              : "Serial port disconnected before connection completed. Try again.",
+          };
+        }
+        await workshopV3Runtime.attachSerialLease(targetPluginId, conn.lease);
+        attached = true;
         return {
-          error: isZh
-            ? `插件安全复核失败（${verified.reason || "revoked"}），已停用插件并中止串口直连。`
-            : `Plugin verification failed (${verified.reason || "revoked"}); disposed plugin and aborted direct connect.`,
+          message: isZh
+            ? `已将串口直连至 ${targetPluginId} v${targetVersion}。`
+            : `Connected serial port directly to ${targetPluginId} v${targetVersion}.`,
         };
+      } finally {
+        if (pendingDirectLeaseRef.current === conn.lease) {
+          pendingDirectLeaseRef.current = null;
+        }
+        if (!attached) {
+          await conn.lease.close().catch(() => {});
+        }
       }
-      await workshopV3Runtime.attachSerialLease(targetPluginId, conn.lease);
-      return {
-        message: isZh
-          ? `已将串口直连至 ${targetPluginId} v${targetVersion}。`
-          : `Connected serial port directly to ${targetPluginId} v${targetVersion}.`,
-      };
     }
     if (conn.status === "cancelled") {
       return {

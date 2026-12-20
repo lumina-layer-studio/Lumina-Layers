@@ -125,6 +125,10 @@ export const workshopTranslations: Record<string, TranslationEntry> = {
     zh: "串口未能正常关闭，请检查设备连接后重试。",
     en: "The serial port failed to close. Check the connection and try again.",
   },
+  "workshop.serial.released": {
+    zh: "已释放当前识别会话。",
+    en: "Released current identification session.",
+  },
   "workshop.manager.eyebrow": {
     zh: "Lumina Studio",
     en: "Lumina Studio",

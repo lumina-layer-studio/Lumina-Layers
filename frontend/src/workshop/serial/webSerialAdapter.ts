@@ -1,5 +1,5 @@
 import type { SerialErrorCode, SerialLeaseEvent, SerialLeaseHandle } from "./types";
-import { HELLO_BAUD_RATE, MAX_HELLO_TOTAL_BYTES } from "./helloProtocol";
+import { HELLO_BAUD_RATE, MAX_HANDOFF_BUFFER_BYTES } from "./helloProtocol";
 
 const CLOSE_WRITE_DRAIN_MS = 200;
 
@@ -119,7 +119,7 @@ export class WebSerialLeaseController {
 
   private enqueueReceiveChunk(chunk: Uint8Array, prepend = false): boolean {
     if (chunk.byteLength === 0) return true;
-    if (this.receiveQueueBytes + chunk.byteLength > MAX_HELLO_TOTAL_BYTES) {
+    if (this.receiveQueueBytes + chunk.byteLength > MAX_HANDOFF_BUFFER_BYTES) {
       this.emit({ type: "error", error: "serial_data_overflow" });
       void this.closePort("serial_data_overflow").catch(() => {});
       return false;
@@ -146,8 +146,8 @@ export class WebSerialLeaseController {
           if (done) break;
           if (value && value.byteLength > 0) {
             const bytes = new Uint8Array(value);
-            if (this.listeners.size === 0) {
-              // Preserve arriving bytes in bounded queue during handoff/confirmation window.
+            if (this.listeners.size === 0 || this.receiveQueue.length > 0) {
+              // Preserve arriving bytes in bounded FIFO queue until any queued prefix drains.
               this.enqueueReceiveChunk(bytes, false);
             } else {
               this.emit({ type: "data", data: bytes });
@@ -259,11 +259,10 @@ export class WebSerialLeaseController {
         assertCurrent();
         this.listeners.add(listener);
         if (this.receiveQueue.length > 0) {
-          const queued = this.receiveQueue.splice(0);
-          this.receiveQueueBytes = 0;
           queueMicrotask(() => {
-            if (this.leaseId !== boundLeaseId || !this.open || this.closing) return;
-            for (const bytes of queued) {
+            if (this.leaseId !== boundLeaseId || !this.open || this.closing || this.listeners.size === 0) return;
+            this.receiveQueueBytes = 0;
+            for (const bytes of this.receiveQueue.splice(0)) {
               this.emit({ type: "data", data: bytes });
             }
           });
@@ -275,6 +274,13 @@ export class WebSerialLeaseController {
       close: () => this.leaseId === boundLeaseId ? this.closePort("closed_by_owner") : Promise.resolve(),
       handoffTo: (nextOwnerInstanceId: string, trailingBytes?: Uint8Array) => {
         assertCurrent();
+        if (trailingBytes && trailingBytes.byteLength > 0) {
+          if (this.receiveQueueBytes + trailingBytes.byteLength > MAX_HANDOFF_BUFFER_BYTES) {
+            this.emit({ type: "error", error: "serial_data_overflow" });
+            void this.closePort("serial_data_overflow").catch(() => {});
+            throw new Error("serial_data_overflow");
+          }
+        }
         const prevOwner = this.ownerInstanceId;
         this.listeners.clear();
         this.ownerInstanceId = nextOwnerInstanceId;

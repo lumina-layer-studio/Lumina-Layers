@@ -9,7 +9,7 @@ const {
 } = require("./serial-worker-client.cjs");
 
 const LEASE_EVENT_CHANNEL_PREFIX = "workshop-serial-lease:";
-const MAX_HANDOFF_BUFFER_BYTES = 8192;
+const MAX_HANDOFF_BUFFER_BYTES = 256 * 1024;
 const DEFAULT_SELECTION_TTL_MS = 30_000;
 const OWNER_ID_PATTERN = /^[a-zA-Z0-9._:@/#-]{1,128}$/;
 

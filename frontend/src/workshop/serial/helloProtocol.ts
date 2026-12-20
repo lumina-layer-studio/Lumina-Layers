@@ -5,6 +5,7 @@ export const HELLO_VERSION = 1 as const;
 export const HELLO_BAUD_RATE = 115200 as const;
 export const MAX_HELLO_FRAME_BYTES = 1024;
 export const MAX_HELLO_TOTAL_BYTES = 8192;
+export const MAX_HANDOFF_BUFFER_BYTES = 256 * 1024;
 export const HELLO_TIMEOUT_MS = 500;
 export const MAX_HELLO_JSON_DEPTH = 4;
 
@@ -259,12 +260,23 @@ export class HelloStreamDecoder {
     this.maxTotalBytes = options.maxTotalBytes ?? MAX_HELLO_TOTAL_BYTES;
   }
 
-  // After the first ACK, only another identification frame can conflict.
-  // A partial business JSON object must not hold the handoff open.
+  // After the first ACK, only an ASCII JSON object up to maxFrameBytes can be a conflicting hello_ack.
+  // Short split chunks (e.g. `{"protocol":"lum`) still extend the bounded conflict window, while binary
+  // or oversized business payloads never hold handoff open.
   hasPendingPartialProtocolFrame(): boolean {
-    if (this.lineBuffer.length > this.maxFrameBytes) return false;
-    const line = String.fromCharCode(...this.lineBuffer);
-    return line.trimStart().startsWith("{") && line.includes(HELLO_PROTOCOL);
+    if (this.lineBuffer.length === 0 || this.lineBuffer.length > this.maxFrameBytes) return false;
+    let firstNonWs = -1;
+    for (let i = 0; i < this.lineBuffer.length; i += 1) {
+      const b = this.lineBuffer[i];
+      if (firstNonWs < 0) {
+        if (b === 0x20 || b === 0x09 || b === 0x0d) continue;
+        if (b !== 0x7b) return false; // '{'
+        firstNonWs = i;
+      } else if ((b < 0x20 && b !== 0x09 && b !== 0x0d) || b >= 0x80) {
+        return false;
+      }
+    }
+    return firstNonWs >= 0;
   }
 
   feed(chunk: Uint8Array): HelloStreamStep {

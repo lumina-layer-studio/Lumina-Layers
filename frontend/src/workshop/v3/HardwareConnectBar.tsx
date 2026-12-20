@@ -492,32 +492,51 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
   }, []);
 
   const chooseDirect = async (plugin?: SerialPluginChoice) => {
+    const selectEpoch = ++sessionEpochRef.current;
     setSelecting(true);
     setStatusMessage(null);
     setInstalled([]);
     try {
       if (plugin) {
-        await onSelectDirect?.(plugin);
+        const res = await onSelectDirect?.(plugin);
+        if (!mountedRef.current || sessionEpochRef.current !== selectEpoch) return;
+        if (res?.message) setStatusMessage(res.message);
         return;
       }
       const response = await fetch("/api/workshop/v1/v3/catalog");
+      if (!mountedRef.current || sessionEpochRef.current !== selectEpoch) return;
       if (!response.ok) throw new Error(String(response.status));
       const catalog = await response.json() as V3CatalogResponseDto;
-      const choices = Object.values(catalog.installed).flatMap(({ module_id, version }) => {
-        const verified = verifyInstalledModule(catalog, module_id, version);
+      if (!mountedRef.current || sessionEpochRef.current !== selectEpoch) return;
+      const choices = Object.values(catalog.installed).flatMap((inst) => {
+        if (inst.source !== "registry") return [];
+        const verified = verifyInstalledModule(catalog, inst.module_id, inst.version);
         if (!verified.ok || !verified.requiredCapabilities?.includes("serial")) return [];
-        const mod = catalog.index?.modules.find((item) => item.moduleId === module_id);
-        const name = mod?.name?.[isZh ? "zh-CN" : "en-US"] || module_id;
-        return [{ module_id, version, label: `${name} v${version}` }];
+        const mod = catalog.index?.modules.find((item) => item.moduleId === inst.module_id);
+        const name = mod?.name?.[isZh ? "zh-CN" : "en-US"] || inst.module_id;
+        return [{ module_id: inst.module_id, version: inst.version, label: `${name} v${inst.version}` }];
       });
       setInstalled(choices);
       if (!choices.length) setStatusMessage(t("workshop.serial.empty"));
-    } catch {
-      setStatusMessage(t("workshop.serial.unavailable"));
+    } catch (err) {
+      if (!mountedRef.current || sessionEpochRef.current !== selectEpoch) return;
+      setStatusMessage(
+        plugin && err instanceof Error && err.message
+          ? err.message
+          : t("workshop.serial.unavailable"),
+      );
     } finally {
-      setSelecting(false);
+      if (mountedRef.current && sessionEpochRef.current === selectEpoch) {
+        setSelecting(false);
+      }
     }
   };
+
+  function handleSelectInstalled(plugin: SerialPluginChoice) {
+    return () => {
+      void chooseDirect(plugin);
+    };
+  }
 
   const handleReleaseCurrent = useCallback(async () => {
     if (!probeResult || releasingRef.current) return;
@@ -537,9 +556,9 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
     setProbeResult(null);
     setCandidates([]);
     setStatusMessage(released
-      ? isZh ? "已释放当前识别会话。" : "Released current identification session."
+      ? t("workshop.serial.released")
       : t("workshop.serial.releaseFailed"));
-  }, [isZh, probeResult, t]);
+  }, [probeResult, t]);
 
   const handleIdentify = useCallback(async () => {
     if (probing || releasingRef.current) return;
@@ -739,6 +758,7 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
               onClick={() => {
                 void Promise.resolve(onDirectConnect())
                   .then((res) => {
+                    if (!mountedRef.current) return;
                     if (res && typeof res === "object") {
                       if (res.error) {
                         setStatusMessage(res.error);
@@ -748,6 +768,7 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
                     }
                   })
                   .catch((err) => {
+                    if (!mountedRef.current) return;
                     setStatusMessage(
                       err instanceof Error
                         ? err.message
@@ -770,7 +791,7 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
               key={plugin.module_id}
               size="sm"
               label={plugin.label}
-              onClick={() => void chooseDirect(plugin)}
+              onClick={handleSelectInstalled(plugin)}
             />
           ))}
         </div>

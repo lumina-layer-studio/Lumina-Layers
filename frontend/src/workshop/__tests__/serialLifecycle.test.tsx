@@ -167,8 +167,291 @@ it("selects an installed serial plugin without hardwareMatch, then requests the 
   expect(requestPort).not.toHaveBeenCalled();
   fetchCatalog.mockClear();
   fireEvent.click(screen.getByRole("button", { name: "已知插件，直接连接" }));
+  // requestPort() runs synchronously inside the user click gesture before post-selection verification fetch.
   expect(requestPort).toHaveBeenCalledOnce();
   expect(fetchCatalog).not.toHaveBeenCalled();
   await waitFor(() => expect(onSerialLease).toHaveBeenCalledOnce());
+  expect(fetchCatalog).toHaveBeenCalledOnce();
   expect(write).not.toHaveBeenCalled();
+});
+
+it("blocks Web direct connect and closes port if plugin is revoked after selection (P0)", async () => {
+  await ensureWorkshopV3Bootstrapped();
+  const close = vi.fn(async () => {});
+  const requestPort = vi.fn(async () => ({
+    open: async () => {}, close, readable: null, writable: null,
+  }));
+  vi.stubGlobal("isSecureContext", true);
+  vi.stubGlobal("navigator", { serial: { requestPort } });
+  let revoked = false;
+  const makeCatalog = () => ({
+    verified: true,
+    effective_revocations: revoked
+      ? { "lab.reader@1.0.0": { reasonCode: "security", severity: "high" } }
+      : {},
+    installed: {
+      "lab.reader": {
+        module_id: "lab.reader", version: "1.0.0", source: "registry", enabled: true, intact: true,
+        package_sha256: "digest", manifest_sha256: "manifest", entry: "reader.mjs",
+      },
+    },
+    index: {
+      modules: [{
+        moduleId: "lab.reader",
+        versions: [{
+          version: "1.0.0", state: "active", sha256: "digest", manifestSha256: "manifest",
+          requiredCapabilities: ["serial"],
+        }],
+      }],
+    },
+  });
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(makeCatalog())));
+  const onSerialLease = vi.fn();
+  const activate = workshopV3Runtime.activate.bind(workshopV3Runtime);
+  vi.spyOn(workshopV3Runtime, "activate").mockImplementation(manifest =>
+    activate(manifest, { moduleLoader: async () => ({ activate() {}, onSerialLease }) }),
+  );
+  const api = { listModules: async () => ({ modules: [] }), getCatalog: async () => ({ source: "cache", modules: [] }) };
+  render(<WorkshopPanel api={api as never} runtimeMode="browser-restricted" />);
+  const choose = await screen.findByRole("button", { name: "选择已装串口插件" });
+  await waitFor(() => expect(choose).toBeEnabled());
+  fireEvent.click(choose);
+  fireEvent.click(await screen.findByRole("button", { name: /lab.reader v1.0.0/ }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "已知插件，直接连接" })).toBeEnabled());
+
+  revoked = true;
+  fireEvent.click(screen.getByRole("button", { name: "已知插件，直接连接" }));
+  expect(requestPort).toHaveBeenCalledOnce();
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(onSerialLease).not.toHaveBeenCalled();
+  expect(workshopV3Runtime.getActiveInstance("lab.reader")).toBeNull();
+});
+
+it("closes stale direct-connect port if panel unmounts while open is pending (P1-1)", async () => {
+  await ensureWorkshopV3Bootstrapped();
+  let resolveOpen!: () => void;
+  const close = vi.fn(async () => {});
+  const requestPort = vi.fn(async () => ({
+    open: () => new Promise<void>((r) => { resolveOpen = r; }),
+    close, readable: null, writable: null,
+  }));
+  vi.stubGlobal("isSecureContext", true);
+  vi.stubGlobal("navigator", { serial: { requestPort } });
+  const catalog = {
+    verified: true,
+    installed: {
+      "lab.reader": {
+        module_id: "lab.reader", version: "1.0.0", source: "registry", enabled: true, intact: true,
+        package_sha256: "digest", manifest_sha256: "manifest", entry: "reader.mjs",
+      },
+    },
+    index: {
+      modules: [{
+        moduleId: "lab.reader",
+        versions: [{
+          version: "1.0.0", state: "active", sha256: "digest", manifestSha256: "manifest",
+          requiredCapabilities: ["serial"],
+        }],
+      }],
+    },
+  };
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(catalog)));
+  const onSerialLease = vi.fn();
+  const activate = workshopV3Runtime.activate.bind(workshopV3Runtime);
+  vi.spyOn(workshopV3Runtime, "activate").mockImplementation(manifest =>
+    activate(manifest, { moduleLoader: async () => ({ activate() {}, onSerialLease }) }),
+  );
+  const api = { listModules: async () => ({ modules: [] }), getCatalog: async () => ({ source: "cache", modules: [] }) };
+  const view = render(<WorkshopPanel api={api as never} runtimeMode="browser-restricted" />);
+  const choose = await screen.findByRole("button", { name: "选择已装串口插件" });
+  await waitFor(() => expect(choose).toBeEnabled());
+  fireEvent.click(choose);
+  fireEvent.click(await screen.findByRole("button", { name: /lab.reader v1.0.0/ }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "已知插件，直接连接" })).toBeEnabled());
+
+  fireEvent.click(screen.getByRole("button", { name: "已知插件，直接连接" }));
+  await waitFor(() => expect(resolveOpen).toBeDefined());
+  view.unmount();
+  resolveOpen();
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(onSerialLease).not.toHaveBeenCalled();
+});
+
+it("hands off >8 KiB post-ACK business payload intact on both desktop and Web Serial (P1-2)", async () => {
+  const { bridge, coordinator } = desktop();
+  const payload = new Uint8Array(10000).fill(0xab);
+  let emit: Parameters<DesktopSerialIpcBridge["subscribeLease"]>[1] | undefined;
+  bridge.subscribeLease = (_, l) => { emit = l; return () => {}; };
+  bridge.open = async () => ({ status: "ok" });
+  bridge.write = async (_h, bytes) => {
+    const req = JSON.parse(new TextDecoder().decode(bytes)) as { challenge: string };
+    const ack = new TextEncoder().encode(JSON.stringify({
+      protocol: "lumina.hardware.hello", version: 1, type: "hello_ack",
+      challenge: req.challenge, device_model: "lab.meter",
+    }) + "\n");
+    emit?.({ generation: 1, type: "data", data: Uint8Array.from([...ack, ...payload]) });
+    return { status: "ok" };
+  };
+  bridge.handoff = async () => ({ status: "ok", leaseHandle: "next-lease", generation: 2 });
+  const outcome = await coordinator.identifyHardwareOnDemand({ conflictWindowMs: 5 });
+  expect(outcome.status).toBe("identified");
+  if (outcome.status !== "identified") return;
+  const handed = await outcome.handoffTo("plugin-1");
+  const received: number[] = [];
+  handed.subscribe((ev) => { if (ev.type === "data") received.push(...ev.data); });
+  await Promise.resolve();
+  expect(received.length).toBe(10000);
+  expect(received[0]).toBe(0xab);
+
+  const webCtrl = new WebSerialLeaseController({
+    open: async () => {}, close: async () => {}, readable: null, writable: null,
+  }, "probe", 1);
+  await webCtrl.openPort();
+  const nextWeb = webCtrl.createHandle().handoffTo("plugin-2", payload);
+  expect(nextWeb.isOpen).toBe(true);
+  const webGot: number[] = [];
+  nextWeb.subscribe((ev) => { if (ev.type === "data") webGot.push(...ev.data); });
+  await Promise.resolve();
+  expect(webGot.length).toBe(10000);
+});
+
+it("catches short split second conflicting hello_ack across 25 ms conflict window (P1-3)", async () => {
+  vi.useFakeTimers();
+  const { bridge, coordinator } = desktop();
+  let emit: Parameters<DesktopSerialIpcBridge["subscribeLease"]>[1] | undefined;
+  bridge.subscribeLease = (_, l) => { emit = l; return () => {}; };
+  bridge.open = async () => ({ status: "ok" });
+  bridge.write = async (_h, bytes) => {
+    const req = JSON.parse(new TextDecoder().decode(bytes)) as { challenge: string };
+    const enc = new TextEncoder();
+    const ackA = enc.encode(JSON.stringify({
+      protocol: "lumina.hardware.hello", version: 1, type: "hello_ack",
+      challenge: req.challenge, device_model: "lab.a",
+    }) + "\n");
+    const ackB = enc.encode(JSON.stringify({
+      protocol: "lumina.hardware.hello", version: 1, type: "hello_ack",
+      challenge: req.challenge, device_model: "lab.b",
+    }) + "\n");
+    emit?.({ generation: 1, type: "data", data: ackA });
+    setTimeout(() => emit?.({ generation: 1, type: "data", data: ackB.slice(0, 16) }), 4);
+    setTimeout(() => emit?.({ generation: 1, type: "data", data: ackB.slice(16) }), 45);
+    return { status: "ok" };
+  };
+  const probe = coordinator.identifyHardwareOnDemand();
+  await vi.advanceTimersByTimeAsync(60);
+  expect(await probe).toEqual({ status: "unidentified", reason: "conflicting_response" });
+});
+
+it("closes newly handed-off desktop handle if release races with handoff (P1-4)", async () => {
+  const { bridge, coordinator } = desktop();
+  let emit: Parameters<DesktopSerialIpcBridge["subscribeLease"]>[1] | undefined;
+  bridge.subscribeLease = (_, l) => { emit = l; return () => {}; };
+  bridge.open = async () => ({ status: "ok" });
+  bridge.write = async (_h, bytes) => {
+    const req = JSON.parse(new TextDecoder().decode(bytes)) as { challenge: string };
+    const ack = new TextEncoder().encode(JSON.stringify({
+      protocol: "lumina.hardware.hello", version: 1, type: "hello_ack",
+      challenge: req.challenge, device_model: "lab.meter",
+    }) + "\n");
+    emit?.({ generation: 1, type: "data", data: ack });
+    return { status: "ok" };
+  };
+  let resolveHandoff!: (v: { status: "ok"; leaseHandle: string; generation: number }) => void;
+  bridge.handoff = () => new Promise((r) => { resolveHandoff = r; });
+  const closedHandles: string[] = [];
+  bridge.close = vi.fn(async (h) => {
+    closedHandles.push(h);
+    // Simulate main already having swapped test-lease -> new-lease-2 before release arrived.
+    return h === "test-lease" ? { status: "error", error: "invalid_lease" } : { status: "ok" };
+  });
+  const outcome = await coordinator.identifyHardwareOnDemand({ conflictWindowMs: 5 });
+  expect(outcome.status).toBe("identified");
+  if (outcome.status !== "identified") return;
+  const handoffP = outcome.handoffTo("plugin-1");
+  await Promise.resolve();
+  const releaseP = outcome.release();
+  resolveHandoff({ status: "ok", leaseHandle: "new-lease-2", generation: 2 });
+  await expect(handoffP).rejects.toThrow("invalid_lease");
+  await releaseP;
+  expect(closedHandles).toEqual(["test-lease", "new-lease-2"]);
+});
+
+it("preserves Web Serial FIFO ordering and queued prefix on immediate unsubscribe (P1-5)", async () => {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const readable = new ReadableStream<Uint8Array>({ start(c) { controller = c; } });
+  const webCtrl = new WebSerialLeaseController({
+    open: async () => {}, close: async () => {}, readable, writable: null,
+  }, "probe", 1);
+  await webCtrl.openPort();
+  const handle = webCtrl.createHandle().handoffTo("plugin-1", Uint8Array.of(0x61)); // 'a'
+  // Subscribe then immediately unsubscribe before microtask drains -> prefix stays queued.
+  const first = vi.fn();
+  const unsub1 = handle.subscribe(first);
+  unsub1();
+  await Promise.resolve();
+  expect(first).not.toHaveBeenCalled();
+
+  // Enqueue 'b' and subscribe in the same turn -> must deliver 'a' before 'b'.
+  const got: number[] = [];
+  handle.subscribe((ev) => { if (ev.type === "data") got.push(...ev.data); });
+  controller.enqueue(Uint8Array.of(0x62)); // 'b'
+  await new Promise((r) => setTimeout(r, 10));
+  expect(got).toEqual([0x61, 0x62]);
+  await handle.close();
+});
+
+it("surfaces port_faulted_worker_stuck during probe and resumeLease failure cleanly (P1-6)", async () => {
+  const { bridge, coordinator } = desktop();
+  let emit: Parameters<DesktopSerialIpcBridge["subscribeLease"]>[1] | undefined;
+  const unsub = vi.fn();
+  bridge.subscribeLease = (_, l) => { emit = l; return unsub; };
+  bridge.open = async () => ({ status: "ok" });
+  bridge.write = async () => {
+    emit?.({ generation: 1, type: "closed", reason: "port_faulted_worker_stuck" });
+    return { status: "ok" };
+  };
+  expect(await coordinator.identifyHardwareOnDemand()).toEqual({
+    status: "error", error: "port_faulted_worker_stuck",
+  });
+
+  bridge.write = async (_h, bytes) => {
+    const req = JSON.parse(new TextDecoder().decode(bytes)) as { challenge: string };
+    const ack = new TextEncoder().encode(JSON.stringify({
+      protocol: "lumina.hardware.hello", version: 1, type: "hello_ack",
+      challenge: req.challenge, device_model: "lab.meter",
+    }) + "\n");
+    emit?.({ generation: 1, type: "data", data: ack });
+    return { status: "ok" };
+  };
+  bridge.handoff = async () => ({ status: "ok", leaseHandle: "next-2", generation: 2 });
+  bridge.resumeLease = async () => ({ status: "error", error: "invalid_lease" });
+  const outcome = await coordinator.identifyHardwareOnDemand({ conflictWindowMs: 5 });
+  expect(outcome.status).toBe("identified");
+  if (outcome.status !== "identified") return;
+  const handed = await outcome.handoffTo("plugin-1");
+  const events: string[] = [];
+  handed.subscribe((ev) => events.push(ev.type));
+  await waitFor(() => expect(events).toContain("closed"));
+  expect(events).toContain("error");
+  expect(handed.isOpen).toBe(false);
+});
+
+it("filters unsigned non-registry local packages from direct plugin chooser (P2-1)", async () => {
+  vi.spyOn(workshopSerialCoordinator, "detectTransport").mockResolvedValue({ transport: "desktop-native" });
+  vi.stubGlobal("fetch", async () => Response.json({
+    verified: false,
+    index: null,
+    installed: {
+      "lab.local": {
+        module_id: "lab.local", version: "1.0.0", source: "local", enabled: true, intact: true,
+        package_sha256: "digest", manifest_sha256: "manifest", required_capabilities: ["serial"],
+      },
+    },
+  }));
+  render(<HardwareConnectBar language="zh" onSelectDirect={vi.fn()} />);
+  const choose = screen.getByRole("button", { name: "选择已装串口插件" });
+  await waitFor(() => expect(choose).toBeEnabled());
+  fireEvent.click(choose);
+  expect(await screen.findByRole("status")).toHaveTextContent("没有可用的串口插件");
+  expect(screen.queryByRole("button", { name: /lab.local/ })).toBeNull();
 });

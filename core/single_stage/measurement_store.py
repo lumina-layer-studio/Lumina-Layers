@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
 from core.errors import MaterialSyncBusyError
 from . import material_files, material_library
 from .measurement import BackingRef, BackingSnapshot, Measurement
+
+logger = logging.getLogger(__name__)
 
 Json = dict[str, Any]
 SIDES = ("white", "black")
@@ -96,7 +99,17 @@ def _backings(root: Path) -> dict[tuple[str, str], Json]:
             for side in SIDES:
                 if side == snapshot["side"] or item.get("payload", {}).get("kind") == "backing_pair_create":
                     pairs[_version(ref[side])] = ref
-    return {key: {"snapshot": snapshot, "backing_ref": pairs.get(key)} for key, snapshot in versions.items()}
+    return {
+        key: {
+            "snapshot": snapshot,
+            "backing_ref": (
+                ref if (ref := pairs.get(key))
+                and all(_version(ref[side]) in versions for side in SIDES)
+                else None
+            ),
+        }
+        for key, snapshot in versions.items()
+    }
 
 
 def list_backings() -> list[Json]:
@@ -178,12 +191,18 @@ def import_backings(root: Path, archive: Json) -> list[Path]:
             target_file = _store(root) / "imported_backings" / f"{_hash(_identity(snapshot))}.json"
             _write(target_file, {"snapshot": snapshot, "backing_ref": ref})
             written.append(target_file)
-    except Exception:
+    except Exception as exc:
+        leftover: list[str] = []
         for created in written:
             try:
                 created.unlink(missing_ok=True)
             except OSError:
-                pass
+                leftover.append(str(created))
+        if leftover:
+            note = f"Backing import rollback left files: {', '.join(leftover)}"
+            logger.warning("%s", note)
+            if hasattr(exc, "add_note"):
+                exc.add_note(note)
         raise
     return written
 
@@ -233,22 +252,46 @@ def _stage_a(fitted: Json) -> Json | None:
 
 
 def _recover_pending_material_writes(root: Path) -> None:
-    """Repair any material directory left torn by an earlier interrupted rollback."""
+    """Repair any material directory left torn by an earlier interrupted write or rollback."""
     pending_dir = _store(root) / "pending_recovery"
     if not pending_dir.is_dir():
         return
     for marker_path in sorted(pending_dir.glob("*.json")):
         marker = _read(marker_path)
+        record_id = marker["record_id"]
+        receipt_path = _store(root) / "material_capture" / f"{record_id}.json"
+        if receipt_path.is_file():
+            # Already committed; preserve the historical backup and drop only the stale marker.
+            marker_path.unlink(missing_ok=True)
+            continue
         directory = root / marker["directory_name"]
         backup_path = directory / marker["backup_key"]
-        if backup_path.is_file():
-            saved = _read(backup_path)
-            stage_path = directory / marker["stage_file"]
-            archive_path = directory / "material.json"
-            if archive_path.is_file() and _hash(_read(archive_path)) == _hash(saved["archive"]):
-                if not stage_path.is_file() or _hash(_read(stage_path)) != _hash(saved["parameters"]):
-                    _write(stage_path, saved["parameters"])
-            backup_path.unlink(missing_ok=True)
+        if not backup_path.is_file():
+            raise OSError(f"Missing recovery backup for pending material write {record_id}")
+        saved = _read(backup_path)
+        stage_path = directory / marker["stage_file"]
+        archive_path = directory / "material.json"
+        saved_archive_hash = _hash(saved["archive"])
+        saved_params_hash = _hash(saved["parameters"])
+        if archive_path.is_file():
+            cur_archive = _read(archive_path)
+            cur_archive_hash = _hash(cur_archive)
+            cur_measurement = cur_archive.get("measurement")
+            matches_saved = cur_archive_hash == saved_archive_hash
+            matches_pending = (
+                isinstance(cur_measurement, dict)
+                and _hash(cur_measurement) == marker["payload_hash"]
+            )
+            if not matches_saved and not matches_pending:
+                raise OSError(f"Cannot safely recover pending material write {record_id}: unexpected archive state")
+        else:
+            matches_saved = False
+        if not stage_path.is_file() or _hash(_read(stage_path)) != saved_params_hash:
+            _write(stage_path, saved["parameters"])
+        if not matches_saved:
+            _write(archive_path, saved["archive"])
+        material_files._invalidate_material_library_cache(root)
+        backup_path.unlink(missing_ok=True)
         marker_path.unlink(missing_ok=True)
 
 
@@ -303,6 +346,8 @@ def _save_material(root: Path, m: Measurement, record: Json, params: Json, pair:
         _write(backup, {"archive": prior_archive, "parameters": prior_params})
         receipt["backup_key"] = backup.relative_to(directory).as_posix()
         _write(pending_marker, {
+            "record_id": receipt["record_id"],
+            "payload_hash": receipt["payload_hash"],
             "directory_name": rel_dir,
             "stage_file": stage_rel,
             "backup_key": receipt["backup_key"],

@@ -254,7 +254,8 @@ export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostA
     return data[field];
   };
 
-  const nonEmptyString = (val: unknown): val is string => typeof val === "string" && val.length > 0;
+  const nonEmptyString = (val: unknown): val is string =>
+    typeof val === "string" && val.trim().length > 0;
 
   const materialsApi: V3HostMaterialsApi = {
     async submitMeasurement(payload) {

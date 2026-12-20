@@ -915,16 +915,19 @@ class PreparedMaterialArchive:
                 verified_package_sha256=verified_package_sha256,
             )
             material_files._invalidate_material_library_cache(target_root)
-        except Exception:
+        except Exception as exc:
+            leftover: list[str] = []
             for created_backing in reversed(created_backing_files):
                 try:
                     created_backing.unlink(missing_ok=True)
                 except OSError:
-                    pass
+                    leftover.append(str(created_backing))
             for created_dir in reversed(created_material_dirs):
                 parent_dir = created_dir.parent
                 shutil.rmtree(created_dir, ignore_errors=True)
                 material_files._prune_empty_parents(parent_dir, target_root)
+            if leftover and hasattr(exc, "add_note"):
+                exc.add_note(f"Import rollback left backing files: {', '.join(leftover)}")
             raise
 
         return MaterialArchiveImportResult(imported_materials=imported_materials)

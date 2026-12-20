@@ -415,3 +415,125 @@ def test_r1_audit_regressions(client, tmp_path, monkeypatch):
     assert b"secret-lh" not in zip_bytes
     assert b"/etc/passwd" not in zip_bytes
     assert b"normal warning" in zip_bytes
+
+    # R3 P1 Window A: Torn m8+200 rollback recovers full m7+200 pair before unrelated inbox or retry.
+    from core.single_stage import measurement_store as ms
+    base_m7 = material("r3-m7")
+    base_m7["fitted"]["parameters"]["channels"][0]["k"][0] = 200
+    res_m7 = client.post("measurements", json=base_m7).json()
+    assert res_m7["status"] == "stored"
+    m7_dir = tmp_path / res_m7["directory_name"]
+    m8_payload = {**material("r3-m8"), "material": {**base_m7["material"], "directory_name": res_m7["directory_name"]}}
+    m8_payload["fitted"]["parameters"]["channels"][0]["k"][0] = 201
+    real_write = ms._write
+    mat_writes = 0
+
+    def fail_m8_receipt_and_archive_rollback(target_path: Path, value: dict):
+        nonlocal mat_writes
+        if target_path.parent.name == "material_capture":
+            raise OSError("receipt disk full")
+        if target_path == m7_dir / "material.json":
+            mat_writes += 1
+            if mat_writes == 2:
+                raise OSError("archive rollback failed")
+        return real_write(target_path, value)
+
+    monkeypatch.setattr(ms, "_write", fail_m8_receipt_and_archive_rollback)
+    assert client.post("measurements", json=m8_payload).status_code == 503
+    monkeypatch.setattr(ms, "_write", real_write)
+    # Disk is now torn: material.json has m8, stage_A has 200. An unrelated inbox submit must restore m7+200 cleanly.
+    assert client.post("measurements", json=capture("r3-unrelated")).status_code == 200
+    assert json.loads((m7_dir / "material.json").read_text())["measurement"]["op_id"] == "r3-m7"
+    assert json.loads((m7_dir / "stage_A_parameters.json").read_text())["parameters"]["channels"][0]["k"][0] == 200
+    # Replaying m8 now commits 201 and backs up clean m7+200 (not torn m8+200).
+    res_m8 = client.post("measurements", json=m8_payload).json()
+    assert res_m8["status"] == "stored"
+    m8_backup = json.loads((m7_dir / res_m8["backup_key"]).read_text())
+    assert m8_backup["archive"]["measurement"]["op_id"] == "r3-m7"
+    assert m8_backup["parameters"]["parameters"]["channels"][0]["k"][0] == 200
+
+    # R3 P1 Window B: Committed receipt with failed pending_recovery unlink keeps historical backup intact.
+    m9_payload = {**material("r3-m9"), "material": {**base_m7["material"], "directory_name": res_m7["directory_name"]}}
+    m9_payload["fitted"]["parameters"]["channels"][0]["k"][0] = 209
+    real_unlink = Path.unlink
+    pending_dir = tmp_path / "_sync" / "measurements" / "pending_recovery"
+
+    def fail_pending_unlink(self: Path, *args, **kwargs):
+        if self.parent == pending_dir and self.suffix == ".json":
+            raise OSError("pending unlink EACCES")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_pending_unlink)
+    assert client.post("measurements", json=m9_payload).status_code == 503
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+    res_m9_dup = client.post("measurements", json=m9_payload).json()
+    assert res_m9_dup["status"] == "duplicate_stored"
+    assert (m7_dir / res_m9_dup["backup_key"]).is_file()
+
+    # R3 P2-A: https:// response_curve_ref preserved (conflicts if changed), UNC stripped, null == omitted.
+    https_snap_a = {
+        "id": "b-https-w", "revision": "r1", "side": "white", "thickness_mm": 3.0,
+        "reflectance_ratio": [0.9],
+        "optics": {"unit": "reflectance_ratio", "channel_kind": "bands", "geometry": "45/0",
+                   "response_curve_ref": "https://example.com/a.csv"},
+    }
+    https_snap_b = {
+        "id": "b-https-b", "revision": "r1", "side": "black", "thickness_mm": 3.0,
+        "reflectance_ratio": [0.05],
+        "optics": {"unit": "reflectance_ratio", "channel_kind": "bands", "geometry": "45/0",
+                   "response_curve_ref": None},
+    }
+    from core.single_stage.measurement import BackingSnapshot, contains_local_path
+    pub_a = BackingSnapshot.model_validate(https_snap_a).public_fields()
+    assert pub_a["optics"]["response_curve_ref"] == "https://example.com/a.csv"
+    pub_b_null = BackingSnapshot.model_validate(https_snap_b).public_fields()
+    pub_b_omitted = BackingSnapshot.model_validate({
+        **https_snap_b, "optics": {"unit": "reflectance_ratio", "channel_kind": "bands", "geometry": "45/0"},
+    }).public_fields()
+    assert pub_b_null == pub_b_omitted
+    assert contains_local_path(r"file=\\fileserver\private\curve.csv")
+    assert not contains_local_path("https://example.com/a.csv")
+    ms.import_backings(tmp_path, {"backing_snapshot": {"white": https_snap_a, "black": https_snap_b}})
+    # Same version with omitted null ref succeeds; changing https a.csv -> b.csv conflicts.
+    ms.import_backings(tmp_path, {"backing_snapshot": {"white": https_snap_a, "black": pub_b_omitted}})
+    changed_a = {**https_snap_a, "optics": {**https_snap_a["optics"], "response_curve_ref": "https://example.com/b.csv"}}
+    with pytest.raises(ValueError, match="Backing conflict"):
+        ms.import_backings(tmp_path, {"backing_snapshot": {"white": changed_a, "black": https_snap_b}})
+
+    # R3 P2-B: fitted_substrates format accepted; negative fitted_substrates.black.C0 rejected 422.
+    fs_ok = {
+        **material("fs-ok"),
+        "fitted": {
+            "param_type": "stage_A",
+            "parameters": {"channels": [{"E": [0.8, 0.7, 0.6], "k": [10.0, 12.0, 14.0]}]},
+            "fitted_substrates": {"white": {"C0": [0.95, 0.94, 0.92]}, "black": {"C0": [0.05, 0.05, 0.05]}},
+        },
+    }
+    assert client.post("measurements", json=fs_ok).json()["status"] == "stored"
+    fs_bad = {
+        **material("fs-bad"),
+        "fitted": {
+            "param_type": "stage_A",
+            "parameters": {
+                "channels": [{"E": [0.8, 0.7, 0.6], "k": [10.0, 12.0, 14.0]}],
+                "substrates": [{"substrate_id": "white", "C0": [0.95, 0.94, 0.92]}],
+            },
+            "fitted_substrates": {"black": {"C0": [-1.0, 0.0, 0.0]}},
+        },
+    }
+    assert client.post("measurements", json=fs_bad).status_code == 422
+
+    # R2 P2-A: Half-pair leftover in imported_backings never appears as draft=False.
+    half_file = tmp_path / "_sync" / "measurements" / "imported_backings" / "orphan_half.json"
+    half_file.parent.mkdir(parents=True, exist_ok=True)
+    orphan_snap = {
+        "id": "orphan-w", "revision": "r1", "side": "white", "thickness_mm": 3.0,
+        "reflectance_ratio": [0.9],
+        "optics": {"unit": "reflectance_ratio", "channel_kind": "bands", "geometry": "45/0"},
+    }
+    half_file.write_text(json.dumps({
+        "snapshot": orphan_snap,
+        "backing_ref": {"white": {"id": "orphan-w", "revision": "r1"}, "black": {"id": "missing-b", "revision": "r1"}},
+    }))
+    orphan_entry = [b for b in ms.list_backings() if b["id"] == "orphan-w"][0]
+    assert orphan_entry["draft"] is True and orphan_entry["backing_ref"] is None

@@ -8,16 +8,18 @@ from pathlib import PureWindowsPath
 import re
 from typing import Annotated, Any, Literal
 
+_HTTP_URL_RE = re.compile(r"https?://[^\s'\"()\[\]]+", re.IGNORECASE)
 _LOCAL_PATH_RE = re.compile(
-    r"(^|[\s'\"(\[=:])((?:/[^\s'\")\]])|~/|file:|[A-Za-z]:\\|\.\./|\.\.\\)"
+    r"(^|[\s'\"(\[=:])((?:/[^\s'\")\]])|~/|file:|[A-Za-z]:[\\/]|\\\\[^\s'\"()\[\]\\]+\\|\.\./|\.\.\\)"
 )
 
 
 def contains_local_path(text: str) -> bool:
+    scrubbed = _HTTP_URL_RE.sub(" ", text)
     return bool(
-        text.startswith(("/", "~/", "file:", "../", "..\\"))
-        or PureWindowsPath(text).drive
-        or _LOCAL_PATH_RE.search(text)
+        scrubbed.startswith(("/", "~/", "file:", "../", "..\\"))
+        or PureWindowsPath(scrubbed).drive
+        or _LOCAL_PATH_RE.search(scrubbed)
     )
 
 
@@ -82,7 +84,7 @@ class BackingSnapshot(BackingVersion):
     reflectance_ratio: Readings
 
     def public_fields(self) -> dict[str, Any]:
-        optics = self.optics.model_dump(include=set(Optics.model_fields), exclude_unset=True)
+        optics = self.optics.model_dump(include=set(Optics.model_fields), exclude_none=True)
         ref = optics.get("response_curve_ref")
         if isinstance(ref, str) and contains_local_path(ref):
             optics.pop("response_curve_ref", None)
@@ -167,23 +169,36 @@ class Measurement(_Fields):
             has_ekc = all(key in self.fitted for key in ("E", "k", "C0"))
             if not self.observations and not (has_params or has_ekc):
                 raise ValueError("Fitted payload without observations requires parameters or E/k/C0")
+            fitted_substrates = self.fitted.get("fitted_substrates")
+            if fitted_substrates is not None and not isinstance(fitted_substrates, dict):
+                raise ValueError("fitted.fitted_substrates must be an object")
             if has_params:
                 channels = raw_params.get("channels")
                 substrates = raw_params.get("substrates")
                 if not isinstance(channels, list) or not channels:
                     raise ValueError("fitted.parameters.channels must be a non-empty list")
-                if not isinstance(substrates, list) or not substrates:
-                    raise ValueError("fitted.parameters.substrates must be a non-empty list")
+                if substrates is not None and not isinstance(substrates, list):
+                    raise ValueError("fitted.parameters.substrates must be a list")
                 lengths = set()
                 for idx, ch in enumerate(channels):
                     if not isinstance(ch, dict):
                         raise ValueError(f"fitted.parameters.channels[{idx}] must be an object")
                     lengths.add(_validate_vector(ch.get("E"), f"channels[{idx}].E"))
                     lengths.add(_validate_vector(ch.get("k"), f"channels[{idx}].k", positive=True))
-                for idx, sub in enumerate(substrates):
+                substrate_count = 0
+                for idx, sub in enumerate(substrates or []):
                     if not isinstance(sub, dict):
                         raise ValueError(f"fitted.parameters.substrates[{idx}] must be an object")
                     lengths.add(_validate_vector(sub.get("C0"), f"substrates[{idx}].C0"))
+                    substrate_count += 1
+                if isinstance(fitted_substrates, dict):
+                    for key, sub in fitted_substrates.items():
+                        if not isinstance(sub, dict):
+                            raise ValueError(f"fitted.fitted_substrates[{key!r}] must be an object")
+                        lengths.add(_validate_vector(sub.get("C0"), f"fitted_substrates[{key!r}].C0"))
+                        substrate_count += 1
+                if substrate_count == 0:
+                    raise ValueError("fitted parameters must include at least one substrate C0")
                 if len(lengths) != 1:
                     raise ValueError("fitted.parameters channel and substrate vector lengths must match")
             if has_ekc:
@@ -192,8 +207,18 @@ class Measurement(_Fields):
                     _validate_vector(self.fitted["k"], "fitted.k", positive=True),
                     _validate_vector(self.fitted["C0"], "fitted.C0"),
                 }
+                if isinstance(fitted_substrates, dict):
+                    for key, sub in fitted_substrates.items():
+                        if not isinstance(sub, dict):
+                            raise ValueError(f"fitted.fitted_substrates[{key!r}] must be an object")
+                        lengths.add(_validate_vector(sub.get("C0"), f"fitted_substrates[{key!r}].C0"))
                 if len(lengths) != 1:
                     raise ValueError("fitted E, k, and C0 channel lengths must match")
+            elif not has_params and isinstance(fitted_substrates, dict):
+                for key, sub in fitted_substrates.items():
+                    if not isinstance(sub, dict):
+                        raise ValueError(f"fitted.fitted_substrates[{key!r}] must be an object")
+                    _validate_vector(sub.get("C0"), f"fitted_substrates[{key!r}].C0")
         counts = {len(row.reflectance_ratio) for row in self.observations}
         if self.optics.centres_nm:
             counts.add(len(self.optics.centres_nm))

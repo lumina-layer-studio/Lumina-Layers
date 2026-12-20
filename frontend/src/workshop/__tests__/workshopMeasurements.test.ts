@@ -45,6 +45,14 @@ describe("measurement delivery", () => {
       source_scope: "meter:1", op_id: "42", status: "storage_error", payload_hash: "abc", error: 123,
     }, { status: 503 }));
     await expect(nonStringErr.api.materials.submitMeasurement(capture)).rejects.toThrow("503");
+    const blankErr = createHost(async () => Response.json({
+      source_scope: "meter:1", op_id: "42", status: "storage_error", payload_hash: "abc", error: "   ",
+    }, { status: 503 }));
+    await expect(blankErr.api.materials.submitMeasurement(capture)).rejects.toThrow("503");
+    const blankConflict = createHost(async () => Response.json({
+      source_scope: "meter:1", op_id: "42", status: "conflict", payload_hash: "abc", record_id: "1", conflict_id: " \t ",
+    }, { status: 409 }));
+    await expect(blankConflict.api.materials.submitMeasurement(capture)).rejects.toThrow("409");
     const foreignScope = createHost(async () => Response.json({}));
     await expect(foreignScope.api.materials.submitMeasurement({ ...capture, source_scope: "meter.a" })).rejects.toThrow("source_scope");
     let sentBody = "";

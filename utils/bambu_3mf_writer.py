@@ -111,6 +111,7 @@ from utils.fatcat_metadata import (
     read_project_layout,
     has_machine_layer_minimum,
     register_machine_layer_minimum,
+    set_process_setting,
     read_project_material_slots,
     read_placement_warnings,
     serialize_layer_config_ranges,
@@ -1007,10 +1008,11 @@ def _align_project_coating_layers(
             or layer_height
         )
         first_key = process_setting_aliases(slicer_id).get("initial_layer_height", "initial_layer_height")
-        native_settings[first_key] = (
+        first_value = (
             {"is_percent": False, "value": bottom_layer_height}
             if native_settings is not project else f"{bottom_layer_height:g}"
         )
+        set_process_setting(native_settings, first_key, first_value, slicer_id)
         # The project already fixes the first film layer. Only subsequent
         # non-default layers in that same film need an object range.
         if (
@@ -1494,22 +1496,24 @@ class Slicer3MFWriter:
             entry.mesh.metadata.get("lumina_print_role") in {"empty_lineart_wire", "custom_empty_wire", "custom_flat_wire"}
             for entry in self.objects
         ):
-            project.settings["wall_generator"] = "classic"
+            set_process_setting(project.settings, "wall_generator", "classic", self.slicer)
         if enamel_ids:
             # Every optical layer is supported by the preceding layer. Bambu's
             # floating-shell heuristic misclassifies sub-nozzle pigment islands.
-            project.settings["detect_floating_vertical_shell"] = "0"
+            set_process_setting(project.settings, "detect_floating_vertical_shell", "0", self.slicer)
             # Resolve the interfaces in dense structural artwork. Single-bead
             # turns retain the native Arachne path simplification.
             precision = [entry.mesh.metadata["optical_slice_resolution_mm"] for entry in self.objects
                          if "optical_slice_resolution_mm" in entry.mesh.metadata]
             if precision:
-                project.settings["resolution"] = str(min(float(project.settings.get("resolution", .012)), *precision))
+                resolution = str(min(float(project.settings.get("resolution", .012)), *precision))
+                set_process_setting(project.settings, "resolution", resolution, self.slicer)
         # Preserve sub-micron separations where the optical meshes request them.
         radii = [entry.mesh.metadata["optical_slice_closing_radius_mm"] for entry in self.objects
                  if "optical_slice_closing_radius_mm" in entry.mesh.metadata]
         if radii:
-            project.settings["slice_closing_radius"] = str(min(float(project.settings.get("slice_closing_radius", .049)), *radii))
+            radius = str(min(float(project.settings.get("slice_closing_radius", .049)), *radii))
+            set_process_setting(project.settings, "slice_closing_radius", radius, self.slicer)
         try:
             model_metadata = compose_model_metadata(project.settings, model_request)
         except (ValueError, RuntimeError) as exc:
@@ -1864,7 +1868,7 @@ class Slicer3MFWriter:
             from core.machine_process_overlay import align_native_initial_layer_infill_width
 
             # FatCat preserves this native preset field outside its override contract.
-            align_native_initial_layer_infill_width(final_project, self.nozzle_size)
+            align_native_initial_layer_infill_width(final_project, self.nozzle_size, self.slicer)
 
         # Layout consumes the exact project produced by the one C++ compose
         # call.  The placement result is then patched through Fat Cat's
@@ -1892,9 +1896,10 @@ class Slicer3MFWriter:
                 native_settings = final_project["config_containers"][0]["configuration"]["print_settings"]
             if reset_first:
                 key = process_setting_aliases(self.slicer).get("initial_layer_height", "initial_layer_height")
-                native_settings[key] = (
+                first_value = (
                     {"is_percent": False, "value": fine} if native_settings is not final_project else f"{fine:g}"
                 )
+                set_process_setting(native_settings, key, first_value, self.slicer)
             if lower_minimum:
                 _allow_authored_layer_height(native_settings, minimum, project_layout, self.slicer)
             project_layout = read_project_layout(final_project, slicer_id=self.slicer)

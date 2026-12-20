@@ -621,7 +621,6 @@ def build_builtin_project_settings_request(
         request.pop("build_plate_uid", None)
     request.update({
         "project_source": "fatcat_native",
-        "project_preset_name": LUMINA_PROJECT_PRESET_NAME,
         "hardware_mode": "preserve_source",
         "machine_uid": target.machine_uid,
         "nozzle_uid": target.nozzle_uid,
@@ -645,6 +644,8 @@ def build_builtin_project_settings_request(
     })
     if target.build_plate_uid:
         request["build_plate_uid"] = target.build_plate_uid
+    if target.slicer_id != "BambuStudio":
+        request["project_preset_name"] = LUMINA_PROJECT_PRESET_NAME
     if native_print_profile_name:
         request["native_print_profile_name"] = native_print_profile_name
     if native_filament_profile_names is not None:
@@ -709,8 +710,9 @@ def build_merged_project_settings_request(
         "material_mode": "preserve_template",
         "enable_prime_tower": "1",
         "merge_sources": merge_sources,
-        "project_preset_name": LUMINA_PROJECT_PRESET_NAME,
     }
+    if target.slicer_id != "BambuStudio":
+        request["project_preset_name"] = LUMINA_PROJECT_PRESET_NAME
     if target.build_plate_uid:
         request["build_plate_uid"] = target.build_plate_uid
     return request
@@ -1063,6 +1065,17 @@ def register_machine_layer_minimum(project: dict[str, Any], *, slicer_id: str | 
     index = _machine_difference_index(project, slicer_id)
     if index is None:
         return
+    _register_difference(project, index, "min_layer_height")
+
+
+def set_process_setting(project: dict[str, Any], key: str, value: Any, slicer_id: str) -> None:
+    """Keep post-composition edits when Bambu reloads the system process."""
+    if slicer_id == "BambuStudio" and project.get(key) != value:
+        _register_difference(project, 0, key)
+    project[key] = value
+
+
+def _register_difference(project: dict[str, Any], index: int, field: str) -> None:
     scopes = project.get("different_settings_to_system", [])
     if not isinstance(scopes, list):
         return
@@ -1071,8 +1084,8 @@ def register_machine_layer_minimum(project: dict[str, Any], *, slicer_id: str | 
         scopes.extend([""] * (index + 1 - len(scopes)))
     if isinstance(scopes[index], str):
         keys = scopes[index].split(";")
-        if "min_layer_height" not in keys:
-            scopes[index] = ";".join([*(key for key in keys if key), "min_layer_height"])
+        if field not in keys:
+            scopes[index] = ";".join([*(key for key in keys if key), field])
             project["different_settings_to_system"] = scopes
 
 

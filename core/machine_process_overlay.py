@@ -50,12 +50,14 @@ def _nozzle_line_widths(nozzle_mm: float) -> tuple[str, str]:
     return line_width, "0.25" if nozzle_mm <= 0.25 else line_width
 
 
-def align_native_initial_layer_infill_width(project: dict[str, Any], nozzle_size: str) -> None:
+def align_native_initial_layer_infill_width(project: dict[str, Any], nozzle_size: str, slicer_id: str) -> None:
     """Adjust the first-layer infill width declared by the native preset."""
     field = "initial_layer_infill_line_width"
     if nozzle_size in {"0.2", "0.4"} and field in project:
         _, initial_line_width = _nozzle_line_widths(float(nozzle_size))
-        project[field] = initial_line_width
+        from utils.fatcat_metadata import set_process_setting
+
+        set_process_setting(project, field, initial_line_width, slicer_id)
 
 
 def merge_lumina_process_settings(

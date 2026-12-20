@@ -136,6 +136,7 @@ def tile_frame_mask(
 def relief_frame_schedule(
     cache: dict, *, thickness: float, pitch: float, heights: dict[str, float] | None,
     grayscale: np.ndarray | None = None, maximum: float | None = None,
+    global_max_height: float | None = None,
 ) -> tuple[int, list[tuple[int, int]]] | None:
     """Return global optical intervals from the committed grid without stacking voxels."""
     from core.pipeline.s06_voxel_building import relief_columns
@@ -147,13 +148,16 @@ def relief_frame_schedule(
     mask = cache["mask_solid"].astype(bool, copy=False)
     height_matrix = None
     if grayscale is not None:
-        gray = cv2.resize(grayscale, mask.shape[::-1], interpolation=cv2.INTER_LINEAR)
-        height_matrix = HeightmapLoader._map_grayscale_to_height(gray, max(thickness, maximum), thickness)
+        gray = grayscale if grayscale.shape == mask.shape else cv2.resize(
+            grayscale, mask.shape[::-1], interpolation=cv2.INTER_LINEAR,
+        )
+        ceiling = maximum if maximum is not None else 5.0
+        height_matrix = HeightmapLoader._map_grayscale_to_height(gray, max(thickness, ceiling), thickness)
     start, _, base_top, _, _ = relief_columns(
         cache["matched_rgb"], matrix, mask, heights or {}, thickness, pitch,
         height_identity_rgb=cache.get("height_identity_rgb"), height_matrix=height_matrix,
         minimum_backing_layers=int(cache.get("material_source") == "material_archive"),
-        backing_mask=cache.get("backing_mask"),
+        backing_mask=cache.get("backing_mask"), global_max_height=global_max_height,
     )
     occupied = set()
     for i in range(matrix.shape[2]):

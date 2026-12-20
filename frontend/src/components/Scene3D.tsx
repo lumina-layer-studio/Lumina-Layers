@@ -44,7 +44,7 @@ import {
 } from "../domains/loaderRegistry";
 import { resolveModelSurfaceArtworkAsset } from "./modelSurface/artworkAsset";
 import { useConverterStore } from "../stores/converter";
-import { effectiveCoatingEnabled, materialBackingSlot, extendOutlineThroughBacking } from "../stores/converter/sources";
+import { effectiveCoatingEnabled, effectiveConverterLayerHeight, materialBackingSlot, extendOutlineThroughBacking, resolveMaterialPrintLayerCount, resolveRecipeAwareLayerCount } from "../stores/converter/sources";
 import { sidewallRevision } from "../stores/converter/useReliefWallLayers";
 import { currentPreviewGlbRender } from "../utils/vectorPreviewRenderer";
 import { useSettingsStore } from "../stores/settingsStore";
@@ -1039,8 +1039,10 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const wireHeightMm = useConverterStore((s) => s.wire_height_mm);
   const enableCoating = useConverterStore(effectiveCoatingEnabled);
   const coatingHeightMm = useConverterStore((s) => s.coating_height_mm);
-  const colorLayers = useConverterStore((s) => s.color_layers);
-  const layerHeightMm = useConverterStore((s) => s.layer_height_mm);
+  const colorLayers = useConverterStore((s) => resolveRecipeAwareLayerCount(
+    s, s.source_version === "material" ? resolveMaterialPrintLayerCount(s) : s.color_layers ?? undefined,
+  ));
+  const layerHeightMm = useConverterStore(effectiveConverterLayerHeight);
   const puzzleEnabled = useConverterStore((s) => s.puzzleEnabled);
   const puzzleOverlayUrl = useConverterStore((s) => s.puzzleOverlayUrl);
   const largeFormatEnabled = useConverterStore((s) => s.largeFormatEnabled);
@@ -1845,7 +1847,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
               heightmapReliefMaxHeightMm={heightmapMaxHeight}
               enableCoating={enableCoating}
               coatingHeightMm={coatingHeightMm}
-              printingLayerHeightMm={layerHeightMm ?? 0.08}
+              printingLayerHeightMm={layerHeightMm}
             />
             <SceneAssetReady onReadyChange={handleModelReadyChange} />
           </Suspense>

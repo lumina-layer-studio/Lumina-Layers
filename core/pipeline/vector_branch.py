@@ -47,6 +47,7 @@ from core.color_similarity import parse_hex_color, rgb_to_hex
 from core.geometry_utils import create_keychain_loop
 from core.keychain_attachment import (
     LoopProfile,
+    model_plate_z_range,
     solve_vector_loop,
     validate_keychain_export,
     vector_keychain_body,
@@ -552,10 +553,12 @@ def _inject_vector_keychain_loop(
         list(slot_names),
     )
 
-    thickness_mm = max(
-        resolve_layer_height_mm(ctx),
-        float(bounds[1, 2] - bounds[0, 2]),
-    )
+    if ctx.get("backing_output") == "separate_project":
+        z_offset, top = model_plate_z_range(scene)
+        thickness_mm = top - z_offset
+    else:
+        z_offset = float(bounds[0, 2])
+        thickness_mm = max(resolve_layer_height_mm(ctx), float(bounds[1, 2]) - z_offset)
     loop_mesh = create_keychain_loop(
         width_mm=profile.width,
         length_mm=profile.length,
@@ -572,7 +575,6 @@ def _inject_vector_keychain_loop(
     # space with the same transform, including its rotated profile.
     if x_mirrored:
         loop_mesh.apply_transform(np.diag([-1.0, 1.0, 1.0, 1.0]))
-    z_offset = float(bounds[0, 2])
     if z_offset != 0.0:
         loop_mesh.vertices[:, 2] += z_offset
     loop_mesh.visual.face_colors = rgba

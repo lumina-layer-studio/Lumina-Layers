@@ -439,7 +439,8 @@ describe("BasicSettings", () => {
     expect(normalTab.defaultPrevented).toBe(false);
     expect(revision).toHaveFocus();
     fireEvent.keyDown(revision, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "本地历史版本" })).not.toBeInTheDocument());
+    // A closing dialog becomes inert before its Escape handler unmounts.
+    await waitFor(() => expect(history).not.toBeInTheDocument());
     expect(historyTrigger).toHaveFocus();
     expect(screen.getByRole("button", { name: "返回本地选择" })).toBeInTheDocument();
     fireEvent.keyDown(historyTrigger, { key: "Escape" });
@@ -1980,6 +1981,22 @@ describe("BasicSettings", () => {
 
     await waitFor(() => expect(useConverterStore.getState().lut_name).toBe(""));
     expect(screen.queryByText("叠色层数")).not.toBeInTheDocument();
+  });
+
+  it("uses the active material pitch for imported and typed backing thickness", () => {
+    useConverterStore.setState({
+      source_version: "material", materialLayerHeightMm: 0.1, layer_height_mm: 0.08,
+      spacer_thick: 0.96, structure_mode: StructureModeEnum.DOUBLE_SIDED,
+    });
+    render(<BasicSettings />);
+    const slider = screen.getByRole("slider", { name: "底板厚度" }) as HTMLInputElement;
+    expect(Number(slider.step)).toBe(0.1);
+    expect(Number(slider.value)).toBe(1);
+    expect(Number(slider.min)).toBe(0.3);
+    const input = screen.getByRole("textbox", { name: "底板厚度 value" });
+    fireEvent.change(input, { target: { value: "1.06" } });
+    fireEvent.blur(input);
+    expect(useConverterStore.getState().spacer_thick).toBe(1.1);
   });
 
   it("anchors the thickness slider to the 0.08mm layer grid", () => {

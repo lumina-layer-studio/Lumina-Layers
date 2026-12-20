@@ -146,6 +146,7 @@ class PuzzlePieceWorkerAssets:
     matched_rgb: np.ndarray
     boundary_payload: dict[str, Any]
     has_printable_cells: bool
+    boundary_cells: np.ndarray | None = None
     mask_solid: np.ndarray | None = None
     quantized_image: np.ndarray | None = None
     material_matrix: np.ndarray | None = None
@@ -562,7 +563,7 @@ def _prepare_piece_worker_assets(
     footprint = piece_mask if piece_mask is not None else piece_rgba[..., 3] >= MIN_PRINTABLE_ALPHA
     if piece_backing is not None:
         footprint = footprint | piece_backing
-    boundary_payload, has_printable_cells = _resolve_piece_worker_boundary(
+    boundary_payload, has_printable_cells, boundary_cells = _resolve_piece_worker_boundary(
         piece, target_size, footprint, modeling_mode,
     )
     return PuzzlePieceWorkerAssets(
@@ -571,6 +572,7 @@ def _prepare_piece_worker_assets(
         matched_rgb=_resize_piece_array_nearest(piece_matched, target_size),
         boundary_payload=boundary_payload,
         has_printable_cells=has_printable_cells,
+        boundary_cells=boundary_cells,
         backing_mask=piece_backing,
         mask_solid=piece_mask,
         quantized_image=(
@@ -586,12 +588,46 @@ def _prepare_piece_worker_assets(
     )
 
 
+def _piece_frame_schedule(
+    assets: PuzzlePieceWorkerAssets, cache: dict, request: ConvertGenerateRequest,
+    grayscale: np.ndarray | None, params: dict,
+) -> tuple[int, list[tuple[int, int]]] | None:
+    """Measure only columns retained by the worker's final cut, including its inset fallback."""
+    from core.print_layers import resolve_layer_height_mm
+    from .relief import tiled_frame_schedule
+
+    h, w = assets.rgba.shape[:2]
+    cells = assets.boundary_cells
+    if cells is None:
+        boundary = assets.boundary_payload
+        cells = rasterize_boundary_geometry(
+            Polygon(boundary["polygon_px"], boundary["holes_px"]), width_px=w, height_px=h,
+        )
+    matrix = assets.material_matrix
+    solid = assets.mask_solid
+    if matrix is None:
+        if cache.get("material_matrix") is None:
+            raise preview_session_expired("Puzzle recipes are missing. Re-run preview before generating.")
+        x0, y0, x1, y1 = assets.bbox_px
+        matrix = _resize_piece_array_nearest(cache["material_matrix"][y0:y1, x0:x1], (w, h))
+        solid = assets.rgba[..., 3] >= MIN_PRINTABLE_ALPHA
+    grid = {
+        "material_matrix": matrix, "matched_rgb": assets.matched_rgb,
+        "mask_solid": solid & cells, "material_source": params.get("material_source"),
+        "backing_mask": None if assets.backing_mask is None else assets.backing_mask & cells,
+    }
+    return tiled_frame_schedule(
+        grid, request, grayscale, resolve_layer_height_mm(params),
+        global_max_height=params.get("relief_global_max_height"),
+    )
+
+
 def _resolve_piece_worker_boundary(
     piece: PuzzlePiece,
     raster_size: tuple[int, int],
     footprint: np.ndarray,
     modeling_mode: CoreModelingMode,
-) -> tuple[dict[str, Any], bool]:
+) -> tuple[dict[str, Any], bool, np.ndarray | None]:
     """Keep the cut clearance unless it removes every occupied mesh cell."""
     boundary = export_piece_boundary_geometry(
         piece,
@@ -600,19 +636,20 @@ def _resolve_piece_worker_boundary(
     )
     has_footprint = bool(footprint.any())
     if not has_footprint or modeling_mode != CoreModelingMode.HIGH_FIDELITY:
-        return boundary, has_footprint
+        return boundary, has_footprint, None
 
-    def overlaps_footprint(payload: dict[str, Any]) -> bool:
+    def rasterize(payload: dict[str, Any]) -> np.ndarray:
         geometry = Polygon(payload["polygon_px"], payload["holes_px"])
-        cells = rasterize_boundary_geometry(
+        return rasterize_boundary_geometry(
             geometry, width_px=raster_size[0], height_px=raster_size[1],
         )
-        return bool((footprint & cells).any())
 
-    if overlaps_footprint(boundary):
-        return boundary, True
+    cells = rasterize(boundary)
+    if (footprint & cells).any():
+        return boundary, True, cells
     original = export_piece_boundary_geometry(piece, raster_size=raster_size)
-    return original, overlaps_footprint(original)
+    cells = rasterize(original)
+    return original, bool((footprint & cells).any()), cells
 
 
 def _prepare_piece_recipe_override_masks(
@@ -940,8 +977,12 @@ async def _generate_puzzle_in_workspace(
         )
 
     cache_fields = {"matched_rgb", "mask_solid", "backing_mask", "preview_rgba"}
-    if generate_params.enable_outline and generate_params.enable_relief:
-        cache_fields.update({"height_identity_rgb", "material_matrix"})
+    plan_relief_frame = (
+        generate_params.enable_outline and generate_params.enable_relief
+        and (generate_params.height_mode == "heightmap" or bool(generate_params.color_height_map))
+    )
+    if plan_relief_frame:
+        cache_fields.add("material_matrix")
     if session_material_source == "material_archive":
         cache_fields.update({"quantized_image", "material_matrix"})
     cache = _require_puzzle_cache(session_data, fields=cache_fields)
@@ -1047,12 +1088,8 @@ async def _generate_puzzle_in_workspace(
         else CoreModelingMode(generate_params.modeling_mode.value)
     )
     heightmap_grayscale = session_data.get("heightmap_grayscale")
-    from .relief import tiled_frame_schedule
-    from core.print_layers import resolve_layer_height_mm
-
-    frame_schedule = tiled_frame_schedule(
-        cache, generate_params, heightmap_grayscale, resolve_layer_height_mm(common_worker_params),
-    )
+    frame_top = 0
+    frame_faces: set[tuple[int, int]] = set()
 
     warnings = list(layout.warnings)
 
@@ -1182,7 +1219,6 @@ async def _generate_puzzle_in_workspace(
             radius = max(1, round(generate_params.outline_width * w / worker_params["target_width_mm"]))
             ring = puzzle_frame_mask(layout, piece, (w, h), radius)
             worker_params["frame_crop"] = {
-                "schedule": frame_schedule,
                 "label": piece.label,
                 "path": _save_npy_array(work_dir / f"{piece_prefix}frame.npy", ring),
             }
@@ -1335,6 +1371,7 @@ async def _generate_puzzle_in_workspace(
             h, w = source_rgba.shape[:2]
             worker_params.update(custom_wire_params, cloisonne_tiled_export=True, cloisonne_wire_map_box=(x0/w, y0/h, x1/w, y1/h))
 
+        piece_heightmap = None
         if generate_params.enable_relief and height_mode == "heightmap":
             if heightmap_grayscale is None:
                 raise HTTPException(status_code=409, detail="Heightmap missing. Upload heightmap before puzzle generation.")
@@ -1348,6 +1385,13 @@ async def _generate_puzzle_in_workspace(
                 work_dir / f"{piece_prefix}heightmap.png", piece_heightmap,
             )
 
+        if plan_relief_frame:
+            schedule = _piece_frame_schedule(assets, cache, generate_params, piece_heightmap, worker_params)
+            if schedule is not None:
+                top, intervals = schedule
+                frame_top = max(frame_top, top)
+                frame_faces.update(intervals)
+
         # All worker arguments are paths, scalars, and per-piece dicts. Copy
         # the dict before enqueueing so a later session edit cannot mutate an
         # already-bound puzzle piece request.
@@ -1359,6 +1403,12 @@ async def _generate_puzzle_in_workspace(
                 params=deepcopy(worker_params),
             )
         )
+
+    if frame_top:
+        # Every exported piece shares the same bands, even if the peak lies on a neighbour.
+        schedule = (frame_top, sorted(frame_faces))
+        for job in piece_jobs:
+            job.params["frame_crop"]["schedule"] = schedule
 
     if skipped_transparent_count:
         warnings.append(

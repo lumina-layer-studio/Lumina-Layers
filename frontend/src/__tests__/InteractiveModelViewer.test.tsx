@@ -80,6 +80,19 @@ describe("sidewall integration", () => {
     expect(wallWithoutBacking.max.z).toBeCloseTo(14, 6);
   });
 
+  it("places an imported double-sided model on the effective material grid", () => {
+    fixture.scene = new THREE.Group();
+    fixture.scene.add(body("color_e84c73", 8, 5, 0.2), body("backing_plate", 13, 9, 0.12));
+    render(<svg><InteractiveModelViewer {...props} enableRelief={false} sidewallSessionId={null}
+      structureMode="Double-sided" printingLayerHeightMm={0.1} colorLayerHeightMm={0.5}
+      spacerThick={0.96} /></svg>);
+    const board = new THREE.Box3().setFromObject(fixture.meshes.get("backing_plate")!);
+    const front = new THREE.Box3().setFromObject(fixture.meshes.get("color_e84c73")!);
+    expect(board.max.z).toBeCloseTo(1, 6);
+    expect(front.min.z).toBeCloseTo(1, 2);
+    expect(front.max.z).toBeCloseTo(1.5, 2);
+  });
+
   it("leaves physical flat slices and a finished model under GLB ownership", () => {
     fixture.scene = new THREE.Group();
     fixture.scene.add(body("color_ff3344_m001_l000", 10, 6, 0.2), body("color_aabbcc_m002_l001", 10, 6, 0.2));

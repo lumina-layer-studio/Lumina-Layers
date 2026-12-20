@@ -960,3 +960,129 @@ def test_coated_thick_backing_uses_one_frame_and_one_compact_mesh(mesher_kind):
     assert len(backing) == 1
     assert backing[0].args[0].shape == (1, *ctx["raster_frame"].ring.shape)
     np.testing.assert_array_equal(backing[0].kwargs["z_edges"], [0, 100])
+
+
+@pytest.fixture
+def framed_export(tmp_path, monkeypatch):
+    """Generate actual native projects for a pierced red body and a detached yellow island."""
+    from pathlib import Path
+    from PIL import Image, ImageDraw
+    from core.converter import convert_image_to_3d
+
+    for key in ("config.TEMP_DIR", "config.MODELS_DIR", "config.OUTPUT_DIR", "core.pipeline.s09_export_3mf.MODELS_DIR",
+                "core.pipeline.s11_glb_preview.OUTPUT_DIR", "core.pipeline.s10_color_recipe.OUTPUT_DIR"):
+        monkeypatch.setattr(key, str(tmp_path))
+    monkeypatch.setattr("utils.stats.Stats._file", str(tmp_path / "stats.txt"))
+    monkeypatch.setenv("LUMINA_VECTOR_PARALLELISM", "1")
+    svg = tmp_path / "input.svg"
+    svg.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="50" viewBox="0 0 80 50">'
+        '<path fill="#de3023" fill-rule="evenodd" d="M2 2H46V48H2Z M10 10H38V40H10Z"/>'
+        '<rect x="55" y="5" width="20" height="35" fill="#f5d831"/></svg>'
+    )
+    png = tmp_path / "input.png"
+    image = Image.new("RGBA", (80, 50))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((2, 2, 45, 47), fill="#de3023")
+    draw.rectangle((10, 10, 37, 39), fill=(0, 0, 0, 0))
+    draw.rectangle((55, 5, 74, 39), fill="#f5d831")
+    image.save(png)
+
+    def generate(face, *, vector=True, lut=None, **params):
+        split = lut is None
+        if split:
+            lut = Path(__file__).parent / "fixtures/frozen_assets/luts/4c/Aliz&PLA&4色RYBW&20260211.npy"
+        result = convert_image_to_3d(
+            image_path=str(svg if vector else png), lut_path=str(lut), target_width_mm=32.,
+            spacer_thick=.8, structure_mode="Double-sided" if face == "double" else "Single-sided",
+            color_mode="4-Color (RYBW)", add_loop=split, loop_width=4., loop_length=8.,
+            loop_hole=2.5, loop_pos=None, modeling_mode=ModelingMode.VECTOR if vector else ModelingMode.HIGH_FIDELITY,
+            separate_backing=True, backing_color_id=0, enable_outline=True, outline_width=1.2,
+            printer_id="bambu-x1c", face_orientation=None if face == "double" else face,
+            backing_output="separate_project" if split else "same_project", enable_cleanup=False,
+            enable_base_layer_height_modifier=False, layer_height_mm=.08, **params,
+        )
+        assert result[0], result[3]
+        return result[0]
+
+    return generate
+
+
+@pytest.mark.parametrize("face", ["up", "down"])
+@pytest.mark.parametrize("vector", [False, True])
+def test_split_keychain_is_seated_on_model_plate(framed_export, face, vector):
+    with zipfile.ZipFile(framed_export(face, vector=vector)) as archive:
+        def parts(name):
+            scene = trimesh.load_scene(io.BytesIO(archive.read(name)), file_type="3mf", process=False)
+            return {mesh.metadata["name"]: mesh for mesh in scene.dump()}
+
+        model = parts("plate_1_model.3mf")
+        board, = parts("plate_2_backing.3mf").values()
+    assert set(model) == {"Red", "Yellow", "Outline", "Keychain_Loop"}
+    for mesh in model.values():
+        assert mesh.bounds[:, 2] == pytest.approx([0., .4])
+        assert _slice_area_at_z(mesh, .04) > 0
+    assert board.bounds[:, 2] == pytest.approx([0., .8])
+    assert _slice_area_at_z(board, .04) > 0
+    for i in range(5):
+        z = (i + .5) * .08
+        loop = _to_manifold(model["Keychain_Loop"]).slice(z)
+        ring = _to_manifold(model["Outline"]).slice(z)
+        assert len(loop.to_polygons()) == 2
+        assert (loop.offset(.001) ^ ring).area() > .0001
+
+
+@pytest.mark.parametrize("face", ["down", "up", "double"])
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("through", [False, True])
+def test_flat_svg_uses_printed_npz_depth(framed_export, tmp_path, face, explicit, through):
+    from config import LUTMetadata, PaletteEntry
+    from utils.lut_manager import LUTManager
+
+    lut = tmp_path / "short.npz"
+    LUTManager.save_npz_with_metadata(
+        str(lut), np.array([[255, 255, 255], [222, 48, 35], [245, 216, 49], [0, 0, 255]], np.uint8),
+        np.repeat(np.arange(4)[:, None], 3, axis=1),
+        LUTMetadata(color_mode="4-Color (RYBW)", max_color_layers=3, palette=[
+            PaletteEntry(color=name, material="PLA") for name in ("White", "Red", "Yellow", "Blue")
+        ]),
+    )
+    output = framed_export(face, lut=lut, outline_through_backing=through, **({"color_layers": 3} if explicit else {}))
+    scene = trimesh.load_scene(output, process=False)
+    solids = {mesh.metadata["name"]: _to_manifold(mesh) for mesh in scene.dump()}
+    layers = 16 if face == "double" else 13
+    assert scene.bounds[:, 2] == pytest.approx([0., layers * .08])
+    areas = []
+    for i in range(layers):
+        sections = {name: solid.slice((i + .5) * .08) for name, solid in solids.items()}
+        optical = i >= 10 if face == "up" else i < 3 or i >= 13
+        expected = {"Red", "Yellow", "Outline"} if optical else {"Board"}
+        if through:
+            expected.add("Outline")
+        assert {name for name, section in sections.items() if section.area() > 0} == expected
+        assert (sections["Board"] ^ sections["Outline"]).area() < .001
+        areas.append(sum(section.area() for section in sections.values()))
+    if not through:
+        assert min(areas) == pytest.approx(max(areas), abs=.01)
+
+
+@pytest.mark.parametrize("face", ["down", "up", "double"])
+def test_flat_mixed_recipes_extend_only_local_support(face):
+    analysis = _build_vector_analysis(num_layers=5)
+    analysis.matched_shapes[0]["recipe"] = [1, 1, 1, -1, -1]
+    processor = VectorProcessor.__new__(VectorProcessor)
+    processor.color_mode = "4-Color RYBW"
+    processor._init_runtime_defaults()
+    processor.face_orientation = None if face == "double" else face
+    processor.enable_outline = True
+    processor.outline_width_mm = 1.
+    scene = processor.build_mesh(analysis, thickness_mm=.8, separate_backing=True,
+                                 structure_mode="Double-sided" if face == "double" else "Single-sided")
+    solids = {name: _to_manifold(mesh) for name, mesh in scene.geometry.items()}
+    for i in range(20 if face == "double" else 15):
+        z = (i + .5) * .08
+        depth = (14 - i if face == "up" else 19 - i if i >= 15 else i)
+        if depth < 5:
+            assert solids["Blue"].slice(z).area() == pytest.approx(600.)
+            assert solids["Red"].slice(z).area() == pytest.approx(900. if depth < 3 else 0.)
+            assert solids["Board"].slice(z).area() == pytest.approx(0. if depth < 3 else 900.)

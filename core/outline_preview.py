@@ -6,6 +6,7 @@ import numpy as np
 import trimesh
 
 from core.outline_backing_policy import FrameBand, plan_frame_layers
+from core.print_layers import backing_layers
 from core.raster_frame import RasterFrame, expanded_mask, relief_frame_schedule
 
 
@@ -85,7 +86,7 @@ def build_outline_preview(
     heightmap_max: float | None = None, wire: float | None = None,
 ) -> dict:
     mesh = _unit_frame(cache, width, scale_x, scale_y)
-    base = max(1, round(backing / pitch))
+    base = backing_layers(backing, pitch)
     count = max(1, round(optical / pitch))
     if (heights or gray is not None) and cache.get("vector_relief_points") is not None:
         bands = _native_relief_bands(

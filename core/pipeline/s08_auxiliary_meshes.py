@@ -442,49 +442,6 @@ def run(ctx: dict) -> dict:
                     _log.exception(f"Error extracting free color {hex_c}: {e}")
         _log.debug(f"free_color: {time.perf_counter() - _s08_t_free:.3f}s")
 
-    # ========== Keychain Loop ==========
-    if add_loop and loop_info is not None:
-        _s08_t_loop = time.perf_counter()
-        loop_color_rgba, loop_material_name = _resolve_loop_material_style(
-            ctx,
-            loop_info,
-        )
-        loop_preview_color_added = False
-        try:
-            loop_thickness = total_layers * layer_height_mm
-            loop_mesh = create_keychain_loop(
-                width_mm=loop_info["width_mm"],
-                length_mm=loop_info["length_mm"],
-                hole_dia_mm=loop_info["hole_dia_mm"],
-                thickness_mm=loop_thickness,
-                attach_x_mm=loop_info["attach_x_mm"],
-                attach_y_mm=loop_info["attach_y_mm"],
-                angle_deg=loop_info.get("angle_deg", 0.0),
-            )
-
-            if loop_mesh is None or len(loop_mesh.vertices) == 0:
-                raise RuntimeError("Keychain loop geometry is empty")
-
-            loop_mesh.visual.face_colors = loop_color_rgba
-            loop_mesh.metadata["name"] = "Keychain_Loop"
-            loop_mesh.metadata["bambu_material_name"] = loop_material_name
-            if "Keychain_Loop" not in preview_colors:
-                preview_colors["Keychain_Loop"] = list(loop_color_rgba)
-                loop_preview_color_added = True
-            scene.add_geometry(
-                loop_mesh,
-                node_name="Keychain_Loop",
-                geom_name="Keychain_Loop",
-            )
-            valid_slot_names.append("Keychain_Loop")
-            loop_added = True
-            _log.debug("Loop added successfully")
-        except S08_HANDLED_ERRORS as exc:
-            if loop_preview_color_added:
-                preview_colors.pop("Keychain_Loop", None)
-            raise ValueError(f"Could not create Keychain_Loop: {exc}") from exc
-        _log.debug(f"loop: {time.perf_counter() - _s08_t_loop:.3f}s")
-
     # ========== Coating Mesh ==========
     if enable_coating:
         _s08_t_coating = time.perf_counter()
@@ -550,13 +507,61 @@ def run(ctx: dict) -> dict:
             raise ValueError(f"Coating generation failed: {e}") from e
         _log.debug(f"coating: {time.perf_counter() - _s08_t_coating:.3f}s")
 
+    # ========== Keychain Loop ==========
+    if add_loop and loop_info is not None:
+        _s08_t_loop = time.perf_counter()
+        loop_color_rgba, loop_material_name = _resolve_loop_material_style(
+            ctx,
+            loop_info,
+        )
+        loop_preview_color_added = False
+        try:
+            z_min, z_max = 0., total_layers * layer_height_mm
+            if ctx.get("backing_output") == "separate_project":
+                from core.keychain_attachment import model_plate_z_range
+
+                z_min, z_max = model_plate_z_range(scene)
+            elif enable_coating and not coat_face_up and (outline_added or ctx.get("cloisonne_parts_built")):
+                z_min = -coating_height_mm
+            loop_mesh = create_keychain_loop(
+                width_mm=loop_info["width_mm"],
+                length_mm=loop_info["length_mm"],
+                hole_dia_mm=loop_info["hole_dia_mm"],
+                thickness_mm=z_max - z_min,
+                attach_x_mm=loop_info["attach_x_mm"],
+                attach_y_mm=loop_info["attach_y_mm"],
+                angle_deg=loop_info.get("angle_deg", 0.0),
+            )
+
+            if loop_mesh is None or len(loop_mesh.vertices) == 0:
+                raise RuntimeError("Keychain loop geometry is empty")
+
+            if z_min:
+                loop_mesh.apply_translation((0., 0., z_min))
+            loop_mesh.visual.face_colors = loop_color_rgba
+            loop_mesh.metadata["name"] = "Keychain_Loop"
+            loop_mesh.metadata["bambu_material_name"] = loop_material_name
+            if "Keychain_Loop" not in preview_colors:
+                preview_colors["Keychain_Loop"] = list(loop_color_rgba)
+                loop_preview_color_added = True
+            scene.add_geometry(
+                loop_mesh,
+                node_name="Keychain_Loop",
+                geom_name="Keychain_Loop",
+            )
+            valid_slot_names.append("Keychain_Loop")
+            loop_added = True
+            _log.debug("Loop added successfully")
+        except S08_HANDLED_ERRORS as exc:
+            if loop_preview_color_added:
+                preview_colors.pop("Keychain_Loop", None)
+            raise ValueError(f"Could not create Keychain_Loop: {exc}") from exc
+        _log.debug(f"loop: {time.perf_counter() - _s08_t_loop:.3f}s")
+
     # Seat the loop against the completed shell, including any bed-side coating.
     if loop_added and (outline_added or ctx.get("cloisonne_parts_built")):
         from core.cloisonne_mesh import fit_keychain_loop
 
-        if enable_coating and not coat_face_up:
-            loop = scene.geometry["Keychain_Loop"]
-            loop.vertices[:, 2] = np.where(loop.vertices[:, 2] <= 0, -coating_height_mm, loop.vertices[:, 2])
         scene.geometry["Keychain_Loop"] = fit_keychain_loop(scene)
 
     ctx["scene"] = scene

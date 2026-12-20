@@ -218,3 +218,21 @@ def test_native_outline_samples_shapes_instead_of_intermediate_heightmap_pixels(
     assert result.status_code == 200, result.text
     assert [(b["start"], b["stop"]) for b in result.json()["bands"]
             if b["owner"] == "outline"] == [(7, 10), (17, 20)]
+
+
+def test_double_frame_uses_export_grid_for_off_step_backing(preview):
+    from core.print_layers import resolve_export_plan
+
+    client, store, sid, cache = preview
+    cache["pixel_scale"] = 1.
+    store.put(sid, "preview_cache", cache)
+    spec = dict(editor_content_revision=4, width=1., pitch=.1, backing=.96, optical=.5,
+                face="double", scale_x=1., scale_y=1.)
+    response = client.post(f"/api/convert/outline-frame/{sid}", json=spec)
+    assert response.status_code == 200, response.text
+    frame = response.json()
+    assert [(b["start"], b["stop"]) for b in frame["bands"]] == [(0, 5), (5, 15), (15, 20)]
+    plan = resolve_export_plan(dict(structure_mode="Double-sided", spacer_thick=.96, color_layers=5,
+                                    material_source="material_archive", material_layer_height_mm=.1))
+    assert plan.base_height_mm == 1.
+    assert frame["total"] * frame["pitch"] == plan.base_height_mm + 2 * plan.color_height_mm

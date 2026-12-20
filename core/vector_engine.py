@@ -95,7 +95,7 @@ from api.worker_diagnostics import report_worker_stage
 from config import PrinterConfig, ColorSystem, VectorConfig
 from core.outline_backing_policy import FrameBand, plan_frame_layers
 from core.print_layers import (
-    magnet_layer_counts, relief_layer_counts, resolve_print_structure, resolve_coating_height_mm, resolve_layer_height_mm,
+    backing_layers, magnet_layer_counts, relief_layer_counts, resolve_print_structure, resolve_coating_height_mm, resolve_layer_height_mm,
 )
 from core import geos_buffer_fast
 from core import native_svg_adapter
@@ -2501,6 +2501,7 @@ class VectorAnalysis:
     material_solver_info: dict | None = None
     coordinate_domain: LayeredCoordinateDomain | None = None
     svg_coordinate_domain: SvgCoordinateDomain | None = None
+    flat_tile_layers: int | None = None
 
     def __setstate__(self, state: dict) -> None:
         """Restore explicit topology precision after a cache/spawn round trip.
@@ -2514,6 +2515,48 @@ class VectorAnalysis:
             self.clipped_shapes = domain.restore_records(self.clipped_shapes)
             self.matched_shapes = domain.restore_records(self.matched_shapes)
             self.silhouette = domain.restore_precision(self.silhouette)
+
+
+def _flat_recipe_depth(item: dict, limit: int, channels: int) -> int:
+    """The last printable run sets depth. Trailing air does not add a layer."""
+    geometry = item.get("print_geometry", item.get("geometry"))
+    if geometry is None or geometry.is_empty:
+        return 0
+    recipe = item["recipe"]
+    for index in reversed(range(min(limit, len(recipe)))):
+        if 0 <= int(recipe[index]) < channels:
+            return index + 1
+    return 0
+
+
+def flat_print_layers(analysis: VectorAnalysis) -> int:
+    """Keep one viewing plane across all regions, including neighbouring tiles."""
+    if not getattr(analysis, "matched_shapes", None):
+        return analysis.num_layers
+    channels = min(analysis.num_channels, len(analysis.slot_names))
+    return max((_flat_recipe_depth(item, analysis.num_layers, channels)
+                for item in analysis.matched_shapes), default=0) or analysis.num_layers
+
+
+def _flat_support_slabs(
+    shapes: list[dict], depth: int, channels: int, pitch: float, backing_height: float, face: str,
+) -> list[dict]:
+    """Fill the inward side of shorter recipes without changing the exposed colour."""
+    slabs = []
+    for item in shapes:
+        local = _flat_recipe_depth(item, depth, channels)
+        if not 0 < local < depth:
+            continue
+        starts = [backing_height] if face == "up" else [local * pitch]
+        if face == "double":
+            starts.append(depth * pitch + backing_height)
+        for start in starts:
+            slabs.append({
+                "geometry": item.get("print_geometry", item["geometry"]),
+                "height": (depth - local) * pitch, "z_offset": start,
+                **({PRINT_GRID_KEY: item[PRINT_GRID_KEY]} if PRINT_GRID_KEY in item else {}),
+            })
+    return slabs
 
 
 def _physical_backing_geometry(analysis: object) -> object | None:
@@ -5645,6 +5688,8 @@ class VectorProcessor:
         bbox = analysis.bbox
         slot_names = analysis.slot_names
         num_channels = analysis.num_channels
+        if not enable_relief:
+            analysis.num_layers = getattr(analysis, "flat_tile_layers", None) or flat_print_layers(analysis)
         num_layers = analysis.num_layers
         preview_colors = analysis.preview_colors
         enable_fridge_magnet = bool(getattr(self, "enable_fridge_magnet", False))
@@ -5797,7 +5842,7 @@ class VectorProcessor:
                     [0.0, 0.0, 0.0, 1.0],
                 ]
             )
-        backing_layer_count = max(1, int(round(thickness_mm / layer_h)))
+        backing_layer_count = backing_layers(thickness_mm, layer_h)
         backing_height = backing_layer_count * layer_h
         through = not separate_backing or outline_through_backing
         structure = resolve_structure_plan(
@@ -5882,7 +5927,7 @@ class VectorProcessor:
                 intervals.append((total - num_layers, total))
             bands = plan_frame_layers(total, intervals, through=through)
             ring = structure.in_units(structure.outline, scale_factor)
-            if split_backing:
+            if not through:
                 painted = _union_run_group_geometries([item["geometry"] for item in matched_shapes])
                 source_units = getattr(getattr(analysis, "svg_coordinate_domain", None), "source_units_per_unit", 1.)
                 ring = _join_cleaned_frame(ring, silhouette, painted, .15 / source_units)
@@ -5941,6 +5986,15 @@ class VectorProcessor:
                 {**slab, "z_offset": float(slab["z_offset"]) + gap_offset}
                 for slab in backing_slabs
             )
+            supports = _flat_support_slabs(
+                matched_shapes, num_layers, min(num_channels, slot_count), layer_h, backing_height, face,
+            )
+            if supports:
+                # In a ZIP the local supports must travel with the model, not the other plate.
+                support_entry = meshes_by_slot.setdefault(
+                    slot_names[resolved_backing_mat_id], {"slabs": [], "mat_id": resolved_backing_mat_id},
+                ) if split_backing else backing_entry
+                support_entry["slabs"].extend(supports)
         stage_timings["backing_s"] = time.perf_counter() - t0
         stage_timings["vector_mesh_rss_after_backing_bytes"] = int(
             get_process_rss_bytes() or 0

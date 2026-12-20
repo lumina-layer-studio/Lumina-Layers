@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { backingThicknessMm } from "../../utils/printLayers";
 import apiClient from "../../api/client";
 
 interface FrameSpec {
@@ -39,7 +40,9 @@ export function displayFrameBands(frame: OutlineFrame, through: boolean) {
 
 export function useOutlineFrame(session: string | null, revision: number, asset: string, spec: FrameSpec) {
   const [result, setResult] = useState<{ key: string; frame: OutlineFrame } | null>(null);
-  const payload = JSON.stringify({ ...spec, editor_content_revision: revision });
+  const payload = JSON.stringify({
+    ...spec, backing: backingThicknessMm(spec.backing, spec.pitch), editor_content_revision: revision,
+  });
   const key = JSON.stringify([session, asset, payload]);
   useEffect(() => {
     if (!session) return;

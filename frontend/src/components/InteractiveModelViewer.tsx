@@ -29,6 +29,7 @@ import { createPreviewSpace, type PreviewSpaceBounds } from "../utils/previewSpa
 import HeightmapReliefSurface3D from "./HeightmapReliefSurface3D";
 import CoatingPreview3D from "./CoatingPreview3D";
 import { attachContourWallLayers, createReliefWallAtlas, tintReliefBacking } from "./reliefWallMaterial";
+import { backingThicknessMm } from "../utils/printLayers";
 import { useOutlineFrame } from "../stores/converter/useOutlineFrame";
 import { useReliefWallLayers } from "../stores/converter/useReliefWallLayers";
 
@@ -711,7 +712,7 @@ function InteractiveModelViewer({
   enableRelief,
   scaleX = 1,
   scaleY = 1,
-  spacerThick = 1.2,
+  spacerThick: requestedBacking = 1.2,
   structureMode = "Double-sided",
   enableOutline = false,
   outlineWidth = 2.0,
@@ -736,6 +737,7 @@ function InteractiveModelViewer({
   coatingHeightMm = 0.08,
   printingLayerHeightMm = 0.08,
 }: InteractiveModelViewerProps) {
+  const spacerThick = backingThicknessMm(requestedBacking, printingLayerHeightMm);
   const faceUp = useConverterStore((state) => effectiveViewingFace(state) === "up");
   const { scene } = useGLTF(url, true, true, configureGltfTransport);
   const groupRef = useRef<THREE.Group>(null);

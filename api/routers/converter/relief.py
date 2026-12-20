@@ -68,6 +68,7 @@ def get_relief_sidewall_layers(
 
 def tiled_frame_schedule(
     cache: dict, request: ConvertGenerateRequest, grayscale: np.ndarray | None, pitch: float,
+    *, global_max_height: float | None = None,
 ) -> tuple[int, list[tuple[int, int]]] | None:
     if not (request.enable_outline and request.enable_relief):
         return None
@@ -80,7 +81,7 @@ def tiled_frame_schedule(
     return relief_frame_schedule(
         cache, thickness=request.spacer_thick, pitch=pitch,
         heights=request.color_height_map, grayscale=grayscale if request.height_mode == "heightmap" else None,
-        maximum=request.heightmap_max_height,
+        maximum=request.heightmap_max_height, global_max_height=global_max_height,
     )
 
 

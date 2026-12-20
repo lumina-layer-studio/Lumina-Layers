@@ -206,6 +206,21 @@ def _project_mesh(
     return shapely.union_all(parts)
 
 
+def model_plate_z_range(scene: trimesh.Scene) -> tuple[float, float]:
+    """Measure the model before seating the loop, excluding the independent board."""
+    lower, upper = np.inf, -np.inf
+    for node in scene.graph.nodes_geometry:
+        transform, name = scene.graph[node]
+        mesh = scene.geometry[name]
+        if name == "Keychain_Loop" or mesh.metadata.get("lumina_print_role") == "backing" or mesh.is_empty:
+            continue
+        z = mesh.vertices @ transform[2, :3] + transform[2, 3]
+        lower, upper = min(lower, z.min()), max(upper, z.max())
+    if not np.isfinite([lower, upper]).all() or lower >= upper:
+        raise KeychainPlacementError.detached()
+    return float(lower), float(upper)
+
+
 def validate_keychain_export(scene: trimesh.Scene, *, separate_backing: bool = False) -> None:
     """Require a solid overlap and a through opening in the final print scene."""
     if "Keychain_Loop" not in scene.graph.nodes_geometry:
@@ -220,6 +235,8 @@ def validate_keychain_export(scene: trimesh.Scene, *, separate_backing: bool = F
     window = box(*ring.bounds)
     ring_z = trimesh.transform_points(trimesh.bounds.corners(ring_mesh.bounds), ring_transform)[:, 2]
     z_min, z_max = ring_z.min(), ring_z.max()
+    if separate_backing and not np.allclose((z_min, z_max), model_plate_z_range(scene), atol=1e-5, rtol=0):
+        raise KeychainPlacementError.detached()
     joined = False
     for node in scene.graph.nodes_geometry:
         transform, name = scene.graph[node]

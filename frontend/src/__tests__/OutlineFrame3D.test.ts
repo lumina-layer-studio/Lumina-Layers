@@ -1,3 +1,4 @@
+import { backingThicknessMm } from "../utils/printLayers";
 import { displayFrameBands, type OutlineFrame } from "../stores/converter/useOutlineFrame";
 import { StrictMode, createElement } from "react";
 import { act, render } from "@testing-library/react";
@@ -898,4 +899,21 @@ it("reuses a session ring when switching between split and through walls", () =>
   expect(build).toHaveBeenCalledTimes(1);
   view.unmount();
   build.mockRestore();
+});
+
+it("aligns double-sided model and frame on the active 0.10 mm layer grid", () => {
+  const backing = backingThicknessMm(0.96, 0.1);
+  expect(backing).toBe(1);
+  const fallback = resolveOutlinePreviewZPlan({
+    modelMaxZ: backing + 1, spacerThick: backing, separateBacking: true, isDoubleSided: true,
+  });
+  const frame = displayFrameBands({
+    session_id: "material", editor_content_revision: 1, positions: [], indices: [],
+    face: "double", pitch: 0.1, color_layers: 5, total: 20,
+    bands: [{ start: 0, stop: 5, owner: "outline" }, { start: 5, stop: 15, owner: "backing" },
+            { start: 15, stop: 20, owner: "outline" }],
+  }, false);
+  expect(frame.map(b => [b.zMin, b.zMax])).toEqual([[-0.5, 0], [0, 1], [1, 1.5]]);
+  expect(fallback.backingInterval).toEqual({ zMin: 0, zMax: 1 });
+  expect(fallback.outlineIntervals).toEqual([{ zMin: -0.5, zMax: 0 }, { zMin: 1, zMax: 1.5 }]);
 });

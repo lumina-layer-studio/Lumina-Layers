@@ -18,7 +18,7 @@ from core.errors import CloisonneChamberError
 
 from config import PrinterConfig, get_source_kind
 from core.color_similarity import parse_hex_color
-from core.print_layers import magnet_layer_counts, relief_layer_counts, resolve_export_plan
+from core.print_layers import backing_layers, magnet_layer_counts, relief_layer_counts, resolve_export_plan
 
 _log = get_logger(__name__)
 
@@ -335,16 +335,16 @@ def _resolve_backing_mask(
 
 
 def _build_voxel_matrix(
-    material_matrix,
-    mask_solid,
-    spacer_thick,
-    structure_mode,
-    backing_color_id=0,
-    backing_mask=None,
+    material_matrix: np.ndarray,
+    mask_solid: np.ndarray,
+    spacer_thick: float,
+    structure_mode: str,
+    backing_color_id: int = 0,
+    backing_mask: np.ndarray | None = None,
     *,
     compact_backing: bool = False,
     layer_height_mm: float = PrinterConfig.LAYER_HEIGHT,
-):
+) -> tuple[np.ndarray, dict]:
     """Build complete voxel matrix with backing layer marked using special material_id.
     构建带底板标记的完整体素矩阵。
 
@@ -374,7 +374,7 @@ def _build_voxel_matrix(
 
     bottom_voxels = np.transpose(material_matrix, (2, 0, 1))
 
-    spacer_layers = max(1, int(round(spacer_thick / layer_height_mm)))
+    spacer_layers = backing_layers(spacer_thick, layer_height_mm)
     stored_spacer_layers = 1 if compact_backing else spacer_layers
     label_dtype = _compact_label_dtype(material_matrix, backing_color_id) if compact_backing else int
 
@@ -507,7 +507,7 @@ def _build_voxel_matrix_faceup(
     """
     target_h, target_w, optical_layers = material_matrix.shape
     footprint = _resolve_backing_mask(backing_mask, mask_solid)
-    spacer_layers = max(1, int(round(spacer_thick / layer_height_mm)))
+    spacer_layers = backing_layers(spacer_thick, layer_height_mm)
     stored_spacer_layers = 1 if compact_backing else spacer_layers
     label_dtype = _compact_label_dtype(material_matrix, backing_color_id) if compact_backing else int
     full_matrix = np.full((stored_spacer_layers + optical_layers, target_h, target_w), -1, dtype=label_dtype)
@@ -610,7 +610,7 @@ def relief_columns(
     if backing_mask is not None:
         bare = footprint & ~mask_solid
         if height_matrix is None:
-            backing_z_max_map[bare] = max(1, round(default_height / layer_height)) - 1
+            backing_z_max_map[bare] = backing_layers(default_height, layer_height) - 1
         else:
             backing_z_max_map[bare] = np.minimum(requested_layers[bare], max_z_layers) - 1
     backing_z_min_map = np.where(backing_z_max_map >= 0, 0, -1)
@@ -754,7 +754,7 @@ def _build_cloisonne_voxel_matrix(
     footprint = _resolve_backing_mask(backing_mask, mask_solid)
     optical_layers = int(material_matrix.shape[2])
 
-    spacer_layers = max(1, int(round(spacer_thick / layer_height_mm)))
+    spacer_layers = backing_layers(spacer_thick, layer_height_mm)
     wire_layers = max(1, int(round(wire_height_mm / layer_height_mm)))
 
     stored_spacer = 1 if compact_backing else spacer_layers

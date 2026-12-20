@@ -1688,7 +1688,7 @@ def worker_generate_large_format_svg_native(
     from core.print_layers import resolve_coating_height_mm
     from core.vector_structure import resolve_structure_plan
     from core.vector_engine import (
-        VectorProcessor, relief_frame_bands,
+        VectorProcessor, flat_print_layers, relief_frame_bands,
         _MASK_SUPERSAMPLE,
         _concatenate_meshes_fast,
         apply_matched_rgb_overrides_to_analysis,
@@ -1937,6 +1937,8 @@ def worker_generate_large_format_svg_native(
         raise ValueError(
             "Native SVG analysis num_layers must not be negative"
         )
+    if not params.get("enable_relief"):
+        analysis_num_layers = flat_print_layers(analysis)
     _update_bambu_base_layer_ctx_for_vector(
         worker_ctx,
         color_mode=vector_processor.color_mode,
@@ -2015,6 +2017,8 @@ def worker_generate_large_format_svg_native(
             geom = None
             tile_cover = None
             tile_processor._merge_backing_into_material = not separate_backing
+            if not params.get("enable_relief"):
+                tile.analysis.flat_tile_layers = analysis_num_layers
             scene = tile_processor.build_mesh(
                 analysis=tile.analysis,
                 thickness_mm=float(params["spacer_thick"]),

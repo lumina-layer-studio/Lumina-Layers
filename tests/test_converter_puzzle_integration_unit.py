@@ -1608,3 +1608,59 @@ def test_piece_solid_error_reports_the_piece_label(puzzle_harness, tmp_path):
     detail = result.json()["detail"]
     assert detail["piece"] == "A1" and "A1" in detail["message"] and "NotManifold" in detail["message"]
     assert detail["code"] == "cloisonne_invalid_solid" and detail["recoverable"]
+
+
+@pytest.mark.parametrize("sample", ["control", "seam", "peak", "inside"])
+def test_relief_frame_uses_only_printed_puzzle_cells(puzzle_harness, tmp_path, monkeypatch, sample):
+    """A heightmap value removed by the kerf must not create a global ring."""
+    from api.routers.converter.export_materials import require_material_selection
+    from api.workers.converter_workers import _batch_extract_slots_from_3mf
+    from core.cloisonne_mesh import _from_mesh
+
+    for field in ("config.TEMP_DIR", "core.pipeline.s09_export_3mf.MODELS_DIR",
+                  "core.pipeline.s11_glb_preview.OUTPUT_DIR", "core.pipeline.s10_color_recipe.OUTPUT_DIR"):
+        monkeypatch.setattr(field, str(tmp_path))
+    monkeypatch.setattr("utils.stats.Stats._file", str(tmp_path / "stats.txt"))
+    monkeypatch.setattr(puzzle_router, "_batch_extract_slots_from_3mf", _batch_extract_slots_from_3mf)
+    monkeypatch.setattr(puzzle_router, "require_material_selection", require_material_selection)
+    store = puzzle_harness["store"]
+    sid, _, mode = _seed_backed_puzzle(store, tmp_path, monkeypatch, "lut")
+    rgb = np.full((200, 400, 3), [255, 0, 0], dtype=np.uint8)
+    cache = dict(matched_rgb=rgb, mask_solid=np.ones(rgb.shape[:2], bool),
+                 material_matrix=np.ones((200, 400, 5), np.int32),
+                 preview_rgba=np.dstack((rgb, np.full(rgb.shape[:2], 255, np.uint8))),
+                 slot_names=["White", "Red"], color_layers=5, layer_height_mm=.08)
+    Image.fromarray(rgb).save(store.get(sid)["image_path"])
+    store.put(sid, "preview_cache", externalize_preview_cache(sid, store, cache, root_dir=tmp_path))
+    gray = np.zeros(rgb.shape[:2], dtype=np.uint8)
+    if sample in ("control", "seam"):
+        gray[:, 300:] = 255
+    if sample != "control":
+        gray[0, 190 if sample == "inside" else 199] = 127 if sample == "seam" else 255
+    store.put(sid, "heightmap_grayscale", gray)
+    puzzle_harness["pool"].submit = AsyncMock(side_effect=lambda worker, *args: worker(*args))
+    body = _generate_puzzle_body(sid)
+    body["params"].update(rows=1, cols=2, seed=0, target_height_mm=20.)
+    body["params"]["params"].update(
+        target_width_mm=40., color_mode=mode, enable_outline=True, outline_width=1.,
+        enable_relief=True, height_mode="heightmap", heightmap_max_height=2.4,
+        structure_mode="Single-sided", spacer_thick=.8, separate_backing=True,
+        printer_id="bambu-x1c", enable_wipe_tower_auto_placement=False,
+        enable_base_layer_height_modifier=False,
+    )
+    response = puzzle_harness["client"].post("/api/convert/generate-puzzle", json=body)
+    assert response.status_code == 200, response.text
+    path, _ = puzzle_harness["registry"].resolve(response.json()["download_url"].rsplit("/", 1)[-1])
+    scene = trimesh.load_scene(path, process=False)
+    def layers(mesh):
+        solid = _from_mesh(mesh)
+        return {i for i in range(30) if solid.slice((i + .5) * .08).area() > 1e-6}
+
+    pieces = scene.dump()
+    colors = [layers(mesh) for mesh in pieces if mesh.metadata["name"].startswith("Red")]
+    rings = [layers(mesh) for mesh in pieces if mesh.metadata["name"].startswith("Outline")]
+    assert len(colors) == len(rings) == 2
+    expected = set(range(5, 10)) | (set() if sample == "peak" else set(range(25, 30)))
+    assert set.union(*colors) == expected
+    assert rings == [expected, expected]
+    assert scene.bounds[1, 2] == pytest.approx(.8 if sample == "peak" else 2.4)

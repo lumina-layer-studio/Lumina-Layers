@@ -26,6 +26,11 @@ MAX_COATING_HEIGHT_MM = 0.20
 COATING_HEIGHT_STEP_MM = 0.02
 
 
+def backing_layers(thickness_mm: float, pitch: float) -> int:
+    """Quantize the backing on the active print grid, with ties to even."""
+    return max(1, round(thickness_mm / pitch))
+
+
 def relief_layer_counts(heights_mm: float | np.ndarray, pitch: float) -> np.ndarray:
     """Round heights up, allowing one ULP at the heightmap's source precision."""
     ratios = np.asarray(heights_mm) / pitch
@@ -344,7 +349,7 @@ def resolve_export_plan(params: Mapping[str, Any]) -> ExportPlan:
         thickness = max(thickness, minimum_magnet_backing_mm(params["fridge_magnets"], layer_height_mm=layer))
     base = params.get("bambu_base_height_mm")
     if base is None:
-        base = max(1, round(thickness / layer)) * layer if "spacer_thick" in params else 0.0
+        base = backing_layers(thickness, layer) * layer if "spacer_thick" in params else 0.0
     color = params.get("bambu_color_height_mm")
     if color is None:
         color = max(0, int(params.get("color_layers") or 0)) * layer + coating

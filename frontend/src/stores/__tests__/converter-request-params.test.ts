@@ -15,6 +15,7 @@ import registry from "../../../../machine_registry/registry.json";
 import type { DeviceProfileInfo, PrinterInfo } from "../../api/types";
 import { nativeFilamentProfileScope } from "../converter/nativeMaterialSelection";
 import { captureProjectSettings, resolveProjectDeviceSettings } from "../converter/project";
+import { effectiveBackingThicknessMm } from "../../utils/printLayers";
 
 const settings = useSettingsStore.getState();
 const withDormantLut = {
@@ -92,7 +93,12 @@ it.each([0.04, 0.08])("keeps the relief floor in sync with surviving recipes at 
     state.clearRecipeOverrides();
     expect(useConverterStore.getState().color_height_map.ffffff).toBeCloseTo(Math.max(step, 9 * step - 0.32));
     state.setSpacerThick(0.2);
-    expect(useConverterStore.getState().color_height_map.ffffff).toBeCloseTo(9 * step - 0.2);
+    const backing = effectiveBackingThicknessMm(0.2, step);
+    expect(useConverterStore.getState().color_height_map.ffffff).toBeCloseTo(9 * step - backing);
+    const afterSpacer = useConverterStore.getState();
+    const afterReq = buildGenerateParams(afterSpacer, settings, buildConversionSourceParams(afterSpacer)!, undefined, undefined);
+    expect(afterReq.spacer_thick).toBeCloseTo(backing);
+    expect(afterReq.color_height_map?.ffffff).toBeCloseTo(9 * step);
   } finally { useConverterStore.setState(original, true); }
 });
 

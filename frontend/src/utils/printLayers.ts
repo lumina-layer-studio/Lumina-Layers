@@ -25,3 +25,10 @@ export function clampedBackingThicknessMm(requested: number, pitch: number): num
     Math.max(minBackingThicknessMm(pitch), backingThicknessMm(requested, pitch)),
   );
 }
+
+export function effectiveBackingThicknessMm(requested: number, pitch: number): number {
+  if (requested <= 0) return 0;
+  return requested >= MIN_BACKING_THICKNESS_MM - 1e-9
+    ? clampedBackingThicknessMm(requested, pitch)
+    : backingThicknessMm(requested, pitch);
+}

@@ -6,7 +6,7 @@ import { resolveConverterSettings } from "./project";
 import { cloisonneProcess } from "../../utils/cloisonneLimits";
 import { normalizePublicColorMode } from "./legacyLutSelection";
 import { FRIDGE_MAGNET_LAYER_HEIGHT_MM, resolveFridgeMagnetSpacerThick } from "../../constants/fridgeMagnets";
-import { clampedBackingThicknessMm } from "../../utils/printLayers";
+import { effectiveBackingThicknessMm } from "../../utils/printLayers";
 
 export { normalizePublicColorMode };
 
@@ -157,9 +157,13 @@ export function getMaterialArchiveReliefMinimumExtraHeight(
   state: MaterialArchiveReliefMinimumState,
 ): number {
   const minimumTotalHeight = getMaterialArchiveReliefMinimumTotalHeight(state);
+  const pitch = state.source_version === "material" ? (state.materialLayerHeightMm ?? 0.08) : 0.08;
+  const effectiveSpacerThickness = state.source_version === "material"
+    ? effectiveBackingThicknessMm(state.spacer_thick, pitch)
+    : state.spacer_thick;
   return clampValue(
-    minimumTotalHeight - state.spacer_thick,
-    state.source_version === "material" ? (state.materialLayerHeightMm ?? 0.08) : RELIEF_MIN_EXTRA_HEIGHT_MM,
+    Number((minimumTotalHeight - effectiveSpacerThickness).toFixed(8)),
+    state.source_version === "material" ? pitch : RELIEF_MIN_EXTRA_HEIGHT_MM,
     RELIEF_MAX_EXTRA_HEIGHT_MM,
   );
 }
@@ -761,7 +765,7 @@ export function resolveEffectiveConverterSpec(
     state.fridge_magnets,
     activePitch,
   );
-  const spacerThickness = clampedBackingThicknessMm(rawSpacerThickness, activePitch);
+  const spacerThickness = effectiveBackingThicknessMm(rawSpacerThickness, activePitch);
   return {
     source, settings: resolveConverterSettings(state, settings), colorMode,
     spacerThickness,

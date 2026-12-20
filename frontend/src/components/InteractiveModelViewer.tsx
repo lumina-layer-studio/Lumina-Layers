@@ -30,11 +30,7 @@ import HeightmapReliefSurface3D from "./HeightmapReliefSurface3D";
 import CoatingPreview3D from "./CoatingPreview3D";
 import { attachContourWallLayers, createReliefWallAtlas, tintReliefBacking } from "./reliefWallMaterial";
 import { toAbsoluteReliefHeightMap } from "../utils/colorUtils";
-import {
-  backingThicknessMm,
-  clampedBackingThicknessMm,
-  MIN_BACKING_THICKNESS_MM,
-} from "../utils/printLayers";
+import { effectiveBackingThicknessMm } from "../utils/printLayers";
 import { useOutlineFrame } from "../stores/converter/useOutlineFrame";
 import { useReliefWallLayers } from "../stores/converter/useReliefWallLayers";
 
@@ -742,9 +738,7 @@ function InteractiveModelViewer({
   coatingHeightMm = 0.08,
   printingLayerHeightMm = 0.08,
 }: InteractiveModelViewerProps) {
-  const spacerThick = requestedBacking >= MIN_BACKING_THICKNESS_MM - 1e-9
-    ? clampedBackingThicknessMm(requestedBacking, printingLayerHeightMm)
-    : backingThicknessMm(requestedBacking, printingLayerHeightMm);
+  const spacerThick = effectiveBackingThicknessMm(requestedBacking, printingLayerHeightMm);
   const reliefBaseThick = spacerThick;
   const faceUp = useConverterStore((state) => effectiveViewingFace(state) === "up");
   const { scene } = useGLTF(url, true, true, configureGltfTransport);
